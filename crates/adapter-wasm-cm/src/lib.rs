@@ -1,360 +1,139 @@
-//! Portable adapter — provides `wasmos:runtime/component-model` on top
-//! of any `wasmos:runtime/core` implementation, via wasm-cm's
-//! runtime-guest embedded as a data blob.
+//! Portable adapter — thin translation layer between the portable
+//! `wasmos:runtime/component-model` frontend and the CM-level host
+//! contract `wasmcm:host/component-runtime`.
 //!
 //! # Composition
 //!
-//! adapter-wasm-cm imports `wasmos:runtime/core` and exports
-//! `wasmos:runtime/component-model`. Any adapter that provides `core`
-//! (adapter-wasmtime, adapter-wamr with real core-impl, adapter-js
-//! with real core-impl) can compose with this adapter via `wac plug`
-//! to gain component-model support for free.
+//! adapter-wasm-cm imports `wasmcm:host/component-runtime` (which any
+//! wasmcm-cm-host-* implementation satisfies) and re-exports
+//! `wasmos:runtime/component-model`. The host owns runtime-guest
+//! driving via its layer-1 raw imports; this adapter is bindings-only
+//! translation.
 //!
 //! # How it works
 //!
-//! `Component::from_bytes`:
-//!   1. Compile runtime-guest via `core.module.from-bytes`.
-//!   2. Instantiate via `core.core-instance.from-module` (empty caps).
-//!   3. Alloc + `write-memory` the component bytes into runtime-guest's
-//!      linear memory.
-//!   4. Invoke runtime-guest's `wasmcm_parse_v2(ptr, len, err_ptr)`.
-//!   5. Cache (runtime-guest CoreInstance, component handle) on the
-//!      returned Component resource.
+//! `Component::from_bytes` → `component-runtime.compile(bytes)`.
+//! `Instance::from_component` → `component-runtime.instantiate(borrow, caps)`.
+//! `Instance::invoke` → `component-runtime.invoke(borrow, name, args)`.
 //!
-//! `Instance::from_component`:
-//!   Invoke runtime-guest's `wasmcm_instantiate_v2(cmp_handle, err_ptr)`,
-//!   cache the resulting instance handle.
-//!
-//! `Instance::invoke` (MVP: empty args only):
-//!   Alloc + write export name string; invoke runtime-guest's
-//!   `wasmcm_call_export_v2`; return empty results. Non-empty args
-//!   + real result decode = Phase 4 work.
+//! Value + capability shapes are 1:1 across the two interfaces (both
+//! are the shared 7-arm shape).
 
 #[allow(warnings)]
 mod bindings;
-mod marshal;
-mod runtime_guest;
 
 use bindings::exports::wasmos::runtime::component_model::{
-    self as export_component_model, Capability, Error, Guest as ComponentModelGuest,
-    GuestComponent, GuestInstance, Value,
+    self as export_component_model, Capability as PortableCapability, ComponentBorrow, Error,
+    Guest as ComponentModelGuest, GuestComponent, GuestInstance, Value as PortableValue,
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::tegmentum::common::errors::ErrorCategory;
-use bindings::wasmos::runtime::core::{CoreInstance, Module, Runtime};
-
-use std::cell::RefCell;
-use std::rc::Rc;
-
-use runtime_guest::abi;
-
-/// Slot size for `wasmcm_*_v2` error-out pointer, in bytes.
-const ERR_SLOT_BYTES: u32 = 16;
-/// Alignment for the byte buffer we allocate on runtime-guest.
-const BYTE_BUF_ALIGN: u32 = 1;
-/// Alignment for the err-slot.
-const ERR_SLOT_ALIGN: u32 = 4;
+use bindings::wasmcm::host::component_runtime as cr;
+use bindings::wasmcm::host::core_engine as ce;
+use bindings::wasmos::runtime::core::Runtime as PortableRuntime;
 
 pub(crate) fn err(category: ErrorCategory, message: impl Into<String>) -> Error {
     Error { category, message: message.into() }
 }
 
-pub(crate) fn invalid(msg: impl Into<String>) -> Error {
-    err(ErrorCategory::InvalidArgument, msg)
-}
+// --------------------------------------------------------------------
+// Value / Capability translation between portable and CM-host shapes.
+// Same 7-arm shape, but wit-bindgen generates distinct Rust types per
+// interface — so we translate directly.
+// --------------------------------------------------------------------
 
-pub(crate) fn internal(msg: impl Into<String>) -> Error {
-    err(ErrorCategory::Internal, msg)
-}
-
-/// wasmcm_alloc(size, align) -> ptr
-pub(crate) fn wasmcm_alloc(rt: &CoreInstance, size: u32, align: u32) -> Result<u32, Error> {
-    let out = rt.invoke(
-        abi::ALLOC,
-        &[Value::VI32(size as i32), Value::VI32(align as i32)],
-    )?;
-    match out.as_slice() {
-        [Value::VI32(p)] if *p != 0 => Ok(*p as u32),
-        [Value::VI32(_)] => Err(internal("wasmcm_alloc returned null")),
-        other => Err(internal(format!(
-            "wasmcm_alloc returned unexpected shape: {other:?}"
-        ))),
+fn portable_val_to_cr(v: PortableValue) -> cr::Value {
+    match v {
+        PortableValue::VI32(x) => cr::Value::VI32(x),
+        PortableValue::VI64(x) => cr::Value::VI64(x),
+        PortableValue::VF32(x) => cr::Value::VF32(x),
+        PortableValue::VF64(x) => cr::Value::VF64(x),
+        PortableValue::VString(s) => cr::Value::VString(s),
+        PortableValue::VBytes(b) => cr::Value::VBytes(b),
+        PortableValue::VNull => cr::Value::VNull,
     }
 }
 
-/// wasmcm_free(ptr, size) — best-effort; errors ignored.
-pub(crate) fn wasmcm_free(rt: &CoreInstance, ptr: u32, size: u32) {
-    let _ = rt.invoke(
-        abi::FREE,
-        &[Value::VI32(ptr as i32), Value::VI32(size as i32)],
-    );
-}
-
-/// Read the u32 stored at the runtime-guest err-slot pointer.
-fn read_err_tag(rt: &CoreInstance, err_ptr: u32) -> u32 {
-    match rt.read_memory(err_ptr, 4) {
-        Ok(b) if b.len() >= 4 => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-        _ => 0,
+fn cr_val_to_portable(v: cr::Value) -> PortableValue {
+    match v {
+        cr::Value::VI32(x) => PortableValue::VI32(x),
+        cr::Value::VI64(x) => PortableValue::VI64(x),
+        cr::Value::VF32(x) => PortableValue::VF32(x),
+        cr::Value::VF64(x) => PortableValue::VF64(x),
+        cr::Value::VString(s) => PortableValue::VString(s),
+        cr::Value::VBytes(b) => PortableValue::VBytes(b),
+        cr::Value::VNull => PortableValue::VNull,
     }
 }
 
-/// Compile + instantiate wasm-cm's runtime-guest against `runtime`.
-/// Returns a shared handle — cached per Runtime, so callers that want
-/// multiple Components on the same Runtime pay compile cost once.
-fn get_or_create_runtime_guest(runtime: &Runtime) -> Result<Rc<CoreInstance>, Error> {
-    // Runtime is an imported resource; we can't add fields to it.
-    // Cache by handle in a thread_local (adapter-wasm-cm is a
-    // single-threaded wasm cdylib). Entries hold a strong Rc so the
-    // CoreInstance survives across Component/Instance resource calls.
-    thread_local! {
-        static CACHE: RefCell<Vec<(u32, Rc<CoreInstance>)>> = const { RefCell::new(Vec::new()) };
-    }
-
-    let handle = runtime.handle();
-    let cached = CACHE.with(|c| {
-        c.borrow()
-            .iter()
-            .find(|(h, _)| *h == handle)
-            .map(|(_, ci)| ci.clone())
-    });
-    if let Some(ci) = cached {
-        return Ok(ci);
-    }
-
-    let module = Module::from_bytes(runtime, runtime_guest::RUNTIME_GUEST_WASM)
-        .map_err(|e| err(e.category, format!("runtime-guest compile: {}", e.message)))?;
-    let inst = CoreInstance::from_module(runtime, &module, &[])
-        .map_err(|e| err(e.category, format!("runtime-guest instantiate: {}", e.message)))?;
-    let rc = Rc::new(inst);
-    CACHE.with(|c| c.borrow_mut().push((handle, rc.clone())));
-    Ok(rc)
+fn portable_cap_to_cr(c: PortableCapability) -> cr::Capability {
+    cr::Capability { name: c.name, scope: c.scope }
 }
 
 // --------------------------------------------------------------------
-// Component resource
+// core-engine.error / cr.error carry the same shape but wit-bindgen
+// generates distinct types. Both consume the tegmentum:common error
+// vocabulary indirectly; map arm-by-arm to a portable Error carrying an
+// ErrorCategory + message.
+// --------------------------------------------------------------------
+
+fn ce_error_to_portable(e: ce::Error) -> Error {
+    match e {
+        ce::Error::Malformed(m) => err(ErrorCategory::InvalidArgument, format!("malformed: {m}")),
+        ce::Error::Invalid(m) => err(ErrorCategory::InvalidArgument, format!("invalid: {m}")),
+        ce::Error::Unlinkable(m) => err(ErrorCategory::InvalidArgument, format!("unlinkable: {m}")),
+        ce::Error::Uninstantiable(m) => err(ErrorCategory::InvalidArgument, format!("uninstantiable: {m}")),
+        ce::Error::Compile(m) => err(ErrorCategory::InvalidArgument, format!("compile: {m}")),
+        ce::Error::Trap(_) => err(ErrorCategory::Internal, "trap".to_string()),
+        ce::Error::UnsupportedFeature(m) => err(ErrorCategory::Unsupported, format!("unsupported-feature: {m}")),
+        ce::Error::InvalidHandle => err(ErrorCategory::NotFound, "invalid-handle".to_string()),
+        ce::Error::Io(m) => err(ErrorCategory::Io, format!("io: {m}")),
+    }
+}
+
+// --------------------------------------------------------------------
+// Component resource — wraps a component handle from the host.
 // --------------------------------------------------------------------
 
 pub struct ComponentRes {
-    /// The shared runtime-guest instance this Component lives inside.
-    rt_guest: Rc<CoreInstance>,
-    /// Handle returned by wasmcm_parse_v2.
-    handle: u32,
+    inner: cr::Component,
 }
 
 impl GuestComponent for ComponentRes {
-    fn from_bytes(
-        runtime: &Runtime,
-        bytes: Vec<u8>,
-    ) -> Result<export_component_model::Component, Error> {
-        let rt_guest = get_or_create_runtime_guest(runtime)?;
-
-        let err_ptr = wasmcm_alloc(&rt_guest, ERR_SLOT_BYTES, ERR_SLOT_ALIGN)?;
-        let byte_ptr = wasmcm_alloc(&rt_guest, bytes.len() as u32, BYTE_BUF_ALIGN)?;
-
-        let written = rt_guest
-            .write_memory(byte_ptr, &bytes)
-            .map_err(|e| err(e.category, format!("write component bytes: {}", e.message)))?;
-        if (written as usize) != bytes.len() {
-            wasmcm_free(&rt_guest, byte_ptr, bytes.len() as u32);
-            wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-            return Err(internal(format!(
-                "short write to runtime-guest memory: {written}/{}",
-                bytes.len()
-            )));
-        }
-
-        let result = rt_guest.invoke(
-            abi::PARSE_V2,
-            &[
-                Value::VI32(byte_ptr as i32),
-                Value::VI32(bytes.len() as i32),
-                Value::VI32(err_ptr as i32),
-            ],
-        );
-
-        wasmcm_free(&rt_guest, byte_ptr, bytes.len() as u32);
-
-        let handle = match result {
-            Ok(v) => match v.as_slice() {
-                [Value::VI32(h)] => *h as u32,
-                other => {
-                    wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-                    return Err(internal(format!(
-                        "wasmcm_parse_v2 unexpected shape: {other:?}"
-                    )));
-                }
-            },
-            Err(e) => {
-                wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-                return Err(err(e.category, format!("wasmcm_parse_v2 trap: {}", e.message)));
-            }
-        };
-
-        if handle == 0 {
-            let tag = read_err_tag(&rt_guest, err_ptr);
-            wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-            return Err(invalid(format!(
-                "wasmcm_parse_v2 failed with errTag={tag}"
-            )));
-        }
-        wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-
-        Ok(export_component_model::Component::new(ComponentRes {
-            rt_guest,
-            handle,
-        }))
+    fn from_bytes(_rt: &PortableRuntime, bytes: Vec<u8>) -> Result<export_component_model::Component, Error> {
+        let c = cr::compile(&bytes).map_err(ce_error_to_portable)?;
+        Ok(export_component_model::Component::new(ComponentRes { inner: c }))
     }
 
     fn export_names(&self) -> Vec<String> {
-        // Real introspection via runtime-guest is Phase 4 work.
-        Vec::new()
+        cr::component_export_names(&self.inner)
     }
 }
 
 // --------------------------------------------------------------------
-// Instance resource
+// Instance resource — wraps an instance handle from the host.
 // --------------------------------------------------------------------
 
 pub struct InstanceRes {
-    rt_guest: Rc<CoreInstance>,
-    handle: u32,
+    inner: cr::Instance,
 }
 
 impl GuestInstance for InstanceRes {
     fn from_component(
-        _runtime: &Runtime,
-        component: export_component_model::ComponentBorrow<'_>,
-        caps: Vec<Capability>,
+        _rt: &PortableRuntime,
+        component: ComponentBorrow<'_>,
+        caps: Vec<PortableCapability>,
     ) -> Result<export_component_model::Instance, Error> {
-        if !caps.is_empty() {
-            return Err(err(
-                ErrorCategory::Unsupported,
-                "adapter-wasm-cm: capability list not yet wired — Phase 4",
-            ));
-        }
-
-        let cmp: &ComponentRes = component.get();
-        let rt_guest = cmp.rt_guest.clone();
-
-        let err_ptr = wasmcm_alloc(&rt_guest, ERR_SLOT_BYTES, ERR_SLOT_ALIGN)?;
-        let result = rt_guest.invoke(
-            abi::INSTANTIATE_V2,
-            &[Value::VI32(cmp.handle as i32), Value::VI32(err_ptr as i32)],
-        );
-
-        let handle = match result {
-            Ok(v) => match v.as_slice() {
-                [Value::VI32(h)] => *h as u32,
-                other => {
-                    wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-                    return Err(internal(format!(
-                        "wasmcm_instantiate_v2 unexpected shape: {other:?}"
-                    )));
-                }
-            },
-            Err(e) => {
-                wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-                return Err(err(
-                    e.category,
-                    format!("wasmcm_instantiate_v2 trap: {}", e.message),
-                ));
-            }
-        };
-
-        if handle == 0 {
-            let tag = read_err_tag(&rt_guest, err_ptr);
-            wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-            return Err(invalid(format!(
-                "wasmcm_instantiate_v2 failed with errTag={tag}"
-            )));
-        }
-        wasmcm_free(&rt_guest, err_ptr, ERR_SLOT_BYTES);
-
-        Ok(export_component_model::Instance::new(InstanceRes {
-            rt_guest,
-            handle,
-        }))
+        let cr_caps: Vec<cr::Capability> = caps.into_iter().map(portable_cap_to_cr).collect();
+        let component: &ComponentRes = component.get();
+        let i = cr::instantiate(&component.inner, &cr_caps).map_err(ce_error_to_portable)?;
+        Ok(export_component_model::Instance::new(InstanceRes { inner: i }))
     }
 
-    fn invoke(&self, export_name: String, args: Vec<Value>) -> Result<Vec<Value>, Error> {
-        let name_bytes = export_name.as_bytes();
-        let name_len = name_bytes.len() as u32;
-        let err_ptr = wasmcm_alloc(&self.rt_guest, ERR_SLOT_BYTES, ERR_SLOT_ALIGN)?;
-        let name_ptr = wasmcm_alloc(&self.rt_guest, name_len, BYTE_BUF_ALIGN)?;
-
-        let name_written = self
-            .rt_guest
-            .write_memory(name_ptr, name_bytes)
-            .map_err(|e| err(e.category, format!("write export name: {}", e.message)));
-        if let Err(e) = name_written {
-            wasmcm_free(&self.rt_guest, name_ptr, name_len);
-            wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-            return Err(e);
-        }
-
-        let (args_ptr, args_len) = match marshal::encode_args(&self.rt_guest, &args) {
-            Ok(t) => t,
-            Err(e) => {
-                wasmcm_free(&self.rt_guest, name_ptr, name_len);
-                wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-                return Err(e);
-            }
-        };
-
-        // wasmcm_call_export_v2(instance, name_ptr, name_len,
-        //   arg_frame_ptr, arg_frame_len, out_err_ptr) -> u32 (result frame ptr)
-        let call_result = self.rt_guest.invoke(
-            abi::CALL_EXPORT_V2,
-            &[
-                Value::VI32(self.handle as i32),
-                Value::VI32(name_ptr as i32),
-                Value::VI32(name_len as i32),
-                Value::VI32(args_ptr as i32),
-                Value::VI32(args_len as i32),
-                Value::VI32(err_ptr as i32),
-            ],
-        );
-
-        wasmcm_free(&self.rt_guest, name_ptr, name_len);
-        if args_len > 0 {
-            wasmcm_free(&self.rt_guest, args_ptr, args_len);
-        }
-
-        match call_result {
-            Ok(v) => {
-                let result_frame_ptr = match v.as_slice() {
-                    [Value::VI32(p)] => *p as u32,
-                    other => {
-                        wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-                        return Err(internal(format!(
-                            "wasmcm_call_export_v2 unexpected return shape: {other:?}"
-                        )));
-                    }
-                };
-                let tag = read_err_tag(&self.rt_guest, err_ptr);
-                wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-                // ptr == 0 && tag != 0 → error. ptr == 0 && tag == 0 → no results.
-                // ptr != 0 → success with results (frame at ptr, self-freed by decode).
-                if tag != 0 {
-                    if result_frame_ptr != 0 {
-                        // Defensive: free the frame even though the doc says
-                        // it shouldn't exist alongside an error.
-                        let _ = marshal::decode_results(&self.rt_guest, result_frame_ptr);
-                    }
-                    return Err(invalid(format!(
-                        "wasmcm_call_export_v2 failed with errTag={tag}"
-                    )));
-                }
-                marshal::decode_results(&self.rt_guest, result_frame_ptr)
-            }
-            Err(e) => {
-                wasmcm_free(&self.rt_guest, err_ptr, ERR_SLOT_BYTES);
-                Err(err(
-                    e.category,
-                    format!("wasmcm_call_export_v2 trap: {}", e.message),
-                ))
-            }
-        }
+    fn invoke(&self, export_name: String, args: Vec<PortableValue>) -> Result<Vec<PortableValue>, Error> {
+        let cr_args: Vec<cr::Value> = args.into_iter().map(portable_val_to_cr).collect();
+        let results = cr::invoke(&self.inner, &export_name, &cr_args).map_err(ce_error_to_portable)?;
+        Ok(results.into_iter().map(cr_val_to_portable).collect())
     }
 }
 

@@ -3,6 +3,16 @@ members = [
     "crates/*",
     "examples/*",
 ]
+exclude = [
+    # Stale dirs — Cargo.toml deleted in in-flight refactors, artifacts
+    # (bindings.rs / src/) linger on disk. Excluded here to unblock
+    # `cargo` metadata loading. Remove entry when the dir is either
+    # restored (add Cargo.toml back) or fully cleaned up.
+    "crates/compose-dynlink-adapter",
+    "crates/controller-allow-all",
+    "examples/guest-demo-embedder-info",
+    "examples/guest-demo-seed",
+]
 
 [package]
 name = "wasmos-runtime"

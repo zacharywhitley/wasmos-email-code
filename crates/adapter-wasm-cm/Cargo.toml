@@ -19,3 +19,4 @@ path = "wit"
 [package.metadata.component.target.dependencies]
 "wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
 "tegmentum:common" = { path = "wit/deps/tegmentum-common" }
+"wasmcm:host" = { path = "wit/deps/wasmcm-host" }
