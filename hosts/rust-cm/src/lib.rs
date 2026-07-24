@@ -31,6 +31,7 @@ use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Caller, Val};
 
 pub mod component_runtime;
+pub mod embedder;
 pub mod guest_dispatch;
 pub mod resources;
 
