@@ -119,34 +119,43 @@ public final class WasmcmEmbedderRuntime implements EmbedderRuntime, AutoCloseab
 
   @Override
   public String runtimeInstanceIntrospect(long handle) {
-    // TODO(bindgen 2.x): the bindgen-2.0 dispatch reaches this method
-    // cleanly, but WasmcmRuntimeGuestLoader has no per-instance export
-    // that hands back a JSON WIT dump. Wiring this requires either
-    // stashing the component bytes on the RuntimeInstance handle and
-    // shelling out to `wasmcm inspect --wit --format=json`, or (better)
-    // adding a runtime-guest export whose Rust body walks the instance's
-    // component-info table and emits the JSON. Marker deliberately left
-    // in place until one of those lands — the failure mode is a loud
-    // exception, not silent truncation.
-    throw new UnsupportedOperationException(
-        "wasmos:host/embedder RuntimeInstance.introspect: bindgen 2.0 dispatches through the "
-            + "SPI cleanly, but WasmcmRuntimeGuestLoader does not yet expose an introspection "
-            + "export addressable from an instance handle. Follow-on work tracked as "
-            + "TODO(bindgen 2.x) in WasmcmEmbedderRuntime.");
+    // Delegates to the per-instance `wasmcm_instance_introspect` guest
+    // export the runtime-guest publishes as of the `bindgen 2.x`
+    // follow-on. The Rust side reuses the same `Arc<Component>` it
+    // stashed at instantiate time and pipes the JSON through
+    // `wasmcm_tools_core::component_json::emit_json` — byte-identical
+    // to `wasmcm inspect --wit --format=json` on the native CLI.
+    try {
+      return loader.instanceIntrospect(handle);
+    } catch (RuntimeException e) {
+      // Wrap for symmetry with the other dispatch methods here: the
+      // WIT surface has no `result<string, error>` return, so the
+      // established convention (see the class-level Javadoc) is to
+      // let a runtime exception propagate.
+      throw e;
+    }
   }
 
   @Override
   public WitResult<Void, Error> runtimeInstanceVerifyWorld(long handle, String expectedWit) {
-    // TODO(bindgen 2.x): same shape as runtimeInstanceIntrospect above.
-    // WasmcmRuntimeGuestLoader.introspectAndVerify is a static path that
-    // takes component bytes, not an instance handle; wiring per-instance
-    // verify requires the same "carry bytes through instance" or "guest-
-    // side verify export" change described above.
-    return WitResult.err(
-        new Error(
-            ErrorCode.OTHER,
-            "wasmos:host/embedder RuntimeInstance.verifyWorld: bindgen 2.0 dispatches through "
-                + "the SPI cleanly, but the JVM-lane provider has no per-instance verify path yet"));
+    // Delegates to `wasmcm_instance_verify_world`, which routes through
+    // `wasmcm_tools_core::validate_against::compare_world` — the same
+    // subtype walker `wasmcm validate --against` uses natively. A
+    // structural mismatch returns a non-null diagnostic; we surface it
+    // as `error-code::wit-mismatch` per the WIT declaration. Any other
+    // guest-side failure (unknown handle, unparseable WIT) surfaces
+    // as an IllegalStateException we map back onto the error record.
+    try {
+      String diagnostic = loader.instanceVerifyWorld(handle, expectedWit);
+      if (diagnostic == null) {
+        return WitResult.ok(null);
+      }
+      return WitResult.err(new Error(ErrorCode.WIT_MISMATCH, diagnostic));
+    } catch (IllegalStateException e) {
+      return WitResult.err(new Error(mapGuestErrorCode(e.getMessage()), e.getMessage()));
+    } catch (RuntimeException e) {
+      return WitResult.err(new Error(ErrorCode.OTHER, String.valueOf(e.getMessage())));
+    }
   }
 
   @Override
