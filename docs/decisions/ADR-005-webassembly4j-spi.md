@@ -86,7 +86,7 @@ RESULT, TUPLE, RESOURCE. `WitTypeKind`
 structural modelling for all 10 categories with size-in-bytes and
 compatibility checks.
 
-**Resources are the caveat.** `ModernCodeGenerator.generateResource`
+**Resources are the caveat** (bindgen 1.x). `ModernCodeGenerator.generateResource`
 (`webassembly4j-bindgen/…/generator/ModernCodeGenerator.java:191-233`)
 emits an `AutoCloseable` class with an opaque `long handle` field —
 but no constructor methods, no instance methods, no own/borrow
@@ -103,6 +103,33 @@ WITs that expose resource-shaped Java surfaces (e.g. `wasi:filesystem`
 descriptors used as own/borrow rather than via
 `read-via-stream`-style factory calls) this would need a bindgen
 enhancement.
+
+**Update (2026-07-23) — bindgen 2.0 landed.** The caveat above is now
+**substantially closed**. Invoked with `--runtime-provider <NAME>`,
+the generator emits a `<NAME>` runtime-provider SPI interface plus a
+`<NAME>Registry` carrier, and rewrites every resource method body
+(constructor factory, static, instance, and `close()`) to dispatch
+through the registry. Design writeup:
+`~/git/webassembly4j/webassembly4j-bindgen/docs/design-2.0.md`;
+implementation:
+`ai.tegmentum.webassembly4j.bindgen.generator.RuntimeProviderCodeGenerator`.
+`wasmos-embedder-generated` regenerated with real, dispatching
+bodies; wasi-p2-rs's `WasmosEmbedderConnector` shrunk from 392 LOC of
+hand-written glue to ~160 LOC of boot shim + a ~250 LOC
+`WasmcmEmbedderRuntime` SPI impl (the "one per embedder" leg of
+ADR-006). The residue explicitly not closed by bindgen 2.0:
+
+- **Own/borrow lifecycle beyond `close()`.** The generated Java
+  surface still doesn't distinguish `own<T>` from `borrow<T>` in
+  method signatures (both compile to the same Java type). A future
+  bindgen 2.x bump would add the distinction if a WIT world exercises
+  it meaningfully.
+- **Per-instance `introspect` / `verify-world`.** The SPI dispatches
+  reach the JVM provider cleanly, but `WasmcmRuntimeGuestLoader` has
+  no runtime-guest export addressable from an instance handle that
+  would service them. `WasmcmEmbedderRuntime` reports failure with a
+  specific `TODO(bindgen 2.x)`-marked message. The gap is at the
+  runtime guest, not at bindgen.
 
 ### Version + Maven story
 
@@ -262,10 +289,12 @@ reach through it.
 
 ## Deferred
 
-- **Bindgen resource-generation completeness.** Own/borrow
-  lifecycle, constructor/method emission, `resource.drop`
-  dispatch. Needed when a wasi WIT with resource-shaped Java
-  surface enters play. Contribute upstream to
+- **Bindgen resource-generation completeness.** Constructor / method
+  emission and `resource.drop` dispatch are now covered by
+  bindgen 2.0 (see the Update note above). **Own/borrow lifecycle
+  beyond `close()`** remains deferred — needed when a wasi WIT with
+  resource-shaped Java surface enters play with meaningful own/borrow
+  semantics. Contribute upstream to
   `~/git/webassembly4j/webassembly4j-bindgen/` when that lands.
 - **Multi-engine sandwich stories.** The whole point of adopting
   the SPI is that swapping to `wasmtime4j-provider` or

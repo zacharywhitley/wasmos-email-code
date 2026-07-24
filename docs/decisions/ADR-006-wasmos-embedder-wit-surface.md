@@ -1,6 +1,7 @@
 # ADR-006 — `wasmos:host/embedder` WIT Surface
 
-- Status: **Proposed** (architectural framework)
+- Status: **Proposed** (architectural framework) — **JVM lane
+  proof-of-shape landed 2026-07-23 with webassembly4j-bindgen 2.0**
 - Date: 2026-07-23
 - Depends on: [ADR-001](ADR-001-portable-component-runtime.md),
   [ADR-002](ADR-002-core-engine-boundary.md),
@@ -300,3 +301,39 @@ a specific to-do against a general framework, not a JVM-only issue.
 - Migration ordering: which embedder proves the shape first (Java
   via ADR-005 is the concrete candidate; the Rust CLI is a
   smaller-blast-radius alternative).
+
+## Landed
+
+**2026-07-23 — webassembly4j-bindgen 2.0 lands the JVM lane's
+proof-of-shape.** With `--runtime-provider EmbedderRuntime`, the
+generator emits an `EmbedderRuntime` SPI interface plus an
+`EmbedderRuntimeRegistry` carrier alongside the existing
+`RuntimeInstance` / `HostProvider` / `EmbedderCallbacks` /
+`ImportSatisfaction` / `Error` / `ErrorCode` classes. Resource method
+bodies dispatch through the registry (instead of throwing
+`UnsupportedOperationException`). Design writeup:
+`~/git/webassembly4j/webassembly4j-bindgen/docs/design-2.0.md`.
+
+Consequences for the tree:
+
+- `~/git/webassembly4j/wasmos-embedder-generated/` regenerated with
+  bindgen 2.0 — 8 files (was 6), all with working bodies.
+- `~/git/wasi-p2-rs/adapters/endive/`:
+  - `WasmosEmbedderConnector` shrunk from 392 LOC of hand-written
+    plumbing to ~160 LOC of pure boot shim.
+  - New `WasmcmEmbedderRuntime` (~250 LOC) is the SPI impl — the
+    "one per embedder" leg of this ADR. Every future runtime
+    capability lands here as one method plus a WIT-world entry.
+  - All six `TODO(ADR-006 bindgen 2.0)` markers on the old connector
+    close. Remaining functionality gaps (`introspect`, `verify-world`
+    from an instance handle) become `TODO(bindgen 2.x)` markers
+    inside `WasmcmEmbedderRuntime`, gated on runtime-guest surface
+    additions rather than bindgen enhancements.
+- ADR-005's `ModernCodeGenerator` caveat is substantially closed; see
+  the update note there.
+- Load-bearing regression `WasmcmFullSandwichTest.sandwichSketch`
+  stays green (9 passed / 0 failed).
+
+The Rust CLI / Node / Python bindgen tools remain future work; the
+Java lane proves the shape (registry + SPI + generated dispatch) that
+they'll each mirror in their language idiom.
