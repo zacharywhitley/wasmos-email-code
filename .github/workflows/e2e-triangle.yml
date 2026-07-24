@@ -22,9 +22,12 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_NET_RETRY: 3
 
+# Private-repo minute-burn gate. See the identical comment in
+# ci.yml — same mechanic, same rationale.
 jobs:
   triangle:
     name: triangle (wasmos + wasmbrowsers + wasmworkers)
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

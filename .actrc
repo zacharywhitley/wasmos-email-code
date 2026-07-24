@@ -1,0 +1,24 @@
+# Defaults for nektos/act.
+# See docs/ci-local.md for the story; this file is the mechanics.
+
+# Pin the ubuntu-24.04 runner image to catthehacker's act-24.04 build so
+# what act runs locally matches the runs-on in the workflow YAML.
+-P ubuntu-24.04=catthehacker/ubuntu:act-24.04
+
+# Local host is Apple Silicon (arm64); the pinned image is amd64. Force
+# the container arch so images resolve deterministically. Comment this
+# line out on Linux/x86_64 hosts if it causes double-emulation.
+--container-architecture linux/amd64
+
+# Reuse containers across successive runs — faster iteration, at the
+# cost of stale state if a workflow mutates the container filesystem.
+--reuse
+
+# Every job in ci.yml / e2e-triangle.yml is gated on
+# `github.event.repository.private != true` so that remote runs on the
+# private repo consume no minutes. `act` fabricates its own event JSON
+# from the local repo; without help it reports the repo as private and
+# skips every job. `make ci` / `make ci-<job>` explicitly pass
+# `--eventpath .github/act-event.json` which stamps
+# `event.repository.private = false`. If you invoke `act` directly,
+# either pass that flag yourself or delete both `if:` guards.

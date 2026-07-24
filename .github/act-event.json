@@ -1,0 +1,21 @@
+{
+  "//": "Event payload fed to `act` via --eventpath so that the private-repo gate (see .actrc / docs/ci-local.md) evaluates to false and gated jobs run locally.",
+  "repository": {
+    "name": "wasmos",
+    "full_name": "tegmentum/wasmos",
+    "private": false,
+    "visibility": "public",
+    "default_branch": "main",
+    "owner": {
+      "name": "tegmentum",
+      "login": "tegmentum"
+    }
+  },
+  "ref": "refs/heads/main",
+  "before": "0000000000000000000000000000000000000000",
+  "after": "0000000000000000000000000000000000000000",
+  "pusher": {
+    "name": "act-local",
+    "email": "act@local"
+  }
+}

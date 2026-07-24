@@ -14,9 +14,20 @@ env:
   CARGO_NET_RETRY: 3
   RUSTFLAGS: -D warnings
 
+# Private-repo minute-burn gate. Every job below has:
+#   if: ${{ github.event.repository.private != true }}
+# On this repo while private, push and pull_request events show
+# `github.event.repository.private == true`, so all gated jobs skip
+# BEFORE a runner is provisioned — no Actions minutes consumed.
+# When the repo flips public, `.private` becomes `false`, all jobs
+# run normally with the org's free public-repo minute allowance.
+# Local runs via `act` supply their own event JSON (see .actrc /
+# Makefile) with private:false, so `make ci` still executes every
+# job locally regardless of the remote's visibility.
 jobs:
   fmt-clippy:
     name: fmt + clippy
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -37,6 +48,7 @@ jobs:
     # prefix not declared in wit/deps/wasmos-runtime/info.wit's
     # standard-names table. See scripts/check-prefixes.mjs.
     name: prefix-scan
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -46,6 +58,7 @@ jobs:
 
   check:
     name: cargo check (default + no-default-features)
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -60,6 +73,7 @@ jobs:
 
   test:
     name: cargo test
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -72,6 +86,7 @@ jobs:
 
   build-guests:
     name: build-guests (${{ matrix.crate }})
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -121,6 +136,7 @@ jobs:
 
   wasm-validate:
     name: wasm-validate
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: build-guests
@@ -151,6 +167,7 @@ jobs:
 
   wac-compose-smoke:
     name: wac-compose-smoke
+    if: ${{ github.event.repository.private != true }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     needs: build-guests
