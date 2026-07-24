@@ -388,6 +388,23 @@ pub struct HostState {
     /// linker.
     #[cfg(feature = "wamr")]
     pub wamr: host_wamr::HostState,
+    /// wasmtime Engine — required when the embedder wires wasmcm-host
+    /// caps ([`caps::wasmcm_host`] / [`caps::wasmcm_component_runtime`]).
+    /// Populated via [`HostState::with_engine`]; None otherwise.
+    pub wasmcm_engine: Option<wasmtime::Engine>,
+    /// Persistent runtime-guest handle, cloned into every
+    /// `CoreEngineHostView` produced by the `wasmcm:host/component-runtime`
+    /// linker registration. Populated via [`HostState::with_runtime_guest`].
+    pub wasmcm_runtime_guest: Option<wasmcm_cm_host::component_runtime::RuntimeGuest>,
+    /// Ambient dispatcher registry shared with the wasmcm:host/core-engine
+    /// linker. Populated when the embedder wires [`caps::wasmcm_host`];
+    /// enables function-binding imports on `core-engine.instantiate`.
+    pub wasmcm_dispatchers: Option<wasmcm_cm_host::DispatcherRegistry>,
+    /// Dedicated ResourceTable for wasmcm-host resources (Module, Instance,
+    /// Function, Memory, Table, Global, GuestDispatch, Component). Kept
+    /// separate from the other tables so borrow-check works when a
+    /// wasmcm-host op runs alongside other host ops.
+    pub wasmcm_table: ResourceTable,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -508,7 +525,41 @@ impl HostState {
             grants: GrantsCtx::default(),
             #[cfg(feature = "wamr")]
             wamr: host_wamr::HostState::new(),
+            wasmcm_engine: None,
+            wasmcm_runtime_guest: None,
+            wasmcm_dispatchers: None,
+            wasmcm_table: ResourceTable::new(),
         }
+    }
+
+    /// Attach a wasmtime Engine so the wasmcm-host linker registrations
+    /// have something to compile against. Required before
+    /// [`caps::wasmcm_host`] / [`caps::wasmcm_component_runtime`] work.
+    pub fn with_engine(mut self, engine: wasmtime::Engine) -> Self {
+        self.wasmcm_engine = Some(engine);
+        self
+    }
+
+    /// Build a persistent runtime-guest handle from raw bytes and stash it
+    /// so `caps::wasmcm_component_runtime` can hand it out to its
+    /// `component-runtime` view. Bytes are typically loaded via
+    /// [`load_runtime_guest_bytes`] which respects the
+    /// `WASMCM_RUNTIME_GUEST_WASM` env var.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced while instantiating runtime-guest.
+    pub fn with_runtime_guest_bytes(mut self, bytes: &[u8]) -> wasmtime::Result<Self> {
+        let rg = wasmcm_cm_host::component_runtime::RuntimeGuest::new(bytes)?;
+        self.wasmcm_runtime_guest = Some(rg);
+        Ok(self)
+    }
+
+    /// Install a persistent dispatcher registry so `caps::wasmcm_host` can
+    /// route function-binding imports through it. Optional — omit if you
+    /// only need memory/table/global bindings.
+    pub fn with_dispatcher_registry(mut self) -> Self {
+        self.wasmcm_dispatchers = Some(wasmcm_cm_host::new_dispatcher_registry());
+        self
     }
 
     /// Populate the one-shot bootstrap surface with a preconfigured ctx.
@@ -848,6 +899,76 @@ pub mod caps {
     pub fn wamr(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
         host_wamr::add_to_linker::<HostState>(l, |s: &mut HostState| &mut s.wamr)
             .map_err(|e| wasmtime::Error::msg(format!("host:wamr add_to_linker: {e}")))
+    }
+
+    /// Wire the `wasmcm:host/core-engine` linker imports. Requires
+    /// [`HostState::with_engine`] to have been called; otherwise the impl
+    /// panics on first use. Function-binding imports work when
+    /// [`HostState::with_dispatcher_registry`] is also set.
+    ///
+    /// # Errors
+    /// Any wasmtime error surfaced during linker registration.
+    pub fn wasmcm_host(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
+        wasmcm_cm_host::add_to_linker::<HostState>(l)
+    }
+
+    /// Wire the `wasmcm:host/component-runtime` linker imports.
+    /// Requires [`HostState::with_engine`] AND
+    /// [`HostState::with_runtime_guest_bytes`] to have been called;
+    /// otherwise the impl returns Unsupported on every op.
+    ///
+    /// # Errors
+    /// Any wasmtime error surfaced during linker registration.
+    pub fn wasmcm_component_runtime(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
+        wasmcm_cm_host::add_component_runtime_to_linker::<HostState>(l)
+    }
+}
+
+/// Locate runtime-guest.wasm on disk.
+///
+/// Honors `WASMCM_RUNTIME_GUEST_WASM` when set; otherwise falls back to the
+/// sibling wasm-cm workspace at `../wasm-cm/target/wasm32-unknown-unknown/
+/// release/wasmcm_runtime_guest.wasm`. Returns an error if the file
+/// doesn't exist so callers get a clear message instead of a wasmtime
+/// binary-format error later.
+pub fn load_runtime_guest_bytes() -> std::io::Result<Vec<u8>> {
+    let path = std::env::var_os("WASMCM_RUNTIME_GUEST_WASM")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            let mut p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            p.push("../wasm-cm/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm");
+            p
+        });
+    std::fs::read(&path).map_err(|e| {
+        std::io::Error::new(
+            e.kind(),
+            format!(
+                "wasmcm_runtime_guest.wasm not found at {}: {e}. \
+                 Build it via: cd ../wasm-cm && cargo build -p wasmcm-runtime-guest --target wasm32-unknown-unknown --release. \
+                 Or set WASMCM_RUNTIME_GUEST_WASM to an explicit path.",
+                path.display()
+            ),
+        )
+    })
+}
+
+impl wasmcm_cm_host::CoreEngineView for HostState {
+    fn engine(&self) -> &wasmtime::Engine {
+        self.wasmcm_engine
+            .as_ref()
+            .expect("HostState::wasmcm_engine unset — call HostState::with_engine(engine) before wiring wasmcm-host caps")
+    }
+
+    fn table(&mut self) -> &mut ResourceTable {
+        &mut self.wasmcm_table
+    }
+
+    fn dispatcher_registry(&self) -> Option<wasmcm_cm_host::DispatcherRegistry> {
+        self.wasmcm_dispatchers.clone()
+    }
+
+    fn runtime_guest(&self) -> Option<wasmcm_cm_host::component_runtime::RuntimeGuest> {
+        self.wasmcm_runtime_guest.clone()
     }
 }
 
