@@ -1,6 +1,60 @@
 import { createPrimitives, KNOWN_HOST_IMPORTS } from "./primitives.mjs";
 import { defaultCapabilities } from "./capabilities.mjs";
 
+// (func (export "f") (param i32) (result i32) local.get 0)
+const I32_TO_I32_IDENTITY_MODULE = new WebAssembly.Module(new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,        // magic + version
+    1, 6, 1, 96, 1, 127, 1, 127,        // type: (i32) -> i32
+    3, 2, 1, 0,                          // func 0 uses type 0
+    7, 5, 1, 1, 102, 0, 0,               // export "f" func 0
+    10, 6, 1, 4, 0, 32, 0, 11,           // code: local.get 0; end
+]));
+
+// (func (export "f") (param i32))
+const I32_TO_VOID_MODULE = new WebAssembly.Module(new Uint8Array([
+    0, 97, 115, 109, 1, 0, 0, 0,
+    1, 5, 1, 96, 1, 127, 0,              // type: (i32) -> ()
+    3, 2, 1, 0,
+    7, 5, 1, 1, 102, 0, 0,
+    10, 4, 1, 2, 0, 11,                  // code: end
+]));
+
+// A typed-signature JS callable built by exporting a JS-imported func
+// from a tiny wasm module whose export has the target signature.
+// WebAssembly.Function type-reflection API isn't in stock Node ("not a
+// constructor" on Node 26); this pattern gets the same typed-callable
+// behavior via a two-module dance.
+function makeTypedI32ToI32(jsFn) {
+    // (module (import "i" "f" (func (param i32) (result i32))) (func (export "f") (param i32) (result i32) local.get 0 call 0))
+    const trampoline = new WebAssembly.Module(new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 6, 1, 96, 1, 127, 1, 127,             // type: (i32) -> i32
+        2, 7, 1, 1, 105, 1, 102, 0, 0,           // import "i" "f" type 0
+        3, 2, 1, 0,                              // func 1 type 0
+        7, 5, 1, 1, 102, 0, 1,                   // export "f" func 1
+        10, 8, 1, 6, 0, 32, 0, 16, 0, 11,        // code: local.get 0; call 0; end
+    ]));
+    const inst = new WebAssembly.Instance(trampoline, { i: { f: jsFn } });
+    return inst.exports.f;
+}
+
+function makeTypedI32ToVoid(jsFn) {
+    // (module (import "i" "f" (func (param i32))) (func (export "f") (param i32) local.get 0 call 0))
+    const trampoline = new WebAssembly.Module(new Uint8Array([
+        0, 97, 115, 109, 1, 0, 0, 0,
+        1, 5, 1, 96, 1, 127, 0,                  // type: (i32) -> ()
+        2, 7, 1, 1, 105, 1, 102, 0, 0,           // import "i" "f" type 0
+        3, 2, 1, 0,                              // func 1 type 0
+        7, 5, 1, 1, 102, 0, 1,                   // export "f" func 1
+        10, 8, 1, 6, 0, 32, 0, 16, 0, 11,        // code: local.get 0; call 0; end
+    ]));
+    const inst = new WebAssembly.Instance(trampoline, { i: { f: jsFn } });
+    return inst.exports.f;
+}
+
+// Pre-built noop for [resource-borrow-drop] (never needs backing state).
+const I32_TO_VOID_NOOP = new WebAssembly.Instance(I32_TO_VOID_MODULE).exports.f;
+
 /**
  * Create a wasmcm:host/core-engine shim for a transpile output.
  *
@@ -21,6 +75,20 @@ export function createCoreEngineShim(capabilities, options = {}) {
         providerRegistry: options.providerRegistry ?? null,
     });
 
+    // Per-resource-name i32 handle tables backing the wit-bindgen
+    // resource-lifecycle dispatchers. Keyed by "{module}::{resource-name}".
+    // Handles start at 1 (0 reserved as null/invalid sentinel).
+    const resourceTables = new Map();
+    function resourceTableFor(module, resourceName) {
+        const key = `${module}::${resourceName}`;
+        let t = resourceTables.get(key);
+        if (!t) {
+            t = { slots: [null], free: [] };
+            resourceTables.set(key, t);
+        }
+        return t;
+    }
+
     function linkTo(module) {
         const imports = WebAssembly.Module.imports(module);
         const bag = {};
@@ -37,12 +105,9 @@ export function createCoreEngineShim(capabilities, options = {}) {
             }
             // wit-bindgen synthesizes [export]<iface> and [import]<iface>
             // imports for exported/imported CM resources. Resource-lifecycle
-            // hooks have well-known signatures (per wit-bindgen convention);
-            // provide typed WebAssembly.Function stubs so call_indirect
-            // through the guest's function table type-checks. Non-lifecycle
-            // hooks get a panic-trap stub — invoked only if the host actually
-            // drives a component-model call through the guest, which the
-            // runtime-guest driving path does not.
+            // hooks get real handle-tracking dispatchers so runtime-guest's
+            // internal state tracking sees genuine create/read/drop, not
+            // no-ops that would confuse its bookkeeping.
             if (imp.module.startsWith("[export]") || imp.module.startsWith("[import]")) {
                 if (!bag[imp.module]) bag[imp.module] = {};
                 bag[imp.module][imp.name] = witBindgenStub(imp.module, imp.name);
@@ -53,16 +118,45 @@ export function createCoreEngineShim(capabilities, options = {}) {
     }
 
     function witBindgenStub(moduleName, fnName) {
-        // Resource-lifecycle hooks (wit-bindgen 0.36 convention).
-        // Signatures are stable + spec-defined; typed wasm exports let
-        // call_indirect through the guest's function table succeed.
-        // WebAssembly.Function (type-reflection API) isn't in stock Node,
-        // so we create the typed funcs by exporting them from tiny wasm
-        // modules — the export gets the exact declared type we need.
-        if (fnName.startsWith("[resource-new]") || fnName.startsWith("[resource-rep]")) {
-            return I32_TO_I32_IDENTITY;
+        const NEW_PREFIX = "[resource-new]";
+        const REP_PREFIX = "[resource-rep]";
+        const DROP_PREFIX = "[resource-drop]";
+        const BORROW_DROP_PREFIX = "[resource-borrow-drop]";
+        if (fnName.startsWith(NEW_PREFIX)) {
+            const resource = fnName.slice(NEW_PREFIX.length);
+            const table = resourceTableFor(moduleName, resource);
+            return makeTypedI32ToI32((rep) => {
+                let slot;
+                if (table.free.length > 0) {
+                    slot = table.free.pop();
+                    table.slots[slot] = rep;
+                } else {
+                    slot = table.slots.length;
+                    table.slots.push(rep);
+                }
+                return slot;
+            });
         }
-        if (fnName.startsWith("[resource-drop]") || fnName.startsWith("[resource-borrow-drop]")) {
+        if (fnName.startsWith(REP_PREFIX)) {
+            const resource = fnName.slice(REP_PREFIX.length);
+            const table = resourceTableFor(moduleName, resource);
+            return makeTypedI32ToI32((handle) => {
+                if (handle < 1 || handle >= table.slots.length) return 0;
+                const rep = table.slots[handle];
+                return rep === null ? 0 : rep;
+            });
+        }
+        if (fnName.startsWith(DROP_PREFIX)) {
+            const resource = fnName.slice(DROP_PREFIX.length);
+            const table = resourceTableFor(moduleName, resource);
+            return makeTypedI32ToVoid((handle) => {
+                if (handle < 1 || handle >= table.slots.length) return;
+                if (table.slots[handle] === null) return;
+                table.slots[handle] = null;
+                table.free.push(handle);
+            });
+        }
+        if (fnName.startsWith(BORROW_DROP_PREFIX)) {
             return I32_TO_VOID_NOOP;
         }
         return () => {
@@ -71,28 +165,6 @@ export function createCoreEngineShim(capabilities, options = {}) {
             );
         };
     }
-
-    // (func (export "f") (param i32) (result i32) local.get 0)
-    const I32_TO_I32_IDENTITY = new WebAssembly.Instance(
-        new WebAssembly.Module(new Uint8Array([
-            0, 97, 115, 109, 1, 0, 0, 0,        // magic + version
-            1, 6, 1, 96, 1, 127, 1, 127,        // type: (i32) -> i32
-            3, 2, 1, 0,                          // func 0 uses type 0
-            7, 5, 1, 1, 102, 0, 0,               // export "f" func 0
-            10, 6, 1, 4, 0, 32, 0, 11,           // code: local.get 0; end
-        ])),
-    ).exports.f;
-
-    // (func (export "f") (param i32))
-    const I32_TO_VOID_NOOP = new WebAssembly.Instance(
-        new WebAssembly.Module(new Uint8Array([
-            0, 97, 115, 109, 1, 0, 0, 0,
-            1, 5, 1, 96, 1, 127, 0,              // type: (i32) -> ()
-            3, 2, 1, 0,
-            7, 5, 1, 1, 102, 0, 0,
-            10, 4, 1, 2, 0, 11,                  // code: end
-        ])),
-    ).exports.f;
 
     function attach(instance) {
         memoryBox.memory = instance.exports.memory ?? null;
