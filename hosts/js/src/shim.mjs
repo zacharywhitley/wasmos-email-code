@@ -36,10 +36,13 @@ export function createCoreEngineShim(capabilities, options = {}) {
                 continue;
             }
             // wit-bindgen synthesizes [export]<iface> and [import]<iface>
-            // imports for exported/imported CM resources. On the raw-wasm
-            // linker path they get panic-trap stubs — invoked only if the
-            // host actually drives a component-model call through the
-            // guest, which the runtime-guest driving path does not.
+            // imports for exported/imported CM resources. Resource-lifecycle
+            // hooks have well-known signatures (per wit-bindgen convention);
+            // provide typed WebAssembly.Function stubs so call_indirect
+            // through the guest's function table type-checks. Non-lifecycle
+            // hooks get a panic-trap stub — invoked only if the host actually
+            // drives a component-model call through the guest, which the
+            // runtime-guest driving path does not.
             if (imp.module.startsWith("[export]") || imp.module.startsWith("[import]")) {
                 if (!bag[imp.module]) bag[imp.module] = {};
                 bag[imp.module][imp.name] = witBindgenStub(imp.module, imp.name);
@@ -50,12 +53,46 @@ export function createCoreEngineShim(capabilities, options = {}) {
     }
 
     function witBindgenStub(moduleName, fnName) {
+        // Resource-lifecycle hooks (wit-bindgen 0.36 convention).
+        // Signatures are stable + spec-defined; typed wasm exports let
+        // call_indirect through the guest's function table succeed.
+        // WebAssembly.Function (type-reflection API) isn't in stock Node,
+        // so we create the typed funcs by exporting them from tiny wasm
+        // modules — the export gets the exact declared type we need.
+        if (fnName.startsWith("[resource-new]") || fnName.startsWith("[resource-rep]")) {
+            return I32_TO_I32_IDENTITY;
+        }
+        if (fnName.startsWith("[resource-drop]") || fnName.startsWith("[resource-borrow-drop]")) {
+            return I32_TO_VOID_NOOP;
+        }
         return () => {
             throw new Error(
                 `wasmcm-host-shim: wit-bindgen synthetic import '${moduleName} ${fnName}' invoked — this path requires component-model composition, not raw-wasm driving`,
             );
         };
     }
+
+    // (func (export "f") (param i32) (result i32) local.get 0)
+    const I32_TO_I32_IDENTITY = new WebAssembly.Instance(
+        new WebAssembly.Module(new Uint8Array([
+            0, 97, 115, 109, 1, 0, 0, 0,        // magic + version
+            1, 6, 1, 96, 1, 127, 1, 127,        // type: (i32) -> i32
+            3, 2, 1, 0,                          // func 0 uses type 0
+            7, 5, 1, 1, 102, 0, 0,               // export "f" func 0
+            10, 6, 1, 4, 0, 32, 0, 11,           // code: local.get 0; end
+        ])),
+    ).exports.f;
+
+    // (func (export "f") (param i32))
+    const I32_TO_VOID_NOOP = new WebAssembly.Instance(
+        new WebAssembly.Module(new Uint8Array([
+            0, 97, 115, 109, 1, 0, 0, 0,
+            1, 5, 1, 96, 1, 127, 0,              // type: (i32) -> ()
+            3, 2, 1, 0,
+            7, 5, 1, 1, 102, 0, 0,
+            10, 4, 1, 2, 0, 11,                  // code: end
+        ])),
+    ).exports.f;
 
     function attach(instance) {
         memoryBox.memory = instance.exports.memory ?? null;
