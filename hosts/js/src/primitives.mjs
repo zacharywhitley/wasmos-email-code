@@ -649,6 +649,30 @@ export function createPrimitives(memoryBox) {
             bytes().set(nameBytes, outPtr + 12);
             return need;
         },
+
+        // Callback-dispatch stubs — mirrors hosts/rust's stub set. MVP
+        // runtime-guest never issues these for parse+instantiate+call
+        // flows on components without guest-supplied host functions.
+        // When guest-dispatch protocol wiring lands, replace with real
+        // callback plumbing.
+        host_create_host_func(_callbackId, _tyPtr, _tyLen, outErrPtr) {
+            if (outErrPtr !== 0) {
+                writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "host_create_host_func");
+            }
+            return 0n;
+        },
+        host_instantiate_with_imports(_moduleHandle, _importsFramePtr, _importsFrameLen, outErrPtr) {
+            if (outErrPtr !== 0) {
+                writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "host_instantiate_with_imports");
+            }
+            return 0n;
+        },
+        wasmcm_host_call(_a, _b, _c, _d, _e, _f, outErrPtr) {
+            if (outErrPtr !== 0) {
+                writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "wasmcm_host_call");
+            }
+            return 0;
+        },
     };
 
     return {
@@ -703,4 +727,7 @@ export const KNOWN_HOST_IMPORTS = new Set([
     "host_module_exports_count",
     "host_module_import_at",
     "host_module_export_at",
+    "host_create_host_func",
+    "host_instantiate_with_imports",
+    "wasmcm_host_call",
 ]);
