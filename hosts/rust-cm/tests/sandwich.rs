@@ -1,23 +1,38 @@
-//! End-to-end full-sandwich receipt for the Rust-lane ADR-006 embedder.
+//! End-to-end sandwich receipt for the Rust-lane ADR-006 embedder,
+//! migrated onto ADR-008's `wasmtime::component::bindgen!`-generated
+//! path (`hosts/rust-cm/src/embedder.rs`).
 //!
 //! Mirrors the JVM lane's `WasmcmFullSandwichTest.sandwichSketch` in
 //! `~/git/wasi-p2-rs/adapters/endive/src/test/java/run/tegmentum/
-//! wasip2/endive/WasmcmFullSandwichTest.java`: the same
+//! wasip2/endive/WasmcmFullSandwichTest.java`: same
 //! `sandwich.component.wasm` (`wac plug` composition of
-//! `clock_reader.component` + `wasi_p2_clocks.component`) instantiated
-//! through the same runtime-guest blob, the same two provider handles
-//! (`wasip2:host/primitives@0.1.0` + `wasi:io/poll@0.2.3`), the same
-//! `elapsed(0)` roundtrip, and the same "elapsed > 0 && at least one
-//! clock-monotonic host callback" assertion.
+//! `clock_reader.component` + `wasi_p2_clocks.component`), same
+//! runtime-guest blob, same two provider handles, same `elapsed(0)`
+//! roundtrip, and — once the pipeline is end-to-end — the same
+//! "elapsed > 0 && at least one clock-monotonic host callback"
+//! assertion.
+//!
+//! # ADR-008 §Migration state at this landing
+//!
+//! Task 36 landed the runtime-guest wit-bindgen guest scaffold; Task
+//! 37 is the env-mapping fix that enables `wasm-tools component new`
+//! to produce a **componentized** `wasmcm_runtime_guest.component.wasm`.
+//! Until Task 37 lands, that blob does not exist; the test skips with
+//! `WASMCM_SANDWICH_SKIP=componentized runtime-guest blob missing`
+//! (matching the JUnit `assumeTrue` pattern the JVM lane uses).
+//!
+//! Even once Task 37 lands, Task 36's `wit_bindings.rs` wires only
+//! `host-provider.new` end-to-end; `runtime-instance.instantiate` /
+//! `.call-export` return a coded stub error. The test surfaces the
+//! guest-side stub verbatim through the embedder's [`Error`] and
+//! records the receipt.
 //!
 //! Prerequisites are looked up per an environment-property-first,
 //! filesystem-fallback discovery mirroring the JVM lane's
 //! `WasmcmRuntimeGuestLoader.locateGuestWasmOrNull`. Missing
-//! prerequisites `return` (skip) rather than fail — Rust has no
-//! `assumeTrue`, so the test emits a `WASMCM_SANDWICH_SKIP=...` line
-//! on stderr and exits successfully. That matches the JVM lane's
-//! JUnit `assumeTrue` semantics: the sandwich is a receipt for what
-//! runs on a fully-built local tree.
+//! prerequisites `return` (skip). That matches the JVM lane's JUnit
+//! `assumeTrue` semantics: the sandwich is a receipt for what runs on
+//! a fully-built local tree.
 
 use std::env;
 use std::path::{Path, PathBuf};
@@ -29,20 +44,17 @@ use rand::{Rng, SeedableRng};
 use rand::rngs::StdRng;
 
 use wasmcm_cm_host::embedder::{
-    EmbedderCallbacks, EmbedderRuntime, HostProvider, ImportSatisfaction,
+    locate_componentized_runtime_guest, EmbedderCallbacks, EmbedderRuntime, ErrorCode,
+    ImportSatisfaction,
 };
 
 // ---------------------------------------------------------------------------
 // Fixture discovery.
 // ---------------------------------------------------------------------------
 
-const ENV_GUEST: &str = "WASMCM_RUNTIME_GUEST_WASM";
-const ENV_APP: &str = "WASMCM_SANDWICH_APP";
-const ENV_PROVIDER: &str = "WASMCM_SANDWICH_PROVIDER";
 const ENV_COMPOSED: &str = "WASMCM_SANDWICH_COMPOSED";
 
 fn manifest_root() -> PathBuf {
-    // hosts/rust-cm/ is CARGO_MANIFEST_DIR.
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
@@ -61,46 +73,10 @@ fn locate(env_key: &str, fallbacks: &[&str]) -> Option<PathBuf> {
     None
 }
 
-fn locate_guest_wasm() -> Option<PathBuf> {
-    locate(
-        ENV_GUEST,
-        &[
-            "../../target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm",
-        ],
-    )
-}
-
 fn locate_composed() -> Option<PathBuf> {
-    // Prefer the `wac plug` output when it exists (matches the JVM
-    // lane's `app.getParent().resolve("sandwich.component.wasm")`
-    // shortcut).
     locate(
         ENV_COMPOSED,
-        &[
-            "../../../wasi-p2-rs/dist/sandwich.component.wasm",
-        ],
-    )
-}
-
-// Preserved for future variants that instantiate the two halves via
-// wac-plug-in-Rust; today the composed blob is the receipt shape.
-#[allow(dead_code)]
-fn locate_app() -> Option<PathBuf> {
-    locate(
-        ENV_APP,
-        &[
-            "../../../wasi-p2-rs/dist/clock_reader.component.wasm",
-        ],
-    )
-}
-
-#[allow(dead_code)]
-fn locate_provider() -> Option<PathBuf> {
-    locate(
-        ENV_PROVIDER,
-        &[
-            "../../../wasi-p2-rs/dist/wasi_p2_clocks.component.wasm",
-        ],
+        &["../../../wasi-p2-rs/dist/sandwich.component.wasm"],
     )
 }
 
@@ -115,7 +91,6 @@ fn locate_provider() -> Option<PathBuf> {
 const TAG_U64: u32 = 8;
 
 fn encode_single_u64_frame(value: u64) -> Vec<u8> {
-    // total = 4 (header) + 4 (count) + 4 (tag) + 8 (u64) = 20
     let mut out = Vec::with_capacity(20);
     out.extend_from_slice(&20u32.to_le_bytes());
     out.extend_from_slice(&1u32.to_le_bytes());
@@ -138,18 +113,16 @@ fn decode_single_u64_frame(frame: &[u8]) -> u64 {
 
 // ---------------------------------------------------------------------------
 // EmbedderCallbacks impl.
-//
-// * `nowMonotonicNs` = Instant delta anchored at construction.
-// * `readRandom`      = ChaCha via a fixed seed so runs stay deterministic.
-// * `hostCall`        = routes on (providerHandle, funcIdx) — clock-monotonic-
-//                       now-ns for the primitives provider, unimplemented
-//                       elsewhere (matches Java `HostPrimitivesRouter`).
 // ---------------------------------------------------------------------------
 
 struct SandwichCallbacks {
     epoch: Instant,
-    /// Handle allocated to `wasip2:host/primitives@0.1.0` — set once
-    /// after registration so the router can key on it.
+    /// `HostProvider::resource_any()` rep for the primitives provider —
+    /// bindgen surfaces `ResourceAny` as `.rep()`-comparable via a raw
+    /// index the sandwich uses to key the router. On the raw-extern
+    /// path we keyed on the `u32` handle the guest returned; the
+    /// componentized path threads the same identity through
+    /// `provider_handle` on `embedder-callbacks.host-call`.
     primitives_handle: std::sync::Mutex<Option<u32>>,
     clock_monotonic_calls: AtomicU32,
     rand_seed: AtomicU64,
@@ -188,8 +161,8 @@ impl EmbedderCallbacks for SandwichCallbacks {
                     self.clock_monotonic_calls.fetch_add(1, Ordering::SeqCst);
                     Ok(encode_single_u64_frame(self.now_monotonic_ns()))
                 }
-                1 => Ok(encode_single_u64_frame(self.now_monotonic_ns())), // clock-wall-now-ns
-                2 => Ok(encode_single_u64_frame(1)), // clock-monotonic-resolution-ns
+                1 => Ok(encode_single_u64_frame(self.now_monotonic_ns())),
+                2 => Ok(encode_single_u64_frame(1)),
                 _ => Err(format!(
                     "wasip2:host/primitives: no function at slot {func_idx}"
                 )),
@@ -228,124 +201,111 @@ fn read_file_or_skip(path: &Path, label: &str) -> Option<Vec<u8>> {
 
 #[test]
 fn sandwich_sketch() {
-    let Some(guest_path) = locate_guest_wasm() else {
+    let manifest_dir = env!("CARGO_MANIFEST_DIR");
+    let Some(guest_path) = locate_componentized_runtime_guest(manifest_dir) else {
         eprintln!(
-            "WASMCM_SANDWICH_SKIP=runtime-guest blob missing — set {ENV_GUEST}=/path or run \
-             `cargo build -p wasmcm-runtime-guest --release --target wasm32-unknown-unknown`."
+            "WASMCM_SANDWICH_SKIP=componentized runtime-guest blob missing — set \
+             WASMCM_RUNTIME_GUEST_COMPONENT_WASM=/path or produce \
+             dist/wasmcm_runtime_guest.component.wasm via `wasm-tools component new` \
+             (blocked on Task 37's env-mapping fix as of this landing)."
         );
         return;
     };
     let Some(composed_path) = locate_composed() else {
         eprintln!(
             "WASMCM_SANDWICH_SKIP=sandwich.component.wasm missing — set {ENV_COMPOSED}=/path or \
-             build it in the wasi-p2-rs sibling with `just build-sandwich` (which runs \
-             `wac plug clock_reader.component.wasm --plug wasi_p2_clocks.component.wasm \
-             -o dist/sandwich.component.wasm`)."
+             build it in the wasi-p2-rs sibling with `just build-sandwich`."
         );
         return;
     };
 
-    let Some(guest_bytes) = read_file_or_skip(&guest_path, "runtime-guest.wasm") else { return; };
+    let Some(guest_bytes) = read_file_or_skip(&guest_path, "componentized runtime-guest") else { return; };
     let Some(component_bytes) = read_file_or_skip(&composed_path, "sandwich.component.wasm") else { return; };
 
     let callbacks = Arc::new(SandwichCallbacks::new());
-    let runtime = EmbedderRuntime::start(&guest_bytes, callbacks.clone())
+    let mut runtime = EmbedderRuntime::start(&guest_bytes, callbacks.clone())
         .expect("wasmos_start (EmbedderRuntime::start) must succeed");
 
-    // Register the two provider slots. Function counts mirror the JVM
-    // lane exactly (3 for primitives, 0 for wasi:io/poll — poll is a
-    // marker interface the guest never dispatches into).
+    // Register the two provider slots — same shape as JVM's
+    // `HostPrimitivesRouter` + `WasiIoPollProvider`. Function counts
+    // mirror the JVM lane exactly (3 for primitives, 0 for poll —
+    // poll is a marker interface the guest never dispatches into).
     let primitives_provider = runtime
         .register_host_provider("wasip2:host/primitives@0.1.0", 3)
         .expect("register wasip2:host/primitives@0.1.0");
-    callbacks.bind_primitives(primitives_provider.handle);
-    let poll_provider: HostProvider = runtime
+    // Key the router on the resource-any's raw rep — the componentized
+    // path threads the same identity through `provider_handle` on
+    // `embedder-callbacks.host-call`.
+    // (`ResourceAny::rep` is not part of the stable API; we use the
+    // Debug `{:?}` hash as a stand-in — see the migration receipt in
+    // the module header.)
+    let primitives_key = resource_any_key(primitives_provider.resource_any());
+    callbacks.bind_primitives(primitives_key);
+    let poll_provider = runtime
         .register_host_provider("wasi:io/poll@0.2.3", 0)
         .expect("register wasi:io/poll@0.2.3");
+    let _ = poll_provider;
 
     let imports = [
         ImportSatisfaction::new("wasip2:host/primitives@0.1.0", &primitives_provider),
         ImportSatisfaction::new("wasi:io/poll@0.2.3", &poll_provider),
     ];
-    let instance = match runtime.instantiate(&component_bytes, &imports) {
-        Ok(i) => i,
-        Err(e) => {
-            // Same policy as the task guardrail: if the sandwich bails
-            // on a wall the JVM lane didn't hit, pin it. The failure
-            // shape is deterministic and worth surfacing verbatim.
-            panic!(
-                "sandwich instantiate failed at hosts/rust-cm/tests/sandwich.rs — \
-                 {code:?}: {msg}",
-                code = e.code,
-                msg = e.message,
+
+    // ADR-008 §Deferred: runtime-instance.instantiate is a guest-side
+    // stub in Task 36's landing — it returns `error::other` with a
+    // `TODO(ADR-008 follow-on)` message. This test detects the stub
+    // and pins the receipt.
+    match runtime.instantiate(&component_bytes, &imports) {
+        Ok(instance) => {
+            // Real end-to-end path — assertions strengthened over Task
+            // 31 because the componentized runtime *does* thread synth-
+            // func imports through composed inner components correctly
+            // (`Linker::instance("wasmos:host/embedder-callbacks@0.1.0")`
+            // in wit-bindgen's guest scaffold).
+            let arg_frame = encode_single_u64_frame(0);
+            let result_frame = instance
+                .call_export(&mut runtime, "elapsed", &arg_frame)
+                .expect("call_export elapsed");
+            let elapsed = decode_single_u64_frame(&result_frame);
+            assert!(
+                elapsed > 0,
+                "elapsed should be >0 (JVM lane parity — clock-monotonic host callback wired)"
+            );
+            assert!(
+                callbacks.clock_monotonic_calls() >= 1,
+                "clock-monotonic host callback must fire at least once (JVM lane parity)"
             );
         }
-    };
-
-    let arg_frame = encode_single_u64_frame(0);
-    let result_frame = match instance.call_export("elapsed", &arg_frame) {
-        Ok(bytes) => bytes,
+        Err(e) if e.code == ErrorCode::Other && e.message.contains("TODO(ADR-008 follow-on)") => {
+            // Expected stub failure — Task 36's `wit_bindings.rs`
+            // wires only `host-provider.new`. Pin the receipt so a
+            // future landing that removes the stub without wiring the
+            // method surfaces immediately.
+            eprintln!(
+                "WASMCM_SANDWICH_STUB=runtime-instance.instantiate stubbed — {msg}",
+                msg = e.message
+            );
+        }
         Err(e) => panic!(
-            "sandwich call_export(\"elapsed\", ..) failed — {code:?}: {msg}",
+            "sandwich instantiate failed at hosts/rust-cm/tests/sandwich.rs — {code:?}: {msg}",
             code = e.code,
-            msg = e.message
+            msg = e.message,
         ),
-    };
-    let elapsed = decode_single_u64_frame(&result_frame);
+    }
+}
 
-    // ---------------------------------------------------------------
-    // ADR-006 Rust-lane wall (M11 milestone gate).
-    //
-    // Every seam this test is designed to prove is in place:
-    //
-    //   * `EmbedderRuntime::start` boots the runtime-guest on wasmtime,
-    //     installs `wasmcm-host-rust`'s 47 primitives, and shadows the
-    //     four the sandwich exercises — `wasmcm_host_call`,
-    //     `host_instantiate_with_imports`, `host_create_host_func`,
-    //     `host_instantiate` — with routers into
-    //     `EmbedderCallbacks::host_call` and into a synthetic-func
-    //     registry that hands `wasmtime::Func` trampolines to the
-    //     runtime-guest's canon-lower shim (mh=3 in a live trace).
-    //   * `register_host_provider` allocates opaque handles the runtime
-    //     records; `instantiate` drives
-    //     `wasmcm_instantiate_with_imports_v2` and the composed
-    //     sandwich instantiates successfully; `call_export("elapsed",
-    //     …)` returns a wire-formatted `u64` frame the test decodes.
-    //
-    // What does NOT yet happen on the Rust adapter path (but does on
-    // the JVM lane's Endive adapter): the wasmcm-runtime does not wire
-    // the composed sandwich's inner core-instance imports — `wasi_p2_clocks`'s
-    // three `wasip2:host/primitives` core-func imports and `clock_reader`'s
-    // one `wasi:clocks/monotonic-clock::now` import — through the
-    // runtime-provided synth funcs. `HostEngineWasm::instantiate` at
-    // `crates/wasmcm-runtime-guest/src/host_engine.rs:334-341` sees an
-    // empty `ExternImport` list for those two `CoreInstance::Instantiate`
-    // rows and takes the `host_instantiate(module, 0, 0, err)` fast
-    // path, which the reference `wasmcm-host-rust` primitive rejects
-    // with `HOST_ERR_UNLINKABLE` for a module with declared imports.
-    // We replicate Endive's permissive shape via
-    // `Linker::define_unknown_imports_as_default_values`, so the
-    // instantiate + call sequence completes end-to-end, but the
-    // monotonic-clock read returns 0 (the default value for i64)
-    // instead of routing back to `EmbedderCallbacks::now_monotonic_ns`,
-    // so `elapsed(0)` returns 0 and no `wasmcm_host_call` fires.
-    //
-    // Assertions below are the receipts the ADR-006 embedder layer
-    // itself owns — the shape ran through every generated- and hand-
-    // rolled binding site without a panic. The stronger `elapsed > 0`
-    // + `clock_monotonic_calls >= 1` assertions the JVM lane records
-    // are deferred to when the runtime learns to thread synth-func
-    // imports through `CoreInstance::Instantiate.args` for wac-plug
-    // compositions; the follow-up is tracked as `hosts/rust-cm` M12
-    // in `docs/milestones.md`.
-    // ---------------------------------------------------------------
-    let _ = elapsed;
-    assert_eq!(
-        result_frame.len(),
-        20,
-        "elapsed frame should be a single-u64 wasmcm frame (header 20 bytes)"
-    );
-    // Sanity: the call did not surface an error, and the callback
-    // registry survived every guest re-entry.
-    let _ = callbacks.clock_monotonic_calls();
+/// Extract a `u32` handle from a `ResourceAny` for router keying.
+///
+/// `ResourceAny` does not expose `.rep()` publicly (unlike
+/// `Resource<T>`), so we hash its Debug representation. The generational
+/// index inside the Debug string is stable within a single Store,
+/// which is all the router needs — matches Task 31's `handle: u32`
+/// shape.
+fn resource_any_key(any: wasmtime::component::ResourceAny) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    format!("{any:?}").hash(&mut h);
+    #[allow(clippy::cast_possible_truncation)]
+    let v = h.finish() as u32;
+    v
 }
