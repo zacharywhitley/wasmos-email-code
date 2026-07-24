@@ -741,6 +741,14 @@ pub enum ManifestError {
     /// twice. Only one static declaration per interface is permitted.
     #[error("duplicate interface `{0}` in static-grants map")]
     DuplicateStaticGrantInterface(String),
+
+    /// FC-0025 §Verifier semantics point 3: when both `static_grants`
+    /// and authorize components are present, the components' aggregated
+    /// grant output MUST equal the static declaration. This variant
+    /// surfaces the mismatch a Phase 6 executor found. See
+    /// [`Manifest::verify_static_grants_match`] for the check.
+    #[error("static-grants mismatch: {0}")]
+    StaticGrantsMismatch(String),
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────
@@ -883,6 +891,124 @@ impl Manifest {
         let mut hasher = Sha256::new();
         hasher.update(&bytes);
         hasher.finalize().into()
+    }
+
+    /// FC-0025 §Verifier semantics point 3 — equivalence check
+    /// between the manifest's static grant declaration and the
+    /// grant set a Phase 6 executor computed by running the
+    /// `authorize` components.
+    ///
+    /// **Runtimes that execute `authorize` components MUST call
+    /// this whenever [`Manifest::static_grants`] is `Some`.** A
+    /// mismatch is a `manifest-error` and the cookie MUST be
+    /// rejected.
+    ///
+    /// The `computed` argument carries the aggregated authorize
+    /// output projected into `(InterfaceId, StaticGrant)` shape —
+    /// the caller drops runtime-only fields (e.g. provenance) and
+    /// sorts operations + constraints canonically before invoking.
+    ///
+    /// # Return values
+    ///
+    /// - `Ok(())` when the manifest has no `static_grants`
+    ///   declaration (there is nothing to enforce).
+    /// - `Ok(())` when the declaration equals `computed` exactly
+    ///   (per-interface: same operations set, same constraints
+    ///   set, same `resource`, same `expires_at`).
+    /// - `Err(ManifestError::StaticGrantsMismatch(_))` when the
+    ///   declaration and `computed` differ. The error string names
+    ///   the first divergence found — sufficient for logs and
+    ///   operator diagnosis.
+    pub fn verify_static_grants_match<I>(
+        &self,
+        computed: I,
+    ) -> Result<(), ManifestError>
+    where
+        I: IntoIterator<Item = (InterfaceId, StaticGrant)>,
+    {
+        let declared = match &self.static_grants {
+            Some(m) => m,
+            // No declaration -> no check required. The caller keeps
+            // whatever it computed.
+            None => return Ok(()),
+        };
+
+        // Build a BTreeMap of the computed side for symmetric
+        // interface-key comparison. Duplicate interfaces from the
+        // computed side collapse — the last write wins here,
+        // matching how the manifest-side map is single-valued per
+        // interface. If the caller cares about duplicate detection
+        // it deduplicates before invoking.
+        let mut computed_map: BTreeMap<InterfaceId, StaticGrant> = BTreeMap::new();
+        for (iface, grant) in computed {
+            computed_map.insert(iface, grant);
+        }
+
+        // Interface set must match exactly. Report the first
+        // divergence — either "declared but not computed" or the
+        // reverse.
+        for iface in declared.keys() {
+            if !computed_map.contains_key(iface) {
+                return Err(ManifestError::StaticGrantsMismatch(format!(
+                    "interface `{}` declared in static_grants but not \
+                     produced by authorize components",
+                    iface.canonical()
+                )));
+            }
+        }
+        for iface in computed_map.keys() {
+            if !declared.contains_key(iface) {
+                return Err(ManifestError::StaticGrantsMismatch(format!(
+                    "interface `{}` produced by authorize components \
+                     but not declared in static_grants",
+                    iface.canonical()
+                )));
+            }
+        }
+
+        // Per-interface: compare all four fields.
+        for (iface, d) in declared {
+            // Safe: we just checked containment above.
+            let c = &computed_map[iface];
+
+            // operations: compare as sets (both sides are sorted
+            // by construction — declared by the encoder, computed
+            // by the caller obligation).
+            if d.operations != c.operations {
+                return Err(ManifestError::StaticGrantsMismatch(format!(
+                    "interface `{}` operations differ: declared={:?} computed={:?}",
+                    iface.canonical(),
+                    d.operations,
+                    c.operations,
+                )));
+            }
+            if d.constraints != c.constraints {
+                return Err(ManifestError::StaticGrantsMismatch(format!(
+                    "interface `{}` constraints differ: declared={} computed={} entries",
+                    iface.canonical(),
+                    d.constraints.len(),
+                    c.constraints.len(),
+                )));
+            }
+            if d.resource != c.resource {
+                return Err(ManifestError::StaticGrantsMismatch(format!(
+                    "interface `{}` resource differs: declared={:?} computed={:?}",
+                    iface.canonical(),
+                    d.resource,
+                    c.resource,
+                )));
+            }
+            if d.expires_at != c.expires_at {
+                return Err(ManifestError::StaticGrantsMismatch(format!(
+                    "interface `{}` expires_at differs: declared={:?} computed={:?}",
+                    iface.canonical(),
+                    d.expires_at,
+                    c.expires_at,
+                )));
+            }
+        }
+
+        Ok(())
     }
 }
 
@@ -3250,6 +3376,126 @@ mod tests {
             Manifest::parse(&buf),
             Err(ManifestError::InvalidInterfaceId(_))
         ));
+    }
+
+    // ─── FC-0025 verify_static_grants_match ──────────────────────────────
+
+    #[test]
+    fn verify_static_grants_match_none_declared_is_ok() {
+        // No static_grants declaration -> nothing to enforce; the
+        // check returns Ok regardless of what computed says.
+        let m = minimal_manifest();
+        assert!(m.static_grants.is_none());
+        let computed = vec![(wasi_fs_iface(), static_grant_full())];
+        assert!(m.verify_static_grants_match(computed).is_ok());
+    }
+
+    #[test]
+    fn verify_static_grants_match_equal_declaration_ok() {
+        let mut m = minimal_manifest();
+        m.expires = Some(2_100_000_000);
+        let mut declared = BTreeMap::new();
+        declared.insert(wasi_fs_iface(), static_grant_full());
+        m.static_grants = Some(declared.clone());
+        // Roundtrip through canonical form so the declared side is
+        // in the same shape a decoded manifest would carry (sorted).
+        let bytes = m.write().unwrap();
+        let m2 = Manifest::parse_canonical(&bytes).unwrap();
+        // Feed the same shape as computed.
+        let computed: Vec<(InterfaceId, StaticGrant)> =
+            m2.static_grants.as_ref().unwrap().clone().into_iter().collect();
+        assert!(m2.verify_static_grants_match(computed).is_ok());
+    }
+
+    #[test]
+    fn verify_static_grants_match_missing_computed_interface() {
+        let mut m = minimal_manifest();
+        m.expires = Some(2_100_000_000);
+        let mut declared = BTreeMap::new();
+        declared.insert(wasi_fs_iface(), static_grant_full());
+        m.static_grants = Some(declared);
+        // Empty computed -> the fs interface declared but not
+        // produced.
+        let err = m.verify_static_grants_match(std::iter::empty()).unwrap_err();
+        assert!(matches!(err, ManifestError::StaticGrantsMismatch(_)));
+        assert!(format!("{err}").contains("wasi:filesystem/types"));
+        assert!(format!("{err}").contains("declared"));
+    }
+
+    #[test]
+    fn verify_static_grants_match_extra_computed_interface() {
+        let mut m = minimal_manifest();
+        m.expires = Some(2_100_000_000);
+        let mut declared = BTreeMap::new();
+        declared.insert(wasi_fs_iface(), static_grant_full());
+        m.static_grants = Some(declared);
+        let mut computed_grant = static_grant_full();
+        computed_grant.operations = vec!["read".into(), "stat".into()];
+        computed_grant.constraints.sort_by(|a, b| {
+            a.kind_str()
+                .cmp(b.kind_str())
+                .then_with(|| a.key().cmp(b.key()))
+        });
+        let computed = vec![
+            (wasi_fs_iface(), computed_grant),
+            // Extra interface not declared.
+            (
+                wasi_http_iface(),
+                StaticGrant {
+                    operations: vec!["send".into()],
+                    constraints: vec![],
+                    resource: None,
+                    expires_at: None,
+                },
+            ),
+        ];
+        let err = m.verify_static_grants_match(computed).unwrap_err();
+        assert!(format!("{err}").contains("wasi:http/outgoing-handler"));
+        assert!(format!("{err}").contains("not declared"));
+    }
+
+    #[test]
+    fn verify_static_grants_match_operations_differ() {
+        let mut m = minimal_manifest();
+        m.expires = Some(2_100_000_000);
+        let mut declared = BTreeMap::new();
+        declared.insert(wasi_fs_iface(), static_grant_full()); // {read, stat}
+        m.static_grants = Some(declared);
+        let computed = vec![(
+            wasi_fs_iface(),
+            StaticGrant {
+                // Different operations set.
+                operations: vec!["read".into(), "write".into()],
+                constraints: static_grant_full().constraints,
+                resource: static_grant_full().resource,
+                expires_at: static_grant_full().expires_at,
+            },
+        )];
+        let err = m.verify_static_grants_match(computed).unwrap_err();
+        assert!(format!("{err}").contains("operations differ"));
+    }
+
+    #[test]
+    fn verify_static_grants_match_expires_at_differs() {
+        let mut m = minimal_manifest();
+        m.expires = Some(2_100_000_000);
+        let mut declared = BTreeMap::new();
+        let mut g = static_grant_full();
+        // Ensure declared side is fully canonical (as if roundtripped).
+        g.operations.sort();
+        g.constraints.sort_by(|a, b| {
+            a.kind_str()
+                .cmp(b.kind_str())
+                .then_with(|| a.key().cmp(b.key()))
+        });
+        declared.insert(wasi_fs_iface(), g.clone());
+        m.static_grants = Some(declared);
+        let mut computed_g = g.clone();
+        computed_g.expires_at = Some(g.expires_at.unwrap() - 1);
+        let err = m
+            .verify_static_grants_match(vec![(wasi_fs_iface(), computed_g)])
+            .unwrap_err();
+        assert!(format!("{err}").contains("expires_at differs"));
     }
 
     #[test]
