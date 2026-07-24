@@ -25,16 +25,36 @@ export function createCoreEngineShim(capabilities, options = {}) {
         const imports = WebAssembly.Module.imports(module);
         const bag = {};
         for (const imp of imports) {
-            if (imp.module !== "env") continue;
-            if (!KNOWN_HOST_IMPORTS.has(imp.name)) {
-                throw new Error(
-                    `wasmcm-host-shim: transpile output declares unknown env.${imp.name} — refusing to link`,
-                );
+            if (imp.module === "env") {
+                if (!KNOWN_HOST_IMPORTS.has(imp.name)) {
+                    throw new Error(
+                        `wasmcm-host-shim: transpile output declares unknown env.${imp.name} — refusing to link`,
+                    );
+                }
+                if (!bag.env) bag.env = {};
+                bag.env[imp.name] = impls[imp.name];
+                continue;
             }
-            if (!bag.env) bag.env = {};
-            bag.env[imp.name] = impls[imp.name];
+            // wit-bindgen synthesizes [export]<iface> and [import]<iface>
+            // imports for exported/imported CM resources. On the raw-wasm
+            // linker path they get panic-trap stubs — invoked only if the
+            // host actually drives a component-model call through the
+            // guest, which the runtime-guest driving path does not.
+            if (imp.module.startsWith("[export]") || imp.module.startsWith("[import]")) {
+                if (!bag[imp.module]) bag[imp.module] = {};
+                bag[imp.module][imp.name] = witBindgenStub(imp.module, imp.name);
+                continue;
+            }
         }
         return bag;
+    }
+
+    function witBindgenStub(moduleName, fnName) {
+        return () => {
+            throw new Error(
+                `wasmcm-host-shim: wit-bindgen synthetic import '${moduleName} ${fnName}' invoked — this path requires component-model composition, not raw-wasm driving`,
+            );
+        };
     }
 
     function attach(instance) {
