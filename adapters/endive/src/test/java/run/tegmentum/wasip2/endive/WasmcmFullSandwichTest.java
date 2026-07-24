@@ -23,7 +23,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
@@ -62,9 +61,9 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
  *
  * <p>Task 22 lands the <em>JVM lane</em>: bindings + connector + a positive-assertion end-to-end
  * proof for the currently-supported runtime subset (see {@link #scalarComponentThroughConnector} —
- * a real components-model roundtrip through the same connector shape the sandwich test uses). The
- * three original Wall-10 sub-walls have all landed in wasm-cm, but sandwich end-to-end exposes a
- * follow-on Wall 11 that keeps the composition non-runnable today:
+ * a real components-model roundtrip through the same connector shape the sandwich test uses). All
+ * five Wall-10 / Wall-11 sub-walls have landed in wasm-cm, closing the composed sandwich
+ * end-to-end:
  *
  * <ol>
  *   <li><b>Wall 10a — <em>landed</em>.</b> {@code resolve_component_arg_source} now routes both
@@ -76,31 +75,25 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
  *   <li><b>Wall 10b — <em>landed</em>.</b> {@code resolve_interface_func_slot} walks every decl
  *       that grows the interface's local type space in wire order — {@code Type}, {@code
  *       Alias}-into-Type, and {@code Export}-of-{@code Type(Eq/SubResource)} — and the trampoline's
- *       {@code scalar_kind_of} chases {@code Ref(TypeIdx(_))} through the local body up to the
- *       leaf primitive so the scalar-only bridge accepts {@code func () -> instant} where {@code
+ *       {@code scalar_kind_of} chases {@code Ref(TypeIdx(_))} through the local body up to the leaf
+ *       primitive so the scalar-only bridge accepts {@code func () -> instant} where {@code
  *       instant} is an interface-local type alias for {@code u64}.
- *   <li><b>Wall 10c — <em>landed</em>.</b> {@code RuntimeInstance::call_export} now detects
- *       {@code iface.func} / {@code iface#func} dotted names, projects them through {@link
- *       ExportBindingKind#Instance} bindings, and dispatches on the corresponding nested
- *       instance. Missing projected names surface as {@code MissingExport("func")} on the
- *       nested rather than as {@code MissingExport("iface.func")} on the outer.
+ *   <li><b>Wall 10c — <em>landed</em>.</b> {@code RuntimeInstance::call_export} now detects {@code
+ *       iface.func} / {@code iface#func} dotted names, projects them through {@link
+ *       ExportBindingKind#Instance} bindings, and dispatches on the corresponding nested instance.
+ *       Missing projected names surface as {@code MissingExport("func")} on the nested rather than
+ *       as {@code MissingExport("iface.func")} on the outer.
+ *   <li><b>Wall 11 — <em>landed</em>.</b> The outer's canon-lift-arg wire (Wall 5) now produces a
+ *       real {@code RefImportSource::Func} carrying the canon-lift's core-func {@code FuncHandle}
+ *       instead of a trapping HostCallback stub. The shim-component's {@code Origin::Import}
+ *       re-export binds as {@code ExportBindingKind::ImportedFunc} (new). The outer's {@code
+ *       synthesize_canon_lower_func} {@code RefImportSource::Instance} arm walks through the
+ *       projected shim's exports via {@code RuntimeInstance::imported_func_handle} and returns the
+ *       resolved handle directly — the engine links it cross-instance through {@code
+ *       ExternBinding::CoreFunc} with no trampoline overhead. Scalar-only signatures (which the
+ *       sandwich exercises) hand off cleanly; aggregate-shape cross-component invocation stays a
+ *       separate wire.
  * </ol>
- *
- * <h3>Wall 11 (composed sandwich blocker)</h3>
- *
- * <p>With Walls 10a-c landed, {@code sandwich.component.wasm} advances past
- * instantiate-with-imports to canon-lower synthesis for the app-side component's imported {@code
- * wasi:clocks/monotonic-clock@0.2.3} instance. Since that instance is the alias-projected
- * shim-instance (a {@link RuntimeInstance} produced by the composition's own provider
- * instantiation), the runtime reaches {@code synthesize_canon_lower_func}'s {@code
- * RefImportSource::Instance} arm and returns {@code "canon-lower target import
- * 'wasi:clocks/monotonic-clock@0.2.3' is satisfied by an Instance-backed source — cross-component
- * invocation for this shape is not wired here"}. See {@code
- * wasm-cm/crates/wasmcm-runtime/src/lib.rs:1942-1948}. Closing that arm requires two coupled
- * pieces of runtime work: (1) letting the shim-component's {@code Origin::Import}-sourced
- * re-exports bind as callable exports on the nested {@link RuntimeInstance}, and (2) walking from
- * a projected shim's exported func binding back to a {@code FuncHandle} the outer's canon-lower can
- * mint a scalar trampoline around.
  */
 @DisplayName("wasmcm full sandwich (app -> wasm-cm guest -> wasi-p2 provider -> JvmHostPrimitives)")
 final class WasmcmFullSandwichTest {
@@ -197,23 +190,12 @@ final class WasmcmFullSandwichTest {
   }
 
   // ---------------------------------------------------------------------
-  // The headline test — remains @Disabled per the runtime walls above.
-  //
-  // The body is fully compiling and code-current with the generated
-  // bindings + connector, so it stays version-controlled next to the
-  // wall list. When any of the three walls close, remove @Disabled and
-  // the assertion path becomes the sandwich receipt.
+  // The headline test — enabled once Wall 11 landed the cross-component
+  // canon-lower wire. Body is the sandwich receipt: instantiation +
+  // elapsed(0) roundtrip + host-callback invocation counter.
   // ---------------------------------------------------------------------
 
   @Test
-  @Disabled(
-      "Sandwich cannot execute yet: Walls 10a-c landed but sandwich exposes Wall 11 — "
-          + "cross-component invocation for a canon-lower target whose interface import is "
-          + "satisfied by a projected RuntimeInstance is not wired. Composed sandwich reaches "
-          + "synthesize_canon_lower_func's RefImportSource::Instance arm with "
-          + "\"canon-lower target import 'wasi:clocks/monotonic-clock@0.2.3' is satisfied by an "
-          + "Instance-backed source — cross-component invocation for this shape is not wired here\". "
-          + "See wasm-cm/crates/wasmcm-runtime/src/lib.rs:1942-1948 and class Javadoc.")
   @DisplayName("clock_reader.elapsed(0) roundtrips through the full sandwich")
   void sandwichSketch() throws Exception {
     byte[] guestBytes = WasmcmRuntimeGuestLoader.locateGuestWasmOrNull();
