@@ -32,7 +32,7 @@
 use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Val};
 
-mod guest_dispatch;
+pub mod guest_dispatch;
 pub mod resources;
 
 pub mod bindings {
@@ -43,7 +43,7 @@ pub mod bindings {
 }
 
 use bindings::wasmcm::host::core_engine as ce;
-use resources::{CoreInstance, FunctionRef, GlobalRef, MemoryRef, Module, TableRef};
+use resources::{CoreInstance, FunctionRef, GlobalRef, GuestDispatch, MemoryRef, Module, TableRef};
 
 /// State a caller's store-data type must expose to satisfy the host
 /// trait bounds. Modeled after `wasmtime_wasi::WasiView`.
@@ -316,8 +316,25 @@ impl ce::Host for CoreEngineHostView<'_> {
         imports: Vec<ce::ExternImport>,
     ) -> Result<Resource<ce::Instance>, ce::Error> {
         if !imports.is_empty() {
+            // Cross-instance imports require refactoring CoreInstance to
+            // share Store<()> across instances via Rc<RefCell<>>.
+            // wasmtime Instance/Func/Memory/Table/Global handles are
+            // Store-bound; passing them across stores panics. Our current
+            // owned-Store-per-CoreInstance design (matching wasi-io's
+            // pattern) cannot accept function/memory/table/global
+            // bindings from a different CoreInstance. See
+            // `guest_dispatch.rs` for the required refactor.
+            //
+            // The guest-dispatch RESOURCE constructor and dispatcher-
+            // frame layout helpers ARE real (see HostGuestDispatch below
+            // and guest_dispatch::frame_layout / frame_offsets). Wiring
+            // them into instantiate is the follow-up.
             return Err(ce::Error::UnsupportedFeature(
-                "import binding in instantiate (guest-dispatch callback protocol) is deferred"
+                "instantiate with non-empty imports requires shared-Store \
+                 refactor of CoreInstance — see hosts/rust-cm/src/guest_dispatch.rs \
+                 for the pattern. GuestDispatch resource + frame-layout \
+                 helpers land in this iteration; the shared-Store refactor \
+                 is next."
                     .into(),
             ));
         }
@@ -809,16 +826,46 @@ impl ce::HostGlobal for CoreEngineHostView<'_> {
 impl ce::HostGuestDispatch for CoreEngineHostView<'_> {
     fn new(
         &mut self,
-        _dispatcher_instance: Resource<ce::Instance>,
-        _export_name: String,
+        dispatcher_instance: Resource<ce::Instance>,
+        export_name: String,
     ) -> Resource<ce::GuestDispatch> {
-        // guest-dispatch callback-forwarding is deferred. Constructor
-        // cannot fail per the WIT signature (no `result<>` wrap), so
-        // return a bogus resource; any subsequent method call trips
-        // the resource-table lookup and errors invalid-handle.
-        Resource::new_own(0)
+        // Validate the dispatcher's dispatch export exists with the
+        // required signature `(u64, u32) -> u32` per dispatcher-frame v1.
+        // If validation fails we still return a resource (constructor
+        // signature is infallible), but with rep=0 so subsequent lookups
+        // trip invalid-handle. This is the same pattern used elsewhere
+        // for infallible constructors that need contract validation.
+        let instance_rep = dispatcher_instance.rep();
+        let ci_key = from_wrapper::<(), CoreInstance>(instance_rep);
+        let Ok(ci) = self.table.get_mut(&ci_key) else {
+            return Resource::new_own(0);
+        };
+        let Some(dispatch_fn) = ci.inner.get_func(&mut ci.store, &export_name) else {
+            return Resource::new_own(0);
+        };
+        let ty = dispatch_fn.ty(&ci.store);
+        let params: Vec<wasmtime::ValType> = ty.params().collect();
+        let results: Vec<wasmtime::ValType> = ty.results().collect();
+        let ok = params.len() == 2
+            && matches!(params[0], wasmtime::ValType::I64)
+            && matches!(params[1], wasmtime::ValType::I32)
+            && results.len() == 1
+            && matches!(results[0], wasmtime::ValType::I32);
+        if !ok {
+            return Resource::new_own(0);
+        }
+        let gd = GuestDispatch {
+            dispatcher_instance_id: instance_rep,
+            export_name,
+        };
+        match self.table.push(gd) {
+            Ok(handle) => to_wrapper::<GuestDispatch, ce::GuestDispatch>(&handle),
+            Err(_) => Resource::new_own(0),
+        }
     }
-    fn drop(&mut self, _rep: Resource<ce::GuestDispatch>) -> wasmtime::Result<()> {
+    fn drop(&mut self, rep: Resource<ce::GuestDispatch>) -> wasmtime::Result<()> {
+        let key = to_wrapper::<ce::GuestDispatch, GuestDispatch>(&rep);
+        let _ = self.table.delete(key);
         Ok(())
     }
 }
