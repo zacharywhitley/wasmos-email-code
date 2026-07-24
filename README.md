@@ -1,9 +1,9 @@
-# wasi-p2-rs
+# wasi-rs
 
-**A portable, WASI 0.2 implementation as Rust Wasm — with a ~30-op
-Java shim as the only host-native surface.**
+**A portable, WASI 0.2 (+ 0.3 in progress) implementation as Rust Wasm
+— with a ~30-op Java shim as the only host-native surface.**
 
-`wasi-p2-rs` is a companion project to
+`wasi-rs` is a companion project to
 [wasm-cm](https://github.com/tegmentum/wasm-cm). It answers the
 question "how does an application running through WasmCM on Endive
 satisfy its `wasi:*@0.2` imports without breaking Endive's zero-native
@@ -63,7 +63,7 @@ itself.
 
 ## Relationship to wasm-cm
 
-| Concern                          | wasm-cm                      | wasi-p2-rs                       |
+| Concern                          | wasm-cm                      | wasi-rs                       |
 | -------------------------------- | ---------------------------- | -------------------------------- |
 | Portable-Wasm layer implements   | Component Model              | WASI 0.2                         |
 | Bottom-boundary WIT              | `wasmcm:host/core-engine`    | `wasip2:host/primitives`         |
@@ -72,7 +72,7 @@ itself.
 | First-class engine target        | Endive                       | Endive                           |
 | Cross-language ambition          | Any core-Wasm runtime        | Any core-Wasm runtime            |
 
-`wasi-p2-rs` does **not** depend on `wasm-cm` at build time. In an
+`wasi-rs` does **not** depend on `wasm-cm` at build time. In an
 end-to-end deployment they compose: an application component is
 loaded by WasmCM, whose canonical-ABI-lowered core-Wasm imports of
 `wasi:*` resolve to the exports of the `wasi-p2-*` modules built out
@@ -82,7 +82,7 @@ resolved by this repository's Endive shim.
 ## Repository layout
 
 ```
-wasi-p2-rs/
+wasi-rs/
   Cargo.toml               workspace root
   rust-toolchain.toml      pinned stable + rustfmt + clippy + wasm target
   justfile                 build recipes
@@ -163,7 +163,7 @@ Ten repos, one concern each:
 | [`tegmentum/wasmos-host-js`](https://github.com/tegmentum/wasmos-host-js) | Shared JS host runtime — `host:js` implementation, cap system, wasi-plumbing |
 | [`tegmentum/wasmbrowsers`](https://github.com/tegmentum/wasmbrowsers) | WasmOS on browsers — deploy target, Playwright cross-browser tests |
 | [`tegmentum/wasmworkers`](https://github.com/tegmentum/wasmworkers) | WasmOS on Cloudflare Workers — deploy target, workerd tests |
-| [`tegmentum/wasi-p2-rs`](https://github.com/tegmentum/wasi-p2-rs) | **This repo** — portable Rust WASI 0.2; wasm-cm's ADR-001 pattern applied to WASI |
+| [`tegmentum/wasi-rs`](https://github.com/tegmentum/wasi-rs) | **This repo** — portable Rust WASI 0.2; wasm-cm's ADR-001 pattern applied to WASI |
 | [`tegmentum/wasi-polyfill`](https://github.com/tegmentum/wasi-polyfill) | WASI 0.2 surface for JS runtimes (migrating to modular wasm components) |
 
 ## WIT conventions

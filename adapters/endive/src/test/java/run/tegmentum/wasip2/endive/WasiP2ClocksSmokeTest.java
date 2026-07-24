@@ -8,7 +8,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /**
- * End-to-end shape-proof of the wasi-p2-rs sandwich.
+ * End-to-end shape-proof of the wasi-rs sandwich.
  *
  * <p>Loads {@code wasi_p2_clocks.wasm} (built by {@code cargo build -p wasi-p2-clocks --target
  * wasm32-unknown-unknown --release}) on top of Endive with a {@link JvmHostPrimitives} shim, calls

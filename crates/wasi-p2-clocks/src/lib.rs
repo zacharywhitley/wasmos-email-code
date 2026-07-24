@@ -3,7 +3,7 @@
 //!
 //! ## Shape proof
 //!
-//! This crate is the smallest useful test of the wasi-p2-rs sandwich.
+//! This crate is the smallest useful test of the wasi-rs sandwich.
 //! Its extern-C exports are what the Endive shim calls in the smoke
 //! test in `adapters/endive/src/test/java`. Every function here is a
 //! straight bounce into a single host primitive, so if a build change

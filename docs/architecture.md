@@ -59,7 +59,7 @@ and so on. Those calls have to *bottom out* somewhere with real host
 capability. In Wasmtime that "somewhere" is the operating system,
 via Rust's std or the tokio runtime.
 
-In wasi-p2-rs, the "somewhere" is not the OS — it's the JVM. The
+In wasi-rs, the "somewhere" is not the OS — it's the JVM. The
 Rust crates run *inside* Endive as guest Wasm. They have no
 filesystem, no clock, no process. `libstd::fs::File::read` on
 `wasm32-unknown-unknown` links to nothing that can do I/O.

@@ -121,7 +121,7 @@ export type {
 // canonical-ABI-lowered imports of a component importing browser-wit.
 // Not consumed at runtime today (the adapter binds bare-core
 // wasip2_host.* extern "C" imports, not CM imports). Ready for the
-// -cm crate path when wasi-p2-rs wires it.
+// -cm crate path when wasi-rs wires it.
 export type {
     Impls as CryptoHostCmImpls,
     createImportBag as createCryptoHostImportBag,

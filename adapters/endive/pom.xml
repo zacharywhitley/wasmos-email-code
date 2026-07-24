@@ -9,10 +9,10 @@
     <version>0.1.0-SNAPSHOT</version>
     <packaging>jar</packaging>
 
-    <name>wasi-p2-rs :: Endive Shim</name>
+    <name>wasi-rs :: Endive Shim</name>
     <description>
         Java implementation of the wasip2:host/primitives WIT interface on top of
-        Endive. This module is standalone: it is not part of the wasi-p2-rs
+        Endive. This module is standalone: it is not part of the wasi-rs
         Cargo workspace and does not share a Maven parent with Endive itself.
     </description>
 

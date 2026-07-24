@@ -1,4 +1,4 @@
-# wasi-p2-rs :: Endive Shim
+# wasi-rs :: Endive Shim
 
 Java / Maven module implementing the `wasip2:host/primitives` WIT
 interface on top of Endive.

@@ -1,6 +1,6 @@
 [package]
 name = "hello-wasi"
-description = "Smallest wasi-p2-rs demo: read an env var, print it, exit cleanly, all through the sandwich."
+description = "Smallest wasi-rs demo: read an env var, print it, exit cleanly, all through the sandwich."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

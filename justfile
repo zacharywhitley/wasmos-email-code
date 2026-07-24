@@ -1,4 +1,4 @@
-# wasi-p2-rs top-level recipes.
+# wasi-rs top-level recipes.
 #
 # `just` is optional; every recipe here is a thin wrapper around cargo
 # or mvn that you can also invoke directly. Install just from

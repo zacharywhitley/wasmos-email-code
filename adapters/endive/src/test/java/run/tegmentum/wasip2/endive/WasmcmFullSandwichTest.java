@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
 
 /**
- * Full-sandwich end-to-end proof of the wasi-p2-rs + wasm-cm + webassembly4j thesis.
+ * Full-sandwich end-to-end proof of the wasi-rs + wasm-cm + webassembly4j thesis.
  *
  * <p>Path B (Task 22) landed the {@code wasmos:host/embedder@0.1.0} generated bindings ({@link
  * RuntimeInstance}, {@link HostProvider}, {@link EmbedderCallbacks}, {@link ImportSatisfaction})
@@ -359,7 +359,7 @@ final class WasmcmFullSandwichTest {
     assumeTrue(
         provider != null,
         "wasi_p2_clocks.component.wasm not built -- run 'just build-components' in the "
-            + "wasi-p2-rs checkout");
+            + "wasi-rs checkout");
 
     List<String> lines = runProcess(cli.toString(), "inspect", provider.toString());
     String joined = String.join("\n", lines);

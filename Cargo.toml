@@ -21,7 +21,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.79"
 license = "Apache-2.0"
-repository = "https://github.com/tegmentum/wasi-p2-rs"
+repository = "https://github.com/tegmentum/wasi-rs"
 authors = ["Tegmentum <opensource@tegmentum.ai>"]
 
 [workspace.lints.rust]

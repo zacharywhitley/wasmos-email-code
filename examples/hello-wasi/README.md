@@ -1,6 +1,6 @@
 # hello-wasi
 
-Smallest end-to-end demo of the wasi-p2-rs sandwich.
+Smallest end-to-end demo of the wasi-rs sandwich.
 
 The Rust source is `src/lib.rs`. It exports a single core-Wasm function
 `run() -> i32` that touches three of the wasi-p2-* crates

@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "Generates Rust extern-C bindings and a Java interface from wit/host-primitives.wit."
 publish = false
 
-# Deliberately excluded from the wasi-p2-rs workspace: this crate depends on
+# Deliberately excluded from the wasi-rs workspace: this crate depends on
 # wit-parser, which pulls in a host-only tree that will not cross-compile to
 # wasm32-unknown-unknown. Keeping it outside the workspace lets
 # `cargo build --workspace --target wasm32-unknown-unknown` stay clean while
