@@ -10,6 +10,35 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 [lib]
 crate-type = ["cdylib"]
 
+# ADR 0001 (Decided #3) — provider-manifest is static metadata carried by
+# the artefact. For .wasm adapters the canonical carrier is a
+# `wasmos-provider-manifest` custom section on the produced module (see
+# lib.rs `#[link_section]` static). The block below is a mirror for
+# tools that prefer Cargo metadata (e.g. build-time resolver reading
+# the workspace without loading a Wasm parser), and the sidecar
+# `provider-manifest.json` next to this file is the human-editable
+# ground truth that both the section and this block are derived from.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "adapter-wasmtime"
+requires = ["wasm:mvp"]
+enhanced-by = [
+    "wasm:simd",
+    "wasm:gc",
+    "wasm:threads",
+    "wasm:tail-call",
+    "wasm:relaxed-simd",
+    "wasm:function-references",
+    "component-model",
+    "wasi:preview2",
+]
+provides = [
+    "wasmos:runtime/core",
+    "wasmos:runtime/component-model",
+    "wasmos:runtime/info",
+]
+priority = 100
+
 [package.metadata.component]
 package = "adapter:wasmtime"
 

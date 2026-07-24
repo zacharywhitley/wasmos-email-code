@@ -10,6 +10,33 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 [lib]
 crate-type = ["cdylib"]
 
+# ADR 0001 (Decided #3) — provider-manifest is static metadata carried by
+# the artefact. For .wasm adapters the canonical carrier is a
+# `wasmos-provider-manifest` custom section on the produced module
+# (see lib.rs `#[link_section]` static). This block mirrors the same
+# bytes for tools that prefer Cargo metadata; the sidecar
+# `provider-manifest.json` next to this file is the human-editable
+# ground truth.
+#
+# adapter-wamr's stub bodies return "unsupported" for component-model
+# operations, so it advertises only `core` + `info` — the same as the
+# ADR Layer 4 provider table (docs/adr/0001-*.md).
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "adapter-wamr"
+requires = ["wasm:mvp"]
+enhanced-by = [
+    "wasm:simd",
+    "wamr:aot",
+    "wamr:interp-fast",
+    "wasi:preview1",
+]
+provides = [
+    "wasmos:runtime/core",
+    "wasmos:runtime/info",
+]
+priority = 100
+
 [package.metadata.component]
 package = "adapter:wamr"
 
