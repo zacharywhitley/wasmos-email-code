@@ -62,7 +62,7 @@ grammar they use to express it.
 
 ### 2.2 `wasip2:host@0.1.0`
 
-- **File:** `wasi-p2-rs/wit/host-primitives.wit` (170 lines, 1
+- **File:** `wasi-rs/wit/host-primitives.wit` (170 lines, 1
   interface, ~15 funcs + 3 records/variants).
 - **Vantage:** WASI-in-wasm (the `wasi-p2-*` Rust crates) calls this
   to reach the host OS. Deliberately *WASI-agnostic* — the host
@@ -219,7 +219,7 @@ Each existing interface then chooses one of:
   `error`/`error-kind` definitions (lines 56–77), add
   `use tegmentum:common/errors.{error}` at package top, update
   consumers. Add `tegmentum:common` as a WIT dep.
-- **wasi-p2-rs** — `wit/host-primitives.wit`: keep `variant host-error`
+- **wasi-rs** — `wit/host-primitives.wit`: keep `variant host-error`
   but rename its arms to match `error-category` names 1:1
   (already close: `not-found`, `permission-denied`, `invalid-argument`,
   `io(string)`, `other(string)` → `internal(string)`). Add
@@ -330,7 +330,7 @@ resources' broad availability and are load-bearing for its "bare-core
 imports" mode (the runtime-guest binds against `wasip2_host.<name>`
 extern "C" imports, not CM-shaped imports). Migrating to `resource`
 would break the bare-core boundary — the exact opposite of what
-wasi-p2-rs's Endive-first design permits.
+wasi-rs's Endive-first design permits.
 
 Instead, add a docstring at the top of `host-primitives.wit` noting:
 "Handles are opaque `u32` (not WIT `resource`) because this interface
@@ -340,7 +340,7 @@ consider migration to `resource`; until then, `u32` is the wire."
 
 **Impact per repo.**
 
-- **wasi-p2-rs** — `wit/host-primitives.wit`: add doc paragraph.
+- **wasi-rs** — `wit/host-primitives.wit`: add doc paragraph.
 
 **Risk.** None.
 
@@ -384,7 +384,7 @@ primitives.
   `crates/wasmcm-host-api/` regenerates. `hosts/js/` regenerates
   JSDoc.
 - **wasmos** — no change.
-- **wasi-p2-rs** — no change.
+- **wasi-rs** — no change.
 
 **Risk.** wire-shape unchanged (variant arms and discriminants
 unchanged, only the type name). Regenerate.
@@ -556,7 +556,7 @@ wire drift.
 
 ### 6.3 Working via rename (model citizens)
 
-- `wasi-p2-rs/wit/host-primitives.wit:135` — `open-flags: u32` param
+- `wasi-rs/wit/host-primitives.wit:135` — `open-flags: u32` param
   (not `flags`). Explanatory comment.
 - `wasmos/wit/deps/wasmos-runtime/types.wit:20` — `v-i32`/`v-i64`/etc.
   variant arms (not `%i32` etc.).
@@ -613,19 +613,19 @@ executes without re-designing.
    `wit/deps/wasmos-runtime/*.wit` that does `use types.{error}` still
    resolves.
 
-### Phase D — adopt in wasi-p2-rs
+### Phase D — adopt in wasi-rs
 
-10. **[wasi-p2-rs] add tegmentum:common as a WIT dep** in
+10. **[wasi-rs] add tegmentum:common as a WIT dep** in
     `wit/deps/tegmentum-common/common.wit`.
-11. **[wasi-p2-rs] edit `wit/host-primitives.wit`.** Rename variant
+11. **[wasi-rs] edit `wit/host-primitives.wit`.** Rename variant
     arm `other(string) → internal(string)` on line 45 to align with
     `error-category::internal`. Rename docstring on the variant to
     explicitly enumerate the arm → `error-category` mapping.
-12. **[wasi-p2-rs] update every impl** (`adapters/browser/src/errors.mjs`,
+12. **[wasi-rs] update every impl** (`adapters/browser/src/errors.mjs`,
     `adapters/endive/src/main/java/.../HostErrorCode.java`) to use the
     renamed arm. The wire-shape rename is small — 5 arms → 5 arms —
     but every impl walks the variant tag by name at least once.
-13. **[wasi-p2-rs] docstring the u32 handle rationale** (Proposal 4)
+13. **[wasi-rs] docstring the u32 handle rationale** (Proposal 4)
     at the top of `wit/host-primitives.wit`.
 
 ### Phase E — adopt in wasm-cm
@@ -653,7 +653,7 @@ executes without re-designing.
     convention rules: prefer rename over escape; use tegmentum:common
     error taxonomy; kebab-case verbs; document EOF/backpressure
     explicitly for byte streams.
-18. **[wasm-cm, wasi-p2-rs, wasmos] top-level README** each adds a
+18. **[wasm-cm, wasi-rs, wasmos] top-level README** each adds a
     one-line pointer to browser-wit's `docs/wit-conventions.md`.
 
 ### Phase G — verify + version
@@ -664,7 +664,7 @@ executes without re-designing.
     renames; explicit updates where variant arms were renamed (Phase
     D step 11).
 20. **[tegmentum:common] tag `@0.1.0`** once the consumer trio
-    (wasmos, wasi-p2-rs, wasm-cm) has all landed adoption commits.
+    (wasmos, wasi-rs, wasm-cm) has all landed adoption commits.
 
 ## 8. Deliberately out of scope
 
@@ -689,7 +689,7 @@ Named things NOT tackled in this alignment, to avoid scope creep:
   packages the host implements. These compose (a wasmos cap named
   `"browser:crypto"` maps to browser-wit's crypto interface) rather
   than needing WIT-level unification.
-- **A shared `datetime` record.** Currently only wasi-p2-rs's
+- **A shared `datetime` record.** Currently only wasi-rs's
   `wasip2:host/primitives.clock-*-now-ns` uses nanoseconds and
   browser-wit's `browser:time/wall` uses `{seconds, nanoseconds}`.
   Real pain has not surfaced; add to `tegmentum:common` if a third

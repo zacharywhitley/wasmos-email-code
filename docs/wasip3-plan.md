@@ -93,7 +93,7 @@ Sized by "how much needs to change to support wasip3."
 
 | Repo | Impact | What changes |
 |---|---|---|
-| **wasi-p2-rs** | HIGH | New `wasi-p3-*` crate family alongside existing wasi-p2-* (cli, clocks, filesystem, random, sockets, http). May share host-primitives.wit or extend with async leaves. |
+| **wasi-rs** | HIGH | New `wasi-p3-*` crate family alongside existing wasi-p2-* (cli, clocks, filesystem, random, sockets, http). May share host-primitives.wit or extend with async leaves. |
 | **wasm-cm** | MEDIUM | runtime-guest already handles CM async at some level per prior work, but exercising `future<T>`/`stream<T>`/`error-context` end-to-end via a wasip3 guest is uncharted. adapter-wasm-cm's Instance::invoke needs an async variant. |
 | **wasmtime-wit (this repo)** | LOW-MEDIUM | `wasmos:runtime/component-model` invoke is sync (`func(name, args) -> result<list<value>, error>`). Add async sibling (`invoke-async` returning `future<result<...>>`) OR grow `value` with `v-future`/`v-stream` arms OR add a `component-model-async` interface. **Design decision — see §5.** |
 | **wasmjs** | MEDIUM | Invoke returns `Value` directly. Async funcs need `Promise<Value>` and stream returns need `AsyncIterable<Value>`. wit-js-bindgen already emits this shape; wasmjs needs a subtask-scheduler default (JSPI in browsers/workerd; polyfill elsewhere). |
@@ -121,7 +121,7 @@ Design signoff on:
 
 ### Phase 2 — vendor + parse wasip3 WITs
 
-- **wasi-p2-rs:** vendor `wit/wasip3/` alongside existing `wit/wasi/`.
+- **wasi-rs:** vendor `wit/wasip3/` alongside existing `wit/wasi/`.
   Copy from WebAssembly/WASI@main/proposals/{cli,clocks,filesystem,
   random,sockets,http}/wit at pinned RC (2025-09).
 - Verify wit-parser + wit-js-bindgen accept the vendored WITs.
@@ -132,7 +132,7 @@ Acceptance: `wit-js-bindgen` emits `.mjs`+`.d.ts` for
 ### Phase 3 — new wasi-p3-* Rust crates
 
 For each vendored WIT (cli, clocks, filesystem, random, sockets,
-http), add a sibling `wasi-p3-*` crate to wasi-p2-rs modeled on the
+http), add a sibling `wasi-p3-*` crate to wasi-rs modeled on the
 existing wasi-p2-* crate. Same sandwich: crate implements wasip3
 semantics in wasm above `wasip2:host/primitives` (extended with async
 leaves ONLY where required — see §5.4).
@@ -300,18 +300,18 @@ Ready for mechanical execution once §5 design signoff lands.
 
 ### Phase 2 (WIT vendoring)
 
-1. `[wasi-p2-rs]` create `wit/wasip3/{cli,clocks,filesystem,random,sockets,http}/` directories.
-2. `[wasi-p2-rs]` copy WITs from WebAssembly/WASI@main/proposals/*/wit at pinned RC (2025-09-16 for http, latest for others).
-3. `[wasi-p2-rs]` verify: for each, run `wit-js-bindgen` — must emit clean.
+1. `[wasi-rs]` create `wit/wasip3/{cli,clocks,filesystem,random,sockets,http}/` directories.
+2. `[wasi-rs]` copy WITs from WebAssembly/WASI@main/proposals/*/wit at pinned RC (2025-09-16 for http, latest for others).
+3. `[wasi-rs]` verify: for each, run `wit-js-bindgen` — must emit clean.
 
 ### Phase 3 (wasi-p3-* crates)
 
-4. `[wasi-p2-rs]` scaffold `crates/wasi-p3-clocks/` mirroring `crates/wasi-p2-clocks/`.
-5. `[wasi-p2-rs]` implement wasip3-clocks semantics on top of `wasip2:host/primitives` (only monotonic-now-ns and wall-now-ns needed).
-6. `[wasi-p2-rs]` smoke test: `WasiP3ClocksSmokeTest` — Endive loads wasi-p3-clocks.wasm, calls monotonic.now, asserts advance.
-7. `[wasi-p2-rs]` repeat for random, cli, filesystem in that order.
-8. `[wasi-p2-rs]` sockets + http: gated on §5.4 verification that no async leaves are needed.
-9. `[wasi-p2-rs]` add `-cm` sibling crates matching the wasi-p2-*-cm pattern.
+4. `[wasi-rs]` scaffold `crates/wasi-p3-clocks/` mirroring `crates/wasi-p2-clocks/`.
+5. `[wasi-rs]` implement wasip3-clocks semantics on top of `wasip2:host/primitives` (only monotonic-now-ns and wall-now-ns needed).
+6. `[wasi-rs]` smoke test: `WasiP3ClocksSmokeTest` — Endive loads wasi-p3-clocks.wasm, calls monotonic.now, asserts advance.
+7. `[wasi-rs]` repeat for random, cli, filesystem in that order.
+8. `[wasi-rs]` sockets + http: gated on §5.4 verification that no async leaves are needed.
+9. `[wasi-rs]` add `-cm` sibling crates matching the wasi-p2-*-cm pattern.
 
 ### Phase 4 (wasmos:runtime async)
 
@@ -344,7 +344,7 @@ Ready for mechanical execution once §5 design signoff lands.
 - **WASI Preview 4** — doesn't exist yet.
 - **Deprecating wasip2** — needs 12-24 month observation window
   post-Phase 7. Not tackled here.
-- **Migrating existing wasi-p2-rs guest code to wasip3** — additive
+- **Migrating existing wasi-rs guest code to wasip3** — additive
   crate family; migration is per-consumer decision.
 - **Custom subtask schedulers beyond JSPI + polyfill** — third-party
   scheduler plugin API is a wasmjs future feature.

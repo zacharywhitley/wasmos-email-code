@@ -260,7 +260,7 @@ window has elapsed.
 - Rewrite `wasmos:runtime` today — Phase 1 does that once signed off.
 - Prescribe how `core` and `component-model` compose in Rust adapter
   code (that's Phase 2's design).
-- Speak to WASI (separate design surface — see wasi-p2-rs).
+- Speak to WASI (separate design surface — see wasi-rs).
 - Commit to Option A or B for adapter-js (Phase 4 decides).
 
 ## Signal to start execution
