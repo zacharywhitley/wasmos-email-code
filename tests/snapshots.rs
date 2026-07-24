@@ -65,6 +65,9 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 #[test] fn host_resource()         { run("30-host-resource"); }
 #[test] fn borrow_vs_own()         { run("31-borrow-vs-own"); }
 #[test] fn static_method()         { run("32-static-method"); }
+// World-hoisted resources: `resource` declared directly at world level
+// (no wrapping interface). Exercises the ADR-006 embedder.wit shape.
+#[test] fn world_hoisted_resource() { run("33-world-hoisted-resource"); }
 #[test] fn future_scalar()         { run("40-future-scalar"); }
 #[test] fn stream_bytes()          { run("41-stream-bytes"); }
 #[test] fn stream_record()         { run("42-stream-record"); }

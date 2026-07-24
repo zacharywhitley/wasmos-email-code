@@ -1,0 +1,45 @@
+// 33-world-hoisted-resource — resources declared directly at world level
+// (not inside an interface). Exercises the ADR-006 embedder.wit shape:
+// world-hoisted resources with constructors, methods, and static funcs;
+// records that reference those resources via own<T> / borrow<T>.
+package local:demo;
+
+interface cb {
+    now: func() -> u64;
+    read-random: func(len: u32) -> list<u8>;
+}
+
+world w {
+    enum err-code {
+        bad-input,
+        other,
+    }
+
+    record err {
+        code: err-code,
+        message: string,
+    }
+
+    resource provider {
+        constructor(name: string, num-funcs: u32);
+    }
+
+    record satisfaction {
+        interface-name: string,
+        provider: borrow<provider>,
+    }
+
+    resource instance {
+        instantiate: static func(
+            bytes: list<u8>,
+            imports: list<satisfaction>,
+        ) -> result<instance, err>;
+        call-export: func(
+            name: string,
+            args: list<u8>,
+        ) -> result<list<u8>, err>;
+        introspect: func() -> string;
+    }
+
+    import cb;
+}

@@ -53,6 +53,12 @@ pub struct Ctx<'a> {
     pub import_funcs: Vec<(String, &'a Function)>,
     pub export_funcs: Vec<(String, &'a Function)>,
     pub resources: Vec<ResourceInfo<'a>>,
+    /// Constructor/method/static functions on world-hoisted resources.
+    /// wit-parser buckets these under `world.imports` or `world.exports`
+    /// even though they are neither "freestanding imports" nor
+    /// "freestanding exports"; we route them to their owning resource
+    /// via `collect_resources` and consume them as class methods.
+    pub world_resource_funcs: Vec<&'a Function>,
 }
 
 pub struct IfaceGroup<'a> {
@@ -81,10 +87,16 @@ impl<'a> Ctx<'a> {
         let world_ref = &resolve.worlds[world];
         let mut visited = IndexSet::new();
 
-        let (import_ifaces, import_funcs) = collect_side(resolve, &world_ref.imports)?;
-        let (export_ifaces, export_funcs) = collect_side(resolve, &world_ref.exports)?;
+        let (import_ifaces, import_funcs, mut world_resource_funcs) =
+            collect_side(resolve, &world_ref.imports)?;
+        let (export_ifaces, export_funcs, export_res_funcs) =
+            collect_side(resolve, &world_ref.exports)?;
+        world_resource_funcs.extend(export_res_funcs);
 
         for (_, f) in import_funcs.iter().chain(export_funcs.iter()) {
+            walk_func(resolve, f, &mut visited);
+        }
+        for f in &world_resource_funcs {
             walk_func(resolve, f, &mut visited);
         }
         for g in import_ifaces.iter().chain(export_ifaces.iter()) {
@@ -109,7 +121,13 @@ impl<'a> Ctx<'a> {
         let mut ordered: Vec<_> = visited.into_iter().collect();
         ordered.sort_by_key(|id| id.index());
 
-        let resources = collect_resources(resolve, &ordered, &import_ifaces, &export_ifaces);
+        let resources = collect_resources(
+            resolve,
+            &ordered,
+            &import_ifaces,
+            &export_ifaces,
+            &world_resource_funcs,
+        );
 
         Ok(Ctx {
             resolve,
@@ -120,6 +138,7 @@ impl<'a> Ctx<'a> {
             import_funcs,
             export_funcs,
             resources,
+            world_resource_funcs,
         })
     }
 
@@ -148,19 +167,28 @@ impl<'a> Ctx<'a> {
 fn collect_side<'a>(
     resolve: &'a Resolve,
     map: &'a IndexMap<WorldKey, WorldItem>,
-) -> Result<(Vec<IfaceGroup<'a>>, Vec<(String, &'a Function)>)> {
+) -> Result<(
+    Vec<IfaceGroup<'a>>,
+    Vec<(String, &'a Function)>,
+    Vec<&'a Function>,
+)> {
     let mut ifaces = Vec::new();
     let mut funcs = Vec::new();
+    let mut res_funcs = Vec::new();
     for (key, item) in map {
         match item {
-            WorldItem::Function(f) => {
-                if matches!(
-                    f.kind,
-                    FunctionKind::Freestanding | FunctionKind::AsyncFreestanding
-                ) {
+            WorldItem::Function(f) => match f.kind {
+                FunctionKind::Freestanding | FunctionKind::AsyncFreestanding => {
                     funcs.push((key_name(resolve, key), f));
                 }
-            }
+                FunctionKind::Constructor(_)
+                | FunctionKind::Method(_)
+                | FunctionKind::Static(_)
+                | FunctionKind::AsyncMethod(_)
+                | FunctionKind::AsyncStatic(_) => {
+                    res_funcs.push(f);
+                }
+            },
             WorldItem::Interface { id, .. } => {
                 let ns = resolve.name_world_key(key);
                 let iface = &resolve.interfaces[*id];
@@ -178,7 +206,7 @@ fn collect_side<'a>(
         }
     }
     ifaces.sort_by(|a, b| a.ns.cmp(&b.ns));
-    Ok((ifaces, funcs))
+    Ok((ifaces, funcs, res_funcs))
 }
 
 fn partition_iface_funcs(
@@ -318,6 +346,7 @@ fn collect_resources<'a>(
     closure: &[TypeId],
     imports: &[IfaceGroup<'a>],
     exports: &[IfaceGroup<'a>],
+    world_resource_funcs: &[&'a Function],
 ) -> Vec<ResourceInfo<'a>> {
     use heck::ToUpperCamelCase;
     let mut out: Vec<ResourceInfo<'a>> = Vec::new();
@@ -349,11 +378,21 @@ fn collect_resources<'a>(
                     (Some(ns), true)
                 }
             }
+            // World-hoisted resource. Semantically the guest defines
+            // (and thus exports) it: a resource is a language-level
+            // type, and a world declaring `resource foo { ... }` without
+            // an `import`/`export` keyword is defining the type, which
+            // in Component Model terms means the guest exports the
+            // type's canonical-ABI operations (`[constructor]foo`,
+            // `[method]foo.bar`, `[static]foo.baz`, `[resource-drop]foo`).
+            // No namespace prefix on those export names.
             None => (None, true),
         };
         let mut constructor = None;
         let mut methods = Vec::new();
         let mut statics = Vec::new();
+        // Interface-owned resources: methods live on the enclosing
+        // interface's function map.
         if let Some(iid) = owner_iface_id {
             let iface = &resolve.interfaces[iid];
             let mut fns: Vec<_> = iface.functions.values().collect();
@@ -362,7 +401,26 @@ fn collect_resources<'a>(
                 match f.kind {
                     FunctionKind::Constructor(rid) if rid == *id => constructor = Some(f),
                     FunctionKind::Method(rid) if rid == *id => methods.push(f),
+                    FunctionKind::AsyncMethod(rid) if rid == *id => methods.push(f),
                     FunctionKind::Static(rid) if rid == *id => statics.push(f),
+                    FunctionKind::AsyncStatic(rid) if rid == *id => statics.push(f),
+                    _ => {}
+                }
+            }
+        } else {
+            // World-hoisted resource: methods live at world level;
+            // wit-parser exposes them as `WorldItem::Function` entries
+            // with `FunctionKind::{Constructor,Method,Static}` variants.
+            // Sort by name for deterministic emission.
+            let mut fns: Vec<_> = world_resource_funcs.iter().copied().collect();
+            fns.sort_by(|a, b| a.name.cmp(&b.name));
+            for f in fns {
+                match f.kind {
+                    FunctionKind::Constructor(rid) if rid == *id => constructor = Some(f),
+                    FunctionKind::Method(rid) if rid == *id => methods.push(f),
+                    FunctionKind::AsyncMethod(rid) if rid == *id => methods.push(f),
+                    FunctionKind::Static(rid) if rid == *id => statics.push(f),
+                    FunctionKind::AsyncStatic(rid) if rid == *id => statics.push(f),
                     _ => {}
                 }
             }
