@@ -103,6 +103,75 @@ pub struct Manifest {
     /// constraint tuple so structurally-equal manifests round-trip to
     /// byte-identical CBOR.
     pub delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>>,
+    /// Static grant declarations (FC-0025). When `Some`, treated as
+    /// the authoritative grant set for this cookie — verifiers that
+    /// cannot execute components (e.g. WebAssembly guests such as
+    /// fc-admission) read from here directly without invoking any
+    /// `authorize` component. When `None`, grants come from executing
+    /// `authorize` components at FC-0005 Phase 6.
+    ///
+    /// The distinction between `None` and `Some(empty)` is
+    /// semantically load-bearing per FC-0025 § Verifier semantics:
+    /// `None` = "not declared, run authorize"; `Some(empty)` =
+    /// "declared as zero grants, no execution needed."
+    ///
+    /// Wire encoding is the text-string canonical interface identity
+    /// (`namespace:package/interface@version`) mapped to a canonical
+    /// [`StaticGrant`] record (FC-0014). The outer map is sorted by
+    /// encoded interface-id text.
+    pub static_grants: Option<BTreeMap<InterfaceId, StaticGrant>>,
+}
+
+/// Static grant declaration attached to a [`Manifest`] under
+/// [`Manifest::static_grants`] (FC-0025 §Manifest addition).
+///
+/// Mirrors the shape of what an `authorize` component would produce
+/// dynamically, but declared statically at manifest-build time. This
+/// lets verifiers that cannot execute wasm components (fc-admission
+/// running as a WebAssembly guest is the motivating case) read the
+/// authoritative grant set directly.
+///
+/// When both `static_grants` and `authorize` components are present
+/// and the runtime does execute components, FC-0025 §Verifier
+/// semantics requires the components' output to equal the static
+/// declaration — a mismatch is a `manifest-error`. Verifiers that
+/// do not execute components (the guest case) treat the static
+/// declaration as the answer without further validation.
+///
+/// Wire encoding (FC-0014): a canonical CBOR map. `operations` is
+/// sorted lexicographically before encoding; `constraints` is sorted
+/// by `(kind, key)` matching [`Manifest::delegation_constraints`].
+/// Optional fields (`resource`, `expires_at`) are omitted from the
+/// map when absent — never encoded as `null`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaticGrant {
+    /// Operations authorised on this interface. Free-form strings per
+    /// the interface's operation vocabulary (FC-0011 for standard
+    /// interfaces; service-specific vocabularies for others). Order in
+    /// the struct is not significant — the wire encoding sorts
+    /// lexicographically for canonical round-trip.
+    pub operations: Vec<String>,
+
+    /// Typed narrowing constraints. Same shape and semantics as the
+    /// [`Constraint`] variant already used by
+    /// [`Manifest::delegation_constraints`]. Empty vector = "no
+    /// narrowing beyond what the interface itself imposes." Duplicate
+    /// keys (matching a prior entry's `key()`) are rejected on both
+    /// encode and decode per FC-0011 §Constraint uniqueness.
+    pub constraints: Vec<Constraint>,
+
+    /// Optional resource discriminator — a stable string that
+    /// distinguishes multiple grants of the same interface when the
+    /// runtime materialises them (e.g. filesystem descriptor id, port
+    /// number). `None` = "any / not applicable."
+    pub resource: Option<String>,
+
+    /// Optional wall-clock expiry (POSIX seconds). When present, MUST
+    /// be less than or equal to [`Manifest::expires`]; a
+    /// `static_grant` with `expires_at > Manifest::expires` is a
+    /// [`ManifestError::StaticGrantExpiresBeyondManifest`] on encode
+    /// (writers) and decode (readers).
+    pub expires_at: Option<i64>,
 }
 
 /// Canonical WIT interface identity used as the key of
@@ -638,6 +707,40 @@ pub enum ManifestError {
     /// within an interface.
     #[error("duplicate constraint key `{0}` for interface `{1}` in delegation-constraints")]
     DuplicateConstraintKey(String, String),
+
+    /// A `static_grants[iface]` array carried two constraints with the
+    /// same key. FC-0011 constraint uniqueness applies inside a static
+    /// grant the same way it does inside `delegation-constraints`.
+    #[error("duplicate constraint key `{0}` for interface `{1}` in static-grants")]
+    DuplicateStaticGrantConstraintKey(String, String),
+
+    /// A `static_grants` entry declared `expires_at` that exceeds
+    /// `Manifest::expires`. FC-0025 §Manifest addition rejects the
+    /// widening — a static grant cannot outlive its enclosing cookie.
+    #[error(
+        "static-grants[{iface}].expires-at ({grant_expires}) exceeds manifest.expires ({manifest_expires:?})"
+    )]
+    StaticGrantExpiresBeyondManifest {
+        /// The offending interface identity (canonical form).
+        iface: String,
+        /// The static grant's `expires_at`.
+        grant_expires: i64,
+        /// The manifest's `expires` (or `None` if the manifest itself
+        /// has no expiry — in which case any `expires_at` on a static
+        /// grant is still legal, so this variant will not surface).
+        manifest_expires: Option<i64>,
+    },
+
+    /// A `static_grants[iface]` carried a duplicate operation entry.
+    /// Per FC-0025 §Manifest addition, `operations` are sorted and
+    /// deduplicated before canonical encoding.
+    #[error("duplicate operation `{0}` for interface `{1}` in static-grants")]
+    DuplicateStaticGrantOperation(String, String),
+
+    /// A `static_grants` map carried the same interface identity
+    /// twice. Only one static declaration per interface is permitted.
+    #[error("duplicate interface `{0}` in static-grants map")]
+    DuplicateStaticGrantInterface(String),
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────
@@ -687,6 +790,7 @@ impl Manifest {
     ///     delegation: None,
     ///     metadata: Default::default(),
     ///     delegation_constraints: Default::default(),
+    ///     static_grants: None,
     /// }.write().unwrap();
     /// let round = Manifest::parse(&bytes).unwrap();
     /// assert_eq!(round.issued, 1_789_430_400);
@@ -734,6 +838,7 @@ impl Manifest {
     ///     delegation: None,
     ///     metadata: Default::default(),
     ///     delegation_constraints: Default::default(),
+    ///     static_grants: None,
     /// };
     /// let canonical = m.write().unwrap();
     /// assert!(Manifest::parse_canonical(&canonical).is_ok());
@@ -838,9 +943,103 @@ impl Manifest {
                 delegation_constraints_to_cbor(&self.delegation_constraints)?,
             ));
         }
+        if let Some(grants) = &self.static_grants {
+            entries.push((
+                text("static-grants"),
+                static_grants_to_cbor(grants, self.expires)?,
+            ));
+        }
 
         Ok(sort_map(entries))
     }
+}
+
+fn static_grants_to_cbor(
+    map: &BTreeMap<InterfaceId, StaticGrant>,
+    manifest_expires: Option<i64>,
+) -> Result<CborValue, ManifestError> {
+    // Emit as a CBOR map keyed by the canonical interface-id string.
+    // Each value is a canonical StaticGrant map. The outer sort is
+    // handled by sort_map on the (canonical-id text) keys; internal
+    // sorting of operations + constraints happens in
+    // static_grant_to_cbor so structurally-equal grants round-trip
+    // byte-identically.
+    let mut entries: Vec<(CborValue, CborValue)> = Vec::with_capacity(map.len());
+    for (iface, grant) in map {
+        entries.push((
+            text(&iface.canonical()),
+            static_grant_to_cbor(grant, iface, manifest_expires)?,
+        ));
+    }
+    Ok(sort_map(entries))
+}
+
+fn static_grant_to_cbor(
+    grant: &StaticGrant,
+    iface: &InterfaceId,
+    manifest_expires: Option<i64>,
+) -> Result<CborValue, ManifestError> {
+    // Validate expiry against the enclosing manifest.
+    if let (Some(g_exp), Some(m_exp)) = (grant.expires_at, manifest_expires) {
+        if g_exp > m_exp {
+            return Err(ManifestError::StaticGrantExpiresBeyondManifest {
+                iface: iface.canonical(),
+                grant_expires: g_exp,
+                manifest_expires: Some(m_exp),
+            });
+        }
+    }
+
+    // operations: sort + dedup check (duplicates are a schema error,
+    // per FC-0025 §Manifest addition — reject rather than silently
+    // dedup so a caller's mistake is visible).
+    let mut ops_seen: BTreeMap<&str, ()> = BTreeMap::new();
+    for op in &grant.operations {
+        if ops_seen.insert(op.as_str(), ()).is_some() {
+            return Err(ManifestError::DuplicateStaticGrantOperation(
+                op.clone(),
+                iface.canonical(),
+            ));
+        }
+    }
+    let mut sorted_ops: Vec<&String> = grant.operations.iter().collect();
+    sorted_ops.sort();
+
+    // constraints: dedup + sort by (kind, key), matching
+    // delegation_constraints so callers can reason about the shape
+    // uniformly.
+    let mut c_seen: BTreeMap<&str, ()> = BTreeMap::new();
+    for c in &grant.constraints {
+        if c_seen.insert(c.key(), ()).is_some() {
+            return Err(ManifestError::DuplicateStaticGrantConstraintKey(
+                c.key().to_string(),
+                iface.canonical(),
+            ));
+        }
+    }
+    let mut sorted_constraints: Vec<&Constraint> = grant.constraints.iter().collect();
+    sorted_constraints.sort_by(|a, b| {
+        a.kind_str()
+            .cmp(b.kind_str())
+            .then_with(|| a.key().cmp(b.key()))
+    });
+
+    let mut entries: Vec<(CborValue, CborValue)> = Vec::new();
+    entries.push((
+        text("operations"),
+        CborValue::Array(sorted_ops.into_iter().map(|s| text(s)).collect()),
+    ));
+    entries.push((
+        text("constraints"),
+        CborValue::Array(sorted_constraints.iter().map(|c| constraint_to_cbor(c)).collect()),
+    ));
+    if let Some(resource) = &grant.resource {
+        entries.push((text("resource"), text(resource)));
+    }
+    if let Some(expires_at) = grant.expires_at {
+        entries.push((text("expires-at"), int(expires_at as i128)));
+    }
+    Ok(sort_map(entries))
 }
 
 fn delegation_constraints_to_cbor(
@@ -1094,6 +1293,7 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
     let mut metadata: BTreeMap<String, MetadataValue> = BTreeMap::new();
     let mut delegation_constraints: BTreeMap<InterfaceId, Vec<Constraint>> =
         BTreeMap::new();
+    let mut static_grants: Option<BTreeMap<InterfaceId, StaticGrant>> = None;
 
     for (k, v) in entries {
         let key = expect_text_key(k, "<manifest>")?;
@@ -1135,6 +1335,9 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
             "delegation-constraints" => {
                 delegation_constraints = decode_delegation_constraints(v)?;
             }
+            "static-grants" => {
+                static_grants = Some(decode_static_grants(v, expires)?);
+            }
             other => {
                 return Err(ManifestError::UnknownField(
                     other.to_string(),
@@ -1156,6 +1359,110 @@ fn decode_manifest(value: CborValue) -> Result<Manifest, ManifestError> {
         delegation,
         metadata,
         delegation_constraints,
+        static_grants,
+    })
+}
+
+fn decode_static_grants(
+    v: CborValue,
+    manifest_expires: Option<i64>,
+) -> Result<BTreeMap<InterfaceId, StaticGrant>, ManifestError> {
+    let entries = expect_map(v, "static-grants")?;
+    let mut out: BTreeMap<InterfaceId, StaticGrant> = BTreeMap::new();
+    for (k, v) in entries {
+        let iface_text = expect_text_key(k, "static-grants")?;
+        let iface = InterfaceId::parse(&iface_text)?;
+        let grant = decode_static_grant(v, &iface, manifest_expires)?;
+        if out.insert(iface.clone(), grant).is_some() {
+            return Err(ManifestError::DuplicateStaticGrantInterface(
+                iface_text,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn decode_static_grant(
+    v: CborValue,
+    iface: &InterfaceId,
+    manifest_expires: Option<i64>,
+) -> Result<StaticGrant, ManifestError> {
+    let entries = expect_map(v, "static-grants[iface]")?;
+    let mut operations: Vec<String> = Vec::new();
+    let mut constraints: Vec<Constraint> = Vec::new();
+    let mut resource: Option<String> = None;
+    let mut expires_at: Option<i64> = None;
+
+    for (k, v) in entries {
+        let key = expect_text_key(k, "static-grants[iface]")?;
+        match key.as_str() {
+            "operations" => {
+                operations =
+                    decode_string_array(v, "static-grants[iface].operations")?;
+            }
+            "constraints" => {
+                let arr = expect_array(v, "static-grants[iface].constraints")?;
+                let mut seen_keys: BTreeMap<String, ()> = BTreeMap::new();
+                for item in arr {
+                    let c = decode_constraint(item)?;
+                    if seen_keys.insert(c.key().to_string(), ()).is_some() {
+                        return Err(ManifestError::DuplicateStaticGrantConstraintKey(
+                            c.key().to_string(),
+                            iface.canonical(),
+                        ));
+                    }
+                    constraints.push(c);
+                }
+            }
+            "resource" => resource = Some(expect_text(v, "static-grants[iface].resource")?),
+            "expires-at" => expires_at = Some(expect_i64(v, "static-grants[iface].expires-at")?),
+            other => {
+                return Err(ManifestError::UnknownField(
+                    other.to_string(),
+                    "static-grants[iface]",
+                ))
+            }
+        }
+    }
+
+    // Same duplicate-operation check the encoder enforces — a lenient
+    // decode must not accept what a strict encode would reject.
+    let mut ops_seen: BTreeMap<&str, ()> = BTreeMap::new();
+    for op in &operations {
+        if ops_seen.insert(op.as_str(), ()).is_some() {
+            return Err(ManifestError::DuplicateStaticGrantOperation(
+                op.clone(),
+                iface.canonical(),
+            ));
+        }
+    }
+
+    // Expiry check: mirror the encoder rule.
+    if let (Some(g_exp), Some(m_exp)) = (expires_at, manifest_expires) {
+        if g_exp > m_exp {
+            return Err(ManifestError::StaticGrantExpiresBeyondManifest {
+                iface: iface.canonical(),
+                grant_expires: g_exp,
+                manifest_expires: Some(m_exp),
+            });
+        }
+    }
+
+    // Canonical decode: sort operations + constraints in the same
+    // order the encoder emits so a lenient decode → strict re-encode
+    // round-trip is idempotent regardless of input ordering.
+    operations.sort();
+    constraints.sort_by(|a, b| {
+        a.kind_str()
+            .cmp(b.kind_str())
+            .then_with(|| a.key().cmp(b.key()))
+    });
+
+    Ok(StaticGrant {
+        operations,
+        constraints,
+        resource,
+        expires_at,
     })
 }
 
@@ -1687,6 +1994,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         }
     }
 
@@ -1907,6 +2215,7 @@ mod tests {
             }),
             metadata,
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
 
         let bytes = m.write().expect("encode");

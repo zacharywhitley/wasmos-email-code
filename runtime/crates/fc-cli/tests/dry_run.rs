@@ -72,6 +72,7 @@ fn build_parent_envelope() -> Vec<u8> {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     fc_issuer::issue(&manifest, &BTreeMap::new(), &signer).unwrap()
 }

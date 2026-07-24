@@ -288,6 +288,7 @@ pub enum IssuerError {
 ///     delegation: None,
 ///     metadata: Default::default(),
 ///     delegation_constraints: Default::default(),
+///     static_grants: None,
 /// };
 /// let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &MySigner).unwrap();
 /// assert!(fc_artifact::Envelope::parse(&bytes).is_ok());
@@ -821,6 +822,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         }
     }
 
@@ -1086,6 +1088,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let cookie_id = manifest.cookie_id();
         let signer = StubSigner::new();
@@ -1119,6 +1122,7 @@ mod tests {
             delegation: Some(delegation),
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let signer = StubSigner::new();
         let delegate_bytes =
@@ -1162,6 +1166,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let signer = StubSigner::new();
         let err =
@@ -1197,6 +1202,7 @@ mod tests {
             }),
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let signer = StubSigner::new();
         let err =
@@ -1232,6 +1238,7 @@ mod tests {
             }),
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let signer = StubSigner::new();
         let err =
@@ -1297,6 +1304,7 @@ mod tests {
             delegation: Some(a_record),
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let signer = StubSigner::new();
         let a_bytes =
@@ -1325,6 +1333,7 @@ mod tests {
             delegation: Some(b_record),
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         };
         let b_bytes = issue_delegate(&a_bytes, &b_manifest, &BTreeMap::new(), &signer)
             .expect("issue B");
@@ -1376,6 +1385,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: parent_constraints,
+            static_grants: None,
         };
         let parent_id = parent_manifest.cookie_id();
         let parent_bytes = issue(&parent_manifest, &BTreeMap::new(), &signer)
@@ -1408,6 +1418,7 @@ mod tests {
             }),
             metadata: BTreeMap::new(),
             delegation_constraints: child_constraints,
+            static_grants: None,
         };
 
         let err =
@@ -1468,6 +1479,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: parent_constraints,
+            static_grants: None,
         };
         let parent_id = parent_manifest.cookie_id();
         let parent_bytes = issue(&parent_manifest, &BTreeMap::new(), &signer)
@@ -1498,6 +1510,7 @@ mod tests {
             }),
             metadata: BTreeMap::new(),
             delegation_constraints: child_constraints,
+            static_grants: None,
         };
 
         let err =

@@ -409,6 +409,10 @@ impl ManifestBuilder {
             // either setter fall through here with an empty map, matching
             // the pre-wave-13 default.
             delegation_constraints: self.delegation_constraints,
+            // FC-0025 — default None (dynamic authorize-driven grants).
+            // Fixtures that need static declarations grow a builder
+            // setter for this field on demand.
+            static_grants: None,
         }
     }
 }

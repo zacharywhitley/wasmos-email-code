@@ -541,6 +541,10 @@ impl JsonManifest {
             delegation,
             metadata,
             delegation_constraints,
+            // FC-0025 — CLI does not yet emit static_grants; a
+            // future --static-grants flag will populate this per
+            // FC-0025 §CLI surface.
+            static_grants: None,
         };
         Ok((manifest, bag))
     }

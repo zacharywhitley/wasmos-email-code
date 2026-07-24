@@ -666,6 +666,10 @@ impl AttenuationBroker {
             delegation: Some(delegation),
             metadata,
             delegation_constraints: std::collections::BTreeMap::new(),
+            // FC-0025 — broker attenuation flow does not yet emit
+            // static_grants; child cookies produced here take the
+            // dynamic-authorize path.
+            static_grants: None,
         };
 
         // 6. Sign with issue_delegate, which enforces the

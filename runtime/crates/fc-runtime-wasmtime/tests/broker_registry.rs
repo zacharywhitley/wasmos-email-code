@@ -471,6 +471,7 @@ fn empty_manifest_verification() -> Verification {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     let (envelope_bytes, _) =
         build_signed_envelope(&manifest, BTreeMap::new(), &signer).expect("issue");

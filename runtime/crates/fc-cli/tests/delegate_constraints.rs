@@ -76,6 +76,7 @@ fn build_parent_envelope_with_root_constraint(signer: &Ed25519Signer) -> Vec<u8>
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints,
+        static_grants: None,
     };
     fc_issuer::issue(&manifest, &BTreeMap::new(), signer).unwrap()
 }
@@ -341,6 +342,7 @@ fn delegate_widening_operations_list_maps_to_framing() {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints,
+        static_grants: None,
     };
     let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes =
@@ -416,6 +418,7 @@ fn delegate_child_only_constraints_when_parent_has_none() {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     let parent_signer = Ed25519Signer::from_seed(PARENT_SEED, parent_principal());
     let parent_bytes =

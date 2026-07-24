@@ -71,6 +71,7 @@ fn build_parent_envelope(signer: &Ed25519Signer, expires: Option<i64>) -> Vec<u8
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     fc_issuer::issue(&manifest, &BTreeMap::new(), signer).unwrap()
 }
@@ -715,6 +716,7 @@ fn build_parent_envelope_ps256(signer: &RsaPssSigner, expires: Option<i64>) -> V
         metadata: BTreeMap::new(),
 
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     fc_issuer::issue(&manifest, &BTreeMap::new(), signer).unwrap()
 }

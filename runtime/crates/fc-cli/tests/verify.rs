@@ -54,6 +54,7 @@ fn write_empty_fixture(path: &std::path::Path) {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     let bytes = fc_issuer::issue(&manifest, &BTreeMap::new(), &StubSigner).unwrap();
     let mut f = std::fs::File::create(path).unwrap();
@@ -144,6 +145,7 @@ fn build_crypto_envelope(signer: &Ed25519Signer) -> Vec<u8> {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     fc_issuer::issue(&manifest, &BTreeMap::new(), signer).unwrap()
 }
@@ -263,6 +265,7 @@ fn build_delegation_parent_envelope(signer: &Ed25519Signer) -> Vec<u8> {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     fc_issuer::issue(&manifest, &BTreeMap::new(), signer).unwrap()
 }
@@ -291,6 +294,7 @@ fn build_delegation_delegate_envelope(
         delegation: Some(record),
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     fc_issuer::issue_delegate(parent_envelope, &manifest, &BTreeMap::new(), delegate_signer)
         .expect("issue_delegate on a matching parent+child")
@@ -456,6 +460,7 @@ fn verify_delegate_with_wrong_parent_envelope_exits_deny() {
         delegation: None,
         metadata: BTreeMap::new(),
         delegation_constraints: BTreeMap::new(),
+        static_grants: None,
     };
     let unrelated_parent_bytes = fc_issuer::issue(
         &unrelated_manifest,

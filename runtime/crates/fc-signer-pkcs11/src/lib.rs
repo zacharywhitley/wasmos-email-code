@@ -523,6 +523,7 @@ mod tests {
             delegation: None,
             metadata: BTreeMap::new(),
             delegation_constraints: BTreeMap::new(),
+            static_grants: None,
         }
     }
 
