@@ -1,8 +1,13 @@
 //! Structural subtype check between a WIT-declared type and a
 //! `wasmcm-ir` value type.
 //!
-//! Replaces the older canonical-shape-string equality in
-//! [`super::validate_against`]. That approach could only answer "do
+//! Extracted from `wasmcm-cli/src/subtype.rs` to sit next to the
+//! [`crate::validate_against`] driver that consumes it — both live in
+//! `wasmcm-tools-core` now so the guest can offer the same subtype-
+//! aware `validate-against` over `wasmos:tools/introspection`.
+//!
+//! Replaces the older canonical-shape-string equality once used in
+//! [`crate::validate_against`]. That approach could only answer "do
 //! these two things print the same?" — it lost resource identity,
 //! rejected legal width subtyping (extra record fields, extra variant
 //! cases in exports), and offered no per-node diagnostic.
@@ -25,7 +30,7 @@
 //!   identity check (see [`Ctx::resource_bindings`]).
 //!
 //! Interface / instance direction handling lives one layer up in
-//! [`super::validate_against`] — this module treats "expected" as the
+//! [`crate::validate_against`] — this module treats "expected" as the
 //! WIT-declared shape and "actual" as the component-side observation.
 
 use std::collections::HashMap;
@@ -36,7 +41,7 @@ use wasmcm_ir::{
 };
 use wit_parser::{Handle, Resolve, Result_, Tuple, Type, TypeDefKind, TypeId};
 
-use crate::wit::resolve_scoped;
+use crate::ir_helpers::resolve_scoped;
 
 /// A single structural difference — the reason plus the WIT-side path
 /// from the top-level check root down to the point of divergence.
@@ -82,22 +87,13 @@ impl Mismatch {
 /// Keeps the two universes we're comparing (wit-parser `Resolve` for
 /// the declared side, `wasmcm-ir::Component` for the observed side),
 /// plus a running map of WIT-resource-name → IR-resource-id bindings.
-///
-/// The bindings map is what lets [`check_handle_identity`] catch the
-/// "WIT declared `resource foo`, component exported `resource bar`"
-/// case even when the two share the same rep — see the design comment
-/// on that function.
 pub struct Ctx<'a> {
     /// WIT world / interface / type universe.
     pub resolve: &'a Resolve,
     /// Component IR carrying the actual extern shapes.
     pub component: &'a Component,
     /// Populated on first paired handle reference and re-checked
-    /// thereafter. Key: WIT-side resource name (qualified when the
-    /// resource lives in an interface, bare otherwise). Value: the IR
-    /// `ResourceId` that fulfilled that name; if a second WIT name
-    /// tries to bind to a different `ResourceId`, that's an outright
-    /// mismatch, and vice-versa.
+    /// thereafter.
     resource_bindings: HashMap<String, ResourceBinding>,
 }
 
@@ -110,6 +106,7 @@ struct ResourceBinding {
 
 impl<'a> Ctx<'a> {
     /// Construct a fresh context with no resource bindings yet.
+    #[must_use]
     pub fn new(resolve: &'a Resolve, component: &'a Component) -> Self {
         Self {
             resolve,
@@ -130,6 +127,10 @@ impl<'a> Ctx<'a> {
 ///
 /// Positional & exact on parameters (labels + types), recursive on the
 /// result. Async-ness must match exactly.
+///
+/// # Errors
+///
+/// Returns the first structural divergence as a [`Mismatch`].
 pub fn subtype_func(
     wit_fn: &wit_parser::Function,
     ir_fn: &FuncType,
@@ -158,8 +159,7 @@ pub fn subtype_func(
     }
     match (wit_fn.result.as_ref(), ir_fn.result.as_ref()) {
         (None, None) => Ok(()),
-        (Some(wr), Some(ir)) => subtype_type(wr, ir, ir_locals, ctx)
-            .map_err(|e| e.wrap("result")),
+        (Some(wr), Some(ir)) => subtype_type(wr, ir, ir_locals, ctx).map_err(|e| e.wrap("result")),
         (Some(_), None) => Err(Mismatch::new(
             "result: WIT declared a result type, component has none",
         )),
@@ -174,6 +174,10 @@ pub fn subtype_func(
 // ---------------------------------------------------------------
 
 /// Compare a WIT [`Type`] against an IR [`ValType`].
+///
+/// # Errors
+///
+/// Returns the first structural divergence as a [`Mismatch`].
 pub fn subtype_type(
     expected: &Type,
     actual: &ValType,
@@ -420,11 +424,15 @@ fn subtype_body(
         (TypeDefKind::Option(w), DefValType::Option(ir)) => {
             subtype_type(w, ir, ir_locals, ctx).map_err(|e| e.wrap("option.some"))
         }
-        (TypeDefKind::Result(Result_ { ok: wo, err: we }), DefValType::Result { ok: io, err: ie }) => {
+        (
+            TypeDefKind::Result(Result_ { ok: wo, err: we }),
+            DefValType::Result { ok: io, err: ie },
+        ) => {
             match (wo.as_ref(), io.as_deref()) {
                 (None, None) => {}
-                (Some(w), Some(i)) => subtype_type(w, i, ir_locals, ctx)
-                    .map_err(|e| e.wrap("result.ok"))?,
+                (Some(w), Some(i)) => {
+                    subtype_type(w, i, ir_locals, ctx).map_err(|e| e.wrap("result.ok"))?;
+                }
                 (Some(_), None) => {
                     return Err(Mismatch::new(
                         "result: WIT declared an ok payload, component has none",
@@ -438,8 +446,9 @@ fn subtype_body(
             }
             match (we.as_ref(), ie.as_deref()) {
                 (None, None) => Ok(()),
-                (Some(w), Some(i)) => subtype_type(w, i, ir_locals, ctx)
-                    .map_err(|e| e.wrap("result.err")),
+                (Some(w), Some(i)) => {
+                    subtype_type(w, i, ir_locals, ctx).map_err(|e| e.wrap("result.err"))
+                }
                 (Some(_), None) => Err(Mismatch::new(
                     "result: WIT declared an err payload, component has none",
                 )),
@@ -527,20 +536,6 @@ fn handle_check(
 }
 
 /// Cross-side resource-identity gate.
-///
-/// Called after both sides agree on the handle kind (`own` vs
-/// `borrow`). The referent resource must line up:
-///
-/// * If a binding for this WIT-side name is already recorded (from a
-///   prior handle we compared), the IR-side [`ResourceId`] must
-///   match. This is what catches "component reused one resource
-///   under two WIT names".
-/// * Otherwise register a fresh binding and accept.
-///
-/// The reverse direction — same IR id showing up under two different
-/// WIT names — would also flag a mismatch, though the current
-/// callers only walk one interface at a time so that case is
-/// exercised through the "different resource names" test.
 fn check_handle_identity(
     kind: HandleKind,
     wit_resource: TypeId,
@@ -666,7 +661,7 @@ fn prim_name(p: PrimValType) -> &'static str {
     }
 }
 
-fn wit_kind_hint(k: &TypeDefKind) -> &'static str {
+pub(crate) fn wit_kind_hint(k: &TypeDefKind) -> &'static str {
     match k {
         TypeDefKind::Record(_) => "record",
         TypeDefKind::Variant(_) => "variant",
@@ -762,7 +757,6 @@ mod tests {
             .into(),
         );
 
-        // Build a WIT resolve that has record { x: u32 }.
         let mut resolve = Resolve::default();
         let _ = resolve
             .push_str(
@@ -770,17 +764,12 @@ mod tests {
                 "package test:sub; interface x { record r { x: u32 } test: func(v: r); }",
             )
             .expect("wit parse");
-        // Locate the `r` type id.
         let (_id, td) = resolve
             .types
             .iter()
             .find(|(_, td)| td.name.as_deref() == Some("r"))
             .expect("record r defined");
-        // Wrap the actual as a component-local Defined type at index 0.
         component.types.push(TypeDef::Defined(actual));
-        // We need a way to make the actual a `ValType::Ref` — bypass
-        // by comparing directly via `subtype_body` since we control the
-        // pointer.
         let TypeDefKind::Record(_) = &td.kind else {
             panic!("expected record");
         };

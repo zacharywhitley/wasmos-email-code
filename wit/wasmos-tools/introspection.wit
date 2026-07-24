@@ -1,14 +1,16 @@
 // wasmos:tools/introspection — Component Model port of wasmcm-cli's
-// `inspect --wit --format=json` and `wit-to-json` subcommands.
+// inspect / validate / validate-against / wit-to-json subcommands.
 //
 // This interface lets any embedder (Java, Rust, Node, browser, Python)
-// consume the same JSON manifest schema the native wasmcm binary emits
-// today, without shelling out to a per-platform CLI or re-implementing
-// the wit-parser walk in the host language. The reference guest
-// implementation lives in hosts/wasmcm-tools-guest/; the compiled
-// wasmcm_tools.component.wasm is the canonical distribution artifact.
+// consume the same JSON manifest / WIT text / summary / validation
+// output the native wasmcm binary emits today, without shelling out
+// to a per-platform CLI or re-implementing wasmparser / wit-parser in
+// the host language. The reference guest implementation lives in
+// hosts/wasmcm-tools-guest/; the compiled wasmcm_tools.component.wasm
+// is the canonical distribution artifact.
 //
-// Both functions return the same JSON schema:
+// JSON functions (`inspect-component`, `wit-source-to-json`) return
+// the shape:
 //
 // {
 //   "world":   "<derived name>",
@@ -18,7 +20,8 @@
 // }
 //
 // Errors surface as `err(string)` — the message body includes the
-// underlying wasmcm-parser / wit-parser diagnostic verbatim.
+// underlying wasmcm-parser / wasmcm-validator / wit-parser diagnostic
+// verbatim.
 
 package wasmos:tools@0.1.0;
 
@@ -40,6 +43,33 @@ interface introspection {
     // reference sibling packages will fail because there is no
     // filesystem lookup path from inside the guest.
     wit-source-to-json: func(source: string) -> result<string, string>;
+
+    // Validate a Component Model binary. Returns `ok` on pass,
+    // `err(<diagnostic>)` on the first observed error. Same posture
+    // as `wasmcm validate` (bail on first error).
+    validate-component: func(bytes: list<u8>) -> result<_, string>;
+
+    // Structural subtype check: verify that the component satisfies
+    // the world declared in `wit-source`. Same posture as `wasmcm
+    // validate --against`, but WIT source must be self-contained
+    // (no `deps/` tree lookup from inside the guest).
+    validate-against: func(bytes: list<u8>, wit-source: string) -> result<_, string>;
+
+    // Plain-text summary: `component <label>\n  imports (N): ...`
+    // Same shape as `wasmcm inspect <component.wasm>`.
+    //
+    // The `component` line uses wasmcm_tools_core::DEFAULT_COMPONENT_LABEL
+    // as its label — the guest has no path context, so a fixed
+    // placeholder keeps the output stable.
+    inspect-component-summary: func(bytes: list<u8>) -> result<string, string>;
+
+    // Full WIT source text: `world <name> { ... }` block plus a
+    // `package root:component;` header. Same shape as
+    // `wasmcm inspect --wit`.
+    //
+    // The world name is wasmcm_tools_core::DEFAULT_WORLD_NAME
+    // ("root") — see the note on `inspect-component`.
+    inspect-component-text: func(bytes: list<u8>) -> result<string, string>;
 }
 
 world tools {

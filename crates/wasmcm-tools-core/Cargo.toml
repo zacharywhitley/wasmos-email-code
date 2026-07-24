@@ -11,6 +11,11 @@ description = "Library extraction of wasmcm-cli's `inspect --wit --format=json` 
 thiserror = { workspace = true }
 wasmcm-ir = { workspace = true }
 wasmcm-parser = { workspace = true }
+# `wasmcm-validator` is a plain std crate but its transitive
+# `wasmparser` dep already compiles for `wasm32-unknown-unknown` (the
+# workspace pin sets `default-features = false`). Verified via
+# `cargo check -p wasmcm-validator --target wasm32-unknown-unknown`.
+wasmcm-validator = { workspace = true }
 # `wit-parser` gets pulled into wasm32-unknown-unknown builds via the
 # guest crate; it links against std but the bits we call (Resolve /
 # push_str / select_world / entry_json helpers) are pure computation

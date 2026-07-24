@@ -22,11 +22,12 @@
 //!
 //! # Portability
 //!
-//! The heavy lifting (`wasmcm-parser`, `wit-parser` JSON emission)
-//! lives in [`wasmcm_tools_core`], compiled here for
+//! The heavy lifting (`wasmcm-parser`, `wasmcm-validator`, `wit-parser`
+//! JSON / text / summary emission, plus the WIT-satisfaction subtype
+//! walker) lives in [`wasmcm_tools_core`], compiled here for
 //! `wasm32-unknown-unknown`. The guest is a thin adapter: it decodes
-//! the wit-bindgen call, forwards to the library, and re-packages
-//! `Result<String, E>` as the WIT `result<string, string>`.
+//! the wit-bindgen call, forwards to the library, and re-packages the
+//! `Result<T, E>` as the WIT `result<…, string>`.
 
 // wit-bindgen's generated tree drags a fair bit of code we can't lint
 // (macro output). Silence noisy lints on that path only — the manual
@@ -57,6 +58,27 @@ mod component {
 
         fn wit_source_to_json(source: String) -> Result<String, String> {
             wasmcm_tools_core::wit_source_to_json(&source, None).map_err(|e| format!("{e}"))
+        }
+
+        fn validate_component(bytes: Vec<u8>) -> Result<(), String> {
+            wasmcm_tools_core::validate_bytes(&bytes)
+        }
+
+        fn validate_against(bytes: Vec<u8>, wit_source: String) -> Result<(), String> {
+            wasmcm_tools_core::validate_against::validate_against_source(&bytes, &wit_source)
+                .map_err(|e| format!("{e}"))
+        }
+
+        fn inspect_component_summary(bytes: Vec<u8>) -> Result<String, String> {
+            wasmcm_tools_core::inspect_component_summary(
+                &bytes,
+                wasmcm_tools_core::DEFAULT_COMPONENT_LABEL,
+            )
+            .map_err(|e| format!("{e}"))
+        }
+
+        fn inspect_component_text(bytes: Vec<u8>) -> Result<String, String> {
+            wasmcm_tools_core::inspect_component_text(&bytes, None).map_err(|e| format!("{e}"))
         }
     }
 

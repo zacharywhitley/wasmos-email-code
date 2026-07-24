@@ -14,6 +14,14 @@ interface introspection {
     inspect-component: func(bytes: list<u8>) -> result<string, string>;
 
     wit-source-to-json: func(source: string) -> result<string, string>;
+
+    validate-component: func(bytes: list<u8>) -> result<_, string>;
+
+    validate-against: func(bytes: list<u8>, wit-source: string) -> result<_, string>;
+
+    inspect-component-summary: func(bytes: list<u8>) -> result<string, string>;
+
+    inspect-component-text: func(bytes: list<u8>) -> result<string, string>;
 }
 
 world tools {

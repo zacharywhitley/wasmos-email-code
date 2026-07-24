@@ -1,0 +1,477 @@
+//! Shared IR-walk helpers used by both the JSON and text emitters
+//! (`component_json.rs`, `component_text.rs`) plus the structural
+//! subtype check (`subtype.rs`).
+//!
+//! Historically these lived duplicated between
+//! `wasmcm-cli/src/wit.rs` (text emitter) and
+//! `wasmcm-tools-core/src/component_json.rs` (JSON emitter). Task 27
+//! consolidated the JSON side into tools-core; this module completes
+//! the extraction so the text emitter — folded into tools-core in the
+//! follow-on task — can share the walker functions rather than
+//! duplicate them for a third time.
+//!
+//! # What lives here
+//!
+//! * [`resolve_scoped`], [`resolve_type`], [`resolve_instance_body`],
+//!   [`resolve_func`] — the IR type-index resolution helpers.
+//! * [`emit_instance_body`], [`emit_type_decl`],
+//!   [`emit_defined_type_anon`], [`emit_inner_extern`],
+//!   [`emit_defined_type_named`], [`emit_resource`] — the instance-body
+//!   walker: turns an `instancetype` body into pretty-printed WIT
+//!   fragments. Same shape both emitters wanted.
+//! * [`emit_func_sig`], [`render_valtype`], [`render_defvaltype`],
+//!   [`prim_name`] — value-type rendering.
+//! * [`extern_name_ref`] — extern-name formatter for top-level lines.
+//!
+//! # Pure computation
+//!
+//! Every function here operates on in-memory IR / strings and returns
+//! bytes/&str; no filesystem, thread, or system calls. Compiles on
+//! `wasm32-unknown-unknown`.
+
+use core::fmt::Write as _;
+
+use wasmcm_ir::{
+    Component, ComponentTypeExtern, DefValType, DefinedResource, ExternName, FuncType,
+    InstanceTypeBody, InstanceTypeDecl, PrimValType, RecordField, ResourceType, TypeBound, TypeDef,
+    TypeIdx, ValType, VariantCase,
+};
+
+/// Look up a [`TypeIdx`] in the enclosing instance-body's local type
+/// space first, then fall back to the component's global
+/// `types_by_idx` table.
+///
+/// Types declared inline in an `instancetype` body extend a **fresh**
+/// type index space starting at 0; only after exhausting that do
+/// references cross into the outer component's namespace.
+#[must_use]
+pub fn resolve_scoped<'a>(
+    c: &'a Component,
+    local_types: &[&'a TypeDef],
+    idx: TypeIdx,
+) -> Option<&'a TypeDef> {
+    local_types
+        .get(idx.0 as usize)
+        .copied()
+        .or_else(|| resolve_type(c, idx))
+}
+
+/// Look up a [`TypeIdx`] via the component's `types_by_idx` table and
+/// dereference through the origin.
+///
+/// Only `Origin::Definition` yields a body inline here — imports and
+/// aliases live in different scopes and would need scope-stack walking
+/// to resolve.
+#[must_use]
+pub fn resolve_type(c: &Component, idx: TypeIdx) -> Option<&TypeDef> {
+    use wasmcm_ir::instances::Origin;
+    let resolved = c.types_by_idx.get(idx.0 as usize)?;
+    match resolved.origin {
+        Origin::Definition(k) => c.types.get(k as usize),
+        _ => None,
+    }
+}
+
+/// Narrow [`resolve_type`] to an instance body.
+#[must_use]
+pub fn resolve_instance_body(c: &Component, idx: TypeIdx) -> Option<&InstanceTypeBody> {
+    match resolve_type(c, idx)? {
+        TypeDef::Instance(body) => Some(body),
+        _ => None,
+    }
+}
+
+/// Narrow [`resolve_type`] to a func body.
+#[must_use]
+pub fn resolve_func(c: &Component, idx: TypeIdx) -> Option<&FuncType> {
+    match resolve_type(c, idx)? {
+        TypeDef::Func(f) => Some(f),
+        _ => None,
+    }
+}
+
+/// Format an extern-name for the top-level `import <..>` / `export
+/// <..>` keyword position. If it already looks like a qualified WIT
+/// interface name (`ns:pkg/iface@ver`), pass it through verbatim;
+/// otherwise wrap in quotes.
+#[must_use]
+pub fn extern_name_ref(n: &ExternName) -> String {
+    let raw: &str = &n.name;
+    if raw
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | ':' | '/' | '@' | '.'))
+    {
+        raw.to_owned()
+    } else {
+        format!("\"{raw}\"")
+    }
+}
+
+/// Walk an `instancetype` body and emit its `type` / `export` decls
+/// as a nested WIT block. `indent` is prepended verbatim to every
+/// line — call with `"    "` for a nested interface block, `"  "` at
+/// world level.
+///
+/// Types declared inline in the body extend a **fresh** type index
+/// space starting at 0. Downstream `Export { ty: Func(TypeIdx(N)) }`
+/// entries index into that local space, not the enclosing
+/// component's `types_by_idx`. We track it in `local_types` so
+/// inner func signatures resolve to their actual bodies.
+pub fn emit_instance_body(out: &mut String, c: &Component, body: &InstanceTypeBody, indent: &str) {
+    let mut local_types: Vec<&TypeDef> = Vec::new();
+    for decl in &body.decls {
+        match decl {
+            InstanceTypeDecl::Type(td) => {
+                local_types.push(td);
+                // Named-type decls: no WIT line of their own — the
+                // enclosing `Export` names them. Anonymous funcs are
+                // skipped; anonymous defvals become a `// type:`
+                // shape comment so a reader can trace the reference
+                // from the export line below.
+                match &**td {
+                    TypeDef::Func(_) => {}
+                    TypeDef::Defined(dv) => {
+                        emit_defined_type_anon(out, c, &local_types, dv, indent);
+                    }
+                    other => emit_type_decl(out, c, &local_types, other, indent),
+                }
+            }
+            InstanceTypeDecl::Export { name, ty } => {
+                let label = c.strings.get(*name).unwrap_or("<?>");
+                emit_inner_extern(out, c, &local_types, label, ty, indent);
+            }
+            InstanceTypeDecl::CoreType(_) => {
+                let _ = writeln!(out, "{indent}// unsupported: nested core-type");
+            }
+            InstanceTypeDecl::Alias(_) => {
+                let _ = writeln!(out, "{indent}// unsupported: alias inside instance-type");
+            }
+        }
+    }
+}
+
+/// Anonymous type-body encoder — writes the value-type portion of a
+/// nested `type` decl (name is emitted by the caller).
+///
+/// `local_types` is the ordered list of `type` decls seen so far in
+/// this instance body, threaded through so inner
+/// [`ValType::Ref`]/[`DefValType::Own`]/etc. can resolve back to
+/// their local defs.
+pub fn emit_type_decl(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    td: &TypeDef,
+    indent: &str,
+) {
+    match td {
+        TypeDef::Defined(dv) => emit_defined_type_anon(out, c, local_types, dv, indent),
+        TypeDef::Func(f) => {
+            let mut sig = String::new();
+            emit_func_sig(&mut sig, c, local_types, f);
+            let _ = writeln!(out, "{indent}// anonymous func-type: func{sig}");
+        }
+        TypeDef::Resource(r) => emit_resource(out, r, indent),
+        TypeDef::Component(_) | TypeDef::Instance(_) => {
+            let _ = writeln!(
+                out,
+                "{indent}// unsupported: nested component/instance type"
+            );
+        }
+    }
+}
+
+/// Emit an anonymous `defvaltype` as a stand-alone `// type: <shape>`
+/// comment — used when we hit a `type` decl without an accompanying
+/// name. The named path uses [`emit_defined_type_named`] below.
+pub fn emit_defined_type_anon(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    dv: &DefValType,
+    indent: &str,
+) {
+    let mut ty = String::new();
+    render_defvaltype(&mut ty, c, local_types, dv);
+    let _ = writeln!(out, "{indent}// type: {ty}");
+}
+
+/// Emit an interface-inner `import <name>: <ty>;` / `export <name>: <ty>;`
+/// decl for an `instancedecl::Export`.
+///
+/// `local_types` is the type index space accumulated by walking the
+/// enclosing `InstanceTypeBody` — TypeIdx references inside the body
+/// resolve there first, falling back to the component's outer
+/// `types_by_idx` on miss.
+pub fn emit_inner_extern(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    name: &str,
+    ty: &ComponentTypeExtern,
+    indent: &str,
+) {
+    match ty {
+        ComponentTypeExtern::Func(idx) => match resolve_scoped(c, local_types, *idx) {
+            Some(TypeDef::Func(f)) => {
+                let mut sig = String::new();
+                emit_func_sig(&mut sig, c, local_types, f);
+                let _ = writeln!(out, "{indent}{name}: func{sig};");
+            }
+            _ => {
+                let _ = writeln!(out, "{indent}{name}: func();");
+            }
+        },
+        ComponentTypeExtern::Type(bound) => match bound {
+            TypeBound::SubResource => {
+                let _ = writeln!(out, "{indent}resource {name};");
+            }
+            TypeBound::Eq(idx) => match resolve_scoped(c, local_types, *idx) {
+                Some(TypeDef::Defined(dv)) => {
+                    emit_defined_type_named(out, c, local_types, name, dv, indent);
+                }
+                Some(TypeDef::Resource(_)) => {
+                    let _ = writeln!(out, "{indent}resource {name};");
+                }
+                _ => {
+                    let _ = writeln!(out, "{indent}// unsupported: type {name} eq {idx:?}");
+                }
+            },
+        },
+        ComponentTypeExtern::Instance(_) => {
+            let _ = writeln!(out, "{indent}// unsupported: nested instance in interface");
+        }
+        ComponentTypeExtern::Component(_) => {
+            let _ = writeln!(out, "{indent}// unsupported: component in interface");
+        }
+        ComponentTypeExtern::CoreModule(_) => {
+            let _ = writeln!(out, "{indent}// unsupported: core-module in interface");
+        }
+        ComponentTypeExtern::Value(_) => {
+            let _ = writeln!(out, "{indent}// unsupported: value in interface");
+        }
+    }
+}
+
+/// A named `type <name> = <shape>;` line — the pretty-printed shape
+/// depends on the [`DefValType`] variant. Records / variants /
+/// enums / flags use their block syntax; everything else uses
+/// `type <name> = <ty>;`.
+pub fn emit_defined_type_named(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    name: &str,
+    dv: &DefValType,
+    indent: &str,
+) {
+    match dv {
+        DefValType::Record(fields) => {
+            let _ = writeln!(out, "{indent}record {name} {{");
+            for RecordField { name: fname, ty } in fields {
+                let mut t = String::new();
+                render_valtype(&mut t, c, local_types, ty);
+                let fname = c.strings.get(*fname).unwrap_or("<?>");
+                let _ = writeln!(out, "{indent}  {fname}: {t},");
+            }
+            let _ = writeln!(out, "{indent}}}");
+        }
+        DefValType::Variant(cases) => {
+            let _ = writeln!(out, "{indent}variant {name} {{");
+            for VariantCase {
+                name: cname,
+                ty,
+                refines: _,
+            } in cases
+            {
+                let cname = c.strings.get(*cname).unwrap_or("<?>");
+                if let Some(payload) = ty {
+                    let mut t = String::new();
+                    render_valtype(&mut t, c, local_types, payload);
+                    let _ = writeln!(out, "{indent}  {cname}({t}),");
+                } else {
+                    let _ = writeln!(out, "{indent}  {cname},");
+                }
+            }
+            let _ = writeln!(out, "{indent}}}");
+        }
+        DefValType::Enum(labels) => {
+            let _ = writeln!(out, "{indent}enum {name} {{");
+            for lbl in labels {
+                let lbl = c.strings.get(*lbl).unwrap_or("<?>");
+                let _ = writeln!(out, "{indent}  {lbl},");
+            }
+            let _ = writeln!(out, "{indent}}}");
+        }
+        DefValType::Flags(labels) => {
+            let _ = writeln!(out, "{indent}flags {name} {{");
+            for lbl in labels {
+                let lbl = c.strings.get(*lbl).unwrap_or("<?>");
+                let _ = writeln!(out, "{indent}  {lbl},");
+            }
+            let _ = writeln!(out, "{indent}}}");
+        }
+        _ => {
+            let mut ty = String::new();
+            render_defvaltype(&mut ty, c, local_types, dv);
+            let _ = writeln!(out, "{indent}type {name} = {ty};");
+        }
+    }
+}
+
+/// Emit a `resource <name>;` — we don't have the method list attached
+/// to the resource type in the IR at the point we see it, so this is
+/// the minimal correct form.
+pub fn emit_resource(out: &mut String, r: &ResourceType, indent: &str) {
+    match r {
+        ResourceType::Defined(DefinedResource { id, .. }) => {
+            let _ = writeln!(
+                out,
+                "{indent}// resource #{}:{}",
+                id.component_scope, id.slot
+            );
+        }
+        ResourceType::Imported(_) => {
+            let _ = writeln!(out, "{indent}// resource (imported abstract)");
+        }
+    }
+}
+
+/// Render a `functy` into an existing `String` buffer as
+/// `(p1: t1, p2: t2) -> tr` — no `func` keyword, that's the caller's
+/// job (`import foo: func<here>;`).
+pub fn emit_func_sig(out: &mut String, c: &Component, local_types: &[&TypeDef], f: &FuncType) {
+    if f.is_async {
+        out.push_str(" /* async */");
+    }
+    out.push('(');
+    for (i, (name, ty)) in f.params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let name = c.strings.get(*name).unwrap_or("_");
+        let _ = write!(out, "{name}: ");
+        render_valtype(out, c, local_types, ty);
+    }
+    out.push(')');
+    if let Some(ret) = &f.result {
+        out.push_str(" -> ");
+        render_valtype(out, c, local_types, ret);
+    }
+}
+
+/// Value-type renderer. `local_types` — see [`emit_instance_body`].
+pub fn render_valtype(out: &mut String, c: &Component, local_types: &[&TypeDef], ty: &ValType) {
+    match ty {
+        ValType::Prim(p) => out.push_str(prim_name(*p)),
+        ValType::Ref(idx) => match resolve_scoped(c, local_types, *idx) {
+            Some(TypeDef::Defined(dv)) => render_defvaltype(out, c, local_types, dv),
+            Some(TypeDef::Resource(_)) => {
+                let _ = write!(out, "resource-{}", idx.0);
+            }
+            _ => {
+                let _ = write!(out, "type-{}", idx.0);
+            }
+        },
+    }
+}
+
+/// Anonymous `defvaltype` renderer — used both for standalone
+/// references (`ValType::Ref`) and for anonymous positions inside a
+/// larger type.
+pub fn render_defvaltype(
+    out: &mut String,
+    c: &Component,
+    local_types: &[&TypeDef],
+    dv: &DefValType,
+) {
+    match dv {
+        DefValType::Prim(p) => out.push_str(prim_name(*p)),
+        DefValType::List(t) => {
+            out.push_str("list<");
+            render_valtype(out, c, local_types, t);
+            out.push('>');
+        }
+        DefValType::Option(t) => {
+            out.push_str("option<");
+            render_valtype(out, c, local_types, t);
+            out.push('>');
+        }
+        DefValType::Result { ok, err } => {
+            out.push_str("result");
+            match (ok, err) {
+                (None, None) => {}
+                (Some(o), None) => {
+                    out.push('<');
+                    render_valtype(out, c, local_types, o);
+                    out.push('>');
+                }
+                (None, Some(e)) => {
+                    out.push_str("<_, ");
+                    render_valtype(out, c, local_types, e);
+                    out.push('>');
+                }
+                (Some(o), Some(e)) => {
+                    out.push('<');
+                    render_valtype(out, c, local_types, o);
+                    out.push_str(", ");
+                    render_valtype(out, c, local_types, e);
+                    out.push('>');
+                }
+            }
+        }
+        DefValType::Tuple(elems) => {
+            out.push_str("tuple<");
+            for (i, t) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                render_valtype(out, c, local_types, t);
+            }
+            out.push('>');
+        }
+        DefValType::Record(_)
+        | DefValType::Variant(_)
+        | DefValType::Enum(_)
+        | DefValType::Flags(_) => {
+            // These would normally live behind a `type` name; we
+            // shouldn't hit them at anonymous positions but if we do
+            // we print a shape hint.
+            out.push_str("<inline record/variant/enum/flags>");
+        }
+        DefValType::Own(idx) => {
+            let _ = write!(out, "own<type-{}>", idx.0);
+        }
+        DefValType::Borrow(idx) => {
+            let _ = write!(out, "borrow<type-{}>", idx.0);
+        }
+        DefValType::Stream(_) => out.push_str("/* unsupported: stream */"),
+        DefValType::Future(_) => out.push_str("/* unsupported: future */"),
+        DefValType::Map { .. } => out.push_str("/* unsupported: map */"),
+        DefValType::FixedLengthList { .. } => {
+            out.push_str("/* unsupported: fixed-length list */");
+        }
+        DefValType::ErrorContext => out.push_str("/* unsupported: error-context */"),
+    }
+}
+
+/// Primitive-name lookup used by both renderers.
+#[must_use]
+pub fn prim_name(p: PrimValType) -> &'static str {
+    match p {
+        PrimValType::Bool => "bool",
+        PrimValType::S8 => "s8",
+        PrimValType::U8 => "u8",
+        PrimValType::S16 => "s16",
+        PrimValType::U16 => "u16",
+        PrimValType::S32 => "s32",
+        PrimValType::U32 => "u32",
+        PrimValType::S64 => "s64",
+        PrimValType::U64 => "u64",
+        PrimValType::F32 => "f32",
+        PrimValType::F64 => "f64",
+        PrimValType::Char => "char",
+        PrimValType::String => "string",
+        PrimValType::ErrorContext => "/* unsupported: error-context */",
+    }
+}

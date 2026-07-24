@@ -2,10 +2,10 @@
 //!
 //! Subcommands:
 //!   - `wasmcm inspect <component.wasm>`                        — parse and print a summary
+//!   - `wasmcm inspect --label=<name> <component.wasm>`         — override the first-line `component <label>` (parity test uses this to match the guest's fixed placeholder)
 //!   - `wasmcm inspect --wit <component.wasm>`                  — render declared world as WIT text
 //!   - `wasmcm inspect --wit --format=json <component.wasm>`    — same information as a JSON manifest
-//!   - `wasmcm inspect --wit --format=json --world-name=<n> ...` — override the JSON `world` field
-//!     (used by the `wasmcm-tools-guest` parity test so guest + CLI outputs agree byte-for-byte)
+//!   - `wasmcm inspect --wit [--format=text|json] --world-name=<n> ...` — override the emitted world name (parity test flag; JSON `world` field, text `world <name>` line)
 //!   - `wasmcm validate <component.wasm>`                       — validate (silent on success)
 //!   - `wasmcm validate --against <world.wit> <component.wasm>` — validate + check the component satisfies the declared world
 //!   - `wasmcm imports <component.wasm>`                        — list qualified import names
@@ -19,8 +19,11 @@
 //! out to this binary rather than link `wit-parser` itself. `wit-to-json`
 //! is the sibling entry point for expected-world specs written as raw WIT
 //! text; both routes produce the same schema.
+//!
+//! Every subcommand except `imports` / `exports` now delegates its
+//! heavy work to [`wasmcm_tools_core`] so the `wasmcm-tools-guest`
+//! component and the native binary stay byte-identical.
 
-mod subtype;
 mod validate_against;
 mod wit;
 mod wit_to_json;
@@ -28,15 +31,13 @@ mod wit_to_json;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use wasmcm_validator::BailSink;
-
 /// CLI-side unification of parse, validate, IO, and multi-error results.
 #[derive(thiserror::Error, Debug)]
 enum WasmcmError {
     #[error(transparent)]
     Parse(#[from] wasmcm_parser::ParseError),
-    #[error(transparent)]
-    Validate(#[from] wasmcm_validator::ValidationError),
+    #[error("validate: {0}")]
+    Validate(String),
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("usage: {0}")]
@@ -63,17 +64,8 @@ impl From<wit::WitError> for WasmcmError {
 }
 
 /// Exit codes match `docs/milestones/m1-artifacts/design-cli-fixtures.md` §4.
-///
-/// The `--against` variants collapse into the plain-`validate` /
-/// `parse` / `io` codes — an `AgainstError::Io` is still an IO
-/// failure (70), an `AgainstError::Parse` is still a component parse
-/// failure (1), and everything else — wit parse, world selection,
-/// mismatch — surfaces as the validate failure code (2). The message
-/// body carries the finer categorization.
 fn exit_code(err: &WasmcmError) -> ExitCode {
     match err {
-        // Specific sub-variants of `Against` come before the catch-all
-        // so `Against::Io` doesn't get funneled into the exit-2 path.
         WasmcmError::Against(validate_against::AgainstError::Parse(_)) | WasmcmError::Parse(_) => {
             ExitCode::from(1)
         }
@@ -100,7 +92,7 @@ fn main() -> ExitCode {
 }
 
 /// Dispatch a raw arg list. Split out from [`main`] so the flag
-/// grammar (currently `inspect [--wit] <path>`) has a testable seam.
+/// grammar has a testable seam.
 fn dispatch(args: &[String]) -> Result<(), WasmcmError> {
     let Some((subcmd, rest)) = args.split_first() else {
         return Err(WasmcmError::Usage(
@@ -115,13 +107,16 @@ fn dispatch(args: &[String]) -> Result<(), WasmcmError> {
                 let format = format_flag(&flags)?;
                 let world_override = world_name_flag(&flags)?;
                 match format {
-                    OutputFormat::Text => wit::print_wit(&path).map_err(Into::into),
+                    OutputFormat::Text => {
+                        wit::print_wit(&path, world_override.as_deref()).map_err(Into::into)
+                    }
                     OutputFormat::Json => {
                         wit::print_wit_json(&path, world_override.as_deref()).map_err(Into::into)
                     }
                 }
             } else {
-                inspect(&path)
+                let label = label_flag(&flags)?;
+                inspect(&path, label.as_deref())
             }
         }
         "validate" => {
@@ -172,10 +167,6 @@ fn split_flags(args: &[String]) -> (Vec<&str>, Vec<&str>) {
 /// accepts a flag with a value (`--against <path>` or
 /// `--against=<path>`). Returns `(against, positional)` where
 /// `positional` is the remaining `<component.wasm>` slot.
-///
-/// Kept separate from [`split_flags`] so the other subcommands' flag
-/// grammar (all value-less flags) doesn't need to grow a state
-/// machine.
 fn parse_validate_args(rest: &[String]) -> Result<(Option<PathBuf>, Vec<&str>), WasmcmError> {
     let mut against: Option<PathBuf> = None;
     let mut positional: Vec<&str> = Vec::new();
@@ -204,13 +195,9 @@ fn parse_validate_args(rest: &[String]) -> Result<(Option<PathBuf>, Vec<&str>), 
 /// Parse the arg list for `wit-to-json`. Grammar:
 ///
 /// * `--input=stdin` — mandatory unless `--input=<path>` is given.
-/// * `--input=<path>` — WIT source file (with optional `deps/` tree
-///   under its parent).
+/// * `--input=<path>` — WIT source file (with optional `deps/` tree).
 /// * `--world <name>` / `--world=<name>` — pick a world by name when
 ///   the package contains more than one.
-///
-/// No positional args are accepted; unknown flags surface as a usage
-/// error so a typo doesn't silently degrade to a default.
 fn parse_wit_to_json_args(
     rest: &[String],
 ) -> Result<(wit_to_json::Input, Option<String>), WasmcmError> {
@@ -255,18 +242,16 @@ fn parse_input_flag(value: &str) -> Result<wit_to_json::Input, WasmcmError> {
     }
 }
 
-/// Chosen output shape for `inspect --wit`. `Text` is the historical
-/// human-readable WIT source; `Json` is the machine-readable schema
-/// documented on `wit::print_wit_json`.
+/// Chosen output shape for `inspect --wit`.
 #[derive(Copy, Clone)]
 enum OutputFormat {
     Text,
     Json,
 }
 
-/// Parse `--world-name=<n>` from a flag list. Only meaningful in
-/// combination with `--wit --format=json`; the value overrides the
-/// world name emitted in the JSON manifest's `"world"` field, which
+/// Parse `--world-name=<n>` from a flag list. Meaningful only in
+/// combination with `--wit`; the value overrides the world name
+/// emitted (JSON `"world"` field / text `world <name>` line), which
 /// otherwise derives from the input file's basename.
 ///
 /// The primary consumer is the `wasmcm-tools-guest` parity test: the
@@ -289,9 +274,31 @@ fn world_name_flag(flags: &[&str]) -> Result<Option<String>, WasmcmError> {
     Ok(chosen)
 }
 
+/// Parse `--label=<n>` from a flag list — overrides the first-line
+/// `component <label>` printed by `wasmcm inspect` (no `--wit`).
+///
+/// Sole consumer today is the parity test: the guest emits
+/// `component <component>` with a fixed
+/// `wasmcm_tools_core::DEFAULT_COMPONENT_LABEL`; the test invokes
+/// this CLI with `--label=<component>` to keep the first line
+/// byte-identical.
+fn label_flag(flags: &[&str]) -> Result<Option<String>, WasmcmError> {
+    let mut chosen: Option<String> = None;
+    for f in flags {
+        if let Some(value) = f.strip_prefix("--label=") {
+            if value.is_empty() {
+                return Err(WasmcmError::Usage(
+                    "--label requires a non-empty value".into(),
+                ));
+            }
+            chosen = Some(value.to_owned());
+        }
+    }
+    Ok(chosen)
+}
+
 /// Parse `--format=<text|json>` from a flag list. Accepts the flag
-/// with a leading `--wit` and defaults to text when unspecified —
-/// preserves existing `wasmcm inspect --wit foo.wasm` behavior.
+/// with a leading `--wit` and defaults to text when unspecified.
 fn format_flag(flags: &[&str]) -> Result<OutputFormat, WasmcmError> {
     let mut chosen: Option<OutputFormat> = None;
     for f in flags {
@@ -323,19 +330,17 @@ fn require_path(subcmd: &str, positional: &[&str]) -> Result<PathBuf, WasmcmErro
     }
 }
 
-fn inspect(path: &std::path::Path) -> Result<(), WasmcmError> {
+fn inspect(path: &std::path::Path, label_override: Option<&str>) -> Result<(), WasmcmError> {
     let bytes = std::fs::read(path)?;
-    let size = bytes.len();
-    let component = wasmcm_parser::parse(&bytes)?;
-    print_summary(path, size, &component);
+    let label = label_override.map_or_else(|| path.display().to_string(), str::to_owned);
+    let summary = wasmcm_tools_core::inspect_component_summary(&bytes, &label)?;
+    print!("{summary}");
     Ok(())
 }
 
 fn validate(path: &std::path::Path) -> Result<(), WasmcmError> {
     let bytes = std::fs::read(path)?;
-    let mut sink = BailSink;
-    wasmcm_validator::validate(&bytes, &mut sink)?;
-    Ok(())
+    wasmcm_tools_core::validate_bytes(&bytes).map_err(WasmcmError::Validate)
 }
 
 #[derive(Copy, Clone)]
@@ -367,33 +372,10 @@ fn list_names(path: &std::path::Path, kind: NameKind) -> Result<(), WasmcmError>
     Ok(())
 }
 
-fn print_summary(path: &std::path::Path, size: usize, c: &wasmcm_ir::Component) {
-    println!("component {}", path.display());
-
-    print_name_group("imports", c.imports.iter().map(|i| i.name.name.as_ref()));
-    print_name_group("exports", c.exports.iter().map(|e| e.name.name.as_ref()));
-
-    let nested = c.components.len();
-    println!("  core-modules: {}", c.core_modules.len());
-    println!("  nested-components: {nested}");
-    println!("  canonical-functions: {}", c.canon.len());
-    println!("  types: {}", c.types.len());
-    println!("  size: {size} bytes");
-}
-
-fn print_name_group<'a, I>(label: &str, names: I)
-where
-    I: IntoIterator<Item = &'a str>,
-{
-    let mut collected: Vec<&str> = names.into_iter().collect();
-    collected.sort_unstable();
-    let n = collected.len();
-    if n == 0 {
-        println!("  {label}: 0");
-        return;
-    }
-    println!("  {label} ({n}):");
-    for name in collected {
-        println!("    {name}");
+impl From<wasmcm_tools_core::InspectError> for WasmcmError {
+    fn from(e: wasmcm_tools_core::InspectError) -> Self {
+        match e {
+            wasmcm_tools_core::InspectError::Parse(p) => WasmcmError::Parse(p),
+        }
     }
 }
