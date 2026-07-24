@@ -14,10 +14,12 @@ import { defaultCapabilities } from "./capabilities.mjs";
  * wasmcm_parse_v2, wasmcm_instantiate_v2, wasmcm_call_export_v2, etc.
  * A convenience wrapper `linkAndInstantiate` does the whole dance.
  */
-export function createCoreEngineShim(capabilities) {
+export function createCoreEngineShim(capabilities, options = {}) {
     const caps = { ...defaultCapabilities(), ...(capabilities ?? {}) };
     const memoryBox = { memory: null, alloc: null, free: null };
-    const { impls, tables } = createPrimitives(memoryBox);
+    const { impls, tables } = createPrimitives(memoryBox, {
+        providerRegistry: options.providerRegistry ?? null,
+    });
 
     function linkTo(module) {
         const imports = WebAssembly.Module.imports(module);

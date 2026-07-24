@@ -7,6 +7,7 @@ import {
     HOST_ERR_COMPILE,
     HOST_ERR_TRAP,
     HOST_ERR_IO,
+    HOST_ERR_UNSUPPORTED,
     HOST_TRAP_OTHER,
     HOST_VT_I32,
     HOST_VT_I64,
@@ -20,7 +21,10 @@ import {
 
 const utf8 = new TextDecoder("utf-8", { fatal: false });
 
-export function createPrimitives(memoryBox) {
+export function createPrimitives(memoryBox, options = {}) {
+    // ADR-006 embedder-callbacks/host-call dispatcher. When absent,
+    // wasmcm_host_call returns UNSUPPORTED (matches the 141ebb1 stub).
+    const providerRegistry = options.providerRegistry ?? null;
     const modules = makeHandleTable();
     const instances = makeHandleTable();
     const funcs = makeHandleTable();
@@ -667,11 +671,57 @@ export function createPrimitives(memoryBox) {
             }
             return 0n;
         },
-        wasmcm_host_call(_a, _b, _c, _d, _e, _f, outErrPtr) {
-            if (outErrPtr !== 0) {
-                writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "wasmcm_host_call");
+        // ADR-006 Wall 2: host-provider callback dispatch. Real when a
+        // provider registry is installed via createPrimitives options;
+        // returns UNSUPPORTED otherwise.
+        //
+        // Wire: (u32 provider_handle, u32 func_idx, u32 args_frame_ptr,
+        //        u32 args_frame_len, u32 out_results_ptr, u32 out_results_len_ptr,
+        //        u32 out_err_ptr) -> u32
+        //
+        // Result payload is guest-allocated via wasmcm_alloc so the guest
+        // owns the buffer lifecycle. args_frame is a raw byte slice
+        // (bytes-in-bytes-out per HostProvider dispatch contract).
+        wasmcm_host_call(
+            providerHandle,
+            funcIdx,
+            argsFramePtr,
+            argsFrameLen,
+            outResultsPtr,
+            outResultsLenPtr,
+            outErrPtr,
+        ) {
+            if (!providerRegistry) {
+                if (outErrPtr !== 0) {
+                    writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "wasmcm_host_call: no provider registry");
+                }
+                return HOST_ERR_UNSUPPORTED;
             }
-            return 0;
+            const argsBytes = readBytes(argsFramePtr, argsFrameLen);
+            const result = providerRegistry.dispatch(providerHandle, funcIdx, argsBytes);
+            if (result.err) {
+                if (outErrPtr !== 0) {
+                    writeErrSlot(view(), outErrPtr, HOST_ERR_INVALID, result.err);
+                }
+                return HOST_ERR_INVALID;
+            }
+            const ok = result.ok;
+            if (!(memoryBox.alloc)) {
+                if (outErrPtr !== 0) {
+                    writeErrSlot(view(), outErrPtr, HOST_ERR_UNSUPPORTED, "wasmcm_host_call: guest wasmcm_alloc unavailable");
+                }
+                return HOST_ERR_UNSUPPORTED;
+            }
+            let bufPtr = 0;
+            if (ok.length > 0) {
+                bufPtr = memoryBox.alloc(ok.length, 1) >>> 0;
+                writeBytes(bufPtr, ok);
+            }
+            const dv = view();
+            dv.setUint32(outResultsPtr, bufPtr, true);
+            dv.setUint32(outResultsLenPtr, ok.length, true);
+            clearErr(outErrPtr);
+            return HOST_OK;
         },
     };
 
