@@ -2922,4 +2922,385 @@ mod tests {
             Err(ManifestError::DuplicateConstraintKey(_, _))
         ));
     }
+
+    // ─── FC-0025 static_grants ────────────────────────────────────────────
+
+    fn static_grant_full() -> StaticGrant {
+        StaticGrant {
+            operations: vec!["read".into(), "stat".into()],
+            constraints: vec![
+                Constraint::StringValue("root".into(), "/allowed".into()),
+                Constraint::BooleanValue("follow-symlinks".into(), false),
+            ],
+            resource: Some("descriptor-0".into()),
+            expires_at: Some(2_000_000_000),
+        }
+    }
+
+    #[test]
+    fn static_grants_none_is_omitted_from_wire() {
+        // Default minimal manifest has `static_grants = None`; the
+        // encoded CBOR must not carry a "static-grants" key. Mirrors
+        // the omit-empty convention every other optional map on
+        // Manifest follows.
+        let bytes = minimal_manifest().write().unwrap();
+        let value: CborValue = ciborium::de::from_reader(bytes.as_slice()).unwrap();
+        let entries = match value {
+            CborValue::Map(e) => e,
+            _ => panic!("manifest not a map"),
+        };
+        for (k, _) in entries {
+            match k {
+                CborValue::Text(t) => assert_ne!(t, "static-grants"),
+                _ => panic!("non-text top-level key"),
+            }
+        }
+    }
+
+    #[test]
+    fn static_grants_some_empty_is_emitted_and_preserved() {
+        // Some(empty) is semantically distinct from None per
+        // FC-0025 § Verifier semantics — encoded as an empty map,
+        // decoded back to Some(empty).
+        let mut m = minimal_manifest();
+        m.static_grants = Some(BTreeMap::new());
+        let bytes = m.write().unwrap();
+        let round = Manifest::parse_canonical(&bytes).unwrap();
+        assert!(round.static_grants.is_some());
+        assert!(round.static_grants.as_ref().unwrap().is_empty());
+
+        // Verify the wire form actually contains "static-grants".
+        let value: CborValue = ciborium::de::from_reader(bytes.as_slice()).unwrap();
+        let entries = match value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        assert!(entries.iter().any(|(k, _)| matches!(
+            k, CborValue::Text(t) if t == "static-grants"
+        )));
+    }
+
+    #[test]
+    fn static_grants_canonical_roundtrip_carries_full_shape() {
+        let mut m = minimal_manifest();
+        // Manifest.expires must be >= any grant.expires_at, so bump it.
+        m.expires = Some(2_100_000_000);
+        let mut grants = BTreeMap::new();
+        grants.insert(wasi_fs_iface(), static_grant_full());
+        grants.insert(
+            wasi_http_iface(),
+            StaticGrant {
+                operations: vec!["send".into()],
+                constraints: vec![Constraint::ListStringValue(
+                    "authority".into(),
+                    vec!["api.example.com".into()],
+                )],
+                resource: None,
+                expires_at: None,
+            },
+        );
+        m.static_grants = Some(grants);
+
+        let bytes = m.write().expect("encode");
+        let round = Manifest::parse_canonical(&bytes).expect("canonical decode");
+        // Cookie ids stable across the roundtrip.
+        assert_eq!(m.cookie_id(), round.cookie_id());
+        // Second encode is byte-identical — canonical sort is
+        // deterministic regardless of input order.
+        let bytes2 = round.write().unwrap();
+        assert_eq!(bytes, bytes2);
+        // Interface set preserved.
+        let orig = m.static_grants.as_ref().unwrap();
+        let back = round.static_grants.as_ref().unwrap();
+        assert_eq!(orig.len(), back.len());
+        for iface in orig.keys() {
+            assert!(back.contains_key(iface), "interface preserved: {}", iface.canonical());
+        }
+    }
+
+    #[test]
+    fn static_grants_operation_order_does_not_affect_canonical_bytes() {
+        let mut a = minimal_manifest();
+        let mut ga = BTreeMap::new();
+        ga.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                operations: vec!["read".into(), "stat".into(), "list".into()],
+                constraints: vec![],
+                resource: None,
+                expires_at: None,
+            },
+        );
+        a.static_grants = Some(ga);
+
+        let mut b = minimal_manifest();
+        let mut gb = BTreeMap::new();
+        gb.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                // Reversed input order — canonical sort should
+                // normalise both to the same bytes.
+                operations: vec!["stat".into(), "list".into(), "read".into()],
+                constraints: vec![],
+                resource: None,
+                expires_at: None,
+            },
+        );
+        b.static_grants = Some(gb);
+
+        assert_eq!(a.write().unwrap(), b.write().unwrap());
+        assert_eq!(a.cookie_id(), b.cookie_id());
+    }
+
+    #[test]
+    fn static_grants_constraint_order_does_not_affect_canonical_bytes() {
+        let build = |constraints: Vec<Constraint>| {
+            let mut m = minimal_manifest();
+            let mut g = BTreeMap::new();
+            g.insert(
+                wasi_fs_iface(),
+                StaticGrant {
+                    operations: vec![],
+                    constraints,
+                    resource: None,
+                    expires_at: None,
+                },
+            );
+            m.static_grants = Some(g);
+            m
+        };
+        let a = build(vec![
+            Constraint::StringValue("root".into(), "/x".into()),
+            Constraint::BooleanValue("follow-symlinks".into(), true),
+            Constraint::IntegerValue("max-open".into(), 4),
+        ]);
+        let b = build(vec![
+            Constraint::IntegerValue("max-open".into(), 4),
+            Constraint::StringValue("root".into(), "/x".into()),
+            Constraint::BooleanValue("follow-symlinks".into(), true),
+        ]);
+        assert_eq!(a.write().unwrap(), b.write().unwrap());
+    }
+
+    #[test]
+    fn duplicate_static_grant_operation_rejected_on_encode() {
+        let mut m = minimal_manifest();
+        let mut g = BTreeMap::new();
+        g.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                operations: vec!["read".into(), "read".into()],
+                constraints: vec![],
+                resource: None,
+                expires_at: None,
+            },
+        );
+        m.static_grants = Some(g);
+        assert!(matches!(
+            m.write(),
+            Err(ManifestError::DuplicateStaticGrantOperation(_, _))
+        ));
+    }
+
+    #[test]
+    fn duplicate_static_grant_constraint_key_rejected_on_encode() {
+        let mut m = minimal_manifest();
+        let mut g = BTreeMap::new();
+        g.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                operations: vec![],
+                constraints: vec![
+                    Constraint::StringValue("root".into(), "/a".into()),
+                    // Same key `"root"` — encode must reject even though
+                    // the value kind differs, matching the FC-0011
+                    // (kind, key) uniqueness rule.
+                    Constraint::ListStringValue(
+                        "root".into(),
+                        vec!["/b".into()],
+                    ),
+                ],
+                resource: None,
+                expires_at: None,
+            },
+        );
+        m.static_grants = Some(g);
+        assert!(matches!(
+            m.write(),
+            Err(ManifestError::DuplicateStaticGrantConstraintKey(_, _))
+        ));
+    }
+
+    #[test]
+    fn static_grant_expires_beyond_manifest_rejected_on_encode() {
+        let mut m = minimal_manifest();
+        m.expires = Some(1_000);
+        let mut g = BTreeMap::new();
+        g.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                operations: vec![],
+                constraints: vec![],
+                resource: None,
+                expires_at: Some(9_999),
+            },
+        );
+        m.static_grants = Some(g);
+        assert!(matches!(
+            m.write(),
+            Err(ManifestError::StaticGrantExpiresBeyondManifest { .. })
+        ));
+    }
+
+    #[test]
+    fn static_grant_expires_beyond_manifest_rejected_on_decode() {
+        // Encode with a permissive expiry, then splice the manifest's
+        // expires down below the grant's expires_at — decode must
+        // catch the widening even though the encoder let it through
+        // when the grant fit at write time.
+        let mut m = minimal_manifest();
+        m.expires = Some(9_000);
+        let mut g = BTreeMap::new();
+        g.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                operations: vec![],
+                constraints: vec![],
+                resource: None,
+                expires_at: Some(5_000),
+            },
+        );
+        m.static_grants = Some(g);
+        let mut value = m.to_cbor().unwrap();
+        let entries = match &mut value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        for (k, v) in entries.iter_mut() {
+            if matches!(k, CborValue::Text(t) if t == "expires") {
+                *v = int(1_000);
+            }
+        }
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&value, &mut buf).unwrap();
+        assert!(matches!(
+            Manifest::parse(&buf),
+            Err(ManifestError::StaticGrantExpiresBeyondManifest { .. })
+        ));
+    }
+
+    #[test]
+    fn unknown_field_in_static_grant_rejected_on_decode() {
+        let mut m = minimal_manifest();
+        let mut g = BTreeMap::new();
+        g.insert(wasi_fs_iface(), static_grant_full());
+        m.expires = Some(2_100_000_000);
+        m.static_grants = Some(g);
+
+        let mut value = m.to_cbor().unwrap();
+        let entries = match &mut value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        for (k, v) in entries.iter_mut() {
+            if matches!(k, CborValue::Text(t) if t == "static-grants") {
+                if let CborValue::Map(iface_entries) = v {
+                    for (_, grant_val) in iface_entries.iter_mut() {
+                        if let CborValue::Map(field_entries) = grant_val {
+                            // Splice an unknown key.
+                            field_entries
+                                .push((text("mystery-field"), CborValue::Bool(true)));
+                        }
+                    }
+                }
+            }
+        }
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&value, &mut buf).unwrap();
+        assert!(matches!(
+            Manifest::parse(&buf),
+            Err(ManifestError::UnknownField(_, "static-grants[iface]"))
+        ));
+    }
+
+    #[test]
+    fn malformed_interface_id_in_static_grants_rejected_on_decode() {
+        let mut m = minimal_manifest();
+        m.expires = Some(2_100_000_000);
+        let mut g = BTreeMap::new();
+        g.insert(wasi_fs_iface(), static_grant_full());
+        m.static_grants = Some(g);
+
+        let mut value = m.to_cbor().unwrap();
+        let entries = match &mut value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        for (k, v) in entries.iter_mut() {
+            if matches!(k, CborValue::Text(t) if t == "static-grants") {
+                if let CborValue::Map(iface_entries) = v {
+                    let (_, val) = iface_entries.remove(0);
+                    iface_entries.push((CborValue::Text("no-colons".into()), val));
+                }
+            }
+        }
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&value, &mut buf).unwrap();
+        assert!(matches!(
+            Manifest::parse(&buf),
+            Err(ManifestError::InvalidInterfaceId(_))
+        ));
+    }
+
+    #[test]
+    fn parse_canonical_rejects_non_canonical_static_grant_operation_order() {
+        // Build a manifest with operations already sorted, encode
+        // canonically, then splice the operations array to a
+        // non-canonical order — parse_canonical must reject.
+        let mut m = minimal_manifest();
+        let mut g = BTreeMap::new();
+        g.insert(
+            wasi_fs_iface(),
+            StaticGrant {
+                operations: vec!["list".into(), "read".into(), "stat".into()],
+                constraints: vec![],
+                resource: None,
+                expires_at: None,
+            },
+        );
+        m.static_grants = Some(g);
+        let mut value = m.to_cbor().unwrap();
+        let entries = match &mut value {
+            CborValue::Map(e) => e,
+            _ => panic!(),
+        };
+        for (k, v) in entries.iter_mut() {
+            if matches!(k, CborValue::Text(t) if t == "static-grants") {
+                if let CborValue::Map(iface_entries) = v {
+                    for (_, grant_val) in iface_entries.iter_mut() {
+                        if let CborValue::Map(field_entries) = grant_val {
+                            for (kk, vv) in field_entries.iter_mut() {
+                                if matches!(kk, CborValue::Text(t) if t == "operations") {
+                                    if let CborValue::Array(ops) = vv {
+                                        // Reverse — no longer canonical.
+                                        ops.reverse();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut buf = Vec::new();
+        ciborium::ser::into_writer(&value, &mut buf).unwrap();
+        // Lenient parse accepts.
+        assert!(Manifest::parse(&buf).is_ok());
+        // Strict parse rejects — the canonical re-encode has a
+        // different byte pattern than the input.
+        assert!(matches!(
+            Manifest::parse_canonical(&buf),
+            Err(ManifestError::NotCanonical)
+        ));
+    }
 }
