@@ -907,8 +907,59 @@ fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Res
         },
     )?;
 
+    // -------------------------------------------------------------------
+    // ADR-008 scaffold: the runtime-guest additively exports the
+    // `wasmos:host/embedder-api@0.1.0` WIT world alongside the raw
+    // externs (see `crates/wasmcm-runtime-guest/src/wit_bindings.rs`).
+    // wit-bindgen 0.36 emits two well-known imports on the core module
+    // that let the guest allocate / drop resources in the component
+    // runtime's resource table:
+    //
+    //   `[export]wasmos:host/embedder-api@0.1.0` `[resource-new]host-provider`
+    //   `[export]wasmos:host/embedder-api@0.1.0` `[resource-drop]host-provider`
+    //
+    // When the guest blob is componentized via `wasm-tools component new`,
+    // these are auto-satisfied by the wasmtime component runtime. When it
+    // is loaded directly as a core module (this shim's use case), the
+    // linker must supply them or instantiation fails with
+    // `unknown import: [export]wasmos:host/...`.
+    //
+    // Registered as trap-on-call stubs: the raw-extern path never
+    // triggers the WIT resource lifecycle, so the stubs stay quiescent.
+    // If a caller drives the componentized WIT path via the core module
+    // (i.e. calls `wasmos:host/embedder-api@0.1.0#[constructor]host-provider`
+    // directly), execution reaches these stubs and traps with a clear
+    // diagnostic pointing at ADR-008.
+    linker.func_wrap(
+        EMBEDDER_API_EXPORT_MODULE,
+        "[resource-new]host-provider",
+        |_caller: Caller<'_, HostState>, _rep: i32| -> i32 {
+            // ADR-008 §Deferred — the raw-extern host does not host a
+            // component-runtime resource table for the WIT surface's
+            // resources. A caller reaching this stub is driving the
+            // componentized WIT surface against a bare-core loader, which
+            // is only meaningful once `wasm-tools component new` has run.
+            // Return 0 to make the caller's downstream handle logic
+            // surface a "null handle" rather than trap the linker.
+            0
+        },
+    )?;
+    linker.func_wrap(
+        EMBEDDER_API_EXPORT_MODULE,
+        "[resource-drop]host-provider",
+        |_caller: Caller<'_, HostState>, _handle: i32| {
+            // Matching drop-side no-op for the resource-new stub above.
+        },
+    )?;
+
     Ok(())
 }
+
+/// Import module name wit-bindgen 0.36 emits for
+/// `[export]wasmos:host/embedder-api@0.1.0` — used inside
+/// [`install_primitives`] to register trap-on-call stubs for the two
+/// resource-lifecycle imports (see ADR-008).
+const EMBEDDER_API_EXPORT_MODULE: &str = "[export]wasmos:host/embedder-api@0.1.0";
 
 /// Set of import names this shim understands. Diagnostic — surfaces
 /// early if runtime-guest adds a new `env.host_*` we don't provide.

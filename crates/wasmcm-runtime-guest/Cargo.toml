@@ -28,6 +28,13 @@ wasmcm-tools-core = { workspace = true }
 # text via `Resolve::push_str` before handing the resulting
 # `(&Resolve, WorldId)` pair to `tools_core::validate_against::compare_world`.
 wit-parser = "0.254"
+# ADR-008 §Decision — wit-bindgen guest-role scaffold that exports
+# the `wasmos:host/embedder@0.1.0` WIT world alongside the raw C-ABI
+# externs. The scaffold's resource method bodies delegate to the same
+# `RuntimeState` code the raw externs already call — one implementation,
+# two wire shapes. Pinned to 0.36 to match the version wasi-p2-rs
+# uses for its wasi-p2-*-cm componentization crates.
+wit-bindgen = "0.36"
 
 # The workspace-level lints deny `unsafe_code`. This crate exists to
 # translate C ABI extern imports into HostEngine calls and to publish

@@ -1524,6 +1524,7 @@ dependencies = [
  "wasmcm-runtime",
  "wasmcm-tools-core",
  "wasmcm-validator",
+ "wit-bindgen",
  "wit-parser 0.254.0",
 ]
 

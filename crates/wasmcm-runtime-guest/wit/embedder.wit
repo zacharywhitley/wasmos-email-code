@@ -1,0 +1,83 @@
+// wasmos:host/embedder — v0.1.0 (runtime-guest wit-bindgen scaffold)
+//
+// This is the ADR-008 prototype scaffold shape. It is SEMANTICALLY
+// IDENTICAL to `wit/wasmos-host/embedder.wit` (the shared world
+// consumed by webassembly4j-bindgen 2.0 on the JVM lane) but adds an
+// explicit `interface embedder-api` wrapper around the resources so
+// wit-bindgen 0.36 (Rust guest-role codegen) can emit `Guest`
+// traits for the exported resource methods.
+//
+// The shared WIT hoists resources at the world level for JVM bindgen's
+// "no dead-weight wrapper interface" shape (ADR-006 §Shape). Rust
+// wit-bindgen 0.36 does not compile hoisted-world resources as
+// guest-exported (it treats them as world-level IMPORTS). Rather than
+// change the shared WIT's shape and force a JVM regen out from under
+// the guardrails, this local WIT is the guest-role variant.
+//
+// TODO(ADR-008 follow-on): reconcile with wit/wasmos-host/embedder.wit
+// once one of these lands:
+//   (a) wit-bindgen 0.36+ grows guest-role support for hoisted-world
+//       resource exports (upstream ask), OR
+//   (b) the shared WIT gains the `embedder-api` wrapper interface and
+//       webassembly4j-bindgen 2.0 is re-run against it (JVM lane
+//       coordinated re-gen).
+
+package wasmos:host@0.1.0;
+
+interface embedder-callbacks {
+    host-call: func(
+        provider-handle: u32,
+        func-idx: u32,
+        args: list<u8>,
+    ) -> result<list<u8>, string>;
+
+    now-monotonic-ns: func() -> u64;
+    read-random: func(len: u32) -> list<u8>;
+}
+
+interface embedder-api {
+    enum error-code {
+        invalid-component,
+        unsatisfied-import,
+        missing-export,
+        host-callback-failed,
+        trap,
+        wit-mismatch,
+        other,
+    }
+
+    record error {
+        code: error-code,
+        message: string,
+    }
+
+    resource host-provider {
+        constructor(interface-name: string, num-funcs: u32);
+    }
+
+    record import-satisfaction {
+        interface-name: string,
+        provider: borrow<host-provider>,
+    }
+
+    resource runtime-instance {
+        instantiate: static func(
+            component-bytes: list<u8>,
+            imports: list<import-satisfaction>,
+        ) -> result<runtime-instance, error>;
+
+        call-export: func(
+            name: string,
+            args: list<u8>,
+        ) -> result<list<u8>, error>;
+
+        introspect: func() -> string;
+
+        verify-world: func(expected-wit: string) -> result<_, error>;
+    }
+}
+
+world embedder {
+    export embedder-api;
+    import embedder-callbacks;
+}
