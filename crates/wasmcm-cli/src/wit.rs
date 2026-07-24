@@ -81,31 +81,21 @@ pub fn print_wit(path: &Path) -> Result<(), WitError> {
 /// consumers (see `adapters/endive/…/WitIntrospector`) that shouldn't
 /// have to link `wit-parser` themselves.
 ///
-/// Schema:
-/// ```json
-/// {
-///   "world":   "<derived world name>",
-///   "package": "root:component",
-///   "imports": [{"name": "…", "kind": "func|instance|type|component|core-module|value", "signature": "…"}],
-///   "exports": [ ... same shape ... ]
-/// }
-/// ```
-///
-/// Signature strings match what the text renderer would emit after
-/// the `import <name>: ` / `export <name>: ` prefix — an interface
-/// body for `kind=instance`, a func signature (including the `func`
-/// keyword) for `kind=func`, and a short discriminator for the other
-/// kinds. Reuses [`emit_func_sig`] / [`emit_instance_body`] verbatim
-/// so text and JSON output can never disagree.
+/// Delegates to [`wasmcm_tools_core::inspect_component_json`] so the
+/// native binary and the `wasmcm-tools-guest` component (which
+/// exports the same routine over `wasmos:tools/introspection`) can
+/// never disagree on the JSON shape. See the schema on that fn.
 ///
 /// # Errors
 ///
 /// Same as [`print_wit`].
-pub fn print_wit_json(path: &Path) -> Result<(), WitError> {
+pub fn print_wit_json(path: &Path, world_override: Option<&str>) -> Result<(), WitError> {
     let bytes = std::fs::read(path)?;
-    let component = wasmcm_parser::parse(&bytes)?;
-    let world_name = world_name_from_path(path);
-    let json = emit_json(&world_name, &component);
+    let world_name = match world_override {
+        Some(n) => n.to_owned(),
+        None => world_name_from_path(path),
+    };
+    let json = wasmcm_tools_core::inspect_component_json(&bytes, Some(&world_name))?;
     println!("{json}");
     Ok(())
 }
@@ -124,15 +114,23 @@ pub enum WitError {
     Io(#[from] std::io::Error),
 }
 
+// `wasmcm_tools_core::InspectError` currently wraps only a parser
+// error, but we lift it via its own arm so future variants can grow
+// without silent aliasing.
+impl From<wasmcm_tools_core::InspectError> for WitError {
+    fn from(e: wasmcm_tools_core::InspectError) -> Self {
+        match e {
+            wasmcm_tools_core::InspectError::Parse(p) => WitError::Parse(p),
+        }
+    }
+}
+
 /// Derive a plausible world name from the input file's basename.
 ///
 /// `wasi_p2_clocks.component.wasm` → `clocks`; falls back to `root`
 /// if no useful stem is available.
 fn world_name_from_path(path: &Path) -> String {
-    let stem = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("root");
+    let stem = path.file_name().and_then(|s| s.to_str()).unwrap_or("root");
     // Strip `.component.wasm` / `.wasm` suffixes.
     let stem = stem
         .strip_suffix(".component.wasm")
@@ -329,7 +327,10 @@ fn emit_type_decl(
         }
         TypeDef::Resource(r) => emit_resource(out, r, indent),
         TypeDef::Component(_) | TypeDef::Instance(_) => {
-            let _ = writeln!(out, "{indent}// unsupported: nested component/instance type");
+            let _ = writeln!(
+                out,
+                "{indent}// unsupported: nested component/instance type"
+            );
         }
     }
 }
@@ -714,167 +715,8 @@ fn sanitize_kebab(s: &str) -> String {
     }
 }
 
-/// Package placeholder emitted by both text and JSON renderers.
-/// The component-model binary has no first-class package name of its
-/// own; both renderers agree on `root:component` so cross-format diffs
-/// stay stable.
-const PLACEHOLDER_PACKAGE: &str = "root:component";
-
-/// Structured description of a single top-level extern (`import` or
-/// `export` line at world scope). Used by [`emit_json`] as the JSON
-/// element shape; the text renderer keeps its own inline emission
-/// path because it descends further into interface bodies than the
-/// JSON surface exposes.
-struct ExternEntry {
-    name: String,
-    kind: &'static str,
-    signature: String,
-}
-
-/// Emit the JSON manifest as an owned `String` — pure function on the
-/// IR so it can be unit-tested without shelling out to `cargo run`.
-///
-/// Reuses [`classify_import`] / [`classify_export`] which in turn
-/// reuse [`emit_func_sig`] / [`emit_instance_body`] — the two
-/// output modes literally share the signature-rendering code.
-pub(crate) fn emit_json(world_name: &str, c: &Component) -> String {
-    let imports: Vec<ExternEntry> =
-        c.imports.iter().map(|i| classify_import(c, i)).collect();
-    let exports: Vec<ExternEntry> =
-        c.exports.iter().map(|e| classify_export(c, e)).collect();
-
-    let value = serde_json::json!({
-        "world": world_name,
-        "package": PLACEHOLDER_PACKAGE,
-        "imports": imports.iter().map(entry_to_json).collect::<Vec<_>>(),
-        "exports": exports.iter().map(entry_to_json).collect::<Vec<_>>(),
-    });
-    // `to_string_pretty` keeps output human-diffable and Jackson-
-    // parses just as well as compact.
-    serde_json::to_string_pretty(&value).unwrap_or_else(|_| String::from("{}"))
-}
-
-fn entry_to_json(e: &ExternEntry) -> serde_json::Value {
-    serde_json::json!({
-        "name": e.name,
-        "kind": e.kind,
-        "signature": e.signature,
-    })
-}
-
-/// Classify a top-level `import` for JSON emission. Signature strings
-/// intentionally match the trailing portion of the text renderer's
-/// `import <name>: <sig>` output — so a downstream consumer diffing
-/// text and JSON sees the same shape.
-fn classify_import(c: &Component, imp: &Import) -> ExternEntry {
-    let name = extern_name_ref(&imp.name);
-    match &imp.ty {
-        ExternType::Instance(idx) => {
-            let signature = match resolve_instance_body(c, *idx) {
-                Some(body) => {
-                    let mut buf = String::new();
-                    buf.push_str("interface {\n");
-                    emit_instance_body(&mut buf, c, body, "  ");
-                    buf.push('}');
-                    buf
-                }
-                None => String::from("interface {}"),
-            };
-            ExternEntry { name, kind: "instance", signature }
-        }
-        ExternType::Func(idx) => {
-            let signature = match resolve_func(c, *idx) {
-                Some(f) => {
-                    let mut sig = String::from("func");
-                    emit_func_sig(&mut sig, c, &[], f);
-                    sig
-                }
-                None => String::from("func()"),
-            };
-            ExternEntry { name, kind: "func", signature }
-        }
-        ExternType::Type(_) => ExternEntry {
-            name,
-            kind: "type",
-            signature: String::from("type"),
-        },
-        ExternType::Component(_) => ExternEntry {
-            name,
-            kind: "component",
-            signature: String::from("component"),
-        },
-        ExternType::CoreModule(_) => ExternEntry {
-            name,
-            kind: "core-module",
-            signature: String::from("core-module"),
-        },
-        ExternType::Value(_) => ExternEntry {
-            name,
-            kind: "value",
-            signature: String::from("value"),
-        },
-    }
-}
-
-/// Companion to [`classify_import`] for the `export` case. Uses the
-/// same ascribed-vs-inferred fallback the text renderer applies via
-/// [`emit_export`].
-fn classify_export(c: &Component, exp: &Export) -> ExternEntry {
-    let name = extern_name_ref(&exp.name);
-    match exp.ascribed.as_ref() {
-        Some(ExternType::Instance(idx)) => {
-            let signature = match resolve_instance_body(c, *idx) {
-                Some(body) => {
-                    let mut buf = String::new();
-                    buf.push_str("interface {\n");
-                    emit_instance_body(&mut buf, c, body, "  ");
-                    buf.push('}');
-                    buf
-                }
-                None => String::from("interface {}"),
-            };
-            ExternEntry { name, kind: "instance", signature }
-        }
-        Some(ExternType::Func(idx)) => {
-            let signature = match resolve_func(c, *idx) {
-                Some(f) => {
-                    let mut sig = String::from("func");
-                    emit_func_sig(&mut sig, c, &[], f);
-                    sig
-                }
-                None => String::from("func()"),
-            };
-            ExternEntry { name, kind: "func", signature }
-        }
-        Some(ExternType::Type(_)) => ExternEntry {
-            name,
-            kind: "type",
-            signature: String::from("type"),
-        },
-        Some(ExternType::Component(_)) => ExternEntry {
-            name,
-            kind: "component",
-            signature: String::from("component"),
-        },
-        Some(ExternType::CoreModule(_)) => ExternEntry {
-            name,
-            kind: "core-module",
-            signature: String::from("core-module"),
-        },
-        Some(ExternType::Value(_)) => ExternEntry {
-            name,
-            kind: "value",
-            signature: String::from("value"),
-        },
-        // No ascribed type on the export decl — surface the raw sort
-        // as a coarse hint. Matches the text renderer's fall-through.
-        None => ExternEntry {
-            name,
-            kind: "unknown",
-            signature: String::new(),
-        },
-    }
-}
+// JSON emission moved to `wasmcm-tools-core` (see [`print_wit_json`]).
+// The text path continues to own its full emitter here.
 
 #[cfg(test)]
 mod tests {
@@ -887,10 +729,7 @@ mod tests {
             world_name_from_path(&PathBuf::from("wasi_p2_clocks.component.wasm")),
             "clocks"
         );
-        assert_eq!(
-            world_name_from_path(&PathBuf::from("foo.wasm")),
-            "foo"
-        );
+        assert_eq!(world_name_from_path(&PathBuf::from("foo.wasm")), "foo");
         assert_eq!(
             world_name_from_path(&PathBuf::from("Something-Weird!.wasm")),
             "something-weird"
@@ -903,19 +742,5 @@ mod tests {
         let out = emit("root", &c);
         assert!(out.contains("world root {"));
         assert!(out.contains("package root:component"));
-    }
-
-    #[test]
-    fn empty_component_json_manifest_shape() {
-        let c = Component::empty(0);
-        let out = emit_json("root", &c);
-        let parsed: serde_json::Value =
-            serde_json::from_str(&out).expect("emit_json output must parse as JSON");
-        assert_eq!(parsed["world"], "root");
-        assert_eq!(parsed["package"], "root:component");
-        assert!(parsed["imports"].is_array(), "imports should be a JSON array");
-        assert!(parsed["exports"].is_array(), "exports should be a JSON array");
-        assert_eq!(parsed["imports"].as_array().unwrap().len(), 0);
-        assert_eq!(parsed["exports"].as_array().unwrap().len(), 0);
     }
 }

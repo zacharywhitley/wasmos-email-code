@@ -4,6 +4,8 @@
 //!   - `wasmcm inspect <component.wasm>`                        — parse and print a summary
 //!   - `wasmcm inspect --wit <component.wasm>`                  — render declared world as WIT text
 //!   - `wasmcm inspect --wit --format=json <component.wasm>`    — same information as a JSON manifest
+//!   - `wasmcm inspect --wit --format=json --world-name=<n> ...` — override the JSON `world` field
+//!     (used by the `wasmcm-tools-guest` parity test so guest + CLI outputs agree byte-for-byte)
 //!   - `wasmcm validate <component.wasm>`                       — validate (silent on success)
 //!   - `wasmcm validate --against <world.wit> <component.wasm>` — validate + check the component satisfies the declared world
 //!   - `wasmcm imports <component.wasm>`                        — list qualified import names
@@ -78,9 +80,9 @@ fn exit_code(err: &WasmcmError) -> ExitCode {
         WasmcmError::Against(validate_against::AgainstError::Io(_))
         | WasmcmError::WitToJson(wit_to_json::WitToJsonError::Io(_))
         | WasmcmError::Io(_) => ExitCode::from(70),
-        WasmcmError::Validate(_)
-        | WasmcmError::Against(_)
-        | WasmcmError::WitToJson(_) => ExitCode::from(2),
+        WasmcmError::Validate(_) | WasmcmError::Against(_) | WasmcmError::WitToJson(_) => {
+            ExitCode::from(2)
+        }
         WasmcmError::Usage(_) => ExitCode::from(64),
     }
 }
@@ -111,9 +113,12 @@ fn dispatch(args: &[String]) -> Result<(), WasmcmError> {
             let path = require_path("inspect", &positional)?;
             if flags.contains(&"--wit") {
                 let format = format_flag(&flags)?;
+                let world_override = world_name_flag(&flags)?;
                 match format {
                     OutputFormat::Text => wit::print_wit(&path).map_err(Into::into),
-                    OutputFormat::Json => wit::print_wit_json(&path).map_err(Into::into),
+                    OutputFormat::Json => {
+                        wit::print_wit_json(&path, world_override.as_deref()).map_err(Into::into)
+                    }
                 }
             } else {
                 inspect(&path)
@@ -187,9 +192,7 @@ fn parse_validate_args(rest: &[String]) -> Result<(Option<PathBuf>, Vec<&str>), 
             against = Some(PathBuf::from(v));
             i += 1;
         } else if a.starts_with("--") {
-            return Err(WasmcmError::Usage(format!(
-                "unknown `validate` flag: {a}"
-            )));
+            return Err(WasmcmError::Usage(format!("unknown `validate` flag: {a}")));
         } else {
             positional.push(a);
             i += 1;
@@ -235,9 +238,7 @@ fn parse_wit_to_json_args(
         }
     }
     let input = input.ok_or_else(|| {
-        WasmcmError::Usage(
-            "`wit-to-json` requires --input=stdin or --input=<path>".into(),
-        )
+        WasmcmError::Usage("`wit-to-json` requires --input=stdin or --input=<path>".into())
     })?;
     Ok((input, world))
 }
@@ -261,6 +262,31 @@ fn parse_input_flag(value: &str) -> Result<wit_to_json::Input, WasmcmError> {
 enum OutputFormat {
     Text,
     Json,
+}
+
+/// Parse `--world-name=<n>` from a flag list. Only meaningful in
+/// combination with `--wit --format=json`; the value overrides the
+/// world name emitted in the JSON manifest's `"world"` field, which
+/// otherwise derives from the input file's basename.
+///
+/// The primary consumer is the `wasmcm-tools-guest` parity test: the
+/// guest, having no filesystem context, always emits
+/// `wasmcm_tools_core::DEFAULT_WORLD_NAME` ("root"); the test invokes
+/// this CLI with `--world-name=root` so the two outputs stay
+/// byte-identical.
+fn world_name_flag(flags: &[&str]) -> Result<Option<String>, WasmcmError> {
+    let mut chosen: Option<String> = None;
+    for f in flags {
+        if let Some(value) = f.strip_prefix("--world-name=") {
+            if value.is_empty() {
+                return Err(WasmcmError::Usage(
+                    "--world-name requires a non-empty value".into(),
+                ));
+            }
+            chosen = Some(value.to_owned());
+        }
+    }
+    Ok(chosen)
 }
 
 /// Parse `--format=<text|json>` from a flag list. Accepts the flag
@@ -322,8 +348,16 @@ fn list_names(path: &std::path::Path, kind: NameKind) -> Result<(), WasmcmError>
     let bytes = std::fs::read(path)?;
     let component = wasmcm_parser::parse(&bytes)?;
     let names: Vec<&str> = match kind {
-        NameKind::Imports => component.imports.iter().map(|i| i.name.name.as_ref()).collect(),
-        NameKind::Exports => component.exports.iter().map(|e| e.name.name.as_ref()).collect(),
+        NameKind::Imports => component
+            .imports
+            .iter()
+            .map(|i| i.name.name.as_ref())
+            .collect(),
+        NameKind::Exports => component
+            .exports
+            .iter()
+            .map(|e| e.name.name.as_ref())
+            .collect(),
     };
     let mut sorted = names;
     sorted.sort_unstable();

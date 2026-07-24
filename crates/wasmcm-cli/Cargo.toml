@@ -17,6 +17,7 @@ miette = { workspace = true }
 wasmcm-ir = { workspace = true }
 wasmcm-parser = { workspace = true }
 wasmcm-validator = { workspace = true }
+wasmcm-tools-core = { workspace = true }
 wit-parser = "0.254"
 serde_json = "1"
 
