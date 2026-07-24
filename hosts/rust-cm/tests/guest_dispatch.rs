@@ -89,6 +89,7 @@ fn guest_dispatch_new_validates_export_signature() {
     let mut view = CoreEngineHostView {
         engine: engine.clone(),
         table: &mut table,
+        dispatcher: None,
     };
 
     // A module with the correct wasmcm_dispatch signature
@@ -118,6 +119,7 @@ fn guest_dispatch_new_rejects_bad_signature() {
     let mut view = CoreEngineHostView {
         engine: engine.clone(),
         table: &mut table,
+        dispatcher: None,
     };
 
     // Wrong signature: () -> i32 instead of (i64, i32) -> i32
@@ -144,15 +146,17 @@ fn guest_dispatch_new_rejects_bad_signature() {
 }
 
 #[test]
-fn instantiate_with_function_import_still_unsupported() {
+fn instantiate_with_function_import_without_registry_errors_helpfully() {
+    // With `dispatcher: None`, function-binding imports return an
+    // Unlinkable error pointing the caller at how to enable them.
     let engine = engine();
     let mut table = ResourceTable::new();
     let mut view = CoreEngineHostView {
         engine: engine.clone(),
         table: &mut table,
+        dispatcher: None,
     };
 
-    // Module that imports a function
     let wat = br#"
         (module
           (import "env" "cb" (func (param i32) (result i32))))
@@ -176,12 +180,12 @@ fn instantiate_with_function_import_still_unsupported() {
 
     let err = <CoreEngineHostView as ce::Host>::instantiate(&mut view, module, vec![import])
         .unwrap_err();
-    let ce::Error::UnsupportedFeature(msg) = err else {
-        panic!("expected UnsupportedFeature error, got: {err:?}");
+    let ce::Error::Unlinkable(msg) = err else {
+        panic!("expected Unlinkable error, got: {err:?}");
     };
     assert!(
-        msg.contains("dispatcher-frame v1"),
-        "message should point at the dispatcher wiring gap, got: {msg}"
+        msg.contains("DispatcherRegistry") || msg.contains("dispatcher"),
+        "message should point at the dispatcher setup gap, got: {msg}"
     );
 }
 
@@ -195,6 +199,7 @@ fn cross_instance_memory_binding_composes() {
     let mut view = CoreEngineHostView {
         engine: engine.clone(),
         table: &mut table,
+        dispatcher: None,
     };
 
     // Provider: exports a memory (min 1 page).
@@ -257,4 +262,123 @@ fn cross_instance_memory_binding_composes() {
         ce::CoreValue::I32(v) => assert_eq!(*v as u32, 0xCAFEBABE),
         other => panic!("unexpected return: {other:?}"),
     }
+}
+
+#[test]
+fn function_binding_callback_end_to_end() {
+    // End-to-end acceptance for the dispatcher-frame v1 wiring:
+    //
+    // - Dispatcher module exports wasmcm_alloc/dispatch/free + memory.
+    //   For callback_id = 7 with a single i32 arg, it increments the
+    //   arg by 100 and writes it to the result frame at offset 1024.
+    // - Target module imports env.cb: func(i32) -> i32, and exports
+    //   `use_cb: func(i32) -> i32` that calls cb(arg).
+    //
+    // Registering the dispatcher and instantiating the target with a
+    // function-binding for cb should route target.use_cb(5) -> cb(5)
+    // -> dispatch(callback_id=7, arg=5) -> 105.
+    use std::sync::Arc;
+    use wasmcm_cm_host::{new_dispatcher_registry, DispatcherRegistry};
+
+    let engine = engine();
+    let mut table = ResourceTable::new();
+    let registry: DispatcherRegistry = new_dispatcher_registry();
+
+    let mut view = CoreEngineHostView {
+        engine: engine.clone(),
+        table: &mut table,
+        dispatcher: Some(Arc::clone(&registry)),
+    };
+
+    // Dispatcher module. Fixed-slot allocator (arg buffer at 32,
+    // result buffer at 1024), no-op free.
+    //   wasmcm_dispatch reads i32 at arg_ptr+0, adds 100, writes to
+    //   1024, returns 1024.
+    let dispatcher_wat = br#"
+        (module
+          (memory (export "memory") 1)
+          (func (export "wasmcm_alloc") (param i32 i32) (result i32)
+            i32.const 32)
+          (func (export "wasmcm_free") (param i32 i32)
+            nop)
+          (func (export "wasmcm_dispatch") (param i64 i32) (result i32)
+            i32.const 1024
+            local.get 1
+            i32.load offset=0
+            i32.const 100
+            i32.add
+            i32.store offset=0
+            i32.const 1024))
+    "#;
+    let dispatcher_bytes = wat::parse_bytes(dispatcher_wat).unwrap().into_owned();
+    let dispatcher_mod =
+        <CoreEngineHostView as ce::Host>::compile(&mut view, dispatcher_bytes).unwrap();
+    let dispatcher_inst =
+        <CoreEngineHostView as ce::Host>::instantiate(&mut view, dispatcher_mod, vec![]).unwrap();
+
+    // Register the dispatcher. This writes to the DispatcherRegistry
+    // so subsequent instantiate calls with function-binding imports
+    // can look it up.
+    let _gd = <CoreEngineHostView as ce::HostGuestDispatch>::new(
+        &mut view,
+        wasmtime::component::Resource::new_borrow(dispatcher_inst.rep()),
+        "wasmcm_dispatch".to_string(),
+    );
+    assert!(
+        registry.lock().unwrap().is_some(),
+        "GuestDispatch::new should populate the registry"
+    );
+
+    // Target module: imports `env.cb: (i32) -> i32`, calls it in use_cb.
+    let target_wat = br#"
+        (module
+          (import "env" "cb" (func $cb (param i32) (result i32)))
+          (func (export "use_cb") (param i32) (result i32)
+            local.get 0
+            call $cb))
+    "#;
+    let target_bytes = wat::parse_bytes(target_wat).unwrap().into_owned();
+    let target_mod =
+        <CoreEngineHostView as ce::Host>::compile(&mut view, target_bytes).unwrap();
+
+    let cb_binding = ce::ExternImport {
+        key: ce::ImportKey {
+            module: "env".to_string(),
+            name: "cb".to_string(),
+        },
+        binding: ce::ExternBinding::Function(ce::FuncBinding {
+            type_: ce::FuncType {
+                params: vec![ce::CoreValType::I32],
+                results: vec![ce::CoreValType::I32],
+            },
+            callback_id: 7,
+        }),
+    };
+
+    let target_inst = <CoreEngineHostView as ce::Host>::instantiate(
+        &mut view,
+        target_mod,
+        vec![cb_binding],
+    )
+    .expect("instantiate target with function binding");
+
+    let use_cb = <CoreEngineHostView as ce::Host>::instance_export_func(
+        &mut view,
+        target_inst,
+        "use_cb".to_string(),
+    )
+    .unwrap()
+    .expect("target exports use_cb");
+
+    let results =
+        <CoreEngineHostView as ce::Host>::call(&mut view, use_cb, vec![ce::CoreValue::I32(5)])
+            .expect("call use_cb");
+    assert_eq!(results.len(), 1);
+    match &results[0] {
+        // Expected: dispatcher receives 5, adds 100, returns 105.
+        ce::CoreValue::I32(v) => assert_eq!(*v, 105),
+        other => panic!("unexpected return: {other:?}"),
+    }
+
+    let _ = registry; // silence unused-move lint if any
 }

@@ -1,7 +1,5 @@
 //! Guest-dispatch callback protocol — spec-encoded frame helpers +
-//! real resource constructor. Cross-instance import wiring is
-//! deferred pending a shared-Store refactor of `CoreInstance` — see
-//! notes below.
+//! real resource constructor + host-side function-binding wiring.
 //!
 //! # Protocol summary (dispatcher-frame v1)
 //!
@@ -13,14 +11,6 @@
 //! wasmcm_free:     (ptr: u32, size: u32)
 //! wasmcm_dispatch: (callback_id: u64, arg_ptr: u32) -> result_ptr: u32
 //! ```
-//!
-//! Note: the WIT comment on `resource guest-dispatch` claims a
-//! three-param dispatch `(callback-id, arg-ptr, arg-len)`, but the
-//! runtime-guest source at
-//! `crates/wasmcm-runtime-guest/src/exports.rs:98` and dispatcher-
-//! frame.md v1 both agree on TWO params (`callback_id, arg_ptr`) with
-//! length embedded in the frame layout itself. The WIT comment is
-//! outdated; this crate follows v1.
 //!
 //! # Invocation sequence (host adapter, given callback-id + args + sig)
 //!
@@ -51,39 +41,9 @@
 //!
 //! Frame size = last-value-offset rounded up to frame alignment
 //! (= max value alignment; 1 if empty).
-//!
-//! # Shared-Store status
-//!
-//! DONE. `CoreInstance` now holds `Arc<Mutex<Store<()>>>` (see
-//! `resources.rs`); memory/table/global bindings compose across
-//! instances by inheriting the Store from the first imported
-//! resource's owner. `instantiate` walks imports, resolves them
-//! to wasmtime::Extern via that shared Store, and rejects
-//! multi-Store composition with a clear Unlinkable error.
-//!
-//! # Function-binding wiring: still deferred
-//!
-//! Wasmtime callbacks registered via `Linker::func_new` (or
-//! `Func::new`) must be `Send + Sync + 'static`. A callback that
-//! implements the dispatcher-frame v1 protocol needs to:
-//!   - Capture a `SharedStore` (Arc<Mutex<Store<()>>>) — OK, Send.
-//!   - Capture the callback-id and FuncType — OK, Send.
-//!   - Call `wasmcm_alloc`/`wasmcm_dispatch`/`wasmcm_free` on the
-//!     dispatcher's instance, which requires re-entering the same
-//!     Store the callback is executing inside → potential re-entrant
-//!     lock on the Mutex.
-//!
-//! The re-entrant lock is the wall. Options for the follow-up:
-//!   (a) Restructure to hold `Store<()>` inline on CoreEngineHostView
-//!       (accept single-Store-per-view constraint).
-//!   (b) Use `wasmtime::Store::data_mut` for shared context instead
-//!       of Arc<Mutex<>> for the Store itself.
-//!   (c) Async wasmtime + `Func::new_async` — callbacks can await
-//!       lock acquisition without deadlocking.
-//!
-//! Non-function bindings work end-to-end today.
 
 use crate::bindings::wasmcm::host::core_engine as ce;
+use wasmtime::Val;
 
 /// Metadata for a registered guest-dispatch. Stored in the
 /// ResourceTable.
@@ -163,4 +123,85 @@ pub fn frame_offsets(types: &[ce::CoreValType]) -> (Vec<u32>, u32, u32) {
 const fn align_up(x: u32, align: u32) -> u32 {
     // align is a power of two per the spec; standard alignment formula.
     (x + align - 1) & !(align - 1)
+}
+
+/// Encode a list of wasmtime `Val`s into dispatcher-frame v1 byte layout.
+/// Panics if `vals.len() != types.len()`; the caller validates that.
+/// Funcref/externref carry the low 8 bytes of a null-or-index; MVP
+/// treats non-null refs as unsupported and writes zeros for null.
+pub fn encode_frame(vals: &[Val], types: &[ce::CoreValType]) -> Vec<u8> {
+    assert_eq!(vals.len(), types.len(), "encode_frame arity mismatch");
+    let (offsets, total, _align) = frame_offsets(types);
+    let mut buf = vec![0u8; total as usize];
+    for (i, t) in types.iter().enumerate() {
+        let off = offsets[i] as usize;
+        match (t, &vals[i]) {
+            (ce::CoreValType::I32, Val::I32(v)) => {
+                buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            (ce::CoreValType::I64, Val::I64(v)) => {
+                buf[off..off + 8].copy_from_slice(&v.to_le_bytes());
+            }
+            (ce::CoreValType::F32, Val::F32(bits)) => {
+                buf[off..off + 4].copy_from_slice(&bits.to_le_bytes());
+            }
+            (ce::CoreValType::F64, Val::F64(bits)) => {
+                buf[off..off + 8].copy_from_slice(&bits.to_le_bytes());
+            }
+            (ce::CoreValType::V128, Val::V128(v)) => {
+                let raw: u128 = (*v).into();
+                buf[off..off + 16].copy_from_slice(&raw.to_le_bytes());
+            }
+            // Funcref/Externref: MVP writes zero (null); non-null
+            // refs across the WIT boundary aren't supported yet.
+            (ce::CoreValType::Funcref | ce::CoreValType::Externref, _) => {
+                buf[off..off + 8].copy_from_slice(&0u64.to_le_bytes());
+            }
+            _ => {
+                // Type mismatch — leave zeros. The wasmtime call will
+                // surface the error at the calling side.
+            }
+        }
+    }
+    buf
+}
+
+/// Decode a dispatcher-frame v1 byte layout into wasmtime `Val`s.
+/// Writes into the pre-sized `out` slice which must have length
+/// == types.len(). Panics on length mismatch.
+pub fn decode_frame(bytes: &[u8], types: &[ce::CoreValType], out: &mut [Val]) {
+    assert_eq!(out.len(), types.len(), "decode_frame arity mismatch");
+    let (offsets, _total, _align) = frame_offsets(types);
+    for (i, t) in types.iter().enumerate() {
+        let off = offsets[i] as usize;
+        out[i] = match t {
+            ce::CoreValType::I32 => {
+                let arr = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+                Val::I32(i32::from_le_bytes(arr))
+            }
+            ce::CoreValType::I64 => {
+                let mut arr = [0u8; 8];
+                arr.copy_from_slice(&bytes[off..off + 8]);
+                Val::I64(i64::from_le_bytes(arr))
+            }
+            ce::CoreValType::F32 => {
+                let arr = [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]];
+                Val::F32(u32::from_le_bytes(arr))
+            }
+            ce::CoreValType::F64 => {
+                let mut arr = [0u8; 8];
+                arr.copy_from_slice(&bytes[off..off + 8]);
+                Val::F64(u64::from_le_bytes(arr))
+            }
+            ce::CoreValType::V128 => {
+                let mut arr = [0u8; 16];
+                arr.copy_from_slice(&bytes[off..off + 16]);
+                Val::V128(u128::from_le_bytes(arr).into())
+            }
+            ce::CoreValType::Funcref | ce::CoreValType::Externref => {
+                // MVP: null-ref only. See encode_frame note.
+                Val::I64(0)
+            }
+        };
+    }
 }

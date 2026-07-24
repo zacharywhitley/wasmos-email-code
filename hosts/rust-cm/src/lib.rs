@@ -16,14 +16,19 @@
 //! handles panic across stores. See `resources.rs` and
 //! `guest_dispatch.rs`.
 //!
-//! Function bindings (`extern-binding::function(func-binding)`) are
-//! still deferred: wiring a callback that speaks the dispatcher-
-//! frame v1 protocol needs a Send + 'static closure that holds a
-//! reference to the dispatcher's Store — wasmtime callback lifetime
-//! requirements make this a separate iteration.
+//! Function bindings (`extern-binding::function(func-binding)`) wire
+//! through the dispatcher-frame v1 protocol. Because the WIT
+//! `func-binding` record carries only `%type + callback-id` — no
+//! reference to which dispatcher owns the callback — the host needs
+//! an ambient "current dispatcher" slot. Callers that want function-
+//! binding support install the linker via
+//! [`add_to_linker_with_dispatch`], passing a [`DispatcherRegistry`]
+//! that both `HostGuestDispatch::new` (writes) and `Host::instantiate`
+//! (reads) share.
 
+use std::sync::Arc;
 use wasmtime::component::{Linker, Resource, ResourceTable};
-use wasmtime::{AsContextMut, Val};
+use wasmtime::{AsContextMut, Caller, Val};
 
 pub mod guest_dispatch;
 pub mod resources;
@@ -36,6 +41,8 @@ pub mod bindings {
 }
 
 use bindings::wasmcm::host::core_engine as ce;
+use guest_dispatch::{encode_frame, decode_frame, frame_layout};
+pub use resources::{new_dispatcher_registry, ActiveDispatcher, DispatcherRegistry};
 use resources::{
     new_shared_store, CoreInstance, FunctionRef, GlobalRef, GuestDispatch, MemoryRef, Module,
     SharedStore, TableRef,
@@ -43,16 +50,33 @@ use resources::{
 
 /// State a caller's store-data type must expose to satisfy the host
 /// trait bounds. Modeled after `wasmtime_wasi::WasiView`.
+///
+/// The `dispatcher_registry` method is optional and defaults to
+/// `None`; only callers that plan to load modules with function-
+/// binding imports need to override it and hold a persistent
+/// [`DispatcherRegistry`] on their store state.
 pub trait CoreEngineView: Send {
     fn engine(&self) -> &wasmtime::Engine;
     fn table(&mut self) -> &mut ResourceTable;
+    /// Return a clone of the persistent dispatcher registry. Default
+    /// implementation returns `None`: function-binding imports on
+    /// `Host::instantiate` will error with a clear Unlinkable
+    /// message. To enable them, override this method to return a
+    /// registry that lives on the store state.
+    fn dispatcher_registry(&self) -> Option<DispatcherRegistry> {
+        None
+    }
 }
 
+/// Install the host trait implementation on a wasmtime Linker.
+/// Function-binding imports are supported when `T::dispatcher_registry`
+/// returns `Some(...)`.
 pub fn add_to_linker<T: CoreEngineView + 'static>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
-    ce::add_to_linker::<T, CoreEngineHost>(linker, |state| {
+    ce::add_to_linker::<T, CoreEngineHost>(linker, |state: &mut T| {
         let engine = state.engine().clone();
+        let dispatcher = state.dispatcher_registry();
         let table = state.table();
-        CoreEngineHostView { engine, table }
+        CoreEngineHostView { engine, table, dispatcher }
     })
 }
 
@@ -77,6 +101,11 @@ impl wasmtime::component::HasData for CoreEngineHost {
 pub struct CoreEngineHostView<'a> {
     pub engine: wasmtime::Engine,
     pub table: &'a mut ResourceTable,
+    /// Optional dispatcher registry. When present, function-binding
+    /// imports route callback invocations through the currently-
+    /// registered dispatcher. When absent, function-binding imports
+    /// return Unsupported.
+    pub dispatcher: Option<DispatcherRegistry>,
 }
 
 // ---------------------------------------------------------------------------
@@ -299,32 +328,39 @@ impl ce::Host for CoreEngineHostView<'_> {
         let key = to_wrapper::<ce::Module, Module>(&m);
         let inner_mod = self.table.get(&key).map_err(handle_err)?.inner.clone();
 
-        // Function bindings need the dispatcher-frame v1 protocol. That
-        // requires wiring a Send + 'static wasmtime callback that holds
-        // the dispatcher Store — deferred until the callback closure
-        // shape is worked out (wasmtime's Linker::func_new closures must
-        // be Send + Sync + 'static, but our SharedStore is Arc<Mutex<>>
-        // which is Send but requires per-callback lock management).
-        for imp in &imports {
-            if let ce::ExternBinding::Function(_) = &imp.binding {
-                return Err(ce::Error::UnsupportedFeature(
-                    "function-binding imports need dispatcher-frame v1 wiring — \
-                     deferred to a follow-up. memory/table/global bindings work today."
-                        .into(),
-                ));
-            }
-        }
+        // Determine whether we need dispatcher wiring. If any import
+        // is a function-binding, we need an ambient dispatcher — look
+        // up its instance in the ResourceTable and stash the Instance
+        // + memory + typed funcs we'll need inside each callback.
+        let function_bindings_present = imports
+            .iter()
+            .any(|i| matches!(i.binding, ce::ExternBinding::Function(_)));
 
         // Pick the shared Store. If ANY import references a resource in
         // an existing Store, we MUST use that Store — wasmtime handles
         // panic across stores. If all imports agree on one Store, use it.
         // If imports disagree, error (can't merge stores).
-        let shared_store = self.determine_import_store(&imports)?;
+        let mut shared_store = self.determine_import_store(&imports)?;
+
+        // If function bindings are present, discover the dispatcher via
+        // the ambient registry. The dispatcher's Store MUST be shared
+        // with this instance's Store (same wac-plug composition).
+        let dispatcher_ctx = if function_bindings_present {
+            Some(self.resolve_dispatcher_context(&mut shared_store)?)
+        } else {
+            None
+        };
+
         let shared_store = shared_store.unwrap_or_else(|| new_shared_store(&self.engine));
 
         // Look up the imported wasmtime handles once so we don't hold
         // ResourceTable borrows during instantiate.
-        let import_externs = self.resolve_import_externs(&inner_mod, &imports, &shared_store)?;
+        let import_externs = self.resolve_import_externs(
+            &inner_mod,
+            &imports,
+            &shared_store,
+            dispatcher_ctx.as_ref(),
+        )?;
 
         let instance = {
             let mut store_guard = shared_store.lock().map_err(io_err)?;
@@ -824,13 +860,73 @@ impl CoreEngineHostView<'_> {
         Ok(chosen)
     }
 
+    /// Discover the currently-registered dispatcher's Instance handle.
+    /// Errors if the caller didn't install via
+    /// [`crate::add_to_linker_with_dispatch`] or if no dispatcher has
+    /// been registered via `HostGuestDispatch::new`.
+    ///
+    /// If `chosen_store` is None (no imports carried a Store yet), sets
+    /// it to the dispatcher's Store. Errors if `chosen_store` is set
+    /// and disagrees with the dispatcher's Store (cross-Store).
+    fn resolve_dispatcher_context(
+        &self,
+        chosen_store: &mut Option<SharedStore>,
+    ) -> Result<DispatcherContext, ce::Error> {
+        let registry = self.dispatcher.as_ref().ok_or_else(|| {
+            unlinkable_err(
+                "function-binding imports require the linker to be installed via \
+                 add_to_linker_with_dispatch(registry). Without a DispatcherRegistry, \
+                 the host has no way to route callback invocations."
+                    .to_string(),
+            )
+        })?;
+        let active = registry
+            .lock()
+            .map_err(io_err)?
+            .clone()
+            .ok_or_else(|| {
+                unlinkable_err(
+                    "function-binding import requires a registered dispatcher — \
+                     call GuestDispatch::new(instance, \"wasmcm_dispatch\") before \
+                     instantiate."
+                        .to_string(),
+                )
+            })?;
+        // Look up the dispatcher's CoreInstance in the ResourceTable
+        // and copy out the Instance handle + shared store.
+        let key = from_wrapper::<(), CoreInstance>(active.instance_rep);
+        let ci = self.table.get(&key).map_err(handle_err)?;
+        let dispatcher_store = ci.store.clone();
+        let dispatcher_inst = ci.inner;
+
+        // Reconcile stores.
+        match chosen_store {
+            None => *chosen_store = Some(dispatcher_store.clone()),
+            Some(existing) if Arc::ptr_eq(existing, &dispatcher_store) => {}
+            Some(_) => {
+                return Err(unlinkable_err(
+                    "the dispatcher instance is in a different Store from an already-\
+                     resolved import — all instances participating in a wac-plug \
+                     composition must share a Store."
+                        .to_string(),
+                ));
+            }
+        }
+
+        Ok(DispatcherContext {
+            instance: dispatcher_inst,
+            export_name: active.export_name,
+        })
+    }
+
     /// Resolve each import to a wasmtime::Extern in the order the
     /// module declares them.
     fn resolve_import_externs(
         &self,
         module: &wasmtime::Module,
         imports: &[ce::ExternImport],
-        _store: &SharedStore,
+        store: &SharedStore,
+        dispatcher_ctx: Option<&DispatcherContext>,
     ) -> Result<Vec<wasmtime::Extern>, ce::Error> {
         let mut externs = Vec::with_capacity(module.imports().len());
         for module_imp in module.imports() {
@@ -860,17 +956,163 @@ impl CoreEngineHostView<'_> {
                     let gr = self.table.get(&key).map_err(handle_err)?;
                     wasmtime::Extern::Global(gr.global)
                 }
-                ce::ExternBinding::Function(_) => {
-                    // Guarded before we reach here.
-                    return Err(ce::Error::UnsupportedFeature(
-                        "function-binding imports need dispatcher-frame v1 wiring".into(),
-                    ));
+                ce::ExternBinding::Function(fb) => {
+                    let dctx = dispatcher_ctx.ok_or_else(|| unlinkable_err(
+                        "function-binding import present but no dispatcher context".into(),
+                    ))?;
+                    let func = build_dispatch_callback(
+                        store,
+                        dctx.instance,
+                        dctx.export_name.clone(),
+                        fb.callback_id,
+                        fb.type_.clone(),
+                    )?;
+                    wasmtime::Extern::Func(func)
                 }
             };
             externs.push(ext);
         }
         Ok(externs)
     }
+}
+
+/// Info the host needs at instantiate-time to wire a function-binding
+/// callback: the dispatcher's Instance handle + the export name that
+/// speaks the dispatcher-frame v1 protocol.
+struct DispatcherContext {
+    instance: wasmtime::Instance,
+    export_name: String,
+}
+
+/// Convert a `ce::CoreValType` sequence into a `wasmtime::FuncType`.
+fn func_type_from_core(
+    engine: &wasmtime::Engine,
+    params: &[ce::CoreValType],
+    results: &[ce::CoreValType],
+) -> wasmtime::FuncType {
+    let p: Vec<wasmtime::ValType> = params.iter().map(core_to_val_type).collect();
+    let r: Vec<wasmtime::ValType> = results.iter().map(core_to_val_type).collect();
+    wasmtime::FuncType::new(engine, p, r)
+}
+
+fn core_to_val_type(t: &ce::CoreValType) -> wasmtime::ValType {
+    match t {
+        ce::CoreValType::I32 => wasmtime::ValType::I32,
+        ce::CoreValType::I64 => wasmtime::ValType::I64,
+        ce::CoreValType::F32 => wasmtime::ValType::F32,
+        ce::CoreValType::F64 => wasmtime::ValType::F64,
+        ce::CoreValType::V128 => wasmtime::ValType::V128,
+        // MVP: null-ref only. Real funcref/externref support requires
+        // resolving the ref against wasmtime's handle tables — deferred.
+        ce::CoreValType::Funcref => wasmtime::ValType::FUNCREF,
+        ce::CoreValType::Externref => wasmtime::ValType::EXTERNREF,
+    }
+}
+
+/// Build the wasmtime::Func that acts as the guest-facing callback.
+/// The callback body:
+///   1. Encodes args into a dispatcher-frame v1 byte buffer.
+///   2. Calls dispatcher.wasmcm_alloc to reserve arg storage.
+///   3. Writes the encoded bytes to dispatcher.memory.
+///   4. Calls dispatcher.wasmcm_dispatch(callback_id, arg_ptr).
+///   5. Reads result bytes from dispatcher.memory at the returned ptr.
+///   6. Decodes bytes into wasmtime::Val outputs.
+///   7. Frees the result and arg buffers.
+///
+/// The closure is `Send + Sync + 'static` — captures are:
+///   - `dispatch_inst: wasmtime::Instance` (Copy)
+///   - `export_name: String` (owned)
+///   - `callback_id: u64` (Copy)
+///   - `params: Vec<CoreValType>` + `results: Vec<CoreValType>` (owned)
+///
+/// The callback receives `Caller<'_, ()>` from wasmtime at invocation
+/// time — that's `AsContextMut` for the Store the callback runs in,
+/// which (by the shared-Store invariant) is the same Store the
+/// dispatcher lives in.
+fn build_dispatch_callback(
+    store: &SharedStore,
+    dispatch_inst: wasmtime::Instance,
+    export_name: String,
+    callback_id: u64,
+    ty: ce::FuncType,
+) -> Result<wasmtime::Func, ce::Error> {
+    let store_guard = store.lock().map_err(io_err)?;
+    let engine = store_guard.engine().clone();
+    let ft = func_type_from_core(&engine, &ty.params, &ty.results);
+    drop(store_guard);
+
+    let params = ty.params;
+    let results_ty = ty.results;
+
+    let mut store_guard = store.lock().map_err(io_err)?;
+    let func = wasmtime::Func::new(
+        &mut *store_guard,
+        ft,
+        move |mut caller: Caller<'_, ()>, args: &[Val], results: &mut [Val]| {
+            invoke_dispatch(
+                &mut caller,
+                dispatch_inst,
+                &export_name,
+                callback_id,
+                &params,
+                &results_ty,
+                args,
+                results,
+            )
+        },
+    );
+    Ok(func)
+}
+
+fn invoke_dispatch(
+    caller: &mut Caller<'_, ()>,
+    dispatch_inst: wasmtime::Instance,
+    export_name: &str,
+    callback_id: u64,
+    params: &[ce::CoreValType],
+    results_ty: &[ce::CoreValType],
+    args: &[Val],
+    results: &mut [Val],
+) -> wasmtime::Result<()> {
+    // wasmtime API surfaces its own error type; propagate directly
+    // via `?` without an intermediate anyhow wrapper.
+    let alloc = dispatch_inst
+        .get_typed_func::<(u32, u32), u32>(&mut *caller, "wasmcm_alloc")?;
+    let dispatch = dispatch_inst
+        .get_typed_func::<(u64, u32), u32>(&mut *caller, export_name)?;
+    let free = dispatch_inst
+        .get_typed_func::<(u32, u32), ()>(&mut *caller, "wasmcm_free")?;
+    let memory = dispatch_inst
+        .get_memory(&mut *caller, "memory")
+        .ok_or_else(|| wasmtime::Error::msg("dispatcher missing memory export"))?;
+
+    let (arg_size, arg_align) = frame_layout(params);
+    let arg_ptr: u32 = if arg_size == 0 {
+        0
+    } else {
+        let p = alloc.call(&mut *caller, (arg_size, arg_align))?;
+        let encoded = encode_frame(args, params);
+        memory.write(&mut *caller, p as usize, &encoded)?;
+        p
+    };
+
+    let result_ptr = dispatch.call(&mut *caller, (callback_id, arg_ptr))?;
+
+    let (result_size, _result_align) = frame_layout(results_ty);
+    if result_size > 0 {
+        let mut buf = vec![0u8; result_size as usize];
+        memory.read(&*caller, result_ptr as usize, &mut buf)?;
+        decode_frame(&buf, results_ty, results);
+        // Free result buffer per dispatcher-frame v1 step 6.
+        free.call(&mut *caller, (result_ptr, result_size))?;
+    }
+
+    // Free arg buffer per step 7 (only if we allocated one).
+    if arg_size > 0 {
+        free.call(&mut *caller, (arg_ptr, arg_size))?;
+    }
+
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -954,6 +1196,21 @@ impl ce::HostGuestDispatch for CoreEngineHostView<'_> {
         if !ok {
             return Resource::new_own(0);
         }
+        // If a DispatcherRegistry is available (linker was installed
+        // via add_to_linker_with_dispatch), register the dispatcher
+        // ambiently so subsequent Host::instantiate calls with
+        // function-binding imports can look it up. Silently accepted
+        // if no registry — the resource is still returned but
+        // function-binding imports will error at instantiate time.
+        if let Some(registry) = &self.dispatcher {
+            if let Ok(mut slot) = registry.lock() {
+                *slot = Some(ActiveDispatcher {
+                    instance_rep,
+                    export_name: export_name.clone(),
+                });
+            }
+        }
+
         let gd = GuestDispatch {
             dispatcher_instance_id: instance_rep,
             export_name,

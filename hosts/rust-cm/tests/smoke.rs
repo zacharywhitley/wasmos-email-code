@@ -45,6 +45,7 @@ fn compile_instantiate_call_answer_via_host_trait() {
     let mut view = CoreEngineHostView {
         engine: engine.clone(),
         table: &mut table,
+        dispatcher: None,
     };
 
     let wat = br#"
@@ -81,6 +82,7 @@ fn module_exports_reports_the_export() {
     let mut view = CoreEngineHostView {
         engine: engine.clone(),
         table: &mut table,
+        dispatcher: None,
     };
 
     let wat = br#"

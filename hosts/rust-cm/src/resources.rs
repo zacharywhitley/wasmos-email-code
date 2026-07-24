@@ -58,3 +58,30 @@ pub struct GlobalRef {
     pub store: SharedStore,
     pub global: wasmtime::Global,
 }
+
+/// The currently-registered dispatcher for function-binding imports.
+///
+/// The WIT resource `guest-dispatch` records the (instance, export-name)
+/// pair a guest wants the host to route callback invocations through.
+/// Because the `func-binding` record has only `%type + callback-id`
+/// — no reference to which dispatcher owns the callback — the host
+/// needs an ambient "the current dispatcher" hook. That's this type.
+///
+/// A [`DispatcherRegistry`] is a shared handle to this slot; the
+/// caller passes one to [`crate::add_to_linker_with_dispatch`], which
+/// then feeds it into every projected [`crate::CoreEngineHostView`].
+/// `HostGuestDispatch::new` writes into the slot; `Host::instantiate`
+/// reads from it when a function-binding import is encountered.
+#[derive(Clone, Debug)]
+pub struct ActiveDispatcher {
+    pub instance_rep: u32,
+    pub export_name: String,
+}
+
+/// Shared handle to the ambient-dispatcher slot. Cheap to clone; the
+/// underlying storage is an `Arc<Mutex<Option<ActiveDispatcher>>>`.
+pub type DispatcherRegistry = Arc<Mutex<Option<ActiveDispatcher>>>;
+
+pub fn new_dispatcher_registry() -> DispatcherRegistry {
+    Arc::new(Mutex::new(None))
+}
