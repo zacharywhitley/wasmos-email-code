@@ -39,12 +39,14 @@ default = []
 wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
-wasmtime = "46.0.1"
-wasmtime-wasi = "46.0.1"
+wasmtime = "47.0.2"
+wasmtime-wasi = "47.0.2"
 anyhow = "1.0"
 wat = "1.0"
 log = { version = "0.4", features = ["std"] }
 host-wamr = { path = "crates/host-wamr", optional = true }
+wasmcm-host-rust = { path = "../wasm-cm/hosts/rust" }
+wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
