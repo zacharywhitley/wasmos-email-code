@@ -99,32 +99,58 @@ fn roundtrip_char_aligned() {
 // accept unaligned probes to preserve their `OutOfBounds` semantics
 // on OOB tests).
 //
-// The following tests pin the debug-mode invariant. In release
-// (`cargo test --release`) they would round-trip cleanly, but under
-// the default `cargo test` workflow the debug_assert fires and the
-// tests validate that.
+// The following `should_panic` tests pin the debug-mode invariant.
+// In release (`cargo test --release`) the `debug_assert!` is a no-op
+// and misaligned probes round-trip cleanly — so these tests are gated
+// on `#[cfg(debug_assertions)]` to avoid spurious `should_panic`
+// failures under `--release`. A companion release-only test below
+// asserts the inverse (release round-trips misaligned bytes fine) so
+// the split behaviour cannot silently regress in either direction.
+//
+// Regression guard: do NOT drop the `cfg(debug_assertions)` gate
+// without also removing `#[should_panic]`; running these under
+// `--release` will fail because the alignment assert is compiled out.
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "unaligned offset")]
 fn roundtrip_s16_misaligned_panics_in_debug() {
     roundtrip_at(PrimValType::S16, &ComponentValue::S16(-1234), 1);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "unaligned offset")]
 fn roundtrip_s32_misaligned_panics_in_debug() {
     roundtrip_at(PrimValType::S32, &ComponentValue::S32(-987_654), 1);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "unaligned offset")]
 fn roundtrip_s64_misaligned_panics_in_debug() {
     roundtrip_at(PrimValType::S64, &ComponentValue::S64(-1_234_567_890), 1);
 }
 
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "unaligned offset")]
 fn roundtrip_char_misaligned_panics_in_debug() {
+    roundtrip_at(PrimValType::Char, &ComponentValue::Char('漢'), 3);
+}
+
+// Release-only companion: pins the documented fast-path behaviour that
+// `load_scalar` / `store_scalar` accept misaligned offsets when the
+// debug alignment assert is compiled out. If the release path ever
+// starts panicking on misalignment (e.g. someone swaps `debug_assert!`
+// for `assert!`), this test flips to failing and forces a re-review.
+#[cfg(not(debug_assertions))]
+#[test]
+fn roundtrip_misaligned_is_accepted_in_release() {
+    // Same shapes as the debug-mode `should_panic` tests above.
+    roundtrip_at(PrimValType::S16, &ComponentValue::S16(-1234), 1);
+    roundtrip_at(PrimValType::S32, &ComponentValue::S32(-987_654), 1);
+    roundtrip_at(PrimValType::S64, &ComponentValue::S64(-1_234_567_890), 1);
     roundtrip_at(PrimValType::Char, &ComponentValue::Char('漢'), 3);
 }
 
