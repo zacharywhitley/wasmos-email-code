@@ -438,19 +438,22 @@ provider set; no code change in the workload or the services.
   (per adapter) + a CapabilitySet. Output: a resolved graph. Only
   code that reads the CapabilitySet.
 - **Provider-manifest is static metadata carried by the artefact.**
-  It is not a runtime accessor. The four fields (`requires`,
+  It is not a runtime accessor. The four core fields (`requires`,
   `enhanced-by`, `provides`, `priority`) are authorship-time
   constants — computing them at runtime would spin up an engine to
   ask a question whose answer was baked in when the adapter was
-  compiled. Ground truth is a canonical JSON schema:
+  compiled. An optional fifth field, `security-level`, is the
+  fail-closed guardrail described under Decided #7. Ground truth is
+  a canonical JSON schema:
 
   ```json
   {
-    "$schema": "wasmos-provider-manifest/v1",
-    "requires":    ["wasm:mvp"],
-    "enhanced-by": ["wasm:simd", "wasm:gc"],
-    "provides":    ["wasmos:runtime/core", "wasmos:runtime/component-model"],
-    "priority":    100
+    "$schema":        "wasmos-provider-manifest/v1",
+    "requires":       ["wasm:mvp", "crypto:pkcs11"],
+    "enhanced-by":    [],
+    "provides":       ["wasmos:crypto/signer"],
+    "priority":       100,
+    "security-level": "hardware"
   }
   ```
 
@@ -602,6 +605,27 @@ supersede the ADR.
    both modes. A dedicated repo per `docs/overview.md`'s
    "narrow, versioned artifacts" philosophy is deferred until the
    crate outgrows this home.
+
+7. **Fail-closed hardware-strict resolution.** Providers may
+   optionally classify themselves via `security-level: "hardware"`
+   or `"software"` in their provider-manifest. Deployments name the
+   interfaces they refuse to satisfy with a software fallback via
+   `ResolveConfig.strict` (`--strict <interface>` on
+   `wasmos-resolve`). For any interface in that set, the resolver
+   drops every candidate whose `security-level` is not `hardware`
+   — unclassified providers are treated as non-hardware, forcing
+   intentional annotation. If nothing survives, resolution fails
+   at assembly with a distinct `NoHardwareProvider` error listing
+   the software candidates that were rejected. Per hard rule #8
+   this fires at build/boot, never at request time; the deployment
+   never quietly downgrades to `signer.file` when the operator
+   asked for `signer.pkcs11`. Consumers that would rather boot
+   with a software fallback than fail closed simply omit the
+   interface from `strict` — the resolver's behaviour is unchanged
+   for those interfaces (backwards compatible). See the WIT record
+   docstring in `wit/deps/wasmos-runtime/provider-manifest.wit`
+   and the tests in `crates/resolver/tests/algorithm.rs`
+   (`strict_*` and `non_strict_accepts_software`).
 
 ## Open questions
 

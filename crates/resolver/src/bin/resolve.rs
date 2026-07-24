@@ -9,17 +9,18 @@
 //!
 //! - `0` — resolution succeeded; JSON on stdout / at `--output`.
 //! - `1` — I/O or parse failure (invalid JSON, missing file, bad
-//!         `--preferred` syntax, unknown flag).
+//!   `--preferred` syntax, unknown flag).
 //! - `2` — resolution succeeded at parsing but failed on the
-//!         algorithm: some interface had no viable provider. The
-//!         failing interface and the providers tried are printed on
-//!         stderr per ADR hard rule #8.
+//!   algorithm: some interface had no viable provider (or a
+//!   `--strict` interface had no hardware survivor). The failing
+//!   interface and the providers tried are printed on stderr per
+//!   ADR hard rule #8.
 //!
 //! There is deliberately no engine dependency, no wasmtime, no
 //! runtime probe — the same static bytes that will feed the boot-time
 //! entry point feed this binary too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -36,6 +37,7 @@ struct Cli {
     caps: Option<PathBuf>,
     provider_json: Vec<PathBuf>,
     preferred: HashMap<String, String>,
+    strict: HashSet<String>,
     output: Option<PathBuf>,
     pretty: bool,
 }
@@ -69,12 +71,19 @@ fn parse_args() -> Result<Cli, String> {
                     format!("--preferred value `{}` must be interface=provider", v)
                 })?;
                 if iface.is_empty() || provider.is_empty() {
-                    return Err(format!(
-                        "--preferred value `{}` has an empty side",
-                        v
-                    ));
+                    return Err(format!("--preferred value `{}` has an empty side", v));
                 }
-                cli.preferred.insert(iface.to_string(), provider.to_string());
+                cli.preferred
+                    .insert(iface.to_string(), provider.to_string());
+            }
+            "--strict" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| "--strict requires an <interface> argument".to_string())?;
+                if v.is_empty() {
+                    return Err("--strict value cannot be empty".to_string());
+                }
+                cli.strict.insert(v);
             }
             "--output" => {
                 let v = args
@@ -97,9 +106,7 @@ fn parse_args() -> Result<Cli, String> {
         return Err("missing required --caps <path>".to_string());
     }
     if cli.provider_json.is_empty() {
-        return Err(
-            "missing required --provider-json <path> (repeatable)".to_string(),
-        );
+        return Err("missing required --provider-json <path> (repeatable)".to_string());
     }
     Ok(cli)
 }
@@ -119,6 +126,14 @@ FLAGS:
     --preferred <iface>=<provider>   Optional deployment override; wins ties
                                      if the named provider is in the surviving
                                      set. Repeatable.
+    --strict <interface>             Refuse to bind a software-level provider
+                                     for this interface. Only candidates with
+                                     `security-level: hardware` survive the
+                                     filter; unclassified providers are
+                                     treated as non-hardware. Fails with
+                                     exit 2 (NoHardwareProvider) if nothing
+                                     survives. Repeatable. See ADR 0001
+                                     Decided #7.
     --output <path>                  Write JSON output to this file instead
                                      of stdout.
     --pretty                         Pretty-print the emitted JSON.
@@ -127,7 +142,8 @@ FLAGS:
 EXIT CODES:
     0  resolved
     1  I/O or parse error
-    2  no candidate provider for some interface
+    2  no candidate provider for some interface, or --strict rejected
+       the only available software fallback
 ";
     let _ = io::stdout().write_all(msg.as_bytes());
 }
@@ -161,8 +177,9 @@ fn emit(resolved: &Resolved, cli: &Cli) -> Result<(), String> {
     bytes.push(b'\n');
 
     match &cli.output {
-        Some(path) => fs::write(path, &bytes)
-            .map_err(|e| format!("writing {}: {}", path.display(), e)),
+        Some(path) => {
+            fs::write(path, &bytes).map_err(|e| format!("writing {}: {}", path.display(), e))
+        }
         None => {
             let mut out = io::stdout().lock();
             out.write_all(&bytes)
@@ -189,6 +206,7 @@ fn run() -> Result<u8, (u8, String)> {
 
     let config = ResolveConfig {
         preferred: cli.preferred.clone(),
+        strict: cli.strict.clone(),
     };
 
     match resolve(&caps, &providers, &config) {
@@ -209,6 +227,24 @@ fn run() -> Result<u8, (u8, String)> {
                 "resolve failed: no candidate for `{}` — tried [{}]",
                 interface,
                 tried_msg
+            );
+            Err((2, String::new()))
+        }
+        Err(ResolveError::NoHardwareProvider {
+            interface,
+            software_candidates,
+        }) => {
+            let sw = if software_candidates.is_empty() {
+                "(none)".to_string()
+            } else {
+                software_candidates.join(", ")
+            };
+            let _ = writeln!(
+                io::stderr(),
+                "resolve failed: no hardware provider for `{}` — --strict filtered out software candidates [{}]; drop --strict {} to accept the software fallback",
+                interface,
+                sw,
+                interface,
             );
             Err((2, String::new()))
         }

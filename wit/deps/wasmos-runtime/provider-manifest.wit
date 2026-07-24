@@ -14,12 +14,19 @@ package wasmos:runtime@0.2.0;
 /// ```json
 /// {
 ///   "$schema": "wasmos-provider-manifest/v1",
-///   "requires":    ["wasm:mvp"],
-///   "enhanced-by": ["wasm:simd", "wasm:gc"],
-///   "provides":    ["wasmos:runtime/core", "wasmos:runtime/component-model"],
-///   "priority":    100
+///   "requires":       ["wasm:mvp"],
+///   "enhanced-by":    ["wasm:simd", "wasm:gc"],
+///   "provides":       ["wasmos:runtime/core", "wasmos:runtime/component-model"],
+///   "priority":       100,
+///   "security-level": "hardware"
 /// }
 /// ```
+///
+/// `security-level` is OPTIONAL. Omitting the key is not equivalent
+/// to `"software"` — an omitted value means the provider has not
+/// classified itself, and the strict-mode filter treats unclassified
+/// candidates as non-hardware (see the `security-level` field
+/// documentation on the record below).
 ///
 /// The record below is a typed handle for in-process Rust/TS callers
 /// that have already parsed those bytes and would rather work with a
@@ -101,10 +108,46 @@ interface provider-manifest {
     ///     3 of selection). Higher wins. Alphabetic-on-provider-name
     ///     is the final tiebreaker after this one (ADR 0001 Decided
     ///     question #4).
+    ///
+    ///   - `security-level` — OPTIONAL classification of the
+    ///     provider's security posture. `hardware` asserts that key
+    ///     material or trust roots terminate in a device (HSM, TPM,
+    ///     Secure Enclave, TEE, physical token) and never touch
+    ///     process memory in the clear. `software` asserts that
+    ///     everything the provider does happens in process memory
+    ///     (SoftHSMv2, swtpm, on-disk keys, in-crate signers).
+    ///     Omitting the field means the provider has NOT classified
+    ///     itself — under strict-mode resolution (see below) an
+    ///     unclassified provider is filtered out, forcing intentional
+    ///     annotation to satisfy a hardware-strict deployment.
+    ///
+    ///     A deployment marks specific interfaces as strict via its
+    ///     resolver `ResolveConfig.strict` set (Rust) or the
+    ///     `--strict <interface>` CLI flag on `wasmos-resolve`. For
+    ///     any interface in that set, the resolver keeps only
+    ///     candidates where `security-level == hardware`; if none
+    ///     survive, resolution fails at assembly with a distinct
+    ///     `NoHardwareProvider` error (ADR 0001 hard rule 8:
+    ///     resolution fails at assembly, never at request time).
+    ///     Consumers that would rather boot with a software fallback
+    ///     than fail closed simply omit the interface from `strict`.
     record provider-manifest {
         requires: list<string>,
         enhanced-by: list<string>,
         provides: list<string>,
         priority: u32,
+        security-level: option<security-level>,
+    }
+
+    /// Classification of a provider's security posture. See the
+    /// `security-level` field on `provider-manifest`.
+    variant security-level {
+        /// Key material or trust roots terminate in a device
+        /// (HSM/TPM/Secure Enclave/TEE/physical token) and never
+        /// touch process memory in the clear.
+        hardware,
+        /// Everything happens in process memory. SoftHSMv2, swtpm,
+        /// on-disk keys, in-crate signers.
+        software,
     }
 }

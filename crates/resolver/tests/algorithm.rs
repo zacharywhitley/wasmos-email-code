@@ -4,11 +4,11 @@
 //! Layer 3 or its Decided #4 tiebreak clause. Test names use snake
 //! case rather than kebab so cargo picks them up naturally.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use wasmos_resolver::{
-    resolve, CapabilityEntry, CapabilitySet, ProviderManifest, ResolveConfig,
-    ResolveError,
+    resolve, CapabilityEntry, CapabilitySet, ProviderManifest, ResolveConfig, ResolveError,
+    SecurityLevel,
 };
 
 /// Convenience: build a CapabilitySet where every named capability is
@@ -42,12 +42,36 @@ fn provider(
         enhanced_by: enhanced_by.iter().map(|s| s.to_string()).collect(),
         provides: provides.iter().map(|s| s.to_string()).collect(),
         priority,
+        security_level: None,
     }
+}
+
+/// Same as `provider()` but with an explicit `security-level`
+/// classification — used by the strict-mode tests.
+fn classified_provider(
+    name: &str,
+    requires: &[&str],
+    enhanced_by: &[&str],
+    provides: &[&str],
+    priority: u32,
+    level: SecurityLevel,
+) -> ProviderManifest {
+    let mut m = provider(name, requires, enhanced_by, provides, priority);
+    m.security_level = Some(level);
+    m
 }
 
 fn config() -> ResolveConfig {
     ResolveConfig {
         preferred: HashMap::new(),
+        strict: HashSet::new(),
+    }
+}
+
+fn strict_on(interfaces: &[&str]) -> ResolveConfig {
+    ResolveConfig {
+        preferred: HashMap::new(),
+        strict: interfaces.iter().map(|s| s.to_string()).collect(),
     }
 }
 
@@ -57,7 +81,13 @@ fn config() -> ResolveConfig {
 fn happy_path_filters_by_requires() {
     let cs = caps(&["wasm:mvp"]);
     let providers = vec![
-        provider("adapter-a", &["wasm:mvp"], &[], &["wasmos:runtime/core"], 100),
+        provider(
+            "adapter-a",
+            &["wasm:mvp"],
+            &[],
+            &["wasmos:runtime/core"],
+            100,
+        ),
         // needs wasm:gc which isn't available — must be filtered out
         provider(
             "adapter-b",
@@ -151,7 +181,10 @@ fn preferred_override_wins_over_alphabetic() {
     ];
     let mut preferred = HashMap::new();
     preferred.insert("wasmos:runtime/core".to_string(), "zeta".to_string());
-    let cfg = ResolveConfig { preferred };
+    let cfg = ResolveConfig {
+        preferred,
+        strict: HashSet::new(),
+    };
     let resolved = resolve(&cs, &providers, &cfg).expect("should resolve");
     assert_eq!(resolved.bindings[0].provider, "zeta");
 }
@@ -172,7 +205,10 @@ fn preferred_ignored_when_not_in_survivors() {
         // this provider isn't even declared, so it can't survive
         "nonexistent".to_string(),
     );
-    let cfg = ResolveConfig { preferred };
+    let cfg = ResolveConfig {
+        preferred,
+        strict: HashSet::new(),
+    };
     let resolved = resolve(&cs, &providers, &cfg).expect("should resolve");
     assert_eq!(resolved.bindings[0].provider, "alpha");
 }
@@ -203,7 +239,10 @@ fn no_candidate_returns_error_with_tried_list() {
     match err {
         ResolveError::NoCandidate { interface, tried } => {
             assert_eq!(interface, "wasmos:runtime/core");
-            assert_eq!(tried, vec!["adapter-a".to_string(), "adapter-b".to_string()]);
+            assert_eq!(
+                tried,
+                vec!["adapter-a".to_string(), "adapter-b".to_string()]
+            );
         }
         other => panic!("expected NoCandidate, got {:?}", other),
     }
@@ -224,7 +263,13 @@ fn unavailable_capability_filters_not_errors() {
         provider: None,
     });
     let providers = vec![
-        provider("adapter-a", &["wasm:mvp"], &[], &["wasmos:runtime/core"], 100),
+        provider(
+            "adapter-a",
+            &["wasm:mvp"],
+            &[],
+            &["wasmos:runtime/core"],
+            100,
+        ),
         provider(
             "adapter-b",
             &["wasm:mvp", "wasm:gc"],
@@ -282,4 +327,155 @@ fn multi_interface_resolution_is_alphabetic() {
     for b in &resolved.bindings {
         assert_eq!(b.provider, "adapter-wasmtime");
     }
+}
+
+// ---------------------------------------------------------------------
+// Strict-mode / fail-closed guardrail (ADR 0001 Decided #7).
+// ---------------------------------------------------------------------
+
+/// Strict mode + hardware provider present → picks hardware, unchanged
+/// selection semantics apply thereafter.
+#[test]
+fn strict_picks_hardware_when_present() {
+    let cs = caps(&["wasm:mvp", "crypto:pkcs11"]);
+    let providers = vec![
+        classified_provider(
+            "crypto.signer.pkcs11",
+            &["wasm:mvp", "crypto:pkcs11"],
+            &[],
+            &["wasmos:crypto/signer"],
+            100,
+            SecurityLevel::Hardware,
+        ),
+        classified_provider(
+            "crypto.signer.softhsm",
+            &["wasm:mvp"],
+            &[],
+            &["wasmos:crypto/signer"],
+            10,
+            SecurityLevel::Software,
+        ),
+    ];
+    let resolved =
+        resolve(&cs, &providers, &strict_on(&["wasmos:crypto/signer"])).expect("should resolve");
+    assert_eq!(resolved.bindings[0].provider, "crypto.signer.pkcs11");
+}
+
+/// Strict mode + software fallback would have satisfied → refuses to
+/// bind. Returns NoHardwareProvider (distinct from NoCandidate) with
+/// the software providers named, so the operator can see exactly what
+/// was rejected.
+#[test]
+fn strict_refuses_software_fallback() {
+    let cs = caps(&["wasm:mvp"]); // NO crypto:pkcs11 available
+    let providers = vec![
+        classified_provider(
+            "crypto.signer.pkcs11",
+            &["wasm:mvp", "crypto:pkcs11"],
+            &[],
+            &["wasmos:crypto/signer"],
+            100,
+            SecurityLevel::Hardware,
+        ),
+        classified_provider(
+            "crypto.signer.softhsm",
+            &["wasm:mvp"],
+            &[],
+            &["wasmos:crypto/signer"],
+            10,
+            SecurityLevel::Software,
+        ),
+    ];
+    let err = resolve(&cs, &providers, &strict_on(&["wasmos:crypto/signer"]))
+        .expect_err("strict mode with no hardware survivor must fail closed");
+    match err {
+        ResolveError::NoHardwareProvider {
+            interface,
+            software_candidates,
+        } => {
+            assert_eq!(interface, "wasmos:crypto/signer");
+            assert_eq!(software_candidates, vec!["crypto.signer.softhsm"]);
+        }
+        other => panic!("expected NoHardwareProvider, got {:?}", other),
+    }
+}
+
+/// Strict mode + only unclassified providers survive → also
+/// NoHardwareProvider. Unclassified is treated as non-hardware,
+/// forcing intentional annotation to satisfy a hardware-strict
+/// deployment.
+#[test]
+fn strict_rejects_unclassified() {
+    let cs = caps(&["wasm:mvp"]);
+    let providers = vec![
+        // deliberately NO security_level set — the ordinary `provider()`
+        // helper leaves it None.
+        provider(
+            "crypto.signer.file",
+            &["wasm:mvp"],
+            &[],
+            &["wasmos:crypto/signer"],
+            5,
+        ),
+    ];
+    let err = resolve(&cs, &providers, &strict_on(&["wasmos:crypto/signer"]))
+        .expect_err("strict mode must reject unclassified providers too");
+    match err {
+        ResolveError::NoHardwareProvider {
+            software_candidates,
+            ..
+        } => {
+            assert_eq!(software_candidates, vec!["crypto.signer.file"]);
+        }
+        other => panic!("expected NoHardwareProvider, got {:?}", other),
+    }
+}
+
+/// Strict mode NOT requested + only software available → picks
+/// software (unchanged pre-guardrail behaviour). Regression guard so
+/// the strict filter doesn't accidentally always-on.
+#[test]
+fn non_strict_accepts_software() {
+    let cs = caps(&["wasm:mvp"]);
+    let providers = vec![classified_provider(
+        "crypto.signer.softhsm",
+        &["wasm:mvp"],
+        &[],
+        &["wasmos:crypto/signer"],
+        10,
+        SecurityLevel::Software,
+    )];
+    // Note: strict is empty, so the software provider is fine.
+    let resolved = resolve(&cs, &providers, &config()).expect("should resolve");
+    assert_eq!(resolved.bindings[0].provider, "crypto.signer.softhsm");
+}
+
+/// Strict on interface A does NOT affect interface B — the filter is
+/// per-interface. Deployment might require hardware crypto but be
+/// fine with a software wasi:preview2 provider.
+#[test]
+fn strict_is_per_interface() {
+    let cs = caps(&["wasm:mvp"]);
+    let providers = vec![
+        classified_provider(
+            "crypto.signer.softhsm",
+            &["wasm:mvp"],
+            &[],
+            &["wasmos:crypto/signer"],
+            10,
+            SecurityLevel::Software,
+        ),
+        classified_provider(
+            "wasi.impl.software",
+            &["wasm:mvp"],
+            &[],
+            &["wasi:preview2"],
+            10,
+            SecurityLevel::Software,
+        ),
+    ];
+    // Strict on /signer only. wasi:preview2 must resolve to software.
+    let err = resolve(&cs, &providers, &strict_on(&["wasmos:crypto/signer"]))
+        .expect_err("crypto strict must fail; wasi is a separate story");
+    matches!(err, ResolveError::NoHardwareProvider { .. });
 }

@@ -29,17 +29,28 @@
 //!    declare that interface in `provides` AND whose `requires` set is
 //!    a subset of `available`. Missing-requirement providers are
 //!    silently filtered out — not an error.
-//! 4. If no candidate survives for some interface, resolution fails
-//!    with [`ResolveError::NoCandidate`]. Per ADR hard rule #8 this
-//!    fires at build/boot, never at request time.
-//! 5. Rank surviving candidates by the count of `enhanced-by`
+//! 4. If `config.strict` names the interface, apply the hardware
+//!    filter: keep only candidates whose `security_level == Some(
+//!    SecurityLevel::Hardware)`. Unclassified providers (no
+//!    `security-level` field) are treated as non-hardware and dropped
+//!    — a deployment insisting on hardware for that interface must
+//!    receive candidates that explicitly claim hardware. If nothing
+//!    survives, resolution fails with
+//!    [`ResolveError::NoHardwareProvider`] (distinct from
+//!    `NoCandidate` so operators see immediately that a working
+//!    provider EXISTED but was software).
+//! 5. If no candidate survives at all, resolution fails with
+//!    [`ResolveError::NoCandidate`]. Per ADR hard rule #8 both this
+//!    and step 4 fire at build/boot, never at request time — no
+//!    silent downgrade to a software fallback.
+//! 6. Rank surviving candidates by the count of `enhanced-by`
 //!    capabilities that are present in `available`; keep the top score.
-//! 6. Break ties by `priority` (numerically highest wins); keep those.
-//! 7. Break further ties per ADR Decided #4: if
+//! 7. Break ties by `priority` (numerically highest wins); keep those.
+//! 8. Break further ties per ADR Decided #4: if
 //!    `config.preferred[interface]` names a survivor, pick it;
 //!    otherwise pick the alphabetically first `name`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -100,7 +111,7 @@ impl CapabilitySet {
 /// ADR Consequences section. `name` is the provider's stable
 /// identifier — for a `.wasm` adapter, its crate name; for a TS/npm
 /// provider, its package name. It doubles as the alphabetic tiebreak
-/// key in step 7 of the algorithm.
+/// key in step 8 of the algorithm.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ProviderManifest {
@@ -113,20 +124,54 @@ pub struct ProviderManifest {
     pub provides: Vec<String>,
     #[serde(default)]
     pub priority: u32,
+    /// Optional security posture — `hardware` asserts key material /
+    /// trust roots terminate in a device (HSM/TPM/Enclave/TEE); `software`
+    /// asserts everything happens in process memory. `None` means the
+    /// provider has not classified itself and the strict-mode filter
+    /// (step 4 of the algorithm) treats it as non-hardware.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_level: Option<SecurityLevel>,
 }
 
-/// Deployment-level resolver knobs — currently just the `preferred`
-/// override map from ADR Decided #4. Maps an interface name (e.g.
-/// `wasmos:runtime/component-model`) to the desired provider `name`
-/// (e.g. `adapter-wasmtime`). Only consulted when the surviving-set
-/// after enhanced-by ranking and priority tie-break still has more than
-/// one candidate, and only if the named provider is one of the
-/// survivors.
+/// Provider security classification — see the `security_level` field
+/// on [`ProviderManifest`] and ADR 0001 Decided #7 (fail-closed
+/// hardware-strict resolution).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SecurityLevel {
+    /// Key material / trust roots live in a hardware device (HSM, TPM,
+    /// Secure Enclave, TEE, physical token) and never touch process
+    /// memory in the clear.
+    Hardware,
+    /// Everything the provider does happens in process memory.
+    /// SoftHSMv2, swtpm, on-disk keys, in-crate signers.
+    Software,
+}
+
+/// Deployment-level resolver knobs.
+///
+/// `preferred` maps an interface name (e.g. `wasmos:runtime/component-model`)
+/// to the desired provider `name` (e.g. `adapter-wasmtime`). Only
+/// consulted when the surviving-set after enhanced-by ranking and
+/// priority tie-break still has more than one candidate, and only if
+/// the named provider is one of the survivors (ADR Decided #4).
+///
+/// `strict` is the set of interfaces for which the deployment refuses
+/// to accept a software fallback (ADR Decided #7 — the "fail-closed
+/// by intent" guardrail). For any interface in this set, the resolver
+/// keeps only candidates whose `security_level == Some(Hardware)`;
+/// providers that omit `security-level`, or set it to `software`, are
+/// filtered out. If nothing survives that filter for a strict
+/// interface, resolution fails with [`ResolveError::NoHardwareProvider`]
+/// — distinct from `NoCandidate` so the operator can see that a
+/// working provider EXISTED but was software.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct ResolveConfig {
     #[serde(default)]
     pub preferred: HashMap<String, String>,
+    #[serde(default)]
+    pub strict: HashSet<String>,
 }
 
 // ---------------------------------------------------------------------
@@ -167,6 +212,17 @@ pub enum ResolveError {
         interface: String,
         tried: Vec<String>,
     },
+    /// `interface` was in `config.strict` (hardware-required) but no
+    /// candidate that survived `requires` filtering declared
+    /// `security-level: "hardware"`. `software_candidates` lists the
+    /// providers that WOULD have satisfied the interface if strict-mode
+    /// were relaxed — a clear signal that the deployment is choosing
+    /// fail-closed over an available software fallback. Per ADR hard
+    /// rule #8 this fires at build/boot, never at request time.
+    NoHardwareProvider {
+        interface: String,
+        software_candidates: Vec<String>,
+    },
     /// Escape hatch for future variants (e.g. a `preferred` config
     /// referencing a provider that does not even exist). Not currently
     /// produced by [`resolve`] but reserved so downstream match sites
@@ -190,6 +246,26 @@ impl fmt::Display for ResolveError {
                         "no candidate provider for interface `{}` — tried [{}] but each had unmet `requires`",
                         interface,
                         tried.join(", ")
+                    )
+                }
+            }
+            ResolveError::NoHardwareProvider {
+                interface,
+                software_candidates,
+            } => {
+                if software_candidates.is_empty() {
+                    write!(
+                        f,
+                        "no hardware provider for interface `{}` (strict-mode requested, no software fallback available either)",
+                        interface
+                    )
+                } else {
+                    write!(
+                        f,
+                        "no hardware provider for interface `{}` — strict-mode filtered out [{}] because they declared security-level != hardware (or were unclassified); remove `{}` from ResolveConfig.strict to accept the software fallback",
+                        interface,
+                        software_candidates.join(", "),
+                        interface,
                     )
                 }
             }
@@ -256,7 +332,36 @@ pub fn resolve(
             });
         }
 
-        // Step 5 — rank by count of matched enhanced-by. Keep the top
+        // Step 4 — hardware-strict filter. If the deployment insists
+        // this interface be satisfied by a hardware-backed provider,
+        // drop every survivor that is Software or Unclassified. If
+        // that empties the set, fail with NoHardwareProvider (distinct
+        // from NoCandidate so the operator sees that a working
+        // software provider EXISTED but was rejected by intent).
+        if config.strict.contains(interface) {
+            let (hardware, software_or_unclassified): (
+                Vec<&ProviderManifest>,
+                Vec<&ProviderManifest>,
+            ) = candidates
+                .iter()
+                .copied()
+                .partition(|m| m.security_level == Some(SecurityLevel::Hardware));
+            if hardware.is_empty() {
+                let mut software_names: Vec<String> = software_or_unclassified
+                    .into_iter()
+                    .map(|m| m.name.clone())
+                    .collect();
+                software_names.sort();
+                software_names.dedup();
+                return Err(ResolveError::NoHardwareProvider {
+                    interface: interface.to_string(),
+                    software_candidates: software_names,
+                });
+            }
+            candidates = hardware;
+        }
+
+        // Step 6 — rank by count of matched enhanced-by. Keep the top
         // score.
         let scored: Vec<(usize, &ProviderManifest)> = candidates
             .iter()
@@ -277,12 +382,14 @@ pub fn resolve(
             .map(|(_, m)| m)
             .collect();
 
-        // Step 6 — max priority wins the next round.
+        // Step 7 — max priority wins the next round.
         let max_prio = top_scored.iter().map(|m| m.priority).max().unwrap_or(0);
-        let mut survivors: Vec<&ProviderManifest> =
-            top_scored.into_iter().filter(|m| m.priority == max_prio).collect();
+        let mut survivors: Vec<&ProviderManifest> = top_scored
+            .into_iter()
+            .filter(|m| m.priority == max_prio)
+            .collect();
 
-        // Step 7 — deployment `preferred` override, then alphabetic.
+        // Step 8 — deployment `preferred` override, then alphabetic.
         let chosen: &ProviderManifest = if survivors.len() == 1 {
             survivors.remove(0)
         } else if let Some(pref) = config.preferred.get(interface) {
@@ -315,7 +422,10 @@ pub fn resolve(
     }
     let bindings = by_iface
         .into_iter()
-        .map(|(interface, provider)| Binding { interface, provider })
+        .map(|(interface, provider)| Binding {
+            interface,
+            provider,
+        })
         .collect();
 
     Ok(Resolved { bindings })
