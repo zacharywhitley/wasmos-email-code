@@ -1,23 +1,23 @@
 //! End-to-end coverage for `wasmcm inspect --wit`.
 //!
-//! Runs the `wasmcm` binary against `wasi-p2-rs`'s `dist/` output —
+//! Runs the `wasmcm` binary against `wasi-rs`'s `dist/` output —
 //! specifically the clocks component, whose declared world exercises
 //! resource imports (from `wasi:io/poll`), a leaf-op interface
 //! (`wasip2:host/primitives`), and two exported interfaces
 //! (`wasi:clocks/monotonic-clock`, `wasi:clocks/wall-clock`).
 //!
-//! Skips cleanly when `wasi-p2-rs/dist/wasi_p2_clocks.component.wasm`
+//! Skips cleanly when `wasi-rs/dist/wasi_p2_clocks.component.wasm`
 //! is absent (matching the `external_corpus_agrees` posture in
 //! `tests/differential`: no CI red for a missing out-of-tree drop).
 
 use std::path::Path;
 use std::process::Command;
 
-/// The clocks component shipped by the sibling `wasi-p2-rs` repo. If
+/// The clocks component shipped by the sibling `wasi-rs` repo. If
 /// this file isn't there, the test bows out — this is the same
 /// no-CI-red pattern used by the differential-tests corpus sweep.
 const CLOCKS_FIXTURE: &str =
-    "/Users/zacharywhitley/git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm";
+    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
 
 #[test]
 fn wit_output_names_world_and_clock_interfaces() {

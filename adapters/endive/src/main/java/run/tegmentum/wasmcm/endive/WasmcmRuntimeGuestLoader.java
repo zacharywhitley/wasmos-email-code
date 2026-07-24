@@ -53,7 +53,7 @@ import run.endive.wasm.types.TypeSection;
  * drove the guest through its WIT resource constructor, which the raw-extern
  * path deliberately does not do; the WIT-native path
  * ({@link run.tegmentum.wasip2.endive.WasmtimeCmEmbedderRuntime}, in the
- * wasi-p2-rs adapter) is where those imports get real handlers via
+ * wasi-rs adapter) is where those imports get real handlers via
  * {@code wasm-tools component new}.</p>
  *
  * <p>Additive-migration guarantee (ADR-008 §Per-embedder migration):

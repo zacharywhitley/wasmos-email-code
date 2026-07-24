@@ -5,7 +5,7 @@
 - Depends on: [ADR-001](ADR-001-portable-component-runtime.md),
   [ADR-002](ADR-002-core-engine-boundary.md)
 - Related: [`../milestones/M8-endive-execution.md`](../milestones/M8-endive-execution.md),
-  `adapters/endive/` (this repo), `~/git/wasi-p2-rs/adapters/endive/`
+  `adapters/endive/` (this repo), `~/git/wasi-rs/adapters/endive/`
 
 ## Context
 
@@ -13,7 +13,7 @@ ADR-002 froze the core-engine boundary. Its concrete Java-side landing
 in M8 is `adapters/endive/` — ~3,208 hand-written lines that (a) drive
 Endive's native API to load and instantiate `wasmcm_runtime_guest.wasm`,
 (b) introspect components via shell-out to `wasmcm inspect --wit`, and
-(c) verify world shapes for the sandwich. The wasi-p2-rs sibling repo
+(c) verify world shapes for the sandwich. The wasi-rs sibling repo
 adds another 916 lines of the same shape for its own capability
 provider (`JvmHostPrimitives` + `WasiP2EndiveShim`).
 
@@ -114,7 +114,7 @@ through the registry. Design writeup:
 implementation:
 `ai.tegmentum.webassembly4j.bindgen.generator.RuntimeProviderCodeGenerator`.
 `wasmos-embedder-generated` regenerated with real, dispatching
-bodies; wasi-p2-rs's `WasmosEmbedderConnector` shrunk from 392 LOC of
+bodies; wasi-rs's `WasmosEmbedderConnector` shrunk from 392 LOC of
 hand-written glue to ~160 LOC of boot shim + a ~250 LOC
 `WasmcmEmbedderRuntime` SPI impl (the "one per embedder" leg of
 ADR-006). The residue explicitly not closed by bindgen 2.0:
@@ -159,7 +159,7 @@ target lines):
 Net: ~2,000-line reduction with a strictly stronger story (portable
 across every provider webassembly4j supports).
 
-`~/git/wasi-p2-rs/adapters/endive/` (916 lines):
+`~/git/wasi-rs/adapters/endive/` (916 lines):
 
 | File | LOC | After |
 |---|--:|---|
@@ -202,7 +202,7 @@ the rest.
 
 ### Migration order
 
-1. **wasi-p2-rs first (smaller, lower blast-radius).** Add
+1. **wasi-rs first (smaller, lower blast-radius).** Add
    `endive4j-provider` + `webassembly4j-bindgen` (Maven plugin) to
    `adapters/endive/pom.xml`. Introduce a new `WasiP2Engine` class
    that talks the SPI. Keep the existing `WasiP2EndiveShim`
@@ -230,7 +230,7 @@ the rest.
   (portable runtime, portable host boundary).
 - **Migrate wasm-cm first.** wasm-cm's Java layer is 3.5× larger
   and drives the sandwich; blast radius on regression is much
-  higher. wasi-p2-rs is the safer first landing.
+  higher. wasi-rs is the safer first landing.
 - **Additive-only, no deletions.** Would leave two parallel
   Java paths indefinitely. Commit to migration, don't fork.
 

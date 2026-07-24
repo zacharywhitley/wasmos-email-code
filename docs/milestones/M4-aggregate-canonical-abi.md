@@ -239,4 +239,4 @@ Landed in `crates/wasmcm-runtime/tests/m4_carryover_gaps.rs`:
 `crates/wasmcm-runtime/tests/probe_wasi_p2_clocks.rs` walks a real
 wit-bindgen-generated `wasi_p2_clocks.component.wasm` through the
 runtime end-to-end; marked `#[ignore]` because the fixture lives in
-the sibling `wasi-p2-rs` checkout.
+the sibling `wasi-rs` checkout.

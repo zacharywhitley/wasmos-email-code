@@ -29,7 +29,7 @@
 //! that fixture drives every wire against a real wasmtime engine
 //! and calls `elapsed(0)` through the full sandwich. This file
 //! covers the wire arms with the MockEngine so a
-//! `cargo test --workspace` run without the sibling wasi-p2-rs
+//! `cargo test --workspace` run without the sibling wasi-rs
 //! checkout still hits Wall 11's specific shape.
 
 use std::collections::BTreeMap;

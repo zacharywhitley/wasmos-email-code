@@ -1,6 +1,6 @@
 //! Probe test: try instantiating wasi_p2_clocks.component.wasm through
 //! the runtime. Marked `#[ignore]` so it only runs when explicitly
-//! asked for (the fixture lives in the sibling wasi-p2-rs checkout and
+//! asked for (the fixture lives in the sibling wasi-rs checkout and
 //! is not part of the wasmcm workspace's own test corpus).
 //!
 //! Purpose: as the four M4-carryover gaps close (inline-exports,
@@ -18,10 +18,10 @@ use wasmcm_parser::parse;
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
 #[test]
-#[ignore = "requires the sibling wasi-p2-rs dist blob"]
+#[ignore = "requires the sibling wasi-rs dist blob"]
 fn wasi_p2_clocks_instantiates_with_host_callbacks() {
     let path: PathBuf =
-        "/Users/zacharywhitley/git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm".into();
+        "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm".into();
     let bytes = std::fs::read(&path).expect("read wasi_p2_clocks fixture");
     let component = parse(&bytes).expect("parse wasi_p2_clocks");
     let engine = WasmtimeCoreEngine::new().expect("engine");

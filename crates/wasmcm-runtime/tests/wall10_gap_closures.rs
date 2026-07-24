@@ -1,7 +1,7 @@
 //! Wall-10 gap-closure tests — three tightly-coupled sub-cases that
-//! ADR-006's full-sandwich composition exercises in wasi-p2-rs
+//! ADR-006's full-sandwich composition exercises in wasi-rs
 //! (`WasmcmFullSandwichTest.sandwichSketch` on the Endive-adapter
-//! side). Each sub-case reproduces the wire shape the wasi-p2-rs
+//! side). Each sub-case reproduces the wire shape the wasi-rs
 //! fixtures produce, in a hand-built synthetic component that does
 //! not require the sibling `dist/` blob to be present. The full
 //! end-to-end probe against the real `sandwich.component.wasm` lives

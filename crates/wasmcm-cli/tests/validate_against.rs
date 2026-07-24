@@ -24,7 +24,7 @@
 //!    Expect exit code 2 and a `missing export foo` diagnostic on
 //!    stderr, mirroring the CLI's existing `validate` failure path.
 //!
-//! Both cases skip cleanly if the sibling `wasi-p2-rs` corpus isn't
+//! Both cases skip cleanly if the sibling `wasi-rs` corpus isn't
 //! present — matches `tests/inspect_wit.rs` and the differential
 //! sweep's "no CI red for a missing out-of-tree drop" posture.
 
@@ -32,9 +32,9 @@ use std::path::Path;
 use std::process::Command;
 
 const CLOCKS_COMPONENT: &str =
-    "/Users/zacharywhitley/git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm";
+    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
 const CLOCKS_WIT_TREE: &str =
-    "/Users/zacharywhitley/git/wasi-p2-rs/crates/wasi-p2-clocks-cm/wit";
+    "/Users/zacharywhitley/git/wasi-rs/crates/wasi-p2-clocks-cm/wit";
 
 fn wasmcm() -> Command {
     let mut cmd = Command::new(env!("CARGO"));

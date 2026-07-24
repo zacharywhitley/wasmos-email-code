@@ -3,7 +3,7 @@
 //! path (`hosts/rust-cm/src/embedder.rs`).
 //!
 //! Mirrors the JVM lane's `WasmcmFullSandwichTest.sandwichSketch` in
-//! `~/git/wasi-p2-rs/adapters/endive/src/test/java/run/tegmentum/
+//! `~/git/wasi-rs/adapters/endive/src/test/java/run/tegmentum/
 //! wasip2/endive/WasmcmFullSandwichTest.java`: same
 //! `sandwich.component.wasm` (`wac plug` composition of
 //! `clock_reader.component` + `wasi_p2_clocks.component`), same
@@ -76,7 +76,7 @@ fn locate(env_key: &str, fallbacks: &[&str]) -> Option<PathBuf> {
 fn locate_composed() -> Option<PathBuf> {
     locate(
         ENV_COMPOSED,
-        &["../../../wasi-p2-rs/dist/sandwich.component.wasm"],
+        &["../../../wasi-rs/dist/sandwich.component.wasm"],
     )
 }
 
@@ -214,7 +214,7 @@ fn sandwich_sketch() {
     let Some(composed_path) = locate_composed() else {
         eprintln!(
             "WASMCM_SANDWICH_SKIP=sandwich.component.wasm missing — set {ENV_COMPOSED}=/path or \
-             build it in the wasi-p2-rs sibling with `just build-sandwich`."
+             build it in the wasi-rs sibling with `just build-sandwich`."
         );
         return;
     };

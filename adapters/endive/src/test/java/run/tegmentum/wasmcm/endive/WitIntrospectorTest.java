@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
  * built CLI still gets a green {@code mvn test}. The fixture-dependent
  * tests additionally require a component file — they skip cleanly when
  * neither the in-tree {@code tests/fixtures} nor the sibling
- * {@code wasi-p2-rs/dist/} tree is present.</p>
+ * {@code wasi-rs/dist/} tree is present.</p>
  */
 final class WitIntrospectorTest {
 
@@ -90,12 +90,12 @@ final class WitIntrospectorTest {
 
     /**
      * Ordered fixture candidates: prefer the in-tree fixture (always
-     * present on a normal checkout) but fall back to the wasi-p2-rs
+     * present on a normal checkout) but fall back to the wasi-rs
      * clocks blob when a caller has explicitly built that side-tree.
      */
     private static final String[] FIXTURE_CANDIDATES = new String[] {
             "../../tests/fixtures/01-scalar/component.wasm",
-            "/Users/zacharywhitley/git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm",
+            "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm",
     };
 
     private static Path locateFixture() {

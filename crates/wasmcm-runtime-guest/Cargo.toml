@@ -32,7 +32,7 @@ wit-parser = "0.254"
 # the `wasmos:host/embedder@0.1.0` WIT world alongside the raw C-ABI
 # externs. The scaffold's resource method bodies delegate to the same
 # `RuntimeState` code the raw externs already call — one implementation,
-# two wire shapes. Pinned to 0.36 to match the version wasi-p2-rs
+# two wire shapes. Pinned to 0.36 to match the version wasi-rs
 # uses for its wasi-p2-*-cm componentization crates.
 wit-bindgen = "0.36"
 

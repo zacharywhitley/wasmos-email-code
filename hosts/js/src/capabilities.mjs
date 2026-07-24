@@ -5,7 +5,7 @@
 // wasi-p2-* components that ride on top of this engine.
 //
 // This module exists to (a) match the pattern the adapters/browser
-// shim in wasi-p2-rs uses, and (b) provide a hook the shim can grow
+// shim in wasi-rs uses, and (b) provide a hook the shim can grow
 // into if a future core-engine op needs it (e.g. debug logging).
 
 export function defaultCapabilities() {

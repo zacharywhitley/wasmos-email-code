@@ -31,10 +31,10 @@ import org.junit.jupiter.api.Test;
  */
 final class WasiClocksProbeTest {
 
-    /** Fallback path — the fixture lives in the sibling wasi-p2-rs checkout. */
+    /** Fallback path — the fixture lives in the sibling wasi-rs checkout. */
     private static final Path CLOCKS = Path.of(
             System.getProperty("user.home"),
-            "git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm");
+            "git/wasi-rs/dist/wasi_p2_clocks.component.wasm");
 
     @Test
     void wasiClocksInstantiatesCleanlyThroughJvmLane() throws IOException {

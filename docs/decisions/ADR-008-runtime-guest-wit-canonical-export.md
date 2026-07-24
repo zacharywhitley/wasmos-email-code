@@ -260,7 +260,7 @@ runnable — no per-embedder shim beyond the JS `wasmos_start`.
 `crates/wasmcm-runtime-guest/`:
 
 - New dependency on `wit-bindgen = "0.36"` (matches the version
-  pinned by `wasi-p2-rs/crates/wasi-p2-*-cm/`).
+  pinned by `wasi-rs/crates/wasi-p2-*-cm/`).
 - New module `guest.rs` (or `wit_export.rs`) holding the
   `wit_bindgen::generate!` invocation plus `impl Guest for
   RuntimeState`-shaped types. Each method body delegates to the
@@ -302,7 +302,7 @@ componentized blob and emits it alongside as
 
 Guest blob SHA-256 across two clean rebuilds must stay stable —
 `wit-bindgen 0.36`'s generated code is deterministic (verified in
-the wasi-p2-rs sibling repo's clocks / random / io / cli / filesystem
+the wasi-rs sibling repo's clocks / random / io / cli / filesystem
 componentizations), and the runtime-guest's release profile
 (`opt-level = "z"`, `lto = true`, `panic = "abort"`, `strip = true`)
 already produces stable byte-for-byte output.
@@ -330,7 +330,7 @@ already produces stable byte-for-byte output.
   WIT resource semantics permit per-resource state and a future
   round may switch if a use case demands it (e.g. multi-tenant
   embedder runs).
-- **The `wasm-tools component new` adapter.** wasi-p2-rs uses
+- **The `wasm-tools component new` adapter.** wasi-rs uses
   `wasi_snapshot_preview1.wasm` for its wasi-shimmed core modules.
   The runtime-guest imports `env.host_*`, not preview1; the
   componentization adapter is the identity (no shim). Whether that

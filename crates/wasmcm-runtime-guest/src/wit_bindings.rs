@@ -26,30 +26,52 @@
 //! `interface embedder-api` again, and this crate consumes the shared
 //! WIT directly so any future evolution stays single-sourced.
 //!
-//! # ADR-008 scaffold status (M8 → M9 transition)
+//! # ADR-008 status — all four methods wired
 //!
-//! Per ADR-008 §Deferred, this landing is a **minimal scaffold**:
-//!
-//! - [`HostProviderImpl::new`] — **fully wired**. Delegates to
+//! - [`HostProviderImpl::new`] — delegates to
 //!   [`RuntimeState::register_host_provider`] and stashes the returned
-//!   `u32` slot id inside the resource's rep.
-//! - [`RuntimeInstanceImpl::instantiate`] /
-//!   [`RuntimeInstanceImpl::call_export`] /
-//!   [`RuntimeInstanceImpl::verify_world`] — **stubs**, returning a
-//!   coded [`Error`] with `error-code::other` and a
-//!   `TODO(ADR-008 follow-on)` message. Full wiring is the follow-on
-//!   round; the shape of the delegation is spelled out in the doc
-//!   comment on each method.
-//! - [`RuntimeInstanceImpl::introspect`] — **shape-only stub** (empty
-//!   string). A follow-on round wires it through
-//!   `wasmcm_tools_core::component_json::emit_json` the same way
+//!   `u32` slot id inside the resource's rep (Task 36).
+//! - [`RuntimeInstanceImpl::instantiate`] — parses `component-bytes` via
+//!   [`wasmcm_parser::parse`], builds an
+//!   [`wasmcm_runtime::ImportedInstance::HostCallback`] per
+//!   [`ImportSatisfaction`] (each dispatcher closure reaches
+//!   [`host_callback_dispatch_wit`], which routes through the WIT
+//!   `embedder-callbacks.host-call` import — the host's linker satisfies
+//!   it), then calls
+//!   [`wasmcm_runtime::Runtime::instantiate_with_imports`] and mints a
+//!   [`RuntimeInstance`] wrapping a fresh
+//!   [`crate::runtime_state::InstanceHandleGuest`].
+//! - [`RuntimeInstanceImpl::call_export`] — decodes the argument frame
+//!   via [`crate::codec::decode_frame`], runs
+//!   [`wasmcm_runtime::RuntimeInstance::call_export`] against the
+//!   registered instance, and re-encodes results via
+//!   [`crate::codec::encode_frame`]. Same body
+//!   [`crate::exports::wasmcm_call_export_v2`] uses on the raw wire.
+//! - [`RuntimeInstanceImpl::introspect`] — delegates to
+//!   [`wasmcm_tools_core::component_json::emit_json`] the same way
 //!   [`crate::exports::wasmcm_instance_introspect`] does.
+//! - [`RuntimeInstanceImpl::verify_world`] — delegates to
+//!   [`wasmcm_tools_core::validate_against::compare_world`] the same way
+//!   [`crate::exports::wasmcm_instance_verify_world`] does.
 //!
 //! Nothing on the raw-extern surface changes. Every existing embedder
 //! (JVM Endive lane, Rust CLI's `hosts/rust-cm/src/embedder.rs`) keeps
 //! calling `wasmcm_alloc` / `wasmcm_parse_v2` /
 //! `wasmcm_instantiate_with_imports_v2` / `wasmcm_call_export_v2` /
 //! etc. as before. Their sandwich receipts stay green.
+//!
+//! # Host callback wire
+//!
+//! On the raw-extern wire, host callbacks come back through
+//! [`crate::exports::host_callback_dispatch`], which reaches the
+//! `env.wasmcm_host_call` extern the JVM Endive lane binds at load
+//! time. On the WIT-native wire the embedder does not bind that
+//! extern — it binds `wasmos:host/embedder-callbacks.host-call` on the
+//! wasmtime linker (see `hosts/rust-cm/src/embedder.rs`). The
+//! [`host_callback_dispatch_wit`] helper below is the WIT-side
+//! equivalent — it invokes the wit-bindgen-imported free function
+//! `wasmos::host::embedder_callbacks::host_call`, whose implementation
+//! is whatever the embedder wired.
 //!
 //! # `wasm-tools component new`
 //!
@@ -173,94 +195,317 @@ impl GuestHostProvider for HostProviderImpl {
 /// WIT resource.
 ///
 /// Carries the same [`crate::runtime_state::InstanceHandleGuest`] slot
-/// id the raw-extern [`crate::exports::wasmcm_instantiate_v2`] mints.
-///
-/// The three real methods (`instantiate` / `call_export` /
-/// `introspect` / `verify_world`) are shape stubs at this milestone —
-/// they return a coded `Error` naming the follow-on that wires them
-/// end-to-end. `HostProviderImpl::new` is the one worked example
-/// (per ADR-008 §Deferred: minimal scaffold + one wired resource
-/// method + clear TODOs for the rest).
+/// id the raw-extern [`crate::exports::wasmcm_instantiate_v2`] mints —
+/// one instance table, two wires (raw externs + this WIT resource).
 #[cfg(target_arch = "wasm32")]
 pub struct RuntimeInstanceImpl {
-    #[allow(dead_code)]
     slot: crate::runtime_state::InstanceHandleGuest,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl GuestRuntimeInstance for RuntimeInstanceImpl {
-    /// TODO(ADR-008 follow-on): delegate to the same body
-    /// [`crate::exports::wasmcm_instantiate_with_imports_v2`] uses.
-    /// The delegation shape is:
-    ///
-    /// 1. Parse `component_bytes` via `wasmcm_parser::parse`.
-    /// 2. Build an `ImportedInstance::HostCallback` closure per
-    ///    `ImportSatisfaction`, keyed on the provider's `slot`.
-    /// 3. `RuntimeState::runtime.instantiate_with_imports(...)`.
-    /// 4. Register the instance via `state.register_instance(...)` to
-    ///    mint an `InstanceHandleGuest`.
-    /// 5. Return `RuntimeInstance::new(RuntimeInstanceImpl { slot })`.
-    ///
-    /// Error mapping mirrors
-    /// [`crate::exports::err_of_runtime`] but re-tags into ADR-006
-    /// `ErrorCode` variants (see `code_from_tag` on the Rust CLI's
-    /// embedder for the equivalent JVM lane).
+    /// Parse the caller's component bytes, build a
+    /// [`wasmcm_runtime::ImportedInstance::HostCallback`] entry per
+    /// [`ImportSatisfaction`] row (keyed on the provider's rep slot),
+    /// then delegate to
+    /// [`wasmcm_runtime::Runtime::instantiate_with_imports`] on the
+    /// singleton [`crate::runtime_state::RuntimeState`]. Mirrors
+    /// [`crate::exports::wasmcm_instantiate_with_imports_v2`]'s body.
     fn instantiate(
-        _component_bytes: alloc::vec::Vec<u8>,
-        _imports: alloc::vec::Vec<ImportSatisfaction<'_>>,
+        component_bytes: alloc::vec::Vec<u8>,
+        imports: alloc::vec::Vec<ImportSatisfaction<'_>>,
     ) -> Result<RuntimeInstance, Error> {
-        Err(Error {
-            code: ErrorCode::Other,
-            message: alloc::string::String::from(
-                "TODO(ADR-008 follow-on): runtime-instance.instantiate wired; \
-                 scaffold-only in this landing. Use \
-                 wasmcm_instantiate_with_imports_v2 via raw externs.",
-            ),
-        })
+        use crate::runtime_state::{with_state, HostProviderHandle};
+        use alloc::collections::BTreeMap;
+        use alloc::sync::Arc;
+        use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance};
+
+        let parsed = match wasmcm_parser::parse(&component_bytes) {
+            Ok(c) => c,
+            Err(e) => {
+                return Err(Error {
+                    code: ErrorCode::InvalidComponent,
+                    message: alloc::format!("component parse failed: {e}"),
+                });
+            }
+        };
+        let arc_parsed = Arc::new(parsed);
+
+        // Resolve each provider's num_funcs before entering the
+        // long-lived `with_state` closure that owns `&mut RuntimeState`
+        // during the runtime.instantiate call.
+        let mut resolved: alloc::vec::Vec<(alloc::string::String, u32, u32)> =
+            alloc::vec::Vec::with_capacity(imports.len());
+        for sat in &imports {
+            let provider_impl = sat.provider.get::<HostProviderImpl>();
+            let provider_handle = provider_impl.slot.0;
+            // SAFETY: leaf borrow; no re-entry.
+            let num_funcs = unsafe {
+                with_state(|state| {
+                    state
+                        .host_provider(HostProviderHandle(provider_handle))
+                        .map(|e| e.num_funcs)
+                })
+            };
+            let Some(num_funcs) = num_funcs else {
+                return Err(Error {
+                    code: ErrorCode::UnsatisfiedImport,
+                    message: alloc::format!(
+                        "import '{}' references unknown host-provider slot {provider_handle}",
+                        sat.interface_name,
+                    ),
+                });
+            };
+            resolved.push((sat.interface_name.clone(), provider_handle, num_funcs));
+        }
+
+        let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
+            BTreeMap::new();
+        for (name, provider_handle, num_funcs) in resolved {
+            let dispatch: HostCallbackDispatch = Arc::new(move |func_idx, args| {
+                host_callback_dispatch_wit(provider_handle, func_idx, args)
+            });
+            import_map.insert(
+                name,
+                ImportedInstance::HostCallback {
+                    provider_id: HostProviderId(provider_handle),
+                    num_funcs,
+                    dispatch,
+                },
+            );
+        }
+
+        // SAFETY: single-threaded, leaf. The runtime call may reach the
+        // `env.host_*` extern imports; on the raw-extern wire those are
+        // bound live by the host, on the WIT-native wire they resolve to
+        // the env_adapter (currently trapping — see
+        // `crates/wasmcm-runtime-guest/adapters/env_adapter.wat`), so a
+        // runtime engine error here surfaces the trap verbatim.
+        unsafe {
+            with_state(|state| {
+                match state
+                    .runtime
+                    .instantiate_with_imports(arc_parsed.clone(), import_map)
+                {
+                    Ok(inst) => {
+                        let handle = state.register_instance(arc_parsed, inst);
+                        Ok(RuntimeInstance::new(RuntimeInstanceImpl { slot: handle }))
+                    }
+                    Err(e) => Err(map_runtime_err(&e)),
+                }
+            })
+        }
     }
 
-    /// TODO(ADR-008 follow-on): mirrors
-    /// [`crate::exports::wasmcm_call_export_v2`] over the same
-    /// `RuntimeState::instances` slot the raw-extern path drives.
-    /// The `args`/return `Vec<u8>` is a `codec::encode_frame` /
-    /// `codec::decode_frame` roundtrip identical to the raw wire.
+    /// Decode `args` as a canonical value frame, drive
+    /// [`wasmcm_runtime::RuntimeInstance::call_export`] against the
+    /// registered instance, re-encode results. Mirrors
+    /// [`crate::exports::wasmcm_call_export_v2`]'s body.
     fn call_export(
         &self,
-        _name: alloc::string::String,
-        _args: alloc::vec::Vec<u8>,
+        name: alloc::string::String,
+        args: alloc::vec::Vec<u8>,
     ) -> Result<alloc::vec::Vec<u8>, Error> {
-        Err(Error {
-            code: ErrorCode::Other,
-            message: alloc::string::String::from(
-                "TODO(ADR-008 follow-on): runtime-instance.call-export wired; \
-                 scaffold-only in this landing. Use wasmcm_call_export_v2 via \
-                 raw externs.",
-            ),
-        })
+        use crate::codec;
+        use crate::runtime_state::with_state;
+
+        let decoded_args = match codec::decode_frame(&args) {
+            Ok(a) => a,
+            Err(e) => {
+                return Err(Error {
+                    code: ErrorCode::Other,
+                    message: alloc::format!("call-export: arg frame decode failed: {e:?}"),
+                });
+            }
+        };
+
+        let slot = self.slot.0 as usize;
+
+        // SAFETY: single-threaded, leaf. See `instantiate` for the
+        // env-import ceiling note.
+        unsafe {
+            with_state(|state| {
+                let Some((_, instance)) =
+                    state.instances.get_mut(slot).and_then(Option::as_mut)
+                else {
+                    return Err(Error {
+                        code: ErrorCode::Other,
+                        message: alloc::string::String::from(
+                            "call-export: instance handle out of range",
+                        ),
+                    });
+                };
+                let engine_ptr: *mut _ = state.runtime.engine_mut();
+                match instance.call_export(&mut *engine_ptr, &name, &decoded_args) {
+                    Ok(results) => Ok(codec::encode_frame(&results)),
+                    Err(e) => Err(map_runtime_err(&e)),
+                }
+            })
+        }
     }
 
-    /// TODO(ADR-008 follow-on): thread through
-    /// `wasmcm_tools_core::component_json::emit_json` the same way
-    /// [`crate::exports::wasmcm_instance_introspect`] does. The
-    /// scaffold returns an empty string so a caller round-trips a
-    /// well-typed empty payload while the wiring lands.
+    /// Emit the instantiated component's WIT surface as a JSON manifest
+    /// string. Delegates to
+    /// [`wasmcm_tools_core::component_json::emit_json`] — same body
+    /// [`crate::exports::wasmcm_instance_introspect`] uses.
     fn introspect(&self) -> alloc::string::String {
-        alloc::string::String::new()
+        use crate::runtime_state::{with_state, InstanceHandleGuest};
+        use wasmcm_tools_core::component_json::emit_json;
+        use wasmcm_tools_core::DEFAULT_WORLD_NAME;
+        // SAFETY: leaf borrow; pure walker, no engine calls.
+        unsafe {
+            with_state(
+                |state| match state.instance_component(InstanceHandleGuest(self.slot.0)) {
+                    Some(component) => emit_json(DEFAULT_WORLD_NAME, component),
+                    None => alloc::string::String::new(),
+                },
+            )
+        }
     }
 
-    /// TODO(ADR-008 follow-on): thread through
-    /// `wasmcm_tools_core::validate_against::compare_world` the same
-    /// way [`crate::exports::wasmcm_instance_verify_world`] does.
-    fn verify_world(&self, _expected_wit: alloc::string::String) -> Result<(), Error> {
-        Err(Error {
-            code: ErrorCode::Other,
-            message: alloc::string::String::from(
-                "TODO(ADR-008 follow-on): runtime-instance.verify-world wired; \
-                 scaffold-only in this landing. Use wasmcm_instance_verify_world \
-                 via raw externs.",
-            ),
-        })
+    /// Verify the instantiated component structurally satisfies
+    /// `expected_wit`. Delegates to
+    /// [`wasmcm_tools_core::validate_against::compare_world`] — same
+    /// body [`crate::exports::wasmcm_instance_verify_world`] uses.
+    fn verify_world(&self, expected_wit: alloc::string::String) -> Result<(), Error> {
+        use crate::runtime_state::{with_state, InstanceHandleGuest};
+        use wasmcm_tools_core::validate_against::compare_world;
+        use wit_parser::Resolve;
+
+        let mut resolve = Resolve::default();
+        let pkg_id = match resolve.push_str("<expected>", &expected_wit) {
+            Ok(id) => id,
+            Err(e) => {
+                return Err(Error {
+                    code: ErrorCode::WitMismatch,
+                    message: alloc::format!("expected WIT failed to parse: {e:#}"),
+                });
+            }
+        };
+        let world_id = match resolve.select_world(&[pkg_id], None) {
+            Ok(id) => id,
+            Err(e) => {
+                return Err(Error {
+                    code: ErrorCode::WitMismatch,
+                    message: alloc::format!("expected WIT world selection failed: {e:#}"),
+                });
+            }
+        };
+
+        // SAFETY: leaf borrow; pure walker, no engine calls.
+        unsafe {
+            with_state(|state| {
+                let Some(component) = state.instance_component(InstanceHandleGuest(self.slot.0))
+                else {
+                    return Err(Error {
+                        code: ErrorCode::Other,
+                        message: alloc::string::String::from(
+                            "verify-world: instance handle out of range",
+                        ),
+                    });
+                };
+                let issues = compare_world(&resolve, world_id, component);
+                if issues.is_empty() {
+                    Ok(())
+                } else {
+                    Err(Error {
+                        code: ErrorCode::WitMismatch,
+                        message: alloc::format!(
+                            "component does not satisfy declared world:\n  {}",
+                            issues.join("\n  "),
+                        ),
+                    })
+                }
+            })
+        }
     }
+}
+
+// -----------------------------------------------------------------------------
+// Helpers.
+// -----------------------------------------------------------------------------
+
+/// Route a host callback through the WIT-imported
+/// `wasmos:host/embedder-callbacks.host-call`.
+///
+/// The dispatcher [`RuntimeInstanceImpl::instantiate`] hands into
+/// [`wasmcm_runtime::ImportedInstance::HostCallback`] captures the
+/// provider slot id verbatim; when the runtime invokes it during
+/// [`RuntimeInstanceImpl::call_export`], the args
+/// [`wasmcm_canonical::ComponentValue`] list is encoded via
+/// [`crate::codec::encode_frame`], threaded through the WIT-imported
+/// host_call, and the returned byte frame is decoded via
+/// [`crate::codec::decode_frame`]. Host-side error strings map to
+/// [`wasmcm_runtime::RuntimeError::Engine`] over
+/// [`wasmcm_host_api::Error::Io`] (matching the raw-extern wire's
+/// `host_callback_dispatch` in [`crate::exports`]).
+#[cfg(target_arch = "wasm32")]
+fn host_callback_dispatch_wit(
+    provider_handle: u32,
+    func_idx: u32,
+    args: &[wasmcm_canonical::ComponentValue],
+) -> Result<alloc::vec::Vec<wasmcm_canonical::ComponentValue>, wasmcm_runtime::RuntimeError> {
+    use crate::codec;
+
+    let args_frame = codec::encode_frame(args);
+    match wasmos::host::embedder_callbacks::host_call(provider_handle, func_idx, &args_frame) {
+        Ok(result_frame) => codec::decode_frame(&result_frame).map_err(|e| {
+            wasmcm_runtime::RuntimeError::Engine(wasmcm_host_api::Error::Io(alloc::format!(
+                "host-call result frame decode failed: {e:?}"
+            )))
+        }),
+        Err(msg) => Err(wasmcm_runtime::RuntimeError::Engine(
+            wasmcm_host_api::Error::Io(msg),
+        )),
+    }
+}
+
+/// Map a [`wasmcm_runtime::RuntimeError`] onto the WIT
+/// [`Error`] / [`ErrorCode`] pair. Category-aware where the runtime
+/// distinguishes cleanly (`Unsupported` / `MissingExport` / etc.);
+/// engine traps fold to [`ErrorCode::Trap`], everything else to
+/// [`ErrorCode::Other`].
+#[cfg(target_arch = "wasm32")]
+fn map_runtime_err(e: &wasmcm_runtime::RuntimeError) -> Error {
+    use wasmcm_runtime::RuntimeError;
+    let (code, message) = match e {
+        RuntimeError::UnsatisfiedImport { name } => (
+            ErrorCode::UnsatisfiedImport,
+            alloc::format!("unsatisfied import: {name}"),
+        ),
+        RuntimeError::ImportedExportMissing {
+            import_name,
+            export_name,
+        } => (
+            ErrorCode::UnsatisfiedImport,
+            alloc::format!(
+                "import '{import_name}' satisfier missing export '{export_name}'"
+            ),
+        ),
+        RuntimeError::MissingExport(n) => {
+            (ErrorCode::MissingExport, alloc::format!("missing export: {n}"))
+        }
+        RuntimeError::Engine(inner) => match inner {
+            wasmcm_host_api::Error::Malformed(s) | wasmcm_host_api::Error::Invalid(s) => (
+                ErrorCode::InvalidComponent,
+                alloc::format!("engine: {s}"),
+            ),
+            wasmcm_host_api::Error::Trap(_) => {
+                (ErrorCode::Trap, alloc::format!("engine trap: {inner:?}"))
+            }
+            wasmcm_host_api::Error::Io(s) => {
+                // I/O from a host-callback dispatch surfaces as
+                // host-callback-failed; other I/O keeps `other`.
+                (
+                    ErrorCode::HostCallbackFailed,
+                    alloc::format!("host-callback: {s}"),
+                )
+            }
+            other => (ErrorCode::Other, alloc::format!("engine: {other:?}")),
+        },
+        other => (ErrorCode::Other, alloc::format!("{other}")),
+    };
+    Error { code, message }
 }
 
 #[cfg(target_arch = "wasm32")]

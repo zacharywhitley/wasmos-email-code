@@ -1,7 +1,7 @@
 //! Probe test: instantiate + invoke `elapsed(0)` on
 //! sandwich.component.wasm (the `wac plug`-composed clock_reader +
 //! wasi_p2_clocks) through the runtime. Marked `#[ignore]` when the
-//! sibling wasi-p2-rs dist blob is not present; the fixture lives in
+//! sibling wasi-rs dist blob is not present; the fixture lives in
 //! that checkout and is not part of the wasmcm workspace's own test
 //! corpus.
 //!
@@ -32,7 +32,7 @@ use wasmcm_parser::parse;
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
 fn sandwich_blob_path() -> Option<PathBuf> {
-    let p: PathBuf = "/Users/zacharywhitley/git/wasi-p2-rs/dist/sandwich.component.wasm".into();
+    let p: PathBuf = "/Users/zacharywhitley/git/wasi-rs/dist/sandwich.component.wasm".into();
     if p.is_file() {
         Some(p)
     } else {

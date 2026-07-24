@@ -37,7 +37,7 @@ The current tree does not embody this yet. The evidence:
   callbacks, and introspecting WIT worlds. `WasmcmRuntimeGuestLoader`
   alone is 718 lines and grew ~200 more with each wall (registered
   provider ABI, imported-instantiation ABI, callback dispatcher).
-- **`~/git/wasi-p2-rs/adapters/endive/`** — 916 more hand-written
+- **`~/git/wasi-rs/adapters/endive/`** — 916 more hand-written
   lines of the same shape for its capability provider.
 - **`~/git/webassembly4j/endive4j-provider`** — a *different*
   hand-written adapter to the same Endive engine, at a lower level.
@@ -320,7 +320,7 @@ Consequences for the tree:
 
 - `~/git/webassembly4j/wasmos-embedder-generated/` regenerated with
   bindgen 2.0 — 8 files (was 6), all with working bodies.
-- `~/git/wasi-p2-rs/adapters/endive/`:
+- `~/git/wasi-rs/adapters/endive/`:
   - `WasmosEmbedderConnector` shrunk from 392 LOC of hand-written
     plumbing to ~160 LOC of pure boot shim.
   - New `WasmcmEmbedderRuntime` (~250 LOC) is the SPI impl — the

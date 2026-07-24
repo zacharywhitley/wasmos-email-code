@@ -3,7 +3,7 @@
 //! invocation.
 //!
 //! Each test skips cleanly when:
-//! * `wasi-p2-rs/dist/wasi_p2_clocks.component.wasm` is absent (same
+//! * `wasi-rs/dist/wasi_p2_clocks.component.wasm` is absent (same
 //!   posture as `wasmcm-cli/tests/inspect_wit.rs`), or
 //! * `dist/wasmcm_tools.component.wasm` is absent — the workspace's
 //!   `dist/` is out-of-tree; regenerate with:
@@ -26,15 +26,15 @@ use std::process::Command;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Config, Engine, Store};
 
-/// Sibling `wasi-p2-rs` clocks component. Deliberately shared with
+/// Sibling `wasi-rs` clocks component. Deliberately shared with
 /// `wasmcm-cli/tests/inspect_wit.rs` — same no-CI-red posture.
 const CLOCKS_FIXTURE: &str =
-    "/Users/zacharywhitley/git/wasi-p2-rs/dist/wasi_p2_clocks.component.wasm";
+    "/Users/zacharywhitley/git/wasi-rs/dist/wasi_p2_clocks.component.wasm";
 
-/// Sibling `wasi-p2-rs` host-primitives WIT source. Self-contained
+/// Sibling `wasi-rs` host-primitives WIT source. Self-contained
 /// (no `use` clauses) so `Resolve::push_str` in the guest can parse
 /// it without a `deps/` tree.
-const HOST_PRIMITIVES_WIT: &str = "/Users/zacharywhitley/git/wasi-p2-rs/wit/host-primitives.wit";
+const HOST_PRIMITIVES_WIT: &str = "/Users/zacharywhitley/git/wasi-rs/wit/host-primitives.wit";
 
 /// Path to the built tools component, relative to the workspace root.
 const TOOLS_COMPONENT: &str = "dist/wasmcm_tools.component.wasm";
@@ -68,7 +68,7 @@ fn fixtures_or_skip(test_name: &str) -> Option<(Vec<u8>, PathBuf)> {
     let fixture = Path::new(CLOCKS_FIXTURE);
     if !fixture.exists() {
         eprintln!(
-            "skipping {test_name}: {} not present (sibling wasi-p2-rs drop expected)",
+            "skipping {test_name}: {} not present (sibling wasi-rs drop expected)",
             fixture.display()
         );
         return None;

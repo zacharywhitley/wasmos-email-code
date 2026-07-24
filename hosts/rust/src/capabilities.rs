@@ -5,7 +5,7 @@
 //! wasi-p2-* components that ride on top of this engine.
 //!
 //! This module exists to (a) match the pattern the JS shim and
-//! wasi-p2-rs/adapters/browser use, and (b) provide a hook the shim
+//! wasi-rs/adapters/browser use, and (b) provide a hook the shim
 //! can grow into if a future core-engine op needs it (e.g. debug
 //! logging).
 
