@@ -242,10 +242,18 @@ fn component_blob_is_deterministic() {
 /// `interface embedder-api`. wit-bindgen emits mangled export names
 /// `wasmos:host/embedder-api@0.1.0#...` (was
 /// `wasmos:host/embedder@0.1.0#...` under the hoist), so the guest
-/// blob SHA moves to reflect the shape change. Value updated;
-/// determinism receipt (two clean builds → same SHA) captured 2026-07-24.
+/// blob SHA moves to reflect the shape change.
+///
+/// 2026-07-24 second update (ADR-008 §Deferred follow-on): the four
+/// `runtime-instance` WIT methods (`instantiate` / `call-export` /
+/// `introspect` / `verify-world`) are no longer stubs — they delegate
+/// to the same `RuntimeState` code the raw externs already call
+/// (see `crates/wasmcm-runtime-guest/src/wit_bindings.rs`). Guest blob
+/// SHA moves to reflect the real bodies. Two consecutive clean builds
+/// still hash identically (deterministic build posture); the pinned
+/// value gets refreshed with each landing that touches the guest.
 const EXPECTED_TASK36_SHA: &str =
-    "2a32c528ad9d7e631173059104edb64903ea0c533bc4ac435d2946143c0bab69";
+    "70d8b4119b1293c9d46d78fd55aaaf88474ecdb5747e46b546568317762b3ad8";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
