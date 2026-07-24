@@ -30,6 +30,7 @@ use std::sync::Arc;
 use wasmtime::component::{Linker, Resource, ResourceTable};
 use wasmtime::{AsContextMut, Caller, Val};
 
+pub mod codec;
 pub mod component_runtime;
 pub mod embedder;
 pub mod guest_dispatch;
@@ -1338,11 +1339,6 @@ impl cr::Host for ComponentRuntimeHostView<'_> {
         export_name: String,
         args: Vec<crt::Value>,
     ) -> Result<Vec<crt::Value>, ce::Error> {
-        if !args.is_empty() {
-            return Err(component_runtime::unsupported(
-                "invoke arg marshalling is a Phase 4 follow-up; MVP supports empty-args exports",
-            ));
-        }
         let i_key = to_wrapper::<cr::Instance, InstanceRes>(&i);
         let inst = self
             .table
@@ -1354,13 +1350,15 @@ impl cr::Host for ComponentRuntimeHostView<'_> {
             .ok_or_else(|| component_runtime::unsupported(
                 "component-runtime requires CoreEngineView::runtime_guest() to return Some(RuntimeGuest)",
             ))?;
+
+        let arg_frame = codec::encode_frame(&args);
         let raw = rg
-            .call_export_empty(inst.instance_handle, &export_name)
+            .call_export(inst.instance_handle, &export_name, &arg_frame)
             .map_err(component_runtime::io_err)?;
-        // Result decode from raw frame bytes: MVP returns empty. Real
-        // decode is Phase 4 codec follow-up.
-        let _ = raw;
-        Ok(Vec::new())
+        match raw {
+            None => Ok(Vec::new()),
+            Some(bytes) => codec::decode_frame(&bytes),
+        }
     }
 
     fn component_export_names(&mut self, _c: Resource<cr::Component>) -> Vec<String> {

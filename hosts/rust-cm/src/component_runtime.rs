@@ -114,13 +114,40 @@ impl RuntimeGuest {
 
     /// Call `wasmcm_call_export_v2` with empty args, returning the raw
     /// result-frame bytes (or None if the export returned no results).
-    /// MVP scope — arg/result marshalling by value is a follow-up.
+    ///
+    /// Convenience wrapper around `call_export` that passes no arg-frame.
     ///
     /// # Errors
     /// Returns any wasmtime error surfaced during runtime-guest
     /// invocation, or a synthesized error if the runtime-guest sets
     /// a non-zero err_tag.
-    pub fn call_export_empty(&self, instance_handle: u32, export_name: &str) -> wasmtime::Result<Option<Vec<u8>>> {
+    pub fn call_export_empty(
+        &self,
+        instance_handle: u32,
+        export_name: &str,
+    ) -> wasmtime::Result<Option<Vec<u8>>> {
+        self.call_export(instance_handle, export_name, &[])
+    }
+
+    /// General-purpose `wasmcm_call_export_v2` wrapper. Allocates + writes
+    /// the pre-encoded `arg_frame` into runtime-guest memory (or passes
+    /// `(0, 0)` for empty), invokes the export, reads back the result
+    /// frame bytes (or `None` if empty), frees the runtime-guest buffers.
+    ///
+    /// The caller is responsible for encoding `arg_frame` in
+    /// runtime-guest wire format (see `codec::encode_frame`); this
+    /// method treats it as opaque bytes and just plumbs the ABI.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced during runtime-guest
+    /// invocation, or a synthesized error if the runtime-guest sets
+    /// a non-zero err_tag.
+    pub fn call_export(
+        &self,
+        instance_handle: u32,
+        export_name: &str,
+        arg_frame: &[u8],
+    ) -> wasmtime::Result<Option<Vec<u8>>> {
         let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
         let hl = &mut *hl;
         let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
@@ -133,11 +160,27 @@ impl RuntimeGuest {
         let name_len = u32::try_from(name_bytes.len()).unwrap_or(u32::MAX);
         let name_ptr = alloc.call(&mut hl.store, (name_len, 1))?;
         memory.write(&mut hl.store, name_ptr as usize, name_bytes)?;
+
+        let (args_ptr, args_len) = if arg_frame.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let len = u32::try_from(arg_frame.len()).unwrap_or(u32::MAX);
+            let ptr = alloc.call(&mut hl.store, (len, 4))?;
+            memory.write(&mut hl.store, ptr as usize, arg_frame)?;
+            (ptr, len)
+        };
+
         let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
 
-        let result_ptr = call.call(&mut hl.store, (instance_handle, name_ptr, name_len, 0, 0, err_ptr))?;
+        let result_ptr = call.call(
+            &mut hl.store,
+            (instance_handle, name_ptr, name_len, args_ptr, args_len, err_ptr),
+        )?;
 
         let _ = free.call(&mut hl.store, (name_ptr, name_len));
+        if args_len != 0 {
+            let _ = free.call(&mut hl.store, (args_ptr, args_len));
+        }
 
         let mut tag_buf = [0u8; 4];
         memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
