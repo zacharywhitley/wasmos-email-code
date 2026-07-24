@@ -89,39 +89,29 @@ async fn e2e_nested_component_via_wit_level_portable_path() {
 
     let (result,) = run.call_async(&mut store, ()).await.expect("call run");
 
-    // Expected sentinels for the WIT-level portable path.
+    // Expected: 42 — inner-noop's `answer() -> s32` returned 42 and the
+    // result crossed all 3 layers cleanly (adapter-wasmtime → Rust host
+    // provides component-runtime → adapter-wasm-cm delegates).
     //
-    // 42 = full success — inner-noop's `answer() -> s32` returned 42 and
-    //      the result crossed all 3 layers cleanly (adapter-wasmtime → Rust
-    //      host provides component-runtime → adapter-wasm-cm delegates).
-    //
-    // -84 = documented Phase-A–E MVP success. Every step of the loop
-    //       closed (Component::from_bytes, Instance::from_component,
-    //       Instance::invoke). BUT wasmcm-cm-host-rust's invoke result-
-    //       decode is stubbed ("MVP returns empty. Real decode is
-    //       Phase 4 codec follow-up" — see hosts/rust-cm/src/lib.rs).
-    //       The guest sees an empty Vec and reports -84 accordingly.
-    //       This test accepts -84 as MVP success; when the codec
-    //       follow-up lands, the assertion tightens to == 42.
+    // The ComponentValue codec in wasmcm-cm-host-rust (crates/hosts/rust-cm/
+    // src/codec.rs) decodes runtime-guest's tagged result frame back into
+    // wasmos:runtime.value shape. Sentinel -84 (empty result / codec stub)
+    // is no longer accepted — the codec is real.
     match result {
         42 => {
             eprintln!("WIT-level portable loop closed end-to-end — value 42 returned");
         }
-        -84 => {
-            eprintln!(
-                "WIT-level portable loop closed end-to-end. Result-decode stub returns empty \
-                 (Phase-A-E MVP; sentinel -84 documented in test docstring)."
-            );
-        }
         -1 => panic!("Component::from_bytes failed inside guest"),
         -2 => panic!("Instance::from_component failed inside guest"),
         -3 => panic!("Instance::invoke failed inside guest"),
+        -84 => panic!(
+            "invoke returned empty result — codec dropped the return. \
+             Check wasmcm-cm-host-rust/src/codec.rs decode_frame."
+        ),
         -85 => panic!("invoke returned unexpected shape — codec decode bug"),
         neg if neg < 0 => panic!(
             "guest sentinel {neg} — decode via examples/guest-demo-nested-cm/src/lib.rs err_sentinel"
         ),
-        other => panic!(
-            "unexpected result {other} — expected 42 or -84 (documented MVP stub)"
-        ),
+        other => panic!("unexpected result {other} — expected 42"),
     }
 }
