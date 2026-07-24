@@ -1,11 +1,13 @@
 package run.tegmentum.wasip2.endive;
 
 import ai.tegmentum.wasmos.embedder.generated.EmbedderCallbacks;
+import ai.tegmentum.wasmos.embedder.generated.EmbedderRuntime;
 import ai.tegmentum.wasmos.embedder.generated.EmbedderRuntimeRegistry;
 import ai.tegmentum.wasmos.embedder.generated.Error;
 import ai.tegmentum.wasmos.embedder.generated.HostProvider;
 import ai.tegmentum.wasmos.embedder.generated.ImportSatisfaction;
 import ai.tegmentum.wasmos.embedder.generated.RuntimeInstance;
+import ai.tegmentum.webassembly4j.api.ComponentInstance;
 import ai.tegmentum.webassembly4j.bindgen.wit.WitResult;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -33,9 +35,9 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
  */
 public final class WasmosEmbedderConnector implements AutoCloseable {
 
-  private final WasmcmEmbedderRuntime runtime;
+  private final EmbedderRuntime runtime;
 
-  private WasmosEmbedderConnector(WasmcmEmbedderRuntime runtime) {
+  private WasmosEmbedderConnector(EmbedderRuntime runtime) {
     this.runtime = runtime;
   }
 
@@ -68,6 +70,49 @@ public final class WasmosEmbedderConnector implements AutoCloseable {
   public static WasmosEmbedderConnector open(Path guestWasm, EmbedderCallbacks callbacks)
       throws IOException {
     return open(Files.readAllBytes(guestWasm), callbacks);
+  }
+
+  /**
+   * ADR-008 WIT-native factory (preparation). Wire the supplied {@link EmbedderCallbacks} through a
+   * {@link WasmtimeCmEmbedderRuntime} bound to the componentized {@code
+   * wasmcm_runtime_guest.component.wasm} exposed as {@code runtimeGuestComponent} — instead of
+   * driving the raw-extern {@link WasmcmRuntimeGuestLoader} the Endive path uses.
+   *
+   * <p>Task 37 (env-mapping fix) must have landed in wasm-cm before this can be exercised
+   * end-to-end: the componentized blob is only producible once {@code wasm-tools component new}
+   * succeeds on the runtime-guest. Until then, {@link WasmtimeCmEmbedderRuntime}'s constructor
+   * throws {@link UnsupportedOperationException} with a clear diagnostic, so callers fail fast
+   * rather than silently mis-behaving.
+   *
+   * <p>Caller responsibilities before invoking this factory:
+   *
+   * <ol>
+   *   <li>Componentize {@code wasmcm_runtime_guest.wasm} via {@code just
+   *       build-runtime-guest-component} (recipe pending Task 37).
+   *   <li>Load the componentized blob through a webassembly4j provider with native Component Model
+   *       support ({@code wasmtime4j-provider} today — Endive itself does not host CM components
+   *       per ADR-005).
+   *   <li>Instantiate with a {@code LinkingContext} binding {@code
+   *       wasmos:host/embedder-callbacks@0.1.0#host-call}, {@code #now-monotonic-ns}, and {@code
+   *       #read-random} onto the supplied {@link EmbedderCallbacks}. Constant WIT paths are exposed
+   *       on {@link WasmtimeCmEmbedderRuntime}.
+   * </ol>
+   *
+   * @param runtimeGuestComponent a live {@link ComponentInstance} of the componentized
+   *     runtime-guest blob, already wired against {@code callbacks}.
+   * @param callbacks the {@link EmbedderCallbacks} instance the linking context bound above.
+   */
+  public static WasmosEmbedderConnector openViaComponent(
+      ComponentInstance runtimeGuestComponent, EmbedderCallbacks callbacks) {
+    if (runtimeGuestComponent == null) {
+      throw new IllegalArgumentException("runtimeGuestComponent must not be null");
+    }
+    if (callbacks == null) {
+      throw new IllegalArgumentException("callbacks must not be null");
+    }
+    WasmtimeCmEmbedderRuntime rt = new WasmtimeCmEmbedderRuntime(runtimeGuestComponent, callbacks);
+    EmbedderRuntimeRegistry.install(rt);
+    return new WasmosEmbedderConnector(rt);
   }
 
   // ---------------------------------------------------------------------------
@@ -128,7 +173,16 @@ public final class WasmosEmbedderConnector implements AutoCloseable {
 
   @Override
   public void close() {
-    runtime.close();
+    if (runtime instanceof AutoCloseable) {
+      try {
+        ((AutoCloseable) runtime).close();
+      } catch (Exception ignore) {
+        // Symmetric with the pre-ADR-008 shape: close() on the raw-extern
+        // backend already swallowed since there is no per-runtime state to
+        // release. The WIT-native backend delegates to the componentized
+        // ComponentInstance whose ownership sits with the caller.
+      }
+    }
     // Uninstall the process-wide registration so a subsequent connector open()
     // starts clean. Deliberately after runtime.close() so any late-arriving
     // dispatch reaches a live runtime.

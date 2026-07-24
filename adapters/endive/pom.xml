@@ -84,6 +84,30 @@
             <version>${wasmcm-endive-adapter.version}</version>
         </dependency>
 
+        <!--
+             ADR-008 WIT-native path (preparation). The alternate
+             WasmtimeCmEmbedderRuntime backend consumes the componentized
+             `wasmcm_runtime_guest.component.wasm` blob (produced once
+             Task 37's env-mapping fix makes `wasm-tools component new`
+             succeed on the runtime-guest) through webassembly4j's
+             Component surface. `optional` because deployments that stay
+             on the Endive raw-extern path (the pre-ADR-008 shape) do
+             not need wasmtime4j — they must add the dep explicitly to
+             activate the WIT-native path.
+        -->
+        <dependency>
+            <groupId>ai.tegmentum.webassembly4j</groupId>
+            <artifactId>webassembly4j-api</artifactId>
+            <version>${webassembly4j.version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>ai.tegmentum.webassembly4j</groupId>
+            <artifactId>wasmtime4j-provider</artifactId>
+            <version>${webassembly4j.version}</version>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter-api</artifactId>
