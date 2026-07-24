@@ -28,7 +28,14 @@ wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 # std::fs; those code paths are unreachable from this guest because we
 # will supply an in-memory registry at runtime — the linker's DCE
 # strips the fs-touching functions from the produced component.
-fc-verify = { path = "../fc-verify" }
+fc-verify    = { path = "../fc-verify" }
+# Direct deps for Principal (fc-manifest) and PublicKey (fc-signature)
+# which fc-verify uses but does not re-export. These are transitive
+# through fc-verify already; declaring them directly satisfies Rust's
+# name-resolution rule for `use fc_manifest::...` / `use
+# fc_signature::...` in this crate.
+fc-manifest  = { path = "../fc-manifest" }
+fc-signature = { path = "../fc-signature" }
 
 # getrandom is pulled in transitively by the crypto backends (p256, p384,
 # rsa via rand_core) that fc-signature uses. Its default build refuses
@@ -48,6 +55,8 @@ package = "fc:admission"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"wasmos:runtime"   = { path = "wit/deps/wasmos-runtime" }
-"wasmos:admission" = { path = "wit/deps/wasmos-admission" }
-"tegmentum:common" = { path = "wit/deps/tegmentum-common" }
+"wasmos:runtime"                 = { path = "wit/deps/wasmos-runtime" }
+"wasmos:admission"               = { path = "wit/deps/wasmos-admission" }
+"tegmentum:common"               = { path = "wit/deps/tegmentum-common" }
+"host:artifact-fetch"            = { path = "wit/deps/host-artifact-fetch" }
+"fortunecookie:admission-config" = { path = "wit/deps/fortunecookie-admission-config" }
