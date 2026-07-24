@@ -1,11 +1,25 @@
 # FC-0007 — Delegation Semantics
 
 - **Status:** Draft
-- **Version:** 0.2
+- **Version:** 0.3
 - **Depends on:** FC-0002, FC-0003, FC-0005, FC-0006, FC-0009
 - **Enables:** FC-0010
 
 ## Change Log
+
+- **0.3** (2026-07-24) — Non-normative clarifications. Expanded
+  §Externally-driven issuance from a placeholder to a concrete
+  minimum-artifact shape (fields required on the child manifest,
+  admissibility of the chosen signer, semantic equivalence with
+  component-driven issuance). Added §Application: service-root
+  delegating to an issuer service, walking through the
+  service-publishes-policy-cookie / issuer-signs-children /
+  service-verifies-chain pattern as an application of existing
+  primitives — the addition is illustrative, not normative. No
+  changes to encoding, ancestor resolution, cycles/depth,
+  signature inheritance, component composition, grant
+  intersection, delegation timing, revocation, or the trust
+  model summary.
 
 - **0.2** (2026-07-17) — Amendment landing WebMachine's proposed
   `delegation-result` shape from
@@ -481,9 +495,148 @@ failure modes from the roadmap.
 ### Externally-driven issuance
 
 A delegator SHALL be able to issue a child cookie without executing the
-parent. The tooling for this is out of scope (an issuer SDK will grow
-from `runtime/crates/fc-issuer` in FC-0012), but the resulting artifact
-SHALL satisfy every rule in this RFC.
+parent. The tooling for this — key management, envelope assembly,
+signature generation — is out of scope for FC-0007 (an issuer SDK will
+grow from `runtime/crates/fc-issuer` in FC-0012). What is in scope is
+the resulting artifact: it SHALL be a valid `.fc` envelope per FC-0002
+whose manifest satisfies every rule in this RFC.
+
+Concretely, the minimum shape of an externally-issued child cookie is:
+
+- `version = 1`.
+- `issuer` = a principal that the parent's authorization surface admits
+  as a downstream signer. In the component-driven path this comes from
+  the parent's `delegate` component's `permitted-signers` output; for
+  externally-driven issuance the delegator's tooling MUST have
+  independent evidence that the chosen signer is admissible — either
+  by having previously executed the parent's `delegate` component and
+  cached the result, or by the verifier's delegated-signer policy
+  (§Signature inheritance) permitting the signer without cookie-level
+  authorization.
+- `issued`, `not-before`, `expires` per §Delegation timing. `expires`
+  SHALL NOT extend beyond the parent's.
+- `delegation = { parent, depth = parent.depth + 1, via? }` per
+  §Delegation encoding.
+- `components`, `graph`, `grants` — any valid subset of what §Grant
+  intersection and §Component composition permit relative to the
+  parent. Grants that would widen ancestry are `manifest-error`.
+- One or more signatures (FC-0006) from the chosen `issuer`'s key,
+  covering the canonical CBOR encoding of the manifest per FC-0014.
+
+An externally-issued cookie is indistinguishable from a component-driven
+one at verification time. The distinction is operational — who
+constructed the manifest and where the signing key lived — not
+semantic. FC-0006 admission, FC-0007 chain verification, and FC-0009
+grant intersection apply identically.
+
+Externally-driven issuance is the natural fit for two operational
+patterns FC-0007 supports but does not require a live parent runtime
+for: **offline attenuation** (a holder narrows a cookie on an
+air-gapped machine and hands it off) and **service-root issuance** (a
+service publishes a static delegation cookie once, granting a downstream
+issuer authority to sign children on its behalf — see §Application:
+service-root delegating to an issuer service).
+
+## Application: service-root delegating to an issuer service
+
+FC-0007's primitives compose into an idiomatic pattern where a
+**service** (e.g. a runtime, a data store, an API) delegates authority
+to a separate **issuer service** to hand out per-workload or per-caller
+tokens on the service's behalf. The service holds the root of trust;
+the issuer holds only what the service delegated to it; every token the
+issuer produces attenuates from the service's own grant set.
+
+This is not a new mechanism — it is `delegate` component +
+`permitted-signers` + §Grant intersection, applied to a service-root
+parent. It appears here as an example because "service delegates to
+issuer" is a specific application worth calling out explicitly, and
+because the mechanics differ operationally (though not semantically)
+from token-holder-attenuates-token-holder.
+
+### Shape
+
+Three artifacts, three signatures:
+
+1. **`service-policy.fc`** — a root cookie signed by the service's
+   own trust anchor (admitted by the verifier's bootstrap trust
+   policy per FC-0006). Its grant set enumerates the capability
+   **menu** the service is willing to see the issuer hand out. It
+   contains a `delegate` component (this RFC §Component-driven
+   issuance) whose `delegation-result` fixes:
+     - `permitted-signers = [issuer-public-key]`
+     - `permitted-depth` — how deep chains under this policy may go
+       (typically 1 or 2)
+     - `permitted-scope-hints` — usually `[offline]`, since child
+       tokens are independently-signed static artifacts
+     - `permitted-constraint-additions` — the extra narrowing the
+       service authorises the issuer to apply
+   The service publishes this cookie once and hands it to the issuer
+   out-of-band during setup.
+
+2. **`caller-token.fc`** — a per-caller child cookie signed by the
+   issuer's key. Parent = `service-policy.fc`. Grants ⊆ the
+   service-policy grant set (§Grant intersection enforces subset).
+   The issuer produces these on demand, typically via externally-
+   driven issuance (§Externally-driven issuance), one per caller or
+   per session.
+
+3. **The service's verifier** — at admission time, the service runs
+   FC verification on `caller-token.fc`. The chain terminates at the
+   service's own trust anchor (which the verifier's bootstrap trust
+   policy admits by construction). Grants that fall outside the
+   policy menu are rejected by §Grant intersection. Expired,
+   revoked, or excessive-depth chains fail per the trust model
+   summary.
+
+The service's authority never leaves the service. The issuer holds a
+scoped delegation, not a raw signing key with universal power. The
+menu is expressed as the policy cookie's grant set — no separate
+schema-publishing or vocabulary-discovery mechanism is needed
+because the parent's grants already declare what the issuer may
+attenuate down from.
+
+### Why this pattern uses existing primitives without ceremony
+
+- The **menu** is the parent's grant set. §Grant intersection
+  enforces subset automatically; the issuer cannot hand out anything
+  the service didn't authorise. No new "vocabulary" concept.
+- **Audience separation** across multiple service deployments is
+  automatic. Each service has its own trust anchor in its own
+  bootstrap trust policy (FC-0006). A caller token whose chain
+  terminates at service-A's anchor does not verify against service-B
+  — service-B's bootstrap trust policy refuses roots signed by an
+  anchor it doesn't hold.
+- **Menu evolution** is standard FC lifecycle. The service signs a
+  new `service-policy.fc`, optionally revokes the old one via
+  FC-0013, and the issuer starts issuing children under the new
+  policy.
+- **Externally-driven issuance** is what the issuer uses to produce
+  child tokens without re-executing the parent every time. The
+  issuer runs the parent's `delegate` component once during setup,
+  caches the resulting authorization envelope, and thereafter signs
+  children directly per §Externally-driven issuance.
+- **Non-goals still apply.** Cross-organisational delegation with
+  different trust roots at each hop is deferred (§Non-goals). The
+  service-and-issuer pattern stays inside a single trust root (the
+  service's), with the issuer as an intermediate signer authorised
+  by `permitted-signers` — comfortably inside the current model.
+
+### Illustrative deployment: wasmos + FC issuer
+
+The wasmos runtime (see the wasmos repository's
+`docs/adr/0002-fc-admission-integration.md`) uses exactly this
+pattern:
+
+- `wasmos-policy.fc` is the service-policy cookie, signed by a
+  wasmos deployment's trust anchor. Its grants enumerate the wasmos
+  capability menu (`wasmos:storage/*`, `wasmos:network/*`, etc.).
+- FC's issuer holds the delegation and produces per-workload
+  `workload-token.fc` children on demand.
+- wasmos runs an `fc-admission.wasm` component that verifies incoming
+  workload tokens against the wasmos trust anchor. Because the
+  grants in the child are already a subset of the wasmos-authored
+  menu, no schema translation is needed at admission — the token's
+  grants are natively in wasmos's own capability vocabulary.
 
 ## Revocation
 

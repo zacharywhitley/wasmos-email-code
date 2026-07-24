@@ -15,7 +15,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0004 | [Standard WIT Interfaces](./FC-0004-standard-wit-interfaces.md)                      | Draft   |
 | FC-0005 | [Execution Model](./FC-0005-execution-model.md)                                      | Draft   |
 | FC-0006 | [Signature and Evidence Model](./FC-0006-signature-and-evidence-model.md)            | Draft   |
-| FC-0007 | [Delegation Semantics](./FC-0007-delegation-semantics.md)                            | Draft   |
+| FC-0007 | [Delegation Semantics](./FC-0007-delegation-semantics.md) — v0.3                     | Draft   |
 | FC-0008 | [Component Distribution](./FC-0008-component-distribution.md)                        | Draft   |
 | FC-0009 | [Capability Grant Model](./FC-0009-capability-grant-model.md)                        | Draft   |
 | FC-0010 | [Runtime Capability Broker](./FC-0010-runtime-capability-broker.md)                  | Draft   |
