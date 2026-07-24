@@ -1,0 +1,47 @@
+// wasmos:tools/introspection — Component Model port of wasmcm-cli's
+// `inspect --wit --format=json` and `wit-to-json` subcommands.
+//
+// This interface lets any embedder (Java, Rust, Node, browser, Python)
+// consume the same JSON manifest schema the native wasmcm binary emits
+// today, without shelling out to a per-platform CLI or re-implementing
+// the wit-parser walk in the host language. The reference guest
+// implementation lives in hosts/wasmcm-tools-guest/; the compiled
+// wasmcm_tools.component.wasm is the canonical distribution artifact.
+//
+// Both functions return the same JSON schema:
+//
+// {
+//   "world":   "<derived name>",
+//   "package": "<ns:pkg[@ver]>" | "root:component",
+//   "imports": [{"name": "…", "kind": "…", "signature": "…"}],
+//   "exports": [ ... same shape ... ]
+// }
+//
+// Errors surface as `err(string)` — the message body includes the
+// underlying wasmcm-parser / wit-parser diagnostic verbatim.
+
+package wasmos:tools@0.1.0;
+
+interface introspection {
+    // Parse a Component Model binary and return the JSON manifest
+    // string. Same shape as `wasmcm inspect --wit --format=json`.
+    //
+    // The world-name field in the returned JSON defaults to "root"
+    // when the caller has no better name to supply — see
+    // wasmcm_tools_core::DEFAULT_WORLD_NAME. Callers with filesystem
+    // context (e.g. the native CLI) derive a name from the input
+    // basename and post-process the JSON if they want it to appear;
+    // the guest itself has no filesystem access and always uses the
+    // default.
+    inspect-component: func(bytes: list<u8>) -> result<string, string>;
+
+    // Parse a WIT-source string and return the same JSON manifest
+    // shape. The source must be self-contained: use clauses that
+    // reference sibling packages will fail because there is no
+    // filesystem lookup path from inside the guest.
+    wit-source-to-json: func(source: string) -> result<string, string>;
+}
+
+world tools {
+    export introspection;
+}
