@@ -33,6 +33,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0022 | [PKCS#11 Signer and Verifier](./FC-0022-pkcs11-trust-anchors-and-chain-of-trust.md) — v0.5 | Reference |
 | FC-0023 | [Conformance Suite](./FC-0023-conformance-suite.md) — v0.1                           | Pending |
 | FC-0024 | [Revocation Transport and Cache](./FC-0024-revocation-transport-and-cache.md) — v0.1  | Reference |
+| FC-0025 | [Static Grant Declarations](./FC-0025-static-grant-declarations.md) — v0.1          | Draft   |
 
 ## Statuses
 
