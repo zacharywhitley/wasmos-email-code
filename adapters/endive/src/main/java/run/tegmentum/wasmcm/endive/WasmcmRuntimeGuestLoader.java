@@ -37,6 +37,54 @@ import run.endive.wasm.types.TypeSection;
  * through unmodified Endive by shipping the CM semantics *inside* the guest
  * blob.</p>
  *
+ * <h2>ADR-008 status — raw-extern path (stays)</h2>
+ *
+ * <p>ADR-008 §Consequences names this loader as the JVM lane's <b>raw-extern
+ * transport</b>: it drives the fifteen {@code wasmcm_*} exports plus the
+ * forty-seven {@code env.host_*} imports directly, bypassing the WIT-native
+ * Component Model surface. Post-ADR-008 the runtime-guest additionally
+ * exports the {@code wasmos:host/embedder-api@0.1.0} WIT world's resource
+ * methods (see {@code crates/wasmcm-runtime-guest/src/wit_bindings.rs} —
+ * the wit-bindgen scaffold), and additionally imports two canonical-ABI
+ * resource-table helpers from {@code [export]wasmos:host/embedder-api@0.1.0}
+ * ({@code [resource-new]host-provider}, {@code [resource-drop]host-provider};
+ * more resources bring more of the same). The loader's import binding loop
+ * stubs those with a trap-on-call handler — reaching them means someone
+ * drove the guest through its WIT resource constructor, which the raw-extern
+ * path deliberately does not do; the WIT-native path
+ * ({@link run.tegmentum.wasip2.endive.WasmtimeCmEmbedderRuntime}, in the
+ * wasi-p2-rs adapter) is where those imports get real handlers via
+ * {@code wasm-tools component new}.</p>
+ *
+ * <p>Additive-migration guarantee (ADR-008 §Per-embedder migration):
+ * this class stays as-is for Endive-only deployments that do not want to
+ * bring wasmtime4j-provider. When Task 36's projection ("collapses
+ * WasmcmRuntimeGuestLoader.java 1,722&rarr;~200 LOC") lands via a
+ * future round that flips <em>this same test/production wire</em> onto
+ * the componentized blob, the shrinkable surface is:</p>
+ *
+ * <ul>
+ *   <li>The 47 {@code env.host_*} handler methods
+ *       ({@code hostCompile}/{@code hostInstantiate}/... — everything registered in
+ *       {@code buildImportHandlers()}) — their bodies move into the
+ *       runtime-guest's own {@code env::host_*} adapter Task 37 lands.</li>
+ *   <li>The four {@code wasmcm_*} export-driver methods
+ *       ({@link #parseComponent}, {@link #instantiate},
+ *       {@link #instantiateWithImports}, {@link #callExport}) and the
+ *       two per-instance introspection paths ({@link #instanceIntrospect},
+ *       {@link #instanceVerifyWorld}) — replaced by
+ *       {@code ComponentInstance.invokeWit(...)} against the WIT export
+ *       names on {@link run.tegmentum.wasip2.endive.WasmtimeCmEmbedderRuntime}.</li>
+ *   <li>All of {@link WasmcmEndiveAdapter} (789 LOC) — the componentized
+ *       blob has its own {@code cabi_realloc} + canonical-ABI plumbing.</li>
+ * </ul>
+ *
+ * <p>What survives at ~200 LOC: the boot shim ({@link #locateGuestWasmOrNull},
+ * classpath+system-property discovery of the blob) plus a thin ctor that
+ * builds an {@code Instance} — everything else is dead code the shrink
+ * round deletes. Not landed here because raw-extern must keep working; the
+ * two paths coexist per ADR-008 §Options considered (c).</p>
+ *
  * <h2>Wire contract</h2>
  *
  * <p>Import / export ABI is the one documented under
@@ -195,20 +243,41 @@ public final class WasmcmRuntimeGuestLoader {
         TypeSection types = module.typeSection();
         for (int i = 0; i < imports.importCount(); i++) {
             Import imp = imports.getImport(i);
-            if (!"env".equals(imp.module())) {
-                continue;
-            }
             if (!(imp instanceof FunctionImport)) {
                 continue;
             }
             FunctionImport fi = (FunctionImport) imp;
             FunctionType ft = types.getType(fi.typeIndex());
-            WasmFunctionHandle handler = handlers.get(fi.name());
-            if (handler == null) {
-                // Provide a trap-on-call stub so the module still links.
-                handler = trapUnimplemented(fi.name());
+            String moduleName = imp.module();
+            if ("env".equals(moduleName)) {
+                WasmFunctionHandle handler = handlers.get(fi.name());
+                if (handler == null) {
+                    // Provide a trap-on-call stub so the module still links.
+                    handler = trapUnimplemented(fi.name());
+                }
+                ivb.addFunction(new ImportFunction("env", fi.name(), ft, handler));
+                continue;
             }
-            ivb.addFunction(new ImportFunction("env", fi.name(), ft, handler));
+            // ADR-008 wit-bindgen guest scaffold: `wasmcm_runtime_guest.wasm`
+            // now additionally imports canonical-ABI resource-table hooks
+            // (`[resource-new]host-provider`, `[resource-drop]host-provider`,
+            // and future WIT resources) from
+            // `[export]wasmos:host/embedder-api@0.1.0`. These are supplied
+            // by `wasm-tools component new` when the blob is loaded as a
+            // real CM component (the WIT-native path). The raw-extern path
+            // this loader implements never reaches the WIT resource
+            // constructors, so trap-on-call stubs are safe and correct —
+            // if the wit-bindgen scaffold somehow re-entered, we surface a
+            // clean diagnostic instead of an obscure linker error.
+            if (moduleName != null && moduleName.startsWith("[export]wasmos:host/")) {
+                ivb.addFunction(
+                        new ImportFunction(
+                                moduleName, fi.name(), ft, witScaffoldStub(moduleName, fi.name())));
+                continue;
+            }
+            // Any other non-env module import surfaces as a link failure
+            // (same behaviour as before ADR-008), so a genuinely-broken
+            // build does not silently boot.
         }
 
         this.guest = Instance.builder(module).withImportValues(ivb.build()).build();
@@ -811,6 +880,33 @@ public final class WasmcmRuntimeGuestLoader {
         return (Instance inst, long... args) -> {
             throw new WasmEngineException(
                     "wasmcm-runtime-guest reached unimplemented host import env." + name);
+        };
+    }
+
+    /**
+     * Trap-on-call stub for a wit-bindgen scaffold import from
+     * {@code [export]wasmos:host/*}. Reaching one of these on the raw-extern
+     * path means someone drove the guest through its WIT resource
+     * constructor — which the raw-extern path does not use — and the
+     * scaffold's canonical-ABI resource-table helper fired. Surface a clean
+     * diagnostic naming the specific import so the miswiring is obvious.
+     *
+     * <p>ADR-008 §Consequences on the raw-extern surface: unchanged.
+     * These stubs only exist to make the module link when it carries the
+     * additive wit-bindgen scaffold exports; they are never called on the
+     * raw-extern path in practice.</p>
+     */
+    private WasmFunctionHandle witScaffoldStub(String module, String name) {
+        return (Instance inst, long... args) -> {
+            throw new WasmEngineException(
+                    "wasmcm-runtime-guest reached wit-bindgen scaffold import "
+                            + module + "." + name
+                            + " via the raw-extern loader path — this loader does not "
+                            + "drive the wasmos:host/embedder-api WIT resource "
+                            + "constructors. Use the WIT-native path (componentized "
+                            + "blob loaded through webassembly4j's Component surface, "
+                            + "e.g. wasmtime4j-provider) if you want the WIT export "
+                            + "wire.");
         };
     }
 
