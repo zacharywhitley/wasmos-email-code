@@ -4,14 +4,16 @@
 //! This module is the ADR-008 §Migration replacement for Task 31's
 //! 1,607-LOC hand-rolled binding layer. Per ADR-006 the shape is:
 //!
-//! * `wasmtime::component::bindgen!` consumes
-//!   [`crates/wasmcm-runtime-guest/wit/embedder.wit`](../../../crates/wasmcm-runtime-guest/wit/embedder.wit)
-//!   — the runtime-guest's wit-bindgen-shape variant of the world, which
-//!   wraps the resources in `interface embedder-api` — and emits
-//!   host-role bindings for the exported resources plus a linker-add
-//!   trait for the imported `embedder-callbacks` interface. See
-//!   §"Shape mismatch" below for why the canonical
-//!   `wit/wasmos-host/embedder.wit` is not consumable here.
+//! * `wasmtime::component::bindgen!` consumes the canonical shared
+//!   [`wit/wasmos-host/embedder.wit`](../../../wit/wasmos-host/embedder.wit)
+//!   and emits host-role bindings for the exported resources plus a
+//!   linker-add trait for the imported `embedder-callbacks` interface.
+//!   Historical note: an interim scaffold pointed at a runtime-guest
+//!   local WIT copy while the framework-level WIT still hoisted
+//!   resources to the world level; that hoist was reverted 2026-07-24
+//!   (interface `embedder-api` wraps the resources again) so both this
+//!   lane and the runtime-guest now consume the same file. See
+//!   §"Shape reconciliation" below for the receipt.
 //! * [`wasmos_start`] is the ~150-LOC native shim ADR-006 calls out —
 //!   creates an engine, loads a componentized `wasmcm_runtime_guest`
 //!   blob via `wasmtime::component::Component`, wires the
@@ -29,29 +31,22 @@
 //! [`wasmos_start`] returns a coded skip-friendly [`Error`] and the
 //! sandwich test at `hosts/rust-cm/tests/sandwich.rs` skips.
 //!
-//! # Shape mismatch — canonical WIT vs. bindgen-consumable WIT
+//! # Shape reconciliation — hoist reverted 2026-07-24
 //!
-//! `wit/wasmos-host/embedder.wit` uses **hoisted world resources**
-//! (`world embedder { resource host-provider { ... } resource
-//! runtime-instance { ... } import embedder-callbacks; }`). ADR-006
-//! §Shape chose this to keep JVM bindgen's output free of a dead-weight
-//! wrapper interface. `wasmtime::component::bindgen!` on that shape
-//! treats the resources as world-level **imports** (traits
-//! `HostHostProvider` / `HostRuntimeInstance` the host would
-//! *implement*), not exports the host *consumes* — see
-//! `expand`ed output on wasmtime 47.0.2:
-//!   `pub trait EmbedderImports: HostHostProvider + HostRuntimeInstance {}`
-//! This mirrors wit-bindgen 0.36's guest-role behavior recorded in
-//! `crates/wasmcm-runtime-guest/wit/embedder.wit` head comment. The
-//! runtime-guest sidesteps it by wrapping the resources in
-//! `interface embedder-api` and exporting the interface. This module
-//! consumes the runtime-guest's wit file for the same reason.
-//!
-//! The receipt is: **the canonical `wit/wasmos-host/embedder.wit`
-//! needs the `embedder-api` wrapper** — the "no dead-weight wrapper"
-//! choice does not survive contact with either bindgen. Reconciling
-//! is out of scope here (it triggers a coordinated JVM-lane regen)
-//! but tracked in the guest wit file's `TODO(ADR-008 follow-on)`.
+//! An earlier draft of `wit/wasmos-host/embedder.wit` (commit `bd81b01`)
+//! hoisted the two resources onto `world embedder` directly, chasing a
+//! webassembly4j-bindgen output that had rendered the wrapping
+//! `interface embedder-api` as a dead-weight carrier class. Both
+//! `wasmtime::component::bindgen!` here (Task 39) and `wit-bindgen 0.36`
+//! on the guest side (Task 36) — and independently `wit-js-bindgen` on
+//! the Node lane (Task 40) — treat world-level resources as world-level
+//! **imports the host implements** (e.g. wasmtime 47.0.2 emits
+//! `pub trait EmbedderImports: HostHostProvider + HostRuntimeInstance {}`),
+//! not exports the host consumes. Three independent codegen paths
+//! converging on the same reading made the hoist untenable; it was
+//! reverted 2026-07-24 and resources are back inside
+//! `interface embedder-api`. This bindgen now consumes the shared WIT
+//! directly.
 //!
 //! # Additional caveat
 //! **Runtime-instance methods are guest-side stubs.** Task 36's
@@ -84,15 +79,11 @@ use wasmtime::{Engine, Store};
 pub mod bindings {
     wasmtime::component::bindgen!({
         world: "embedder",
-        // Point at the runtime-guest's own WIT — the canonical
-        // `wit/wasmos-host/embedder.wit` uses hoisted-world resources
-        // which wasmtime bindgen treats as world-level *imports* the
-        // host would implement, not exports the host consumes. The
-        // runtime-guest's WIT wraps them in `interface embedder-api`
-        // which is the shape that generates usable host bindings.
-        // Both WITs describe the same wire; see the module header
-        // §"Shape mismatch" for the reconciliation TODO.
-        path: "../../crates/wasmcm-runtime-guest/wit",
+        // The canonical shared WIT — resources live inside
+        // `interface embedder-api` again after the 2026-07-24 hoist
+        // revert (see the module header §"Shape reconciliation"). The
+        // guest-role runtime-guest bindgen now consumes the same file.
+        path: "../../wit/wasmos-host",
         // Keep the generated `Error` distinct from `wasmtime::Error` by
         // routing the import trait's fallible return through
         // `Result<T, String>` verbatim — the WIT declares the

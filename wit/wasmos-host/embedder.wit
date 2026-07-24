@@ -9,11 +9,19 @@
 // this world.
 //
 // Shape:
-//   - The `world embedder` hoists types and resources directly, so
-//     generated bindings expose them as top-level classes/records
-//     without an empty carrier interface (initial v0.1.0 draft had
-//     an `embedder-api` wrapper; hoisted after webassembly4j-bindgen's
-//     first output revealed the wrapper was dead weight).
+//   - Resources and their supporting types live inside
+//     `interface embedder-api`, which the world exports. An earlier
+//     draft (commit bd81b01, 2026-07-23) hoisted them directly onto
+//     `world embedder` after webassembly4j-bindgen 2.0's first output
+//     revealed the wrapper generated an empty carrier class. That
+//     hoist was reverted 2026-07-24 (see ADR-006 §Landed status
+//     note): both `wit-bindgen 0.36` (Rust guest-role codegen for the
+//     runtime-guest itself) and `wasmtime::component::bindgen!` +
+//     `wit-js-bindgen` (embedder-consumer role on the Rust CLI and
+//     Node lanes) treat world-level resources as world-level
+//     *imports the host implements*, not as guest exports the
+//     embedder consumes. The interface wrapper is what all three
+//     codegen paths agree describes an exported resource surface.
 //   - `embedder-callbacks` stays as an interface — it's imported
 //     (the host implements it) and interface-per-import is the
 //     conventional shape.
@@ -65,7 +73,7 @@ interface embedder-callbacks {
     read-random: func(len: u32) -> list<u8>;
 }
 
-world embedder {
+interface embedder-api {
     // -----------------------------------------------------------------
     // Errors.
     //
@@ -196,6 +204,9 @@ world embedder {
         // qualified names + generational handles.
         verify-world: func(expected-wit: string) -> result<_, error>;
     }
+}
 
+world embedder {
+    export embedder-api;
     import embedder-callbacks;
 }

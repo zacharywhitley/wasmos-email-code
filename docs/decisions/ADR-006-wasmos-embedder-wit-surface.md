@@ -1,8 +1,10 @@
 # ADR-006 — `wasmos:host/embedder` WIT Surface
 
 - Status: **Proposed** (architectural framework) — **JVM lane
-  proof-of-shape landed 2026-07-23 with webassembly4j-bindgen 2.0**
-- Date: 2026-07-23
+  proof-of-shape landed 2026-07-23 with webassembly4j-bindgen 2.0;
+  world-level resource hoist reverted 2026-07-24 after Rust and Node
+  lanes independently discovered it broke consumer-role bindgen**
+- Date: 2026-07-23 (revised 2026-07-24)
 - Depends on: [ADR-001](ADR-001-portable-component-runtime.md),
   [ADR-002](ADR-002-core-engine-boundary.md),
   [ADR-003](ADR-003-component-ir.md)
@@ -337,3 +339,48 @@ Consequences for the tree:
 The Rust CLI / Node / Python bindgen tools remain future work; the
 Java lane proves the shape (registry + SPI + generated dispatch) that
 they'll each mirror in their language idiom.
+
+**2026-07-24 — world-level resource hoist reverted.** Commit `bd81b01`
+had lifted `host-provider` / `runtime-instance` and the supporting
+`error-code` / `error` / `import-satisfaction` types out of
+`interface embedder-api` and onto `world embedder` directly, on the
+strength of webassembly4j-bindgen 2.0's Task 16 output where the
+wrapper generated a dead-weight `EmbedderApi` carrier class. Two
+follow-on lanes hit the same wall from the opposite side:
+
+- **Task 39 (Rust CLI, `hosts/rust-cm/src/embedder.rs`, commit
+  `0615217`).** `wasmtime::component::bindgen!` on wasmtime 47.0.2
+  emits `pub trait EmbedderImports: HostHostProvider +
+  HostRuntimeInstance {}` when it sees world-level resources — i.e.
+  it interprets them as imports the host implements, not exports the
+  host consumes. The interim workaround was a runtime-guest-local
+  `wit/embedder.wit` variant that wrapped the resources in
+  `interface embedder-api` so the host lane could bind through the
+  wrapper interface's exported-resource shape.
+- **Task 40 (Node lane, `wit-js-bindgen`, commit `b408131`).**
+  Independent confirmation on the JS embedder-consumer path — same
+  world-vs-interface split, same misdiagnosis of the surface as
+  imports.
+- **Task 36 (runtime-guest, `wit_bindings.rs`).** `wit-bindgen 0.36`
+  guest-role code refuses to emit `Guest*` traits for hoisted-world
+  resource exports for the same structural reason.
+
+Three independent codegen paths converging on the same reading —
+world-level resources are imports the host implements, not exports —
+made the "no dead-weight wrapper" argument untenable. The revert
+(2026-07-24) puts the two resources and their supporting types back
+inside `interface embedder-api`; `world embedder` becomes
+`export embedder-api; import embedder-callbacks;`. The runtime-guest's
+local WIT copy is deleted and `wit_bindgen::generate!` now consumes
+the shared `wit/wasmos-host/` directory alongside the Rust CLI's
+`wasmtime::component::bindgen!` and the Node lane's `wit-js-bindgen`.
+The JVM lane's generated `EmbedderApi` wrapper class stays — the
+"dead weight" was cheaper than divergent codegen surfaces across
+three lanes.
+
+The ADR body above (§Decision, especially the `interface embedder-api
+{ ... }` example) already reflects the wrapper shape; treat commit
+`bd81b01`'s hoist as a two-week detour, not a milestone. The shape
+guidance for future embedder additions: keep exported resources
+inside `interface`s. Hoisting is a footgun that only one codegen
+tool (webassembly4j-bindgen 2.0's initial output) was tolerant of.

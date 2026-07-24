@@ -235,8 +235,17 @@ fn component_blob_is_deterministic() {
 /// Task 37 (this landing) is additive to the WIT surface and the
 /// adapter — no changes to guest source code — so the SHA must not
 /// move.
+///
+/// 2026-07-24 update: the world-level resource hoist reverted (ADR-006
+/// §Landed 2026-07-24). The runtime-guest now consumes the shared
+/// `wit/wasmos-host/embedder.wit` where resources live inside
+/// `interface embedder-api`. wit-bindgen emits mangled export names
+/// `wasmos:host/embedder-api@0.1.0#...` (was
+/// `wasmos:host/embedder@0.1.0#...` under the hoist), so the guest
+/// blob SHA moves to reflect the shape change. Value updated;
+/// determinism receipt (two clean builds → same SHA) captured 2026-07-24.
 const EXPECTED_TASK36_SHA: &str =
-    "5c2c25d522104687eaf78f770a54f3176a9e3c4e5ca6947fd62805d914cc6050";
+    "2a32c528ad9d7e631173059104edb64903ea0c533bc4ac435d2946143c0bab69";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

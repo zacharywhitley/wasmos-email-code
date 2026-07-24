@@ -4,12 +4,27 @@
 //!
 //! # What this module is
 //!
-//! `wit_bindgen::generate!` consumes
-//! [`../wit/embedder.wit`](../../wit/embedder.wit) and emits guest-role
-//! `Guest` / `GuestHostProvider` / `GuestRuntimeInstance` traits. This
-//! module implements those traits for a marker type
-//! [`Component`], threading each call into the same `RuntimeState`
-//! machinery the raw externs in [`crate::exports`] already drive.
+//! `wit_bindgen::generate!` consumes the shared workspace-level
+//! [`wit/wasmos-host/embedder.wit`](../../../../wit/wasmos-host/embedder.wit)
+//! (the single source of truth for the `wasmos:host/embedder@0.1.0`
+//! world, per ADR-006) and emits guest-role `Guest` / `GuestHostProvider`
+//! / `GuestRuntimeInstance` traits. This module implements those traits
+//! for a marker type [`Component`], threading each call into the same
+//! `RuntimeState` machinery the raw externs in [`crate::exports`] already
+//! drive.
+//!
+//! # Shared WIT (2026-07-24)
+//!
+//! An earlier scaffold shipped a local `wit/embedder.wit` inside this
+//! crate because commit `bd81b01` had hoisted the resources onto
+//! `world embedder` and `wit-bindgen 0.36` refused to emit guest exports
+//! for hoisted-world resources. Task 39 (Rust CLI, wasmtime::component)
+//! and Task 40 (Node lane, wit-js-bindgen) both independently confirmed
+//! the same behaviour — hoisted-world resources read as world-level
+//! *imports the host implements*, not exports the embedder consumes. The
+//! hoist was reverted 2026-07-24; resources live inside
+//! `interface embedder-api` again, and this crate consumes the shared
+//! WIT directly so any future evolution stays single-sourced.
 //!
 //! # ADR-008 scaffold status (M8 → M9 transition)
 //!
@@ -77,7 +92,7 @@
 #[cfg(target_arch = "wasm32")]
 wit_bindgen::generate!({
     world: "embedder",
-    path: "wit",
+    path: "../../wit/wasmos-host",
     std_feature,
 });
 
