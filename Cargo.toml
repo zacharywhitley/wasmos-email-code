@@ -13,9 +13,11 @@ members = [
     "crates/wasmcm-runtime-guest",
     "crates/wasmcm-host-api",
     "crates/wasmcm-cli",
+    "crates/wasmcm-tools-core",
     "crates/wasmcm-transpile",
     "hosts/rust",
     "hosts/rust-cm",
+    "hosts/wasmcm-tools-guest",
     "adapters/mock",
     "adapters/wasmtime-core",
     "tests/differential",
@@ -45,6 +47,7 @@ wasmcm-adapter-gen = { path = "crates/wasmcm-adapter-gen", version = "0.0.1" }
 wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
 wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1" }
 wasmcm-host-api  = { path = "crates/wasmcm-host-api",  version = "0.0.1" }
+wasmcm-tools-core = { path = "crates/wasmcm-tools-core", version = "0.0.1" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
