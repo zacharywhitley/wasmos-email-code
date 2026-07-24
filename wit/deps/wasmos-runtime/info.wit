@@ -94,5 +94,65 @@ interface info {
     /// Fast lookup for a single feature. Equivalent to
     /// `get-info().features.contains(feature)` but avoids the
     /// round-trip cost when the caller only cares about one flag.
+    ///
+    /// Under ADR 0001 "Capability-resolved assembly of components"
+    /// (section "Layer 2 — Feature/Capability Model" and
+    /// "Consequences"), this is now precisely shorthand for
+    /// `available(feature)` — the "can a resolver-bound provider
+    /// supply this?" axis. `get-info().features` is equivalent to
+    /// iterating every known feature and collecting the ones for
+    /// which `available` returns `true`. Kept unchanged for
+    /// backwards compatibility.
     supports: func(feature: string) -> bool;
+
+    /// Does the underlying engine natively support `feature`?
+    ///
+    /// Answers ADR 0001's "native" axis (section "Layer 2 —
+    /// Feature/Capability Model"). `true` means no polyfill is
+    /// required to satisfy the capability — the raw engine offers
+    /// it directly. A polyfill provider may still be selected for
+    /// other reasons (e.g. `adapter-wasm-cm` layered over
+    /// `adapter-wasmtime` for consistency across a deployment), but
+    /// the native path exists.
+    ///
+    /// Names come from the same standard-names table above. Unknown
+    /// names return `false`. Backends MUST return the same value
+    /// across calls within a single process lifetime.
+    native: func(feature: string) -> bool;
+
+    /// Can a resolver-bound provider supply `feature`, possibly via
+    /// polyfill?
+    ///
+    /// Answers ADR 0001's "available" axis. `available` is a
+    /// superset of `native`: on a workerd isolate,
+    /// `native("component-model")` is `false` but
+    /// `available("component-model")` is `true` because
+    /// `adapter-wasm-cm` sits above `adapter-js` and satisfies the
+    /// interface portably.
+    ///
+    /// `supports(feature)` and `available(feature)` return the same
+    /// value for every `feature`. Unknown names return `false`.
+    /// Backends MUST return the same value across calls within a
+    /// single process lifetime.
+    available: func(feature: string) -> bool;
+
+    /// Which specific provider was bound to satisfy `feature`?
+    ///
+    /// Answers ADR 0001's "provider" axis. Returns a stable
+    /// provider name (e.g. `"adapter-wasmtime"`,
+    /// `"adapter-wasm-cm"`, `"wasmos-host-js"`,
+    /// `"wasi-polyfill"`) when the resolver has bound a provider
+    /// for `feature`. Returns `none` when `available(feature)` is
+    /// `false` OR when the resolver has not yet run (a legitimate
+    /// state during Layer 1 bootstrap output before Layer 3
+    /// executes).
+    ///
+    /// Diagnostic-facing accessor: subsystems above the resolver
+    /// MUST NOT branch on the returned provider name (hard rule
+    /// #1, "no `if capabilities.has(X)` in services or workloads"
+    /// — the same discipline applies to provider identity). This
+    /// exists so operators, `wasmosctl`, and error reports can
+    /// name what actually got wired without every layer probing
+    /// for it.
+    provider: func(feature: string) -> option<string>;
 }
