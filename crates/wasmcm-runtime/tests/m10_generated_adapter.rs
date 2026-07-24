@@ -145,11 +145,17 @@ fn disabled_policy_bypasses_generator_and_preserves_results() {
     assert_eq!(out, vec![ComponentValue::U32(5)]);
 }
 
-/// Call-time counters: with a compiled adapter present,
-/// `adapter_available_call_count` AND `adapter_used_count` bump on
-/// every `call_export`. The M10 R1 follow-through wired the target
-/// import through [`wasmcm_host_api::ExternBinding::CoreFunc`], so
-/// every eligible call now dispatches through the compiled adapter.
+/// Call-time counters: with a compiled adapter AND a marshal plan
+/// present (the R3 default), `adapter_available_call_count` bumps
+/// per call — but the plan short-circuits past the adapter frame, so
+/// [`RuntimeInstance::adapter_bypassed_by_plan_count`] carries the
+/// traffic instead of `adapter_used_count`. See ADR-007 §Consequences.
+///
+/// The two-counter split preserves observability: memory-mode
+/// fallback (no plan, adapter used) still bumps `adapter_used_count`;
+/// R3-covered arms (plan present, adapter skipped) bump
+/// `adapter_bypassed_by_plan_count`. Their sum equals
+/// `adapter_available_call_count`.
 #[test]
 fn call_export_bumps_available_and_used_counters() {
     let bytes = load("01-scalar");
@@ -172,11 +178,19 @@ fn call_export_bumps_available_and_used_counters() {
         assert_eq!(out, vec![ComponentValue::U32(i * 2)]);
     }
     assert_eq!(inst.adapter_available_call_count(), 5);
+    // R3: plan is present for the scalar `add` signature, so the
+    // adapter frame is bypassed. `adapter_used_count` stays zero;
+    // `adapter_bypassed_by_plan_count` carries the traffic.
+    assert_eq!(inst.adapter_used_count(), 0);
     assert_eq!(
-        inst.adapter_used_count(),
+        inst.adapter_bypassed_by_plan_count(),
         5,
-        "every call to an export with a compiled adapter must dispatch \
-         through the adapter now that the import wiring landed",
+        "every scalar call must have the plan short-circuit the adapter",
+    );
+    assert_eq!(
+        inst.adapter_used_count() + inst.adapter_bypassed_by_plan_count(),
+        inst.adapter_available_call_count(),
+        "used + bypassed must equal available (invariant per ADR-007)",
     );
 }
 
@@ -279,11 +293,17 @@ fn aggregate_call_dispatches_through_generated_adapter() {
             .call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags))
             .expect("set-perm");
     }
+    // R3: the R3 plan handles this shape end-to-end and the adapter
+    // frame is bypassed. Assert on the sum invariant so the test
+    // pins the "adapter path or plan path" contract without caring
+    // which side the traffic took.
     assert!(
-        inst.adapter_used_count() >= 4,
-        "each aggregate call must dispatch through the compiled adapter — \
-         got adapter_used_count={}",
+        inst.adapter_used_count() + inst.adapter_bypassed_by_plan_count() >= 4,
+        "each aggregate call must be accounted for on either the adapter \
+         path (adapter_used_count) or the R3 plan-bypass path \
+         (adapter_bypassed_by_plan_count) — got used={} bypassed={}",
         inst.adapter_used_count(),
+        inst.adapter_bypassed_by_plan_count(),
     );
 }
 
@@ -323,6 +343,141 @@ fn memory_mode_call_falls_back_to_interpreter() {
         0,
         "memory-mode call must not report adapter dispatch",
     );
+}
+
+// -----------------------------------------------------------------------------
+// M10 R3 (ADR-007) parity tests — the precompiled marshal plan MUST
+// produce byte-identical results to the interpreter path for every
+// arm it covers (scalar / record / tuple / enum / flags / own /
+// borrow). If the plan drifts from the interpreter, callers see the
+// drift instead of the compiler catching it — pin it here.
+// -----------------------------------------------------------------------------
+
+/// R3 parity — aggregate flags. The plan's Flags-arm packing logic
+/// (`Vec<String>` -> i32 bits by declared label order) MUST match the
+/// interpreter's `flat_lower_flags` output; otherwise the compiled
+/// core func would see a different i32 discriminant than the
+/// interpreter would have produced.
+#[test]
+fn r3_plan_and_interpreter_agree_on_flags() {
+    let bytes = load("09-flags-enum");
+    let flags_arg = ComponentValue::Flags(vec!["read".to_string(), "exec".to_string()]);
+
+    let baseline = {
+        let engine = WasmtimeCoreEngine::new().expect("engine");
+        let mut rt = Runtime::new(engine);
+        rt.set_adapter_policy(AdapterPolicy::Disabled);
+        let mut inst = rt
+            .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+            .expect("instantiate");
+        inst.call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags_arg))
+            .expect("interpreter set-perm")
+    };
+    let with_plan = {
+        let engine = WasmtimeCoreEngine::new().expect("engine");
+        let mut rt = Runtime::new(engine);
+        let mut inst = rt
+            .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+            .expect("instantiate");
+        assert!(inst.adapter_generated_count() >= 1);
+        let out = inst
+            .call_export(rt.engine_mut(), "set-perm", std::slice::from_ref(&flags_arg))
+            .expect("plan set-perm");
+        // R3 sanity: this call must have flowed through the plan-
+        // bypass path, not through the compiled-adapter frame.
+        assert!(inst.adapter_bypassed_by_plan_count() >= 1);
+        assert_eq!(inst.adapter_used_count(), 0);
+        out
+    };
+    assert_eq!(baseline, with_plan);
+}
+
+/// R3 parity — aggregate enum. The plan's Enum-arm indexing logic
+/// (`String case` -> i32 discriminant by declared case-list order)
+/// MUST match the interpreter's `flat_lower_enum` output.
+#[test]
+fn r3_plan_and_interpreter_agree_on_enum() {
+    let bytes = load("09-flags-enum");
+    let enum_arg = ComponentValue::Enum {
+        case: "green".into(),
+        case_index: 1,
+    };
+    let baseline = {
+        let engine = WasmtimeCoreEngine::new().expect("engine");
+        let mut rt = Runtime::new(engine);
+        rt.set_adapter_policy(AdapterPolicy::Disabled);
+        let mut inst = rt
+            .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+            .expect("instantiate");
+        inst.call_export(rt.engine_mut(), "set-color", std::slice::from_ref(&enum_arg))
+            .expect("interpreter set-color")
+    };
+    let with_plan = {
+        let engine = WasmtimeCoreEngine::new().expect("engine");
+        let mut rt = Runtime::new(engine);
+        let mut inst = rt
+            .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+            .expect("instantiate");
+        inst.call_export(rt.engine_mut(), "set-color", std::slice::from_ref(&enum_arg))
+            .expect("plan set-color")
+    };
+    assert_eq!(baseline, with_plan);
+}
+
+/// R3 parity — own<T> lift path. The plan's `Own` arm mints a
+/// handle via [`crate::marshal::ResourceCtx::new_own_pub`] using the
+/// same table the interpreter's `lift_flat_value` reaches for. The
+/// two paths must produce the same "Own" arm shape for the
+/// constructor of 12-counter-resource.
+#[test]
+fn r3_plan_and_interpreter_agree_on_own_lift() {
+    let bytes = load("12-counter-resource");
+    for policy in [AdapterPolicy::Disabled, AdapterPolicy::AutoCompile] {
+        let engine = WasmtimeCoreEngine::new().expect("engine");
+        let mut rt = Runtime::new(engine);
+        rt.set_adapter_policy(policy);
+        let mut inst = rt
+            .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+            .expect("instantiate");
+        let out = inst
+            .call_export(
+                rt.engine_mut(),
+                "[constructor]counter",
+                &[ComponentValue::U32(5)],
+            )
+            .expect("ctor");
+        assert_eq!(out.len(), 1);
+        assert!(matches!(&out[0], ComponentValue::Own(_)));
+    }
+}
+
+/// R3 plan-off toggle: disabling the plan via
+/// [`Runtime::set_marshal_plan_enabled(false)`] must revert to the
+/// R2 wire — adapter still compiled, adapter still on the call path,
+/// no plan-bypass. Used by the bench harness to isolate the plan's
+/// contribution from the compiled-adapter wire's contribution.
+#[test]
+fn r3_plan_off_reverts_to_r2_wire() {
+    let bytes = load("01-scalar");
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+    rt.set_marshal_plan_enabled(false);
+    assert!(!rt.marshal_plan_enabled());
+    let mut inst = rt
+        .instantiate(std::sync::Arc::new(parse(&bytes).expect("parse")))
+        .expect("instantiate");
+    assert_eq!(inst.adapter_generated_count(), 1);
+    let out = inst
+        .call_export(
+            rt.engine_mut(),
+            "add",
+            &[ComponentValue::U32(1), ComponentValue::U32(2)],
+        )
+        .expect("add");
+    assert_eq!(out, vec![ComponentValue::U32(3)]);
+    // R2 wire: adapter frame on the call path, plan-bypass stays zero.
+    assert_eq!(inst.adapter_used_count(), 1);
+    assert_eq!(inst.adapter_bypassed_by_plan_count(), 0);
 }
 
 /// The 06-record fixture's `translate` export spills its result to

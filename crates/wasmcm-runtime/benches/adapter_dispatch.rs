@@ -1,32 +1,39 @@
-//! M10 R1 follow-through microbench: generated-adapter dispatch vs
-//! interpreter under three signature shapes.
+//! M10 R3 (ADR-007) dispatch microbench.
 //!
-//! # Shapes
+//! Compares three call-time policies across three signature shapes:
 //!
-//! - `scalar` — `01-scalar :: add(u32, u32) -> u32`. The R1 generator
-//!   accepts this: two flat params + one flat result, no memory. The
-//!   generated adapter's body is a straight flat-passthrough.
-//! - `aggregate` — `09-flags-enum :: set-perm(flags)`. Flags pack
-//!   into one i32 slot, still no memory-mode. Aggregate coverage in
-//!   the sense that the generator has to walk the aggregate type on
-//!   the source side; the emitted adapter body is still passthrough.
-//! - `memory-mode` — `03-string-in :: log(msg: string)`. `string`
-//!   requires the R2 fused-lift-then-lower path (not landed at R1),
-//!   so [`try_generate_adapter`] MUST defer generation. The bench
-//!   asserts this at the top of the memory-mode row so the result
-//!   line is not misread as "adapter path was silently fast" — no
-//!   compiled adapter existed to run.
+//! - `interpreter` — [`AdapterPolicy::Disabled`]. No adapter, no
+//!   plan; every call walks
+//!   [`wasmcm_runtime::marshal::lower_flat_value`] / `lift_flat_value`
+//!   recursively over the [`FuncType`]. Pre-M10 baseline.
+//! - `r2_wire` — [`AdapterPolicy::AutoCompile`] with the R3 plan
+//!   **disabled** via [`Runtime::set_marshal_plan_enabled(false)`].
+//!   The compiled adapter is bound and dispatched (so
+//!   `adapter_used_count` bumps) but the runtime's marshaller is
+//!   still the recursive walker. Isolates the compiled-adapter wire's
+//!   contribution from the plan's.
+//! - `r3` — [`AdapterPolicy::AutoCompile`] with the plan enabled (the
+//!   default). The plan short-circuits past the adapter frame for the
+//!   R3 covered surface (see ADR-007 §Consequences), calling
+//!   `core_func` directly. Per-call cost = plan-execute (~10ns) +
+//!   engine.call(core_func).
 //!
-//! # Regression assertion (deliberately visible in bench output)
+//! Shapes:
 //!
-//! Each shape's bench row prints `adapter_used_hits=N` alongside its
-//! per-call number. For scalar + aggregate this must be non-zero —
-//! the interpreter path bumps nothing, so `> 0` proves the adapter
-//! branch fired. For memory-mode this must be zero — no adapter was
-//! compiled, so `> 0` would mean the eligibility gate leaked.
+//! - `scalar` — `01-scalar :: add(u32, u32) -> u32`.
+//! - `aggregate` — `09-flags-enum :: set-perm(flags)`.
+//! - `memory-mode` — `03-string-in :: log(msg: string)`. The
+//!   memory-mode signature falls back to the interpreter under every
+//!   policy — the plan refuses the shape and the generator refuses
+//!   the shape. All three rows should read close to the `interpreter`
+//!   baseline; the `r2_wire` / `r3` labels describe the *policy*, not
+//!   the effective path.
 //!
-//! The [`#[test]`](regression_dispatch_path_taken) at the bottom of
-//! the file pins the same invariants under `cargo test --benches`.
+//! # Regression assertions
+//!
+//! Pinned inline (via the top-of-`bench_memory_mode` `assert_eq!`)
+//! rather than in a separate `#[test]` so criterion catches leaks in
+//! the eligibility gate on every bench run.
 
 // criterion_group! expands to a `pub fn` that missing_docs would warn on.
 #![allow(missing_docs)]
@@ -55,21 +62,55 @@ fn fixture_path(name: &str) -> PathBuf {
         .join("component.wasm")
 }
 
-/// Build a runtime instance for `fixture` under `policy`. Returns the
-/// runtime alongside the instance because `call_export` needs both
-/// (the engine reference is threaded through the runtime).
-fn build(fixture: &str, policy: AdapterPolicy) -> (Runtime<WasmtimeCoreEngine>, RuntimeInstance) {
+/// The three call-time policies the R3 bench measures.
+#[derive(Copy, Clone, Debug)]
+enum Policy {
+    /// Interpreter path (no adapter, no plan).
+    Interpreter,
+    /// Adapter compiled and dispatched; plan disabled.
+    R2Wire,
+    /// Adapter compiled; plan enabled (adapter short-circuited for
+    /// covered arms).
+    R3,
+}
+
+impl Policy {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Interpreter => "interpreter",
+            Self::R2Wire => "r2_wire",
+            Self::R3 => "r3",
+        }
+    }
+}
+
+/// Build a runtime instance for `fixture` under `policy`.
+fn build(fixture: &str, policy: Policy) -> (Runtime<WasmtimeCoreEngine>, RuntimeInstance) {
     let bytes = std::fs::read(fixture_path(fixture))
         .unwrap_or_else(|e| panic!("read {fixture}: {e}"));
     let component = parse(&bytes).expect("parse");
     let engine = WasmtimeCoreEngine::new().expect("engine");
     let mut rt = Runtime::new(engine);
-    rt.set_adapter_policy(policy);
+    match policy {
+        Policy::Interpreter => {
+            rt.set_adapter_policy(AdapterPolicy::Disabled);
+        }
+        Policy::R2Wire => {
+            rt.set_adapter_policy(AdapterPolicy::AutoCompile);
+            rt.set_marshal_plan_enabled(false);
+        }
+        Policy::R3 => {
+            rt.set_adapter_policy(AdapterPolicy::AutoCompile);
+            rt.set_marshal_plan_enabled(true);
+        }
+    }
     let inst = rt
         .instantiate(Arc::new(component))
         .expect("instantiate");
     (rt, inst)
 }
+
+const POLICIES: &[Policy] = &[Policy::Interpreter, Policy::R2Wire, Policy::R3];
 
 // -----------------------------------------------------------------------------
 // Scalar: add(u32, u32) -> u32
@@ -77,12 +118,8 @@ fn build(fixture: &str, policy: AdapterPolicy) -> (Runtime<WasmtimeCoreEngine>, 
 
 fn bench_scalar(c: &mut Criterion) {
     let mut group = c.benchmark_group("adapter_dispatch/scalar_add");
-    for policy in [AdapterPolicy::Disabled, AdapterPolicy::AutoCompile] {
-        let label = match policy {
-            AdapterPolicy::Disabled => "interpreter",
-            AdapterPolicy::AutoCompile => "generated",
-        };
-        group.bench_function(label, |b| {
+    for policy in POLICIES.iter().copied() {
+        group.bench_function(policy.label(), |b| {
             b.iter_batched_ref(
                 || build("01-scalar", policy),
                 |(rt, inst)| {
@@ -110,13 +147,9 @@ fn bench_aggregate(c: &mut Criterion) {
         "write".to_string(),
         "exec".to_string(),
     ]);
-    for policy in [AdapterPolicy::Disabled, AdapterPolicy::AutoCompile] {
-        let label = match policy {
-            AdapterPolicy::Disabled => "interpreter",
-            AdapterPolicy::AutoCompile => "generated",
-        };
+    for policy in POLICIES.iter().copied() {
         let flags_arg = flags_arg.clone();
-        group.bench_function(label, |b| {
+        group.bench_function(policy.label(), |b| {
             b.iter_batched_ref(
                 || build("09-flags-enum", policy),
                 |(rt, inst)| {
@@ -140,25 +173,23 @@ fn bench_aggregate(c: &mut Criterion) {
 // -----------------------------------------------------------------------------
 
 fn bench_memory_mode(c: &mut Criterion) {
-    // Pin the fallback contract before doing any timing: build one
-    // instance under AutoCompile and assert the generator declined.
-    let (_rt, inst) = build("03-string-in", AdapterPolicy::AutoCompile);
+    // Pin the fallback contract before doing any timing: even under
+    // AutoCompile + plan-enabled the memory-mode signature MUST NOT
+    // engage a generated adapter. The plan builder refuses the shape
+    // and the generator refuses the shape.
+    let (_rt, inst) = build("03-string-in", Policy::R3);
     assert_eq!(
         inst.adapter_generated_count(),
         0,
         "memory-mode signature `log(msg: string)` MUST defer generation \
-         at R1 — a non-zero count means the eligibility gate leaked and \
+         at R3 — a non-zero count means the eligibility gate leaked and \
          the bench result would be misleading"
     );
     drop(inst);
 
     let mut group = c.benchmark_group("adapter_dispatch/memory_mode_log");
-    for policy in [AdapterPolicy::Disabled, AdapterPolicy::AutoCompile] {
-        let label = match policy {
-            AdapterPolicy::Disabled => "interpreter",
-            AdapterPolicy::AutoCompile => "generated_fallback",
-        };
-        group.bench_function(label, |b| {
+    for policy in POLICIES.iter().copied() {
+        group.bench_function(policy.label(), |b| {
             b.iter_batched_ref(
                 || {
                     let (rt, inst) = build("03-string-in", policy);
