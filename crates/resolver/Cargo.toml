@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-resolver"
+version = "0.1.0"
+edition = "2021"
+description = "ADR 0001 Layer 3 — capability-driven provider resolver. Pure algorithm crate plus a build-time CLI. Consumes a CapabilitySet plus a bundle of static provider manifests and emits a resolved interface → provider binding. The same algorithm runs at build time (preferred, via the wasmos-resolve binary) and at boot time (linked into wasmos-runtime as a library). No engine dependency."
+license = "MIT OR Apache-2.0"
+
+[lib]
+# Default rlib is fine — this is a pure-algorithm crate meant to be
+# linked by wasmos-runtime (boot-time path) and by the resolve binary
+# below (build-time path). No dynamic linking use case exists yet.
+
+[[bin]]
+name = "wasmos-resolve"
+path = "src/bin/resolve.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
