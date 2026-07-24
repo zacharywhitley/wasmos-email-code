@@ -214,29 +214,26 @@ another layer needs a fact about capabilities, it asks the resolver
 a scoped question, or (better) depends on an interface whose
 provider was already selected.
 
-**Two entry points, one resolver crate.** The resolver runs in two
-modes, both against the same `provider-manifest` WIT surface (see
-Layer 4 below):
+**Two entry points, one resolver crate, one static input format.**
+Both modes parse the same `wasmos-provider-manifest` bytes from
+whichever carrier the adapter ships them in (see Layer 4 below).
+Neither mode needs a Wasm engine to read a manifest — the data was
+frozen when the adapter was authored/compiled:
 
 - **Build-time (preferred where the target is known)** — a build
-  tool discovers each provider's manifest and produces a
-  pre-composed artefact. `tegmentum/wasmworkers` and
-  `tegmentum/wasmbrowsers` bundle only selected providers; a Rust
-  binary built against a known wasmtime version does the same.
+  tool reads each candidate provider's manifest bytes and produces
+  a pre-composed artefact. `tegmentum/wasmworkers` (vite/wrangler),
+  `tegmentum/wasmbrowsers` (tsc/playwright), and a Rust binary
+  built against a known wasmtime version all use the same parser.
+  No wasmtime dep in the resolver at build time.
 - **Boot-time (fallback where the target is not known statically)**
-  — the resolver runs at process start, instantiates candidate
-  adapters, calls `get-provider-manifest` on each, and binds
-  interfaces. Used by native embedders that link `wasmos-runtime`
-  as a library and don't know which engine they'll host until they
-  run.
+  — the resolver runs at process start, reads the same manifest
+  bytes from the same carriers, and binds interfaces. The adapter
+  gets instantiated *after* the resolver has selected it, not
+  during discovery. Used by native embedders that link
+  `wasmos-runtime` as a library.
 
-Same resolver crate, same manifest surface, two entry points. How
-the build-time mode obtains manifests without a live engine is
-deliberately left open: static WIT introspection of adapter exports
-is one path; running each adapter in a lightweight probe harness at
-build time is the other. Both are viable; the resolver crate picks
-during implementation.
-
+Same resolver crate, same static input format, two entry points.
 Suggested home: `crates/resolver/` in this repo. See
 [Decided questions](#decided-questions).
 
@@ -440,30 +437,41 @@ provider set; no code change in the workload or the services.
 - **New crate `crates/resolver/`.** Inputs: provider manifests
   (per adapter) + a CapabilitySet. Output: a resolved graph. Only
   code that reads the CapabilitySet.
-- **New WIT-typed `provider-manifest` accessor on each adapter.**
-  Extends `wasmos:runtime/info` with a `provider-manifest` resource
-  and a `get-provider-manifest` accessor — the resolver reads
-  manifests through the same WIT surface it already uses; no
-  filesystem, no sidecar TOML, no proc-macro crate to maintain. The
-  shape:
+- **Provider-manifest is static metadata carried by the artefact.**
+  It is not a runtime accessor. The four fields (`requires`,
+  `enhanced-by`, `provides`, `priority`) are authorship-time
+  constants — computing them at runtime would spin up an engine to
+  ask a question whose answer was baked in when the adapter was
+  compiled. Ground truth is a canonical JSON schema:
 
-  ```wit
-  // wit/deps/wasmos-runtime/info.wit — additive
-  interface info {
-      resource provider-manifest {
-          requires:    func() -> list<string>;
-          enhanced-by: func() -> list<string>;
-          provides:    func() -> list<string>;
-          priority:    func() -> u32;
-      }
-      get-provider-manifest: func() -> provider-manifest;
-      // existing get-info(), supports() stay unchanged
+  ```json
+  {
+    "$schema": "wasmos-provider-manifest/v1",
+    "requires":    ["wasm:mvp"],
+    "enhanced-by": ["wasm:simd", "wasm:gc"],
+    "provides":    ["wasmos:runtime/core", "wasmos:runtime/component-model"],
+    "priority":    100
   }
   ```
 
-  Adapters outside this repo (`tegmentum/wasmos-host-js`,
-  `tegmentum/wasi-polyfill`) must bind and export the resource —
-  a per-repo one-time task.
+  Carriers per artefact type — the same bytes, delivered in
+  whichever form the artefact naturally supports:
+
+  | provider kind                     | carrier                                                    |
+  |-----------------------------------|------------------------------------------------------------|
+  | `.wasm` adapter (adapter-*)       | `wasmos-provider-manifest` custom section on the module    |
+  | TS/npm provider (`wasmos-host-js`, `wasi-polyfill`) | `wasmos-provider-manifest` field in `package.json`         |
+  | Rust source crate                 | `provider-manifest.json` sidecar next to `Cargo.toml`, or a `[package.metadata.wasmos-provider-manifest]` block |
+
+  A WIT **record** type in `wit/deps/wasmos-runtime/` shadows the
+  JSON schema for in-process callers who prefer a typed API — same
+  documented-isomorphism rule as the CapabilitySet type. Nothing
+  requires the WIT form; it's a convenience layer, not the ground
+  truth.
+
+  This dissolves the "how does the build-time resolver read
+  manifests without a live engine" question: build-time and
+  boot-time both parse the same static bytes with the same parser.
 - **`wasmos:runtime/info.get-info` grows `native / available /
   provider` accessors.** Backwards compatible: `features` stays as
   shorthand for `available`.
@@ -532,40 +540,77 @@ supersede the ADR.
 
 1. **Where does the resolver run?** **Both — build-time preferred,
    boot-time fallback.** Deployments that know their target
-   (`tegmentum/wasmworkers` for a specific workerd, a Rust binary
-   for a known wasmtime version) resolve at build time and ship
-   only selected providers. Deployments where the engine isn't
-   known until process start (a distributed native embedder, dev
-   tooling) resolve at boot. One resolver crate, two entry points.
-   See Layer 3 above.
+   (`tegmentum/wasmworkers` for a specific workerd,
+   `tegmentum/wasmbrowsers` bundling for known browsers, a Rust
+   binary for a known wasmtime version) resolve at build time and
+   ship only selected providers. Deployments where the engine
+   isn't known until process start (a distributed native embedder,
+   dev tooling) resolve at boot. One resolver crate, two entry
+   points, one static input format. See Layer 3 above.
 
-2. **Shape of `provider-manifest`.** **WIT resource with typed
-   accessors** on `wasmos:runtime/info` (`requires`, `enhanced-by`,
-   `provides`, `priority` as methods). The resolver reads manifests
-   through the same WIT interface it already binds; no filesystem,
-   no sidecar TOML, no proc-macro crate to maintain. See the
-   Consequences section for the concrete WIT snippet.
+2. **CapabilitySet wire shape.** **WIT record is primary; canonical
+   JSON is a documented projection.** Bootstrap → resolver is
+   in-process (WIT record directly); external producers
+   (`wasm-feature-detect`, `wasmosctl`, cross-language build tools)
+   emit and consume the JSON projection. The projection rule is
+   pinned in this ADR's appendix and enforced by a round-trip test
+   in `crates/resolver/`.
+
+3. **Shape of `provider-manifest`.** **Static metadata carried by
+   the artefact — not a WIT resource with runtime accessors.** The
+   four fields (`requires`, `enhanced-by`, `provides`, `priority`)
+   are authorship-time constants; canonical JSON is the ground
+   truth; carriers vary by artefact type (`.wasm` custom section,
+   `package.json` field, `Cargo.toml` metadata block, or sidecar
+   file). A WIT record type shadows the JSON schema as an optional
+   typed convenience. See the Consequences section for the format
+   + carrier table.
+
+   *Note the deliberate asymmetry with Q1: CapabilitySet is
+   produced in-process by bootstrap and consumed in-process by the
+   resolver, so WIT-primary fits; provider-manifest is authored
+   once and travels with an artefact across build systems (Rust →
+   vite/wrangler, cargo → tsc), so bytes-primary fits. Both
+   surfaces expose typed WIT records for callers who want them.*
+
+4. **Priority tie-break.** **Alphabetic on provider name, with an
+   optional deployment-level `preferred: Map<interface,
+   provider-name>` override.** Override wins if the named provider
+   is in the surviving set; otherwise alphabetic breaks the tie
+   deterministically. Requires no configuration for the common
+   case; gives deployments a config-level escape hatch without
+   forcing them to modify a provider's `priority` upstream.
+
+5. **Vendor prefix ownership.** **Central registry in
+   `tegmentum:common@0.1.0`, activated when a second consumer
+   needs the vocabulary.** Until then, prefixes stay in
+   `wit/deps/wasmos-runtime/info.wit`'s standard-names docstring.
+   On second consumer (`wasmos-host-js` binding `host:js:*`,
+   `wasi-polyfill` negotiating `wasi:*`, `wasmworkers` claiming
+   `cf:*` and `cf-workers:*`), the registry migrates into
+   `tegmentum:common@0.1.0` per `docs/wit-alignment.md`
+   §Proposal 8. Adding a prefix is a PR to that package;
+   collisions caught in review, plus a per-repo CI check that
+   scans WIT + code for undeclared prefixes.
+
+6. **Resolver crate home.** **`crates/resolver/` in
+   `tegmentum/wasmos`.** Colocated with adapters and the WIT
+   surface it reads. Package layout: `src/lib.rs` for the
+   algorithm (linked by `wasmos-runtime` for boot-time); `src/bin/
+   resolve.rs` for the build-time CLI (reads adapter manifest
+   bytes + a CapabilitySet, writes a resolved graph). One crate;
+   both modes. A dedicated repo per `docs/overview.md`'s
+   "narrow, versioned artifacts" philosophy is deferred until the
+   crate outgrows this home.
 
 ## Open questions
 
-1. **CapabilitySet on-the-wire shape.** WIT-serialised record vs
-   JSON blob vs both. Bootstrap → resolver is in-process (WIT fine);
-   `wasm-feature-detect` → resolver is out-of-process (JSON easier).
-2. **Priority ties.** When two providers survive filtering with
-   identical `enhanced-by` counts and identical explicit priority,
-   what breaks the tie? Alphabetic on chunk name is defensible.
-3. **Vendor prefix ownership.** `cf:*`, `wt:*`, `wamr:*`,
-   `cf-workers:*` — who owns the registry and how do we prevent
-   collisions across the four repos?
-4. **Where does the resolver crate live?** `crates/resolver/` in
-   this repo is the default; a dedicated repo per `docs/overview.md`'s
-   "narrow, versioned artifacts" philosophy is arguable.
-5. **Build-time manifest discovery mechanism.** With the resolver's
-   two-mode decision above, boot-time reads manifests by
-   instantiating adapters and calling `get-provider-manifest`.
-   Build-time needs a different path: static WIT introspection of
-   adapter exports, or running each adapter in a lightweight probe
-   harness at build time. Either works; pick during implementation.
+None left from the initial ADR draft. Questions surfaced during
+resolver implementation (e.g. exact custom-section byte layout,
+Cargo-metadata field name, `preferred`-override config file
+format, how the CI prefix-scan is implemented across four repos)
+belong in follow-up ADRs and per-crate design notes — not this
+document.
 
 ## Appendix — `wasm-feature-detect` as a Layer 1 satisfier
 
