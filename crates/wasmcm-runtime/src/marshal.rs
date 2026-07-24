@@ -116,6 +116,27 @@ impl ResourceCtx<'_> {
             .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
         Ok(table.rep(handle)?)
     }
+
+    /// M10 R3: public-in-crate view of [`Self::new_own`] so the plan
+    /// executor in [`crate::plan`] can mint owned handles without
+    /// funnelling through the interpreter's `lift_flat_value`.
+    pub(crate) fn new_own_pub(
+        &mut self,
+        ty: TypeIdx,
+        rep_value: u64,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        self.new_own(ty, rep_value)
+    }
+
+    /// M10 R3: public-in-crate view of [`Self::rep_of`] — mirror of
+    /// [`Self::new_own_pub`] for the lower path.
+    pub(crate) fn rep_of_pub(
+        &self,
+        ty: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        self.rep_of(ty, handle)
+    }
 }
 
 // -----------------------------------------------------------------------------

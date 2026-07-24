@@ -65,6 +65,7 @@ use wasmcm_ir::{
 use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
 mod marshal;
+mod plan;
 
 /// Failure enum for the runtime.
 ///
@@ -223,6 +224,11 @@ pub struct Runtime<E: HostEngine> {
     /// not split entries whose adapter body is bit-identical. Empty
     /// until the first canon-lift export is bound.
     adapter_cache: BTreeMap<AdapterCacheKey, AdapterCacheEntry>,
+    /// M10 R3 (ADR-007): whether the precompiled marshal plan is
+    /// engaged for eligible exports. Default `true`; benches flip it
+    /// to `false` to isolate the plan's contribution to the wall-clock
+    /// cost from the compiled-adapter wire's contribution.
+    plan_enabled: bool,
     /// M10 R1: policy switch for the generated-adapter path. Default
     /// [`AdapterPolicy::AutoCompile`] — every eligible canon-lift
     /// shape is generated + compiled at instantiate time AND
@@ -562,6 +568,7 @@ impl<E: HostEngine> Runtime<E> {
             next_instance_id: 0,
             adapter_cache: BTreeMap::new(),
             adapter_policy: AdapterPolicy::AutoCompile,
+            plan_enabled: true,
         }
     }
 
@@ -578,6 +585,33 @@ impl<E: HostEngine> Runtime<E> {
     #[must_use]
     pub const fn adapter_policy(&self) -> AdapterPolicy {
         self.adapter_policy
+    }
+
+    /// M10 R3 (ADR-007): toggle the precompiled marshal plan.
+    ///
+    /// The plan is enabled by default. Disabling it — via
+    /// `set_marshal_plan_enabled(false)` — keeps every other R3 wire
+    /// intact (adapter still compiled, adapter still dispatched via
+    /// the wasmtime frame) but forces the call-time marshalling to go
+    /// through the interpreter walker in
+    /// `marshal::lower_flat_value` / `marshal::lift_flat_value` for
+    /// both params and results.
+    ///
+    /// Bench harnesses use this to isolate the plan's contribution
+    /// from the compiled-adapter wire's contribution. Product code
+    /// SHOULD leave the default (`true`); the two paths return
+    /// byte-identical results for the plan's covered surface (see
+    /// `r3_plan_and_interpreter_agree_on_*` tests in
+    /// `tests/m10_generated_adapter.rs`).
+    pub const fn set_marshal_plan_enabled(&mut self, enabled: bool) {
+        self.plan_enabled = enabled;
+    }
+
+    /// Whether the M10 R3 precompiled marshal plan is engaged for
+    /// eligible exports. See [`Self::set_marshal_plan_enabled`].
+    #[must_use]
+    pub const fn marshal_plan_enabled(&self) -> bool {
+        self.plan_enabled
     }
 
     /// How many unique `(FuncType, CanonOpts-fingerprint)` cache
@@ -1166,6 +1200,7 @@ impl<E: HostEngine> Runtime<E> {
             adapter_generated_count,
             adapter_available_call_count: 0,
             adapter_used_count: 0,
+            adapter_bypassed_by_plan_count: 0,
         })
     }
 
@@ -1543,6 +1578,26 @@ impl<E: HostEngine> Runtime<E> {
 
         let adapter = self.try_generate_adapter(component, &func_ty, opts, func_handle);
 
+        // M10 R3 (ADR-007): precompile a marshal plan for the covered
+        // surface (scalar / record / tuple / enum / flags / own /
+        // borrow — no memory-mode, no variant/option/result payloads).
+        // When the plan is present the call-time dispatch bypasses the
+        // interpreter's recursive walker in `marshal::lower_flat_value`
+        // / `lift_flat_value`. When it's `None` (or `Err`), the
+        // interpreter path remains authoritative — no behaviour change,
+        // just no speedup. Plan build errors are downgraded to `None`
+        // so a genuinely broken IR does not silently prevent the
+        // interpreter from ever running. Honours the
+        // [`Runtime::plan_enabled`] toggle so bench harnesses can
+        // isolate the plan's contribution.
+        let marshal_plan = if self.plan_enabled {
+            plan::MarshalPlan::try_build(component, &func_ty)
+                .unwrap_or(None)
+                .map(Arc::new)
+        } else {
+            None
+        };
+
         let name = export.name.name.to_string();
         Ok((
             name,
@@ -1553,6 +1608,7 @@ impl<E: HostEngine> Runtime<E> {
                     signature: SignatureCache::from_func_type(&func_ty),
                     canon_opts,
                     adapter,
+                    marshal_plan,
                 }),
             },
         ))
@@ -3333,6 +3389,18 @@ pub struct RuntimeInstance {
     /// bind the target func directly into the adapter's import slot
     /// (no host-callback round trip).
     adapter_used_count: usize,
+    /// M10 R3 (ADR-007): cumulative count of [`Self::call_export`]
+    /// invocations where a compiled adapter existed AND the
+    /// precompiled marshal plan short-circuited past the adapter
+    /// frame (calling `core_func` directly instead of `adapter_func`).
+    /// Bumps alongside [`Self::adapter_available_call_count`], and is
+    /// disjoint from [`Self::adapter_used_count`] — the two together
+    /// account for every "adapter was compiled" call.
+    ///
+    /// This is R3's honest observability wire: for the plan-covered
+    /// arms, the adapter frame contributes nothing on top of a direct
+    /// core-func call, so R3 skips it. See ADR-007 §Consequences.
+    adapter_bypassed_by_plan_count: usize,
 }
 
 impl RuntimeInstance {
@@ -3423,6 +3491,21 @@ impl RuntimeInstance {
     #[must_use]
     pub const fn adapter_used_count(&self) -> usize {
         self.adapter_used_count
+    }
+
+    /// M10 R3 (ADR-007): cumulative count of [`Self::call_export`]
+    /// invocations where a compiled adapter existed AND the precompiled
+    /// marshal plan short-circuited past the adapter frame. See the
+    /// field docstring on [`Self::adapter_bypassed_by_plan_count`].
+    ///
+    /// For the R3 covered surface (scalar / record / tuple / enum /
+    /// flags / own / borrow) this counter should equal
+    /// [`Self::adapter_available_call_count`]; for memory-mode
+    /// fallback or the plan-disabled bench mode, it stays zero and
+    /// [`Self::adapter_used_count`] carries the traffic instead.
+    #[must_use]
+    pub const fn adapter_bypassed_by_plan_count(&self) -> usize {
+        self.adapter_bypassed_by_plan_count
     }
 
     /// M7: the wire names of every component-level import that was
@@ -4133,18 +4216,53 @@ impl RuntimeInstance {
         // was deferred; keeping the split lets a future round route
         // some shapes through the interpreter for policy reasons
         // without churning the observability contract.
-        let (core_func, used_adapter) = match &local.adapter {
-            GeneratedAdapter::Compiled { adapter_func, .. } => (*adapter_func, true),
-            GeneratedAdapter::NotAttempted | GeneratedAdapter::Deferred { .. } => {
-                (local.core_func, false)
-            }
-        };
+        // M10 R3 (ADR-007): dispatch decision has two axes.
+        //
+        // Axis 1 — which core function to invoke:
+        // - Adapter compiled AND plan absent (memory-mode fallback,
+        //   plan-disabled bench mode, or a genuine plan build error):
+        //   route through `adapter_func`. The adapter wraps the target
+        //   and is where the R4 fused-mode path will grow real memory
+        //   ops.
+        // - Adapter compiled AND plan present: the R1/R2 flat-
+        //   passthrough body has nothing to add on top of a direct
+        //   `core_func` call for the covered arms; skipping the
+        //   adapter frame eliminates the wasmtime cross-instance call
+        //   boundary cost. See ADR-007 §Consequences.
+        // - No adapter: always call `core_func`.
+        //
+        // Axis 2 — which marshaller: the plan when present, otherwise
+        // the interpreter walker. Independent of Axis 1.
+        //
+        // The counter split preserves observability:
+        // `adapter_used_count` continues to mean "adapter frame was on
+        // the call path" (so memory-mode fallback keeps its established
+        // meaning). `adapter_bypassed_by_plan_count` reports how many
+        // calls the plan short-circuited past the adapter frame.
+        let marshal_plan = local.marshal_plan.clone();
+        let (core_func, used_adapter, bypassed_by_plan) =
+            match (&local.adapter, marshal_plan.is_some()) {
+                (GeneratedAdapter::Compiled { .. }, true) => (local.core_func, false, true),
+                (GeneratedAdapter::Compiled { adapter_func, .. }, false) => {
+                    (*adapter_func, true, false)
+                }
+                (
+                    GeneratedAdapter::NotAttempted | GeneratedAdapter::Deferred { .. },
+                    _,
+                ) => (local.core_func, false, false),
+            };
         let func_ty = local.func_ty.clone();
         let opts = local.canon_opts;
         if used_adapter {
             self.adapter_available_call_count =
                 self.adapter_available_call_count.saturating_add(1);
             self.adapter_used_count = self.adapter_used_count.saturating_add(1);
+        }
+        if bypassed_by_plan {
+            self.adapter_available_call_count =
+                self.adapter_available_call_count.saturating_add(1);
+            self.adapter_bypassed_by_plan_count =
+                self.adapter_bypassed_by_plan_count.saturating_add(1);
         }
         let component = self.component.clone();
 
@@ -4183,21 +4301,31 @@ impl RuntimeInstance {
 
         let host_args: Vec<Value> = match params_mode {
             ParamMode::Flat => {
-                let mut flat: Vec<CoreValue> = Vec::new();
-                for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
-                    let mut sub = marshal::lower_flat_value(
-                        &component,
-                        vt,
-                        val,
-                        engine,
-                        opts.memory,
-                        opts.realloc,
-                        opts.string_encoding,
-                        &mut resources,
-                    )?;
-                    flat.append(&mut sub);
+                // M10 R3 (ADR-007) fast path — use the precompiled
+                // marshal plan when available. Byte-identical result
+                // to the interpreter path below; the win is a shorter
+                // per-call code path (no recursive `flatten_vt`, no
+                // per-label String allocation, no `CoreValue -> Value`
+                // intermediate Vec).
+                if let Some(plan) = marshal_plan.as_ref() {
+                    plan::lower_via_plan(plan, args, &mut resources)?
+                } else {
+                    let mut flat: Vec<CoreValue> = Vec::new();
+                    for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
+                        let mut sub = marshal::lower_flat_value(
+                            &component,
+                            vt,
+                            val,
+                            engine,
+                            opts.memory,
+                            opts.realloc,
+                            opts.string_encoding,
+                            &mut resources,
+                        )?;
+                        flat.append(&mut sub);
+                    }
+                    marshal::to_host_values(flat)
                 }
-                marshal::to_host_values(flat)
             }
             ParamMode::Memory { size, align } => {
                 let memory = opts.memory.ok_or_else(|| {
@@ -4265,19 +4393,40 @@ impl RuntimeInstance {
                 Vec::new()
             }
             (Some(vt), ParamMode::Flat) => {
-                let core_vals = marshal::from_host_values(&host_results)?;
-                let mut cursor = 0usize;
-                let lifted = marshal::lift_flat_value(
-                    &component,
-                    vt,
-                    &core_vals,
-                    &mut cursor,
-                    engine,
-                    opts.memory,
-                    opts.string_encoding,
-                    &mut resources,
-                )?;
-                alloc::vec![lifted]
+                // M10 R3 fast path (mirror of the lower side above).
+                // The plan's lift emits positional field labels;
+                // `plan::apply_result_labels` patches the declared
+                // labels back in from the func type so the caller-
+                // facing ComponentValue is bit-identical to the
+                // interpreter path.
+                if let Some(plan) = marshal_plan.as_ref() {
+                    // R3: the plan pre-encoded declared field labels
+                    // into the EnterRecord op, so the lifted value
+                    // already carries the same labels the interpreter
+                    // would produce; no post-lift walk needed.
+                    let _ = vt;
+                    if let Some(lifted) =
+                        plan::lift_via_plan(plan, &host_results, &mut resources)?
+                    {
+                        alloc::vec![lifted]
+                    } else {
+                        alloc::vec![]
+                    }
+                } else {
+                    let core_vals = marshal::from_host_values(&host_results)?;
+                    let mut cursor = 0usize;
+                    let lifted = marshal::lift_flat_value(
+                        &component,
+                        vt,
+                        &core_vals,
+                        &mut cursor,
+                        engine,
+                        opts.memory,
+                        opts.string_encoding,
+                        &mut resources,
+                    )?;
+                    alloc::vec![lifted]
+                }
             }
             (Some(vt), ParamMode::Memory { .. }) => {
                 let memory = opts.memory.ok_or_else(|| {
@@ -4494,6 +4643,17 @@ struct LocalBinding {
     ///   memory-mode-not-yet-implemented from
     ///   unsupported-value-family.
     adapter: GeneratedAdapter,
+    /// M10 R3 (ADR-007): compiled marshal plan for the
+    /// scalar/record/tuple/enum/flags/own/borrow surface. `Some` iff
+    /// [`plan::MarshalPlan::try_build`] accepted the shape at bind
+    /// time.
+    ///
+    /// When present, [`RuntimeInstance::call_export_core`] executes
+    /// the plan in place of `marshal::lower_flat_value` /
+    /// `lift_flat_value` AND skips the compiled-adapter frame
+    /// (calling `core_func` directly). When absent, the interpreter
+    /// path handles the call unchanged.
+    marshal_plan: Option<Arc<plan::MarshalPlan>>,
 }
 
 /// Whether the generated-adapter path is enabled for a runtime. See
