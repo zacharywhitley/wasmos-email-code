@@ -12,6 +12,7 @@
   },
   "include": [
     "generated/embedder.d.ts",
+    "generated/jco/interfaces/wasmos-host-embedder-api.d.ts",
     "src/harness.ts"
   ]
 }

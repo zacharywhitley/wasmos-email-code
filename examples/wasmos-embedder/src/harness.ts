@@ -1,33 +1,47 @@
-// TypeScript proof harness — verifies the generated `embedder.d.ts`
-// surface type-checks under `tsc --strict`. Run at build time via the
-// `typecheck` npm script; the runtime harness lives in `harness.mjs`.
+// TypeScript proof harness — verifies BOTH generator surfaces
+// (`wit-js-bindgen` and `jco`) type-check under `tsc --strict`. Runs at
+// build time via the `typecheck` npm script; the runtime harness lives
+// in `harness.mjs`.
 //
 // This file *never* executes — its only job is to catch drift in the
-// generated types the Node harness relies on. If wit-js-bindgen changes
-// the emitted shape, this file will fail to type-check and the CI
-// signal is loud.
-//
-// We import types only from the `.d.ts` (no runtime import of the
-// paired `.mjs`) so that TypeScript's module resolution doesn't have
-// to bridge the `.d.ts` <-> `.mjs` split. The Node harness itself
-// verifies the runtime side.
+// generated types the Node harness relies on. If either generator
+// changes the emitted shape, this file will fail to type-check.
+
+// -----------------------------------------------------------------
+// wit-js-bindgen consumer bindings (core-module consumer). Emitted
+// from `crates/wasmcm-runtime-guest/wit/embedder.wit`.
+// -----------------------------------------------------------------
 import type {
   Imports,
   Exports,
   WasmosHostEmbedderCallbacks,
+  WasmosHostEmbedderApi,
   ImportSatisfaction,
-  HostProvider,
-  RuntimeInstance,
+  HostProvider as WjHostProvider,
+  RuntimeInstance as WjRuntimeInstance,
   Error as EmbedderError,
 } from "../generated/embedder.d.ts";
 
+// -----------------------------------------------------------------
+// jco-transpiled component bindings. Emitted from the componentized
+// wasmcm_runtime_guest.component.wasm by
+// `@bytecodealliance/jco transpile`.
+// -----------------------------------------------------------------
+import type {
+  HostProvider as JcoHostProvider,
+  RuntimeInstance as JcoRuntimeInstance,
+  ImportSatisfaction as JcoImportSatisfaction,
+} from "../generated/jco/interfaces/wasmos-host-embedder-api.d.ts";
+
 declare const process: { hrtime: { bigint(): bigint } };
+
+// wit-js-bindgen path — a JS host satisfies `embedder-callbacks` and
+// instantiates the runtime-guest CORE module directly.
 declare const instantiate: (
   module: WebAssembly.Module | Promise<WebAssembly.Module>,
   imports?: Imports,
 ) => Promise<Exports>;
 
-// Callbacks the host must satisfy per ADR-006 `embedder-callbacks`.
 const callbacks: WasmosHostEmbedderCallbacks = {
   hostCall: (providerHandle, funcIdx, args) => {
     void providerHandle;
@@ -47,11 +61,12 @@ const imports: Imports = {
   "wasmos:host/embedder-callbacks@0.1.0": callbacks,
 };
 
-async function proveTypes(module: WebAssembly.Module): Promise<Exports> {
+async function proveWitjsTypes(module: WebAssembly.Module): Promise<Exports> {
   const exports = await instantiate(module, imports);
+  const api: WasmosHostEmbedderApi = exports["wasmos:host/embedder-api@0.1.0"];
 
   // HostProvider constructor takes (interface-name, num-funcs).
-  const provider: HostProvider = new exports.HostProvider(
+  const provider: WjHostProvider = new api.HostProvider(
     "wasip2:host/primitives@0.1.0",
     12,
   );
@@ -62,9 +77,9 @@ async function proveTypes(module: WebAssembly.Module): Promise<Exports> {
 
   // Static factory returns a variant result.
   const componentBytes: number[] = [];
-  const attempt = exports.RuntimeInstance.instantiate(componentBytes, [sat]);
+  const attempt = api.RuntimeInstance.instantiate(componentBytes, [sat]);
   if (attempt.tag === "ok") {
-    const inst: RuntimeInstance = attempt.val;
+    const inst: WjRuntimeInstance = attempt.val;
     const wit: string = inst.introspect();
     void wit;
     const call = inst.callExport("run", []);
@@ -79,4 +94,31 @@ async function proveTypes(module: WebAssembly.Module): Promise<Exports> {
   return exports;
 }
 
-void proveTypes;
+void proveWitjsTypes;
+
+// -----------------------------------------------------------------
+// jco path — a JS host imports the transpiled component. Types are
+// asserted the same way but through jco's shape (Uint8Array args,
+// throw-on-error instead of `{tag:"err"}`).
+// -----------------------------------------------------------------
+
+declare const jcoHostProviderCtor: typeof JcoHostProvider;
+declare const jcoRuntimeInstanceStatic: {
+  instantiate(
+    componentBytes: Uint8Array,
+    imports: Array<JcoImportSatisfaction>,
+  ): JcoRuntimeInstance;
+};
+
+function proveJcoTypes(componentBytes: Uint8Array): void {
+  const provider = new jcoHostProviderCtor("wasip2:host/primitives@0.1.0", 3);
+  const inst = jcoRuntimeInstanceStatic.instantiate(componentBytes, [
+    { interfaceName: "wasip2:host/primitives@0.1.0", provider },
+  ]);
+  const wit: string = inst.introspect();
+  void wit;
+  const call: Uint8Array = inst.callExport("elapsed", new Uint8Array(20));
+  void call;
+}
+
+void proveJcoTypes;

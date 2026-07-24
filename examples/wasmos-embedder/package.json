@@ -2,14 +2,17 @@
   "name": "wasmos-embedder-proof",
   "version": "0.0.1",
   "private": true,
-  "description": "Node.js proof harness for the ADR-006 wasmos:host/embedder WIT world, driven by wit-js-bindgen-generated bindings.",
+  "description": "Node.js proof harness for the ADR-008 wasmos:host/embedder-api WIT world. Consumes the componentized wasmcm_runtime_guest.component.wasm via jco.",
   "type": "module",
   "scripts": {
-    "regen": "cargo run --release --manifest-path=../../Cargo.toml -- ../../../wasm-cm/wit/wasmos-host/embedder.wit --out ./generated --role consumer",
+    "regen:witjs": "cargo run --release --manifest-path=../../Cargo.toml -- ../../../wasm-cm/crates/wasmcm-runtime-guest/wit/embedder.wit --out ./generated --role consumer",
+    "regen:jco": "rm -rf ./generated/jco && ./node_modules/.bin/jco transpile ../../../wasm-cm/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.component.wasm -o ./generated/jco",
+    "regen": "npm run regen:witjs && npm run regen:jco",
     "typecheck": "tsc -p .",
     "test": "node ./src/harness.mjs"
   },
   "devDependencies": {
+    "@bytecodealliance/jco": "^1.25.2",
     "@types/node": "^26.1.1",
     "typescript": "^5.6.0"
   }

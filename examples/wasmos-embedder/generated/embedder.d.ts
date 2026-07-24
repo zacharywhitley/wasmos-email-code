@@ -34,13 +34,17 @@ export interface WasmosHostEmbedderCallbacks {
     readRandom: (len: number) => number[];
 }
 
+export interface WasmosHostEmbedderApi {
+    HostProvider: typeof HostProvider;
+    RuntimeInstance: typeof RuntimeInstance;
+}
+
 export interface Imports {
     "wasmos:host/embedder-callbacks@0.1.0": WasmosHostEmbedderCallbacks;
 }
 
 export interface Exports {
-    HostProvider: typeof HostProvider;
-    RuntimeInstance: typeof RuntimeInstance;
+    "wasmos:host/embedder-api@0.1.0": WasmosHostEmbedderApi;
 }
 
 export function instantiate(module: WebAssembly.Module | Promise<WebAssembly.Module>, imports?: Imports): Promise<Exports>;

@@ -247,76 +247,6 @@ function _lower_ImportSatisfaction(m, r, p, v) {
     _writeU32(m, p + 8, (v.provider)._handle);
 }
 
-const _size_anon8 = 8;
-const _align_anon8 = 4;
-const _elemSize_anon8 = 12;
-const _elemAlign_anon8 = 4;
-const _readElem_anon8 = (m, p) => _lift_ImportSatisfaction(m, p);
-const _writeElem_anon8 = (m, r, p, v) => { _lower_ImportSatisfaction(m, r, p, v); };
-function _lift_anon8(m, p) {
-    const ptr = _readU32(m, p);
-    const len = _readU32(m, p + 4);
-    return _readList(m, ptr, len, _elemSize_anon8, _elemAlign_anon8, _readElem_anon8);
-}
-function _lower_anon8(m, r, p, v) {
-    const [ptr, len] = _writeList(m, r, v, _elemSize_anon8, _elemAlign_anon8, _writeElem_anon8);
-    _writeU32(m, p, ptr);
-    _writeU32(m, p + 4, len);
-}
-
-const _size_anon10 = 16;
-const _align_anon10 = 4;
-const _payoff_anon10 = 4;
-function _lift_anon10(m, p) {
-    const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: RuntimeInstance._wrap(_readU32(m, p + _payoff_anon10)) };
-    return { tag: "err", val: _lift_Error(m, p + _payoff_anon10) };
-}
-function _lower_anon10(m, r, p, v) {
-    if (v.tag === "ok") {
-        _writeU8(m, p, 0);
-        _writeU32(m, p + _payoff_anon10, (v.val)._handle);
-    } else {
-        _writeU8(m, p, 1);
-        _lower_Error(m, r, p + _payoff_anon10, v.val);
-    }
-}
-
-const _size_anon12 = 16;
-const _align_anon12 = 4;
-const _payoff_anon12 = 4;
-function _lift_anon12(m, p) {
-    const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok", val: _lift_anon0(m, p + _payoff_anon12) };
-    return { tag: "err", val: _lift_Error(m, p + _payoff_anon12) };
-}
-function _lower_anon12(m, r, p, v) {
-    if (v.tag === "ok") {
-        _writeU8(m, p, 0);
-        _lower_anon0(m, r, p + _payoff_anon12, v.val);
-    } else {
-        _writeU8(m, p, 1);
-        _lower_Error(m, r, p + _payoff_anon12, v.val);
-    }
-}
-
-const _size_anon13 = 16;
-const _align_anon13 = 4;
-const _payoff_anon13 = 4;
-function _lift_anon13(m, p) {
-    const disc = _readU8(m, p);
-    if (disc === 0) return { tag: "ok" };
-    return { tag: "err", val: _lift_Error(m, p + _payoff_anon13) };
-}
-function _lower_anon13(m, r, p, v) {
-    if (v.tag === "ok") {
-        _writeU8(m, p, 0);
-    } else {
-        _writeU8(m, p, 1);
-        _lower_Error(m, r, p + _payoff_anon13, v.val);
-    }
-}
-
 export async function instantiate(module, imports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
@@ -347,7 +277,7 @@ export async function instantiate(module, imports = {}) {
                 return;
             }
             const _s0 = _writeString(_memory, _realloc, args[0]);
-            this._handle = _instance.exports["[constructor]host-provider"](_s0[0], _s0[1], (args[1]) | 0);
+            this._handle = _instance.exports["wasmos:host/embedder-api@0.1.0#[constructor]host-provider"](_s0[0], _s0[1], (args[1]) | 0);
         }
         static _wrap(handle) {
             return new HostProvider({ __wrap: _wrapToken, handle });
@@ -355,7 +285,7 @@ export async function instantiate(module, imports = {}) {
         drop() {
             if (this._handle === 0) return;
             const h = this._handle; this._handle = 0;
-            _instance.exports["[resource-drop]host-provider"](h);
+            _instance.exports["wasmos:host/embedder-api@0.1.0#[resource-drop]host-provider"](h);
         }
         [Symbol.dispose]() { this.drop(); }
     }
@@ -374,36 +304,37 @@ export async function instantiate(module, imports = {}) {
             const _s0 = _writeString(_memory, _realloc, args[0]);
             const _l1 = _writeList(_memory, _realloc, args[1], _elemSize_anon0, _elemAlign_anon0, _writeElem_anon0);
             const _retPtr = _realloc(0, 0, _align_anon12, _size_anon12);
-            _instance.exports["[method]runtime-instance.call-export"](this._handle, _s0[0], _s0[1], _l1[0], _l1[1], _retPtr);
+            _instance.exports["wasmos:host/embedder-api@0.1.0#[method]runtime-instance.call-export"](this._handle, _s0[0], _s0[1], _l1[0], _l1[1], _retPtr);
             return _lift_anon12(_memory, _retPtr);
         }
         introspect(...args) {
             const _retPtr = _realloc(0, 0, _align_prim_string, _size_prim_string);
-            _instance.exports["[method]runtime-instance.introspect"](this._handle, _retPtr);
+            _instance.exports["wasmos:host/embedder-api@0.1.0#[method]runtime-instance.introspect"](this._handle, _retPtr);
             return _lift_prim_string(_memory, _retPtr);
         }
         verifyWorld(...args) {
             const _s0 = _writeString(_memory, _realloc, args[0]);
             const _retPtr = _realloc(0, 0, _align_anon13, _size_anon13);
-            _instance.exports["[method]runtime-instance.verify-world"](this._handle, _s0[0], _s0[1], _retPtr);
+            _instance.exports["wasmos:host/embedder-api@0.1.0#[method]runtime-instance.verify-world"](this._handle, _s0[0], _s0[1], _retPtr);
             return _lift_anon13(_memory, _retPtr);
         }
         static instantiate(...args) {
             const _l0 = _writeList(_memory, _realloc, args[0], _elemSize_anon0, _elemAlign_anon0, _writeElem_anon0);
             const _l1 = _writeList(_memory, _realloc, args[1], _elemSize_anon8, _elemAlign_anon8, _writeElem_anon8);
             const _retPtr = _realloc(0, 0, _align_anon10, _size_anon10);
-            _instance.exports["[static]runtime-instance.instantiate"](_l0[0], _l0[1], _l1[0], _l1[1], _retPtr);
+            _instance.exports["wasmos:host/embedder-api@0.1.0#[static]runtime-instance.instantiate"](_l0[0], _l0[1], _l1[0], _l1[1], _retPtr);
             return _lift_anon10(_memory, _retPtr);
         }
         drop() {
             if (this._handle === 0) return;
             const h = this._handle; this._handle = 0;
-            _instance.exports["[resource-drop]runtime-instance"](h);
+            _instance.exports["wasmos:host/embedder-api@0.1.0#[resource-drop]runtime-instance"](h);
         }
         [Symbol.dispose]() { this.drop(); }
     }
     const _exports = {};
-    _exports["HostProvider"] = HostProvider;
-    _exports["RuntimeInstance"] = RuntimeInstance;
+    _exports["wasmos:host/embedder-api@0.1.0"] = {};
+    _exports["wasmos:host/embedder-api@0.1.0"]["HostProvider"] = HostProvider;
+    _exports["wasmos:host/embedder-api@0.1.0"]["RuntimeInstance"] = RuntimeInstance;
     return _exports;
 }
