@@ -42,7 +42,7 @@ interface primitives {
         io(string),
         /// Anything the adapter cannot classify; guest treats as a
         /// generic failure.
-        other(string),
+        internal(string),
     }
 
     // -----------------------------------------------------------------
