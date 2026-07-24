@@ -66,7 +66,7 @@ const RUNTIME_GUEST_COMPONENT = pathResolve(
 );
 const CLOCK_READER_COMPONENT = pathResolve(
   REPO_ROOT,
-  "wasi-p2-rs",
+  "wasi-rs",
   "dist",
   "clock_reader.component.wasm",
 );
@@ -227,7 +227,7 @@ async function main() {
   if (!clockReaderBytes) {
     skip(
       "end-to-end: instantiate clock_reader via componentized runtime-guest",
-      `${CLOCK_READER_COMPONENT} not built — run wasi-p2-rs build`,
+      `${CLOCK_READER_COMPONENT} not built — run wasi-rs build`,
     );
     return exit();
   }
