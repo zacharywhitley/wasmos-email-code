@@ -427,6 +427,24 @@ impl InfoGuest for Component {
     fn supports(feature: String) -> bool {
         FEATURES.contains(&feature.as_str())
     }
+
+    // Phase-D+E stubs — the semantic "native/available/provider" resolver
+    // work is in-flight elsewhere (see ADR-0001). For now: native mirrors
+    // supports; available mirrors supports (no polyfill provider bound);
+    // provider returns "adapter-wasmtime" when the feature is present.
+    fn native(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+    }
+
+    fn available(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+    }
+
+    fn provider(feature: String) -> Option<String> {
+        FEATURES
+            .contains(&feature.as_str())
+            .then(|| "adapter-wasmtime".into())
+    }
 }
 
 // -----------------------------------------------------------------------------
