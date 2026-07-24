@@ -4,17 +4,17 @@
 // stdio triple wasi:cli/stdin@0.2.3 + wasi:cli/stdout@0.2.3 +
 // wasi:cli/stderr@0.2.3. environment / exit are implemented on top of
 // wasip2:host/primitives. stdin / stdout / stderr return
-// wasi:io/streams@0.2.3 input-stream / output-stream handles.
+// wasi:io/streams@0.2.3 input-stream / output-stream handles that this
+// crate does not construct itself — instead, it imports
+// tegmentum:wasi-p2-io-cm/stdio-factory and forwards each get-* call to
+// the matching factory function. See
+// docs/decisions/ADR-001-cli-stdio-stream-constructors.md for the
+// design decision (option b — factory on wasi-p2-io-cm, not a stdio
+// leaf on wasip2:host/primitives).
 //
-// The wasi:io/streams import satisfies the return-type requirement of
-// get-stdin / get-stdout / get-stderr — the actual implementation of
-// the input-stream / output-stream resources lives in the
-// wasi-p2-io-cm component (which exports wasi:io/streams over the
-// same host-primitives leaf-op set). Downstream composition (e.g.
-// `wasm-tools compose` or a wasmtime instantiation layer) wires this
-// component's wasi:io/streams import to wasi-p2-io-cm's wasi:io/streams
-// export, giving a single virtual component that satisfies an app's
-// full wasi:cli + wasi:io surface.
+// Composition wires this crate's stdio-factory import to wasi-p2-io-cm's
+// stdio-factory export via `wac plug`, giving a single virtual component
+// that satisfies an app's full wasi:cli + wasi:io surface.
 //
 // Terminal-input / terminal-output / terminal-{stdin,stdout,stderr}
 // are still absent — the host primitives have no tty leaf. When they
@@ -24,7 +24,7 @@ package tegmentum:wasi-p2-cli-cm;
 
 world adapter {
     import wasip2:host/primitives@0.1.0;
-    import wasi:io/streams@0.2.3;
+    import tegmentum:wasi-p2-io-cm/stdio-factory;
 
     export wasi:cli/environment@0.2.3;
     export wasi:cli/exit@0.2.3;

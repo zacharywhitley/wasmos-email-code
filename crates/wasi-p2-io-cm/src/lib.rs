@@ -38,11 +38,14 @@
 //! `wasm-tools component new`. Match the pattern the
 //! `wasi-p2-clocks-cm` / `-random-cm` / `-cli-cm` crates already use.
 //!
-//! Input-stream and output-stream instances are not constructible from
-//! this component alone — the world exposes the resource methods but
-//! no constructor. A companion wasi:cli/stdio -cm crate (or a
-//! Component-Model host that lowers stdio directly) is what will hand
-//! out live instances that bind to the three `StdStream` kinds below.
+//! Input-stream and output-stream instances are minted by the
+//! `tegmentum:wasi-p2-io-cm/stdio-factory` export (`stdio_input`,
+//! `stdio_output`, `stderr_output`) — the three functions each mint a
+//! `ComponentInputStream` / `ComponentOutputStream` of the appropriate
+//! `StdStream` kind. `wasi-p2-cli-cm` imports this factory to satisfy
+//! `wasi:cli/{stdin,stdout,stderr}.get-*`. See
+//! `docs/decisions/ADR-001-cli-stdio-stream-constructors.md` for why
+//! the factory lives here rather than as a host-primitives leaf.
 
 // See wasi-p2-random-cm/src/lib.rs for the rationale on this
 // crate-level allow set — it silences noise from wit-bindgen's
@@ -59,11 +62,15 @@ mod component {
         generate_all,
     });
 
+    use exports::tegmentum::wasi_p2_io_cm::stdio_factory::{
+        Guest as StdioFactoryGuest, InputStream as FactoryInputStream,
+        OutputStream as FactoryOutputStream,
+    };
     use exports::wasi::io::error::{Error, Guest as ErrorGuest, GuestError};
     use exports::wasi::io::poll::{Guest as PollGuest, GuestPollable, Pollable, PollableBorrow};
     use exports::wasi::io::streams::{
-        Guest as StreamsGuest, GuestInputStream, GuestOutputStream, InputStreamBorrow,
-        Pollable as StreamsPollable, StreamError as WitStreamError,
+        Guest as StreamsGuest, GuestInputStream, GuestOutputStream, InputStream, InputStreamBorrow,
+        OutputStream, Pollable as StreamsPollable, StreamError as WitStreamError,
     };
     use wasip2::host::primitives as host;
 
@@ -76,12 +83,8 @@ mod component {
     // wasi-p2-common bindings and break wasm-tools component new.
     // -----------------------------------------------------------------
 
-    // No constructor for input-stream / output-stream is exported in
-    // this world (a companion wasi:cli/stdio component supplies live
-    // handles); so from Rust's perspective these variants are only
-    // referenced through resource state built elsewhere. Allow dead
-    // code rather than paper over it with a spurious dummy.
-    #[allow(dead_code)]
+    // All three variants are constructed by the stdio-factory
+    // export below (stdio-input / stdio-output / stderr-output).
     #[derive(Clone, Copy)]
     enum StdStream {
         Stdin,
@@ -345,6 +348,34 @@ mod component {
     impl StreamsGuest for Component {
         type InputStream = ComponentInputStream;
         type OutputStream = ComponentOutputStream;
+    }
+
+    // -----------------------------------------------------------------
+    // tegmentum:wasi-p2-io-cm/stdio-factory — hands out owned
+    // input-stream / output-stream resources bound to stdin / stdout /
+    // stderr. wasi-p2-cli-cm imports these to satisfy
+    // wasi:cli/{stdin,stdout,stderr}.get-*. See
+    // docs/decisions/ADR-001-cli-stdio-stream-constructors.md.
+    // -----------------------------------------------------------------
+
+    impl StdioFactoryGuest for Component {
+        fn stdio_input() -> FactoryInputStream {
+            InputStream::new(ComponentInputStream {
+                kind: StdStream::Stdin,
+            })
+        }
+
+        fn stdio_output() -> FactoryOutputStream {
+            OutputStream::new(ComponentOutputStream {
+                kind: StdStream::Stdout,
+            })
+        }
+
+        fn stderr_output() -> FactoryOutputStream {
+            OutputStream::new(ComponentOutputStream {
+                kind: StdStream::Stderr,
+            })
+        }
     }
 
     export!(Component);

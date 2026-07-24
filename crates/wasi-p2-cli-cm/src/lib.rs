@@ -12,23 +12,16 @@
 //! ## stdio wiring
 //!
 //! `get-stdin` / `get-stdout` / `get-stderr` return `input-stream` /
-//! `output-stream` handles typed from the imported `wasi:io/streams`
-//! interface. The stream resources themselves are provided by the
-//! sibling `wasi-p2-io-cm` component; downstream composition (e.g.
-//! `wasm-tools compose` or a `wasmtime` linker) wires this crate's
-//! `wasi:io/streams` import to `wasi-p2-io-cm`'s export.
+//! `output-stream` handles typed from the `wasi:io/streams` resource
+//! types. This crate does not construct those handles itself — it
+//! imports the `tegmentum:wasi-p2-io-cm/stdio-factory` interface and
+//! forwards each `get-*` call to the matching factory function.
+//! Composition wires this crate's factory import to `wasi-p2-io-cm`'s
+//! factory export via `wac plug`.
 //!
-//! Because the imported `wasi:io/streams` interface exposes no
-//! constructor for `input-stream` / `output-stream`, the actual
-//! `get-*` bodies currently trap with `unimplemented!()` — mirroring
-//! the same shape decision as `wasi-p2-filesystem-cm`'s
-//! `read-via-stream` / `write-via-stream` / `append-via-stream`.
-//! Producing live handles requires either (a) growing
-//! `wasip2:host/primitives` with a stdio-handle leaf that returns a
-//! resource-handle-shaped u32 and lifting it here via
-//! `InputStream::from_handle`, or (b) growing `wasi-p2-io-cm` with an
-//! exported factory this crate can import. The current WIT shape is
-//! stable regardless of which route (a)/(b) is chosen.
+//! See `docs/decisions/ADR-001-cli-stdio-stream-constructors.md` for
+//! why the factory lives on `wasi-p2-io-cm` rather than as a leaf on
+//! `wasip2:host/primitives`.
 
 // See wasi-p2-random-cm/src/lib.rs for the rationale on this
 // crate-level allow set — it silences noise from wit-bindgen's
@@ -50,6 +43,7 @@ mod component {
     use exports::wasi::cli::stderr::{Guest as StderrGuest, OutputStream as StderrOutputStream};
     use exports::wasi::cli::stdin::{Guest as StdinGuest, InputStream as StdinInputStream};
     use exports::wasi::cli::stdout::{Guest as StdoutGuest, OutputStream as StdoutOutputStream};
+    use tegmentum::wasi_p2_io_cm::stdio_factory as factory;
     use wasip2::host::primitives as host;
 
     pub(super) struct Component;
@@ -114,15 +108,7 @@ mod component {
 
     impl StdinGuest for Component {
         fn get_stdin() -> StdinInputStream {
-            unimplemented!(
-                "wasi-p2-cli-cm: get-stdin needs a constructor for the imported \
-                 wasi:io/streams input-stream resource; the current host-primitive \
-                 stdio leaves (stream-stdin-read / stream-stdout-write / \
-                 stream-stderr-write) do not return a handle, and the imported \
-                 wasi:io/streams interface exposes no factory. Grow either \
-                 wasip2:host/primitives or wasi-p2-io-cm to hand out a handle, \
-                 then lift it here via InputStream::from_handle."
-            );
+            factory::stdio_input()
         }
     }
 
@@ -132,11 +118,7 @@ mod component {
 
     impl StdoutGuest for Component {
         fn get_stdout() -> StdoutOutputStream {
-            unimplemented!(
-                "wasi-p2-cli-cm: get-stdout needs a constructor for the imported \
-                 wasi:io/streams output-stream resource; see get-stdin for the \
-                 same shape."
-            );
+            factory::stdio_output()
         }
     }
 
@@ -146,11 +128,7 @@ mod component {
 
     impl StderrGuest for Component {
         fn get_stderr() -> StderrOutputStream {
-            unimplemented!(
-                "wasi-p2-cli-cm: get-stderr needs a constructor for the imported \
-                 wasi:io/streams output-stream resource; see get-stdin for the \
-                 same shape."
-            );
+            factory::stderr_output()
         }
     }
 
