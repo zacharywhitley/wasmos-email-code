@@ -1387,6 +1387,17 @@ mod tests {
         };
         use wasmtime::component::{Component, Linker, Val};
 
+        // Hoisted above all `let` bindings to satisfy clippy's
+        // `items_after_statements` pedantic lint. Keep it here (rather
+        // than inline below) so any future edits to this test don't
+        // silently reintroduce the lint failure.
+        struct SliceResolver<'a>(&'a [DefValType]);
+        impl TypeResolver for SliceResolver<'_> {
+            fn resolve(&self, idx: TypeIdx) -> Option<&DefValType> {
+                self.0.get(idx.0 as usize)
+            }
+        }
+
         let bytes = fs::read(fixture_component_path("09-flags-enum"))
             .expect("read 09-flags-enum/component.wasm");
 
@@ -1428,13 +1439,6 @@ mod tests {
             strings.intern("exec"),
         ];
         let types = vec![DefValType::Flags(Box::new(labels))];
-
-        struct SliceResolver<'a>(&'a [DefValType]);
-        impl TypeResolver for SliceResolver<'_> {
-            fn resolve(&self, idx: TypeIdx) -> Option<&DefValType> {
-                self.0.get(idx.0 as usize)
-            }
-        }
 
         let ft = FuncType {
             params: Box::new([(p, IrValType::Ref(TypeIdx(0)))]),
