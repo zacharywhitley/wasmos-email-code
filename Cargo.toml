@@ -1,0 +1,31 @@
+# browser-wasi — the Layer-2 wasm component bridging browser-wit
+# host primitives to WASI 0.2 exports. See ADR-0005 in the wasmos repo
+# for design context.
+#
+# Single-crate workspace today; the ADR reserves a
+# `crates/browser-wasi-shared/` slot for helpers reused across future
+# per-phase bridge crates (browser-wasi-http, browser-wasi-filesystem)
+# once Phase 2 / Phase 3 land.
+
+[workspace]
+resolver = "2"
+members = [
+    "crates/browser-wasi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/tegmentum/browser-wasi"
+authors = ["Tegmentum <opensource@tegmentum.ai>"]
+
+# Wasm-first release profile — matches wasi-rs's shape (small artefact,
+# no unwinder, symbols stripped). browser-wasi's target audience is
+# browser guests where every KB in the .wasm counts.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
