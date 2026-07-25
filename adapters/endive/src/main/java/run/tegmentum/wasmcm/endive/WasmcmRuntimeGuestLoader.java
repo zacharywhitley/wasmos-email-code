@@ -175,11 +175,28 @@ public final class WasmcmRuntimeGuestLoader {
     private static final int HOST_VT_FUNCREF = 5;
     private static final int HOST_VT_EXTERNREF = 6;
 
+    // ADR-010 Phase 2A WIT imports — module identifiers used at the
+    // core-Wasm import binding boundary. Post-Task-48, the guest blob's
+    // 12 transport + 1 embedder-callback host imports are namespaced
+    // under these WIT interface ids instead of `env.host_*`.
+    private static final String WIT_MODULE_TRANSPORT = "wasmos:host/transport@0.1.0";
+    private static final String WIT_MODULE_EMBEDDER_CALLBACKS = "wasmos:host/embedder-callbacks@0.1.0";
+
     private final WasmcmEndiveAdapter adapter;
     private final Instance guest;
     private final Memory memory;
     private final ExportFunction wasmcmAlloc;
     private final ExportFunction wasmcmFree;
+    /**
+     * Canonical-ABI realloc export the guest publishes (via
+     * wit-bindgen's cabi_realloc scaffolding). ADR-010 Phase 2A uses it
+     * to allocate memory <b>inside the guest's linear memory</b> for
+     * return values that carry {@code list<u8>} / {@code string} bytes
+     * (e.g. an {@code error.message} field) — the Canonical ABI
+     * requires such values to live where the caller (guest) can decode
+     * them, so the host synthesises them into the guest's own heap.
+     */
+    private final ExportFunction cabiRealloc;
     private final ExportFunction wasmcmParseV2;
     private final ExportFunction wasmcmInstantiateV2;
     private final ExportFunction wasmcmInstantiateWithImportsV2;
@@ -238,7 +255,15 @@ public final class WasmcmRuntimeGuestLoader {
         WasmModule module = Parser.parse(guestBytes);
 
         ImportValues.Builder ivb = ImportValues.builder();
-        Map<String, WasmFunctionHandle> handlers = buildImportHandlers();
+        // Legacy `env.host_*` handlers survive as a fallback for guest
+        // blobs built before ADR-010 Phase 2A retired the raw extern
+        // wire (`a3acaae`); a Phase-2A+ blob has zero `env.*` imports.
+        Map<String, WasmFunctionHandle> envHandlers = buildImportHandlers();
+        // ADR-010 Phase 2A WIT handlers — Canonical-ABI-shaped wrappers
+        // around the same adapter surface `envHandlers` reaches.
+        Map<String, WasmFunctionHandle> transportHandlers = buildTransportImportHandlers();
+        Map<String, WasmFunctionHandle> embedderCallbacksHandlers =
+                buildEmbedderCallbacksImportHandlers();
         ImportSection imports = module.importSection();
         TypeSection types = module.typeSection();
         for (int i = 0; i < imports.importCount(); i++) {
@@ -250,7 +275,7 @@ public final class WasmcmRuntimeGuestLoader {
             FunctionType ft = types.getType(fi.typeIndex());
             String moduleName = imp.module();
             if ("env".equals(moduleName)) {
-                WasmFunctionHandle handler = handlers.get(fi.name());
+                WasmFunctionHandle handler = envHandlers.get(fi.name());
                 if (handler == null) {
                     // Provide a trap-on-call stub so the module still links.
                     handler = trapUnimplemented(fi.name());
@@ -258,8 +283,32 @@ public final class WasmcmRuntimeGuestLoader {
                 ivb.addFunction(new ImportFunction("env", fi.name(), ft, handler));
                 continue;
             }
+            // ADR-010 Phase 2A: the runtime-guest binds the CM-native
+            // `wasmos:host/transport@0.1.0` (12 primitives) and
+            // `wasmos:host/embedder-callbacks@0.1.0` (host-call)
+            // interfaces at the core-Wasm import boundary via
+            // wit-bindgen. The raw C-ABI signatures are gone; each
+            // handler unpacks Canonical-ABI-shaped arguments and writes
+            // the `result<T, error>` return into the caller-supplied
+            // ret area (see `buildTransportImportHandlers`).
+            if (WIT_MODULE_TRANSPORT.equals(moduleName)) {
+                WasmFunctionHandle handler = transportHandlers.get(fi.name());
+                if (handler == null) {
+                    handler = trapUnimplementedWit(moduleName, fi.name());
+                }
+                ivb.addFunction(new ImportFunction(moduleName, fi.name(), ft, handler));
+                continue;
+            }
+            if (WIT_MODULE_EMBEDDER_CALLBACKS.equals(moduleName)) {
+                WasmFunctionHandle handler = embedderCallbacksHandlers.get(fi.name());
+                if (handler == null) {
+                    handler = trapUnimplementedWit(moduleName, fi.name());
+                }
+                ivb.addFunction(new ImportFunction(moduleName, fi.name(), ft, handler));
+                continue;
+            }
             // ADR-008 wit-bindgen guest scaffold: `wasmcm_runtime_guest.wasm`
-            // now additionally imports canonical-ABI resource-table hooks
+            // additionally imports canonical-ABI resource-table hooks
             // (`[resource-new]host-provider`, `[resource-drop]host-provider`,
             // and future WIT resources) from
             // `[export]wasmos:host/embedder-api@0.1.0`. These are supplied
@@ -275,8 +324,8 @@ public final class WasmcmRuntimeGuestLoader {
                                 moduleName, fi.name(), ft, witScaffoldStub(moduleName, fi.name())));
                 continue;
             }
-            // Any other non-env module import surfaces as a link failure
-            // (same behaviour as before ADR-008), so a genuinely-broken
+            // Any other unknown module import surfaces as a link failure
+            // (same behaviour as before ADR-010), so a genuinely-broken
             // build does not silently boot.
         }
 
@@ -284,6 +333,19 @@ public final class WasmcmRuntimeGuestLoader {
         this.memory = guest.exports().memory("memory");
         this.wasmcmAlloc = guest.exports().function("wasmcm_alloc");
         this.wasmcmFree = guest.exports().function("wasmcm_free");
+        // ADR-010 Phase 2A: `cabi_realloc` is exported by wit-bindgen's
+        // Rust scaffold; the host uses it to allocate return-buffer
+        // space *inside* the guest for Canonical-ABI values (e.g. the
+        // `message: string` field of an error record). Older guest
+        // blobs may not carry it — look up defensively; handlers that
+        // need it check for null and surface a clean diagnostic.
+        ExportFunction cabi;
+        try {
+            cabi = guest.exports().function("cabi_realloc");
+        } catch (RuntimeException ignore) {
+            cabi = null;
+        }
+        this.cabiRealloc = cabi;
         this.wasmcmParseV2 = guest.exports().function("wasmcm_parse_v2");
         this.wasmcmInstantiateV2 = guest.exports().function("wasmcm_instantiate_v2");
         this.wasmcmInstantiateWithImportsV2 =
@@ -908,6 +970,554 @@ public final class WasmcmRuntimeGuestLoader {
                             + "e.g. wasmtime4j-provider) if you want the WIT export "
                             + "wire.");
         };
+    }
+
+    private WasmFunctionHandle trapUnimplementedWit(String module, String name) {
+        return (Instance inst, long... args) -> {
+            throw new WasmEngineException(
+                    "wasmcm-runtime-guest asked for unimplemented WIT import "
+                            + module + "." + name
+                            + " (Phase 2C only wires the primitives the runtime-guest "
+                            + "actually reaches in the sandwich fixture; more can be "
+                            + "wired incrementally as workloads demand)");
+        };
+    }
+
+    // =====================================================================
+    // ADR-010 Phase 2C — WIT-native import handlers.
+    //
+    // Each handler binds a `wasmos:host/transport@0.1.0` or
+    // `wasmos:host/embedder-callbacks@0.1.0` import at the core-Wasm
+    // level, decoding Canonical-ABI-shaped arguments (list<u8> ->
+    // (ptr, len); string -> (ptr, len); u64 handles verbatim) and
+    // writing `result<T, error>` returns into a caller-supplied ret
+    // area passed as the trailing i32 parameter.
+    //
+    // Ret area layouts (wit-bindgen 0.36 for wasm32):
+    //   result<u64, error>       : 24 bytes  (disc@0, pad, body@8)
+    //   result<u32, error>       : 20 bytes  (disc@0, body@4)
+    //   result<f32, error>       : 20 bytes  (disc@0, body@4)
+    //   result<f64, error>       : 24 bytes  (disc@0, pad, body@8)
+    //   result<_,   error>       : 20 bytes  (disc@0, err-body@4)
+    //   result<list<u8>, error>  : 20 bytes  (disc@0, body@4)
+    //   result<list<u8>, string> : 12 bytes  (disc@0, body@4)
+    //
+    // `error = { tag: u32, message: string, trap-subtag: u32 }` is a
+    // 16-byte struct: tag@0, msg_ptr@4, msg_len@8, trap_subtag@12.
+    // Strings that live in the ret area (message, list contents) are
+    // allocated inside the guest via `cabi_realloc`.
+    // =====================================================================
+
+    private Map<String, WasmFunctionHandle> buildTransportImportHandlers() {
+        Map<String, WasmFunctionHandle> h = new HashMap<>();
+        h.put("host-compile", this::witHostCompile);
+        h.put("host-instantiate", this::witHostInstantiate);
+        h.put("host-instantiate-with-imports", this::witHostInstantiateWithImports);
+        h.put("host-instance-export-func", this::witHostInstanceExportFunc);
+        h.put("host-instance-export-memory", this::witHostInstanceExportMemory);
+        h.put("host-call", this::witHostCall);
+        h.put("host-create-host-func", this::witHostCreateHostFunc);
+        h.put("host-memory-read", this::witHostMemoryRead);
+        h.put("host-memory-write", this::witHostMemoryWrite);
+        h.put("host-module-imports-count", this::witHostModuleImportsCount);
+        h.put("host-module-import-at", this::witHostModuleImportAt);
+        return h;
+    }
+
+    private Map<String, WasmFunctionHandle> buildEmbedderCallbacksImportHandlers() {
+        Map<String, WasmFunctionHandle> h = new HashMap<>();
+        h.put("host-call", this::witEmbedderCallbacksHostCall);
+        return h;
+    }
+
+    // ----- cabi_realloc helper --------------------------------------------
+
+    /** Allocate {@code size} bytes with {@code align} inside the guest
+     * via {@code cabi_realloc(0, 0, align, size)}. Returns 0 on OOM. */
+    private int guestAlloc(int size, int align) {
+        if (size == 0) {
+            return 0;
+        }
+        if (cabiRealloc == null) {
+            throw new WasmEngineException(
+                    "wasmcm-runtime-guest exposes no `cabi_realloc` export; ADR-010 "
+                            + "Phase 2A WIT import handlers require it to synthesise "
+                            + "list<u8> / string return values in guest memory");
+        }
+        long[] r = cabiRealloc.apply(0L, 0L, (long) align, (long) size);
+        return (int) (r[0] & 0xFFFFFFFFL);
+    }
+
+    // ----- Canonical-ABI error / result writers ---------------------------
+
+    private static int witErrTagOfKind(Error.Kind kind) {
+        switch (kind) {
+            case MALFORMED: return HOST_ERR_MALFORMED;
+            case INVALID: return HOST_ERR_INVALID;
+            case UNLINKABLE: return HOST_ERR_UNLINKABLE;
+            case UNINSTANTIABLE: return HOST_ERR_UNINSTANTIABLE;
+            case COMPILE: return HOST_ERR_COMPILE;
+            case TRAP: return HOST_ERR_TRAP;
+            case UNSUPPORTED_FEATURE: return HOST_ERR_UNSUPPORTED;
+            case INVALID_HANDLE: return HOST_ERR_INVALID_HANDLE;
+            case IO: return HOST_ERR_IO;
+            default: return HOST_ERR_IO;
+        }
+    }
+
+    private static int trapSubtagOfError(Error err) {
+        if (err.kind() != Error.Kind.TRAP) {
+            return 0;
+        }
+        TrapCode tc = err.trap();
+        if (tc == null) return 0;
+        switch (tc.kind()) {
+            case UNREACHABLE: return 0;
+            case MEMORY_OUT_OF_BOUNDS: return 1;
+            case TABLE_OUT_OF_BOUNDS: return 2;
+            case INDIRECT_CALL_TYPE_MISMATCH: return 3;
+            case INTEGER_DIVIDE_BY_ZERO: return 4;
+            case INTEGER_OVERFLOW: return 5;
+            case INVALID_CONVERSION_TO_INTEGER: return 6;
+            case NULL_REFERENCE: return 7;
+            case CAST_FAILURE: return 8;
+            case STACK_OVERFLOW: return 9;
+            case INTERRUPTED: return 10;
+            default: return 11;
+        }
+    }
+
+    /** Write a 16-byte error record at {@code recordPtr}:
+     * {@code tag(u32) | msg_ptr(u32) | msg_len(u32) | trap_subtag(u32)}. */
+    private void writeWitErrorRecord(int recordPtr, int tag, String msg, int trapSubtag) {
+        int msgPtr = 0;
+        int msgLen = 0;
+        if (msg != null && !msg.isEmpty()) {
+            byte[] bytes = msg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            int p = guestAlloc(bytes.length, 1);
+            if (p != 0) {
+                memory.write(p, bytes);
+                msgPtr = p;
+                msgLen = bytes.length;
+            }
+        }
+        memory.writeI32(recordPtr, tag);
+        memory.writeI32(recordPtr + 4, msgPtr);
+        memory.writeI32(recordPtr + 8, msgLen);
+        memory.writeI32(recordPtr + 12, trapSubtag);
+    }
+
+    /** Write disc=1 + error record into ret area:
+     * disc byte at ret_ptr, error record at ret_ptr+bodyOffset. */
+    private void writeResultErr(
+            int retPtr, int bodyOffset, int tag, String msg, int trapSubtag) {
+        memory.writeI32(retPtr, 1);
+        writeWitErrorRecord(retPtr + bodyOffset, tag, msg, trapSubtag);
+    }
+
+    private void writeResultErrFromError(int retPtr, int bodyOffset, Error err) {
+        writeResultErr(
+                retPtr, bodyOffset,
+                witErrTagOfKind(err.kind()),
+                err.message(),
+                trapSubtagOfError(err));
+    }
+
+    /** Write disc=0 (ok) at ret_ptr. Caller writes body separately. */
+    private void writeResultOkDisc(int retPtr) {
+        memory.writeI32(retPtr, 0);
+    }
+
+    private void writeInvalidHandleErr(int retPtr, int bodyOffset, String site) {
+        memory.writeI32(retPtr, 1);
+        writeWitErrorRecord(
+                retPtr + bodyOffset, HOST_ERR_INVALID_HANDLE, site + ": invalid handle", 0);
+    }
+
+    // ----- Transport handlers ---------------------------------------------
+
+    // host-compile: func(bytes: list<u8>) -> result<module-handle, error>
+    // wire: (i32 bytes_ptr, i32 bytes_len, i32 ret_ptr); ret area 24B; body@8
+    private long[] witHostCompile(Instance inst, long... args) {
+        int bytesPtr = (int) args[0];
+        int bytesLen = (int) args[1];
+        int retPtr = (int) args[2];
+        byte[] bytes = bytesLen == 0 ? new byte[0] : memory.readBytes(bytesPtr, bytesLen);
+        try {
+            ModuleHandle mh = adapter.compile(bytes);
+            long raw = handleToRaw(mh.handle());
+            modulesByRaw.put(raw, mh);
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-instantiate: func(module-handle: u64) -> result<instance-handle, error>
+    // wire: (i64 module_handle, i32 ret_ptr); ret area 24B; body@8
+    private long[] witHostInstantiate(Instance inst, long... args) {
+        long mhRaw = args[0];
+        int retPtr = (int) args[1];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            writeInvalidHandleErr(retPtr, 8, "host-instantiate");
+            return new long[0];
+        }
+        try {
+            InstanceHandle ih = adapter.instantiate(mh, java.util.Collections.emptyList());
+            long raw = handleToRaw(ih.handle());
+            instancesByRaw.put(raw, ih);
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-instantiate-with-imports:
+    //   func(mh: module-handle, imports-frame: list<u8>) -> result<instance-handle, error>
+    // wire: (i64 mh, i32 frame_ptr, i32 frame_len, i32 ret_ptr); ret area 24B; body@8
+    private long[] witHostInstantiateWithImports(Instance inst, long... args) {
+        long mhRaw = args[0];
+        int framePtr = (int) args[1];
+        int frameLen = (int) args[2];
+        int retPtr = (int) args[3];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            writeInvalidHandleErr(retPtr, 8, "host-instantiate-with-imports");
+            return new long[0];
+        }
+        List<ExternImport> imports;
+        try {
+            imports = decodeImportsFrame(framePtr, frameLen);
+        } catch (IllegalStateException e) {
+            writeResultErr(retPtr, 8, HOST_ERR_INVALID, e.getMessage(), 0);
+            return new long[0];
+        }
+        try {
+            InstanceHandle ih = adapter.instantiate(mh, imports);
+            long raw = handleToRaw(ih.handle());
+            instancesByRaw.put(raw, ih);
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-instance-export-func:
+    //   func(ih: instance-handle, name: string) -> result<func-handle, error>
+    // wire: (i64 ih, i32 name_ptr, i32 name_len, i32 ret_ptr); ret area 24B; body@8
+    private long[] witHostInstanceExportFunc(Instance inst, long... args) {
+        long ihRaw = args[0];
+        int namePtr = (int) args[1];
+        int nameLen = (int) args[2];
+        int retPtr = (int) args[3];
+        InstanceHandle ih = instancesByRaw.get(ihRaw);
+        if (ih == null) {
+            writeInvalidHandleErr(retPtr, 8, "host-instance-export-func");
+            return new long[0];
+        }
+        String name = readString(namePtr, nameLen);
+        try {
+            Optional<FuncHandle> f = adapter.instanceExportFunc(ih, name);
+            long raw = 0L;
+            if (f.isPresent()) {
+                raw = handleToRaw(f.get().handle());
+                funcsByRaw.put(raw, f.get());
+            }
+            // Note: raw-extern wire treated `f.isEmpty()` as ok+0; the
+            // WIT wire returns ok(0) too — the caller checks the handle
+            // (0 == not present) rather than the discriminant here.
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-instance-export-memory:
+    //   func(ih: instance-handle, name: string) -> result<memory-handle, error>
+    // wire: (i64 ih, i32 name_ptr, i32 name_len, i32 ret_ptr); ret area 24B; body@8
+    private long[] witHostInstanceExportMemory(Instance inst, long... args) {
+        long ihRaw = args[0];
+        int namePtr = (int) args[1];
+        int nameLen = (int) args[2];
+        int retPtr = (int) args[3];
+        InstanceHandle ih = instancesByRaw.get(ihRaw);
+        if (ih == null) {
+            writeInvalidHandleErr(retPtr, 8, "host-instance-export-memory");
+            return new long[0];
+        }
+        String name = readString(namePtr, nameLen);
+        try {
+            Optional<MemoryHandle> m = adapter.instanceExportMemory(ih, name);
+            long raw = 0L;
+            if (m.isPresent()) {
+                raw = handleToRaw(m.get().handle());
+                memoriesByRaw.put(raw, m.get());
+            }
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-call: func(fh: func-handle, args-frame: list<u8>)
+    //   -> result<list<u8>, error>
+    // wire: (i64 fh, i32 args_ptr, i32 args_len, i32 ret_ptr); ret area 20B; body@4
+    private long[] witHostCall(Instance inst, long... args) {
+        long fhRaw = args[0];
+        int argsPtr = (int) args[1];
+        int argsLen = (int) args[2];
+        int retPtr = (int) args[3];
+        FuncHandle fh = funcsByRaw.get(fhRaw);
+        if (fh == null) {
+            writeInvalidHandleErr(retPtr, 4, "host-call");
+            return new long[0];
+        }
+        List<Value> callArgs = decodeCallFrame(argsPtr, argsLen);
+        try {
+            List<Value> results = adapter.call(fh, callArgs);
+            // Encode results as the value frame the guest's codec
+            // decodes back on the other side.
+            int resultLen = 4 + 24 * results.size();
+            int resultPtr = guestAlloc(resultLen, 8);
+            if (resultPtr == 0 && resultLen != 0) {
+                memory.writeI32(retPtr, 1);
+                writeWitErrorRecord(retPtr + 4, HOST_ERR_IO,
+                        "host-call: cabi_realloc failed for result frame", 0);
+                return new long[0];
+            }
+            memory.writeI32(resultPtr, results.size());
+            for (int i = 0; i < results.size(); i++) {
+                Value v = results.get(i);
+                int base = resultPtr + 4 + i * 24;
+                int tag = valTypeTag(v.type());
+                long[] payload = valuePayload(v);
+                memory.writeI32(base, tag);
+                memory.writeI32(base + 4, 0);
+                memory.writeLong(base + 8, payload[0]);
+                memory.writeLong(base + 16, payload[1]);
+            }
+            writeResultOkDisc(retPtr);
+            memory.writeI32(retPtr + 4, resultPtr);
+            memory.writeI32(retPtr + 8, resultLen);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 4, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-create-host-func:
+    //   func(callback-id: u64, ty: list<u8>) -> result<func-handle, error>
+    // wire: (i64 cb_id, i32 ty_ptr, i32 ty_len, i32 ret_ptr); ret area 24B; body@8
+    private long[] witHostCreateHostFunc(Instance inst, long... args) {
+        long callbackId = args[0];
+        int tyPtr = (int) args[1];
+        int tyLen = (int) args[2];
+        int retPtr = (int) args[3];
+        if (wasmcmDispatchHostFunc == null) {
+            memory.writeI32(retPtr, 1);
+            writeWitErrorRecord(retPtr + 8, HOST_ERR_UNSUPPORTED,
+                    "guest blob does not export wasmcm_dispatch_host_func", 0);
+            return new long[0];
+        }
+        FuncType type;
+        try {
+            type = decodeFuncType(tyPtr, tyLen);
+        } catch (RuntimeException e) {
+            memory.writeI32(retPtr, 1);
+            writeWitErrorRecord(retPtr + 8, HOST_ERR_INVALID,
+                    "host-create-host-func: malformed type descriptor: " + e.getMessage(), 0);
+            return new long[0];
+        }
+        ExportFunction trampoline = buildHostFuncTrampoline(callbackId, type);
+        try {
+            FuncHandle fh = adapter.createHostFunc(type, trampoline);
+            long raw = handleToRaw(fh.handle());
+            funcsByRaw.put(raw, fh);
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-memory-read:
+    //   func(mh: memory-handle, offset: u64, length: u64)
+    //     -> result<list<u8>, error>
+    // wire: (i64 mh, i64 offset, i64 length, i32 ret_ptr); ret area 20B; body@4
+    private long[] witHostMemoryRead(Instance inst, long... args) {
+        long mhRaw = args[0];
+        long offset = args[1];
+        long length = args[2];
+        int retPtr = (int) args[3];
+        MemoryHandle mh = memoriesByRaw.get(mhRaw);
+        if (mh == null) {
+            writeInvalidHandleErr(retPtr, 4, "host-memory-read");
+            return new long[0];
+        }
+        try {
+            byte[] bytes = adapter.memoryRead(mh, offset, length);
+            int listPtr = 0;
+            if (bytes.length > 0) {
+                listPtr = guestAlloc(bytes.length, 1);
+                if (listPtr == 0) {
+                    memory.writeI32(retPtr, 1);
+                    writeWitErrorRecord(retPtr + 4, HOST_ERR_IO,
+                            "host-memory-read: cabi_realloc failed", 0);
+                    return new long[0];
+                }
+                memory.write(listPtr, bytes);
+            }
+            writeResultOkDisc(retPtr);
+            memory.writeI32(retPtr + 4, listPtr);
+            memory.writeI32(retPtr + 8, bytes.length);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 4, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-memory-write:
+    //   func(mh: memory-handle, offset: u64, src: list<u8>) -> result<_, error>
+    // wire: (i64 mh, i64 offset, i32 src_ptr, i32 src_len, i32 ret_ptr);
+    // ret area 20B; err body@4
+    private long[] witHostMemoryWrite(Instance inst, long... args) {
+        long mhRaw = args[0];
+        long offset = args[1];
+        int srcPtr = (int) args[2];
+        int srcLen = (int) args[3];
+        int retPtr = (int) args[4];
+        MemoryHandle mh = memoriesByRaw.get(mhRaw);
+        if (mh == null) {
+            writeInvalidHandleErr(retPtr, 4, "host-memory-write");
+            return new long[0];
+        }
+        try {
+            byte[] bytes = srcLen == 0 ? new byte[0] : memory.readBytes(srcPtr, srcLen);
+            adapter.memoryWrite(mh, offset, bytes);
+            writeResultOkDisc(retPtr);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 4, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-module-imports-count: func(mh: module-handle) -> u32
+    // wire: (i64 mh) -> i32
+    private long[] witHostModuleImportsCount(Instance inst, long... args) {
+        long mhRaw = args[0];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            return new long[] { 0L };
+        }
+        return new long[] { (long) adapter.moduleImports(mh).size() };
+    }
+
+    // host-module-import-at: func(mh: module-handle, index: u32) -> list<u8>
+    // wire: (i64 mh, i32 index, i32 ret_ptr); ret area 8B (ptr, len)
+    private long[] witHostModuleImportAt(Instance inst, long... args) {
+        long mhRaw = args[0];
+        int index = (int) args[1];
+        int retPtr = (int) args[2];
+        ModuleHandle mh = modulesByRaw.get(mhRaw);
+        if (mh == null) {
+            memory.writeI32(retPtr, 0);
+            memory.writeI32(retPtr + 4, 0);
+            return new long[0];
+        }
+        List<HostEngine.Pair<ImportKey, ExternalType>> list = adapter.moduleImports(mh);
+        if (index < 0 || index >= list.size()) {
+            memory.writeI32(retPtr, 0);
+            memory.writeI32(retPtr + 4, 0);
+            return new long[0];
+        }
+        HostEngine.Pair<ImportKey, ExternalType> row = list.get(index);
+        byte[] bytes = encodeImportDescriptor(row.first(), row.second());
+        int p = guestAlloc(bytes.length, 1);
+        if (p == 0) {
+            memory.writeI32(retPtr, 0);
+            memory.writeI32(retPtr + 4, 0);
+            return new long[0];
+        }
+        memory.write(p, bytes);
+        memory.writeI32(retPtr, p);
+        memory.writeI32(retPtr + 4, bytes.length);
+        return new long[0];
+    }
+
+    // ----- Embedder-callbacks handler ------------------------------------
+
+    // host-call:
+    //   func(provider-handle: u32, func-idx: u32, args: list<u8>)
+    //     -> result<list<u8>, string>
+    // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr);
+    // ret area 12B — disc@0, body@4 (list ptr+len)
+    private long[] witEmbedderCallbacksHostCall(Instance inst, long... args) {
+        int providerHandle = (int) args[0];
+        int funcIdx = (int) args[1];
+        int argsPtr = (int) args[2];
+        int argsLen = (int) args[3];
+        int retPtr = (int) args[4];
+
+        HostCallbackDispatcher dispatcher = hostCallbacks.get((long) providerHandle);
+        if (dispatcher == null) {
+            writeEmbedderCallbackErr(
+                    retPtr, "no HostCallbackDispatcher registered for providerHandle=" + providerHandle);
+            return new long[0];
+        }
+        byte[] argFrame = argsLen == 0 ? new byte[0] : memory.readBytes(argsPtr, argsLen);
+        byte[] resultFrame;
+        try {
+            resultFrame = dispatcher.dispatch(funcIdx, argFrame);
+        } catch (HostCallbackException e) {
+            writeEmbedderCallbackErr(retPtr, e.getMessage());
+            return new long[0];
+        }
+        if (resultFrame == null) {
+            resultFrame = new byte[0];
+        }
+        int listPtr = 0;
+        if (resultFrame.length > 0) {
+            listPtr = guestAlloc(resultFrame.length, 1);
+            if (listPtr == 0) {
+                writeEmbedderCallbackErr(
+                        retPtr, "cabi_realloc failed while returning host-call result frame");
+                return new long[0];
+            }
+            memory.write(listPtr, resultFrame);
+        }
+        writeResultOkDisc(retPtr);
+        memory.writeI32(retPtr + 4, listPtr);
+        memory.writeI32(retPtr + 8, resultFrame.length);
+        return new long[0];
+    }
+
+    private void writeEmbedderCallbackErr(int retPtr, String msg) {
+        memory.writeI32(retPtr, 1);
+        byte[] bytes = msg == null ? new byte[0] : msg.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int strPtr = 0;
+        int strLen = 0;
+        if (bytes.length > 0) {
+            int p = guestAlloc(bytes.length, 1);
+            if (p != 0) {
+                memory.write(p, bytes);
+                strPtr = p;
+                strLen = bytes.length;
+            }
+        }
+        memory.writeI32(retPtr + 4, strPtr);
+        memory.writeI32(retPtr + 8, strLen);
     }
 
     // ----- host_compile(u32 bytes_ptr, u32 bytes_len, u32 out_err_ptr) -> u64 -----
