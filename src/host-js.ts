@@ -390,6 +390,208 @@ export function makeHostJsImports(): Record<string, Record<string, unknown>> {
       // consistent-but-not-shared snapshots.
       listFeatures: () => [..._features],
     },
+    'wasmos:host/timers': makeTimersImports(),
+    'wasmos:host/http': makeHttpImports(),
     ...makeWorkersStubImports(),
+  }
+}
+
+// -----------------------------------------------------------------------------
+// wasmos:host/timers — synchronous sleep + monotonic clock (Layer 1).
+// -----------------------------------------------------------------------------
+//
+// Layer-1 primitive per ADR-0004 (Portable adapter owns capability
+// semantics). Every host — wasmtime, WAMR, JVM, JS — provides
+// `wasmos:host/timers` uniformly, and adapter-wasm-cm's Layer-2
+// `TimersGuest` calls in here. The capability logic lives in wasm;
+// this file only owns the sync JS→OS edge.
+//
+// The wasm→JS import boundary is sync (see file header), so the
+// timer primitive has to block WITHOUT yielding the event loop.
+// Only `Atomics.wait` on a SharedArrayBuffer-backed Int32Array
+// offers that in JS. Environments where it doesn't work:
+//
+//   - Browser main thread (spec-forbidden; Atomics.wait throws).
+//   - Any environment without SharedArrayBuffer (Cloudflare Workers,
+//     browsers without cross-origin isolation).
+//
+// In those cases we throw an Error whose message adapter-wasm-cm
+// pattern-matches to classify as `error-category::unsupported`.
+// Sentinel phrases: "SharedArrayBuffer", "Atomics.wait",
+// "unsupported", "cannot block".
+
+/**
+ * Detect at first-use whether `Atomics.wait` on a SharedArrayBuffer
+ * will actually block on this thread. Chrome/Safari expose SAB but
+ * refuse `Atomics.wait` on the main thread (spec), so a runtime
+ * probe is the only honest answer.
+ *
+ * Cached — the answer is stable for the lifetime of the isolate.
+ */
+let _atomicsWaitOk: boolean | undefined
+function atomicsWaitAvailable(): boolean {
+  if (_atomicsWaitOk !== undefined) return _atomicsWaitOk
+  if (typeof SharedArrayBuffer !== 'function' || typeof Atomics === 'undefined') {
+    _atomicsWaitOk = false
+    return false
+  }
+  try {
+    // Probe: wait 0 ms on a value that isn't `expected` — returns
+    // 'not-equal' without blocking. If the environment forbids
+    // Atomics.wait entirely (main thread), this throws a TypeError
+    // synchronously; catching it gives a clean fallback signal.
+    const probe = new Int32Array(new SharedArrayBuffer(4))
+    Atomics.wait(probe, 0, 1, 0)
+    _atomicsWaitOk = true
+  } catch {
+    _atomicsWaitOk = false
+  }
+  return _atomicsWaitOk
+}
+
+// Process-stable monotonic epoch. `performance.now()` is monotonic
+// within a single realm; anchor it to a fixed baseline so the
+// returned nanos are BigInts that grow from ~0 rather than being
+// dominated by the "millis since navigationStart" offset.
+const _epochMs = (() => {
+  if (typeof performance !== 'undefined' && typeof performance.now === 'function') {
+    return performance.now()
+  }
+  return Date.now()
+})()
+
+function monotonicNowNanos(): bigint {
+  const now =
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now()
+  const deltaMs = now - _epochMs
+  // performance.now() has sub-millisecond precision (usually 100us
+  // in browsers). Preserve it by multiplying at f64 precision then
+  // converting to BigInt nanos.
+  return BigInt(Math.max(0, Math.round(deltaMs * 1_000_000)))
+}
+
+function waitForNanos(nanos: bigint): void {
+  if (nanos <= 0n) return
+  if (!atomicsWaitAvailable()) {
+    throw new Error(
+      'wasmos:host/timers: sleep unsupported here — Atomics.wait on a SharedArrayBuffer ' +
+        'is not available (needs Node, or a Worker with cross-origin isolation)',
+    )
+  }
+  // Atomics.wait takes millis. Preserve sub-ms input by rounding up
+  // — asleep less than 1ms is indistinguishable from "not really
+  // asleep" and rounding down to 0 would return instantly.
+  const millisBig = (nanos + 999_999n) / 1_000_000n
+  // Cap at a large but safe value; MAX_SAFE_INTEGER is ~285K years
+  // in millis so any realistic duration fits.
+  const millis = Number(
+    millisBig > BigInt(Number.MAX_SAFE_INTEGER)
+      ? BigInt(Number.MAX_SAFE_INTEGER)
+      : millisBig,
+  )
+  const buf = new Int32Array(new SharedArrayBuffer(4))
+  // `wait(buf, 0, 0, millis)` blocks up to `millis`. Since no other
+  // thread writes to `buf`, it always returns via the 'timed-out'
+  // path — this is a bounded sleep, not a real synchronization.
+  Atomics.wait(buf, 0, 0, millis)
+}
+
+function waitUntilNanos(deadline: bigint): void {
+  const now = monotonicNowNanos()
+  if (deadline > now) waitForNanos(deadline - now)
+}
+
+export function makeTimersImports(): Record<string, unknown> {
+  return {
+    waitForNanos,
+    waitUntilNanos,
+    monotonicNowNanos,
+  }
+}
+
+// -----------------------------------------------------------------------------
+// wasmos:host/http — synchronous HTTP request/response (Layer 1).
+// -----------------------------------------------------------------------------
+//
+// Layer-1 primitive per ADR-0004. adapter-wasm-cm's Layer-2
+// `HttpGuest` calls in here so the capability's marshaling +
+// error-classification code lives in wasm; this file only owns the
+// sync JS→network edge.
+//
+// The wasm→JS import boundary is sync (see file header). `fetch()`
+// is async everywhere it exists. Bridging the two synchronously in
+// JS requires the same `Atomics.wait` on SharedArrayBuffer trick
+// that timers uses, but with a worker+main-thread proxy pipeline:
+//
+//   1. Wasm runs in a Worker.
+//   2. Worker writes the serialized request into a SAB and
+//      `Atomics.wait`s on a signal slot.
+//   3. Main thread performs `fetch()`, writes the serialized
+//      response back into the SAB, `Atomics.notify`s.
+//   4. Worker resumes and returns the response synchronously.
+//
+// Under ADR-0004 that architecture only has to be built ONCE (it
+// lives here at Layer 1) rather than per-adapter. It's still out
+// of scope for this landing — MVP ships an "unsupported" stub whose
+// thrown message adapter-wasm-cm pattern-matches into
+// `error-category::unsupported`. Same shape as timers on non-SAB
+// environments; callers can detect the capability's absence via
+// `info.supports("http")` and fall back or fail cleanly.
+//
+// Sentinel phrases the adapter classifies as unsupported:
+// `SharedArrayBuffer`, `unsupported`, `fetch`, `http`, `cannot block`.
+//
+// Environments today:
+//
+//   - Node.js:                  unsupported (undici-in-worker path
+//                               is a plausible future).
+//   - Browser main thread:      unsupported (no sync fetch at all).
+//   - Browser worker + COOP/COEP: unsupported (needs the SAB proxy).
+//   - Cloudflare Workers:       unsupported (no SAB, `fetch()`
+//                               async-only; needs an outer proxy).
+
+/**
+ * The shape jco emits on the JS side for the WIT `request` record
+ * in `wasmos:host/http`. All fields are required — jco fills defaults
+ * on the wasm side before the call arrives here.
+ */
+export interface WasmosHostHttpRequest {
+  readonly method: string
+  readonly url: string
+  readonly headers: ReadonlyArray<readonly [string, Uint8Array]>
+  readonly body: Uint8Array
+  readonly timeoutNs: bigint
+}
+
+/**
+ * The shape jco expects back for `response`. `status` is `u16` on
+ * the WIT side; keep it as a JS number in [0, 65535].
+ */
+export interface WasmosHostHttpResponse {
+  readonly status: number
+  readonly headers: ReadonlyArray<readonly [string, Uint8Array]>
+  readonly body: Uint8Array
+}
+
+/**
+ * Stub `fetch` that always reports the capability as unsupported.
+ * adapter-wasm-cm's Layer-2 error mapper sees the sentinel phrases
+ * below and lifts the throw to `error-category::unsupported`,
+ * matching the timers-on-non-SAB behavior exactly.
+ */
+function httpFetch(_req: WasmosHostHttpRequest): WasmosHostHttpResponse {
+  throw new Error(
+    'wasmos:host/http: sync fetch unsupported — the wasm→JS boundary is sync ' +
+      'but `fetch()` is async, so bridging requires a SharedArrayBuffer + ' +
+      'worker-proxy pipeline (ADR-0004 Layer-1 follow-up). Not implemented ' +
+      'yet on any JS backend (Node / browser / Cloudflare Workers).',
+  )
+}
+
+export function makeHttpImports(): Record<string, unknown> {
+  return {
+    fetch: httpFetch,
   }
 }

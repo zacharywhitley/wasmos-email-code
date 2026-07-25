@@ -362,7 +362,71 @@ function makeHostJsImports() {
       // consistent-but-not-shared snapshots.
       listFeatures: () => [..._features]
     },
+    "wasmos:host/timers": makeTimersImports(),
+    "wasmos:host/http": makeHttpImports(),
     ...makeWorkersStubImports()
+  };
+}
+var _atomicsWaitOk;
+function atomicsWaitAvailable() {
+  if (_atomicsWaitOk !== void 0) return _atomicsWaitOk;
+  if (typeof SharedArrayBuffer !== "function" || typeof Atomics === "undefined") {
+    _atomicsWaitOk = false;
+    return false;
+  }
+  try {
+    const probe = new Int32Array(new SharedArrayBuffer(4));
+    Atomics.wait(probe, 0, 1, 0);
+    _atomicsWaitOk = true;
+  } catch {
+    _atomicsWaitOk = false;
+  }
+  return _atomicsWaitOk;
+}
+var _epochMs = (() => {
+  if (typeof performance !== "undefined" && typeof performance.now === "function") {
+    return performance.now();
+  }
+  return Date.now();
+})();
+function monotonicNowNanos() {
+  const now = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now();
+  const deltaMs = now - _epochMs;
+  return BigInt(Math.max(0, Math.round(deltaMs * 1e6)));
+}
+function waitForNanos(nanos) {
+  if (nanos <= 0n) return;
+  if (!atomicsWaitAvailable()) {
+    throw new Error(
+      "wasmos:host/timers: sleep unsupported here \u2014 Atomics.wait on a SharedArrayBuffer is not available (needs Node, or a Worker with cross-origin isolation)"
+    );
+  }
+  const millisBig = (nanos + 999999n) / 1000000n;
+  const millis = Number(
+    millisBig > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(Number.MAX_SAFE_INTEGER) : millisBig
+  );
+  const buf = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(buf, 0, 0, millis);
+}
+function waitUntilNanos(deadline) {
+  const now = monotonicNowNanos();
+  if (deadline > now) waitForNanos(deadline - now);
+}
+function makeTimersImports() {
+  return {
+    waitForNanos,
+    waitUntilNanos,
+    monotonicNowNanos
+  };
+}
+function httpFetch(_req) {
+  throw new Error(
+    "wasmos:host/http: sync fetch unsupported \u2014 the wasm\u2192JS boundary is sync but `fetch()` is async, so bridging requires a SharedArrayBuffer + worker-proxy pipeline (ADR-0004 Layer-1 follow-up). Not implemented yet on any JS backend (Node / browser / Cloudflare Workers)."
+  );
+}
+function makeHttpImports() {
+  return {
+    fetch: httpFetch
   };
 }
 
@@ -466,6 +530,8 @@ export {
   configureHostJs,
   isAcceptedCap,
   makeHostJsImports,
+  makeHttpImports,
+  makeTimersImports,
   makeWorkersStubImports,
   unwrapArgs,
   wrapResults
