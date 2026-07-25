@@ -111,18 +111,29 @@ final class WasmcmFullSandwichWitPathTest {
     assumeTrue(
         componentizedGuest != null,
         () ->
-            "componentized wasmcm_runtime_guest blob missing (pending Task 37 env-mapping "
-                + "fix + `just build-runtime-guest-component`). Set -D"
+            "componentized wasmcm_runtime_guest blob missing. Build it in the "
+                + "sibling wasm-cm checkout ('cargo build --release --target "
+                + "wasm32-unknown-unknown -p wasmcm-runtime-guest && cargo test "
+                + "--release -p wasmcm-runtime-guest --test componentize') and set "
+                + "-D"
                 + WASMCM_GUEST_COMPONENT_PROP
                 + "=/absolute/path/to/wasmcm_runtime_guest.component.wasm to run this test.");
     assumeTrue(
         WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY,
         () ->
-            "WIT-native SPI wire is scaffold-only (Task 37 gate). Flip "
-                + "WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY once the "
-                + "invokeWit body of each SPI method is implemented.");
+            "WIT-native SPI wire deferred to a standalone task. ADR-010 Phase 2 "
+                + "landed CM-native transport shape (`wasmos:host/transport@0.1.0`) "
+                + "AND the raw-extern JVM lane migrated to bind it (Phase 2C — "
+                + "see WasmcmFullSandwichTest#sandwichSketch, which is green). "
+                + "This WIT-native path additionally needs (1) wasmtime4j-provider "
+                + "on the runtime classpath (currently <optional>true</optional> in "
+                + "adapters/endive/pom.xml), and (2) typed WitValue marshalling in "
+                + "WasmtimeCmEmbedderRuntime's five SPI methods for the "
+                + "ImportSatisfaction record and Error variant. Flip "
+                + "WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY = true when both "
+                + "land.");
 
-    // ------- WIRE (Task 37 follow-on) -------
+    // ------- WIRE (deferred, post-Phase-2C follow-on) -------
     // 1. Load componentizedGuest via wasmtime4j-provider (or any webassembly4j
     //    Engine with native CM support).
     // 2. Build LinkingContext binding the three
@@ -140,7 +151,7 @@ final class WasmcmFullSandwichWitPathTest {
     // lands, this method has the exact spec to build against — no risk
     // of a "sandwich looked green all along" oversight.
     throw new AssertionError(
-        "Task 37 wire body pending — see this method's TODO block for the exact steps.");
+        "WIT-native wire body pending — see this method's TODO block for the exact steps.");
   }
 
   // ---------------------------------------------------------------------

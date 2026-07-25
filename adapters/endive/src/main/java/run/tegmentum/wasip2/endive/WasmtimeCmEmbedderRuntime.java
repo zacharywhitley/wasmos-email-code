@@ -96,11 +96,17 @@ import java.util.Objects;
 public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoCloseable {
 
   /**
-   * Gate flipped in the follow-on landing that wires each SPI method's actual {@link
-   * ComponentInstance#invokeWit} call. Kept as a compile-time constant so a future landing that
-   * turns the wire on can delete the guard in one edit (and so downstream code that
-   * programmatically checks readiness has one source of truth). Left {@code false} at scaffold
-   * time.
+   * Gate flipped when each SPI method's actual {@link ComponentInstance#invokeWit} call is wired
+   * end-to-end. Kept as a compile-time constant so a future landing that turns the wire on can
+   * delete the guard in one edit (and so downstream code that programmatically checks readiness has
+   * one source of truth).
+   *
+   * <p>Left {@code false} through ADR-010 Phase 2C: the raw-extern JVM lane has been migrated to
+   * bind {@code wasmos:host/transport@0.1.0} directly (see {@code
+   * adapters/endive/.../WasmcmRuntimeGuestLoader.java}), but the WIT-native path additionally
+   * requires a wasmtime4j-provider runtime hook-up plus typed WitValue marshalling for the {@code
+   * ImportSatisfaction} record and {@code Error} variant — a standalone task tracked separately
+   * from the transport-shape migration.
    */
   public static final boolean WIT_NATIVE_WIRE_READY = false;
 
@@ -163,13 +169,21 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
     this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
     if (!WIT_NATIVE_WIRE_READY) {
       throw new UnsupportedOperationException(
-          "ADR-008 WIT-native backend: preparation-only landing. The wire from "
-              + "EmbedderRuntime SPI methods to their `wasmos:host/embedder-api@0.1.0` "
-              + "WIT counterparts is pending Task 37 (env-mapping / componentize fix "
-              + "in ~/git/wasm-cm/crates/wasmcm-runtime-guest/). Until that lands and "
-              + "the componentized blob can be produced, use "
-              + "WasmosEmbedderConnector.open(...) — the raw-extern path — instead of "
-              + "WasmosEmbedderConnector.openViaComponent(...).");
+          "ADR-010 Phase 2 landed the CM-native transport shape; the runtime-guest "
+              + "componentizes cleanly and the raw-extern JVM lane migrated to "
+              + "bind `wasmos:host/transport@0.1.0` via wit-bindgen (Phase 2C, "
+              + "sibling Task). Remaining before this WIT-native SPI backend can "
+              + "flip WIT_NATIVE_WIRE_READY: (1) load "
+              + "wasmcm_runtime_guest.component.wasm through wasmtime4j-provider's "
+              + "ComponentModel surface (needs wasmtime4j on the runtime classpath, "
+              + "currently declared <optional>true</optional> in adapters/endive/pom.xml); "
+              + "(2) DefaultLinkingContext.Builder.addWitHostFunction bindings for "
+              + "the three wasmos:host/embedder-callbacks@0.1.0 imports; (3) SPI "
+              + "method bodies below invoking ComponentInstance.invokeWit / "
+              + "asCallableResource with typed WitValue marshalling for the "
+              + "ImportSatisfaction record and Error variant. Meanwhile, use "
+              + "WasmosEmbedderConnector.open(...) — the raw-extern path is green "
+              + "against the Phase-2A blob.");
     }
   }
 
