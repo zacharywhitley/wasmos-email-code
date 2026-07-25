@@ -428,28 +428,98 @@ impl HasData for HostStateData {
 // `ComponentInstance::instances[]` vector holds the core instances but
 // is not accessible from any public path.
 //
-// Landing the strong sandwich assertion arms (`elapsed > 0` +
-// `clock_monotonic_calls >= 1`) needs one of:
+// # Task 53 workaround investigation — Approaches A/B/C/D, all fail
 //
-//   1. **wasmtime**: an unstable-gated
-//      `wasmtime::component::Instance::get_core_export(&mut store,
-//      component_instance_idx: usize, name: &str) -> Option<wasmtime::Extern>`
-//      that reaches into `ComponentInstance::instances[...]` and hands
-//      out the core `Extern`. Then the callback body below could
-//      `.into_func()` and drive it.
-//   2. **WIT**: add a `dispatch-host-func` operation on
-//      `embedder-api::runtime-instance` (WIT-native surface for the
-//      same dispatch), and have the guest lift its
-//      `wasmcm_dispatch_host_func` implementation through it. Guarded by
-//      ADR-011 or a follow-on; touches `wit/wasmos-host/embedder.wit`.
-//   3. **Componentization tooling**: teach `wasm-tools component new`
-//      (or a wit-bindgen alias) to lift `wasmcm_dispatch_host_func`
-//      into the component's exports even though it's not in the WIT
-//      world — the wasmtime `component::Instance::get_func` would then
-//      find it. Also structurally a WIT/tooling change.
+// Landed 2026-07-25. Attempted every non-upstream workaround the ADR-006
+// author identified. Each one hit a specific wasmtime API wall verified
+// against `wasmtime-47.0.2/src/runtime/component/{instance,linker,
+// component,store}.rs` in the local cargo registry cache. Findings:
 //
-// Until one of those lands, the callback body below traps with a clear
-// marker so the sandwich receipt records the actual ceiling.
+// - **Approach A — Store-shared Instance handle.** Stash the outer
+//   `wasmtime::component::Instance` in `HostState`, look it up from the
+//   `host_create_host_func` callback, reach `wasmcm_dispatch_host_func`
+//   via wasmtime's public API. **Blocked.** The full public surface of
+//   `wasmtime::component::Instance` on 47.0.2 (verified line-by-line in
+//   `instance.rs:39-359`) is: `get_func`, `get_typed_func`,
+//   `get_module`, `get_resource`, `get_export`, `get_export_index`,
+//   `instance_pre`. None reach the internal core instances that carry
+//   `wasmcm_dispatch_host_func`. `get_module` returns the compiled
+//   `wasmtime::Module` (pre-instantiation artefact), not a live core
+//   `wasmtime::Instance`. Re-instantiating it would give a fresh empty
+//   state, not the guest's live registry. The
+//   `Instance::runtime_instance()` method that could bridge the gap is
+//   `pub(crate)` (`instance.rs:569`). The nested-instance `get_func`
+//   docstring example (`instance.rs:111-146`) confirms nested lookups
+//   only work for CM-lifted funcs — core exports of a `(core instance)`
+//   are unreachable through the CM lookup API.
+// - **Approach B — Hybrid: component-API instantiation + core-Linker
+//   import binding.** Bind the `wasmos:host/transport@0.1.0` interface
+//   on the component linker in a way that gives the callback body
+//   `Caller<'_, HostState>` access. **Blocked.**
+//   `wasmtime::component::LinkerInstance::func_wrap` (`linker.rs:473`)
+//   passes `StoreContextMut<T>` — the store data channel only. No
+//   `Caller` and therefore no way to reach a caller instance's memory
+//   or exports. `LinkerInstance::module(name, module)` (`linker.rs:774`)
+//   accepts a whole core `Module` as an import, but a component that
+//   imports a module still can't route calls through arbitrary
+//   host-created funcs at the callback body layer.
+// - **Approach C — Extract-and-reinstantiate the underlying core
+//   module.** Skip componentization entirely on the `hosts/rust-cm`
+//   lane: load the raw `wasmcm_runtime_guest.wasm` (NOT the
+//   componentized `.component.wasm`), bind imports at core-Wasm level
+//   via `wasmtime::Linker::func_wrap("wasmos:host/transport@0.1.0",
+//   …)`, instantiate as a plain `wasmtime::Instance`, reach every
+//   export (`wasmcm_alloc`, `wasmcm_register_host_provider`,
+//   `wasmcm_instantiate_with_imports_v2`, `wasmcm_call_export_v2`,
+//   `wasmcm_dispatch_host_func`) via the core instance's `get_export`.
+//   **Technically works** — this is exactly the JVM lane's approach
+//   (`adapters/endive/src/main/java/run/tegmentum/wasmcm/endive/
+//   WasmcmRuntimeGuestLoader.java`, Task 50 commit `b93b7c1`, ~2000
+//   LOC) ported to Rust. `hosts/rust/src/primitives.rs` (Task 52)
+//   demonstrates the shape of the primitive bindings; extending it to
+//   the full sandwich flow (host-provider registration, componentized
+//   instantiation via `wasmcm_instantiate_with_imports_v2`, callback
+//   trampolines through `wasmcm_dispatch_host_func`) is an estimated
+//   ~350 LOC on top. **Not landed** on this lane because it abandons
+//   the entire "consume via `wasmtime::component::Instance`" narrative
+//   this crate exists to embody — the CM-API round-trip is what the
+//   ADR-006 §Rust-CLI lane pilots. Doing Approach C here reduces
+//   `hosts/rust-cm` to a duplicate of `hosts/rust` with a CM label on
+//   the tin but no CM API usage. When the sandwich needs to run
+//   end-to-end from Rust with strong assertions, it should extend
+//   `hosts/rust/` (which already speaks core-Wasm to
+//   `wasmcm_runtime_guest.wasm`) instead of contorting this lane.
+// - **Approach D — wasmtime unstable/nightly APIs.** The only
+//   feature-gated component API on 47.0.2 is `component-model-async`
+//   (see `linker.rs:1,14,577,742,838` and companions) — async host
+//   function shapes only. Nothing exposes core exports of internal
+//   core instances. No `#[cfg(feature = "unstable")]` sibling on any
+//   `Instance::get_*` method.
+//
+// **Upstream feature request (verbatim signature).** Landing the strong
+// sandwich arms on this lane needs, at minimum, one of:
+//
+//   1. **wasmtime — recommended.** Add
+//      `impl wasmtime::component::Instance { pub fn
+//      get_core_export(&self, store: impl AsContextMut,
+//      instance_index: usize, name: &str) -> Option<wasmtime::Extern>
+//      }` (or a `#[cfg(feature = "component-model-unstable-core-exports")]`
+//      gated equivalent). The implementation exists — see
+//      `pub(crate) fn lookup_vmexport` in `instance.rs:616` — just no
+//      public bridge. This closes A cleanly.
+//   2. **WIT.** Add a `dispatch-host-func` operation on
+//      `embedder-api::runtime-instance` and lift the guest's
+//      `wasmcm_dispatch_host_func` through it. Touches
+//      `wit/wasmos-host/embedder.wit` (out of Task 53 scope per
+//      guardrail).
+//   3. **Componentization tooling.** Teach `wasm-tools component new`
+//      (or a wit-bindgen escape hatch) to lift named raw core exports
+//      into the CM-level export list even without a WIT declaration.
+//
+// Until any of those lands, the callback body traps with a clear marker
+// (`PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP`, preserved for the
+// sandwich receipt matcher). Legacy tag `PHASE2B_HOST_FUNC_DISPATCH_STUB`
+// stays as a substring for backwards-compat with older matchers.
 
 /// Bitmask advertised by [`WasmosHostTransport::host_engine_capabilities`].
 ///
@@ -1113,8 +1183,10 @@ impl transport_bindings::wasmos::host::transport::Host for HostState {
         // `wasmcm_dispatch_host_func` export — but wasmtime 47.0.2's
         // `component::Instance` public API does not expose core exports
         // of an internal core instance (see the module header §"wasmtime
-        // API gap for host-func dispatch back"). The callback traps
-        // with a marker sentinel the sandwich test greps for.
+        // API gap for host-func dispatch back" and §"Task 53 workaround
+        // investigation" for the exhaustive A/B/C/D probe against
+        // wasmtime's public surface). The callback traps with a marker
+        // sentinel the sandwich test greps for.
         //
         // The callback captures `cb_id` for the trap-message receipt;
         // when wasmtime grows a `get_core_export`-style API this closure
@@ -1131,17 +1203,22 @@ impl transport_bindings::wasmos::host::transport::Host for HostState {
             func_ty,
             move |_caller, _args, _results| {
                 Err(wasmtime::Error::msg(format!(
-                    "PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP callback_id={cb_id}: \
-                     the componentized runtime-guest exports \
-                     wasmcm_dispatch_host_func from its internal core module \
-                     but wasmtime::component::Instance (47.0.2) exposes no \
-                     public API to reach core exports of an internal core \
-                     instance. Legacy tag PHASE2B_HOST_FUNC_DISPATCH_STUB \
-                     preserved verbatim for the sandwich receipt matcher. \
-                     See hosts/rust-cm/src/embedder.rs §\"wasmtime API gap \
-                     for host-func dispatch back\" for the three unblock \
-                     paths (wasmtime API, WIT surface, or componentization \
-                     tooling)."
+                    "TASK53_UPSTREAM_BLOCKED PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP \
+                     callback_id={cb_id}: the componentized runtime-guest exports \
+                     wasmcm_dispatch_host_func from its internal core module but \
+                     wasmtime::component::Instance (47.0.2) exposes no public API to \
+                     reach core exports of an internal core instance. Task 53 \
+                     verified A (Store-shared Instance handle), B (hybrid \
+                     Linker binding), C (raw-core reinstantiation), D (unstable \
+                     APIs) against wasmtime 47.0.2's public surface: A/B/D are \
+                     genuine walls; C works but requires abandoning the CM API \
+                     narrative this crate embodies (~350 LOC rewrite mirroring \
+                     the JVM lane, deferred). Legacy tag \
+                     PHASE2B_HOST_FUNC_DISPATCH_STUB preserved verbatim for the \
+                     sandwich receipt matcher. See hosts/rust-cm/src/embedder.rs \
+                     §\"wasmtime API gap for host-func dispatch back\" for the \
+                     upstream feature request (proposed \
+                     wasmtime::component::Instance::get_core_export signature)."
                 )))
             },
         );
