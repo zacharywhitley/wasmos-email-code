@@ -308,9 +308,15 @@ pub struct WasmtimeHost {
     /// position in [`SignatureTable::entries`] doubles as its
     /// `signature-id.index`.
     signatures: SignatureTable,
+    /// Indices into [`Self::signatures`] whose principal matched a
+    /// trusted signer (structural equality against the verifier's
+    /// trust list) — surfaced to the guest through
+    /// `fortunecookie:evidence/signatures.is-trusted(id)`.
+    trusted_signers: Vec<usize>,
     /// Indices into [`Self::signatures`] whose signature verified
     /// cryptographically at admission time — surfaced to the guest as
-    /// an evidence entry with `kind = "fc.verified"`.
+    /// an evidence entry with `kind = "fc.verified"` and through
+    /// `fortunecookie:evidence/signatures.is-verified(id)`.
     verified_signatures: Vec<usize>,
     /// COSE external-AAD bytes for the artifact's envelope version.
     /// Returned to guests through
@@ -344,6 +350,7 @@ impl WasmtimeHost {
         now: i64,
         attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -357,6 +364,7 @@ impl WasmtimeHost {
             now,
             attributes,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -717,6 +725,25 @@ impl wit_signatures::Host for WasmtimeHost {
 
     fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
         Ok(self.external_aad.clone())
+    }
+
+    fn is_trusted(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<bool> {
+        // Range-check first so a bogus handle surfaces as a trap
+        // instead of silently returning `false` — same defensive
+        // policy the other id-taking accessors above use.
+        let idx = id.index as usize;
+        if idx >= self.signatures.entries.len() {
+            return Err(out_of_range_signature(id.index));
+        }
+        Ok(self.trusted_signers.contains(&idx))
+    }
+
+    fn is_verified(&mut self, id: wit_signatures::SignatureId) -> wasmtime::Result<bool> {
+        let idx = id.index as usize;
+        if idx >= self.signatures.entries.len() {
+            return Err(out_of_range_signature(id.index));
+        }
+        Ok(self.verified_signatures.contains(&idx))
     }
 }
 
@@ -1502,6 +1529,7 @@ impl WasmtimeExecutor {
         // and hand each guest its own clone.
         let external_aad = verification.envelope.external_aad().to_vec();
         let signatures = verification.signatures.clone();
+        let trusted_signers = verification.trusted_signers.clone();
         let verified_signatures = verification.verified_signatures.clone();
         // The FC-0007 delegation chain (root-first, excludes the
         // current cookie) is stable across the Verify pass and every
@@ -1539,6 +1567,7 @@ impl WasmtimeExecutor {
                 delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
+                trusted_signers.clone(),
                 verified_signatures.clone(),
                 external_aad.clone(),
                 grants.clone(),
@@ -1585,6 +1614,7 @@ impl WasmtimeExecutor {
                 delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
+                trusted_signers.clone(),
                 verified_signatures.clone(),
                 external_aad.clone(),
                 grants.clone(),
@@ -1608,6 +1638,7 @@ impl WasmtimeExecutor {
                 delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
+                trusted_signers.clone(),
                 verified_signatures.clone(),
                 external_aad.clone(),
                 grants.clone(),
@@ -1631,6 +1662,7 @@ impl WasmtimeExecutor {
                 delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
+                trusted_signers.clone(),
                 verified_signatures.clone(),
                 external_aad.clone(),
                 grants.clone(),
@@ -1662,6 +1694,7 @@ impl WasmtimeExecutor {
                 delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
+                trusted_signers.clone(),
                 verified_signatures.clone(),
                 external_aad.clone(),
                 grants.clone(),
@@ -1696,6 +1729,7 @@ impl WasmtimeExecutor {
         delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -1708,6 +1742,7 @@ impl WasmtimeExecutor {
             delegation_chain,
             framing,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -1753,6 +1788,7 @@ impl WasmtimeExecutor {
         delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -1765,6 +1801,7 @@ impl WasmtimeExecutor {
             delegation_chain,
             framing,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -1802,6 +1839,7 @@ impl WasmtimeExecutor {
         delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -1814,6 +1852,7 @@ impl WasmtimeExecutor {
             delegation_chain,
             framing,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -1853,6 +1892,7 @@ impl WasmtimeExecutor {
         delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -1865,6 +1905,7 @@ impl WasmtimeExecutor {
             delegation_chain,
             framing,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -1912,6 +1953,7 @@ impl WasmtimeExecutor {
         delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -1924,6 +1966,7 @@ impl WasmtimeExecutor {
             delegation_chain,
             framing,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -2140,6 +2183,7 @@ impl WasmtimeExecutor {
         delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
+        trusted_signers: Vec<usize>,
         verified_signatures: Vec<usize>,
         external_aad: Vec<u8>,
         grants: Vec<EffectiveGrant>,
@@ -2160,6 +2204,7 @@ impl WasmtimeExecutor {
             self.now,
             framing,
             signatures,
+            trusted_signers,
             verified_signatures,
             external_aad,
             grants,
@@ -2253,6 +2298,7 @@ impl WasmtimeExecutor {
                 payload: Vec::new(),
                 body_protected_bytes: Vec::new(),
             },
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),

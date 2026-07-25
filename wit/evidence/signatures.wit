@@ -52,4 +52,16 @@ interface signatures {
 
     /// The envelope external-AAD used during verification (FC-0006).
     get-external-aad: func() -> list<u8>;
+
+    /// Whether this signature entry's principal matched a trusted
+    /// signer (structural equality against the verifier's trust
+    /// list). Sourced from Verification::trusted_signers.
+    is-trusted: func(id: signature-id) -> bool;
+
+    /// Whether this signature entry cryptographically verified
+    /// against a configured trusted-signer key. Always a subset of
+    /// is-trusted — a keyed signer is both trusted and verified;
+    /// a structural-only signer is trusted but not verified.
+    /// Sourced from Verification::verified_signatures.
+    is-verified: func(id: signature-id) -> bool;
 }

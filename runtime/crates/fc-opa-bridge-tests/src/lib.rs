@@ -228,6 +228,18 @@ impl bindings::fortunecookie::evidence::signatures::Host for HostState {
     fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
         Ok(vec![])
     }
+    fn is_trusted(
+        &mut self,
+        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
+    ) -> wasmtime::Result<bool> {
+        unreachable!("test double: no signatures registered")
+    }
+    fn is_verified(
+        &mut self,
+        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
+    ) -> wasmtime::Result<bool> {
+        unreachable!("test double: no signatures registered")
+    }
 }
 
 impl bindings::fortunecookie::authorization::grants::Host for HostState {
