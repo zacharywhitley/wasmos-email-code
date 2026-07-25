@@ -447,6 +447,15 @@ name = "wasi-p3-clocks"
 version = "0.1.0"
 dependencies = [
  "wasi-p2-common",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "wasi-p3-clocks-cm"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+ "wit-bindgen-rt 0.36.0",
 ]
 
 [[package]]
@@ -461,6 +470,14 @@ name = "wasi-p3-random"
 version = "0.1.0"
 dependencies = [
  "wasi-p2-common",
+]
+
+[[package]]
+name = "wasi-p3-random-cm"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+ "wit-bindgen-rt 0.36.0",
 ]
 
 [[package]]

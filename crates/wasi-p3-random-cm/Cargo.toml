@@ -1,0 +1,30 @@
+[package]
+name = "wasi-p3-random-cm"
+description = "Componentized wasi:random@0.3 wrapper (random + insecure + insecure-seed). Produces a real Component Model artifact via wit-bindgen + wasm-tools component new."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen = "0.36"
+wit-bindgen-rt = "0.36"
+
+[package.metadata.component]
+package = "tegmentum:wasi-p3-random-cm"
+
+[package.metadata.component.target]
+path = "wit"
+world = "adapter"
+
+[package.metadata.component.target.dependencies]
+"wasip2:host" = { path = "wit/deps/wasip2-host" }
+"wasi:random" = { path = "wit/deps/wasi-random" }
+
+[lints]
+workspace = true
