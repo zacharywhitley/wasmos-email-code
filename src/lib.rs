@@ -209,6 +209,7 @@ wasmtime::component::bindgen!({
         "host:wasmtime/instance": async,
         "wasmos:host/timers@0.1.0": async,
         "wasmos:host/http@0.1.0": async,
+        "wasmos:host/http-streaming@0.1.0": async,
     },
     with: {
         "host:wasmtime/engine.engine": HostEngine,
@@ -285,6 +286,7 @@ pub mod actor {
             "host:wasmtime/instance": async,
             "wasmos:host/timers@0.1.0": async,
             "wasmos:host/http@0.1.0": async,
+            "wasmos:host/http-streaming@0.1.0": async,
         },
         // Guest exports are async so the CLI can `.await` init/handle/
         // shutdown/inspect. Without this, calls return sync `Result`,
@@ -340,6 +342,7 @@ pub mod frontend {
             "host:wasmtime/instance": async,
             "wasmos:host/timers@0.1.0": async,
             "wasmos:host/http@0.1.0": async,
+            "wasmos:host/http-streaming@0.1.0": async,
         },
         // Guest exports are async so callers can `.await` runtime.new
         // → component.from-bytes → instance.from-component →
@@ -1878,6 +1881,74 @@ impl wasmos::host::http::Host for GuestStoreState {
         req: HttpRequest,
     ) -> std::result::Result<HttpResponse, WasmosError> {
         http_fetch(req).await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// wasmos:host/http-streaming — Layer-1 streaming fetch primitive
+// (ADR-0003 §Streaming).
+//
+// **Stub-only host wiring for now.** The reqwest-async streaming pump
+// that backs this interface lives at src/http_streaming.rs and is
+// fully-tested at the Rust level via
+// tests/e2e_wasmos_host_streaming.rs. Bridging that pump to wasmtime's
+// public `wasmtime::component::{StreamReader, HostStream}` surface is
+// the follow-up. Until that lands, the Host impls below return
+// `error-category::unsupported`; the WIT-level import stays wired so
+// components that ADVERTISE the streaming capability (notably
+// adapter-wasm-cm) instantiate cleanly. Callers that actually invoke
+// `fetch` get the "host lacks streaming HTTP" error path ADR-0003
+// §Streaming already prescribes.
+// ---------------------------------------------------------------------------
+
+use wasmos::host::http_streaming::StreamingRequest as HttpStreamingRequest;
+use wasmos::host::http_streaming::StreamingResponse as HttpStreamingResponse;
+
+fn http_streaming_unsupported_err() -> WasmosError {
+    WasmosError {
+        category: WasmosErrCat::Unsupported,
+        message: "wasmos:host/http-streaming: wasmtime host wiring not implemented \
+                  (Rust primitive at src/http_streaming.rs is landed; \
+                  Host trait bridge pending). See tests/e2e_wasmos_host_streaming.rs \
+                  for the pump-level integration tests."
+            .to_string(),
+    }
+}
+
+// The `fetch` fn is `async func` in the WIT; wit-bindgen 47 partitions
+// async funcs into `HostWithStore<T>` (they need concurrent-store
+// access). `Host` becomes a marker with no methods for interfaces
+// whose funcs all live on `WithStore`.
+impl wasmos::host::http_streaming::Host for HostState {}
+impl wasmos::host::http_streaming::Host for GuestStoreState {}
+
+// `HostWithStore<T>` is implemented on the `HasData::Data<'_>` carrier,
+// which for us is `HostData` (the marker struct plumbing `&mut
+// HostState` into bindgen's dispatch). Same story for the inner
+// `GuestData`/`GuestStoreState` lane.
+impl<T> wasmos::host::http_streaming::HostWithStore<T> for HostData
+where
+    T: 'static,
+{
+    async fn fetch(
+        _accessor: &wasmtime::component::Accessor<T, Self>,
+        _req: HttpStreamingRequest,
+        _body: wasmtime::component::StreamReader<u8>,
+    ) -> std::result::Result<HttpStreamingResponse, WasmosError> {
+        Err(http_streaming_unsupported_err())
+    }
+}
+
+impl<T> wasmos::host::http_streaming::HostWithStore<T> for GuestData
+where
+    T: 'static,
+{
+    async fn fetch(
+        _accessor: &wasmtime::component::Accessor<T, Self>,
+        _req: HttpStreamingRequest,
+        _body: wasmtime::component::StreamReader<u8>,
+    ) -> std::result::Result<HttpStreamingResponse, WasmosError> {
+        Err(http_streaming_unsupported_err())
     }
 }
 

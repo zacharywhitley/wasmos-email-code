@@ -36,6 +36,12 @@ world runtime-host {
     // import them on any of these paths.
     import wasmos:host/timers@0.1.0;
     import wasmos:host/http@0.1.0;
+    // ADR-0003 §Streaming — Layer-1 streaming HTTP primitive. Wired
+    // as a stub that returns `error-category::unsupported` today;
+    // present in the world so any composed component that imports
+    // `wasmos:host/http-streaming` (notably adapter-wasm-cm now that
+    // its streaming Layer-2 has landed) links cleanly.
+    import wasmos:host/http-streaming@0.1.0;
 }
 
 /// Actor-shaped control-plane world.
@@ -82,6 +88,15 @@ world control-plane-actor {
     // ADR 0004 Layer-1 uniform host primitives.
     import wasmos:host/timers@0.1.0;
     import wasmos:host/http@0.1.0;
+    // ADR-0003 §Streaming — Layer-1 streaming HTTP primitive. Wired
+    // as a stub that returns `error-category::unsupported` today; a
+    // real reqwest-async impl (see src/http_streaming.rs) lands when
+    // the wasmtime Host trait wiring for stream-carrying async funcs
+    // is exercised end-to-end. Present in the world so any composed
+    // component that imports `wasmos:host/http-streaming` (notably
+    // adapter-wasm-cm now that its streaming Layer-2 has landed)
+    // links cleanly.
+    import wasmos:host/http-streaming@0.1.0;
 
     export host:control-plane/lifecycle@0.1.0;
     export host:control-plane/inspect@0.1.0;
@@ -131,6 +146,15 @@ world control-plane-frontend {
     // ADR 0004 Layer-1 uniform host primitives.
     import wasmos:host/timers@0.1.0;
     import wasmos:host/http@0.1.0;
+    // ADR-0003 §Streaming — Layer-1 streaming HTTP primitive. Wired
+    // as a stub that returns `error-category::unsupported` today; a
+    // real reqwest-async impl (see src/http_streaming.rs) lands when
+    // the wasmtime Host trait wiring for stream-carrying async funcs
+    // is exercised end-to-end. Present in the world so any composed
+    // component that imports `wasmos:host/http-streaming` (notably
+    // adapter-wasm-cm now that its streaming Layer-2 has landed)
+    // links cleanly.
+    import wasmos:host/http-streaming@0.1.0;
 
     export wasmos:runtime/types@0.2.0;
     export wasmos:runtime/info@0.2.0;
