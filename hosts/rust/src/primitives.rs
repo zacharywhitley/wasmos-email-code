@@ -14,11 +14,11 @@
 //! Wire layouts (error slot, args/results frames, module import
 //! layout) are load-bearing: rename or shape drift breaks the guest.
 
-use wasmtime::{AsContext, AsContextMut, Caller, Engine, Global, Instance, Linker, Memory, Module, Store, Table, Val};
+use wasmtime::{AsContextMut, Caller, Engine, Global, Instance, Linker, Memory, Module, Table, Val};
 
 use crate::errors::{
     HOST_ERR_COMPILE, HOST_ERR_INVALID, HOST_ERR_INVALID_HANDLE, HOST_ERR_IO, HOST_ERR_TRAP,
-    HOST_ERR_UNLINKABLE, HOST_ERR_UNSUPPORTED, HOST_OK, HOST_TRAP_OTHER, HOST_VT_EXTERNREF,
+    HOST_ERR_UNLINKABLE, HOST_ERR_UNSUPPORTED, HOST_OK, HOST_TRAP_OTHER,
     HOST_VT_F32, HOST_VT_F64, HOST_VT_FUNCREF, HOST_VT_I32, HOST_VT_I64, HOST_VT_V128,
 };
 use crate::handle_tables::{Handle, HandleTable};
@@ -285,7 +285,7 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
     )?;
 
     // --- Function type reflection ------------------------------------
-    linker.func_wrap("env", "host_func_type_size", |mut caller: Caller<'_, HostState>, func_handle: u64| -> u32 {
+    linker.func_wrap("env", "host_func_type_size", |caller: Caller<'_, HostState>, func_handle: u64| -> u32 {
         caller
             .data()
             .funcs
@@ -493,6 +493,766 @@ pub fn install_primitives(linker: &mut Linker<HostState>) -> wasmtime::Result<()
     install_release_ops(linker)?;
     install_module_introspection(linker)?;
 
+    // --- ADR-010 Phase 2A WIT handlers ------------------------------
+    //
+    // Post-Task-48 the runtime-guest binds the CM-native
+    // `wasmos:host/transport@0.1.0` interface (12 primitives) plus
+    // `wasmos:host/embedder-callbacks@0.1.0::host-call` at the
+    // core-Wasm import boundary via wit-bindgen. Each handler decodes
+    // Canonical-ABI-shaped arguments (list<u8> -> (ptr, len); u64
+    // handles verbatim) and writes the `result<T, error>` return into
+    // the caller-supplied ret area passed as the trailing i32 parameter.
+    // See `adapters/endive/src/main/java/…/WasmcmRuntimeGuestLoader.java`
+    // (Task 50, commit `b93b7c1`) for the JVM reference implementation.
+    install_wit_transport(linker)?;
+    install_wit_embedder_callbacks(linker)?;
+
+    Ok(())
+}
+
+/// Import module name wit-bindgen 0.36 emits for the CM-native
+/// `wasmos:host/transport@0.1.0` interface (ADR-010 Phase 2A).
+const WIT_TRANSPORT_MODULE: &str = "wasmos:host/transport@0.1.0";
+
+/// Import module name wit-bindgen 0.36 emits for the CM-native
+/// `wasmos:host/embedder-callbacks@0.1.0` interface.
+const WIT_EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
+
+// ---------------------------------------------------------------------
+// Canonical-ABI helpers for the WIT handlers.
+//
+// Ret area layouts (wit-bindgen 0.36 for wasm32):
+//   result<u64, error>       : 24 bytes  (disc@0, pad, body@8)
+//   result<u32, error>       : 20 bytes  (disc@0, body@4)
+//   result<_,   error>       : 20 bytes  (disc@0, err-body@4)
+//   result<list<u8>, error>  : 20 bytes  (disc@0, body@4)
+//   result<list<u8>, string> : 12 bytes  (disc@0, body@4)
+//
+// `error = { tag: u32, message: string, trap-subtag: u32 }` is a
+// 16-byte struct: tag@0, msg_ptr@4, msg_len@8, trap_subtag@12.
+// Strings that live in the ret area (message, list contents) are
+// allocated inside the guest via `cabi_realloc`.
+// ---------------------------------------------------------------------
+
+/// Allocate `size` bytes at `align` inside the guest via the
+/// wit-bindgen-emitted `cabi_realloc(0, 0, align, size)` export.
+///
+/// Returns `None` when the runtime-guest instance isn't registered on
+/// [`HostState`], the export is missing, or the allocation surfaces 0.
+#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn guest_cabi_realloc(caller: &mut Caller<'_, HostState>, size: u32, align: u32) -> Option<u32> {
+    if size == 0 {
+        return Some(0);
+    }
+    let rg = caller.data().runtime_guest?;
+    let f = rg
+        .get_typed_func::<(u32, u32, u32, u32), u32>(caller.as_context_mut(), "cabi_realloc")
+        .ok()?;
+    let ptr = f.call(caller.as_context_mut(), (0, 0, align, size)).ok()?;
+    if ptr == 0 { None } else { Some(ptr) }
+}
+
+/// Write the 16-byte `error` record at `record_ptr`. If `msg` is
+/// non-empty a copy is allocated inside the guest via `cabi_realloc`
+/// and its `(ptr, len)` recorded in the `message` field; on allocation
+/// failure the message is silently dropped (best-effort, tag preserved).
+#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn write_wit_error_record(
+    caller: &mut Caller<'_, HostState>,
+    mem: Memory,
+    record_ptr: u32,
+    tag: u32,
+    msg: &str,
+    trap_sub: u32,
+) {
+    let mut msg_ptr = 0u32;
+    let mut msg_len = 0u32;
+    if !msg.is_empty() {
+        let msg_bytes = msg.as_bytes();
+        if let Some(p) = guest_cabi_realloc(caller, u32::try_from(msg_bytes.len()).unwrap_or(0), 1)
+        {
+            if mem.write(caller.as_context_mut(), p as usize, msg_bytes).is_ok() {
+                msg_ptr = p;
+                msg_len = u32::try_from(msg_bytes.len()).unwrap_or(0);
+            }
+        }
+    }
+    let mut buf = [0u8; 16];
+    buf[0..4].copy_from_slice(&tag.to_le_bytes());
+    buf[4..8].copy_from_slice(&msg_ptr.to_le_bytes());
+    buf[8..12].copy_from_slice(&msg_len.to_le_bytes());
+    buf[12..16].copy_from_slice(&trap_sub.to_le_bytes());
+    let _ = mem.write(caller.as_context_mut(), record_ptr as usize, &buf);
+}
+
+/// Write the discriminant byte (padded to 4 bytes) for the ok branch.
+#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn write_wit_ok_disc(mem: Memory, caller: &mut Caller<'_, HostState>, ret_ptr: u32) {
+    let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+}
+
+/// Write disc=1 + full error record. `body_offset` is where the error
+/// record lives relative to `ret_ptr` (4 for `result<_/u32/list<u8>, error>`,
+/// 8 for `result<u64, error>`).
+#[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+fn write_wit_err_result(
+    caller: &mut Caller<'_, HostState>,
+    mem: Memory,
+    ret_ptr: u32,
+    body_offset: u32,
+    tag: u32,
+    msg: &str,
+    trap_sub: u32,
+) {
+    let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &1u32.to_le_bytes());
+    write_wit_error_record(caller, mem, ret_ptr + body_offset, tag, msg, trap_sub);
+}
+
+/// Convenience: write a `result::err(invalid-handle)` value into the
+/// ret area at `body_offset` with a canned "<site>: invalid handle" message.
+fn write_wit_invalid_handle(
+    caller: &mut Caller<'_, HostState>,
+    mem: Memory,
+    ret_ptr: u32,
+    body_offset: u32,
+    site: &str,
+) {
+    let msg = format!("{site}: invalid handle");
+    write_wit_err_result(caller, mem, ret_ptr, body_offset, HOST_ERR_INVALID_HANDLE, &msg, 0);
+}
+
+/// Install the 11 `wasmos:host/transport@0.1.0` handlers.
+///
+/// The `i32`/`i64` closure parameters come from wit-bindgen's Canonical
+/// ABI emission (pointer values are non-negative but typed as `i32` at
+/// the wasm boundary); the mechanical `as u32`/`as u64`/`as usize` casts
+/// on those are load-bearing and safe on wasm32, hence the blanket
+/// truncation/sign-loss allow.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+    // host-compile: func(bytes: list<u8>) -> result<module-handle, error>
+    // wire: (i32 bytes_ptr, i32 bytes_len, i32 ret_ptr); ret area 24B; body@8
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-compile",
+        |mut caller: Caller<'_, HostState>, bytes_ptr: i32, bytes_len: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(bytes) = read_bytes(mem, &mut caller, bytes_ptr as u32, bytes_len as u32)
+            else {
+                write_wit_err_result(
+                    &mut caller, mem, ret_ptr, 8,
+                    HOST_ERR_INVALID, "host-compile: bytes out of bounds", 0,
+                );
+                return;
+            };
+            let engine = caller.data().engine.clone();
+            match Module::from_binary(&engine, &bytes) {
+                Ok(module) => {
+                    let handle = caller.data_mut().modules.insert(ModuleRec { module });
+                    write_wit_ok_disc(mem, &mut caller, ret_ptr);
+                    let _ = mem.write(
+                        caller.as_context_mut(),
+                        (ret_ptr + 8) as usize,
+                        &handle.to_le_bytes(),
+                    );
+                }
+                Err(e) => {
+                    let msg = format!("host-compile: {e}");
+                    write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_COMPILE, &msg, 0);
+                }
+            }
+        },
+    )?;
+
+    // host-instantiate: func(mh: module-handle) -> result<instance-handle, error>
+    // wire: (i64 mh, i32 ret_ptr); ret area 24B; body@8
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-instantiate",
+        |mut caller: Caller<'_, HostState>, mh: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(rec) = caller.data().modules.get(mh) else {
+                write_wit_invalid_handle(&mut caller, mem, ret_ptr, 8, "host-instantiate");
+                return;
+            };
+            match Instance::new(caller.as_context_mut(), &rec.module, &[]) {
+                Ok(inst) => {
+                    let handle = caller.data_mut().instances.insert(inst);
+                    write_wit_ok_disc(mem, &mut caller, ret_ptr);
+                    let _ = mem.write(
+                        caller.as_context_mut(),
+                        (ret_ptr + 8) as usize,
+                        &handle.to_le_bytes(),
+                    );
+                }
+                Err(e) => {
+                    let msg = format!("host-instantiate: {e}");
+                    write_wit_err_result(
+                        &mut caller, mem, ret_ptr, 8, HOST_ERR_UNLINKABLE, &msg, 0,
+                    );
+                }
+            }
+        },
+    )?;
+
+    // host-instantiate-with-imports:
+    //   func(mh: module-handle, imports-frame: list<u8>)
+    //     -> result<instance-handle, error>
+    // wire: (i64 mh, i32 frame_ptr, i32 frame_len, i32 ret_ptr); ret area 24B; body@8
+    //
+    // Non-empty imports frame decoding matches the JVM's
+    // `decodeImportsFrame` — a 32-byte-per-row format. Deferred until a
+    // real caller drives it on the Rust host lane; empty-frame path
+    // delegates to plain `Instance::new`.
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-instantiate-with-imports",
+        |mut caller: Caller<'_, HostState>,
+         mh: u64,
+         _frame_ptr: i32,
+         frame_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            if frame_len != 0 {
+                write_wit_err_result(
+                    &mut caller, mem, ret_ptr, 8,
+                    HOST_ERR_UNSUPPORTED,
+                    "host-instantiate-with-imports: non-empty imports frame not yet wired on rust host",
+                    0,
+                );
+                return;
+            }
+            let Some(rec) = caller.data().modules.get(mh) else {
+                write_wit_invalid_handle(
+                    &mut caller, mem, ret_ptr, 8, "host-instantiate-with-imports",
+                );
+                return;
+            };
+            match Instance::new(caller.as_context_mut(), &rec.module, &[]) {
+                Ok(inst) => {
+                    let handle = caller.data_mut().instances.insert(inst);
+                    write_wit_ok_disc(mem, &mut caller, ret_ptr);
+                    let _ = mem.write(
+                        caller.as_context_mut(),
+                        (ret_ptr + 8) as usize,
+                        &handle.to_le_bytes(),
+                    );
+                }
+                Err(e) => {
+                    let msg = format!("host-instantiate-with-imports: {e}");
+                    write_wit_err_result(
+                        &mut caller, mem, ret_ptr, 8, HOST_ERR_UNLINKABLE, &msg, 0,
+                    );
+                }
+            }
+        },
+    )?;
+
+    // host-instance-export-func: func(ih, name: string) -> result<func-handle, error>
+    // wire: (i64 ih, i32 name_ptr, i32 name_len, i32 ret_ptr); ret area 24B; body@8
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-instance-export-func",
+        |mut caller: Caller<'_, HostState>,
+         ih: u64,
+         name_ptr: i32,
+         name_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(inst) = caller.data().instances.get(ih) else {
+                write_wit_invalid_handle(&mut caller, mem, ret_ptr, 8, "host-instance-export-func");
+                return;
+            };
+            let Some(name) = read_string(mem, &mut caller, name_ptr as u32, name_len as u32) else {
+                write_wit_err_result(
+                    &mut caller, mem, ret_ptr, 8,
+                    HOST_ERR_INVALID, "host-instance-export-func: name out of bounds", 0,
+                );
+                return;
+            };
+            let handle = if let Some(f) = inst.get_func(caller.as_context_mut(), &name) {
+                let ty = f.ty(&caller);
+                let param_tags: Vec<u32> = ty.params().map(|p| tag_for_valtype(&p)).collect();
+                let result_tags: Vec<u32> = ty.results().map(|r| tag_for_valtype(&r)).collect();
+                caller.data_mut().funcs.insert(FuncRec {
+                    instance_handle: ih,
+                    name,
+                    param_tags,
+                    result_tags,
+                })
+            } else {
+                // Match raw-extern semantics: missing export -> ok(0);
+                // caller checks the handle rather than the discriminant.
+                0
+            };
+            write_wit_ok_disc(mem, &mut caller, ret_ptr);
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &handle.to_le_bytes(),
+            );
+        },
+    )?;
+
+    // host-instance-export-memory: func(ih, name: string) -> result<memory-handle, error>
+    // wire: (i64 ih, i32 name_ptr, i32 name_len, i32 ret_ptr); ret area 24B; body@8
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-instance-export-memory",
+        |mut caller: Caller<'_, HostState>,
+         ih: u64,
+         name_ptr: i32,
+         name_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(inst) = caller.data().instances.get(ih) else {
+                write_wit_invalid_handle(
+                    &mut caller, mem, ret_ptr, 8, "host-instance-export-memory",
+                );
+                return;
+            };
+            let Some(name) = read_string(mem, &mut caller, name_ptr as u32, name_len as u32) else {
+                write_wit_err_result(
+                    &mut caller, mem, ret_ptr, 8,
+                    HOST_ERR_INVALID, "host-instance-export-memory: name out of bounds", 0,
+                );
+                return;
+            };
+            let handle = inst
+                .get_memory(caller.as_context_mut(), &name)
+                .map_or(0, |m| caller.data_mut().memories.insert(m));
+            write_wit_ok_disc(mem, &mut caller, ret_ptr);
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &handle.to_le_bytes(),
+            );
+        },
+    )?;
+
+    // host-call: func(fh: func-handle, args-frame: list<u8>)
+    //   -> result<list<u8>, error>
+    // wire: (i64 fh, i32 args_ptr, i32 args_len, i32 ret_ptr); ret area 20B; body@4
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-call",
+        |mut caller: Caller<'_, HostState>,
+         fh: u64,
+         args_ptr: i32,
+         args_len: i32,
+         ret_ptr: i32| {
+            wit_host_call(&mut caller, fh, args_ptr as u32, args_len as u32, ret_ptr as u32);
+        },
+    )?;
+
+    // host-create-host-func: func(cb: u64, ty: list<u8>) -> result<func-handle, error>
+    // wire: (i64 cb, i32 ty_ptr, i32 ty_len, i32 ret_ptr); ret area 24B; body@8
+    //
+    // Legacy raw-extern surfaced HOST_ERR_UNSUPPORTED (no callback
+    // dispatcher wired). Match that here.
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-create-host-func",
+        |mut caller: Caller<'_, HostState>,
+         _cb: u64,
+         _ty_ptr: i32,
+         _ty_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(
+                &mut caller, mem, ret_ptr as u32, 8,
+                HOST_ERR_UNSUPPORTED,
+                "host-create-host-func: no callback dispatcher wired on rust host",
+                0,
+            );
+        },
+    )?;
+
+    // host-memory-read: func(mh, offset: u64, length: u64) -> result<list<u8>, error>
+    // wire: (i64 mh, i64 offset, i64 length, i32 ret_ptr); ret area 20B; body@4
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-memory-read",
+        |mut caller: Caller<'_, HostState>,
+         mh: u64,
+         offset: u64,
+         length: u64,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(target) = caller.data().memories.get(mh) else {
+                write_wit_invalid_handle(&mut caller, mem, ret_ptr, 4, "host-memory-read");
+                return;
+            };
+            let bytes: Vec<u8> = {
+                let data = target.data(&mut caller);
+                let start = offset as usize;
+                let Some(end) = start.checked_add(length as usize) else {
+                    write_wit_err_result(
+                        &mut caller, mem, ret_ptr, 4,
+                        HOST_ERR_INVALID, "host-memory-read: offset+length overflow", 0,
+                    );
+                    return;
+                };
+                if end > data.len() {
+                    write_wit_err_result(
+                        &mut caller, mem, ret_ptr, 4,
+                        HOST_ERR_INVALID, "host-memory-read: out of bounds", 0,
+                    );
+                    return;
+                }
+                data[start..end].to_vec()
+            };
+            let list_len = u32::try_from(bytes.len()).unwrap_or(0);
+            let list_ptr = if list_len == 0 {
+                0
+            } else {
+                let Some(p) = guest_cabi_realloc(&mut caller, list_len, 1) else {
+                    write_wit_err_result(
+                        &mut caller, mem, ret_ptr, 4,
+                        HOST_ERR_IO, "host-memory-read: cabi_realloc failed", 0,
+                    );
+                    return;
+                };
+                if mem.write(caller.as_context_mut(), p as usize, &bytes).is_err() {
+                    write_wit_err_result(
+                        &mut caller, mem, ret_ptr, 4,
+                        HOST_ERR_IO, "host-memory-read: memory write failed", 0,
+                    );
+                    return;
+                }
+                p
+            };
+            write_wit_ok_disc(mem, &mut caller, ret_ptr);
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &list_ptr.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &list_len.to_le_bytes(),
+            );
+        },
+    )?;
+
+    // host-memory-write: func(mh, offset: u64, src: list<u8>) -> result<_, error>
+    // wire: (i64 mh, i64 offset, i32 src_ptr, i32 src_len, i32 ret_ptr); ret area 20B; err body@4
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-memory-write",
+        |mut caller: Caller<'_, HostState>,
+         mh: u64,
+         offset: u64,
+         src_ptr: i32,
+         src_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(target) = caller.data().memories.get(mh) else {
+                write_wit_invalid_handle(&mut caller, mem, ret_ptr, 4, "host-memory-write");
+                return;
+            };
+            let Some(src) = read_bytes(mem, &mut caller, src_ptr as u32, src_len as u32) else {
+                write_wit_err_result(
+                    &mut caller, mem, ret_ptr, 4,
+                    HOST_ERR_INVALID, "host-memory-write: src out of bounds", 0,
+                );
+                return;
+            };
+            if let Err(e) = target.write(caller.as_context_mut(), offset as usize, &src) {
+                let msg = format!("host-memory-write: {e}");
+                write_wit_err_result(&mut caller, mem, ret_ptr, 4, HOST_ERR_IO, &msg, 0);
+                return;
+            }
+            write_wit_ok_disc(mem, &mut caller, ret_ptr);
+        },
+    )?;
+
+    // host-module-imports-count: func(mh: module-handle) -> u32
+    // wire: (i64 mh) -> i32
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-module-imports-count",
+        |caller: Caller<'_, HostState>, mh: u64| -> u32 {
+            caller
+                .data()
+                .modules
+                .get(mh)
+                .map_or(0, |r| u32::try_from(r.module.imports().len()).unwrap_or(0))
+        },
+    )?;
+
+    // host-module-import-at: func(mh, index: u32) -> list<u8>
+    // wire: (i64 mh, i32 index, i32 ret_ptr); ret area 8B (ptr, len)
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-module-import-at",
+        |mut caller: Caller<'_, HostState>, mh: u64, index: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let write_empty = |caller: &mut Caller<'_, HostState>, mem: Memory| {
+                let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+                let _ = mem.write(
+                    caller.as_context_mut(),
+                    (ret_ptr + 4) as usize,
+                    &0u32.to_le_bytes(),
+                );
+            };
+            let (mod_bytes, name_bytes, kind_tag): (Vec<u8>, Vec<u8>, u32) = {
+                let Some(rec) = caller.data().modules.get(mh) else {
+                    write_empty(&mut caller, mem);
+                    return;
+                };
+                let imports: Vec<_> = rec.module.imports().collect();
+                let Ok(idx) = usize::try_from(index) else {
+                    write_empty(&mut caller, mem);
+                    return;
+                };
+                let Some(imp) = imports.get(idx) else {
+                    write_empty(&mut caller, mem);
+                    return;
+                };
+                let kind_tag = match imp.ty() {
+                    wasmtime::ExternType::Func(_) => 0,
+                    wasmtime::ExternType::Memory(_) => 1,
+                    wasmtime::ExternType::Table(_) => 2,
+                    wasmtime::ExternType::Global(_) => 3,
+                    wasmtime::ExternType::Tag(_) => 4,
+                };
+                (imp.module().as_bytes().to_vec(), imp.name().as_bytes().to_vec(), kind_tag)
+            };
+            let need = 16 + mod_bytes.len() + name_bytes.len();
+            let need_u32 = u32::try_from(need).unwrap_or(0);
+            let Some(list_ptr) = guest_cabi_realloc(&mut caller, need_u32, 1) else {
+                write_empty(&mut caller, mem);
+                return;
+            };
+            let mut buf = Vec::with_capacity(need);
+            buf.extend_from_slice(&u32::try_from(mod_bytes.len()).unwrap_or(0).to_le_bytes());
+            buf.extend_from_slice(&u32::try_from(name_bytes.len()).unwrap_or(0).to_le_bytes());
+            buf.extend_from_slice(&kind_tag.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&mod_bytes);
+            buf.extend_from_slice(&name_bytes);
+            if mem.write(caller.as_context_mut(), list_ptr as usize, &buf).is_err() {
+                write_empty(&mut caller, mem);
+                return;
+            }
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &list_ptr.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &need_u32.to_le_bytes(),
+            );
+        },
+    )?;
+
+    Ok(())
+}
+
+/// Body of the `wasmos:host/transport@0.1.0::host-call` handler, split
+/// out so the closure that installs it stays under the linter's line
+/// budget. See [`install_wit_transport`] for the truncation-safety
+/// rationale on the ABI-shaped casts inside.
+#[allow(
+    clippy::too_many_lines,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+fn wit_host_call(
+    caller: &mut Caller<'_, HostState>,
+    fh: u64,
+    args_ptr: u32,
+    args_len: u32,
+    ret_ptr: u32,
+) {
+    let Some(mem) = caller_memory(caller) else { return; };
+    let Some(rec) = caller.data().funcs.get(fh) else {
+        write_wit_invalid_handle(caller, mem, ret_ptr, 4, "host-call");
+        return;
+    };
+    let Some(inst) = caller.data().instances.get(rec.instance_handle) else {
+        write_wit_invalid_handle(caller, mem, ret_ptr, 4, "host-call");
+        return;
+    };
+    // Decode args frame: u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } × count
+    let mut args: Vec<Val> = Vec::new();
+    if args_len != 0 {
+        let Some(bytes) = read_bytes(mem, caller, args_ptr, args_len) else {
+            write_wit_err_result(
+                caller, mem, ret_ptr, 4,
+                HOST_ERR_INVALID, "host-call: args frame out of bounds", 0,
+            );
+            return;
+        };
+        if bytes.len() < 4 {
+            write_wit_err_result(
+                caller, mem, ret_ptr, 4,
+                HOST_ERR_INVALID, "host-call: args frame too short", 0,
+            );
+            return;
+        }
+        let count = u32::from_le_bytes(bytes[0..4].try_into().unwrap_or([0; 4]));
+        for i in 0..count as usize {
+            let base = 4 + i * 24;
+            if base + 24 > bytes.len() {
+                write_wit_err_result(
+                    caller, mem, ret_ptr, 4,
+                    HOST_ERR_INVALID, "host-call: args frame truncated", 0,
+                );
+                return;
+            }
+            let tag = u32::from_le_bytes(bytes[base..base + 4].try_into().unwrap_or([0; 4]));
+            let lo = u64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap_or([0; 8]));
+            let val = match tag {
+                HOST_VT_I32 => Val::I32(lo as i32),
+                HOST_VT_I64 => Val::I64(lo as i64),
+                HOST_VT_F32 => Val::F32((lo & 0xffff_ffff) as u32),
+                HOST_VT_F64 => Val::F64(lo),
+                _ => {
+                    write_wit_err_result(
+                        caller, mem, ret_ptr, 4,
+                        HOST_ERR_UNSUPPORTED, "host-call: unsupported value tag", 0,
+                    );
+                    return;
+                }
+            };
+            args.push(val);
+        }
+    }
+    let Some(func) = inst.get_func(caller.as_context_mut(), &rec.name) else {
+        write_wit_invalid_handle(caller, mem, ret_ptr, 4, "host-call");
+        return;
+    };
+    let mut results: Vec<Val> = rec
+        .result_tags
+        .iter()
+        .map(|t| match *t {
+            HOST_VT_I64 => Val::I64(0),
+            HOST_VT_F32 => Val::F32(0),
+            HOST_VT_F64 => Val::F64(0),
+            _ => Val::I32(0),
+        })
+        .collect();
+    if let Err(e) = func.call(caller.as_context_mut(), &args, &mut results) {
+        let msg = format!("host-call: {e}");
+        write_wit_err_result(caller, mem, ret_ptr, 4, HOST_ERR_TRAP, &msg, HOST_TRAP_OTHER);
+        return;
+    }
+    // Encode result frame: u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } × count.
+    let frame_len = 4 + results.len() * 24;
+    let frame_len_u32 = u32::try_from(frame_len).unwrap_or(0);
+    let list_ptr = if frame_len == 0 {
+        0
+    } else {
+        let Some(p) = guest_cabi_realloc(caller, frame_len_u32, 8) else {
+            write_wit_err_result(
+                caller, mem, ret_ptr, 4,
+                HOST_ERR_IO, "host-call: cabi_realloc failed for result frame", 0,
+            );
+            return;
+        };
+        let mut buf = Vec::with_capacity(frame_len);
+        buf.extend_from_slice(&u32::try_from(results.len()).unwrap_or(0).to_le_bytes());
+        for (i, val) in results.iter().enumerate() {
+            let (tag, lo) = match val {
+                Val::I32(v) => (HOST_VT_I32, u64::from(*v as u32)),
+                Val::I64(v) => (HOST_VT_I64, *v as u64),
+                Val::F32(bits) => (HOST_VT_F32, u64::from(*bits)),
+                Val::F64(bits) => (HOST_VT_F64, *bits),
+                _ => (rec.result_tags.get(i).copied().unwrap_or(HOST_VT_I32), 0u64),
+            };
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&lo.to_le_bytes());
+            buf.extend_from_slice(&0u64.to_le_bytes());
+        }
+        if mem.write(caller.as_context_mut(), p as usize, &buf).is_err() {
+            write_wit_err_result(
+                caller, mem, ret_ptr, 4,
+                HOST_ERR_IO, "host-call: result frame write failed", 0,
+            );
+            return;
+        }
+        p
+    };
+    write_wit_ok_disc(mem, caller, ret_ptr);
+    let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &list_ptr.to_le_bytes());
+    let _ = mem.write(
+        caller.as_context_mut(),
+        (ret_ptr + 8) as usize,
+        &frame_len_u32.to_le_bytes(),
+    );
+}
+
+/// Install the single `wasmos:host/embedder-callbacks@0.1.0::host-call`
+/// handler. No dispatcher registry is wired on the Rust host today; the
+/// stub surfaces `err(string)` on every call so a component-level import
+/// that triggers a callback gets a clean diagnostic rather than a link
+/// error. Matches the JVM lane's behaviour when
+/// `hostCallbacks.get(providerHandle)` returns null.
+#[allow(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap
+)]
+fn install_wit_embedder_callbacks(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
+    // host-call: func(provider: u32, func: u32, args: list<u8>)
+    //   -> result<list<u8>, string>
+    // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr);
+    // ret area 12B — disc@0, body@4 (list ptr+len) OR string ptr+len for err.
+    linker.func_wrap(
+        WIT_EMBEDDER_CALLBACKS_MODULE,
+        "host-call",
+        |mut caller: Caller<'_, HostState>,
+         provider: i32,
+         _func: i32,
+         _args_ptr: i32,
+         _args_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let msg = format!(
+                "embedder-callbacks.host-call: no HostCallbackDispatcher registered for provider_handle={provider}",
+            );
+            let msg_bytes = msg.as_bytes();
+            let (str_ptr, str_len) = if let Some(p) =
+                guest_cabi_realloc(&mut caller, u32::try_from(msg_bytes.len()).unwrap_or(0), 1)
+            {
+                if mem.write(caller.as_context_mut(), p as usize, msg_bytes).is_ok() {
+                    (p, u32::try_from(msg_bytes.len()).unwrap_or(0))
+                } else {
+                    (0u32, 0u32)
+                }
+            } else {
+                (0u32, 0u32)
+            };
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &1u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 4) as usize,
+                &str_ptr.to_le_bytes(),
+            );
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &str_len.to_le_bytes(),
+            );
+        },
+    )?;
     Ok(())
 }
 
@@ -701,7 +1461,7 @@ fn install_table_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
             let _ = mem.write(caller.as_context_mut(), out_ptr as usize, &buf);
         },
     )?;
-    linker.func_wrap("env", "host_table_size", |mut caller: Caller<'_, HostState>, table_handle: u64| -> u32 {
+    linker.func_wrap("env", "host_table_size", |caller: Caller<'_, HostState>, table_handle: u64| -> u32 {
         caller
             .data()
             .tables
@@ -819,10 +1579,10 @@ fn install_release_ops(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
 }
 
 fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
-    linker.func_wrap("env", "host_module_imports_count", |mut caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
+    linker.func_wrap("env", "host_module_imports_count", |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
         caller.data().modules.get(module_handle).map_or(0, |r| u32::try_from(r.module.imports().len()).unwrap_or(0))
     })?;
-    linker.func_wrap("env", "host_module_exports_count", |mut caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
+    linker.func_wrap("env", "host_module_exports_count", |caller: Caller<'_, HostState>, module_handle: u64| -> u32 {
         caller.data().modules.get(module_handle).map_or(0, |r| u32::try_from(r.module.exports().len()).unwrap_or(0))
     })?;
     linker.func_wrap(
@@ -838,7 +1598,7 @@ fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Res
                     wasmtime::ExternType::Memory(_) => 1,
                     wasmtime::ExternType::Table(_) => 2,
                     wasmtime::ExternType::Global(_) => 3,
-                    _ => 4,
+                    wasmtime::ExternType::Tag(_) => 4,
                 };
                 (imp.module().as_bytes().to_vec(), imp.name().as_bytes().to_vec(), kind_tag)
             };
@@ -965,60 +1725,28 @@ fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Res
         |_caller: Caller<'_, HostState>, _handle: i32| {},
     )?;
 
-    // ADR-006 embedder-callbacks — runtime-guest imports these to
-    // call back into the host (host-call dispatcher + clock/entropy
-    // primitives the runtime itself needs). Stubbed until a real
-    // host-provider registry lands on the Rust side. The scaffold
-    // path (raw-extern driving via wasmcm_parse_v2/instantiate_v2/
-    // call_export_v2) doesn't traverse these; they're wired for the
-    // WIT-shaped embedder-api surface.
-    linker.func_wrap(
-        EMBEDDER_CALLBACKS_MODULE,
-        "host-call",
-        |_caller: Caller<'_, HostState>,
-         _provider: i32,
-         _func_idx: i32,
-         _args_ptr: i32,
-         _args_len: i32,
-         _out_result_ptr: i32|
-         -> () {
-            // Trap-on-call semantic — component-runtime paths that
-            // reach here are calling into unregistered host providers.
-        },
-    )?;
-    linker.func_wrap(
-        EMBEDDER_CALLBACKS_MODULE,
-        "now-monotonic-ns",
-        |_caller: Caller<'_, HostState>| -> i64 {
-            // Runtime-guest uses this for deadline tracking; return 0
-            // as a scaffold value. Real impl bridges to
-            // wasi:clocks/monotonic-clock or platform time.
-            0
-        },
-    )?;
-    linker.func_wrap(
-        EMBEDDER_CALLBACKS_MODULE,
-        "read-random",
-        |_caller: Caller<'_, HostState>, _len: i32, _out_ptr: i32| {
-            // No-op; consumers of the WIT-shaped path expecting real
-            // entropy will need a real impl. Scaffold leaves the
-            // out buffer untouched.
-        },
-    )?;
+    // ADR-006 embedder-callbacks — the `host-call` primitive here was
+    // previously registered as a `() -> ()` no-op stub. ADR-010 Phase 2A
+    // (Task 48+) moved to a Canonical-ABI-shaped
+    // `result<list<u8>, string>` signature that writes into a ret area;
+    // the real handler now lives in `install_wit_embedder_callbacks`
+    // (called from `install_primitives`) and surfaces an err(string)
+    // diagnostic pointing at the missing dispatcher registry.
+    //
+    // The Phase-2A guest blob only imports `host-call` from this
+    // interface (see `wasm-tools print` on `wasmcm_runtime_guest.wasm`);
+    // the earlier `now-monotonic-ns` and `read-random` stubs are gone —
+    // if a future guest adds them they'll surface as unknown-import at
+    // link time, which is the right failure mode.
 
     Ok(())
 }
 
 /// Import module name wit-bindgen 0.36 emits for
 /// `[export]wasmos:host/embedder-api@0.1.0` — used inside
-/// [`install_primitives`] to register trap-on-call stubs for the two
+/// [`install_primitives`] to register trap-on-call stubs for the
 /// resource-lifecycle imports (see ADR-008).
 const EMBEDDER_API_EXPORT_MODULE: &str = "[export]wasmos:host/embedder-api@0.1.0";
-
-/// Import module name wit-bindgen 0.36 emits for the
-/// `wasmos:host/embedder-callbacks@0.1.0` interface — the guest→host
-/// callback path from ADR-006.
-const EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
 
 /// Set of import names this shim understands. Diagnostic — surfaces
 /// early if runtime-guest adds a new `env.host_*` we don't provide.
