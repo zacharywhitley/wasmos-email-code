@@ -32,9 +32,9 @@ use fc_signature::SignatureTable;
 use fc_signer_software::Ed25519Signer;
 use sha2::{Digest, Sha256};
 
+use fc_admission_demo::gate_and_instantiate;
 use wasmos_runtime::admission::{
-    AdmissionController, Capability, Decision, InMemoryArtifactSource, TrustConfig,
-    TrustedSigner, WorkloadRequest,
+    AdmissionController, Capability, InMemoryArtifactSource, TrustConfig, TrustedSigner,
 };
 
 /// Deterministic seed for the demo signer so a re-run produces
@@ -147,42 +147,82 @@ fn main() -> Result<()> {
         .context("load fc-admission controller")?;
     println!("      loaded, ready to admit");
 
-    // ─── Step 7: Invoke admission ────────────────────────────────
-    println!("\n[7/8] Calling admit() — this runs fc_verify::Verifier inside the wasm guest");
+    // ─── Step 7: Gate the workload Store::new on admit_workload ──
+    //
+    // The demo used to call `admit()` directly and print the raw
+    // decision. Real embedders should use `admit_workload()` — it
+    // runs the same admission call plus the two executor-obligation
+    // intersections from `wasmos:admission/control.wit § Executor
+    // obligations §§ 1–2` (cap-subset + outer-bound), returns the
+    // final cap set, and folds Deny into an `AdmissionRefused`
+    // error so the embedder can bail cleanly before `Store::new`.
+    //
+    // `outer_bound` names what an outer host authorises THIS
+    // embedder to hand out. Here we include the interface the guest
+    // asked for PLUS a second surface (`wasmos:sockets/tcp`) the
+    // outer host also permits — enough to demonstrate that the
+    // intersection returns only what all three sets agree on.
+    let requested_caps = vec![Capability {
+        name: iface.canonical(),
+        scope: None,
+    }];
+    let outer_bound = vec![
+        Capability {
+            name: iface.canonical(),
+            scope: None,
+        },
+        Capability {
+            name: "wasmos:sockets/tcp@0.1.0".into(),
+            scope: None,
+        },
+    ];
+    let metadata = vec![("admission-time".into(), ADMISSION_TIME.to_string())];
+
+    println!("\n[7/8] Calling admit_workload() — runs admit() then enforces the two");
+    println!("      executor obligations (cap-subset + outer-bound intersection).");
     println!("      digest:         {}", policy_digest);
     println!("      admission-time: {}", ADMISSION_TIME);
     println!("      requested:      [{}]", iface.canonical());
-    let request = WorkloadRequest {
-        digest: policy_digest.clone(),
-        requested_caps: vec![Capability {
-            name: iface.canonical(),
-            scope: None,
-        }],
-        metadata: vec![("admission-time".into(), ADMISSION_TIME.to_string())],
-    };
-    let decision = controller.admit(request).context("admit")?;
+    println!(
+        "      outer_bound:    [{}]",
+        outer_bound
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+
+    let instantiated = gate_and_instantiate(
+        &controller,
+        policy_digest.clone(),
+        requested_caps,
+        &outer_bound,
+        metadata,
+    )
+    .context("admission-gated instantiation")?;
 
     // ─── Step 8: Report ──────────────────────────────────────────
+    let granted_caps = &instantiated.granted_caps;
     println!("\n[8/8] Decision:");
-    match decision {
-        Decision::Allow(caps) => {
-            println!("      ✓ Allow  ({} cap{})", caps.len(), if caps.len() == 1 { "" } else { "s" });
-            for c in &caps {
-                println!("        - {}", c.name);
-            }
-            println!("\n═══ SUCCESS ═══");
-            println!("wasmos accepted an FC-signed workload token via fc-admission.wasm");
-            println!("running as a WebAssembly guest. Full trust chain verified:");
-            println!("  workload-token.fc → fc-issuer sig → wasmos anchor sig → root anchor");
-            println!("Static grants (FC-0025) projected into wasmos:admission/capability.");
-            Ok(())
-        }
-        Decision::Deny(reason) => {
-            println!("      ✗ Deny");
-            println!("      reason: {}", reason);
-            bail!("admission denied: {}", reason);
-        }
+    println!(
+        "      ✓ Allow — workload Store::new proceeded ({} cap{} after intersection)",
+        granted_caps.len(),
+        if granted_caps.len() == 1 { "" } else { "s" },
+    );
+    for c in granted_caps {
+        println!("        - {}", c.name);
     }
+    // Prove the workload store is real, not a placeholder — read
+    // `data()` off it so anyone reading the demo sees the pilot
+    // actually holds a live `wasmtime::Store<HostState>` post-gate.
+    let _ = instantiated.store.data();
+    println!("\n═══ SUCCESS ═══");
+    println!("wasmos accepted an FC-signed workload token via fc-admission.wasm");
+    println!("running as a WebAssembly guest. Full trust chain verified:");
+    println!("  workload-token.fc → fc-issuer sig → wasmos anchor sig → root anchor");
+    println!("Executor obligations enforced: intersected caps narrowed to what");
+    println!("controller AND submitter AND outer host all agreed on.");
+    Ok(())
 }
 
 /// Compute a scheme-agnostic hex render of the SHA-256 digest an FC

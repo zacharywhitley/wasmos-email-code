@@ -14,10 +14,26 @@ publish     = false
 # Prereq: fc-admission.wasm must be pre-built in the sibling repo.
 # The demo panics with instructions if it can't find the wasm.
 
+# A lib.rs sits alongside main.rs so the admission-gated
+# instantiation path is exercisable from `cargo test` without the
+# fc-admission.wasm sibling-repo fixture. main.rs is the CLI demo;
+# lib.rs is the reusable pilot logic + its tests.
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "fc-admission-demo"
+path = "src/main.rs"
+
 [dependencies]
 # wasmos-runtime — the crate under demonstration. AdmissionController
 # lives at `wasmos_runtime::admission`.
 wasmos-runtime = { path = "../.." }
+
+# wasmtime — needed by the pilot's post-admission `Store::new`.
+# Matches the version wasmos-runtime is built against so component
+# and store types line up.
+wasmtime = "47.0.2"
 
 # FortuneCookie side: fixture generation. All path deps into the
 # sibling repo.
