@@ -24,7 +24,6 @@ world adapter {
     import host:wasmtime/module-compile@0.10.0;
     import host:wasmtime/instance@0.10.0;
     import host:wasmtime/component@0.10.0;
-    import host:wasmtime/timers@0.10.0;
 
     // === Exposed to portable control planes ===
     //

@@ -61,14 +61,9 @@ wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
 wasmos-resolver = { path = "crates/resolver" }
 wasmparser = "0.253"
 serde_json = "1"
-# host:wasmtime/timers backs `sleep-for-nanos` with `tokio::time::sleep`.
-# We only need the `time` driver here; the outer embedder brings its own
-# runtime (typically `#[tokio::main(flavor = "multi_thread")]`) which
-# also drives instantiate_async. Kept minimal — no `rt` / `net` / etc.
-tokio = { version = "1", features = ["time"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros"] }
 
 [profile.release]
 opt-level = 3

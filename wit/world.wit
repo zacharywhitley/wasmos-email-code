@@ -29,7 +29,6 @@ world runtime-host {
     import gc-heap;
     import threads;
     import interrupt;
-    import timers;
 }
 
 /// Actor-shaped control-plane world.
@@ -73,7 +72,6 @@ world control-plane-actor {
     import gc-heap;
     import threads;
     import interrupt;
-    import timers;
 
     export host:control-plane/lifecycle@0.1.0;
     export host:control-plane/inspect@0.1.0;
@@ -120,7 +118,6 @@ world control-plane-frontend {
     import gc-heap;
     import threads;
     import interrupt;
-    import timers;
 
     export wasmos:runtime/types@0.2.0;
     export wasmos:runtime/info@0.2.0;
