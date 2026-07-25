@@ -1,5 +1,25 @@
 //! wasmcm-host-rust — Rust implementation of `wasmcm:host/core-engine`.
 //!
+//! # ADR-011 role: portable-CM validation lane
+//!
+//! Post-ADR-011 (2026-07-25) the two Rust host crates have distinct
+//! architectural roles:
+//!
+//! * **`hosts/rust-cm`** — the *production* Rust embedder. Native-CM
+//!   pass-through implementing the `wasmos:host/embedder@0.1.0` WIT
+//!   surface directly against `wasmtime::component::*` API calls, no
+//!   runtime-guest involvement. Consumers running on wasmtime should
+//!   use this lane.
+//! * **`hosts/rust`** (this crate) — the *portable-CM validation*
+//!   lane. Binds `wasmos:host/transport@0.1.0` primitives against
+//!   `wasmtime::Linker<HostState>` at the core-Wasm level so
+//!   `wasmcm_runtime_guest.wasm` runs on top of wasmtime treated as
+//!   a core-only engine. This proves the portable runtime-guest works
+//!   on the Rust lane the way it does on Node/JVM/MCU embedders that
+//!   lack native CM support. Not used in production Rust deployments;
+//!   its receipt validates the runtime-guest for the benefit of the
+//!   portable-CM embedders in ADR-011 §Decision.
+//!
 //! Install the primitives onto a `wasmtime::Linker<HostState>`, then
 //! instantiate `wasmcm_runtime_guest.wasm` (or a transpile output
 //! embedding it). See `hosts/js/` for the semantically-equivalent
