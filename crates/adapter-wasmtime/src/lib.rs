@@ -620,27 +620,24 @@ fn component_val_to_portable_val(v: hw::component::ComponentVal) -> Result<Value
 
 // wasmos:runtime/timers — sleep primitives.
 //
-// Stubbed as Unsupported: host:wasmtime doesn't currently expose a sleep
-// primitive. Real impl needs either a new host:wasmtime/timers WIT with
-// sleep-for-nanos (then wasmos-runtime library provides via
-// tokio::time::sleep), OR routing through host:wasmtime/interrupt's
-// epoch machinery. Follow-up per docs/wasip3-plan.md §5.4 discussion.
+// Delegates to `host:wasmtime/timers@0.10.0` (added to the host surface
+// alongside this adapter change). The host serves the two blocking sleep
+// operations off `tokio::time::sleep` so the outer async runtime isn't
+// stalled by a native thread sleep.
+//
+// The host interface returns unit — sleeping cannot fail on a real host
+// clock — so the adapter folds the unit return into `Ok(())` to match the
+// portable `wasmos:runtime/timers` WIT which uses `result<_, error>`.
+// `wait-until-nanos` with a deadline already in the past is intentionally
+// Ok (matches the wasi:clocks/monotonic-clock convention).
 impl TimersGuest for Component {
-    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/timers: adapter-wasmtime lacks a host-side sleep primitive; \
-                      needs host:wasmtime/timers WIT extension (follow-up)"
-                .into(),
-        })
+    fn wait_for_nanos(nanos: u64) -> Result<(), Error> {
+        bindings::host::wasmtime::timers::sleep_for_nanos(nanos);
+        Ok(())
     }
-    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/timers: adapter-wasmtime lacks a host-side sleep primitive; \
-                      needs host:wasmtime/timers WIT extension (follow-up)"
-                .into(),
-        })
+    fn wait_until_nanos(deadline_monotonic_ns: u64) -> Result<(), Error> {
+        bindings::host::wasmtime::timers::sleep_until_monotonic_ns(deadline_monotonic_ns);
+        Ok(())
     }
 }
 

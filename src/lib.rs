@@ -183,11 +183,16 @@ wasmtime::component::bindgen!({
     // their bodies can `.await` real wasmtime async APIs (call_async,
     // instantiate_async). Every other interface stays sync — their bodies
     // don't do anything worth awaiting.
+    //
+    // `timers` is async so `sleep-for-nanos` / `sleep-until-monotonic-ns`
+    // route through `tokio::time::sleep(...).await` instead of blocking
+    // the tokio worker thread with `std::thread::sleep`.
     imports: {
         "host:wasmtime/refs": async,
         "host:wasmtime/component": async,
         "host:wasmtime/linker": async,
         "host:wasmtime/instance": async,
+        "host:wasmtime/timers": async,
     },
     with: {
         "host:wasmtime/engine.engine": HostEngine,
@@ -262,6 +267,7 @@ pub mod actor {
             "host:wasmtime/component": async,
             "host:wasmtime/linker": async,
             "host:wasmtime/instance": async,
+            "host:wasmtime/timers": async,
         },
         // Guest exports are async so the CLI can `.await` init/handle/
         // shutdown/inspect. Without this, calls return sync `Result`,
@@ -315,6 +321,7 @@ pub mod frontend {
             "host:wasmtime/component": async,
             "host:wasmtime/linker": async,
             "host:wasmtime/instance": async,
+            "host:wasmtime/timers": async,
         },
         // Guest exports are async so callers can `.await` runtime.new
         // → component.from-bytes → instance.from-component →
@@ -682,6 +689,10 @@ pub fn add_to_linker<T: Send + 'static>(
     caps::refs(linker, getter)?;
     caps::instance(linker, getter)?;
     caps::linker(linker, getter)?;
+    // Timers is a bootstrap cap — sleeping is universally available on any
+    // host that can call `tokio::time::sleep`. Bundled with the phase-1
+    // set so an adapter never has to check whether the cap was granted.
+    caps::timers(linker, getter)?;
     Ok(())
 }
 
@@ -911,6 +922,17 @@ pub mod caps {
         g: fn(&mut T) -> &mut HostState,
     ) -> wasmtime::Result<()> {
         host::wasmtime::interrupt::add_to_linker::<T, HostData>(l, g)
+    }
+    /// Sleep primitives (`sleep-for-nanos`, `sleep-until-monotonic-ns`,
+    /// `monotonic-now-ns`). Backs the portable `wasmos:runtime/timers`
+    /// capability. The impl uses `tokio::time::sleep` — requires a
+    /// tokio runtime driving the outer linker (any embedder wired for
+    /// `instantiate_async` already has one).
+    pub fn timers<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        host::wasmtime::timers::add_to_linker::<T, HostData>(l, g)
     }
 
     /// **NOT a `host:wasmtime` interface** — this registers upstream
@@ -1336,6 +1358,76 @@ impl latest::host::wasmtime::runtime_info::Host for HostState {
     }
     fn embedder_name(&mut self) -> String {
         EMBEDDER_NAME.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// host:wasmtime/timers — real sleep primitives.
+//
+// Both `HostState` and `GuestStoreState` implement the interface because the
+// adapter-wasmtime component may be linked against either lane (outer host
+// or nested guest store — the nested loader wires the same interfaces so a
+// target loaded through the control plane can hit them). Both delegate to
+// the same tokio-driven implementation.
+//
+// Monotonic-clock reference: `std::time::Instant`, captured lazily via a
+// process-wide OnceLock so `monotonic-now-ns` reports nanoseconds since
+// wasmos-runtime's first observation of the clock. Guests only need
+// self-consistency (deadline math), not a specific epoch.
+// ---------------------------------------------------------------------------
+
+/// Process-wide anchor for the monotonic clock. Set on first read; stays
+/// fixed for the lifetime of the process so subsequent readings are
+/// monotonic-relative to it.
+static MONOTONIC_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn timers_monotonic_now_ns() -> u64 {
+    let epoch = MONOTONIC_EPOCH.get_or_init(std::time::Instant::now);
+    // Duration::as_nanos returns u128; wall-clock nanoseconds since epoch
+    // never exceed u64 on any realistic process lifetime (u64::MAX ns ≈
+    // 584 years). Saturating cast keeps the API infallible.
+    let d = epoch.elapsed();
+    let ns = d.as_nanos();
+    u64::try_from(ns).unwrap_or(u64::MAX)
+}
+
+async fn timers_sleep_for_nanos(nanos: u64) {
+    if nanos == 0 {
+        return;
+    }
+    tokio::time::sleep(std::time::Duration::from_nanos(nanos)).await;
+}
+
+async fn timers_sleep_until_ns(deadline_ns: u64) {
+    let now = timers_monotonic_now_ns();
+    if deadline_ns <= now {
+        return;
+    }
+    let remaining = deadline_ns - now;
+    tokio::time::sleep(std::time::Duration::from_nanos(remaining)).await;
+}
+
+impl w::timers::Host for HostState {
+    async fn sleep_for_nanos(&mut self, nanos: u64) {
+        timers_sleep_for_nanos(nanos).await
+    }
+    async fn sleep_until_monotonic_ns(&mut self, deadline: u64) {
+        timers_sleep_until_ns(deadline).await
+    }
+    async fn monotonic_now_ns(&mut self) -> u64 {
+        timers_monotonic_now_ns()
+    }
+}
+
+impl w::timers::Host for GuestStoreState {
+    async fn sleep_for_nanos(&mut self, nanos: u64) {
+        timers_sleep_for_nanos(nanos).await
+    }
+    async fn sleep_until_monotonic_ns(&mut self, deadline: u64) {
+        timers_sleep_until_ns(deadline).await
+    }
+    async fn monotonic_now_ns(&mut self) -> u64 {
+        timers_monotonic_now_ns()
     }
 }
 
@@ -2820,6 +2912,14 @@ impl w::component::HostComponentLinker for HostState {
             GuestStoreState,
             GuestData,
         >(&mut linker, |s| s);
+        // host:wasmtime/timers — a nested target routing sleep through the
+        // adapter (via the wasmos:runtime/timers cap) hits `sleep-for-nanos`
+        // on the inner GuestStoreState. Register unconditionally: sleep is a
+        // universal, non-privileged primitive.
+        let _ = host::wasmtime::timers::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker,
+            |s| s,
+        );
         // A component linker gets its own table entry — reuse `linker_table`
         // for the same reason as the core linker: prevents borrow conflicts
         // between linker and store on instantiate.
