@@ -1,0 +1,21 @@
+[package]
+name = "browser-wasi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Layer-2 wasm bridge — imports browser:* (browser-wit) and exports wasi:* (WASI 0.2). Phase 1: cli + clocks + random."
+
+[dependencies]
+# wit-bindgen 0.60 + wit-bindgen-rt 0.44 matches adapter-wasm-cm exactly
+# (see wasmos/crates/adapter-wasm-cm/Cargo.toml). browser-wasi Phase 1
+# doesn't need streaming / async — the `async-spawn` and `async`
+# features are omitted here — but the version pin is deliberately kept
+# in lockstep so downstream tooling (jco transpile, wac plug) sees a
+# single wit-bindgen major across the tegmentum wasm stack.
+wit-bindgen = "0.60"
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[lib]
+crate-type = ["cdylib"]
