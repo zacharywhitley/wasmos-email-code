@@ -2651,9 +2651,12 @@ dependencies = [
  "anyhow",
  "host-wamr",
  "log",
+ "serde_json",
  "tokio",
  "wasmcm-cm-host-rust",
  "wasmcm-host-rust",
+ "wasmos-resolver",
+ "wasmparser 0.253.0",
  "wasmtime 47.0.2",
  "wasmtime-wasi",
  "wat",
@@ -2692,8 +2695,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19db11f87d2486580e1e8b6f494c54df7e0566b87d0b599db843c24019667339"
 dependencies = [
  "bitflags 2.13.0",
+ "hashbrown 0.17.1",
  "indexmap",
  "semver",
+ "serde",
 ]
 
 [[package]]
