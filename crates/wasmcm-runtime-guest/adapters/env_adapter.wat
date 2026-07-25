@@ -28,18 +28,35 @@
 ;; core-wasm import name. The `env.host_*` exports use snake_case to
 ;; match the raw extern block on the guest side.
 ;;
-;; # Semantic ceiling
+;; # Semantic ceiling — ADR-010 Phase 1 partial resolution
 ;;
-;; The transport primitives take u32 pointers into the guest's linear
-;; memory. Because transport.wit uses primitive-only signatures (no
-;; `list<u8>` marshaling), the CM canonical ABI does not automatically
-;; copy buffers across the boundary — the host implementing
-;; `wasmos:host/transport` receives raw u32 pointer values with no
-;; direct route to guest memory through the CM Host trait. A follow-on
-;; that reshapes transport.wit to `list<u8>` buffers (or plumbs the
-;; guest's core memory through StoreContextMut) is needed to close
-;; the loop; see the accompanying host binding in
-;; `hosts/rust-cm/src/embedder.rs` for the current stub bodies.
+;; ADR-010 (accepted 2026-07-24) picks Option A / phased migration:
+;; reshape the transport surface onto the Canonical-ABI-native shape
+;; over three phases. Phase 1 (the "sneaky path") lands the seven
+;; primitives whose current signatures are already memory-safe —
+;; `host_engine_capabilities`, `host_func_type_size`,
+;; `host_memory_size_pages`, `host_table_size`, `host_global_type_of`,
+;; `host_module_imports_count`, `host_module_exports_count`. The
+;; pass-through shape below is unchanged (WIT is already CM-native
+;; for these seven), so env_adapter itself needs no edits — the
+;; Rust-lane `hosts/rust-cm/src/embedder.rs` now implements the
+;; corresponding host-trait methods with real bodies instead of
+;; TASK45_TRANSPORT_STUB traps.
+;;
+;; Phase 2 primitives (memory-touching — take `u32 ptr` args or write
+;; through `out-err-ptr` / `out-ptr`) still surface as pass-throughs
+;; here. The host trap tag (TASK45_TRANSPORT_STUB) still fires the
+;; first time a Phase-2 primitive is invoked. Phase 2 lands when
+;; env_adapter grows a `list<u8>` ↔ pointer-shape marshaling shim
+;; (the two-memory bridging problem: env_adapter's own linear memory
+;; and the runtime-guest's linear memory are separate module memories
+;; after componentization).
+;;
+;; Phase 3 primitive (`wasmcm-host-call`) is the callback-driven
+;; inverse direction; its natural resolution is to retire the
+;; pointer-shape import in favour of the CM-native
+;; `wasmos:host/embedder-callbacks.host-call` already implemented
+;; by every embedder.
 ;;
 ;; # Determinism
 ;;

@@ -288,19 +288,35 @@ fn sandwich_sketch() {
             );
         }
         Err(e) if e.message.contains(wasmcm_cm_host::embedder::TRANSPORT_STUB_TAG) => {
-            // Task 45 receipt — the componentized runtime-guest now
-            // routes `env.host_*` through `wasmos:host/transport@0.1.0`
-            // (env_adapter.wat pass-through, Task 45); the Rust-lane
-            // Host trait for transport traps because the primitives
-            // take u32 pointers into guest linear memory and wasmtime's
-            // component-linker exposes neither `Caller` nor the inner
-            // core `Instance::get_memory`. See
-            // `hosts/rust-cm/src/embedder.rs` §"Transport binding —
-            // semantic ceiling" for the two follow-on paths that
-            // unblock a real body.
+            // Task 45 receipt, now under ADR-010 Phase 1: the seven
+            // memory-safe transport primitives have real host bodies
+            // (see `hosts/rust-cm/src/embedder.rs` §"Transport binding
+            // — ADR-010 Phase 1 partial resolution"). The remaining
+            // Phase 2 / Phase 3 primitives still trap with
+            // `TASK45_TRANSPORT_STUB`. Nothing on the runtime-guest's
+            // `instantiate` path calls a Phase-1 primitive before it
+            // reaches `Runtime::instantiate_with_ref_imports →
+            // engine.compile`, so the trap that fires here is always
+            // `host-compile` (or a subsequent Phase-2 primitive if the
+            // runtime code path evolves). Phase 2 landing (list<u8>
+            // reshape + env_adapter two-memory bridging) unblocks the
+            // real host-compile body and this receipt retires; the
+            // JVM lane's `WasmcmFullSandwichTest` assertions become
+            // reachable.
+            //
+            // The unit tests at the bottom of `embedder.rs` verify
+            // Phase-1 primitives return real values (bitmask for
+            // capabilities, 0 for unknown-handle lookups); the
+            // sandwich cannot exercise Phase 1 primitives standalone
+            // because no guest-side path reaches one before Phase 2.
             eprintln!(
                 "WASMCM_SANDWICH_STUB=wasmos:host/transport primitive trapped — {msg}",
                 msg = e.message
+            );
+            assert!(
+                e.message.contains("host-compile"),
+                "under ADR-010 Phase 1 the trap must land on host-compile — Phase 1 primitives are wired for real; got: {msg}",
+                msg = e.message,
             );
         }
         Err(e) => panic!(

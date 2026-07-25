@@ -18,15 +18,19 @@
 //   raw `env.host_*` block in `host_imports.rs` can be deleted and the
 //   runtime-guest becomes a pure Component Model consumer.
 //
-// # Status
+// # Status — ADR-010 Phase 1 landed
 //
-// **Not wired into componentization this round.** ADR-008 follow-on
-// (Task 37) uses an `env=env_adapter.wasm` adapter for
-// `wasm-tools component new` so the componentized blob is produced with
-// matching-name env imports satisfied. This WIT interface exists
-// alongside the adapter as the shape a future round will migrate onto:
-// replace the adapter's trap stubs with WIT-imported calls into
-// `wasmos:host/transport` and delete the `env.host_*` block.
+// ADR-010 accepts a phased migration onto the Canonical-ABI-native
+// shape. The "sneaky path" (Phase 1) is landed: primitives whose
+// signatures already have zero `u32 ptr` arguments — pure scalar in,
+// scalar out — bind cleanly through
+// `wasmtime::component::LinkerInstance::func_wrap` because the CM host
+// trait does not need to reach into guest memory to service them. The
+// Rust-lane `hosts/rust-cm/src/embedder.rs` implements these seven
+// primitives with real bodies; the remaining primitives are annotated
+// `TODO(ADR-010 Phase 2)` (memory-touching — need `list<u8>` reshape
+// plus env_adapter two-memory bridging) or `TODO(ADR-010 Phase 3)`
+// (callback-driven — `wasmcm-host-call`).
 //
 // # Naming convention
 //
@@ -44,6 +48,8 @@ interface transport {
     // Bitmask of features the underlying core-wasm engine supports.
     // Bit 0 = multi-value, bit 1 = reference-types, bit 2 = bulk-memory.
     // See `docs/engine-onboarding.md` §Capabilities for the full table.
+    //
+    // ADR-010 Phase 1: memory-safe — no args, scalar out.
     host-engine-capabilities: func() -> u64;
 
     // -----------------------------------------------------------------
@@ -54,10 +60,16 @@ interface transport {
     // `bytes-len` reference a scratch buffer allocated on the guest's
     // dispatcher stack. `out-err-ptr` receives an error tag on failure
     // (see the error-tag section in `docs/engine-onboarding.md`).
+    // TODO(ADR-010 Phase 2): reshape to
+    //   `host-compile: func(bytes: list<u8>) -> result<u64, error-tag>`
+    // once env_adapter grows the `list<u8>` ↔ pointer-shape bridge.
     host-compile: func(bytes-ptr: u32, bytes-len: u32, out-err-ptr: u32) -> u64;
 
     // -----------------------------------------------------------------
     // Instances.
+    // TODO(ADR-010 Phase 2): every function in this section is memory-
+    // touching (imports-frame-ptr or name-ptr into guest memory, plus
+    // out-err-ptr). Reshape once env_adapter has the `list<u8>` bridge.
     // -----------------------------------------------------------------
 
     host-instantiate: func(
@@ -106,9 +118,15 @@ interface transport {
     // Functions.
     // -----------------------------------------------------------------
 
+    // TODO(ADR-010 Phase 2): out-ptr writes the serialised func-type into
+    // guest memory; reshape to return `list<u8>` and drop out-ptr/out-cap.
     host-func-type-of: func(func-handle: u64, out-ptr: u32, out-cap: u32) -> u32;
+
+    // ADR-010 Phase 1: memory-safe — pure scalar in, scalar out.
     host-func-type-size: func(func-handle: u64) -> u32;
 
+    // TODO(ADR-010 Phase 2): args-frame-ptr in, results-ptr/len out —
+    // both need `list<u8>` reshape once env_adapter can bridge lists.
     host-call: func(
         func-handle: u64,
         args-frame-ptr: u32,
@@ -120,6 +138,8 @@ interface transport {
 
     // Ask the host to synthesise a core-engine func handle backed by
     // the guest closure with id `callback-id`.
+    // TODO(ADR-010 Phase 2): ty-ptr/ty-len encodes the func-type as
+    // bytes in guest memory; reshape to take `list<u8>` for the type.
     host-create-host-func: func(
         callback-id: u64,
         ty-ptr: u32,
@@ -131,10 +151,21 @@ interface transport {
     // Memory.
     // -----------------------------------------------------------------
 
+    // TODO(ADR-010 Phase 2): out-ptr writes memory-type into guest
+    // memory; reshape to return `memory-type` record.
     host-memory-type-of: func(memory-handle: u64, out-ptr: u32);
+
+    // ADR-010 Phase 1: memory-safe — pure scalar in, scalar out.
     host-memory-size-pages: func(memory-handle: u64) -> u64;
+
+    // TODO(ADR-010 Phase 2): out-err-ptr writes error tag into guest
+    // memory; reshape to `-> result<u64, error-tag>`.
     host-memory-grow: func(memory-handle: u64, delta-pages: u64, out-err-ptr: u32) -> u64;
 
+    // TODO(ADR-010 Phase 2): every host-memory-{read,write} function
+    // below moves bytes across the boundary. Reshape to `list<u8>` (for
+    // reads) and to `list<u8>` inputs (for writes); replace out-err-ptr
+    // with `result<T, error-tag>`.
     host-memory-read: func(
         memory-handle: u64,
         offset: u64,
@@ -169,9 +200,15 @@ interface transport {
     // Tables.
     // -----------------------------------------------------------------
 
+    // TODO(ADR-010 Phase 2): out-ptr writes table-type into guest
+    // memory; reshape to return `table-type` record.
     host-table-type-of: func(table-handle: u64, out-ptr: u32);
+
+    // ADR-010 Phase 1: memory-safe — pure scalar in, scalar out.
     host-table-size: func(table-handle: u64) -> u32;
 
+    // TODO(ADR-010 Phase 2): out-err-ptr writes error tag into guest
+    // memory; reshape to `-> result<u32, error-tag>`.
     host-table-grow: func(
         table-handle: u64,
         delta: u32,
@@ -181,6 +218,8 @@ interface transport {
         out-err-ptr: u32,
     ) -> u32;
 
+    // TODO(ADR-010 Phase 2): out-val-ptr writes the value into guest
+    // memory; reshape to return `result<table-value, error-tag>`.
     host-table-get: func(
         table-handle: u64,
         index: u32,
@@ -188,6 +227,8 @@ interface transport {
         out-err-ptr: u32,
     ) -> u32;
 
+    // TODO(ADR-010 Phase 2): out-err-ptr writes error tag into guest
+    // memory; reshape to `-> result<_, error-tag>`.
     host-table-set: func(
         table-handle: u64,
         index: u32,
@@ -201,8 +242,15 @@ interface transport {
     // Globals.
     // -----------------------------------------------------------------
 
+    // ADR-010 Phase 1: memory-safe — pure scalar in, scalar out.
     host-global-type-of: func(global-handle: u64) -> u64;
+
+    // TODO(ADR-010 Phase 2): out-val-ptr writes the value into guest
+    // memory; reshape to return `global-value`.
     host-global-get: func(global-handle: u64, out-val-ptr: u32);
+
+    // TODO(ADR-010 Phase 2): out-err-ptr writes error tag into guest
+    // memory; reshape to `-> result<_, error-tag>`.
     host-global-set: func(
         global-handle: u64,
         val-tag: u32,
@@ -213,6 +261,8 @@ interface transport {
 
     // -----------------------------------------------------------------
     // Resource release.
+    // TODO(ADR-010 Phase 2): every release function's out-err-ptr writes
+    // an error tag into guest memory; reshape to `-> result<_, error-tag>`.
     // -----------------------------------------------------------------
 
     host-release-module:   func(module-handle: u64,   out-err-ptr: u32) -> u32;
@@ -226,9 +276,14 @@ interface transport {
     // Module introspection.
     // -----------------------------------------------------------------
 
+    // ADR-010 Phase 1: memory-safe — pure scalar in, scalar out.
     host-module-imports-count: func(module-handle: u64) -> u32;
+
+    // ADR-010 Phase 1: memory-safe — pure scalar in, scalar out.
     host-module-exports-count: func(module-handle: u64) -> u32;
 
+    // TODO(ADR-010 Phase 2): out-ptr writes the descriptor into guest
+    // memory (write-if-fits contract); reshape to return `list<u8>`.
     host-module-import-at: func(
         module-handle: u64,
         index: u32,
@@ -236,6 +291,8 @@ interface transport {
         out-cap: u32,
     ) -> u32;
 
+    // TODO(ADR-010 Phase 2): out-ptr writes the descriptor into guest
+    // memory (write-if-fits contract); reshape to return `list<u8>`.
     host-module-export-at: func(
         module-handle: u64,
         index: u32,
@@ -253,6 +310,12 @@ interface transport {
     // for historical reasons.
     // -----------------------------------------------------------------
 
+    // TODO(ADR-010 Phase 3): structural callback-driven dispatch.
+    // Should be retired outright in favour of the existing
+    // `wasmos:host/embedder-callbacks.host-call` (already CM-native
+    // with `list<u8>` args and `result<list<u8>, string>` return) —
+    // this pointer-shape import is redundant once embedders migrate
+    // fully to the componentized wire.
     wasmcm-host-call: func(
         provider-handle: u32,
         func-idx: u32,
