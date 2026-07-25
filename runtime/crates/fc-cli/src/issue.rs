@@ -180,7 +180,27 @@ pub fn run(
     };
 
     // 1 + 2. Load and parse the JSON manifest into an in-memory Manifest.
-    let (mut manifest, bag) = match load_manifest(&args.manifest, manifest_cap) {
+    //
+    // `--manifest`, `--signer`, and `--output` are all marked
+    // `required = true` on `IssueArgs` so clap rejects the invocation
+    // as a usage error (exit 2) when they are missing. The `Option`
+    // wrapping exists only so `subcommand_negates_reqs` can skip those
+    // checks when `fc issue policy` is used instead. The `expect`
+    // calls below are therefore unreachable in the manifest-path arm
+    // of `run` — clap has already gated them.
+    let manifest_path = args
+        .manifest
+        .as_ref()
+        .expect("clap required --manifest when no subcommand is used");
+    let output_path = args
+        .output
+        .as_ref()
+        .expect("clap required --output when no subcommand is used");
+    let signer_arg = args
+        .signer
+        .as_ref()
+        .expect("clap required --signer when no subcommand is used");
+    let (mut manifest, bag) = match load_manifest(manifest_path, manifest_cap) {
         Ok(v) => v,
         Err(IssueError::Framing(msg)) => {
             let _ = writeln!(stderr, "fc issue: {msg}");
@@ -212,7 +232,7 @@ pub fn run(
     //    unreadable / wrong-length / wrong-shape key surfaces as
     //    Config (65); deferring it to a later `fc issue` invocation
     //    would defeat the point of a dry run.
-    let signer = match load_signer(args.algorithm, &args.signer, manifest.issuer.clone()) {
+    let signer = match load_signer(args.algorithm, signer_arg, manifest.issuer.clone()) {
         Ok(s) => s,
         Err(e) => {
             let _ = writeln!(stderr, "fc issue: signer: {e}");
@@ -232,7 +252,7 @@ pub fn run(
         let _ = writeln!(
             stderr,
             "fc issue: --dry-run: ignoring --output {} (no envelope will be written)",
-            args.output.display(),
+            output_path.display(),
         );
         // Loading the signer above materialised the key; dropping it
         // here without invoking `sign` guarantees no signature is
@@ -254,11 +274,11 @@ pub fn run(
     // 6. Write the bytes out. This is a distinct exit code so an
     //    operator can wire disk-full / permission errors to a
     //    dedicated retry path.
-    if let Err(e) = std::fs::write(&args.output, &bytes) {
+    if let Err(e) = std::fs::write(output_path, &bytes) {
         let _ = writeln!(
             stderr,
             "fc issue: writing output {}: {e}",
-            args.output.display(),
+            output_path.display(),
         );
         return ExitCode::IssueOutput;
     }
@@ -267,7 +287,7 @@ pub fn run(
         stdout,
         "fc issue: wrote {} bytes to {}",
         bytes.len(),
-        args.output.display(),
+        output_path.display(),
     );
     ExitCode::Allow
 }
