@@ -4,44 +4,47 @@
 // `~/git/wasm-cm/hosts/rust/src/primitives.rs` (wasmtime lane, Task 52)
 // and `WasmcmRuntimeGuestLoader.java` (Endive/JVM lane, Task 50).
 //
-// # Consumer contract (jco `--map`)
+// # Consumer contract (raw core-Wasm)
 //
-// jco transpiles the componentized runtime-guest so that the transport
-// imports resolve to this ESM module. jco is the one that walks
-// Canonical ABI on our behalf: the trampolines it emits already lift
-// `list<u8>` / `string` params into `Uint8Array` / `string` and lower
-// our return values / thrown error records back into wasm memory. So
-// each exported function here receives lifted JS values and returns
-// lifted JS values. jco surfaces `Err` by treating a thrown non-`Error`
-// (or one with a `.payload` field) as the error variant payload — we
-// throw `{ tag, message, trapSubtag }` records to match `error` in
-// `~/git/wasm-cm/wit/wasmos-host/transport.wit`.
+// The Node loader in `wasmcm-runtime-guest-loader.mjs` loads the RAW
+// `wasmcm_runtime_guest.wasm` core module (not the componentized
+// blob) via Node's built-in `WebAssembly.instantiate`. Each function
+// exported from this module operates on *JS-native* lifted values
+// (`Uint8Array` for `list<u8>`, `bigint` for `u64`, JS `string` for
+// `string`). The loader is what walks the Canonical ABI on the
+// core-Wasm boundary: it decodes each core `(ptr, len)` pair into a
+// `Uint8Array` before calling in, and lowers our returns / thrown
+// error records back into guest memory (using `cabi_realloc`) after.
+//
+// This is the same shape as `hosts/rust/src/primitives.rs` binding
+// `wasmos:host/transport@0.1.0::host-*` via `wasmtime::Linker::func_wrap`
+// and the JVM lane's `WasmcmRuntimeGuestLoader.buildTransportImportHandlers`.
+// jco is not used — jco specialises a component into bespoke JS per
+// component, which is exactly what wasmcm-runtime-guest replaces on
+// the JS side.
+//
+// Errors are thrown as `{ tag, message, trapSubtag }` records; the
+// loader lowers them into the WIT `error` record wire (`u32 tag |
+// u32 message_ptr | u32 message_len | u32 trap_subtag`).
 //
 // # Guest-memory access
 //
-// After Task-61A the imports frame is self-contained — module + name
-// UTF-8 bytes are inlined at the tail of the frame, so
-// `host-instantiate-with-imports` no longer needs to reach into guest
-// memory. After Task-61B (dispatch-host-callback WIT export)
-// `host-create-host-func`'s trampoline also has a CM-native re-entry
-// channel — `registerDispatchHostCallback` wires the jco-lifted
-// `embedderApi.dispatchHostCallback` into the trampoline body and no
-// guest-memory access is required on that path either.
-//
-// We still capture the inner core-module `wasmcm_dispatch_host_func`
-// (and `memory` + `cabi_realloc`) at `WebAssembly.instantiate` time as
-// a defence-in-depth fallback for pre-registration invocation and for
-// runtime-guest blobs that lack the WIT export. jco resolves ESM
-// imports before executing its own top-level `const instantiateCore =
-// WebAssembly.instantiate` alias, so the wrapped variant is the one
-// jco captures.
+// The loader calls `setGuestMemory(memory, realloc, dispatchHostFunc)`
+// once at attach time so this module can peek/poke guest memory when
+// the `host-create-host-func` trampoline needs to route back through
+// `wasmcm_dispatch_host_func`. After Task-61B the CM-native
+// dispatch-host-callback path is preferred (registered via
+// `registerDispatchHostCallback`) and the raw-extern fallback is a
+// defence-in-depth path only.
 //
 // # Handles
 //
-// The wire treats each `*-handle` as an opaque `u64` and jco lifts it
-// to `bigint`. We allocate handles as `slot + 1` (skip zero — zero is
-// the guest-visible sentinel for "no handle" per `HostError`). Each
-// kind has its own map (module/instance/func/memory/table/global).
+// The wire treats each `*-handle` as an opaque `u64` (surfaces to us
+// as `bigint` — Node's WebAssembly maps i64 params/results to bigint
+// under the standard i64-integer-conversion opt-in). We allocate
+// handles as `slot + 1` (skip zero — zero is the guest-visible
+// sentinel for "no handle" per `HostError`). Each kind has its own
+// map (module/instance/func/memory/table/global).
 //
 // # Errors
 //
@@ -147,55 +150,42 @@ const globals = new HandleTable();
 const funcRecs = new Map(); // funcHandle -> { callbackId, paramTags, resultTags, name?, instanceHandle?, kind }
 
 // -----------------------------------------------------------------
-// Guest-memory capture.
+// Guest-memory wiring.
 //
-// The transport ESM module runs BEFORE jco's transpiled component
-// body, because Node ESM initializes imported modules first. We wrap
-// `WebAssembly.instantiate` so that the first main-instance that
-// exposes `memory` / `cabi_realloc` / `wasmcm_dispatch_host_func`
-// stashes them for our use. jco captures the same wrapped variant on
-// its top-level `const instantiateCore = WebAssembly.instantiate`.
+// The Node loader in `wasmcm-runtime-guest-loader.mjs` owns the
+// raw `WebAssembly.instantiate` call and hands us the resulting
+// `memory` + `cabi_realloc` + `wasmcm_dispatch_host_func` exports
+// via `setGuestMemory`. Same shape as the Rust `HostState` slot
+// captured in `hosts/rust/src/primitives.rs::instantiate_runtime_guest`
+// and the JVM lane's `WasmcmRuntimeGuestLoader.memory` field.
 // -----------------------------------------------------------------
 
 let guestMemory = null;
 let guestRealloc = null;
 let guestDispatchHostFunc = null;
 
-function tryCapture(instance) {
-  if (!instance || typeof instance.exports !== "object") return;
-  const ex = instance.exports;
-  if (!guestMemory && ex.memory instanceof WebAssembly.Memory) {
-    guestMemory = ex.memory;
-  }
-  if (!guestRealloc && typeof ex.cabi_realloc === "function") {
-    guestRealloc = ex.cabi_realloc;
-  }
-  if (
-    !guestDispatchHostFunc &&
-    typeof ex.wasmcm_dispatch_host_func === "function"
-  ) {
-    guestDispatchHostFunc = ex.wasmcm_dispatch_host_func;
-  }
+/**
+ * Wire the runtime-guest core-instance exports the transport lane
+ * needs. Called once at attach time from the loader.
+ *
+ * @param {WebAssembly.Memory} memory
+ * @param {(oldPtr:number, oldLen:number, align:number, newLen:number)=>number} realloc
+ * @param {((cbId: bigint, argsPtr:number, argsLen:number, outPtr:number, outLen:number, outErr:number)=>number)|null} dispatchHostFunc
+ */
+export function setGuestMemory(memory, realloc, dispatchHostFunc = null) {
+  guestMemory = memory;
+  guestRealloc = realloc;
+  guestDispatchHostFunc = dispatchHostFunc;
 }
-
-const _origInstantiate = WebAssembly.instantiate;
-WebAssembly.instantiate = function patchedInstantiate(source, importObject) {
-  const p = _origInstantiate.call(this, source, importObject);
-  return Promise.resolve(p).then((result) => {
-    // Two forms: (module, imports) -> Instance, (bytes, imports) -> { module, instance }
-    if (result && result.instance) tryCapture(result.instance);
-    else tryCapture(result);
-    return result;
-  });
-};
 
 // -----------------------------------------------------------------
 // Small helpers.
 // -----------------------------------------------------------------
 
 function err(tag, message, trapSubtag = 0) {
-  // Throw an object matching the WIT `error` record. jco's
-  // `getErrorPayload` returns it verbatim.
+  // Throw an object matching the WIT `error` record. The loader's
+  // canonical-ABI wrapper lowers the fields into the WIT wire
+  // (`u32 tag | u32 msg_ptr | u32 msg_len | u32 trap_subtag`).
   return { tag, message, trapSubtag };
 }
 
@@ -680,10 +670,24 @@ export function hostCall(funcHandle, argsFrame) {
   if (result === undefined) resultArr = [];
   else if (Array.isArray(result)) resultArr = result;
   else resultArr = [result];
-  const slots = resultArr.map((v, i) =>
-    jsValueToFrameSlot(v, rec.resultTags[i] ?? HOST_VT_I32),
-  );
+  // Fallback tag inference: when `rec.resultTags` is empty (Node lacks
+  // the wasm-type-reflection API to introspect a core-Wasm export's
+  // signature at rest), infer from the JS value type. Same fallback
+  // used on the JVM lane's typeless-instance-export path.
+  const slots = resultArr.map((v, i) => {
+    const tag = rec.resultTags[i] ?? inferValTagFromJs(v);
+    return jsValueToFrameSlot(v, tag);
+  });
   return encodeValueFrame(slots);
+}
+
+function inferValTagFromJs(v) {
+  if (typeof v === "bigint") return HOST_VT_I64;
+  if (typeof v === "number") {
+    if (Number.isInteger(v)) return HOST_VT_I32;
+    return HOST_VT_F64;
+  }
+  return HOST_VT_I32;
 }
 
 // -----------------------------------------------------------------
@@ -695,14 +699,12 @@ export function hostCall(funcHandle, argsFrame) {
 //   * CM-native (preferred): `wasmos:host/embedder-api@0.1.0`'s new
 //     `dispatch-host-callback(callback-id: u64, args-frame: list<u8>)
 //     -> result<list<u8>, error>` WIT export (Task 61B, wasm-cm commit
-//     `ffc8b9c`). jco lifts params/lowers results via the Canonical
-//     ABI so we hand it a `Uint8Array` args frame and receive a
-//     `Uint8Array` result frame — no guest-memory poking, no cross-
-//     store hop. This is the channel WIT-native embedders (JVM's
-//     `JvmTransportPrimitives`, the Rust CM host) also route through.
-//     Registered by the harness after the jco module loads (see
-//     `registerDispatchHostCallback` below); before that hook fires
-//     the fallback path is used.
+//     `ffc8b9c`). The Node loader wraps the raw core-Wasm export with
+//     a Canonical-ABI adapter that lifts/lowers the two `list<u8>` /
+//     `error` boundaries and registers the wrapped closure via
+//     `registerDispatchHostCallback` below. This is the channel
+//     WIT-native embedders (JVM's `JvmTransportPrimitives`, the Rust
+//     CM host) also route through.
 //
 //   * Raw-extern (fallback): the inner core-module export
 //     `wasmcm_dispatch_host_func`, captured at `WebAssembly.instantiate`
@@ -742,21 +744,24 @@ function decodeFuncType(ty) {
 }
 
 /**
- * CM-native re-entry hook. Populated by the harness once the jco-
- * transpiled runtime-guest module has finished loading (jco exports
- * the WIT free function as `embedderApi.dispatchHostCallback`).
+ * CM-native re-entry hook. Populated by the loader once the raw
+ * runtime-guest module has been instantiated. The loader wraps the
+ * raw core-Wasm export
+ *   wasmos:host/embedder-api@0.1.0#dispatch-host-callback
+ * with a Canonical-ABI adapter that lifts the `list<u8>` return and
+ * lowers `list<u8>` params, so the closure passed to this function
+ * speaks the same shape as the WIT free function:
  *
- * Signature (matches the WIT wire):
  *   (callbackId: bigint, argsFrame: Uint8Array) -> Uint8Array
- * throws the WIT `error` record on the `Err` branch (jco lowers a
- * thrown non-`Error` as the error payload).
+ * throws an Error whose `.message` carries the WIT `error.message`
+ * on the `Err` branch.
  */
 let dispatchHostCallbackCm = null;
 export function registerDispatchHostCallback(fn) {
   if (typeof fn !== "function") {
     throw new Error(
-      "registerDispatchHostCallback: expected the jco-exported " +
-        "embedderApi.dispatchHostCallback function",
+      "registerDispatchHostCallback: expected the wrapped " +
+        "wasmos:host/embedder-api@0.1.0#dispatch-host-callback closure",
     );
   }
   dispatchHostCallbackCm = fn;
@@ -770,9 +775,9 @@ function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
       argsFrame,
     );
   } catch (e) {
-    // jco surfaces the WIT `error` record as the thrown value's
-    // `.payload` (or verbatim on non-Error throws). Normalise to a
-    // legible Error carrying `code` + `message`.
+    // The loader's Canonical-ABI wrapper surfaces the WIT `error`
+    // record on `.payload` (best-effort). Normalise to a legible
+    // Error carrying `code` + `message`.
     const payload = e && e.payload ? e.payload : e;
     const code = payload && payload.code ? payload.code : "other";
     const msg = payload && payload.message ? payload.message : String(payload);
@@ -796,10 +801,10 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
   if (!guestDispatchHostFunc || !guestRealloc || !guestMemory) {
     throw new Error(
       "host-create-host-func trampoline: no dispatch channel available — " +
-        "neither the CM-native dispatch-host-callback (call " +
-        "registerDispatchHostCallback after jco loads) nor the raw-extern " +
-        "wasmcm_dispatch_host_func export (captured at " +
-        "WebAssembly.instantiate time) is bound",
+        "neither the CM-native dispatch-host-callback (loader should call " +
+        "registerDispatchHostCallback at attach time) nor the raw-extern " +
+        "wasmcm_dispatch_host_func export (loader wires via setGuestMemory) " +
+        "is bound",
     );
   }
   const argsLen = argsFrame.length;

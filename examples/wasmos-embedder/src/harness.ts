@@ -1,17 +1,17 @@
-// TypeScript proof harness — verifies BOTH generator surfaces
-// (`wit-js-bindgen` and `jco`) type-check under `tsc --strict`. Runs at
-// build time via the `typecheck` npm script; the runtime harness lives
-// in `harness.mjs`.
+// TypeScript proof harness — verifies the wit-js-bindgen consumer
+// surface type-checks under `tsc --strict`. Runs at build time via
+// the `typecheck` npm script; the runtime harness lives in
+// `harness.mjs`.
 //
 // This file *never* executes — its only job is to catch drift in the
-// generated types the Node harness relies on. If either generator
-// changes the emitted shape, this file will fail to type-check.
+// wit-js-bindgen-generated types the Node harness reads for shape
+// checks. If the generator changes the emitted shape, this file will
+// fail to type-check.
+//
+// jco is not covered here — the runtime lane no longer uses jco; the
+// raw runtime-guest is loaded via Node's built-in WebAssembly and
+// driven through hand-written closures.
 
-// -----------------------------------------------------------------
-// wit-js-bindgen consumer bindings (core-module consumer). Emitted
-// from `wit/wasmos-host/embedder.wit` (framework WIT, post-Task-43
-// unhoist).
-// -----------------------------------------------------------------
 import type {
   Imports,
   Exports,
@@ -22,17 +22,6 @@ import type {
   RuntimeInstance as WjRuntimeInstance,
   Error as EmbedderError,
 } from "../generated/embedder.d.ts";
-
-// -----------------------------------------------------------------
-// jco-transpiled component bindings. Emitted from the componentized
-// wasmcm_runtime_guest.component.wasm by
-// `@bytecodealliance/jco transpile`.
-// -----------------------------------------------------------------
-import type {
-  HostProvider as JcoHostProvider,
-  RuntimeInstance as JcoRuntimeInstance,
-  ImportSatisfaction as JcoImportSatisfaction,
-} from "../generated/jco/interfaces/wasmos-host-embedder-api.d.ts";
 
 declare const process: { hrtime: { bigint(): bigint } };
 
@@ -96,30 +85,3 @@ async function proveWitjsTypes(module: WebAssembly.Module): Promise<Exports> {
 }
 
 void proveWitjsTypes;
-
-// -----------------------------------------------------------------
-// jco path — a JS host imports the transpiled component. Types are
-// asserted the same way but through jco's shape (Uint8Array args,
-// throw-on-error instead of `{tag:"err"}`).
-// -----------------------------------------------------------------
-
-declare const jcoHostProviderCtor: typeof JcoHostProvider;
-declare const jcoRuntimeInstanceStatic: {
-  instantiate(
-    componentBytes: Uint8Array,
-    imports: Array<JcoImportSatisfaction>,
-  ): JcoRuntimeInstance;
-};
-
-function proveJcoTypes(componentBytes: Uint8Array): void {
-  const provider = new jcoHostProviderCtor("wasip2:host/primitives@0.1.0", 3);
-  const inst = jcoRuntimeInstanceStatic.instantiate(componentBytes, [
-    { interfaceName: "wasip2:host/primitives@0.1.0", provider },
-  ]);
-  const wit: string = inst.introspect();
-  void wit;
-  const call: Uint8Array = inst.callExport("elapsed", new Uint8Array(20));
-  void call;
-}
-
-void proveJcoTypes;

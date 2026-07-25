@@ -1,9 +1,9 @@
 // Node-lane implementation of `wasmos:host/embedder-callbacks@0.1.0`.
 //
-// jco transpiles the componentized runtime-guest so that
-// `embedder-callbacks.host-call` — the guest-driven callback dispatch
-// used when a wasmos world's host imports fire — resolves to this
-// module. Parallels
+// The Node loader in `wasmcm-runtime-guest-loader.mjs` binds the raw
+// core-Wasm import `wasmos:host/embedder-callbacks@0.1.0::host-call`
+// to `hostCall` in this file — the guest-driven callback dispatch
+// used when a wasmos world's host imports fire. Parallels
 // `~/git/wasm-cm/hosts/rust-cm/tests/sandwich.rs` (SandwichCallbacks)
 // and `WasmcmFullSandwichTest.RoutingCallbacks` on the JVM lane.
 //
@@ -11,10 +11,12 @@
 //
 // `host-call(provider: u32, func: u32, args: list<u8>) -> result<list<u8>, string>`
 //
-// jco hands us the lifted `Uint8Array` and expects a `Uint8Array` back
-// on success or a thrown string (or `Error`) on failure. `getErrorPayload`
-// in the transpiled shim returns anything non-`Error` verbatim; strings
-// therefore lower as the WIT `string` error branch.
+// The loader lifts (ptr, len) to `Uint8Array` before calling in, and
+// lowers our return `Uint8Array` back into guest memory on the ok
+// branch, or converts a thrown non-`Error` (or `Error` with `.message`)
+// into the `string` error branch — same shape jco would produce on a
+// transpiled component's `--map` binding, but hand-written and always
+// against the same raw core module.
 //
 // # Registry
 //
