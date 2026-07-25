@@ -1,11 +1,13 @@
 # wit-bindgen 0.60 — returning stream/future from Guest impls
 
-**Verdict: A. Clean pattern exists. HIGH confidence.**
+**Verdict: A. Clean pattern exists. HIGH confidence — proven across 4
+-cm crates (cli, filesystem, sockets, http).**
 
 Read confirmed via `wit-bindgen-rust-0.60.0/src/interface.rs:590-730`
 (macro codegen for stream/future payload markers) and
 `wit-bindgen-rust-0.60.0/src/lib.rs:538-576` (`wit_future`/`wit_stream`
-module emission).
+module emission). Empirical corrections from application landed
+below in "Recipe corrections from real code."
 
 ## The pattern
 
@@ -116,3 +118,103 @@ Evidence chain complete. The macro emission itself proves the API
 surface users get. `wit_stream::new::<T>()` and
 `wit_future::new::<T>(default)` are stable, safe, no-argument-past-T
 constructors that hide all vtable machinery.
+
+## Recipe corrections from real code
+
+Discovered during application to cli-cm, filesystem-cm, sockets-cm,
+and http-cm. All 4 -cm crates componentize with these adjustments.
+
+### 1. Public spawn — `wit_bindgen::spawn_local`
+
+`async_support::spawn` is private in 0.60. Use:
+
+```rust
+wit_bindgen::spawn_local(async move { ... });
+```
+
+Gated on the `async-spawn` feature on wit-bindgen-rt.
+
+### 2. `StreamReader::read` takes a buffer, returns tuple
+
+Not `stream.read()`. Actual signature:
+
+```rust
+let (result, buf) = stream.read(Vec::with_capacity(4096)).await;
+// buf comes back with the read data appended; thread it through
+// the loop for allocation stability
+```
+
+### 3. Host primitives take `&[u8]`, not `Vec<u8>`
+
+When bridging stream chunks to sync host primitives:
+
+```rust
+// The pulled chunk is Vec<u8> from stream.read
+host::stream_stdout_write(&chunk);  // borrow, not move
+```
+
+### 4. Per-interface ErrorCode shadowing
+
+wit-bindgen 0.60 generates a separate `ErrorCode` per WIT interface
+even in the same package. `ip-name-lookup::ErrorCode` ≠
+`types::ErrorCode`. Silent typecheck failure without an alias:
+
+```rust
+use exports::wasi::sockets::ip_name_lookup::{ErrorCode as LookupErrorCode, Guest as LookupGuest};
+use exports::wasi::sockets::types::ErrorCode;
+```
+
+### 5. Resource constructor return type
+
+`GuestFields::new()` and similar `new` methods on `Guest*` resource
+traits return the `Impl` type DIRECTLY, not a `FieldsRes::new(Impl {
+... })` wrap:
+
+```rust
+impl GuestFields for FieldsImpl {
+    fn new() -> Self {  // returns Self (the Impl), not the Resource
+        FieldsImpl { entries: Vec::new() }
+    }
+}
+```
+
+Contrast with static `from_list` / `RequestRes::new` funcs, which DO
+return the resource wrapper. Only the `new` on Guest traits is direct.
+
+### 6. Trim vendored WITs to avoid transitive package pulls
+
+Upstream `worlds.wit` often `include`s wasi:cli + wasi:random for
+convenience worlds like `service`/`middleware`. Vendoring the full
+world forces you to vendor those packages too. Trim to just the
+interfaces you need (`handler` + `client` in http-cm's case) so
+`generate_all` doesn't demand extra vendoring.
+
+### 7. Backpressure strategy (from cli-cm/filesystem-cm)
+
+Simple loop-until-empty for pull:
+
+```rust
+loop {
+    let chunk = host_read(4096);  // sync primitive
+    if chunk.is_empty() { break; }
+    let (_result, _) = w.write(chunk).await;  // stream write awaits
+}
+fw.write(Ok(())).await;  // signal completion via the future half
+```
+
+Real backpressure via `StreamResult` inspection is a follow-up when
+consumers surface pressure requirements.
+
+## Application status (across 4 -cm crates)
+
+| Crate | Committed | Size |
+|---|---|---|
+| cli-cm | ab9fb56 | 55 KB |
+| filesystem-cm | b615d33 | 115 KB |
+| sockets-cm | 600ebba | 94 KB |
+| http-cm | 5d0a559 | 114 KB |
+
+Plus clocks-cm (async funcs but no stream/future returns — landed
+earlier at `dddea52`) and random-cm (fully sync — `0fc0627`).
+
+**6/6 wasip3 -cm crates componentize.** Recipe holds.
