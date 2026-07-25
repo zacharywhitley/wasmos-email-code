@@ -186,6 +186,12 @@ pub fn run(
         delegation: None,
         metadata,
         delegation_constraints,
+        // FC-0025 — `fc issue policy` translates the menu into
+        // `delegation_constraints` (see `build_menu_grants`); a
+        // future revision may also populate `static_grants` for
+        // admission-optimised deployments per FC-0025 §Verifier
+        // semantics.
+        static_grants: None,
     };
 
     // 6. Load the anchor key. Same three-shape interpretation
