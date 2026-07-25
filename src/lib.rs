@@ -16,6 +16,14 @@ fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error
 /// integration.md` § Concrete integration § wasmos-side call site.
 pub mod admission;
 
+/// Streaming HTTP primitive backing the (not-yet-wired) Layer-1 WIT
+/// interface `wasmos:host/http-streaming` per ADR-0003 §Streaming +
+/// ADR-0004. Rust primitive is real (reqwest async + `bytes_stream()`);
+/// WIT wiring is deferred until wasmtime exposes a public
+/// `HostStream`/`HostFuture` surface. See module docs for the full
+/// status matrix.
+pub mod http_streaming;
+
 /// Boot-time entry point for the ADR 0001 Layer 3 resolver. Native
 /// embedders call [`boot::resolve_from_wasms`] at process start with
 /// a [`boot::CapabilitySet`] and the adapter wasm byte-slices they've

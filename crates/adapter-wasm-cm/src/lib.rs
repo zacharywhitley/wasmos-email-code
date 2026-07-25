@@ -37,6 +37,14 @@ static PROVIDER_MANIFEST: [u8; include_bytes!("../provider-manifest.json").len()
 #[allow(warnings)]
 mod bindings;
 
+// ADR-0003 §Streaming — Layer-2 impl for wasmos:runtime/http-streaming.
+// #[cfg(any())]-gated (never compiles) — see the module docstring for
+// why (cargo-component 0.21.1 pins wit-bindgen 0.41; the stream-return
+// recipe needs 0.60). Kept in-tree so the design doesn't drift from
+// the WIT and so the "turn it on" PR is one gate flip.
+#[cfg(any())]
+mod http_streaming_design;
+
 use bindings::exports::wasmos::runtime::component_model::{
     self as export_component_model, Capability as PortableCapability, ComponentBorrow, Error,
     Guest as ComponentModelGuest, GuestComponent, GuestInstance, Value as PortableValue,

@@ -72,16 +72,27 @@ tokio = { version = "1", features = ["time", "rt"] }
 # async host handler doesn't stall the outer tokio worker for the
 # duration of the HTTP round-trip. `rustls-tls` (with
 # default-features = false) avoids linking against system OpenSSL.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+# The `stream` feature exposes async `Response::bytes_stream()`, which
+# backs the streaming Layer-1 primitive `wasmos:host/http-streaming`
+# per ADR-0003 §Streaming. `http2` covers proper trailer / RST-stream
+# handling on chunked responses. `futures-core` is pulled in for the
+# `Stream` trait `bytes_stream()` returns.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "stream", "http2"] }
+futures-core = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+bytes = "1"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
 # Tiny hyper server used by `tests/e2e_wasmos_host.rs` to serve a canned
 # response on 127.0.0.1 — keeps the wasmos:host/http test offline and
-# deterministic.
+# deterministic. `tests/e2e_wasmos_host_streaming.rs` reuses the same
+# hyper stack to hand-chunk a response body so we can prove
+# incremental delivery via `http_streaming::fetch_streaming`.
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
+tokio-stream = "0.1"
 
 [profile.release]
 opt-level = 3

@@ -215,3 +215,40 @@ A follow-up capability `wasmos:runtime/http-streaming` with
 delivery lands when a real caller surfaces large-body requirements.
 Buffered-first mirrors how the socket + fs primitives are landing —
 scalar-first, streaming-later.
+
+### Streaming — first landing (2026-07-25)
+
+WITs + wasmtime Rust primitive + smoke test landed as a partial pass;
+adapter Layer-2 and world-wiring deferred pending wasmtime host-stream
+API + cargo-component wit-bindgen bump.
+
+- **WITs (landed):** `wit/deps/wasmos-runtime/http-streaming.wit` and
+  `wit/deps/wasmos-host/http-streaming.wit`. Both use `stream<u8>`
+  bodies + `async func fetch(req, body) -> result<streaming-response,
+  error>` where `streaming-response` carries eager `status` + `headers`
+  plus a `stream<u8> body`. Truncation surfaces via
+  `StreamResult::Cancelled` on the body reader (mid-body error) vs
+  `Complete` + EOF (clean end). Pre-body errors return via `result`.
+- **Wasmtime Rust primitive (landed):** `src/http_streaming.rs`.
+  Reqwest async + `bytes_stream()` pump. Backs the eventual
+  `wasmos:host/http-streaming::Host` trait impl 1:1.
+- **Smoke test (landed):** `tests/e2e_wasmos_host_streaming.rs`. Hits
+  a local hyper server that hand-chunks its response with sleeps
+  between chunks; asserts headers arrive before body, chunks arrive
+  with observable time spread (not buffered), and POST bodies round-
+  trip via echo.
+- **World wiring (stubbed):** wasmtime 47's public API doesn't yet
+  expose `HostStream<T>` / `HostFuture<T>` — the wasmtime bindgen
+  emits references to those types but they aren't in `wasmtime
+  ::component::*`. Adding the WITs to a world would produce
+  unresolved-import errors. Turn on once wasmtime stabilises the host
+  stream/future surface.
+- **Adapter Layer-2 (stubbed):** design frozen at
+  `crates/adapter-wasm-cm/src/http_streaming_design.rs` behind a
+  `#[cfg(any())]` gate. cargo-component 0.21.1 pins an internal
+  wit-bindgen at 0.41; the `stream<u8>` return recipe needs 0.60
+  (`wit_stream::new::<T>()` / `wit_future::new::<T>(default)` /
+  `wit_bindgen::spawn_local`). Turn on either by (a) waiting for
+  cargo-component to ship the 0.60 bump or (b) migrating adapter-
+  wasm-cm off cargo-component onto direct `wit_bindgen::generate!` +
+  `wasm-tools component new`, matching `wasi-p3-http-cm`.
