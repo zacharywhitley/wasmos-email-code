@@ -19,6 +19,7 @@ members = [
     "crates/wasi-p3-sockets",
     "crates/wasi-p3-async",
     "crates/wasi-p3-random-cm",
+    "crates/wasi-p3-clocks-cm",
     "examples/hello-wasi",
     "examples/clock-reader",
 ]
