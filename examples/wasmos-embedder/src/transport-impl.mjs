@@ -19,16 +19,10 @@
 //
 // # Guest-memory access
 //
-// Two primitives cannot be served from the lifted `Uint8Array` alone:
-//
-//   * `host-instantiate-with-imports`: the runtime-guest builds the
-//     imports frame in its own linear memory. Each row carries a
-//     `mod_ptr` / `name_ptr` pointing at strings the guest allocated
-//     separately with `dispatch_alloc`. jco's ABI lifter copies the
-//     frame bytes into a fresh `Uint8Array`, but the pointer values
-//     inside are stale outside the guest's memory. See the
-//     `install_wit_transport` comment in the Rust primitives.rs (the
-//     Rust CM host lane punts on this too — `HOST_ERR_UNSUPPORTED`).
+// After Task-61A the imports frame is self-contained — module + name
+// UTF-8 bytes are inlined at the tail of the frame, so
+// `host-instantiate-with-imports` no longer needs to reach into guest
+// memory. `host-create-host-func` still does, per below.
 //
 //   * `host-create-host-func`: the synthesised func handle, when
 //     invoked by another wasm instance, has to re-enter the guest via
@@ -440,27 +434,46 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
   const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
   const count = dv.getUint32(0, true);
   const rowLen = 32;
-  const need = 4 + count * rowLen;
-  if (frame.length < need) {
-    throw err(HOST_ERR_INVALID, `imports frame truncated: need ${need} got ${frame.length}`);
+  const rowsEnd = 4 + count * rowLen;
+  if (frame.length < rowsEnd) {
+    throw err(HOST_ERR_INVALID, `imports frame truncated: need ${rowsEnd} got ${frame.length}`);
   }
 
-  // The row's mod_ptr / name_ptr are pointers into the RUNTIME-GUEST's
-  // linear memory — the frame carries indices, not inline strings.
-  // See the module header §Guest-memory access for why we capture
-  // `guestMemory` at instantiation time.
+  // Task-61A wire: the guest inlines each row's module + name UTF-8
+  // bytes at the tail of the frame, immediately after the last row.
+  // The `mod_ptr / name_ptr` fields in each row are absolute guest-
+  // memory addresses (`frame_ptr + tail_offset`) — meaningful only to
+  // the raw-extern lane that shares linear memory with the guest. On
+  // the WIT-native lane the whole frame (including the inlined tail)
+  // is copied across the Canonical ABI, so we walk the tail via a
+  // running offset (starting at `rowsEnd`) and ignore the ptr fields.
+  // See the raw-extern decoder in WasmcmRuntimeGuestLoader.java and
+  // the WIT-native JVM decoder in JvmTransportPrimitives.java for the
+  // sibling consumers.
+  const decoder = new TextDecoder("utf-8");
+  let tailOff = rowsEnd;
   const importObject = {};
   for (let i = 0; i < count; i++) {
     const rowBase = 4 + i * rowLen;
-    const modPtr = dv.getUint32(rowBase, true);
     const modLen = dv.getUint32(rowBase + 4, true);
-    const namePtr = dv.getUint32(rowBase + 8, true);
     const nameLen = dv.getUint32(rowBase + 12, true);
     const kind = dv.getUint32(rowBase + 16, true);
     // 4 bytes pad at rowBase + 20
     const handleLo = dv.getBigUint64(rowBase + 24, true);
-    const module = guestReadString(modPtr, modLen);
-    const name = guestReadString(namePtr, nameLen);
+    if (tailOff + modLen + nameLen > frame.length) {
+      throw err(
+        HOST_ERR_INVALID,
+        `imports frame inline-strings tail truncated at row ${i}: need ${tailOff + modLen + nameLen}, have ${frame.length}`,
+      );
+    }
+    const module = modLen === 0
+      ? ""
+      : decoder.decode(frame.subarray(tailOff, tailOff + modLen));
+    tailOff += modLen;
+    const name = nameLen === 0
+      ? ""
+      : decoder.decode(frame.subarray(tailOff, tailOff + nameLen));
+    tailOff += nameLen;
     let binding;
     switch (kind) {
       case HOST_EBK_CORE_FUNC: {
