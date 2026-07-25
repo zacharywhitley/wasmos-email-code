@@ -42,8 +42,10 @@
 //! Build artefacts (skipped tests print these instructions):
 //!
 //! ```sh
-//! # adapter-wasm-cm.wasm (a full component thanks to cargo-component)
-//! cd wasmos && cargo component build --release -p adapter-wasm-cm
+//! # adapter-wasm-cm.component.wasm (two-step: cargo build + wasm-tools component new;
+//! # sidesteps cargo-component 0.21.1's internal wit-bindgen 0.41 pin per
+//! # ADR-0003 §Streaming)
+//! cd wasmos && just build-adapter-wasm-cm
 //!
 //! # wasi-p3-http-cm.component.wasm (two-step: cargo build + wasm-tools component new)
 //! cd ../wasi-rs && cargo build -p wasi-p3-http-cm --target wasm32-unknown-unknown --release
@@ -53,7 +55,7 @@
 //! ```
 //!
 //! Env overrides:
-//! * `WASMOS_ADAPTER_WASM_CM` — path to adapter_wasm_cm.wasm
+//! * `WASMOS_ADAPTER_WASM_CM` — path to adapter_wasm_cm.component.wasm
 //! * `WASI_RS_TARGET` — dir containing wasi_p3_http_cm.component.wasm
 
 use std::convert::Infallible;
@@ -80,7 +82,12 @@ fn adapter_wasm_cm_path() -> PathBuf {
         return PathBuf::from(v);
     }
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push("target/wasm32-wasip1/release/adapter_wasm_cm.wasm");
+    // Post-ADR-0003 path: bare-cargo + wasm-tools componentization
+    // produced by `just build-adapter-wasm-cm`. cargo-component's
+    // implicit `target/wasm32-wasip1/release/adapter_wasm_cm.wasm`
+    // no longer covers the streaming Layer-2 impl (needs wit-bindgen
+    // 0.60, cargo-component 0.21.1 pins 0.41).
+    p.push("target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm");
     p
 }
 
@@ -138,8 +145,8 @@ async fn sandwich_composes_and_instantiates() {
     let adapter = adapter_wasm_cm_path();
     if skip_if_missing(
         &adapter,
-        "adapter_wasm_cm.wasm",
-        "cargo component build --release -p adapter-wasm-cm",
+        "adapter_wasm_cm.component.wasm",
+        "just build-adapter-wasm-cm",
     ) {
         return;
     }
@@ -295,8 +302,8 @@ async fn middle_layer_fetch_roundtrips_via_reqwest() {
     let adapter = adapter_wasm_cm_path();
     if skip_if_missing(
         &adapter,
-        "adapter_wasm_cm.wasm",
-        "cargo component build --release -p adapter-wasm-cm",
+        "adapter_wasm_cm.component.wasm",
+        "just build-adapter-wasm-cm",
     ) {
         return;
     }

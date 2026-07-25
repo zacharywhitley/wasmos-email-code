@@ -46,7 +46,8 @@ fn adapter_wasm_cm_path() -> PathBuf {
         return PathBuf::from(v);
     }
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push("target/wasm32-wasip1/release/adapter_wasm_cm.wasm");
+    // Post-ADR-0003 path — see the note in tests/e2e_sandwich_http.rs.
+    p.push("target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm");
     p
 }
 
@@ -207,8 +208,8 @@ async fn perf_http_sandwich_vs_native() {
     let adapter = adapter_wasm_cm_path();
     if skip_if_missing(
         &adapter,
-        "adapter_wasm_cm.wasm",
-        "cargo component build --release -p adapter-wasm-cm",
+        "adapter_wasm_cm.component.wasm",
+        "just build-adapter-wasm-cm",
     ) {
         return;
     }
