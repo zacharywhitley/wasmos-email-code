@@ -440,42 +440,19 @@ fn component_val_to_portable_val(v: hb::component::ComponentVal) -> Result<Value
     })
 }
 
-// wasmos:runtime/timers — delegates to host:js/timers.
-//
-// The JS host's binding blocks synchronously (via
-// `Atomics.wait` on a SharedArrayBuffer where available). Environments
-// without SAB — a browser main thread, Cloudflare Workers — throw;
-// jco marshals the throw into the WIT `error` variant. Adapter
-// classifies messages that mention "unsupported" / "SharedArrayBuffer"
-// as `error-category::unsupported` so callers can distinguish "can't
-// sleep here, ever" from "sleep failed for some other reason".
+// wasmos:runtime/timers stub. Real impl routes to setTimeout/Promise-based sleep.
 impl TimersGuest for Component {
-    fn wait_for_nanos(nanos: u64) -> Result<(), Error> {
-        bindings::host::js::timers::wait_for_nanos(nanos).map_err(map_host_timer_err)
+    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-js stub — needs host:js sleep binding".into(),
+        })
     }
-    fn wait_until_nanos(deadline_monotonic_ns: u64) -> Result<(), Error> {
-        bindings::host::js::timers::wait_until_nanos(deadline_monotonic_ns)
-            .map_err(map_host_timer_err)
-    }
-}
-
-/// Classify a host:js timer error. When the JS host can't block
-/// (no SharedArrayBuffer, or `Atomics.wait` refused on the main
-/// thread), it throws a message containing one of the sentinel
-/// phrases below; anything else is treated as an internal failure.
-fn map_host_timer_err(e: hb::types::Error) -> Error {
-    let msg = &e.message;
-    let unsupported = msg.contains("SharedArrayBuffer")
-        || msg.contains("Atomics.wait")
-        || msg.contains("unsupported")
-        || msg.contains("cannot block");
-    Error {
-        category: if unsupported {
-            ErrorCategory::Unsupported
-        } else {
-            ErrorCategory::Internal
-        },
-        message: format!("host:js/timers: {}", e.message),
+    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-js stub — needs host:js sleep binding".into(),
+        })
     }
 }
 

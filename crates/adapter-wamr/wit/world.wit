@@ -44,7 +44,6 @@ world adapter {
     import host:wamr/native-symbols@0.1.0;
     import host:wamr/wasi@0.1.0;
     import host:wamr/aot@0.1.0;
-    import host:wamr/timers@0.1.0;
 
     // === Exposed to portable control planes ===
     //

@@ -851,58 +851,6 @@ impl host::wamr::aot::Host for HostState {
     }
 }
 
-// ---- timers ----
-//
-// Real host-side sleep. Runs on the wasmtime host thread that
-// dispatched the adapter call — blocking here suspends adapter-wamr
-// and the wasm guest it hosts. That matches the WIT contract
-// (`wait-for-nanos` is a blocking primitive) and is the honest
-// semantics for a runtime whose guest asked to sleep.
-//
-// Note: WAMR has no host-thread invariant on the guest state
-// (unlike wasmtime's async-store discipline), so sleeping here is
-// safe as long as the embedder isn't running a single-threaded
-// executor that also needs to make progress on another task
-// during the sleep. Embedders that care route sleeps through their
-// own scheduler; host-wamr treats sleep as a floor, not a scheduling
-// contract.
-
-/// Monotonic clock. Uses `Instant::now()` minus a process-stable
-/// epoch established on first read; the returned nanos are stable
-/// within a process lifetime but not comparable across restarts.
-/// Matches the WIT docstring's guarantees.
-fn monotonic_now_nanos_impl() -> u64 {
-    use std::sync::OnceLock;
-    use std::time::Instant;
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let epoch = EPOCH.get_or_init(Instant::now);
-    Instant::now().saturating_duration_since(*epoch).as_nanos() as u64
-}
-
-impl host::wamr::timers::Host for HostState {
-    fn wait_for_nanos(&mut self, nanos: u64) -> Result<(), host::wamr::types::Error> {
-        // Duration::from_nanos takes u64 directly — no overflow risk.
-        std::thread::sleep(std::time::Duration::from_nanos(nanos));
-        Ok(())
-    }
-
-    fn wait_until_nanos(
-        &mut self,
-        deadline_monotonic_ns: u64,
-    ) -> Result<(), host::wamr::types::Error> {
-        let now = monotonic_now_nanos_impl();
-        if deadline_monotonic_ns > now {
-            let remaining = deadline_monotonic_ns - now;
-            std::thread::sleep(std::time::Duration::from_nanos(remaining));
-        }
-        Ok(())
-    }
-
-    fn monotonic_now_nanos(&mut self) -> u64 {
-        monotonic_now_nanos_impl()
-    }
-}
-
 // ---- helpers ----
 
 impl HostState {
@@ -950,6 +898,5 @@ pub fn add_to_linker<T: Send + 'static>(
     host::wamr::native_symbols::add_to_linker::<T, HostData>(linker, getter)?;
     host::wamr::wasi::add_to_linker::<T, HostData>(linker, getter)?;
     host::wamr::aot::add_to_linker::<T, HostData>(linker, getter)?;
-    host::wamr::timers::add_to_linker::<T, HostData>(linker, getter)?;
     Ok(())
 }
