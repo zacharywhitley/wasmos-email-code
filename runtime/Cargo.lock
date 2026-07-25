@@ -932,6 +932,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-admission-wasm"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "wasmtime",
+]
+
+[[package]]
 name = "fc-artifact"
 version = "0.1.0"
 dependencies = [

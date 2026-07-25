@@ -40,6 +40,13 @@ venv/
 *.wasm
 !examples/**/*.wasm
 !components/**/*.wasm
+# fc-admission-wasm redistributes the pre-built fc-admission-component
+# wasm bytes as an in-tree binary artifact so downstream hosts consume
+# it via `cargo add fc-admission-wasm` without pulling cargo-component
+# into their build. The .wasm at dist/fc_admission.wasm is regenerated
+# via runtime/crates/fc-admission-wasm/regenerate.sh and MUST be
+# committed alongside the crate's SHA-256 constant for auditability.
+!runtime/crates/fc-admission-wasm/dist/*.wasm
 
 # wit-deps: fetched dependency trees under wit/*/deps/ are ephemeral;
 # pins live in wit/deps.toml.
