@@ -247,6 +247,36 @@ async function main() {
 
   const { HostProvider, RuntimeInstance } = jcoModule.embedderApi;
 
+  // Wire the CM-native host-callback dispatch (Task 61B / 64B):
+  // `host-create-host-func`'s trampoline in `transport-impl.mjs` prefers
+  // the WIT `embedder-api.dispatch-host-callback` re-entry channel when
+  // available, falling back to the raw-extern `wasmcm_dispatch_host_func`
+  // core export otherwise. The jco-transpiled module exposes the WIT
+  // function as `embedderApi.dispatchHostCallback`; hand it to the
+  // transport module now, before any instantiate that might mint a
+  // trampoline.
+  const transportImpl = await import(
+    pathResolve(HERE, "transport-impl.mjs")
+  );
+  if (typeof jcoModule.embedderApi.dispatchHostCallback === "function") {
+    transportImpl.registerDispatchHostCallback(
+      jcoModule.embedderApi.dispatchHostCallback,
+    );
+  }
+
+  await test(
+    "CM-native dispatch-host-callback is exposed by jco-transpiled bindings",
+    () => {
+      assert.equal(
+        typeof jcoModule.embedderApi.dispatchHostCallback,
+        "function",
+        "runtime-guest blob must publish wasmos:host/embedder-api" +
+          " @0.1.0#dispatch-host-callback (Task 61B); the Node trampoline" +
+          " routes through it.",
+      );
+    },
+  );
+
   // ---------- host-provider round-trip (works today) ----------
   //
   // Per Task 36 / Task 37: `host-provider.constructor` reaches
@@ -273,13 +303,19 @@ async function main() {
 
   // ---------- end-to-end sandwich attempt ----------
   //
-  // Post-Task-60: the Node transport lane is fully wired. The
-  // instantiate call now reaches deep enough that the CM runtime
-  // itself becomes the wall — the "no-imports fast path" mismatch
-  // documented in the file header. If/when the runtime lands the
-  // canon-lower ⇒ core-import binding chain, the non-throwing arm
-  // takes over and drives `elapsed(0)` through call-export (JVM
-  // lane parity, per WasmcmFullSandwichTest.sandwichSketch).
+  // Post-Task-64B: the Node transport lane is fully wired and
+  // `host-create-host-func` routes its trampoline through the CM-
+  // native `embedder-api.dispatch-host-callback` WIT export (Task 61B,
+  // wasm-cm `ffc8b9c`). The instantiate call reaches deep enough that
+  // the wasmcm-runtime crate itself is the wall — its
+  // `RuntimeState::instantiate` in `crates/wasmcm-runtime/src/lib.rs`
+  // hands `engine.instantiate` an empty ExternImport slice for the
+  // canon-lowered wasip2-primitives arg shape (documented on
+  // `isRuntimeEmptyImportsFrameGap` below). If/when the runtime lands
+  // the ExternBinding builder for that path, the non-throwing arm
+  // takes over and drives `elapsed(0)` through `call-export` — the
+  // JVM-lane parity assertion (per `WasmcmFullSandwichTest.sandwichSketch`)
+  // is already wired below the throw check.
 
   const sandwichBytes = await loadIfExists(SANDWICH_COMPONENT);
   if (!sandwichBytes) {
@@ -362,19 +398,37 @@ async function main() {
       const isNodeTransportStub = (msg) =>
         typeof msg === "string" && msg.includes("NODE_TRANSPORT_NOT_IMPLEMENTED");
 
-      // Post-Task-60 pin — the transport lane wires all 40 primitives.
-      // The next-outward wall is the wasmcm-runtime crate's CM-to-core
-      // canon-lower ⇒ core-import binding chain: the runtime creates
-      // callback funcs via `host-create-host-func` and enumerates the
-      // sandwich core module's imports via `host-module-import-at`,
-      // then calls `host-instantiate` (empty-imports fast path) even
-      // though the module declares imports. transport-impl.mjs's
-      // hostInstantiate detects the mismatch and surfaces this receipt
-      // (Node analog of `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP`
-      // on the Rust CM lane — different stratum, same shape).
+      // Retired pin — Task 60 shape: the runtime called the empty-
+      // imports fast path (`host-instantiate(mh)`) on a module that
+      // declares imports. Task-61A (wasm-cm `873eafd`) fixed the
+      // dispatch decision so the runtime now routes through
+      // `host-instantiate-with-imports`. Kept as a regression matcher.
       const isCmRuntimeLoweringGap = (msg) =>
         typeof msg === "string" &&
         msg.includes("NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP");
+
+      // Post-Task-64B pin — with the CM-native trampoline dispatch
+      // wired, the Node transport lane and the host-callback re-entry
+      // channel are fully in place. The next-outward wall is one level
+      // higher in the wasmcm-runtime crate: the `RuntimeState::instantiate`
+      // path in `crates/wasmcm-runtime/src/lib.rs` takes the
+      // `args.is_empty()` branch (around L822) for the sandwich's
+      // canon-lowered wasip2-primitives arg shape and hands an empty
+      // ExternImport slice to the engine. Task-61A dispatched the
+      // request to `host-instantiate-with-imports` (correct), but the
+      // populated-frame builder in the `else` arm never runs — so the
+      // frame reaches us with count=0 and 3 declared module imports.
+      // transport-impl.mjs's hostInstantiateWithImports detects the
+      // mismatch and surfaces this receipt.
+      //
+      // This is the JVM/Rust-CM lane analog: JVM lane sees the same
+      // shape via `WasmcmFullSandwichWitPathTest` (`WIT_NATIVE_WIRE_READY`
+      // flip), Rust CM sees a stratally different wall in the wasmtime
+      // API (`PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP`). All three
+      // lanes now converge on the same wasmcm-runtime crate deficit.
+      const isRuntimeEmptyImportsFrameGap = (msg) =>
+        typeof msg === "string" &&
+        msg.includes("NODE_LANE_WASMCM_RUNTIME_EMPTY_IMPORTS_FRAME_GAP");
 
       if (thrownError !== undefined) {
         const msg =
@@ -394,14 +448,23 @@ async function main() {
           );
         }
         if (isCmRuntimeLoweringGap(msg)) {
+          throw new Error(
+            `REGRESSION: Task-61A dispatch-decision arm reappeared — ` +
+              `Task-61A (wasm-cm 873eafd) landed the routing fix so the ` +
+              `runtime should reach host-instantiate-with-imports, not the ` +
+              `empty-imports fast path. Message: ${msg}`,
+          );
+        }
+        if (isRuntimeEmptyImportsFrameGap(msg)) {
           console.log(
-            `\n    NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP=${msg}` +
-              "\n    (Node analog of hosts/rust-cm/tests/sandwich.rs's" +
-              " PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP receipt at a" +
-              " different stratum — transport lane is fully wired but the" +
-              " wasmcm-runtime crate hasn't lowered CM-level HostCallback" +
-              " imports into core-level import bindings for the target" +
-              " core module. Wall is upstream of the transport surface.)",
+            `\n    NODE_LANE_WASMCM_RUNTIME_EMPTY_IMPORTS_FRAME_GAP=${msg}` +
+              "\n    (post-Task-64B receipt — the Node transport lane and" +
+              " CM-native host-callback dispatch (dispatch-host-callback)" +
+              " are fully wired. Wall is now inside wasmcm-runtime crate:" +
+              " RuntimeState::instantiate hands engine.instantiate an empty" +
+              " ExternImport slice for the canon-lowered wasip2-primitives" +
+              " arg shape even though the module declares 3 imports. Same" +
+              " deficit surfaces on the JVM WIT-native and Rust-CM lanes.)",
           );
           return;
         }

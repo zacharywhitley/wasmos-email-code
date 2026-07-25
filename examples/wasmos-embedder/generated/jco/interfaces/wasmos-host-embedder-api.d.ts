@@ -1,4 +1,5 @@
 /** @module Interface wasmos:host/embedder-api@0.1.0 **/
+export function dispatchHostCallback(callbackId: bigint, argsFrame: Uint8Array): Uint8Array;
 /**
  * # Variants
  * 

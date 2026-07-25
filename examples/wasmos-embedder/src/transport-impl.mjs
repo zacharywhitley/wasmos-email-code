@@ -22,23 +22,19 @@
 // After Task-61A the imports frame is self-contained — module + name
 // UTF-8 bytes are inlined at the tail of the frame, so
 // `host-instantiate-with-imports` no longer needs to reach into guest
-// memory. `host-create-host-func` still does, per below.
+// memory. After Task-61B (dispatch-host-callback WIT export)
+// `host-create-host-func`'s trampoline also has a CM-native re-entry
+// channel — `registerDispatchHostCallback` wires the jco-lifted
+// `embedderApi.dispatchHostCallback` into the trampoline body and no
+// guest-memory access is required on that path either.
 //
-//   * `host-create-host-func`: the synthesised func handle, when
-//     invoked by another wasm instance, has to re-enter the guest via
-//     `wasmcm_dispatch_host_func` (a raw core-wasm export of the
-//     runtime-guest). That call needs the guest's memory + realloc so
-//     it can marshal the args frame in-place.
-//
-// Both wants boil down to: "read/write the runtime-guest's linear
-// memory from a JS module that jco does not hand a memory reference
-// to." jco does not expose the transpiled component's memory to
-// `--map` targets, so we capture the memory + `cabi_realloc` +
-// `wasmcm_dispatch_host_func` exports at instantiation time by
-// wrapping `WebAssembly.instantiate` before the jco module body runs.
-// This is load-bearing: jco resolves ESM imports before executing its
-// own top-level `const instantiateCore = WebAssembly.instantiate`, so
-// the wrapped variant is the one jco captures.
+// We still capture the inner core-module `wasmcm_dispatch_host_func`
+// (and `memory` + `cabi_realloc`) at `WebAssembly.instantiate` time as
+// a defence-in-depth fallback for pre-registration invocation and for
+// runtime-guest blobs that lack the WIT export. jco resolves ESM
+// imports before executing its own top-level `const instantiateCore =
+// WebAssembly.instantiate` alias, so the wrapped variant is the one
+// jco captures.
 //
 // # Handles
 //
@@ -526,6 +522,37 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
     inst = new WebAssembly.Instance(rec.module, importObject);
   } catch (e) {
     const msg = e && e.message ? String(e.message) : String(e);
+    // Diagnostic: if the frame supplied fewer bindings than the module
+    // declared imports, surface the runtime-side gap explicitly. This
+    // is Node's analog of the Rust-CM `TASK53_UPSTREAM_BLOCKED` /
+    // JVM-lane empty-imports receipt: the wasmcm-runtime crate reached
+    // us via the `host-instantiate-with-imports` path (post-Task-61A
+    // dispatch decision) but populated the frame with zero rows even
+    // though the module declares imports the args chain should have
+    // satisfied. See `crates/wasmcm-runtime/src/lib.rs` — the
+    // `args.is_empty()` fast path (line ~822) short-circuits before
+    // the ext_imports builder runs.
+    if (count < rec.imports.length) {
+      const tag = e instanceof WebAssembly.LinkError
+        ? HOST_ERR_UNLINKABLE
+        : HOST_ERR_UNINSTANTIABLE;
+      const declaredList = rec.imports
+        .map((i) => `(${i.module}, ${i.name})`)
+        .join(", ");
+      throw err(
+        tag,
+        `NODE_LANE_WASMCM_RUNTIME_EMPTY_IMPORTS_FRAME_GAP ` +
+          `host-instantiate-with-imports: ` +
+          `frame supplied ${count} binding(s) but module declares ` +
+          `${rec.imports.length} core-level import(s) ${declaredList}. ` +
+          `wasmcm-runtime crate populated an under-sized ExternImport ` +
+          `list before calling engine.instantiate — the canon-lower ⇒ ` +
+          `core-import ExternBinding chain in wasmcm_runtime::lib.rs ` +
+          `(around the args.is_empty() branch at ~L822) did not fire ` +
+          `for this shape. Wall is upstream of the transport surface. ` +
+          `underlying: ${msg}`,
+      );
+    }
     const tag = e instanceof WebAssembly.LinkError
       ? HOST_ERR_UNLINKABLE
       : HOST_ERR_UNINSTANTIABLE;
@@ -662,18 +689,31 @@ export function hostCall(funcHandle, argsFrame) {
 // -----------------------------------------------------------------
 // host-create-host-func.
 //
-// The synthesised func:
-// 1. Receives wasm-typed args from the calling instance.
-// 2. Encodes them into an args frame the guest can decode.
-// 3. Allocates the frame in guest memory via `cabi_realloc`.
-// 4. Calls the guest's `wasmcm_dispatch_host_func(callback_id, ...)`
-//    export, which invokes the registered callback and writes the
-//    result frame back into guest memory.
-// 5. Reads the result frame out of guest memory and decodes it to a
-//    wasm-shaped return.
+// The synthesised func's trampoline routes calls back into the guest
+// via one of two channels:
 //
-// See `~/git/wasm-cm/crates/wasmcm-runtime-guest/src/exports.rs`
-// `wasmcm_dispatch_host_func` for the wire.
+//   * CM-native (preferred): `wasmos:host/embedder-api@0.1.0`'s new
+//     `dispatch-host-callback(callback-id: u64, args-frame: list<u8>)
+//     -> result<list<u8>, error>` WIT export (Task 61B, wasm-cm commit
+//     `ffc8b9c`). jco lifts params/lowers results via the Canonical
+//     ABI so we hand it a `Uint8Array` args frame and receive a
+//     `Uint8Array` result frame — no guest-memory poking, no cross-
+//     store hop. This is the channel WIT-native embedders (JVM's
+//     `JvmTransportPrimitives`, the Rust CM host) also route through.
+//     Registered by the harness after the jco module loads (see
+//     `registerDispatchHostCallback` below); before that hook fires
+//     the fallback path is used.
+//
+//   * Raw-extern (fallback): the inner core-module export
+//     `wasmcm_dispatch_host_func`, captured at `WebAssembly.instantiate`
+//     time. Node uniquely can reach this because its
+//     `WebAssembly.Instance` exposes every core export directly, but
+//     the fallback exists only for defence-in-depth — the CM-native
+//     path is the architecturally sanctioned route.
+//
+// Both wires share the exact same value-frame codec (Task 61B guest-
+// side impl mirrors `wasmcm_dispatch_host_func` verbatim) and the
+// same `host_func_registry` singleton on the guest side.
 // -----------------------------------------------------------------
 
 // wasmcm_dispatch_host_func signature per the runtime-guest:
@@ -701,86 +741,140 @@ function decodeFuncType(ty) {
   return { paramTags, resultTags };
 }
 
+/**
+ * CM-native re-entry hook. Populated by the harness once the jco-
+ * transpiled runtime-guest module has finished loading (jco exports
+ * the WIT free function as `embedderApi.dispatchHostCallback`).
+ *
+ * Signature (matches the WIT wire):
+ *   (callbackId: bigint, argsFrame: Uint8Array) -> Uint8Array
+ * throws the WIT `error` record on the `Err` branch (jco lowers a
+ * thrown non-`Error` as the error payload).
+ */
+let dispatchHostCallbackCm = null;
+export function registerDispatchHostCallback(fn) {
+  if (typeof fn !== "function") {
+    throw new Error(
+      "registerDispatchHostCallback: expected the jco-exported " +
+        "embedderApi.dispatchHostCallback function",
+    );
+  }
+  dispatchHostCallbackCm = fn;
+}
+
+function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
+  let resultBytes;
+  try {
+    resultBytes = dispatchHostCallbackCm(
+      BigInt.asUintN(64, callbackId),
+      argsFrame,
+    );
+  } catch (e) {
+    // jco surfaces the WIT `error` record as the thrown value's
+    // `.payload` (or verbatim on non-Error throws). Normalise to a
+    // legible Error carrying `code` + `message`.
+    const payload = e && e.payload ? e.payload : e;
+    const code = payload && payload.code ? payload.code : "other";
+    const msg = payload && payload.message ? payload.message : String(payload);
+    throw new Error(
+      `host-create-host-func trampoline (CM dispatch): ${code}: ${msg}`,
+    );
+  }
+  const bytes =
+    resultBytes instanceof Uint8Array ? resultBytes : new Uint8Array(resultBytes);
+  if (bytes.length === 0) return undefined;
+  const results = decodeValueFrame(bytes);
+  const jsResults = results.map((s, i) =>
+    frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
+  );
+  if (jsResults.length === 0) return undefined;
+  if (jsResults.length === 1) return jsResults[0];
+  return jsResults;
+}
+
+function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
+  if (!guestDispatchHostFunc || !guestRealloc || !guestMemory) {
+    throw new Error(
+      "host-create-host-func trampoline: no dispatch channel available — " +
+        "neither the CM-native dispatch-host-callback (call " +
+        "registerDispatchHostCallback after jco loads) nor the raw-extern " +
+        "wasmcm_dispatch_host_func export (captured at " +
+        "WebAssembly.instantiate time) is bound",
+    );
+  }
+  const argsLen = argsFrame.length;
+  const argsPtr = argsLen === 0 ? 0 : guestRealloc(0, 0, 8, argsLen);
+  if (argsLen !== 0 && argsPtr === 0) {
+    throw new Error("host-create-host-func trampoline: guest cabi_realloc failed");
+  }
+  if (argsLen !== 0) {
+    new Uint8Array(guestMemory.buffer).set(argsFrame, argsPtr);
+  }
+  // Contiguous scratch: [4 result_ptr | 4 result_len | 16 err].
+  const scratchLen = 4 + 4 + 16;
+  const scratchPtr = guestRealloc(0, 0, 4, scratchLen);
+  if (scratchPtr === 0) {
+    throw new Error(
+      "host-create-host-func trampoline: guest cabi_realloc failed for scratch slots",
+    );
+  }
+  new Uint8Array(guestMemory.buffer, scratchPtr, scratchLen).fill(0);
+  const outResultPtrSlot = scratchPtr;
+  const outResultLenSlot = scratchPtr + 4;
+  const outErrPtr = scratchPtr + 8;
+  try {
+    guestDispatchHostFunc(
+      BigInt.asUintN(64, callbackId),
+      argsPtr,
+      argsLen,
+      outResultPtrSlot,
+      outResultLenSlot,
+      outErrPtr,
+    );
+  } catch (e) {
+    throw new Error(
+      `host-create-host-func trampoline: wasmcm_dispatch_host_func trap: ${e && e.message ? e.message : e}`,
+    );
+  }
+  const guestDv = new DataView(guestMemory.buffer);
+  const errTag = guestDv.getUint32(outErrPtr, true);
+  if (errTag !== 0) {
+    const msgPtr = guestDv.getUint32(outErrPtr + 4, true);
+    const msgLen = guestDv.getUint32(outErrPtr + 8, true);
+    const trapSub = guestDv.getUint32(outErrPtr + 12, true);
+    const msg = msgLen === 0 ? "" : guestReadString(msgPtr, msgLen);
+    throw new Error(
+      `host-create-host-func trampoline: guest returned err tag=${errTag} trap=${trapSub} msg=${msg}`,
+    );
+  }
+  const resPtr = guestDv.getUint32(outResultPtrSlot, true);
+  const resLen = guestDv.getUint32(outResultLenSlot, true);
+  if (resLen === 0) return undefined;
+  const bytes = new Uint8Array(guestMemory.buffer, resPtr, resLen).slice();
+  const results = decodeValueFrame(bytes);
+  const jsResults = results.map((s, i) =>
+    frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
+  );
+  if (jsResults.length === 0) return undefined;
+  if (jsResults.length === 1) return jsResults[0];
+  return jsResults;
+}
+
 export function hostCreateHostFunc(callbackId, ty) {
   const { paramTags, resultTags } = decodeFuncType(ty);
   const callable = (...args) => {
-    if (!guestDispatchHostFunc || !guestRealloc || !guestMemory) {
-      throw new Error(
-        "host-create-host-func trampoline: guest exports not captured — " +
-          "runtime-guest must be instantiated via the wrapped WebAssembly.instantiate",
-      );
-    }
-    // Encode args frame.
+    // Encode args frame — shape matches the guest-side decoder in
+    // `crates/wasmcm-runtime-guest/src/exports.rs::decode_value_frame`
+    // (raw wire) and `wit_bindings.rs::Guest::dispatch_host_callback`
+    // (CM wire — same 24-byte-stride layout).
     const slots = args.map((v, i) =>
       jsValueToFrameSlot(v, paramTags[i] ?? HOST_VT_I32),
     );
     const argsFrame = encodeValueFrame(slots);
-    const argsLen = argsFrame.length;
-    const argsPtr = argsLen === 0 ? 0 : guestRealloc(0, 0, 8, argsLen);
-    if (argsLen !== 0 && argsPtr === 0) {
-      throw new Error("host-create-host-func trampoline: guest cabi_realloc failed");
+    if (dispatchHostCallbackCm !== null) {
+      return invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags);
     }
-    if (argsLen !== 0) {
-      new Uint8Array(guestMemory.buffer).set(argsFrame, argsPtr);
-    }
-    // Allocate three u32 out-slots (result_ptr, result_len, err.tag+3).
-    // The err slot is 16 bytes; we lay them out contiguously to avoid
-    // three realloc calls: [4 result_ptr | 4 result_len | 16 err].
-    const scratchLen = 4 + 4 + 16;
-    const scratchPtr = guestRealloc(0, 0, 4, scratchLen);
-    if (scratchPtr === 0) {
-      throw new Error(
-        "host-create-host-func trampoline: guest cabi_realloc failed for scratch slots",
-      );
-    }
-    // Zero the scratch (realloc doesn't promise zeroing).
-    new Uint8Array(guestMemory.buffer, scratchPtr, scratchLen).fill(0);
-    const outResultPtrSlot = scratchPtr;
-    const outResultLenSlot = scratchPtr + 4;
-    const outErrPtr = scratchPtr + 8;
-    // Invoke.
-    try {
-      guestDispatchHostFunc(
-        BigInt.asUintN(64, callbackId),
-        argsPtr,
-        argsLen,
-        outResultPtrSlot,
-        outResultLenSlot,
-        outErrPtr,
-      );
-    } catch (e) {
-      throw new Error(
-        `host-create-host-func trampoline: wasmcm_dispatch_host_func trap: ${e && e.message ? e.message : e}`,
-      );
-    }
-    const guestDv = new DataView(guestMemory.buffer);
-    const errTag = guestDv.getUint32(outErrPtr, true);
-    if (errTag !== 0) {
-      // Extract err message for a legible surface. Layout:
-      // u32 tag | u32 msg_ptr | u32 msg_len | u32 trap_sub.
-      const msgPtr = guestDv.getUint32(outErrPtr + 4, true);
-      const msgLen = guestDv.getUint32(outErrPtr + 8, true);
-      const trapSub = guestDv.getUint32(outErrPtr + 12, true);
-      const msg =
-        msgLen === 0 ? "" : guestReadString(msgPtr, msgLen);
-      throw new Error(
-        `host-create-host-func trampoline: guest returned err tag=${errTag} trap=${trapSub} msg=${msg}`,
-      );
-    }
-    const resPtr = guestDv.getUint32(outResultPtrSlot, true);
-    const resLen = guestDv.getUint32(outResultLenSlot, true);
-    if (resLen === 0) {
-      // Void return — wasm signature must have 0 results.
-      return undefined;
-    }
-    const bytes = new Uint8Array(guestMemory.buffer, resPtr, resLen).slice();
-    const results = decodeValueFrame(bytes);
-    const jsResults = results.map((s, i) =>
-      frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
-    );
-    if (jsResults.length === 0) return undefined;
-    if (jsResults.length === 1) return jsResults[0];
-    return jsResults;
+    return invokeViaRawDispatch(callbackId, argsFrame, resultTags);
   };
   const funcRec = {
     kind: "callback",

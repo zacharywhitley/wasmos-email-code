@@ -5580,6 +5580,165 @@ RuntimeInstance.prototype.verifyWorld = function verifyWorld(arg1) {
   return retCopy.val;
   
 };
+let embedderApi010DispatchHostCallback;
+
+function dispatchHostCallback(arg0, arg1) {
+  var val0 = arg1;
+  var len0 = Array.isArray(val0) ? val0.length : val0.byteLength;
+  var ptr0 = realloc0(0, 0, 1, len0 * 1);
+  
+  let valData0;
+  const valLenBytes0 = len0 * 1;
+  if (Array.isArray(val0)) {
+    // Regular array likely containing numbers, write values to memory
+    let offset = 0;
+    const dv0 = new DataView(memory0.buffer);
+    for (const v of val0) {
+      _requireValidNumericPrimitive.bind(null, 'u8')(v);
+      dv0.setUint8(ptr0+ offset, v, true);
+      offset += 1;
+    }
+  } else {
+    // TypedArray / ArrayBuffer-like, direct copy
+    valData0 = new Uint8Array(val0.buffer || val0, val0.byteOffset, valLenBytes0);
+    const out0 = new Uint8Array(memory0.buffer, ptr0, valLenBytes0);
+    out0.set(valData0);
+  }
+  
+  _debugLog('[iface="wasmos:host/embedder-api@0.1.0", function="dispatch-host-callback"][Instruction::CallWasm] enter', {
+    funcName: 'dispatch-host-callback',
+    paramCount: 3,
+    async: false,
+    postReturn: true,
+  });
+  const hostProvided = false;
+  
+  const [task, _wasm_call_currentTaskID] = createNewCurrentTask({
+    componentIdx: 0,
+    isAsync: false,
+    isManualAsync: false,
+    entryFnName: 'embedderApi010DispatchHostCallback',
+    getCallbackFn: () => null,
+    callbackFnName: null,
+    errHandling: 'throw-result-err',
+    callingWasmExport: true,
+  });
+  
+  const started = task.enterSync();
+  
+  if (0!== null) {
+    task.setReturnMemoryIdx(0);
+    task.setReturnMemory(() => memory0());
+  }
+  
+  
+  let ret;
+  
+  try {
+    ret =   _withGlobalCurrentTaskMeta({
+      taskID: task.id(),
+      componentIdx: task.componentIdx(),
+      fn: () => embedderApi010DispatchHostCallback(toUint64(arg0), ptr0, len0),
+    });
+  } catch (err) {
+    
+    _debugLog('[Instruction::CallWasm] error during sync call', {
+      taskID: task.id(),
+      err,
+    });
+    task.setErrored(err);
+    task.reject(err);
+    task.exit();
+    throw err;
+    
+  }
+  
+  let variant4;
+  switch (dataView(memory0).getUint8(ret + 0, true)) {
+    case 0: {
+      var ptr1 = dataView(memory0).getUint32(ret + 4, true);
+      var len1 = dataView(memory0).getUint32(ret + 8, true);
+      var result1 = new Uint8Array(memory0.buffer.slice(ptr1, ptr1 + len1 * 1));
+      variant4= {
+        tag: 'ok',
+        val: result1
+      };
+      break;
+    }
+    case 1: {
+      let enum2;
+      switch (dataView(memory0).getUint8(ret + 4, true)) {
+        case 0: {
+          enum2 = 'invalid-component';
+          break;
+        }
+        case 1: {
+          enum2 = 'unsatisfied-import';
+          break;
+        }
+        case 2: {
+          enum2 = 'missing-export';
+          break;
+        }
+        case 3: {
+          enum2 = 'host-callback-failed';
+          break;
+        }
+        case 4: {
+          enum2 = 'trap';
+          break;
+        }
+        case 5: {
+          enum2 = 'wit-mismatch';
+          break;
+        }
+        case 6: {
+          enum2 = 'other';
+          break;
+        }
+        default: {
+          throw new TypeError('invalid discriminant specified for ErrorCode');
+        }
+      }
+      var ptr3 = dataView(memory0).getUint32(ret + 8, true);
+      var len3 = dataView(memory0).getUint32(ret + 12, true);
+      var result3 = TEXT_DECODER_UTF8.decode(new Uint8Array(memory0.buffer, ptr3, len3));
+      variant4= {
+        tag: 'err',
+        val: {
+          code: enum2,
+          message: result3,
+        }
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="wasmos:host/embedder-api@0.1.0", function="dispatch-host-callback"][Instruction::Return]', {
+    funcName: 'dispatch-host-callback',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant4;
+  task.resolve([retCopy.val]);
+  
+  let cstate = getOrCreateAsyncState(0);
+  cstate.mayLeave = false;
+  postReturn1(ret);
+  cstate.mayLeave = true;
+  task.exit();
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+}
 const trampoline0 = rscTableCreateOwn.bind(null, handleTable0);
 const trampoline1 = rscTableCreateOwn.bind(null, handleTable1);
 let trampoline2 = _trampoline2.manuallyAsync ? new WebAssembly.Suspending(_lowerImportBackwardsCompat.bind(
@@ -6487,6 +6646,7 @@ const $init = (() => {
     embedderApi010MethodRuntimeInstanceCallExport = exports1['wasmos:host/embedder-api@0.1.0#[method]runtime-instance.call-export'];
     embedderApi010MethodRuntimeInstanceIntrospect = exports1['wasmos:host/embedder-api@0.1.0#[method]runtime-instance.introspect'];
     embedderApi010MethodRuntimeInstanceVerifyWorld = exports1['wasmos:host/embedder-api@0.1.0#[method]runtime-instance.verify-world'];
+    embedderApi010DispatchHostCallback = exports1['wasmos:host/embedder-api@0.1.0#dispatch-host-callback'];
   })();
   let promise, resolve, reject;
   function runNext (value) {
@@ -6515,6 +6675,7 @@ await $init;
 const embedderApi010 = {
   HostProvider: HostProvider,
   RuntimeInstance: RuntimeInstance,
+  dispatchHostCallback: dispatchHostCallback,
   
 };
 
