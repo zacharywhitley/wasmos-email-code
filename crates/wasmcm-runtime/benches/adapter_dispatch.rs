@@ -349,6 +349,81 @@ fn bench_memory_mode_utf16(c: &mut Criterion) {
     group.finish();
 }
 
+// -----------------------------------------------------------------------------
+// R4.N landing baseline — return-shape and list-shape interpreter rows.
+//
+// The R4.N emitter closes the two holdouts (fused-mode *returns* via
+// `generate_fused_lift_adapter_with_ret` and `list<string>` via a
+// per-element loop) but the runtime does not dispatch through them
+// yet — a canon-lift-then-lower call site would need to route two
+// memories + two reallocs through the runtime, which is the R4.N
+// runtime-wiring work that stays deferred. What we CAN pin honestly
+// today is the interpreter baseline for each new shape, so the
+// future R4.N runtime landing shows up as a diff rather than a
+// rewrite: `hello() -> string` (return-shape, holdout 1) and
+// `sum(list<u32>) -> u32` (list-shape param, R4.2 that the R4.N
+// runtime dispatch will also engage).
+// -----------------------------------------------------------------------------
+
+fn bench_memory_mode_return(c: &mut Criterion) {
+    // 04-string-out :: hello() -> string. The interpreter path
+    // lifts the returned (ptr, len) header, `memory_read`s the
+    // string payload, then invokes `post-return` to release the
+    // guest-side buffer. R4.N holdout 1's `_with_ret` entry point
+    // moves that copy into the adapter via a mirror `memory.copy`;
+    // the runtime dispatch that would engage it stays deferred, so
+    // every policy still runs the interpreter fold — the row pins
+    // the pre-R4.N return-side baseline.
+    let mut group = c.benchmark_group("adapter_dispatch/memory_mode_hello_ret");
+    for policy in POLICIES.iter().copied() {
+        group.bench_function(policy.label(), |b| {
+            b.iter_batched_ref(
+                || build("04-string-out", policy),
+                |(rt, inst)| {
+                    let _ = inst
+                        .call_export(rt.engine_mut(), "hello", &[])
+                        .expect("hello");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
+fn bench_memory_mode_list_scalar(c: &mut Criterion) {
+    // 05-list :: sum(list<u32>) -> u32. Same story as
+    // `bench_memory_mode_return`: the R4.2 emitter has a bulk-
+    // `memory.copy` skeleton for this exact shape but the runtime
+    // dispatch that would engage the fused adapter stays R4.N —
+    // pinned here as an honest interpreter baseline for the future
+    // diff.
+    let mut group = c.benchmark_group("adapter_dispatch/memory_mode_sum_list_u32");
+    // 32 u32s ~= 128 bytes payload; long enough for the per-element
+    // encode / write cost to show up.
+    let list_arg = ComponentValue::List(
+        (0u32..32).map(ComponentValue::U32).collect(),
+    );
+    for policy in POLICIES.iter().copied() {
+        let list_arg = list_arg.clone();
+        group.bench_function(policy.label(), |b| {
+            b.iter_batched_ref(
+                || {
+                    let (rt, inst) = build("05-list", policy);
+                    (rt, inst, list_arg.clone())
+                },
+                |(rt, inst, arg)| {
+                    let _ = inst
+                        .call_export(rt.engine_mut(), "sum", std::slice::from_ref(arg))
+                        .expect("sum");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_scalar,
@@ -357,5 +432,7 @@ criterion_group!(
     bench_variant,
     bench_aggregate_fat,
     bench_memory_mode_utf16,
+    bench_memory_mode_return,
+    bench_memory_mode_list_scalar,
 );
 criterion_main!(benches);

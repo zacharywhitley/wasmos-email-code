@@ -14,8 +14,8 @@
 //! shape so runtime callers get a clean fallback signal.
 
 use wasmcm_adapter_gen::{
-    generate_fused_lift_adapter, generate_lift_adapter, generate_lower_adapter, GenError,
-    NoTypeRefs, TypeResolver,
+    generate_fused_lift_adapter, generate_fused_lift_adapter_with_ret, generate_lift_adapter,
+    generate_lower_adapter, GenError, NoTypeRefs, TypeResolver,
 };
 use wasmcm_canonical::StringEncoding;
 use wasmcm_ir::{
@@ -1647,6 +1647,576 @@ fn fused_same_memory_import_rejected() {
 
 // alloc used by fused test helper.
 extern crate alloc;
+
+// ---------------------------------------------------------------------
+// R4.N landing — fused-mode return of a payload-bearing type
+// (`generate_fused_lift_adapter_with_ret`) and per-element `list<string>`
+// param loop.
+//
+// The `_with_ret` entry point carries both `tgt_realloc_idx` and
+// `src_realloc_idx` so the return path can mirror-copy the target's
+// (tgt_ptr, second_slot) payload back into `src_mem`. The
+// per-element `list<string>` loop reads header rows out of
+// `src_mem`, per-row calls `tgt_realloc` for the sub-payload,
+// `memory.copy`s the sub-payload bytes, and writes the target-side
+// row back into `tgt_mem`.
+//
+// Sub-heldouts (list<string> for utf-16 / latin1+utf16 encodings,
+// list<list<_>>, list<own<_>>) are pinned by their marker tests.
+// ---------------------------------------------------------------------
+
+/// Shared execution harness for the R4.N `_with_ret` executable
+/// tests. Wires `src_mem`, `tgt_mem`, a bump-alloc realloc for each
+/// direction (indices 0 and 1 by convention), and a target func
+/// that seeds a fixed payload into `tgt_mem` and returns
+/// `(tgt_ptr, second_slot)`. Returns the bytes the sink read out of
+/// `src_mem` (via the returned adapter's src-side ptr).
+fn run_fused_return_case(
+    bytes: &[u8],
+    payload_bytes: &[u8],
+    second_slot: i32,
+    tgt_seed_addr: u32,
+) -> Vec<u8> {
+    use std::sync::{Arc, Mutex};
+
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, bytes)
+        .expect("wasmtime accepts the R4.N _with_ret adapter");
+
+    let mut store = wasmtime::Store::new(&engine, ());
+    let src_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
+        .expect("src mem");
+    let tgt_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
+        .expect("tgt mem");
+
+    // Seed the payload into tgt_mem at a fixed address the target
+    // will return.
+    tgt_mem
+        .write(&mut store, tgt_seed_addr as usize, payload_bytes)
+        .expect("seed tgt");
+
+    // tgt_realloc — starts at 4096; only used if the func also
+    // takes payload-bearing params (this harness's target has none).
+    let tgt_bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(4096));
+    let tgt_bump_clone = Arc::clone(&tgt_bump);
+    let tgt_realloc = wasmtime::Func::wrap(
+        &mut store,
+        move |_orig_ptr: i32, _orig_size: i32, _align: i32, size: i32| -> i32 {
+            #[allow(clippy::cast_sign_loss)]
+            let s = size as u32;
+            let mut g = tgt_bump_clone.lock().unwrap();
+            let out = *g;
+            *g = g.saturating_add(s);
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out as i32
+            }
+        },
+    );
+
+    // src_realloc — starts at 8192 so a caller can visually
+    // distinguish src-side allocations from tgt-side ones.
+    let src_bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(8192));
+    let src_bump_clone = Arc::clone(&src_bump);
+    let src_realloc = wasmtime::Func::wrap(
+        &mut store,
+        move |_orig_ptr: i32, _orig_size: i32, _align: i32, size: i32| -> i32 {
+            #[allow(clippy::cast_sign_loss)]
+            let s = size as u32;
+            let mut g = src_bump_clone.lock().unwrap();
+            let out = *g;
+            *g = g.saturating_add(s);
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out as i32
+            }
+        },
+    );
+
+    // Core target: returns the seeded (ptr, second_slot).
+    #[allow(clippy::cast_possible_wrap)]
+    let tgt_seed_i32 = tgt_seed_addr as i32;
+    let target = wasmtime::Func::wrap(&mut store, move || -> (i32, i32) {
+        (tgt_seed_i32, second_slot)
+    });
+
+    // Import order matches build_import_section_fused:
+    //   src_mem, tgt_mem, f0 (tgt_realloc), f1 (src_realloc), f2 (target).
+    let instance = wasmtime::Instance::new(
+        &mut store,
+        &module,
+        &[
+            src_mem.into(),
+            tgt_mem.into(),
+            tgt_realloc.into(),
+            src_realloc.into(),
+            target.into(),
+        ],
+    )
+    .expect("instance wires up");
+    let adapter = instance
+        .get_typed_func::<(), (i32, i32)>(&mut store, "adapter")
+        .expect("adapter has () -> (i32, i32)");
+    let (src_ptr, out_second) = adapter
+        .call(&mut store, ())
+        .expect("adapter call succeeds");
+    assert_eq!(
+        out_second, second_slot,
+        "adapter must pass second_slot through verbatim"
+    );
+
+    // Read the payload back out of src_mem at the adapter's returned
+    // src_ptr, so tests can pin the mirror copy round-tripped bytes.
+    let mut seen = alloc::vec![0u8; payload_bytes.len()];
+    #[allow(clippy::cast_sign_loss)]
+    let src_ptr_u = src_ptr as u32;
+    src_mem
+        .read(&mut store, src_ptr_u as usize, &mut seen)
+        .expect("read src");
+    seen
+}
+
+#[test]
+fn fused_return_string_utf8_mirror_copy_executes() {
+    // func() -> string   (utf-8) — the target hands back a
+    // (tgt_ptr, byte_len) pair pointing into tgt_mem; the adapter
+    // must src_realloc a matching buffer in src_mem, memory.copy
+    // the bytes across, and return (src_ptr, byte_len).
+    let ft = FuncType {
+        params: Box::new([]),
+        result: Some(ValType::Prim(PrimValType::String)),
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter_with_ret(
+        &ft,
+        &NoTypeRefs,
+        /* src_mem     */ 0,
+        /* tgt_mem     */ 1,
+        /* tgt_realloc */ 0,
+        /* src_realloc */ 1,
+        /* post_return */ None,
+        /* target      */ 2,
+        StringEncoding::Utf8,
+    )
+    .expect("fused-with-ret utf-8 string return generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the utf-8 string-return fused adapter");
+
+    let payload = b"hello, world!";
+    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+    let byte_len = payload.len() as i32;
+    let seen = run_fused_return_case(&bytes, payload, byte_len, 256);
+    assert_eq!(seen, payload, "return-side mirror copy must round-trip utf-8 bytes");
+}
+
+#[test]
+fn fused_return_list_u32_mirror_copy_executes() {
+    // func() -> list<u32> — return-side mirror copy for the R4.2
+    // `List { elem_size: 4, elem_align: 4 }` shape.
+    let mut strings = StringTable::new();
+    let _ = strings.intern("_");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::U32)))];
+    let ft = FuncType {
+        params: Box::new([]),
+        result: Some(ValType::Ref(TypeIdx(0))),
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter_with_ret(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        1,
+        None,
+        2,
+        StringEncoding::Utf8,
+    )
+    .expect("fused-with-ret list<u32> return generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the list<u32>-return fused adapter");
+
+    // Three u32s: [0xAABB_CCDD, 0x1234_5678, 0xDEAD_BEEF] little-endian.
+    let payload: &[u8] = &[
+        0xDD, 0xCC, 0xBB, 0xAA, 0x78, 0x56, 0x34, 0x12, 0xEF, 0xBE, 0xAD, 0xDE,
+    ];
+    // second_slot for list<u32> is the element count.
+    let seen = run_fused_return_case(&bytes, payload, 3, 512);
+    assert_eq!(seen, payload, "return-side mirror copy must round-trip list<u32>");
+}
+
+#[test]
+fn fused_return_utf16_string_mirror_copy_executes() {
+    // func() -> string   under Utf16 — byte_len = code_units << 1,
+    // align = 2. Proves the mirror-copy return covers the derived-
+    // arith Copy plans, not just the constant-align `Bytes` arm.
+    let ft = FuncType {
+        params: Box::new([]),
+        result: Some(ValType::Prim(PrimValType::String)),
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter_with_ret(
+        &ft,
+        &NoTypeRefs,
+        0,
+        1,
+        0,
+        1,
+        None,
+        2,
+        StringEncoding::Utf16,
+    )
+    .expect("fused-with-ret utf-16 string return generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the utf-16 string-return fused adapter");
+
+    // "hi" utf-16 LE = 2 code units, 4 bytes.
+    let payload: &[u8] = &[0x68, 0x00, 0x69, 0x00];
+    let seen = run_fused_return_case(&bytes, payload, 2, 384);
+    assert_eq!(seen, payload, "utf-16 return payload must round-trip byte-identical");
+}
+
+#[test]
+fn fused_with_ret_same_realloc_rejected() {
+    // Both directions need their own realloc import so a caller
+    // cannot accidentally free / overwrite via the wrong side. The
+    // entry point rejects tgt == src at the top so the misuse
+    // cannot silently sneak through.
+    let ft = FuncType {
+        params: Box::new([]),
+        result: Some(ValType::Prim(PrimValType::String)),
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter_with_ret(
+        &ft,
+        &NoTypeRefs,
+        0,
+        1,
+        /* tgt_realloc */ 0,
+        /* src_realloc */ 0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect_err("same-realloc must be rejected");
+    assert!(matches!(err, GenError::UnsupportedFeature { .. }));
+}
+
+/// Shared execution harness for the `list<string>` per-element
+/// loop test: seeds a header buffer and per-row utf-8 payloads
+/// into `src_mem`, wires a target that reads (hdr_ptr, count)
+/// from `tgt_mem` and copies each row's payload back out for
+/// pinning. Returns the recovered strings in order.
+#[allow(clippy::type_complexity)]
+fn run_fused_list_string_case(
+    bytes: &[u8],
+    src_hdr_ptr: u32,
+    rows: &[&[u8]],
+) -> Vec<Vec<u8>> {
+    use std::sync::{Arc, Mutex};
+
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, bytes)
+        .expect("wasmtime accepts the R4.N list<string> fused adapter");
+
+    let mut store = wasmtime::Store::new(&engine, ());
+    let src_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
+        .expect("src mem");
+    let tgt_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
+        .expect("tgt mem");
+
+    // Seed the source-side header + payloads. Pack sub-payloads
+    // immediately after the header buffer for compactness.
+    #[allow(clippy::cast_possible_truncation)]
+    let hdr_size = (rows.len() as u32).saturating_mul(8);
+    let mut sub_cursor = src_hdr_ptr.saturating_add(hdr_size).saturating_add(64);
+    let mut header_buf = alloc::vec![0u8; hdr_size as usize];
+    for (i, row) in rows.iter().enumerate() {
+        let off = i * 8;
+        let sub_len = u32::try_from(row.len()).expect("row fits u32");
+        header_buf[off..off + 4].copy_from_slice(&sub_cursor.to_le_bytes());
+        header_buf[off + 4..off + 8].copy_from_slice(&sub_len.to_le_bytes());
+        src_mem
+            .write(&mut store, sub_cursor as usize, row)
+            .expect("seed src payload");
+        sub_cursor = sub_cursor.saturating_add(sub_len);
+    }
+    src_mem
+        .write(&mut store, src_hdr_ptr as usize, &header_buf)
+        .expect("seed src header");
+
+    // tgt_realloc — bump alloc starting at 4096.
+    let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(4096));
+    let bump_clone = Arc::clone(&bump);
+    let tgt_realloc = wasmtime::Func::wrap(
+        &mut store,
+        move |_orig_ptr: i32, _orig_size: i32, _align: i32, size: i32| -> i32 {
+            #[allow(clippy::cast_sign_loss)]
+            let s = size as u32;
+            let mut g = bump_clone.lock().unwrap();
+            let out = *g;
+            // Round up to align — bump-alloc keeps things simple by
+            // 8-byte-aligning every allocation, which covers both the
+            // 4-aligned header buffer and the 1-aligned payloads.
+            let out_aligned = out.next_multiple_of(8);
+            *g = out_aligned.saturating_add(s);
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out_aligned as i32
+            }
+        },
+    );
+
+    // Sink target: reads (tgt_hdr_ptr, count) from the flat wire,
+    // walks the tgt-mem header rows, and copies each row's sub-
+    // payload out of tgt_mem into `seen` for pinning.
+    let seen: Arc<Mutex<Vec<Vec<u8>>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen);
+    let tgt_mem_clone = tgt_mem;
+    let sink = wasmtime::Func::wrap(
+        &mut store,
+        move |mut caller: wasmtime::Caller<'_, ()>, hdr_ptr: i32, count: i32| {
+            #[allow(clippy::cast_sign_loss)]
+            let hdr_ptr_u = hdr_ptr as u32;
+            #[allow(clippy::cast_sign_loss)]
+            let count_u = count as u32;
+            let mut hdr_buf = alloc::vec![0u8; (count_u as usize) * 8];
+            tgt_mem_clone
+                .read(&mut caller, hdr_ptr_u as usize, &mut hdr_buf)
+                .expect("read tgt hdr");
+            let mut out = Vec::with_capacity(count_u as usize);
+            for i in 0..count_u {
+                let off = (i as usize) * 8;
+                let sub_ptr =
+                    u32::from_le_bytes(hdr_buf[off..off + 4].try_into().unwrap());
+                let sub_len =
+                    u32::from_le_bytes(hdr_buf[off + 4..off + 8].try_into().unwrap());
+                let mut sub = alloc::vec![0u8; sub_len as usize];
+                tgt_mem_clone
+                    .read(&mut caller, sub_ptr as usize, &mut sub)
+                    .expect("read tgt sub");
+                out.push(sub);
+            }
+            *seen_clone.lock().unwrap() = out;
+        },
+    );
+
+    // Import order: src_mem, tgt_mem, f0 (tgt_realloc), f1 (sink).
+    let instance = wasmtime::Instance::new(
+        &mut store,
+        &module,
+        &[src_mem.into(), tgt_mem.into(), tgt_realloc.into(), sink.into()],
+    )
+    .expect("instance wires up");
+    let adapter = instance
+        .get_typed_func::<(i32, i32), ()>(&mut store, "adapter")
+        .expect("adapter has (i32, i32) -> ()");
+    #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+    let count_i32 = rows.len() as i32;
+    #[allow(clippy::cast_possible_wrap)]
+    adapter
+        .call(&mut store, (src_hdr_ptr as i32, count_i32))
+        .expect("adapter call succeeds");
+    let out = seen.lock().unwrap().clone();
+    out
+}
+
+#[test]
+fn fused_list_string_utf8_adapter_validates_and_executes() {
+    // `list<string>` — R4.N holdout 2 landing shape. Emits a per-
+    // element loop that reads each header row out of src_mem, mints
+    // a target-side sub-payload allocation, memory.copies the sub-
+    // payload bytes, and writes back the tgt-side header row.
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::String)))];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect("fused list<string> adapter generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the list<string> fused adapter");
+
+    // Three utf-8 payloads of varying length.
+    let rows: &[&[u8]] = &[b"alpha", b"", b"beta-gamma"];
+    let seen = run_fused_list_string_case(&bytes, 128, rows);
+    assert_eq!(seen.len(), 3, "adapter must produce three rows");
+    assert_eq!(seen[0], b"alpha");
+    assert_eq!(seen[1], b"");
+    assert_eq!(seen[2], b"beta-gamma");
+}
+
+#[test]
+fn fused_list_string_utf16_is_sub_heldout() {
+    // R4.N per-element loop lands utf-8 only; the utf-16 arithmetic
+    // would need a per-row shift + tag preservation the current
+    // classifier does not emit.
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::String)))];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
+        result: None,
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf16,
+    )
+    .expect_err("utf-16 list<string> must sub-hold-out");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
+            assert!(reason.contains("utf-16"), "reason must name the encoding: {reason}");
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
+
+#[test]
+fn fused_list_list_u32_is_sub_heldout() {
+    // list<list<u32>> — R4.N-holdout. Each row is [i32 sub_ptr,
+    // i32 sub_count] and the sub-list itself needs its own realloc
+    // + memory.copy. Sub-heldout because the R4.N loop does not
+    // recurse into a nested inner shape today.
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![
+        DefValType::List(Box::new(ValType::Prim(PrimValType::U32))),
+        DefValType::List(Box::new(ValType::Ref(TypeIdx(0)))),
+    ];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(1)))]),
+        result: None,
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect_err("list<list<u32>> must sub-hold-out");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
+            assert!(reason.contains("list<list<T>>"), "reason must name shape: {reason}");
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
+
+#[test]
+fn fused_list_own_is_sub_heldout() {
+    // list<own<T>> — R4.N-holdout. Each row is a single i32 handle
+    // in the *source* instance's resource table; minting a new
+    // handle in the *target* instance's table requires a runtime-
+    // side primitive the adapter cannot express in core wasm.
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    // Resource type at TypeIdx(0), Own(TypeIdx(0)) at TypeIdx(1),
+    // then List<Own<...>> at TypeIdx(2). The Resource itself is
+    // named via an outer type-index the resolver treats as opaque
+    // — we don't need a real Resource definition here since
+    // `is_handle_element` only walks the Own/Borrow wrapper.
+    let types = vec![
+        DefValType::Prim(PrimValType::U32), // stand-in resource rep
+        DefValType::Own(TypeIdx(0)),
+        DefValType::List(Box::new(ValType::Ref(TypeIdx(1)))),
+    ];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(2)))]),
+        result: None,
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect_err("list<own<T>> must sub-hold-out");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
+            assert!(reason.contains("handle_remap"), "reason must name missing primitive: {reason}");
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
+
+#[test]
+fn fused_return_list_string_still_deferred() {
+    // A `list<string>` *return* stays sub-heldout — the mirror-copy
+    // loop for a per-element shape needs its own emission. Pin the
+    // marker so a future R4.N landing that closes it must explicitly
+    // update this test.
+    let mut strings = StringTable::new();
+    let _ = strings.intern("_");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::String)))];
+    let ft = FuncType {
+        params: Box::new([]),
+        result: Some(ValType::Ref(TypeIdx(0))),
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter_with_ret(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        1,
+        None,
+        2,
+        StringEncoding::Utf8,
+    )
+    .expect_err("list<string> return must sub-hold-out");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N-holdout"), "reason must mark sub-heldout: {reason}");
+            assert!(reason.contains("list<string>"), "reason must name shape: {reason}");
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
 
 #[test]
 fn lower_tuple_swap_adapter_executes() {

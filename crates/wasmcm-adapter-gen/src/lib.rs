@@ -109,7 +109,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use wasm_encoder::{
-    CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
+    BlockType, CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
     ImportSection, Instruction, MemArg, MemoryType, Module, TypeSection,
     ValType as WasmValType,
 };
@@ -523,49 +523,206 @@ pub fn generate_fused_lift_adapter(
     core_target_idx: u32,
     string_encoding: StringEncoding,
 ) -> Result<Vec<u8>, GenError> {
+    generate_fused_lift_adapter_impl(
+        func_ty,
+        resolver,
+        FusedOpts {
+            src_memory_idx,
+            tgt_memory_idx,
+            tgt_realloc_idx: realloc_idx,
+            src_realloc_idx: None,
+            post_return_idx,
+            core_target_idx,
+            string_encoding,
+        },
+    )
+}
+
+/// Generate a fused canon-lift adapter that also copies a
+/// **payload-bearing return** back through source-side memory —
+/// [M10 R4.N] holdout 1's landing surface.
+///
+/// The R4.2 [`generate_fused_lift_adapter`] entry point handles
+/// payload-bearing *params* by allocating in `tgt_mem` via
+/// `tgt_realloc` and `memory.copy`ing from `src_mem` to `tgt_mem`. It
+/// rejects returns of the same shape because the mirror direction
+/// (`tgt_mem -> src_mem`) needs a **second** realloc import —
+/// `src_realloc` — that its signature does not carry.
+///
+/// This entry point takes both realloc imports:
+///
+/// - `tgt_realloc_idx` — used for the param path (host -> guest arg
+///   copy destination) exactly as in the R4.2 entry point.
+/// - `src_realloc_idx` — used for the return path (guest -> host
+///   return copy destination). Called with `(orig_ptr=0, orig_size=0,
+///   align, byte_len) -> src_ptr` and the result becomes the first
+///   flat slot of the adapter's own return.
+///
+/// The return-side body is the exact mirror of the param-side body:
+/// the target hands back `(tgt_ptr, second_slot)`; the adapter
+/// derives `byte_len` / `align` from `second_slot` per the same
+/// `CopyPlan` as the param arm, calls `src_realloc(0, 0, align,
+/// byte_len)` to allocate in `src_mem`, `memory.copy`s from
+/// `src_mem` to `tgt_mem`, and stages `(src_ptr, second_slot)` as
+/// the adapter's return.
+///
+/// Post-return (when declared) is invoked with the *target-side*
+/// return values (`(tgt_ptr, second_slot)`) **after** the mirror copy
+/// runs so the target-side allocation can be freed cleanly.
+///
+/// # Covered return shapes
+///
+/// Every `CopyPlan` the R4.2 param path accepts: `Bytes`
+/// (`list<u8>` / utf-8 `string`), `Utf16` string, `Latin1Utf16`
+/// string, `List` for trivially-copyable scalar `T`.
+///
+/// Returns of the R4.N per-element-loop shapes (`ListString`,
+/// `list<list<_>>`, `list<own<_>>`) stay [`GenError::UnsupportedAggregate`]
+/// / [`GenError::MemoryModeNotYetImplemented`] via the same
+/// classifier — the mirror loop would need to walk sub-payloads in
+/// reverse (allocating each sub-payload in `src_mem` and rewriting
+/// each header row), which is a strictly bigger emission than the
+/// R4.N loop the param path landed. Kept sub-heldout with a specific
+/// reason for a later round.
+///
+/// # Errors
+///
+/// Same base error surface as [`generate_fused_lift_adapter`]
+/// (async, type-idx overflow, unsupported family, unresolved ref,
+/// same-memory rejection). Additionally rejects
+/// `src_realloc_idx == tgt_realloc_idx` with
+/// [`GenError::UnsupportedFeature`] — the two directions need
+/// distinct realloc imports so a caller cannot accidentally free /
+/// overwrite via the wrong side.
+///
+/// [M10 R4.N]: ../../../docs/decisions/ADR-004-adapter-emission-strategy.md
+#[allow(clippy::too_many_arguments)]
+pub fn generate_fused_lift_adapter_with_ret(
+    func_ty: &FuncType,
+    resolver: &dyn TypeResolver,
+    src_memory_idx: u32,
+    tgt_memory_idx: u32,
+    tgt_realloc_idx: u32,
+    src_realloc_idx: u32,
+    post_return_idx: Option<u32>,
+    core_target_idx: u32,
+    string_encoding: StringEncoding,
+) -> Result<Vec<u8>, GenError> {
+    generate_fused_lift_adapter_impl(
+        func_ty,
+        resolver,
+        FusedOpts {
+            src_memory_idx,
+            tgt_memory_idx,
+            tgt_realloc_idx,
+            src_realloc_idx: Some(src_realloc_idx),
+            post_return_idx,
+            core_target_idx,
+            string_encoding,
+        },
+    )
+}
+
+/// Bundle the caller-facing config used by both fused entry points
+/// so [`generate_fused_lift_adapter_impl`] has one argument to route
+/// through instead of a signature-sized tuple.
+#[derive(Copy, Clone, Debug)]
+struct FusedOpts {
+    src_memory_idx: u32,
+    tgt_memory_idx: u32,
+    tgt_realloc_idx: u32,
+    /// `Some(idx)` — the mirror-return path may allocate in `src_mem`
+    /// via this realloc. `None` — the entry point rejects any
+    /// payload-bearing return up front with an [M10 R4.N] marker
+    /// (backward-compat with the pre-R4.N `generate_fused_lift_adapter`
+    /// contract).
+    ///
+    /// [M10 R4.N]: ../../../docs/decisions/ADR-004-adapter-emission-strategy.md
+    src_realloc_idx: Option<u32>,
+    post_return_idx: Option<u32>,
+    core_target_idx: u32,
+    string_encoding: StringEncoding,
+}
+
+#[allow(clippy::too_many_lines)]
+fn generate_fused_lift_adapter_impl(
+    func_ty: &FuncType,
+    resolver: &dyn TypeResolver,
+    opts: FusedOpts,
+) -> Result<Vec<u8>, GenError> {
     if func_ty.is_async {
         return Err(GenError::UnsupportedFeature { reason: "async lift" });
     }
-    if src_memory_idx == tgt_memory_idx {
+    if opts.src_memory_idx == opts.tgt_memory_idx {
         return Err(GenError::UnsupportedFeature {
             reason: "fused emission requires distinct src/tgt memory imports; \
                      use generate_lift_adapter for same-memory shapes",
         });
     }
-    if post_return_idx == Some(core_target_idx) {
-        return Err(GenError::TargetAndPostReturnCollide { idx: core_target_idx });
+    if opts.post_return_idx == Some(opts.core_target_idx) {
+        return Err(GenError::TargetAndPostReturnCollide { idx: opts.core_target_idx });
+    }
+    if let Some(src_r) = opts.src_realloc_idx {
+        if src_r == opts.tgt_realloc_idx {
+            return Err(GenError::UnsupportedFeature {
+                reason: "src_realloc_idx and tgt_realloc_idx must be distinct — \
+                         both directions need their own realloc import to avoid \
+                         accidentally freeing / overwriting via the wrong side",
+            });
+        }
     }
 
     // Fused-mode eligibility screen: every param must be in the
-    // covered surface (any scalar / plain aggregate, or one of the
-    // two R4.1 memory-mode shapes). One TODO(M10 R4.N) per deferred
-    // shape reports which arm needs the follow-up.
+    // covered surface (any scalar / plain aggregate, one of the R4.1
+    // / R4.2 memory-mode shapes, or the R4.N per-element `ListString`
+    // shape). One `TODO(M10 R4.N)` per deferred shape reports which
+    // arm needs the follow-up.
     let mut param_plans: Vec<FusedParamPlan> = Vec::with_capacity(func_ty.params.len());
     for (_, ty) in &func_ty.params {
-        param_plans.push(classify_fused_param(ty, resolver, string_encoding)?);
+        param_plans.push(classify_fused_param(ty, resolver, opts.string_encoding)?);
     }
-    // Fused-mode returns of a payload-bearing type stay R4.N. The
-    // param path copies `src_mem -> realloc(tgt) -> tgt_mem`; a
-    // return path is the mirror image (`tgt_mem -> realloc(src) ->
-    // src_mem`) but needs a *second* realloc import — one per
-    // direction — and a caller-supplied source-side alignment
-    // policy that today's [`generate_fused_lift_adapter`] signature
-    // does not carry. R4.2 lands additional *param* shapes (utf-16 /
-    // latin1+utf16 strings, `list<T>` for trivially-copyable T) but
-    // the return-side wiring stays deferred; extending it means
-    // growing a new entry point (`generate_fused_lift_adapter_with_ret`
-    // or an opts bag) rather than reusing this one.
-    if let Some(rty) = &func_ty.result {
-        if matches!(
-            classify_fused_param(rty, resolver, string_encoding)?,
-            FusedParamPlan::Copy(_)
-        ) {
-            return Err(GenError::MemoryModeNotYetImplemented {
-                reason: "TODO(M10 R4.N): fused-mode return of string / list<T> \
-                         needs a source-side realloc import + a mirror memory.copy \
-                         (tgt_mem -> src_mem); the current entry point takes only \
-                         one realloc — extend the signature before wiring the return",
-            });
+
+    // Result-plan classification. When src_realloc_idx is None we
+    // reject any payload-bearing return with the historical R4.N
+    // marker (backward-compat with the pre-R4.N
+    // `generate_fused_lift_adapter` contract). When it is present we
+    // accept the bulk-copy shapes (`Bytes` / `Utf16` / `Latin1Utf16`
+    // / `List`) and route them through the mirror-copy return path
+    // emitted below. Per-element-loop shapes (`ListString`, and the
+    // sub-heldout `list<list<_>>` / `list<own<_>>` families the
+    // classifier rejects up front) stay sub-heldout for returns —
+    // the mirror direction of a per-element loop is a strictly
+    // bigger emission (element addresses have to be rewritten in
+    // reverse into `src_mem`), so we stop at bulk-copy returns.
+    let result_plan: Option<FusedParamPlan> = match &func_ty.result {
+        None => None,
+        Some(rty) => Some(classify_fused_param(rty, resolver, opts.string_encoding)?),
+    };
+    if let Some(rp) = &result_plan {
+        match rp {
+            FusedParamPlan::Passthrough { .. } => {}
+            FusedParamPlan::Copy(cp) => match cp {
+                CopyPlan::Bytes | CopyPlan::Utf16 | CopyPlan::Latin1Utf16 | CopyPlan::List { .. } => {
+                    if opts.src_realloc_idx.is_none() {
+                        return Err(GenError::MemoryModeNotYetImplemented {
+                            reason: "TODO(M10 R4.N): fused-mode return of string / list<T> \
+                                     needs a source-side realloc import + a mirror memory.copy \
+                                     (tgt_mem -> src_mem); use generate_fused_lift_adapter_with_ret \
+                                     which carries the src_realloc_idx",
+                        });
+                    }
+                }
+                CopyPlan::ListString => {
+                    return Err(GenError::MemoryModeNotYetImplemented {
+                        reason: "TODO(M10 R4.N-holdout): fused-mode return of list<string> would \
+                                 need to walk the header rows in reverse into src_mem — each row \
+                                 needs its own src_realloc + memory.copy for the sub-payload \
+                                 before the header row can be rewritten. Bulk-copy returns are \
+                                 covered by generate_fused_lift_adapter_with_ret; the per-element \
+                                 mirror loop stays R4.N",
+                    });
+                }
+            },
         }
     }
 
@@ -577,20 +734,21 @@ pub fn generate_fused_lift_adapter(
     let (types, indices, realloc_ty_idx) = build_type_section_fused(
         &flat_params_wasm,
         &flat_results_wasm,
-        post_return_idx.is_some(),
+        opts.post_return_idx.is_some(),
     );
     let imports = build_import_section_fused(
         &indices,
         realloc_ty_idx,
-        core_target_idx,
-        post_return_idx,
-        realloc_idx,
-        src_memory_idx,
-        tgt_memory_idx,
+        opts.core_target_idx,
+        opts.post_return_idx,
+        opts.tgt_realloc_idx,
+        opts.src_realloc_idx,
+        opts.src_memory_idx,
+        opts.tgt_memory_idx,
     );
     let max_func_idx = core::cmp::max(
-        core::cmp::max(core_target_idx, post_return_idx.unwrap_or(0)),
-        realloc_idx,
+        core::cmp::max(opts.core_target_idx, opts.post_return_idx.unwrap_or(0)),
+        core::cmp::max(opts.tgt_realloc_idx, opts.src_realloc_idx.unwrap_or(0)),
     );
     let adapter_func_idx = max_func_idx
         .checked_add(1)
@@ -603,9 +761,11 @@ pub fn generate_fused_lift_adapter(
         &flat_params_wasm,
         &flat_results_wasm,
         &param_plans,
-        core_target_idx,
-        post_return_idx,
-        realloc_idx,
+        result_plan.as_ref(),
+        opts.core_target_idx,
+        opts.post_return_idx,
+        opts.tgt_realloc_idx,
+        opts.src_realloc_idx,
         // Memory *indices* — memory imports occupy the two lowest
         // memory-space slots in the module we emit, in the order
         // `build_import_section_fused` declares them.
@@ -674,6 +834,24 @@ enum CopyPlan {
     /// copy the sub-payloads and (for `own`) remap resource-handle
     /// indices, neither of which a bulk `memory.copy` covers.
     List { elem_size: u32, elem_align: u32 },
+    /// `list<string>` with `StringEncoding::Utf8` — R4.N holdout 2's
+    /// landing shape. Each header row is `[i32 sub_ptr, i32
+    /// byte_len]` (8 bytes, align 4); the emitter walks the header
+    /// buffer in `src_mem`, for each row calls
+    /// `tgt_realloc(0, 0, 1, byte_len)` to allocate the sub-payload
+    /// in `tgt_mem`, `memory.copy`s the sub-payload bytes, and writes
+    /// the target-side row `[tgt_sub_ptr, byte_len]` into the target
+    /// header buffer. The outer header buffer itself is allocated via
+    /// `tgt_realloc(0, 0, 4, count * 8)` before the loop.
+    ///
+    /// The non-utf-8 encodings (`Utf16`, `Latin1Utf16`) stay
+    /// [M10 R4.N-holdout] — the per-element `byte_len` derivation
+    /// differs (utf-16 shifts, tag-bit demux) and the write-back of
+    /// the header row would need to preserve the tag bit, which adds
+    /// enough shape to warrant its own round.
+    ///
+    /// [M10 R4.N-holdout]: ../../../docs/decisions/ADR-004-adapter-emission-strategy.md
+    ListString,
 }
 
 fn classify_fused_param(
@@ -696,6 +874,58 @@ fn classify_fused_param(
         }));
     }
     if let Some(elem_ty) = list_element_type(ty, resolver) {
+        // Element classification order matters — check the covered
+        // out-of-line shape (`list<string>` under utf-8) BEFORE the
+        // trivially-copyable-layout fallthrough, since strings do
+        // not satisfy `trivially_copyable_layout`.
+        if is_string_prim(elem_ty, resolver) {
+            return match string_encoding {
+                StringEncoding::Utf8 => Ok(FusedParamPlan::Copy(CopyPlan::ListString)),
+                StringEncoding::Utf16 | StringEncoding::Latin1Utf16 => {
+                    Err(GenError::MemoryModeNotYetImplemented {
+                        reason: "TODO(M10 R4.N-holdout): list<string> for utf-16 / \
+                                 latin1+utf16 encodings needs per-element byte_len \
+                                 derivation matching the top-level Utf16 / Latin1Utf16 \
+                                 arithmetic + tag-bit-preserving header write-back; \
+                                 only utf-8 list<string> is landed in the R4.N \
+                                 per-element loop",
+                    })
+                }
+            };
+        }
+        // list<list<_>> — sub-heldout with a specific reason. The
+        // header row would be `[i32 sub_ptr, i32 sub_count]` (same
+        // shape as list<string>), but the per-row inner-list copy
+        // needs the same emission machinery recursively, which the
+        // current single-pass emitter does not expose.
+        if list_element_type(elem_ty, resolver).is_some() {
+            return Err(GenError::MemoryModeNotYetImplemented {
+                reason: "TODO(M10 R4.N-holdout): list<list<T>> needs a recursive per-element \
+                         marshal loop — each row is [i32 sub_ptr, i32 sub_count] with the \
+                         sub-list itself carrying an out-of-line element buffer. The R4.N \
+                         emitter lands the flat and list<string> loops but not recursive \
+                         invocation; extending it means letting the emitter reference-emit \
+                         its own inner loop per element type",
+            });
+        }
+        // list<own<T>> / list<borrow<T>> — sub-heldout with a
+        // specific reason. Each header row is a single `i32` handle
+        // in the *source* instance's resource table. The per-element
+        // loop needs to mint a fresh handle in the *target*
+        // instance's table (or forward a `borrow`) — which is a
+        // runtime-side operation with no core-wasm equivalent, so
+        // the adapter would need a new imported "handle_remap"
+        // primitive the runtime does not yet expose.
+        if is_handle_element(elem_ty, resolver) {
+            return Err(GenError::MemoryModeNotYetImplemented {
+                reason: "TODO(M10 R4.N-holdout): list<own<T>> / list<borrow<T>> needs a \
+                         host-side `handle_remap(src_handle) -> tgt_handle` primitive that \
+                         mints a fresh entry in the target instance's resource table — \
+                         no core-wasm memory op covers this. Land the runtime-side \
+                         handle-remap import first, then wire a per-element loop that \
+                         reads src_handle, calls the import, and writes tgt_handle",
+            });
+        }
         // `list<u8>` collapses to the R4.1 `Bytes` shape (elem_size
         // = elem_align = 1) — same encoded skeleton as utf-8 string.
         // Every other trivially-copyable element type resolves to
@@ -708,11 +938,10 @@ fn classify_fused_param(
                 Ok(FusedParamPlan::Copy(CopyPlan::List { elem_size, elem_align }))
             }
             None => Err(GenError::MemoryModeNotYetImplemented {
-                reason: "TODO(M10 R4.N): fused-mode list<T> for a T that carries \
-                         out-of-line data (list<string>, list<list<_>>, list<own<_>>, \
-                         list of aggregate-containing-such) needs a per-element marshal \
-                         loop; only trivially-copyable scalar element types are covered \
-                         by R4.2",
+                reason: "TODO(M10 R4.N-holdout): fused-mode list<T> for a T that carries \
+                         out-of-line data (record / tuple / variant of payload-bearing \
+                         leaves) needs a per-element marshal loop specialised to T's \
+                         layout; R4.N lands the list<string> subcase only",
             }),
         };
     }
@@ -763,6 +992,18 @@ fn trivially_copyable_prim(p: PrimValType) -> Option<(u32, u32)> {
     }
 }
 
+/// `true` for a value type that resolves to a `DefValType::Own(_)`
+/// or `DefValType::Borrow(_)` — the two resource-handle shapes.
+/// Used by [`classify_fused_param`] to sub-hold-out `list<own<T>>`
+/// / `list<borrow<T>>` with a specific reason.
+fn is_handle_element(ty: &ValType, resolver: &dyn TypeResolver) -> bool {
+    let ValType::Ref(idx) = ty else { return false };
+    matches!(
+        resolver.resolve(*idx),
+        Some(DefValType::Own(_) | DefValType::Borrow(_))
+    )
+}
+
 fn is_string_prim(ty: &ValType, resolver: &dyn TypeResolver) -> bool {
     match ty {
         ValType::Prim(PrimValType::String) => true,
@@ -801,7 +1042,8 @@ fn build_import_section_fused(
     realloc_ty_idx: u32,
     core_target_idx: u32,
     post_return_idx: Option<u32>,
-    realloc_idx: u32,
+    tgt_realloc_idx: u32,
+    src_realloc_idx: Option<u32>,
     src_memory_idx: u32,
     tgt_memory_idx: u32,
 ) -> ImportSection {
@@ -821,14 +1063,14 @@ fn build_import_section_fused(
     let _ = (src_memory_idx, tgt_memory_idx);
     let max_func_idx = core::cmp::max(
         core::cmp::max(core_target_idx, post_return_idx.unwrap_or(0)),
-        realloc_idx,
+        core::cmp::max(tgt_realloc_idx, src_realloc_idx.unwrap_or(0)),
     );
     for i in 0..=max_func_idx {
         let ty_idx = if i == core_target_idx {
             indices.target
         } else if Some(i) == post_return_idx {
             indices.post_return.unwrap_or(indices.filler)
-        } else if i == realloc_idx {
+        } else if i == tgt_realloc_idx || Some(i) == src_realloc_idx {
             realloc_ty_idx
         } else {
             indices.filler
@@ -903,6 +1145,15 @@ fn emit_derived_byte_len(
             f.instruction(&Instruction::I32Mul);
             f.instruction(&Instruction::LocalSet(bl_idx));
         }
+        CopyPlan::ListString => {
+            // byte_len = count * 8 (each header row is [i32 ptr, i32 len]).
+            let bl_idx =
+                tmp_byte_len_idx.expect("tmp_byte_len allocated for ListString plan");
+            f.instruction(&Instruction::LocalGet(second_slot_local));
+            f.instruction(&Instruction::I32Const(3));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::LocalSet(bl_idx));
+        }
     }
 }
 
@@ -920,6 +1171,8 @@ fn emit_push_align(f: &mut Function, cp: CopyPlan, tmp_align_idx: Option<u32>) {
         CopyPlan::List { elem_align, .. } => {
             f.instruction(&Instruction::I32Const(elem_align as i32))
         }
+        // Header row alignment for `[i32, i32]` is 4.
+        CopyPlan::ListString => f.instruction(&Instruction::I32Const(4)),
     };
 }
 
@@ -940,64 +1193,103 @@ fn emit_push_byte_len(
     };
 }
 
+/// Per-`Copy` scratch requirement for the derived-arith locals.
+///
+/// `tmp_byte_len` is written by every non-`Bytes` arm; `tmp_align`
+/// is written by `Latin1Utf16` alone. `ListString` reuses
+/// `tmp_byte_len` for the outer header-buffer allocation but keeps
+/// per-row payload lengths in its own scratch (see [`ListStringSlots`]).
+fn copy_plan_needs(cp: CopyPlan) -> (bool, bool) {
+    match cp {
+        CopyPlan::Bytes => (false, false),
+        CopyPlan::Utf16 | CopyPlan::List { .. } | CopyPlan::ListString => (true, false),
+        CopyPlan::Latin1Utf16 => (true, true),
+    }
+}
+
+/// Extra scratch locals the R4.N `list<string>` per-element loop
+/// uses. Only one `ListString` param can be actively looping at a
+/// time (params are staged sequentially), so all `ListString`
+/// params in a func share these five slots.
+///
+/// Layout when allocated:
+/// - `i`         — loop counter
+/// - `row_off`   — `i * 8` byte offset of the current header row
+/// - `sub_src`   — source-side sub-payload pointer for the current row
+/// - `sub_len`   — sub-payload byte length for the current row
+/// - `sub_tgt`   — target-side sub-payload pointer (`tgt_realloc` result)
+#[derive(Copy, Clone, Debug)]
+struct ListStringSlots {
+    i: u32,
+    row_off: u32,
+    sub_src: u32,
+    sub_len: u32,
+    sub_tgt: u32,
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn build_code_section_fused(
     flat_params: &[WasmValType],
     flat_results: &[WasmValType],
     param_plans: &[FusedParamPlan],
+    result_plan: Option<&FusedParamPlan>,
     core_target_idx: u32,
     post_return_idx: Option<u32>,
-    realloc_idx: u32,
+    tgt_realloc_idx: u32,
+    src_realloc_idx: Option<u32>,
     src_mem_space_idx: u32,
     tgt_mem_space_idx: u32,
 ) -> Result<CodeSection, GenError> {
-    // How many i32 scratch slots the derived-arith path needs.
-    // - `tmp_byte_len` — landing pad for the computed byte length
-    //   whenever the second flat slot is not itself the byte length
-    //   (Utf16 / Latin1Utf16 / List).
-    // - `tmp_align` — landing pad for the runtime-derived alignment
-    //   (only Latin1Utf16 needs this — the other Copy plans use a
-    //   constant align).
-    let (needs_byte_len, needs_align) = param_plans.iter().fold((false, false), |(bl, al), p| {
-        match p {
-            FusedParamPlan::Copy(cp) => match cp {
-                CopyPlan::Bytes => (bl, al),
-                CopyPlan::Utf16 | CopyPlan::List { .. } => (true, al),
-                CopyPlan::Latin1Utf16 => (true, true),
-            },
+    // Derived-arith needs from params AND (when present) the return
+    // plan — both directions share `tmp_byte_len_idx` / `tmp_align_idx`
+    // since they are used point-in-time (once at param stage, once at
+    // return derive). Combine with a plain fold.
+    let (mut needs_byte_len, mut needs_align) = param_plans
+        .iter()
+        .fold((false, false), |(bl, al), p| match p {
+            FusedParamPlan::Copy(cp) => {
+                let (bl2, al2) = copy_plan_needs(*cp);
+                (bl || bl2, al || al2)
+            }
             FusedParamPlan::Passthrough { .. } => (bl, al),
-        }
-    });
-    // Fused body:
-    //   For each param `P` in declaration order:
-    //     - If Passthrough: emit `local.get` for each of its flat
-    //       slots into a per-slot scratch that we later re-push.
-    //     - If Copy: read (src_ptr, byte_len) from its two flat
-    //       slots, call realloc(0,0,align,byte_len) -> tgt_ptr,
-    //       emit `memory.copy dst=tgt src=src` over byte_len bytes
-    //       starting at (tgt_ptr, src_ptr). Store (tgt_ptr, byte_len)
-    //       into the per-slot scratch so the target sees them.
-    //   After all params are staged in scratch, re-push them in
-    //   declaration order and call the target. Post-return handling
-    //   is identical to `build_code_section`.
+        });
+    let ret_copy_plan: Option<CopyPlan> = match result_plan {
+        Some(FusedParamPlan::Copy(cp)) => Some(*cp),
+        _ => None,
+    };
+    if let Some(cp) = ret_copy_plan {
+        let (bl2, al2) = copy_plan_needs(cp);
+        needs_byte_len = needs_byte_len || bl2;
+        needs_align = needs_align || al2;
+    }
+    // R4.N mirror-copy returns need a scratch to hold the src-side
+    // pointer between the `src_realloc` call and the adapter's final
+    // return push. Bulk-copy shapes only — `ListString` returns
+    // stay sub-heldout upstream in the classifier.
+    let need_ret_src_ptr_local = matches!(
+        ret_copy_plan,
+        Some(CopyPlan::Bytes | CopyPlan::Utf16 | CopyPlan::Latin1Utf16 | CopyPlan::List { .. })
+    );
+    let any_list_string_param = param_plans
+        .iter()
+        .any(|p| matches!(p, FusedParamPlan::Copy(CopyPlan::ListString)));
+
     let total_flat_params: u32 =
         u32::try_from(flat_params.len()).map_err(|_| GenError::UnsupportedFeature {
             reason: "too many flat params",
         })?;
 
-    // Locals layout:
-    //   [0..param_count) — the incoming flat params (implicit locals).
-    //   [param_count..param_count + total_flat_params) — per-param
-    //     scratch slots that hold the *target-side* values the core
-    //     target sees. For Passthrough params these mirror the input
-    //     verbatim; for Copy params they hold (tgt_ptr, byte_len).
-    //   [.. + result_count) — result scratch (post-return only).
-    let need_result_locals = post_return_idx.is_some() && !flat_results.is_empty();
+    // Result scratch: whenever the target's flat return is non-empty
+    // AND either post-return needs to see the raw return, or the
+    // return-mirror-copy needs to save the tgt-side ptr before the
+    // src-side realloc runs. Both conditions materialise the same
+    // set of per-slot i32 locals.
+    let need_result_locals = !flat_results.is_empty()
+        && (post_return_idx.is_some() || ret_copy_plan.is_some());
 
     let mut locals: Vec<(u32, WasmValType)> = Vec::new();
-    // Group scratch-param locals by type. Each param's flat slots
-    // are already grouped by type at flatten time, so this is one
-    // run-length grouping in wire order.
+    // Per-param scratch: one local per flat slot, grouped by type in
+    // wire order.
     {
         let mut run_ty: Option<WasmValType> = None;
         let mut run_count: u32 = 0;
@@ -1019,28 +1311,50 @@ fn build_code_section_fused(
             }
         }
     }
-    // Derived-arith locals live between the param-scratch block
-    // and the result-scratch block so param / result index math
-    // stays a single delta. All derived locals are `i32`.
+    // Derived-arith locals live between the param-scratch block and
+    // the result-scratch block so param / result index math stays a
+    // single delta. All derived locals are `i32`.
+    let first_scratch_param_idx = first_scratch_param_idx_of(total_flat_params);
     let mut n_derived: u32 = 0;
     let tmp_byte_len_idx = if needs_byte_len {
-        let idx = first_scratch_param_idx_of(total_flat_params) + n_derived;
+        let idx = first_scratch_param_idx + total_flat_params + n_derived;
         n_derived += 1;
         Some(idx)
     } else {
         None
     };
     let tmp_align_idx = if needs_align {
-        let idx = first_scratch_param_idx_of(total_flat_params) + n_derived;
+        let idx = first_scratch_param_idx + total_flat_params + n_derived;
         n_derived += 1;
         Some(idx)
     } else {
         None
     };
+    let ret_src_ptr_local = if need_ret_src_ptr_local {
+        let idx = first_scratch_param_idx + total_flat_params + n_derived;
+        n_derived += 1;
+        Some(idx)
+    } else {
+        None
+    };
+    let list_string_slots = if any_list_string_param {
+        let base = first_scratch_param_idx + total_flat_params + n_derived;
+        let slots = ListStringSlots {
+            i: base,
+            row_off: base + 1,
+            sub_src: base + 2,
+            sub_len: base + 3,
+            sub_tgt: base + 4,
+        };
+        n_derived += 5;
+        Some(slots)
+    } else {
+        None
+    };
     if n_derived > 0 {
-        // A single run of i32 locals — cheap to append; wasm-encoder
-        // does not merge runs across separate `locals` entries but
-        // the extra bytes are negligible.
+        // One run of i32 locals — cheap to append; wasm-encoder does
+        // not merge runs across separate `locals` entries but the
+        // extra bytes are negligible.
         locals.push((n_derived, WasmValType::I32));
     }
 
@@ -1065,7 +1379,6 @@ fn build_code_section_fused(
             }
         }
     }
-    let first_scratch_param_idx = total_flat_params;
     let first_result_local_idx = first_scratch_param_idx + total_flat_params + n_derived;
 
     let mut f = Function::new(locals);
@@ -1086,9 +1399,9 @@ fn build_code_section_fused(
             FusedParamPlan::Copy(cp) => {
                 // Two flat slots: (src_ptr, second_slot). The second
                 // slot's semantic (byte length, code-unit count,
-                // tagged units) depends on `cp` and is fed through
-                // the plan-specific arithmetic below; the target
-                // always sees it verbatim.
+                // tagged units, element count) depends on `cp` and is
+                // fed through the plan-specific arithmetic below; the
+                // target always sees it verbatim.
                 let src_ptr_local = src_slot_cursor;
                 let second_slot_local = src_slot_cursor + 1;
                 let tgt_ptr_scratch = scratch_cursor;
@@ -1097,9 +1410,11 @@ fn build_code_section_fused(
                 scratch_cursor += 2;
 
                 // 1. Derive byte_len / align according to the plan.
-                //    Stash byte_len into `tmp_byte_len_idx` for the
-                //    Utf16 / Latin1Utf16 / List arms; leave the
-                //    Bytes arm alone (it reads the raw second slot).
+                //    Stash byte_len into `tmp_byte_len_idx` for every
+                //    non-Bytes arm (including `ListString`, where it
+                //    holds the outer header-buffer byte length =
+                //    count * 8); leave the Bytes arm alone (it reads
+                //    the raw second slot).
                 emit_derived_byte_len(
                     &mut f,
                     *cp,
@@ -1108,25 +1423,43 @@ fn build_code_section_fused(
                     tmp_align_idx,
                 );
 
-                // 2. Call realloc(0, 0, align, byte_len) -> tgt_ptr.
+                // 2. Call tgt_realloc(0, 0, align, byte_len) -> tgt_ptr.
+                //    For ListString this allocates the header buffer;
+                //    per-row payload allocs happen inside the loop below.
                 f.instruction(&Instruction::I32Const(0));
                 f.instruction(&Instruction::I32Const(0));
                 emit_push_align(&mut f, *cp, tmp_align_idx);
                 emit_push_byte_len(&mut f, *cp, second_slot_local, tmp_byte_len_idx);
-                f.instruction(&Instruction::Call(realloc_idx));
+                f.instruction(&Instruction::Call(tgt_realloc_idx));
                 f.instruction(&Instruction::LocalSet(tgt_ptr_scratch));
 
-                // 3. memory.copy dst=tgt_mem src=src_mem
-                //      dst_addr = tgt_ptr
-                //      src_addr = src_ptr
-                //      count    = byte_len
-                f.instruction(&Instruction::LocalGet(tgt_ptr_scratch));
-                f.instruction(&Instruction::LocalGet(src_ptr_local));
-                emit_push_byte_len(&mut f, *cp, second_slot_local, tmp_byte_len_idx);
-                f.instruction(&Instruction::MemoryCopy {
-                    src_mem: src_mem_space_idx,
-                    dst_mem: tgt_mem_space_idx,
-                });
+                if matches!(cp, CopyPlan::ListString) {
+                    // 3. Per-element marshal loop.
+                    let ls = list_string_slots
+                        .expect("ListStringSlots allocated when any ListString param");
+                    emit_list_string_loop(
+                        &mut f,
+                        src_ptr_local,
+                        second_slot_local,
+                        tgt_ptr_scratch,
+                        tgt_realloc_idx,
+                        src_mem_space_idx,
+                        tgt_mem_space_idx,
+                        ls,
+                    );
+                } else {
+                    // 3. Bulk memory.copy dst=tgt_mem src=src_mem
+                    //      dst_addr = tgt_ptr
+                    //      src_addr = src_ptr
+                    //      count    = byte_len
+                    f.instruction(&Instruction::LocalGet(tgt_ptr_scratch));
+                    f.instruction(&Instruction::LocalGet(src_ptr_local));
+                    emit_push_byte_len(&mut f, *cp, second_slot_local, tmp_byte_len_idx);
+                    f.instruction(&Instruction::MemoryCopy {
+                        src_mem: src_mem_space_idx,
+                        dst_mem: tgt_mem_space_idx,
+                    });
+                }
                 // A no-op suppress-unused so a future round adding
                 // per-byte MemArg validation can find the reference.
                 let _ = MemArg {
@@ -1150,29 +1483,230 @@ fn build_code_section_fused(
     }
     f.instruction(&Instruction::Call(core_target_idx));
 
+    // Fold the return values into locals when we need them for either
+    // post-return or the mirror-copy return path. `flat_results` is
+    // laid out slot-i-first-off-the-stack (multi-value returns come
+    // off the stack top-first); LocalSet in reverse order stashes
+    // them into locals in declaration order.
+    let result_count = u32::try_from(flat_results.len()).map_err(|_| {
+        GenError::UnsupportedFeature { reason: "too many flat results" }
+    })?;
+    if need_result_locals {
+        for i in (0..result_count).rev() {
+            f.instruction(&Instruction::LocalSet(first_result_local_idx + i));
+        }
+    }
+
+    // R4.N mirror-copy return path. The target handed back a
+    // (tgt_ptr, second_slot) pair where `tgt_ptr` lives in `tgt_mem`
+    // and `second_slot` carries the same encoding as the param path
+    // (byte_len / code_units / tagged / count). We reallocate in
+    // `src_mem` via `src_realloc`, `memory.copy` the payload from
+    // `tgt_mem` to `src_mem`, and rewrite the first return slot
+    // in-place so the adapter's own return carries the src-side ptr.
+    // Sequence matters: the mirror copy runs BEFORE post-return so
+    // post-return's cleanup cannot invalidate the source bytes we
+    // are about to `memory.copy` out of `tgt_mem`.
+    if let Some(cp) = ret_copy_plan {
+        let src_r = src_realloc_idx
+            .expect("src_realloc_idx present whenever return plan is Copy");
+        let ret_tgt_ptr_local = first_result_local_idx;
+        let ret_second_slot_local = first_result_local_idx + 1;
+        let src_ptr_local = ret_src_ptr_local
+            .expect("ret_src_ptr_local allocated for bulk-copy return");
+
+        // 1. Derive byte_len (and align, for Latin1Utf16) from the
+        //    returned second slot.
+        emit_derived_byte_len(
+            &mut f,
+            cp,
+            ret_second_slot_local,
+            tmp_byte_len_idx,
+            tmp_align_idx,
+        );
+        // 2. src_realloc(0, 0, align, byte_len) -> src_ptr
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32Const(0));
+        emit_push_align(&mut f, cp, tmp_align_idx);
+        emit_push_byte_len(&mut f, cp, ret_second_slot_local, tmp_byte_len_idx);
+        f.instruction(&Instruction::Call(src_r));
+        f.instruction(&Instruction::LocalSet(src_ptr_local));
+        // 3. memory.copy dst=src_mem src=tgt_mem
+        //      dst_addr = src_ptr
+        //      src_addr = ret_tgt_ptr
+        //      count    = byte_len
+        f.instruction(&Instruction::LocalGet(src_ptr_local));
+        f.instruction(&Instruction::LocalGet(ret_tgt_ptr_local));
+        emit_push_byte_len(&mut f, cp, ret_second_slot_local, tmp_byte_len_idx);
+        f.instruction(&Instruction::MemoryCopy {
+            src_mem: tgt_mem_space_idx,
+            dst_mem: src_mem_space_idx,
+        });
+    }
+
     if let Some(pr_idx) = post_return_idx {
         if need_result_locals {
-            let result_count = u32::try_from(flat_results.len()).map_err(|_| {
-                GenError::UnsupportedFeature { reason: "too many flat results" }
-            })?;
-            for i in (0..result_count).rev() {
-                f.instruction(&Instruction::LocalSet(first_result_local_idx + i));
-            }
+            // Post-return sees the TARGET-side return values (the
+            // original tgt_ptr, not the src_ptr the adapter will
+            // hand back). Push them in declaration order.
             for i in 0..result_count {
                 f.instruction(&Instruction::LocalGet(first_result_local_idx + i));
             }
             f.instruction(&Instruction::Call(pr_idx));
-            for i in 0..result_count {
-                f.instruction(&Instruction::LocalGet(first_result_local_idx + i));
-            }
         } else {
             f.instruction(&Instruction::Call(pr_idx));
         }
+    }
+
+    // Final adapter return.
+    if need_result_locals {
+        if ret_copy_plan.is_some() {
+            // Bulk-copy return: adapter's first return slot is the
+            // src-side ptr; the remaining slot(s) pass through
+            // verbatim.
+            let src_ptr_local = ret_src_ptr_local
+                .expect("ret_src_ptr_local allocated for bulk-copy return");
+            f.instruction(&Instruction::LocalGet(src_ptr_local));
+            for i in 1..result_count {
+                f.instruction(&Instruction::LocalGet(first_result_local_idx + i));
+            }
+        } else {
+            // Passthrough return: push every stashed slot in order.
+            for i in 0..result_count {
+                f.instruction(&Instruction::LocalGet(first_result_local_idx + i));
+            }
+        }
+    } else if post_return_idx.is_none() && ret_copy_plan.is_none() {
+        // Bare passthrough with no result locals — the target's
+        // returns are already at the top of the stack.
     }
     f.instruction(&Instruction::End);
     let mut codes = CodeSection::new();
     codes.function(&f);
     Ok(codes)
+}
+
+/// Emit the per-element `list<string>` (utf-8) marshal loop.
+///
+/// Preconditions on the stack: none — every operand is read from a
+/// local. Preconditions on locals:
+/// - `src_hdr_ptr_local` — the source-side header buffer pointer
+///   (first flat slot of the ListString param).
+/// - `count_local` — element count (second flat slot).
+/// - `tgt_hdr_ptr_local` — the target-side header buffer pointer
+///   (result of the outer `tgt_realloc(0, 0, 4, count * 8)` call).
+/// - [`ListStringSlots`] — pre-allocated scratch (counter, row
+///   offset, sub-payload src / len / tgt).
+///
+/// Postcondition: the target header buffer at `tgt_hdr_ptr_local`
+/// contains `count` rows of `[i32 sub_tgt_ptr, i32 sub_len]` where
+/// each sub-payload has been `tgt_realloc`'d + `memory.copy`'d from
+/// `src_mem` to `tgt_mem`.
+#[allow(clippy::too_many_arguments)]
+fn emit_list_string_loop(
+    f: &mut Function,
+    src_hdr_ptr_local: u32,
+    count_local: u32,
+    tgt_hdr_ptr_local: u32,
+    tgt_realloc_idx: u32,
+    src_mem_space_idx: u32,
+    tgt_mem_space_idx: u32,
+    slots: ListStringSlots,
+) {
+    // i = 0
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::LocalSet(slots.i));
+
+    // block $exit { loop $body { ...; br $body } }
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    f.instruction(&Instruction::Loop(BlockType::Empty));
+
+    // if i >= count: br $exit  (label depth 1 — out through the block)
+    f.instruction(&Instruction::LocalGet(slots.i));
+    f.instruction(&Instruction::LocalGet(count_local));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::BrIf(1));
+
+    // row_off = i * 8
+    f.instruction(&Instruction::LocalGet(slots.i));
+    f.instruction(&Instruction::I32Const(3));
+    f.instruction(&Instruction::I32Shl);
+    f.instruction(&Instruction::LocalSet(slots.row_off));
+
+    // sub_src = i32.load [src_hdr_ptr + row_off] from src_mem
+    f.instruction(&Instruction::LocalGet(src_hdr_ptr_local));
+    f.instruction(&Instruction::LocalGet(slots.row_off));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load(MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: src_mem_space_idx,
+    }));
+    f.instruction(&Instruction::LocalSet(slots.sub_src));
+
+    // sub_len = i32.load [src_hdr_ptr + row_off + 4] from src_mem
+    f.instruction(&Instruction::LocalGet(src_hdr_ptr_local));
+    f.instruction(&Instruction::LocalGet(slots.row_off));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I32Load(MemArg {
+        offset: 4,
+        align: 2,
+        memory_index: src_mem_space_idx,
+    }));
+    f.instruction(&Instruction::LocalSet(slots.sub_len));
+
+    // sub_tgt = tgt_realloc(0, 0, 1, sub_len)   (utf-8 payload align = 1)
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Const(0));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::LocalGet(slots.sub_len));
+    f.instruction(&Instruction::Call(tgt_realloc_idx));
+    f.instruction(&Instruction::LocalSet(slots.sub_tgt));
+
+    // memory.copy dst=tgt_mem[sub_tgt] src=src_mem[sub_src] count=sub_len
+    f.instruction(&Instruction::LocalGet(slots.sub_tgt));
+    f.instruction(&Instruction::LocalGet(slots.sub_src));
+    f.instruction(&Instruction::LocalGet(slots.sub_len));
+    f.instruction(&Instruction::MemoryCopy {
+        src_mem: src_mem_space_idx,
+        dst_mem: tgt_mem_space_idx,
+    });
+
+    // i32.store [tgt_hdr_ptr + row_off + 0] = sub_tgt   (in tgt_mem)
+    f.instruction(&Instruction::LocalGet(tgt_hdr_ptr_local));
+    f.instruction(&Instruction::LocalGet(slots.row_off));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(slots.sub_tgt));
+    f.instruction(&Instruction::I32Store(MemArg {
+        offset: 0,
+        align: 2,
+        memory_index: tgt_mem_space_idx,
+    }));
+
+    // i32.store [tgt_hdr_ptr + row_off + 4] = sub_len   (in tgt_mem)
+    f.instruction(&Instruction::LocalGet(tgt_hdr_ptr_local));
+    f.instruction(&Instruction::LocalGet(slots.row_off));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalGet(slots.sub_len));
+    f.instruction(&Instruction::I32Store(MemArg {
+        offset: 4,
+        align: 2,
+        memory_index: tgt_mem_space_idx,
+    }));
+
+    // i += 1
+    f.instruction(&Instruction::LocalGet(slots.i));
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::LocalSet(slots.i));
+
+    // continue loop
+    f.instruction(&Instruction::Br(0));
+
+    // end loop
+    f.instruction(&Instruction::End);
+    // end block
+    f.instruction(&Instruction::End);
 }
 
 /// Flat form of the input func type — flat params and flat results.
