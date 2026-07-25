@@ -1888,17 +1888,27 @@ impl wasmos::host::http::Host for GuestStoreState {
 // wasmos:host/http-streaming — Layer-1 streaming fetch primitive
 // (ADR-0003 §Streaming).
 //
-// **Stub-only host wiring for now.** The reqwest-async streaming pump
-// that backs this interface lives at src/http_streaming.rs and is
-// fully-tested at the Rust level via
-// tests/e2e_wasmos_host_streaming.rs. Bridging that pump to wasmtime's
-// public `wasmtime::component::{StreamReader, HostStream}` surface is
-// the follow-up. Until that lands, the Host impls below return
-// `error-category::unsupported`; the WIT-level import stays wired so
-// components that ADVERTISE the streaming capability (notably
-// adapter-wasm-cm) instantiate cleanly. Callers that actually invoke
-// `fetch` get the "host lacks streaming HTTP" error path ADR-0003
-// §Streaming already prescribes.
+// Real bridge over the reqwest-async pump in src/http_streaming.rs.
+// Uses wasmtime 47.0.2's public `wasmtime::component::{StreamReader,
+// StreamProducer, StreamConsumer}` surface:
+//
+// * The inbound request body `stream<u8>` is `pipe()`d into
+//   `RequestBodyConsumer`, which copies chunks into an unbounded mpsc.
+//   The mpsc receiver becomes a `futures::Stream` that reqwest's
+//   `Body::wrap_stream` consumes — this drives the request pump end-
+//   to-end without touching disk or blocking the tokio scheduler.
+//
+// * The outbound response body from `fetch_streaming` is a
+//   `Stream<Item = Result<Bytes, WasmosError>>`; it is wrapped in
+//   `ResponseBodyProducer` and handed to `StreamReader::new` to
+//   materialise a `StreamReader<u8>` the guest reads chunk-by-chunk.
+//   Mid-body errors surface as `StreamResult::Dropped` on the reader
+//   (ADR-0003 §Streaming truncation semantics).
+//
+// The inner `GuestData` lane stays unsupported — nested wasmtime
+// stores can't drive host-owned stream-producers today (the
+// concurrent event loop lives on the outer store), matching the
+// existing constraint on adapter-wasmtime nested instantiation.
 // ---------------------------------------------------------------------------
 
 use wasmos::host::http_streaming::StreamingRequest as HttpStreamingRequest;
@@ -1907,10 +1917,12 @@ use wasmos::host::http_streaming::StreamingResponse as HttpStreamingResponse;
 fn http_streaming_unsupported_err() -> WasmosError {
     WasmosError {
         category: WasmosErrCat::Unsupported,
-        message: "wasmos:host/http-streaming: wasmtime host wiring not implemented \
-                  (Rust primitive at src/http_streaming.rs is landed; \
-                  Host trait bridge pending). See tests/e2e_wasmos_host_streaming.rs \
-                  for the pump-level integration tests."
+        message: "wasmos:host/http-streaming: nested-store streaming HTTP is \
+                  unsupported. The outer wasmtime store implements the real \
+                  bridge; nested stores instantiated via host:wasmtime/store \
+                  cannot drive host-owned stream producers (their event loop \
+                  is not the outer store's). Use the buffered wasmos:host/http \
+                  primitive from nested code."
             .to_string(),
     }
 }
@@ -1922,23 +1934,190 @@ fn http_streaming_unsupported_err() -> WasmosError {
 impl wasmos::host::http_streaming::Host for HostState {}
 impl wasmos::host::http_streaming::Host for GuestStoreState {}
 
+// ---- Consumer: guest request body -> reqwest ---------------------------
+//
+// `pipe()`d on top of the incoming `StreamReader<u8>`. Each poll_consume
+// call drains whatever bytes the writer produced this round into an
+// unbounded mpsc, which the outbound reqwest body stream drains
+// asynchronously. Dropping the consumer (writer closed / instance
+// disposed) drops the mpsc sender and signals EOF to reqwest.
+struct RequestBodyConsumer {
+    tx: tokio::sync::mpsc::UnboundedSender<
+        std::result::Result<bytes::Bytes, std::io::Error>,
+    >,
+}
+
+impl<D> wasmtime::component::StreamConsumer<D> for RequestBodyConsumer {
+    type Item = u8;
+
+    fn poll_consume(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        store: wasmtime::StoreContextMut<'_, D>,
+        src: wasmtime::component::Source<'_, Self::Item>,
+        _finish: bool,
+    ) -> std::task::Poll<wasmtime::Result<wasmtime::component::StreamResult>> {
+        // Mirrors wasmtime-wasi-http's UnlimitedGuestBodyConsumer: drain
+        // whatever bytes the writer sent this round (possibly zero),
+        // forward to reqwest via the unbounded mpsc. Zero-length writes
+        // are legal and cheap; unbounded means the reserve step never
+        // stalls — the wasi-http PollSender path is overkill here.
+        use wasmtime::component::StreamResult;
+        let mut src = src.as_direct(store);
+        let buf = src.remaining();
+        let n = buf.len();
+        let chunk = bytes::Bytes::copy_from_slice(buf);
+        src.mark_read(n);
+        if self.tx.send(Ok(chunk)).is_err() {
+            // Reqwest side dropped the receiver — signal drop upstream.
+            return std::task::Poll::Ready(Ok(StreamResult::Dropped));
+        }
+        std::task::Poll::Ready(Ok(StreamResult::Completed))
+    }
+}
+
+// ---- Producer: reqwest response body -> guest stream<u8> ----------------
+//
+// Handed to `StreamReader::new` to materialise the caller-visible
+// response body. Each poll_produce polls the underlying reqwest
+// `bytes_stream()`; on a chunk, sets it as the destination buffer
+// (Bytes is WriteBuffer<u8> under the component-model-bytes feature).
+// End-of-stream and mid-body errors both surface as `Dropped` per
+// ADR-0003 §Streaming truncation semantics — the WIT layer surfaces
+// mid-body errors through stream cancellation, not the outer result.
+struct ResponseBodyProducer {
+    body: std::pin::Pin<
+        Box<
+            dyn futures_core::Stream<Item = std::result::Result<bytes::Bytes, WasmosError>>
+                + Send,
+        >,
+    >,
+}
+
+impl<D> wasmtime::component::StreamProducer<D> for ResponseBodyProducer {
+    type Item = u8;
+    type Buffer = bytes::Bytes;
+
+    fn poll_produce<'a>(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        _store: wasmtime::StoreContextMut<'a, D>,
+        mut dst: wasmtime::component::Destination<'a, Self::Item, Self::Buffer>,
+        finish: bool,
+    ) -> std::task::Poll<wasmtime::Result<wasmtime::component::StreamResult>> {
+        use wasmtime::component::StreamResult;
+        // `Self: Unpin` — no PhantomPinned — so this is safe.
+        let this = self.get_mut();
+        match this.body.as_mut().poll_next(cx) {
+            std::task::Poll::Ready(Some(Ok(chunk))) => {
+                if chunk.is_empty() {
+                    // Zero-length data frame — skip and let the reader
+                    // re-poll rather than delivering an empty write
+                    // (which would trip StreamProducer's "at least one
+                    // item on Completed" contract for non-zero reads).
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                } else {
+                    dst.set_buffer(chunk);
+                    std::task::Poll::Ready(Ok(StreamResult::Completed))
+                }
+            }
+            std::task::Poll::Ready(Some(Err(_e))) => {
+                // Mid-body error: surface as Dropped so the reader
+                // sees stream cancellation. The `result<_, error>` on
+                // fetch has already returned Ok(response); WIT
+                // semantics require mid-body errors flow via the
+                // stream half, not the outer result.
+                std::task::Poll::Ready(Ok(StreamResult::Dropped))
+            }
+            std::task::Poll::Ready(None) => {
+                std::task::Poll::Ready(Ok(StreamResult::Dropped))
+            }
+            std::task::Poll::Pending if finish => {
+                std::task::Poll::Ready(Ok(StreamResult::Cancelled))
+            }
+            std::task::Poll::Pending => std::task::Poll::Pending,
+        }
+    }
+}
+
 // `HostWithStore<T>` is implemented on the `HasData::Data<'_>` carrier,
 // which for us is `HostData` (the marker struct plumbing `&mut
-// HostState` into bindgen's dispatch). Same story for the inner
-// `GuestData`/`GuestStoreState` lane.
+// HostState` into bindgen's dispatch). The outer store owns the
+// wasmtime concurrent event loop, so this is where the real bridge
+// lives; the inner `GuestData` lane below stays stubbed for now.
 impl<T> wasmos::host::http_streaming::HostWithStore<T> for HostData
 where
     T: 'static,
 {
     async fn fetch(
-        _accessor: &wasmtime::component::Accessor<T, Self>,
-        _req: HttpStreamingRequest,
-        _body: wasmtime::component::StreamReader<u8>,
+        accessor: &wasmtime::component::Accessor<T, Self>,
+        req: HttpStreamingRequest,
+        body: wasmtime::component::StreamReader<u8>,
     ) -> std::result::Result<HttpStreamingResponse, WasmosError> {
-        Err(http_streaming_unsupported_err())
+        // Bridge guest request body -> reqwest via unbounded mpsc.
+        // The consumer's Drop closes the tx, signalling EOF to reqwest.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<
+            std::result::Result<bytes::Bytes, std::io::Error>,
+        >();
+        accessor
+            .with(|mut access| body.pipe(&mut access, RequestBodyConsumer { tx }))
+            .map_err(|e| WasmosError {
+                category: WasmosErrCat::Io,
+                message: format!("pipe request body stream: {e}"),
+            })?;
+
+        // Convert the mpsc receiver into a futures::Stream reqwest's
+        // Body::wrap_stream can consume. `stream::unfold` closes the
+        // stream when `rx.recv()` returns `None` (all senders dropped).
+        let req_body_stream =
+            futures_util::stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|item| (item, rx))
+            });
+
+        // Layer-1 primitive call. Runs the request end-to-end; returns
+        // as soon as response headers land. Body chunks continue to
+        // arrive lazily via `resp.body`.
+        let resp = crate::http_streaming::fetch_streaming(
+            crate::http_streaming::StreamingRequest {
+                method: req.method,
+                url: req.url,
+                headers: req.headers,
+                timeout_ns: req.timeout_ns,
+            },
+            req_body_stream,
+        )
+        .await?;
+
+        let status = resp.status;
+        let headers = resp.headers;
+
+        // Wrap the reqwest body stream in a StreamProducer and
+        // register it with the store to get a StreamReader<u8> the
+        // guest can drain.
+        let producer = ResponseBodyProducer { body: resp.body };
+        let response_body_reader = accessor
+            .with(|mut access| {
+                wasmtime::component::StreamReader::new(&mut access, producer)
+            })
+            .map_err(|e| WasmosError {
+                category: WasmosErrCat::Io,
+                message: format!("StreamReader::new(response body): {e}"),
+            })?;
+
+        Ok(HttpStreamingResponse {
+            status,
+            headers,
+            body: response_body_reader,
+        })
     }
 }
 
+// Inner nested-store lane — see module comment. Nested wasmtime stores
+// don't own the outer concurrent event loop, so host-owned stream
+// producers can't make progress there. Callers hit this only when a
+// target loaded via adapter-wasmtime tries to use streaming HTTP;
+// they should fall back to the buffered wasmos:host/http.
 impl<T> wasmos::host::http_streaming::HostWithStore<T> for GuestData
 where
     T: 'static,

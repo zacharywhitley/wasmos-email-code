@@ -44,7 +44,11 @@ default = []
 wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
-wasmtime = "47.0.2"
+# `component-model-bytes` enables `impl WriteBuffer<u8> for bytes::Bytes`
+# so the wasmos:host/http-streaming Host impl can hand reqwest chunks to
+# the outbound `stream<u8>` without an intermediate Vec<u8> copy. Not on
+# by default in wasmtime 47; explicit opt-in here.
+wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
 wasmtime-wasi = "47.0.2"
 anyhow = "1.0"
 wat = "1.0"
