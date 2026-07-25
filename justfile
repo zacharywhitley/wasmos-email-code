@@ -1,0 +1,68 @@
+# wasmos top-level recipes.
+#
+# `just` is optional; every recipe here is a thin wrapper around cargo
+# or wasm-tools that you can also invoke directly. Install just from
+# https://github.com/casey/just.
+#
+# Complements the existing `Makefile` (which drives local CI under
+# `act`). Recipes here focus on artefact builds — specifically the
+# adapter-wasm-cm componentization that ADR-0003 §Streaming requires
+# to bypass cargo-component's wit-bindgen 0.41 pin.
+
+set shell := ["bash", "-cu"]
+
+WASM_TARGET := "wasm32-unknown-unknown"
+TARGET_DIR := "target/" + WASM_TARGET + "/release"
+
+# Default: host-side workspace check. Same as `make ci-check` minus act.
+default: check
+
+# `cargo check` on host for every workspace member (matches CI `check`
+# job). Guest crates that need wit-bindgen codegen — including
+# adapter-wasm-cm via the `[cfg(target_family = "wasm")]` gate on its
+# `component` module — still compile as empty host-side stubs.
+check:
+    cargo check --workspace --all-targets
+
+# `cargo test` on host for every workspace member (matches CI `test` job).
+test:
+    cargo test --workspace
+
+# Streaming Layer-2 adapter build — bare `cargo build` +
+# `wasm-tools component new`, sidestepping cargo-component 0.21.1's
+# internal wit-bindgen 0.41 pin. Modelled on wasi-rs's
+# `build-wasip3-cm <crate>` recipe (see wasi-rs/justfile). Produces:
+#
+#   target/wasm32-unknown-unknown/release/adapter_wasm_cm.wasm
+#     — the raw cdylib core module.
+#   target/wasm32-unknown-unknown/release/adapter_wasm_cm.component.wasm
+#     — the componentized artefact tests + `wac plug` consume.
+#
+# Streaming Layer-2 uses wit-bindgen 0.60's `wit_stream::new` /
+# `wit_future::new` / `spawn_local` shapes per
+# ../wasi-rs/docs/wit-bindgen-stream-returns.md.
+build-adapter-wasm-cm:
+    cargo build -p adapter-wasm-cm --target {{WASM_TARGET}} --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        {{TARGET_DIR}}/adapter_wasm_cm.wasm \
+        -o {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
+    @echo "adapter-wasm-cm componentized:"
+    @ls -la {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
+
+# Validate the componentized adapter — mirrors CI's wasm-validate job
+# for the one artefact CI doesn't currently build. Prints the WIT the
+# adapter advertises so drift in exported interfaces is visible in the
+# recipe log.
+validate-adapter-wasm-cm: build-adapter-wasm-cm
+    wasm-tools validate {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
+    wasm-tools component wit {{TARGET_DIR}}/adapter_wasm_cm.component.wasm | head -40
+
+# Clean the adapter's build artefacts only (leaves the rest of the
+# workspace's target dir alone).
+clean-adapter-wasm-cm:
+    rm -f {{TARGET_DIR}}/adapter_wasm_cm.wasm
+    rm -f {{TARGET_DIR}}/adapter_wasm_cm.component.wasm

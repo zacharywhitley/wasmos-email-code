@@ -5,7 +5,16 @@ edition = "2024"
 description = "Portable WASM adapter — provides wasmos:runtime/component-model on top of ANY wasmos:runtime/core via wasm-cm's runtime-guest"
 
 [dependencies]
-wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+# Streaming Layer-2 needs wit-bindgen 0.60 (stream/future returns via
+# `wit_stream::new` / `wit_future::new`, `wit_bindgen::spawn_local`).
+# cargo-component 0.21.1 pins wit-bindgen 0.41 internally, so this
+# crate builds via bare `cargo build --target wasm32-unknown-unknown`
+# + `wasm-tools component new` (see the `build-adapter-wasm-cm` recipe
+# in the workspace justfile) instead of `cargo component build`. The
+# `[package.metadata.component]` block below is retained as design
+# metadata but no longer drives the build.
+wit-bindgen = { version = "0.60", features = ["async-spawn"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
 
 [lib]
 crate-type = ["cdylib"]
