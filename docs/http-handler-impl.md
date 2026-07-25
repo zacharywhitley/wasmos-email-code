@@ -1,6 +1,22 @@
 # wasi:http handler — implementation gap and design proposal
 
-**Status: Deferred. HIGH confidence — the two feasible routes are both
+**Status: Decided. Route C (HTTP as a wasmos:runtime capability).
+See `wasmos/docs/adr/0003-http-as-runtime-capability.md` (2026-07-25).**
+
+The rest of this document preserves the original route audit for
+context; the recommendation section (§Recommendation) has been
+superseded by ADR-0003, which rejects both routes A and B in favour of
+a third route — HTTP as an optional `wasmos:runtime/http@0.2.0`
+capability. Same three-tier pattern as timers: sync-WIT + native impl
+per backend + guest-side async facade in `wasi-p3-async`.
+
+Landing the `wasi-p3-http-cm::handler.handle` real impl is step 7 of
+the ADR's rollout (~120 LOC, plumbing only). It becomes viable once
+step 2 (wasmtime backend of the capability) lands.
+
+---
+
+**Original status: Deferred. HIGH confidence — the two feasible routes are both
 blocked on primitives that do not yet exist.**
 
 `wasi-p3-http-cm`'s `handler.handle` and `client.send` return
