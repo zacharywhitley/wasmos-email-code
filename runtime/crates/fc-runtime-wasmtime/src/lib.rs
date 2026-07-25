@@ -27,7 +27,7 @@
 //!    using a [`wasmtime::component::Linker`] pre-configured with:
 //!    * The FortuneCookie `fortunecookie:core/context` interface — a
 //!      host-owned `ctx` resource exposing `self-name`, `cookie-id`,
-//!      `now`, `get`, `all`, `config`, `log`.
+//!      `delegation-chain`, `now`, `get`, `all`, `config`, `log`.
 //!    * The synchronous [`wasmtime_wasi`] WASI baseline — components
 //!      may import `wasi:clocks/wall-clock`, `wasi:clocks/monotonic-clock`,
 //!      `wasi:io/poll`, and `wasi:random/random` without additional wiring.
@@ -291,6 +291,11 @@ pub struct WasmtimeHost {
     /// SHA-256 of the manifest under verification. Surfaced to the
     /// guest through `ctx.cookie-id()`.
     cookie_id: [u8; 32],
+    /// Ancestry chain of the cookie under verification, root-first,
+    /// excluding the current cookie. Sourced from
+    /// [`fc_verify::Verification::delegation_chain`] and surfaced to
+    /// the guest through `ctx.delegation-chain()`.
+    delegation_chain: Vec<[u8; 32]>,
     /// `now` value the guest sees through `ctx.now()`. Sourced from
     /// [`WasmtimeExecutor::with_now`].
     now: i64,
@@ -335,6 +340,7 @@ impl WasmtimeHost {
     #[allow(clippy::too_many_arguments)]
     fn new(
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         now: i64,
         attributes: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
@@ -347,6 +353,7 @@ impl WasmtimeHost {
             table: ResourceTable::new(),
             wasi_ctx: wasmtime_wasi::WasiCtxBuilder::new().build(),
             cookie_id,
+            delegation_chain,
             now,
             attributes,
             signatures,
@@ -867,6 +874,10 @@ impl wit_shared_context::HostCtx for WasmtimeHost {
         Ok(self.cookie_id.to_vec())
     }
 
+    fn delegation_chain(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<Vec<Vec<u8>>> {
+        Ok(self.delegation_chain.iter().map(|id| id.to_vec()).collect())
+    }
+
     fn now(&mut self, _this: Resource<Ctx>) -> wasmtime::Result<i64> {
         Ok(self.now)
     }
@@ -983,6 +994,18 @@ fn register_ctx_at(
          (this,): (Resource<Ctx>,)|
          -> wasmtime::Result<(Vec<u8>,)> {
             let r = <WasmtimeHost as wit_shared_context::HostCtx>::cookie_id(
+                caller.data_mut(),
+                this,
+            )?;
+            Ok((r,))
+        },
+    )?;
+    inst.func_wrap(
+        "[method]ctx.delegation-chain",
+        |mut caller: wasmtime::StoreContextMut<'_, WasmtimeHost>,
+         (this,): (Resource<Ctx>,)|
+         -> wasmtime::Result<(Vec<Vec<u8>>,)> {
+            let r = <WasmtimeHost as wit_shared_context::HostCtx>::delegation_chain(
                 caller.data_mut(),
                 this,
             )?;
@@ -1480,6 +1503,11 @@ impl WasmtimeExecutor {
         let external_aad = verification.envelope.external_aad().to_vec();
         let signatures = verification.signatures.clone();
         let verified_signatures = verification.verified_signatures.clone();
+        // The FC-0007 delegation chain (root-first, excludes the
+        // current cookie) is stable across the Verify pass and every
+        // Phase 6 role invocation — clone once and hand each guest its
+        // own copy through the widened ctx accessor.
+        let delegation_chain = verification.delegation_chain.clone();
         // The FC-0009 effective-grant set the guest observes. Ask the
         // configured [`GrantProvider`] once per verification (all Verify
         // components in a run see the same grant set).
@@ -1508,6 +1536,7 @@ impl WasmtimeExecutor {
                 bytes,
                 comp,
                 verification.cookie_id,
+                delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
@@ -1553,6 +1582,7 @@ impl WasmtimeExecutor {
                 bytes,
                 comp,
                 verification.cookie_id,
+                delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
@@ -1575,6 +1605,7 @@ impl WasmtimeExecutor {
                 bytes,
                 comp,
                 verification.cookie_id,
+                delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
@@ -1597,6 +1628,7 @@ impl WasmtimeExecutor {
                 bytes,
                 comp,
                 verification.cookie_id,
+                delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
@@ -1627,6 +1659,7 @@ impl WasmtimeExecutor {
                 bytes,
                 comp,
                 verification.cookie_id,
+                delegation_chain.clone(),
                 framing.clone(),
                 signatures.clone(),
                 verified_signatures.clone(),
@@ -1660,6 +1693,7 @@ impl WasmtimeExecutor {
         bytes: &[u8],
         decl: &ComponentDecl,
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
@@ -1671,6 +1705,7 @@ impl WasmtimeExecutor {
             &decl.name,
             decl.config.clone(),
             cookie_id,
+            delegation_chain,
             framing,
             signatures,
             verified_signatures,
@@ -1715,6 +1750,7 @@ impl WasmtimeExecutor {
         bytes: &[u8],
         decl: &ComponentDecl,
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
@@ -1726,6 +1762,7 @@ impl WasmtimeExecutor {
             &decl.name,
             decl.config.clone(),
             cookie_id,
+            delegation_chain,
             framing,
             signatures,
             verified_signatures,
@@ -1762,6 +1799,7 @@ impl WasmtimeExecutor {
         bytes: &[u8],
         decl: &ComponentDecl,
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
@@ -1773,6 +1811,7 @@ impl WasmtimeExecutor {
             &decl.name,
             decl.config.clone(),
             cookie_id,
+            delegation_chain,
             framing,
             signatures,
             verified_signatures,
@@ -1811,6 +1850,7 @@ impl WasmtimeExecutor {
         bytes: &[u8],
         decl: &ComponentDecl,
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
@@ -1822,6 +1862,7 @@ impl WasmtimeExecutor {
             &decl.name,
             decl.config.clone(),
             cookie_id,
+            delegation_chain,
             framing,
             signatures,
             verified_signatures,
@@ -1868,6 +1909,7 @@ impl WasmtimeExecutor {
         bytes: &[u8],
         decl: &ComponentDecl,
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
@@ -1879,6 +1921,7 @@ impl WasmtimeExecutor {
             &decl.name,
             decl.config.clone(),
             cookie_id,
+            delegation_chain,
             framing,
             signatures,
             verified_signatures,
@@ -2094,6 +2137,7 @@ impl WasmtimeExecutor {
         component_name: &str,
         config: std::collections::BTreeMap<String, fc_manifest::ConfigValue>,
         cookie_id: [u8; 32],
+        delegation_chain: Vec<[u8; 32]>,
         framing: std::collections::BTreeMap<String, fc_context::AttributeValue>,
         signatures: SignatureTable,
         verified_signatures: Vec<usize>,
@@ -2112,6 +2156,7 @@ impl WasmtimeExecutor {
 
         let host = WasmtimeHost::new(
             cookie_id,
+            delegation_chain,
             self.now,
             framing,
             signatures,
@@ -2201,6 +2246,7 @@ impl WasmtimeExecutor {
             component_name,
             std::collections::BTreeMap::new(),
             [0u8; 32],
+            Vec::new(),
             std::collections::BTreeMap::new(),
             SignatureTable {
                 entries: Vec::new(),
