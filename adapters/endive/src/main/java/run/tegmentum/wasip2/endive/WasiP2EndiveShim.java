@@ -344,6 +344,60 @@ public final class WasiP2EndiveShim {
               return new long[] {0};
             });
 
+    // Filesystem — step 1 of docs/host-primitives-fs-sockets.md.
+    // Durability + path ops. Each returns an int status (0 == Ok,
+    // negative == host-error code).
+    m.put("fs_sync", (h, mb) -> (inst, args) -> new long[] {h.fsSync((int) args[0])});
+    m.put("fs_sync_data", (h, mb) -> (inst, args) -> new long[] {h.fsSyncData((int) args[0])});
+    m.put(
+        "fs_truncate",
+        (h, mb) -> (inst, args) -> new long[] {h.fsTruncate((int) args[0], args[1])});
+    m.put(
+        "fs_mkdir_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              return new long[] {h.fsMkdirAt(dir, path)};
+            });
+    m.put(
+        "fs_unlink_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              return new long[] {h.fsUnlinkAt(dir, path)};
+            });
+    m.put(
+        "fs_rmdir_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              return new long[] {h.fsRmdirAt(dir, path)};
+            });
+    m.put(
+        "fs_rename_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int fromDir = (int) args[0];
+              int fromPathPtr = (int) args[1];
+              int fromPathLen = (int) args[2];
+              int toDir = (int) args[3];
+              int toPathPtr = (int) args[4];
+              int toPathLen = (int) args[5];
+              Memory mem = mb.get();
+              byte[] fromPath = mem.readBytes(fromPathPtr, fromPathLen);
+              byte[] toPath = mem.readBytes(toPathPtr, toPathLen);
+              return new long[] {h.fsRenameAt(fromDir, fromPath, toDir, toPath)};
+            });
+
     return m;
   }
 

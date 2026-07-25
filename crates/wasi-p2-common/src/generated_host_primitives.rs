@@ -181,6 +181,60 @@ extern "C" {
     /// Copies the string produced by `fs-preopen-name` into `out_ptr[..out_cap]`, returning bytes written.
     pub fn fs_preopen_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
 
+    /// Filesystem — durability + path ops (step 1 of the extension in
+    /// docs/host-primitives-fs-sockets.md §4).
+    /// 
+    /// All new leaves match a shape the codegen already handles:
+    ///   func(scalar / string ...) -> result<_, host-error>
+    /// 
+    /// Positional pread/pwrite, set-times, richer stat, and readdir
+    /// iteration ship in later steps once the codegen grows the
+    /// required record-return + option-return support.
+    /// 
+    /// NOTE ON THE dir HANDLE. As with `fs-open`, the `dir` argument
+    /// accepts any preopen id in `[0, fs-preopen-count())` OR any
+    /// descriptor id previously returned by `fs-open`. The preopen and
+    /// descriptor id spaces are load-bearingly conflated at the wire.
+    /// Flush all pending writes (data + metadata) for the descriptor
+    /// to durable storage. no-op ok for engines without durable
+    /// storage (browser OPFS, in-memory fs).
+    /// (from WIT `fs-sync`)
+    pub fn fs_sync(fd: u32) -> i32;
+
+    /// Flush pending data writes (not necessarily metadata) for the
+    /// descriptor to durable storage. no-op ok for engines without
+    /// durable storage.
+    /// (from WIT `fs-sync-data`)
+    pub fn fs_sync_data(fd: u32) -> i32;
+
+    /// Set the file length to `size`. Extends with zero bytes if
+    /// `size` is greater than the current length; discards trailing
+    /// bytes if smaller. Backs wasi:filesystem/descriptor.set-size.
+    /// (from WIT `fs-truncate`)
+    pub fn fs_truncate(fd: u32, size: u64) -> i32;
+
+    /// Create a directory at `path` under `dir`. Fails if the target
+    /// already exists. Backs
+    /// wasi:filesystem/descriptor.create-directory-at.
+    /// (from WIT `fs-mkdir-at`)
+    pub fn fs_mkdir_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32;
+
+    /// Remove a non-directory entry at `path` under `dir`. Backs
+    /// wasi:filesystem/descriptor.unlink-file-at.
+    /// (from WIT `fs-unlink-at`)
+    pub fn fs_unlink_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32;
+
+    /// Remove an empty directory at `path` under `dir`. Backs
+    /// wasi:filesystem/descriptor.remove-directory-at.
+    /// (from WIT `fs-rmdir-at`)
+    pub fn fs_rmdir_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32;
+
+    /// Rename (or move) the entry at `from-path` under `from-dir` to
+    /// `to-path` under `to-dir`. Backs
+    /// wasi:filesystem/descriptor.rename-at.
+    /// (from WIT `fs-rename-at`)
+    pub fn fs_rename_at(from_dir: u32, from_path_ptr: *const u8, from_path_len: u32, to_dir: u32, to_path_ptr: *const u8, to_path_len: u32) -> i32;
+
 }
 
 // -----------------------------------------------------------------------------
@@ -295,6 +349,34 @@ mod stubs {
 
     pub unsafe extern "C" fn fs_preopen_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
         unimplemented!(concat!(stringify!(fs_preopen_name_read), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_sync(fd: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_sync), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_sync_data(fd: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_sync_data), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_truncate(fd: u32, size: u64) -> i32 {
+        unimplemented!(concat!(stringify!(fs_truncate), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_mkdir_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_mkdir_at), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_unlink_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_unlink_at), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_rmdir_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_rmdir_at), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_rename_at(from_dir: u32, from_path_ptr: *const u8, from_path_len: u32, to_dir: u32, to_path_ptr: *const u8, to_path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_rename_at), " is only defined on wasm targets"))
     }
 
 }

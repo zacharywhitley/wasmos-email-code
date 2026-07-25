@@ -112,6 +112,60 @@ public interface HostPrimitivesInterface {
   /** Human-readable name of the preopen at `index` (e.g. "/"). */
   byte[] fsPreopenName(int index);
 
+  /**
+   * Filesystem — durability + path ops (step 1 of the extension in
+   * docs/host-primitives-fs-sockets.md §4).
+   *
+   * <p>All new leaves match a shape the codegen already handles: func(scalar / string ...) ->
+   * result<_, host-error>
+   *
+   * <p>Positional pread/pwrite, set-times, richer stat, and readdir iteration ship in later steps
+   * once the codegen grows the required record-return + option-return support.
+   *
+   * <p>NOTE ON THE dir HANDLE. As with `fs-open`, the `dir` argument accepts any preopen id in `[0,
+   * fs-preopen-count())` OR any descriptor id previously returned by `fs-open`. The preopen and
+   * descriptor id spaces are load-bearingly conflated at the wire. Flush all pending writes (data +
+   * metadata) for the descriptor to durable storage. no-op ok for engines without durable storage
+   * (browser OPFS, in-memory fs).
+   */
+  int fsSync(int fd);
+
+  /**
+   * Flush pending data writes (not necessarily metadata) for the descriptor to durable storage.
+   * no-op ok for engines without durable storage.
+   */
+  int fsSyncData(int fd);
+
+  /**
+   * Set the file length to `size`. Extends with zero bytes if `size` is greater than the current
+   * length; discards trailing bytes if smaller. Backs wasi:filesystem/descriptor.set-size.
+   */
+  int fsTruncate(int fd, long size);
+
+  /**
+   * Create a directory at `path` under `dir`. Fails if the target already exists. Backs
+   * wasi:filesystem/descriptor.create-directory-at.
+   */
+  int fsMkdirAt(int dir, byte[] path);
+
+  /**
+   * Remove a non-directory entry at `path` under `dir`. Backs
+   * wasi:filesystem/descriptor.unlink-file-at.
+   */
+  int fsUnlinkAt(int dir, byte[] path);
+
+  /**
+   * Remove an empty directory at `path` under `dir`. Backs
+   * wasi:filesystem/descriptor.remove-directory-at.
+   */
+  int fsRmdirAt(int dir, byte[] path);
+
+  /**
+   * Rename (or move) the entry at `from-path` under `from-dir` to `to-path` under `to-dir`. Backs
+   * wasi:filesystem/descriptor.rename-at.
+   */
+  int fsRenameAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath);
+
   /** File-kind discriminator. Matches the ordinal encoding used by the guest. */
   enum FsKind {
     REGULAR_FILE,

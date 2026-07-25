@@ -371,6 +371,154 @@ public final class JvmHostPrimitives implements HostPrimitives {
     }
   }
 
+  @Override
+  public int fsSync(int fd) {
+    return syncImpl(fd, true);
+  }
+
+  @Override
+  public int fsSyncData(int fd) {
+    return syncImpl(fd, false);
+  }
+
+  private int syncImpl(int fd, boolean metadata) {
+    OpenFd f = openFds.get(fd);
+    if (f == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    if (f.channel instanceof java.nio.channels.FileChannel) {
+      java.nio.channels.FileChannel fc = (java.nio.channels.FileChannel) f.channel;
+      try {
+        fc.force(metadata);
+        return 0;
+      } catch (IOException e) {
+        return HostErrorCode.IO.code();
+      }
+    }
+    // Non-FileChannel — no durable backing to sync. Treat as no-op.
+    return 0;
+  }
+
+  @Override
+  public int fsTruncate(int fd, long size) {
+    OpenFd f = openFds.get(fd);
+    if (f == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    if (size < 0) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      long current = f.channel.size();
+      if (size < current) {
+        f.channel.truncate(size);
+      } else if (size > current) {
+        // Extend with zeros. Preserve position.
+        long pos = f.channel.position();
+        f.channel.position(size - 1);
+        f.channel.write(java.nio.ByteBuffer.wrap(new byte[] {0}));
+        f.channel.position(pos);
+      }
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsMkdirAt(int dir, byte[] path) {
+    Path resolved = resolveUnderPreopen(dir, path);
+    if (resolved == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    try {
+      Files.createDirectory(resolved);
+      return 0;
+    } catch (java.nio.file.FileAlreadyExistsException e) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    } catch (java.nio.file.NoSuchFileException e) {
+      return HostErrorCode.NOT_FOUND.code();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsUnlinkAt(int dir, byte[] path) {
+    Path resolved = resolveUnderPreopen(dir, path);
+    if (resolved == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    try {
+      if (Files.isDirectory(resolved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        return HostErrorCode.INVALID_ARGUMENT.code();
+      }
+      Files.delete(resolved);
+      return 0;
+    } catch (java.nio.file.NoSuchFileException e) {
+      return HostErrorCode.NOT_FOUND.code();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsRmdirAt(int dir, byte[] path) {
+    Path resolved = resolveUnderPreopen(dir, path);
+    if (resolved == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    try {
+      if (!Files.isDirectory(resolved, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        return HostErrorCode.INVALID_ARGUMENT.code();
+      }
+      Files.delete(resolved);
+      return 0;
+    } catch (java.nio.file.NoSuchFileException e) {
+      return HostErrorCode.NOT_FOUND.code();
+    } catch (java.nio.file.DirectoryNotEmptyException e) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsRenameAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath) {
+    Path src = resolveUnderPreopen(fromDir, fromPath);
+    Path dst = resolveUnderPreopen(toDir, toPath);
+    if (src == null || dst == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    try {
+      Files.move(src, dst, java.nio.file.StandardCopyOption.ATOMIC_MOVE);
+      return 0;
+    } catch (java.nio.file.NoSuchFileException e) {
+      return HostErrorCode.NOT_FOUND.code();
+    } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+      try {
+        Files.move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        return 0;
+      } catch (IOException ee) {
+        return HostErrorCode.IO.code();
+      }
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  private Path resolveUnderPreopen(int dir, byte[] pathBytes) {
+    if (dir < 0 || dir >= preopens.size()) {
+      return null;
+    }
+    Path base = preopens.get(dir);
+    Path candidate = base.resolve(new String(pathBytes, StandardCharsets.UTF_8)).normalize();
+    if (!candidate.startsWith(base.normalize())) {
+      return null;
+    }
+    return candidate;
+  }
+
   /** Small holder for an open descriptor and its path. */
   private static final class OpenFd {
     final Path path;

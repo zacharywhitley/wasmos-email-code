@@ -39,10 +39,12 @@ function newHarness(userImpls = {}) {
     };
 }
 
-test("KNOWN_PRIMITIVES has 26 entries and matches host-primitives.wit ABI", () => {
-    assert.equal(KNOWN_PRIMITIVES.length, 26);
+test("KNOWN_PRIMITIVES has 33 entries and matches host-primitives.wit ABI", () => {
+    assert.equal(KNOWN_PRIMITIVES.length, 33);
     assert.ok(KNOWN_PRIMITIVES.includes("clock_monotonic_now_ns"));
     assert.ok(KNOWN_PRIMITIVES.includes("fs_stat"));
+    assert.ok(KNOWN_PRIMITIVES.includes("fs_sync"));
+    assert.ok(KNOWN_PRIMITIVES.includes("fs_rename_at"));
 });
 
 test("args_count defaults to 0", () => {

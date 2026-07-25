@@ -209,6 +209,66 @@ export function createPrimitives(browserImpls, memBox, descriptors) {
             dv.setBigUint64(outPtr + 16, BigInt(stat.mtimeNs), true);
             return 0;
         },
+
+        // Step 1 of docs/host-primitives-fs-sockets.md — durability +
+        // path ops. Delegated to the filesystem impl when it exposes
+        // them; falls back to Ok (sync) or INVALID_ARGUMENT
+        // (mutation ops) when the impl does not implement them yet.
+        // Browser-native backings (in-memory, OPFS) can add real
+        // support one op at a time.
+        fs_sync: (fd) => {
+            const entry = descriptors.get(fd >>> 0);
+            if (!entry) return HostError.INVALID_ARGUMENT;
+            const fn = impls.filesystem.files.sync;
+            if (typeof fn !== "function") return 0;
+            try { fn(entry.handle, true); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
+        fs_sync_data: (fd) => {
+            const entry = descriptors.get(fd >>> 0);
+            if (!entry) return HostError.INVALID_ARGUMENT;
+            const fn = impls.filesystem.files.sync;
+            if (typeof fn !== "function") return 0;
+            try { fn(entry.handle, false); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
+        fs_truncate: (fd, size) => {
+            const entry = descriptors.get(fd >>> 0);
+            if (!entry) return HostError.INVALID_ARGUMENT;
+            const fn = impls.filesystem.files.truncate;
+            if (typeof fn !== "function") return HostError.INVALID_ARGUMENT;
+            try { fn(entry.handle, BigInt(size)); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
+        fs_mkdir_at: (dir, pathPtr, pathLen) => {
+            const path = readUtf8(memBox, pathPtr, pathLen);
+            const fn = impls.filesystem.files.mkdirAt;
+            if (typeof fn !== "function") return HostError.INVALID_ARGUMENT;
+            try { fn(dir >>> 0, path); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
+        fs_unlink_at: (dir, pathPtr, pathLen) => {
+            const path = readUtf8(memBox, pathPtr, pathLen);
+            const fn = impls.filesystem.files.unlinkAt;
+            if (typeof fn !== "function") return HostError.INVALID_ARGUMENT;
+            try { fn(dir >>> 0, path); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
+        fs_rmdir_at: (dir, pathPtr, pathLen) => {
+            const path = readUtf8(memBox, pathPtr, pathLen);
+            const fn = impls.filesystem.files.rmdirAt;
+            if (typeof fn !== "function") return HostError.INVALID_ARGUMENT;
+            try { fn(dir >>> 0, path); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
+        fs_rename_at: (fromDir, fromPathPtr, fromPathLen, toDir, toPathPtr, toPathLen) => {
+            const fromPath = readUtf8(memBox, fromPathPtr, fromPathLen);
+            const toPath = readUtf8(memBox, toPathPtr, toPathLen);
+            const fn = impls.filesystem.files.renameAt;
+            if (typeof fn !== "function") return HostError.INVALID_ARGUMENT;
+            try { fn(fromDir >>> 0, fromPath, toDir >>> 0, toPath); return 0; }
+            catch (e) { return fsErrorToHostError(e); }
+        },
     };
 }
 
@@ -229,4 +289,6 @@ export const KNOWN_PRIMITIVES = [
     "stream_stdin_read", "stream_stdout_write", "stream_stderr_write",
     "fs_preopen_count", "fs_preopen_name_len", "fs_preopen_name_read",
     "fs_open", "fs_read", "fs_write", "fs_close", "fs_stat",
+    "fs_sync", "fs_sync_data", "fs_truncate",
+    "fs_mkdir_at", "fs_unlink_at", "fs_rmdir_at", "fs_rename_at",
 ];
