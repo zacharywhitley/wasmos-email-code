@@ -1208,6 +1208,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-jwt-bridge"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "fc-artifact",
+ "fc-issuer",
+ "fc-manifest",
+ "fc-signature",
+ "fc-signer-software",
+ "fc-verify",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "fc-keyed-registry"
 version = "0.1.0"
 
