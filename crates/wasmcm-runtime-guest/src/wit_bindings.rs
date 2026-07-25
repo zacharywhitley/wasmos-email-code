@@ -111,9 +111,16 @@
 // `std` cargo feature *unset* this switches the generated code to
 // omit the std-Error impl entirely (see wit-bindgen-rust 0.36
 // tests/codegen_no_std.rs).
+// ADR-010 Phase 2A: bind against the `runtime-guest` world (see
+// `wit/wasmos-host/transport.wit`). Compared to the earlier `embedder`
+// world, this one additionally imports `wasmos:host/transport` — the
+// CM-native transport interface — so `wit_bindgen` emits importable
+// free functions in `wasmos::host::transport::*`. Those are consumed
+// by [`crate::host_imports`] to service the raw-shape wrapper surface
+// downstream call sites still use.
 #[cfg(target_arch = "wasm32")]
 wit_bindgen::generate!({
-    world: "embedder",
+    world: "runtime-guest",
     path: "../../wit/wasmos-host",
     std_feature,
 });
@@ -275,12 +282,11 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
             );
         }
 
-        // SAFETY: single-threaded, leaf. The runtime call may reach the
-        // `env.host_*` extern imports; on the raw-extern wire those are
-        // bound live by the host, on the WIT-native wire they resolve to
-        // the env_adapter (currently trapping — see
-        // `crates/wasmcm-runtime-guest/adapters/env_adapter.wat`), so a
-        // runtime engine error here surfaces the trap verbatim.
+        // SAFETY: single-threaded, leaf. Post-ADR-010 Phase 2A the
+        // runtime call reaches `wasmos:host/transport@0.1.0` imports
+        // via `wit_bindgen::generate!` (see `crate::host_imports`);
+        // whatever failure the embedder surfaces from those calls
+        // propagates back through `Error` here.
         unsafe {
             with_state(|state| {
                 match state

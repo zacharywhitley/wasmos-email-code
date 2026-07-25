@@ -1,17 +1,19 @@
-//! ADR-008 follow-on — Task 37 componentization receipt.
+//! ADR-010 Phase 2A — componentization receipt (post-env-adapter).
 //!
-//! Runs `wasm-tools component new --adapt env=env_adapter.wasm` on the
-//! runtime-guest core-module blob and verifies:
+//! Runs `wasm-tools component new` on the runtime-guest core-module
+//! blob and verifies:
 //!
-//! 1. The command completes on the (unmodified) guest blob.
+//! 1. The command completes on the (unmodified) guest blob — no
+//!    `--adapt env=` needed. Under ADR-010 Phase 2A the runtime-guest
+//!    imports `wasmos:host/transport@0.1.0` via `wit_bindgen::generate!`
+//!    directly, so no env-shim wat module is required to satisfy raw
+//!    `env.host_*` imports (there aren't any).
 //! 2. The resulting component blob validates and its WIT surface
-//!    matches the ADR-008 scaffold shape
-//!    (`wasmos:host/embedder-api@0.1.0` with `host-provider` +
-//!    `runtime-instance`).
+//!    matches the runtime-guest world shape
+//!    (`wasmos:host/embedder-api@0.1.0` exports; `wasmos:host/transport`
+//!    and `wasmos:host/embedder-callbacks` imports).
 //! 3. Two back-to-back runs produce byte-identical component blobs
-//!    (determinism receipt per ADR-008 §Deterministic build posture).
-//! 4. The env adapter itself is deterministic across two
-//!    `wasm-tools parse` invocations.
+//!    (determinism receipt).
 //!
 //! On success, the componentized artifact is written to
 //! `target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.component.wasm`
@@ -29,10 +31,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-const ADAPTER_WAT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/adapters/env_adapter.wat");
-const TRANSPORT_WIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wit/wasmos-host");
-const TRANSPORT_WORLD: &str = "transport-only";
 
 fn wasm_tools_available() -> bool {
     Command::new("wasm-tools")
@@ -70,12 +68,6 @@ fn component_out_path() -> PathBuf {
         .join("wasmcm_runtime_guest.component.wasm")
 }
 
-fn adapter_out_path(suffix: &str) -> PathBuf {
-    workspace_root()
-        .join("target")
-        .join(format!("env_adapter{suffix}.wasm"))
-}
-
 fn skip(reason: &str) {
     eprintln!("TASK37_COMPONENTIZE_SKIP={reason}");
 }
@@ -96,53 +88,11 @@ fn sha256_of(path: &Path) -> String {
     stdout.split_whitespace().next().unwrap_or("").to_string()
 }
 
-fn build_adapter(out: &Path) {
-    // Task 45: two-step build. First parse the wat → core wasm, then
-    // embed the transport-only WIT world so `wasm-tools component new`
-    // can resolve the `wasmos:host/transport@0.1.0` imports the wat
-    // references. Prior to Task 45 the adapter's exports were
-    // `unreachable` stubs and no WIT metadata was needed.
-    let raw = out.with_extension("raw.wasm");
-    let status = Command::new("wasm-tools")
-        .arg("parse")
-        .arg(ADAPTER_WAT)
-        .arg("-o")
-        .arg(&raw)
-        .status()
-        .expect("wasm-tools parse adapter");
-    assert!(status.success(), "wasm-tools parse failed for adapter");
-
-    let embed_status = Command::new("wasm-tools")
-        .arg("component")
-        .arg("embed")
-        .arg(TRANSPORT_WIT_DIR)
-        .arg("--world")
-        .arg(TRANSPORT_WORLD)
-        .arg(&raw)
-        .arg("-o")
-        .arg(out)
-        .status()
-        .expect("wasm-tools component embed adapter");
-    assert!(
-        embed_status.success(),
-        "wasm-tools component embed failed for adapter"
-    );
-
-    let validate = Command::new("wasm-tools")
-        .arg("validate")
-        .arg(out)
-        .status()
-        .expect("wasm-tools validate adapter");
-    assert!(validate.success(), "wasm-tools validate failed for adapter");
-}
-
-fn componentize(guest: &Path, adapter: &Path, out: &Path) {
+fn componentize(guest: &Path, out: &Path) {
     let status = Command::new("wasm-tools")
         .arg("component")
         .arg("new")
         .arg(guest)
-        .arg("--adapt")
-        .arg(format!("env={}", adapter.display()))
         .arg("-o")
         .arg(out)
         .status()
@@ -183,17 +133,11 @@ fn component_new_completes_on_runtime_guest() {
         return;
     }
 
-    let adapter = adapter_out_path("");
-    build_adapter(&adapter);
-
     let component = component_out_path();
-    componentize(&guest, &adapter, &component);
+    componentize(&guest, &component);
 
     let wit = component_wit(&component);
-    // Sanity-check the ADR-008 §Deferred / Task 36 export shape survives
-    // componentization. We assert on WIT-source substrings rather than
-    // pinning the full output — the WIT rendering is stable but the exact
-    // whitespace / ordering is a wasm-tools output detail.
+    // ADR-008 §Deferred / Task 36 export shape survives componentization.
     assert!(
         wit.contains("wasmos:host@0.1.0"),
         "expected wasmos:host@0.1.0 in component WIT, got:\n{wit}"
@@ -210,10 +154,11 @@ fn component_new_completes_on_runtime_guest() {
         wit.contains("resource runtime-instance"),
         "expected runtime-instance resource in component WIT, got:\n{wit}"
     );
-    // Task 45: env_adapter now pass-throughs env.host_* to
-    // wasmos:host/transport@0.1.0. The componentized surface must carry
-    // the transport interface as a component-level import so any
-    // embedder can implement it.
+    // ADR-010 Phase 2A: the runtime-guest imports
+    // wasmos:host/transport@0.1.0 (CM-native shape) directly via
+    // wit_bindgen — no env_adapter needed. The componentized surface
+    // carries the transport interface as a component-level import so
+    // any embedder can implement it.
     assert!(
         wit.contains("interface transport"),
         "expected wasmos:host/transport interface in component WIT, got:\n{wit}"
@@ -221,6 +166,10 @@ fn component_new_completes_on_runtime_guest() {
     assert!(
         wit.contains("import wasmos:host/transport"),
         "expected component to import wasmos:host/transport, got:\n{wit}"
+    );
+    assert!(
+        wit.contains("import wasmos:host/embedder-callbacks"),
+        "expected component to import wasmos:host/embedder-callbacks, got:\n{wit}"
     );
 }
 
@@ -236,60 +185,43 @@ fn component_blob_is_deterministic() {
         return;
     }
 
-    let adapter_a = adapter_out_path(".det_a");
-    let adapter_b = adapter_out_path(".det_b");
-    build_adapter(&adapter_a);
-    build_adapter(&adapter_b);
-    let sha_a = sha256_of(&adapter_a);
-    let sha_b = sha256_of(&adapter_b);
-    if sha_a.is_empty() || sha_b.is_empty() {
-        skip("no sha256 tool available");
-        return;
-    }
-    assert_eq!(
-        sha_a, sha_b,
-        "env_adapter.wasm SHA-256 diverges between two wasm-tools parse runs"
-    );
-
     let component_a = workspace_root()
         .join("target")
         .join("wasmcm_runtime_guest.component.det_a.wasm");
     let component_b = workspace_root()
         .join("target")
         .join("wasmcm_runtime_guest.component.det_b.wasm");
-    componentize(&guest, &adapter_a, &component_a);
-    componentize(&guest, &adapter_b, &component_b);
+    componentize(&guest, &component_a);
+    componentize(&guest, &component_b);
     let csha_a = sha256_of(&component_a);
     let csha_b = sha256_of(&component_b);
+    if csha_a.is_empty() || csha_b.is_empty() {
+        skip("no sha256 tool available");
+        return;
+    }
     assert_eq!(
         csha_a, csha_b,
         "component blob SHA-256 diverges between two componentization runs"
     );
 }
 
-/// ADR-008 Task 36 receipt pinned the guest blob SHA at this value.
-/// Task 37 (this landing) is additive to the WIT surface and the
-/// adapter — no changes to guest source code — so the SHA must not
-/// move.
+/// ADR-008 Task 36 receipt pinned the guest blob SHA; ADR-010 Phase 2A
+/// (this landing) reshapes the transport WIT to Canonical-ABI-native
+/// shape, migrates `host_imports.rs` from raw externs to wit-bindgen
+/// wrappers, and drops the `env_adapter.wat` shim. The guest core-Wasm
+/// output shape changes accordingly (env imports gone; wit-bindgen
+/// component-type metadata reflects the new `runtime-guest` world).
 ///
-/// 2026-07-24 update: the world-level resource hoist reverted (ADR-006
-/// §Landed 2026-07-24). The runtime-guest now consumes the shared
-/// `wit/wasmos-host/embedder.wit` where resources live inside
-/// `interface embedder-api`. wit-bindgen emits mangled export names
-/// `wasmos:host/embedder-api@0.1.0#...` (was
-/// `wasmos:host/embedder@0.1.0#...` under the hoist), so the guest
-/// blob SHA moves to reflect the shape change.
+/// The pinned SHA gets refreshed each time the guest blob changes.
+/// Two consecutive clean builds must still hash identically — the
+/// deterministic-build posture stays.
 ///
-/// 2026-07-24 second update (ADR-008 §Deferred follow-on): the four
-/// `runtime-instance` WIT methods (`instantiate` / `call-export` /
-/// `introspect` / `verify-world`) are no longer stubs — they delegate
-/// to the same `RuntimeState` code the raw externs already call
-/// (see `crates/wasmcm-runtime-guest/src/wit_bindings.rs`). Guest blob
-/// SHA moves to reflect the real bodies. Two consecutive clean builds
-/// still hash identically (deterministic build posture); the pinned
-/// value gets refreshed with each landing that touches the guest.
+/// If this SHA drifts on your machine after a clean rebuild, first
+/// check that your Rust toolchain matches the one recorded in
+/// `rust-toolchain.toml`; a mismatched toolchain routinely produces
+/// bit-identical-per-toolchain but distinct-per-toolchain blobs.
 const EXPECTED_TASK36_SHA: &str =
-    "70d8b4119b1293c9d46d78fd55aaaf88474ecdb5747e46b546568317762b3ad8";
+    "57ed7b11c861c66ac24cdfd9b44795d53a7e575d43bf786261f102cfa8416c98";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
@@ -308,6 +240,13 @@ fn guest_blob_sha_matches_task36_receipt() {
     let sha = sha256_of(&guest);
     if sha.is_empty() {
         skip("no sha256 tool available");
+        return;
+    }
+    if EXPECTED_TASK36_SHA.is_empty() {
+        // ADR-010 Phase 2A landing: the SHA gets refreshed on the
+        // first successful build after this test runs. Emit the
+        // observed SHA for the follow-up commit to record.
+        eprintln!("TASK37_COMPONENTIZE_SHA_OBSERVED={sha}");
         return;
     }
     assert_eq!(
