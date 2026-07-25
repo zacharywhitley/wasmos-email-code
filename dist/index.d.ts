@@ -1,3 +1,4 @@
+import { W as WasmosHostHttpRequest, a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
 import { Polyfill } from '@tegmentum/wasi-polyfill/wasip2';
 export { Polyfill } from '@tegmentum/wasi-polyfill/wasip2';
 
@@ -232,27 +233,18 @@ declare class StubKvNamespace {
 declare function makeWorkersStubImports(): Record<string, Record<string, unknown>>;
 declare function makeHostJsImports(): Record<string, Record<string, unknown>>;
 declare function makeTimersImports(): Record<string, unknown>;
+
 /**
- * The shape jco emits on the JS side for the WIT `request` record
- * in `wasmos:host/http`. All fields are required — jco fills defaults
- * on the wasm side before the call arrives here.
+ * Replace the `wasmos:host/http` fetch implementation. Called by
+ * runtime-specific transport modules — `enableHttpForNodeWorker()` in
+ * `./node`, and (future) an equivalent for cross-origin-isolated
+ * browsers. Callers who bypass those helpers and swap directly are
+ * fully responsible for the sync-return contract.
+ *
+ * Idempotent — the last call wins. Pass `undefined` to reset to the
+ * "unsupported" stub.
  */
-interface WasmosHostHttpRequest {
-    readonly method: string;
-    readonly url: string;
-    readonly headers: ReadonlyArray<readonly [string, Uint8Array]>;
-    readonly body: Uint8Array;
-    readonly timeoutNs: bigint;
-}
-/**
- * The shape jco expects back for `response`. `status` is `u16` on
- * the WIT side; keep it as a JS number in [0, 65535].
- */
-interface WasmosHostHttpResponse {
-    readonly status: number;
-    readonly headers: ReadonlyArray<readonly [string, Uint8Array]>;
-    readonly body: Uint8Array;
-}
+declare function setHttpFetchImpl(impl: ((req: WasmosHostHttpRequest) => WasmosHostHttpResponse) | undefined): void;
 declare function makeHttpImports(): Record<string, unknown>;
 
 /**
@@ -429,4 +421,4 @@ declare function buildFreshWasi(interfaces: readonly string[], polyfillOrMode?: 
  */
 declare function camelCaseMembers(iface: Record<string, unknown>): Record<string, unknown>;
 
-export { ACCEPTED_CAPS, type CapGrant, type CapName, Component, ComponentFunc, ComponentInstance, ComponentLinker, type ComponentVal, DEFAULT_WASI_INTERFACES, type DeniedCapPrefix, Engine, type HostJsOptions, type PreRegisteredNestedComponent, Store, type StoreLimits, StubKvNamespace, type WasmosHostHttpRequest, type WasmosHostHttpResponse, buildDefaultPolyfill, buildFreshWasi, buildImportsFromCaps, camelCaseMembers, configureHostJs, isAcceptedCap, makeHostJsImports, makeHttpImports, makeTimersImports, makeWorkersStubImports, unwrapArgs, wrapResults };
+export { ACCEPTED_CAPS, type CapGrant, type CapName, Component, ComponentFunc, ComponentInstance, ComponentLinker, type ComponentVal, DEFAULT_WASI_INTERFACES, type DeniedCapPrefix, Engine, type HostJsOptions, type PreRegisteredNestedComponent, Store, type StoreLimits, StubKvNamespace, WasmosHostHttpRequest, WasmosHostHttpResponse, buildDefaultPolyfill, buildFreshWasi, buildImportsFromCaps, camelCaseMembers, configureHostJs, isAcceptedCap, makeHostJsImports, makeHttpImports, makeTimersImports, makeWorkersStubImports, setHttpFetchImpl, unwrapArgs, wrapResults };

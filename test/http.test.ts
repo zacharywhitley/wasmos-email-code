@@ -1,28 +1,28 @@
 /**
- * wasmos:host/http — synchronous HTTP client (Layer 1, stub in this MVP).
+ * wasmos:host/http — synchronous HTTP client, default (stub) impl.
  *
  * Layer-1 primitive per ADR-0004. adapter-wasm-cm's Layer-2 wasm
- * `HttpGuest` will consume this binding to marshal
- * `wasi:http/outgoing-handler`-shaped calls once we ship a real
- * sync-fetch impl. Until then the impl is an unsupported stub —
- * the wasm→JS boundary is sync but `fetch()` is async everywhere,
- * so a real answer needs a SharedArrayBuffer + worker-proxy pipeline
- * (see the `makeHttpImports` comment in host-js.ts).
+ * `HttpGuest` consumes this binding. The DEFAULT impl throws an
+ * "unsupported" error — every JS backend starts here, and each
+ * backend opts into a real transport if one exists:
  *
- * These tests verify the current stub contract:
+ *   - Node worker: `enableHttpForNodeWorker()` from
+ *     `@tegmentum/wasmos-host-js/node` — see `test/http-node.test.ts`
+ *     for the e2e round trip.
+ *   - Browsers (cross-origin isolated) and Cloudflare Workers: no
+ *     transport today; stay on the stub.
+ *
+ * These tests cover the DEFAULT-stub contract:
  *   - the impl is exposed under the WIT-shaped binding name (`fetch`);
  *   - calling `fetch` throws with a message that contains a sentinel
  *     phrase adapter-wasm-cm pattern-matches into
  *     `error-category::unsupported`;
  *   - the top-level `makeHostJsImports()` mounts it under the
- *     WIT-derived key `wasmos:host/http`.
- *
- * When the real sync-fetch impl lands (worker + SAB + Atomics.wait),
- * these tests become the "unsupported here specifically" cases and
- * new tests exercise the happy path.
+ *     WIT-derived key `wasmos:host/http`;
+ *   - `setHttpFetchImpl` swaps the impl and resets on undefined.
  */
-import { describe, expect, test } from 'vitest'
-import { makeHostJsImports, makeHttpImports } from '../src/host-js.js'
+import { afterEach, describe, expect, test } from 'vitest'
+import { makeHostJsImports, makeHttpImports, setHttpFetchImpl } from '../src/host-js.js'
 
 const SENTINELS = [
   'SharedArrayBuffer',
@@ -71,5 +71,54 @@ describe('wasmos:host/http', () => {
     expect(bundle['wasmos:host/http']).toBeDefined()
     const http = bundle['wasmos:host/http'] as { fetch?: unknown }
     expect(typeof http.fetch).toBe('function')
+  })
+
+  describe('setHttpFetchImpl', () => {
+    afterEach(() => {
+      // Reset to the default stub so other tests aren't affected.
+      setHttpFetchImpl(undefined)
+    })
+
+    test('swaps the impl the makeHttpImports closure calls', () => {
+      const stub = () => ({
+        status: 200,
+        headers: [] as [string, Uint8Array][],
+        body: new Uint8Array([1, 2, 3]),
+      })
+      setHttpFetchImpl(stub)
+      const { fetch } = makeHttpImports() as {
+        fetch: (req: unknown) => { status: number; body: Uint8Array }
+      }
+      const out = fetch({
+        method: 'GET',
+        url: 'https://example.com',
+        headers: [],
+        body: new Uint8Array(),
+        timeoutNs: 0n,
+      })
+      expect(out.status).toBe(200)
+      expect(Array.from(out.body)).toEqual([1, 2, 3])
+    })
+
+    test('undefined resets to the default unsupported stub', () => {
+      setHttpFetchImpl(() => ({
+        status: 204,
+        headers: [] as [string, Uint8Array][],
+        body: new Uint8Array(),
+      }))
+      setHttpFetchImpl(undefined)
+      const { fetch } = makeHttpImports() as {
+        fetch: (req: unknown) => unknown
+      }
+      expect(() =>
+        fetch({
+          method: 'GET',
+          url: 'https://example.com',
+          headers: [],
+          body: new Uint8Array(),
+          timeoutNs: 0n,
+        }),
+      ).toThrow(/unsupported/)
+    })
   })
 })

@@ -552,42 +552,59 @@ export function makeTimersImports(): Record<string, unknown> {
 //   - Cloudflare Workers:       unsupported (no SAB, `fetch()`
 //                               async-only; needs an outer proxy).
 
-/**
- * The shape jco emits on the JS side for the WIT `request` record
- * in `wasmos:host/http`. All fields are required — jco fills defaults
- * on the wasm side before the call arrives here.
- */
-export interface WasmosHostHttpRequest {
-  readonly method: string
-  readonly url: string
-  readonly headers: ReadonlyArray<readonly [string, Uint8Array]>
-  readonly body: Uint8Array
-  readonly timeoutNs: bigint
-}
+// Re-export the shared HTTP types so existing consumers keep importing
+// them from `host-js.ts` unchanged. The canonical definitions live in
+// `http-types.ts` so the runtime-agnostic protocol module can consume
+// them without pulling in this file's transport wiring.
+export type { WasmosHostHttpRequest, WasmosHostHttpResponse } from './http-types.js'
+import type { WasmosHostHttpRequest, WasmosHostHttpResponse } from './http-types.js'
 
 /**
- * The shape jco expects back for `response`. `status` is `u16` on
- * the WIT side; keep it as a JS number in [0, 65535].
+ * Default `fetch` — reports the capability as unsupported. Kept as
+ * the module's initial impl so callers who never opt into a real
+ * transport (browsers today; Cloudflare Workers indefinitely) get a
+ * clear diagnostic classified as `error-category::unsupported` on the
+ * adapter side.
+ *
+ * Sentinel phrases the adapter classifies as unsupported:
+ * `SharedArrayBuffer`, `unsupported`, `fetch`, `http`, `cannot block`.
  */
-export interface WasmosHostHttpResponse {
-  readonly status: number
-  readonly headers: ReadonlyArray<readonly [string, Uint8Array]>
-  readonly body: Uint8Array
-}
-
-/**
- * Stub `fetch` that always reports the capability as unsupported.
- * adapter-wasm-cm's Layer-2 error mapper sees the sentinel phrases
- * below and lifts the throw to `error-category::unsupported`,
- * matching the timers-on-non-SAB behavior exactly.
- */
-function httpFetch(_req: WasmosHostHttpRequest): WasmosHostHttpResponse {
+function httpFetchUnsupported(_req: WasmosHostHttpRequest): WasmosHostHttpResponse {
   throw new Error(
-    'wasmos:host/http: sync fetch unsupported — the wasm→JS boundary is sync ' +
+    'wasmos:host/http: sync fetch unsupported here — the wasm→JS boundary is sync ' +
       'but `fetch()` is async, so bridging requires a SharedArrayBuffer + ' +
-      'worker-proxy pipeline (ADR-0004 Layer-1 follow-up). Not implemented ' +
-      'yet on any JS backend (Node / browser / Cloudflare Workers).',
+      'worker-proxy pipeline. On Node, opt into the real impl from a worker ' +
+      "via `enableHttpForNodeWorker()` in `@tegmentum/wasmos-host-js/node` " +
+      '(and install `runHttpNodeMainHandler(worker)` on the parent). ' +
+      'Browsers and Cloudflare Workers stay on this stub for now.',
   )
+}
+
+// Indirection so external transport modules (http-node.ts today) can
+// swap the impl in after the WIT bindings have been assembled. The
+// closure captured by `makeHttpImports` reads _httpFetchImpl fresh on
+// each call rather than snapshotting the reference.
+let _httpFetchImpl: (req: WasmosHostHttpRequest) => WasmosHostHttpResponse =
+  httpFetchUnsupported
+
+/**
+ * Replace the `wasmos:host/http` fetch implementation. Called by
+ * runtime-specific transport modules — `enableHttpForNodeWorker()` in
+ * `./node`, and (future) an equivalent for cross-origin-isolated
+ * browsers. Callers who bypass those helpers and swap directly are
+ * fully responsible for the sync-return contract.
+ *
+ * Idempotent — the last call wins. Pass `undefined` to reset to the
+ * "unsupported" stub.
+ */
+export function setHttpFetchImpl(
+  impl: ((req: WasmosHostHttpRequest) => WasmosHostHttpResponse) | undefined,
+): void {
+  _httpFetchImpl = impl ?? httpFetchUnsupported
+}
+
+function httpFetch(req: WasmosHostHttpRequest): WasmosHostHttpResponse {
+  return _httpFetchImpl(req)
 }
 
 export function makeHttpImports(): Record<string, unknown> {
