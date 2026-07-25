@@ -262,11 +262,17 @@ fn sandwich_sketch() {
     //     when ADR-010 Phase 2B wired real host bodies for all 40
     //     memory-touching primitives.
     //   * ADR-010 Phase 2B's own dispatch-stub arm
-    //     (`PHASE2B_HOST_FUNC_DISPATCH_STUB`) fires when a guest wasm
-    //     function invokes a host-synth `wasmtime::Func` produced by
-    //     `host_create_host_func`. Wiring that Func's callback body to
-    //     re-enter the componentized runtime-guest's core-level
-    //     `wasmcm_dispatch_host_func` export is a Phase-2C follow-up.
+    //     (`PHASE2B_HOST_FUNC_DISPATCH_STUB` / renamed to
+    //     `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP` in Task 51)
+    //     fires when a guest wasm function invokes a host-synth
+    //     `wasmtime::Func` produced by `host_create_host_func`. The
+    //     legacy tag is preserved as a substring for the matcher below.
+    //     Reaching the guest's core-level `wasmcm_dispatch_host_func`
+    //     from the outer componentized instance needs a wasmtime API
+    //     addition (`component::Instance::get_core_export`) that does
+    //     not exist on 47.0.2 — see hosts/rust-cm/src/embedder.rs
+    //     §"wasmtime API gap for host-func dispatch back" for the
+    //     three unblock paths.
     //
     // Both retired arms stay wired as fallback matchers so a future
     // regression that reintroduces the older stub message is caught by

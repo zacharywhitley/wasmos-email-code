@@ -388,22 +388,68 @@ impl HasData for HostStateData {
 //
 // # Known Phase 2B holdouts
 //
-// * `host_instantiate_with_imports` **rejects non-empty imports frames**
-//   with `HOST_ERR_UNSUPPORTED`. The current guest-side wire encodes the
-//   frame with 32-byte rows that embed raw `u32` pointers into the guest's
-//   own dispatch scratch (see `crates/wasmcm-runtime-guest/src/host_engine.rs`
-//   §"Wall 8"). Under CM those pointer values arrive on the host as opaque
-//   integers pointing into an unreachable address space; deserialising them
-//   requires either (a) reshaping the frame to inline the strings, or
-//   (b) round-tripping the whole frame through a separate `list<u8>` per
-//   row. The Phase-2C follow-up owns that reshape. Empty-imports use the
-//   fast path via `host_instantiate` and works today.
-// * `host_create_host_func` returns `HOST_ERR_UNSUPPORTED`. Building a
-//   `wasmtime::Func` that dispatches back into the guest closure keyed by
-//   `callback_id` requires wiring a bidirectional dispatcher — this is
-//   the same shape as `hosts/rust-cm/src/lib.rs`'s `build_dispatch_callback`
-//   but keyed on the runtime-guest's own callback table rather than a
-//   registered `GuestDispatch`. Not on the sandwich path; deferred.
+// * `host_instantiate_with_imports` reads only the `kind` and `handle_raw`
+//   fields of each 32-byte row and assumes the guest packs rows in the
+//   same order the module declares imports. The `mod_ptr` / `name_ptr`
+//   fields point into the guest's own dispatch scratch (see
+//   `crates/wasmcm-runtime-guest/src/host_engine.rs` §"Wall 8"). Under
+//   CM those pointer values arrive on the host as opaque integers pointing
+//   into an unreachable address space; deserialising the strings requires
+//   either (a) reshaping the frame to inline the strings, or (b)
+//   round-tripping the whole frame through a separate `list<u8>` per row.
+//   The Phase-2C follow-up owns that reshape. Empty-imports use the fast
+//   path via `host_instantiate` and works today.
+// * `host_create_host_func` builds a real `wasmtime::Func` handle but the
+//   callback body traps with `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP`.
+//   Routing an inner-core-instance invocation of the synthesised func back
+//   through the componentized runtime-guest's core-level
+//   `wasmcm_dispatch_host_func` export requires calling into a core export
+//   of a component's internal core instance — a capability the
+//   `wasmtime::component::Instance` public API does not expose on 47.0.2
+//   (see §"wasmtime API gap for host-func dispatch back" below). The
+//   Java lane (adapters/endive) reaches this export because it consumes
+//   the *core* `wasmcm_runtime_guest.wasm` blob through Chicory and
+//   implements the WIT imports by hand; the CM lane consumes the
+//   componentized `.component.wasm` blob and hits the wasmtime ceiling.
+//
+// # wasmtime API gap for host-func dispatch back
+//
+// The wasm-tools componentization of `wasmcm_runtime_guest.wasm` keeps
+// `wasmcm_dispatch_host_func` as a core export of the internal `$main`
+// core module (verified via `wasm-tools print
+// dist/wasmcm_runtime_guest.component.wasm | grep wasmcm_dispatch_host_func`),
+// but the outer component does NOT lift it to the WIT world level
+// (the `wasmos:host/embedder` world exports only `embedder-api`). The
+// current wasmtime `component::Instance` public API surface
+// (`get_func` / `get_module` / `get_resource` / `get_export`) reaches
+// only exports declared at the component level; there is no
+// `get_core_export(&mut store, "wasmcm_dispatch_host_func")` sibling on
+// `wasmtime::component::Instance` in 47.0.2. The internal
+// `ComponentInstance::instances[]` vector holds the core instances but
+// is not accessible from any public path.
+//
+// Landing the strong sandwich assertion arms (`elapsed > 0` +
+// `clock_monotonic_calls >= 1`) needs one of:
+//
+//   1. **wasmtime**: an unstable-gated
+//      `wasmtime::component::Instance::get_core_export(&mut store,
+//      component_instance_idx: usize, name: &str) -> Option<wasmtime::Extern>`
+//      that reaches into `ComponentInstance::instances[...]` and hands
+//      out the core `Extern`. Then the callback body below could
+//      `.into_func()` and drive it.
+//   2. **WIT**: add a `dispatch-host-func` operation on
+//      `embedder-api::runtime-instance` (WIT-native surface for the
+//      same dispatch), and have the guest lift its
+//      `wasmcm_dispatch_host_func` implementation through it. Guarded by
+//      ADR-011 or a follow-on; touches `wit/wasmos-host/embedder.wit`.
+//   3. **Componentization tooling**: teach `wasm-tools component new`
+//      (or a wit-bindgen alias) to lift `wasmcm_dispatch_host_func`
+//      into the component's exports even though it's not in the WIT
+//      world — the wasmtime `component::Instance::get_func` would then
+//      find it. Also structurally a WIT/tooling change.
+//
+// Until one of those lands, the callback body below traps with a clear
+// marker so the sandwich receipt records the actual ceiling.
 
 /// Bitmask advertised by [`WasmosHostTransport::host_engine_capabilities`].
 ///
@@ -1062,21 +1108,40 @@ impl transport_bindings::wasmos::host::transport::Host for HostState {
         let func_ty = wasmtime::FuncType::new(&self.inner_engine, params, results);
 
         // Phase 2B: the wasmtime::Func mints successfully so the guest
-        // can build its imports frame, but its callback body TRAPs on
-        // invocation with a clear marker. Wiring the callback body to
-        // route back through the componentized runtime-guest's
-        // `wasmcm_dispatch_host_func` (a core export the componentization
-        // does not surface at the WIT level) is a Phase-2C follow-up.
+        // can build its imports frame. The callback body then needs to
+        // route back through the componentized runtime-guest's core-level
+        // `wasmcm_dispatch_host_func` export — but wasmtime 47.0.2's
+        // `component::Instance` public API does not expose core exports
+        // of an internal core instance (see the module header §"wasmtime
+        // API gap for host-func dispatch back"). The callback traps
+        // with a marker sentinel the sandwich test greps for.
+        //
+        // The callback captures `cb_id` for the trap-message receipt;
+        // when wasmtime grows a `get_core_export`-style API this closure
+        // is where the real dispatch goes: pack `_args` into a value
+        // frame, alloc guest-scratch buffers via the guest's `wasmcm_alloc`
+        // core export, call `wasmcm_dispatch_host_func(cb_id, args_ptr,
+        // args_len, out_ptr_slot, out_len_slot, err_ptr)`, decode the
+        // returned frame back into `_results`, `wasmcm_free` the scratch.
+        // Pattern parity: adapters/endive/…/WasmcmRuntimeGuestLoader.java
+        // §buildHostFuncTrampoline (Task 50 landing).
         let cb_id = callback_id;
         let func = wasmtime::Func::new(
             self.inner_store.as_context_mut(),
             func_ty,
             move |_caller, _args, _results| {
                 Err(wasmtime::Error::msg(format!(
-                    "PHASE2B_HOST_FUNC_DISPATCH_STUB callback_id={cb_id}: routing wasmtime \
-                     invocation through the componentized runtime-guest's \
-                     wasmcm_dispatch_host_func is a Phase-2C follow-up. See \
-                     hosts/rust-cm/src/embedder.rs §\"Known Phase 2B holdouts\"."
+                    "PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP callback_id={cb_id}: \
+                     the componentized runtime-guest exports \
+                     wasmcm_dispatch_host_func from its internal core module \
+                     but wasmtime::component::Instance (47.0.2) exposes no \
+                     public API to reach core exports of an internal core \
+                     instance. Legacy tag PHASE2B_HOST_FUNC_DISPATCH_STUB \
+                     preserved verbatim for the sandwich receipt matcher. \
+                     See hosts/rust-cm/src/embedder.rs §\"wasmtime API gap \
+                     for host-func dispatch back\" for the three unblock \
+                     paths (wasmtime API, WIT surface, or componentization \
+                     tooling)."
                 )))
             },
         );
