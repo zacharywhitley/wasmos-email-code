@@ -61,8 +61,14 @@ pub use bindings::fortunecookie::types::types::{
     Attribute, AttributeValue, Attributes, Severity,
 };
 pub use bindings::exports::fortunecookie::core::verify::Decision;
+pub use bindings::fortunecookie::authorization::grants::{Constraint, InterfaceId};
 pub use bindings::fortunecookie::core::types::DenyReason;
 pub use bindings::FcOpaBridge;
+
+// Shorthand re-imports so this module's Host impls and fixture
+// conversion helpers don't have to repeat the deep bindgen paths.
+use bindings::fortunecookie::authorization::grants as wit_grants;
+use bindings::fortunecookie::evidence::signatures as wit_signatures;
 
 /// Default relative path from this crate's manifest dir to the
 /// pre-built fc-opa-bridge wasm. Callers who build to a
@@ -143,20 +149,42 @@ impl CtxState {
 }
 
 /// Host state the test harness threads through the wasmtime store.
-/// Owns a `ResourceTable` and a slot for the single ctx resource
-/// this harness allocates per `verify` call — the ctx state lives
-/// inside the table, keyed by the returned [`Resource<CtxState>`].
+/// Owns a `ResourceTable` for the single ctx resource this harness
+/// allocates per `verify` call plus two vectors of fixtures the
+/// widened `fortunecookie:evidence/signatures` and
+/// `fortunecookie:authorization/grants` host imports read from.
 ///
 /// The bindgen `with:` mapping named `CtxState` as the host type
 /// for the ctx resource, so `HostCtx` methods below receive
 /// `Resource<CtxState>` handles the table resolves.
+///
+/// Tests that only need the ctx-carried scenarios call
+/// [`Harness::verify`] which supplies a default (empty-vector)
+/// `HostState`; tests that need to exercise the widening-witness
+/// allow rules (`count(input.grants) > 0` /
+/// `count(input.signatures) > 0`) populate the vectors and call
+/// [`Harness::verify_with_host`].
 pub struct HostState {
     table: ResourceTable,
+    /// Signature-table fixtures. Position in the vector IS the
+    /// `SignatureId.index` the guest sees — `signatures.list()`
+    /// returns `0..signatures.len()` in order, and
+    /// `signatures.info(id)` / `is-trusted(id)` / `is-verified(id)`
+    /// index into this vector.
+    pub signatures: Vec<SignatureFixture>,
+    /// Effective-grant fixtures. `grants.list()` returns them in
+    /// insertion order; `grants.grant_for(iface)` returns the first
+    /// entry whose canonical interface id matches.
+    pub grants: Vec<EffectiveGrantFixture>,
 }
 
 impl HostState {
     pub fn new() -> Self {
-        Self { table: ResourceTable::new() }
+        Self {
+            table: ResourceTable::new(),
+            signatures: Vec::new(),
+            grants: Vec::new(),
+        }
     }
 }
 
@@ -164,6 +192,74 @@ impl Default for HostState {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Fixture staged on [`HostState::signatures`] to model one entry in
+/// the artifact's signature table. The fc-opa-bridge guest reads it
+/// back through the widened `fortunecookie:evidence/signatures`
+/// interface as it builds `input.signatures[]` in `project_signatures`.
+///
+/// Only the four accessors the bridge actually calls are modelled —
+/// `info(id)`, `is-trusted(id)`, and `is-verified(id)`. The other WIT
+/// accessors (`get-signature`, `get-protected-header`, `get-evidence`,
+/// …) stay `unreachable!()` in the Host impl because the reference
+/// policy never reaches them.
+#[derive(Debug, Clone)]
+pub struct SignatureFixture {
+    /// FC-0003 principal in text form (e.g. `"did:web:issuer.example"`
+    /// or `"opaque:test"`). Surfaced verbatim through
+    /// `signatures.info(id).signer`.
+    pub signer: String,
+    /// COSE algorithm name (e.g. `"EdDSA"`, `"ES256"`). Surfaced
+    /// verbatim through `signatures.info(id).algorithm`.
+    pub algorithm: String,
+    /// Key identifier from the protected header. Wrapped in
+    /// `Some(...)` when the fixture becomes a `SignatureInfo`.
+    pub kid: Vec<u8>,
+    /// POSIX issued-at time. Wrapped in `Some(...)` when the
+    /// fixture becomes a `SignatureInfo`.
+    pub issued_at: i64,
+    /// Answer to `signatures.is-trusted(id)` — whether the signer
+    /// matched the verifier's trust list per FC-0006 Stage 1.
+    pub trusted: bool,
+    /// Answer to `signatures.is-verified(id)` — whether the entry
+    /// cryptographically verified. Always a subset of `trusted`;
+    /// tests may set `verified=true` only when `trusted=true`.
+    pub verified: bool,
+}
+
+/// Fixture staged on [`HostState::grants`] to model one effective
+/// grant. The fc-opa-bridge guest reads it back through
+/// `fortunecookie:authorization/grants.list()` (and
+/// `grant-for(iface)` by interface identity) as it builds
+/// `input.grants[]` in `project_grants`.
+///
+/// The bridge's projection reads `interface`, `resource`,
+/// `operations`, `constraints`, and `expires_at`. The nested WIT
+/// `provenance` record is not projected, so the fixture omits it and
+/// the Host impl synthesises a zero-valued placeholder when lifting
+/// the fixture into the WIT `EffectiveGrant` the linker returns.
+#[derive(Debug, Clone)]
+pub struct EffectiveGrantFixture {
+    /// Canonical WIT identity of the granted interface. Surfaced
+    /// through `grants.list()[i].interface`; the bridge renders it as
+    /// `namespace:package/interface@version` for `input.grants[i].
+    /// interface`.
+    pub interface: InterfaceId,
+    /// Resource scope, if any (broker-specific opaque string).
+    /// Surfaced through `grants.list()[i].resource`.
+    pub resource: Option<String>,
+    /// Granted operation names. Surfaced through
+    /// `grants.list()[i].operations`.
+    pub operations: Vec<String>,
+    /// Typed key/value constraints attached to the grant.
+    /// Surfaced through `grants.list()[i].constraints`; each
+    /// [`Constraint`] variant lifts into the matching FC-0028
+    /// `{kind, key, value}` JSON shape.
+    pub constraints: Vec<Constraint>,
+    /// Optional POSIX expiry. Surfaced through
+    /// `grants.list()[i].expires_at`.
+    pub expires_at: Option<i64>,
 }
 
 // ─── Host import implementations ────────────────────────────────────────────
@@ -182,36 +278,49 @@ impl bindings::fortunecookie::types::types::Host for HostState {}
 impl bindings::fortunecookie::types::context::Host for HostState {}
 
 // FC-0028 §Input projection widening added evidence/authorization/
-// broker imports to the bridge's world. The test double returns
-// empty lists so the deny-by-default and allow-via-metadata
-// scenarios still exercise the intended policy branches. Any test
-// that wants to prove the widening-witness allow rules (`count(
-// input.grants) > 0` / `count(input.signatures) > 0`) would need a
-// richer double — deferred; the current three scenarios cover the
-// mechanics without needing populated evidence.
-impl bindings::fortunecookie::evidence::signatures::Host for HostState {
-    fn list(
-        &mut self,
-    ) -> wasmtime::Result<Vec<bindings::fortunecookie::evidence::signatures::SignatureId>> {
-        Ok(vec![])
+// broker imports to the bridge's world. The signatures and grants
+// impls below source their return values from `HostState::signatures`
+// and `HostState::grants` — empty by default (so the deny-by-default
+// and allow-via-metadata scenarios keep exercising the branches they
+// used to) and populated by tests that want to prove the
+// widening-witness allow rules (`count(input.grants) > 0` /
+// `count(input.signatures) > 0`). The remaining accessors the bridge
+// policy never reads stay `unreachable!()` so a future regression that
+// starts calling them surfaces loudly.
+impl wit_signatures::Host for HostState {
+    fn list(&mut self) -> wasmtime::Result<Vec<wit_signatures::SignatureId>> {
+        Ok((0..self.signatures.len() as u32)
+            .map(|index| wit_signatures::SignatureId { index })
+            .collect())
     }
     fn info(
         &mut self,
-        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
-    ) -> wasmtime::Result<bindings::fortunecookie::evidence::signatures::SignatureInfo> {
-        unreachable!("test double returns empty list from signatures::list; info is unreachable")
+        id: wit_signatures::SignatureId,
+    ) -> wasmtime::Result<wit_signatures::SignatureInfo> {
+        let f = &self.signatures[id.index as usize];
+        Ok(wit_signatures::SignatureInfo {
+            signer: f.signer.clone(),
+            algorithm: f.algorithm.clone(),
+            kid: Some(f.kid.clone()),
+            issued_at: Some(f.issued_at),
+        })
     }
     fn get_signature(
         &mut self,
-        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
+        _id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<u8>> {
-        unreachable!("test double: no signatures registered")
+        unreachable!(
+            "test double: bridge does not call signatures::get-signature; \
+             SignatureFixture omits raw signature bytes"
+        )
     }
     fn get_protected_header(
         &mut self,
-        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
+        _id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<Vec<u8>> {
-        unreachable!("test double: no signatures registered")
+        unreachable!(
+            "test double: bridge does not call signatures::get-protected-header"
+        )
     }
     fn get_signed_payload(&mut self) -> wasmtime::Result<Vec<u8>> {
         Ok(vec![])
@@ -221,40 +330,72 @@ impl bindings::fortunecookie::evidence::signatures::Host for HostState {
     }
     fn get_evidence(
         &mut self,
-        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
-    ) -> wasmtime::Result<Vec<bindings::fortunecookie::evidence::signatures::EvidenceEntry>> {
-        unreachable!("test double: no signatures registered")
+        _id: wit_signatures::SignatureId,
+    ) -> wasmtime::Result<Vec<wit_signatures::EvidenceEntry>> {
+        unreachable!(
+            "test double: bridge does not call signatures::get-evidence"
+        )
     }
     fn get_external_aad(&mut self) -> wasmtime::Result<Vec<u8>> {
         Ok(vec![])
     }
     fn is_trusted(
         &mut self,
-        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
+        id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<bool> {
-        unreachable!("test double: no signatures registered")
+        Ok(self.signatures[id.index as usize].trusted)
     }
     fn is_verified(
         &mut self,
-        _id: bindings::fortunecookie::evidence::signatures::SignatureId,
+        id: wit_signatures::SignatureId,
     ) -> wasmtime::Result<bool> {
-        unreachable!("test double: no signatures registered")
+        Ok(self.signatures[id.index as usize].verified)
     }
 }
 
-impl bindings::fortunecookie::authorization::grants::Host for HostState {
-    fn list(
-        &mut self,
-    ) -> wasmtime::Result<Vec<bindings::fortunecookie::authorization::grants::EffectiveGrant>> {
-        Ok(vec![])
+impl wit_grants::Host for HostState {
+    fn list(&mut self) -> wasmtime::Result<Vec<wit_grants::EffectiveGrant>> {
+        Ok(self.grants.iter().map(fixture_to_effective_grant).collect())
     }
     fn grant_for(
         &mut self,
-        _iface: bindings::fortunecookie::authorization::grants::InterfaceId,
-    ) -> wasmtime::Result<Option<bindings::fortunecookie::authorization::grants::EffectiveGrant>>
-    {
-        Ok(None)
+        iface: wit_grants::InterfaceId,
+    ) -> wasmtime::Result<Option<wit_grants::EffectiveGrant>> {
+        Ok(self
+            .grants
+            .iter()
+            .find(|g| interface_id_eq(&g.interface, &iface))
+            .map(fixture_to_effective_grant))
     }
+}
+
+/// Lift an [`EffectiveGrantFixture`] into the WIT `EffectiveGrant` the
+/// linker returns to the guest. Synthesises a zero-valued
+/// `GrantProvenance` — the bridge's `project_grants` never reads the
+/// nested `provenance` record, so a placeholder is sufficient for the
+/// widening-witness scenarios and keeps `EffectiveGrantFixture` free
+/// of test-irrelevant provenance boilerplate.
+fn fixture_to_effective_grant(f: &EffectiveGrantFixture) -> wit_grants::EffectiveGrant {
+    wit_grants::EffectiveGrant {
+        interface: f.interface.clone(),
+        resource: f.resource.clone(),
+        operations: f.operations.clone(),
+        constraints: f.constraints.clone(),
+        expires_at: f.expires_at,
+        provenance: wit_grants::GrantProvenance {
+            cookie_id: Vec::new(),
+            signers: Vec::new(),
+            delegation_chain: None,
+            issued_at: 0,
+        },
+    }
+}
+
+fn interface_id_eq(a: &InterfaceId, b: &InterfaceId) -> bool {
+    a.namespace == b.namespace
+        && a.package == b.package
+        && a.interface == b.interface
+        && a.version == b.version
 }
 
 impl bindings::fortunecookie::broker::registry::Host for HostState {
@@ -391,10 +532,20 @@ impl Harness {
         Self { engine, component, linker }
     }
 
-    /// Instantiate + invoke `verify` with the given ctx state.
-    /// Returns the guest's `Decision`.
+    /// Instantiate + invoke `verify` with the given ctx state and a
+    /// default (empty-vector) [`HostState`]. Returns the guest's
+    /// `Decision`. Use this for scenarios that only exercise ctx-
+    /// carried inputs (attributes, delegation chain).
     pub fn verify(&self, ctx: CtxState) -> Decision {
-        let mut host = HostState::new();
+        self.verify_with_host(ctx, HostState::new())
+    }
+
+    /// Instantiate + invoke `verify` with the given ctx state and an
+    /// explicit [`HostState`] the test has pre-populated with
+    /// signature / grant fixtures. Use this for the widening-witness
+    /// scenarios (`count(input.signatures) > 0` /
+    /// `count(input.grants) > 0`).
+    pub fn verify_with_host(&self, ctx: CtxState, mut host: HostState) -> Decision {
         let ctx_handle: Resource<CtxState> =
             host.table.push(ctx).expect("push ctx into resource table");
 

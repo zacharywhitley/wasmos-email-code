@@ -9,7 +9,10 @@
 //! [`CtxState`] that satisfies (or does not) that predicate and
 //! asserts the mapped decision per FC-0028 §Output mapping.
 
-use fc_opa_bridge_tests::{AttributeValue, CtxState, Decision, Harness};
+use fc_opa_bridge_tests::{
+    AttributeValue, CtxState, Decision, EffectiveGrantFixture, Harness, HostState,
+    InterfaceId, SignatureFixture,
+};
 
 #[test]
 fn allow_when_ctx_carries_test_allow_true() {
@@ -107,6 +110,84 @@ fn allow_when_ctx_carries_non_empty_delegation_chain() {
         Decision::Allow => {}
         Decision::Deny(reason) => panic!(
             "expected Allow via chain-widening witness, got Deny: code={} message={}",
+            reason.code, reason.message,
+        ),
+        Decision::Abstain => panic!("expected Allow, got Abstain"),
+        Decision::Challenge(_) => panic!("expected Allow, got Challenge"),
+    }
+}
+
+#[test]
+fn allow_when_signatures_list_non_empty() {
+    // Widening witness for the FC-0028 signatures[] projection: with
+    // one fixture signature staged on `HostState::signatures`, the
+    // bridge must project it into `input.signatures[]` and the
+    // policy's `count(input.signatures) > 0` rule must fire. If the
+    // projection ever regresses to the pre-widening empty array
+    // (or if the guest stops calling `signatures.list()`), this test
+    // returns Deny — the failure mode is loud.
+    let harness = Harness::from_default_path();
+
+    let ctx = CtxState::new();
+    let mut host = HostState::new();
+    // Minimum fixture the widening witness needs: one entry with any
+    // signer / algorithm. `trusted` and `verified` are set to `true`
+    // so the fixture is also usable by future tests that predicate on
+    // trust; the count-based rule the witness exercises ignores them.
+    host.signatures.push(SignatureFixture {
+        signer: "did:web:issuer.example".to_string(),
+        algorithm: "EdDSA".to_string(),
+        kid: Vec::new(),
+        issued_at: 0,
+        trusted: true,
+        verified: true,
+    });
+
+    match harness.verify_with_host(ctx, host) {
+        Decision::Allow => {}
+        Decision::Deny(reason) => panic!(
+            "expected Allow via signatures-widening witness, got Deny: code={} message={}",
+            reason.code, reason.message,
+        ),
+        Decision::Abstain => panic!("expected Allow, got Abstain"),
+        Decision::Challenge(_) => panic!("expected Allow, got Challenge"),
+    }
+}
+
+#[test]
+fn allow_when_grants_list_non_empty() {
+    // Widening witness for the FC-0028 grants[] projection: with one
+    // fixture grant staged on `HostState::grants`, the bridge must
+    // project it into `input.grants[]` and the policy's
+    // `count(input.grants) > 0` rule must fire. If the projection
+    // ever regresses to the pre-widening empty array (or the guest
+    // stops calling `grants.list()`), this test returns Deny — the
+    // failure mode is loud.
+    let harness = Harness::from_default_path();
+
+    let ctx = CtxState::new();
+    let mut host = HostState::new();
+    // Minimum fixture the widening witness needs: any interface, no
+    // operations, no constraints, no resource, no expiry. The count-
+    // based rule the witness exercises ignores every field except the
+    // list's length.
+    host.grants.push(EffectiveGrantFixture {
+        interface: InterfaceId {
+            namespace: "wasi".to_string(),
+            package: "filesystem".to_string(),
+            interface: "types".to_string(),
+            version: "0.2.3".to_string(),
+        },
+        resource: None,
+        operations: Vec::new(),
+        constraints: Vec::new(),
+        expires_at: None,
+    });
+
+    match harness.verify_with_host(ctx, host) {
+        Decision::Allow => {}
+        Decision::Deny(reason) => panic!(
+            "expected Allow via grants-widening witness, got Deny: code={} message={}",
             reason.code, reason.message,
         ),
         Decision::Abstain => panic!("expected Allow, got Abstain"),
