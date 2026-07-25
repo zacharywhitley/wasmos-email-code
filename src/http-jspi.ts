@@ -4,36 +4,31 @@
  * Sibling to the SAB transports (`http-node.ts`, `http-browser.ts`).
  * Where SAB spans two threads plus a shared buffer to bridge sync
  * wasm → async fetch, JSPI does it on a single thread by letting the
- * wasm call itself suspend on an async JS return. jco's `--async-mode
- * jspi --async-imports 'wasmos:host/http@0.1.0#fetch'` handles the
- * wrapping (`WebAssembly.Suspending`) at transpile time; this module
- * only provides the ordinary async function that gets wrapped.
+ * wasm call itself suspend on an async JS return. The bindings the
+ * wasm side is instantiated through come from our own
+ * [wit-js-bindgen](https://github.com/tegmentum/wit-js-bindgen)
+ * (NOT jco), and per wit-js-bindgen's design the JSPI scheduler is
+ * caller-supplied — this module exposes the ordinary async function
+ * the caller wraps in `new WebAssembly.Suspending(...)` before
+ * plugging into the imports bag.
  *
- * See `wasmos/docs/http-on-cf-workers.md` §3 for upstream state,
- * failure modes, and the jco/workerd version pins that make this the
+ * See `wasmos/docs/http-on-cf-workers.md` §3 for upstream JSPI state,
+ * failure modes, and the workerd version pins that make this the
  * recommended path on Cloudflare Workers. On engines without JSPI,
  * fall back to the SAB transports.
  *
  * ## Contract
  *
- * Two build-time prerequisites on the *guest* side (see
- * `docs/http-on-cf-workers.md` §3.3):
+ * Two prerequisites on the *guest* side (see `README.md` §
+ * "wasmos:host/http — transport options" for the full recipe):
  *
- *   1. Transpile the composed component with:
- *        jco transpile <composed>.wasm \
- *          --instantiation async \
- *          --import-bindings hybrid \
- *          --async-mode jspi \
- *          --async-imports 'wasmos:host/http@0.1.0#fetch' \
- *          --async-exports '<the-export-to-promise-wrap>'
- *   2. Wire the import bundle assembled here into the transpiled
- *      instantiate call.
- *
- * At runtime, all the JS side does is:
- *
- *   import { enableHttpForJspi } from '@tegmentum/wasmos-host-js/jspi'
- *   const imports = { ...outerWasi, ...enableHttpForJspi() }
- *   await composedInstantiate(getCoreModule, imports)
+ *   1. Generate consumer bindings for the guest world with:
+ *        wit-js-bindgen <wit-path> --world <name> --role consumer --out <dir>
+ *   2. Wire the import bundle assembled here into the generated
+ *      `instantiate(module, imports)` call, remapping the unversioned
+ *      keys this module emits to the versioned keys wit-js-bindgen
+ *      expects (`wasmos:host/http@0.1.0` etc.) and wrapping the
+ *      `fetch` async function in `new WebAssembly.Suspending(...)`.
  *
  * `enableHttpForJspi({ fetch, rejectRequest, bufferBytes })` accepts
  * the same options shape as the SAB transports so callers can swap
@@ -44,8 +39,9 @@
  * ## Not covered
  *
  *  - Streaming request or response bodies. Matches the SAB transports:
- *    WIT `request`/`response` are `list<u8>` today. See jco#1601 for
- *    the async-import-with-stream-param fix (already landed upstream).
+ *    WIT `request`/`response` are `list<u8>` today. Streaming lives on
+ *    the `wasmos:host/http-streaming` sibling interface, which
+ *    wit-js-bindgen emits with an async dispatcher.
  */
 
 import {
@@ -92,15 +88,16 @@ export interface HttpJspiOptions {
 }
 
 /**
- * Build the async `fetch` impl that plugs into a JSPI-transpiled
+ * Build the async `fetch` impl that plugs into a JSPI-driven
  * `wasmos:host/http` import. Exported so callers who want to wire the
  * function into their own imports bundle (bypassing
  * `enableHttpForJspi`'s bundle assembly) can do so.
  *
- * The returned function is an ordinary async function. jco's
- * `--async-mode jspi` transpile wraps it with `WebAssembly.Suspending`
- * at build time; there is nothing JSPI-specific to do at call time
- * on this side.
+ * The returned function is an ordinary async function. Callers wrap
+ * it in `new WebAssembly.Suspending(...)` before feeding it into the
+ * imports bag wit-js-bindgen's `instantiate()` consumes; V8 then
+ * suspends the wasm stack on each call and resumes when the Promise
+ * settles. Nothing JSPI-specific happens on this side.
  */
 export function makeJspiHttpFetch(
   options: HttpJspiOptions = {},
@@ -213,14 +210,21 @@ export function makeJspiHttpFetch(
 /**
  * Return a full `makeHostJsImports`-shaped bundle configured for the
  * JSPI transport. Drop-in replacement for `makeHostJsImports()` when
- * the composed component has been transpiled with
- * `--async-mode jspi --async-imports 'wasmos:host/http@0.1.0#fetch'`.
+ * the composed component is being driven by wit-js-bindgen consumer
+ * bindings and the caller supplies a `WebAssembly.Suspending`-wrapped
+ * scheduler (see README §"JSPI" for the wrapping pattern).
  *
  * The returned bundle's `wasmos:host/http.fetch` is an async function
- * that jco's Suspending wrapper (installed at transpile time) invokes
- * on each wasm call. The `_httpFetchImpl` slot the SAB transports use
- * is intentionally bypassed — the Suspending wrapper doesn't route
- * through that indirection.
+ * the caller wraps in `new WebAssembly.Suspending(...)` before
+ * plugging it into the imports bag. The `_httpFetchImpl` slot the SAB
+ * transports use is intentionally bypassed — the Suspending wrapper
+ * doesn't route through that indirection.
+ *
+ * Bundle keys use the jco-legacy unversioned convention
+ * (`wasmos:host/http`); wit-js-bindgen expects the *versioned*
+ * (`wasmos:host/http@0.1.0`) form — rename at the seam. The
+ * integration test in `test/http-jspi-integration.test.ts` shows the
+ * one-line bridge.
  *
  * Callers who want the bundle without a pre-configured impl (e.g. to
  * inject one via `setHttpFetchImpl`-like machinery elsewhere) can

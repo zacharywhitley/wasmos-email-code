@@ -157,9 +157,9 @@ consumers only pay for what they use.
 
 | Transport | Subpath | Wasm-side prereq | Runtime prereq |
 |---|---|---|---|
-| **JSPI** | `./jspi` | Composed component transpiled with `jco --async-mode jspi --async-imports 'wasmos:host/http@0.1.0#fetch'` | `WebAssembly.Suspending` + `WebAssembly.promising` (workerd, Node 22+, Chrome 128+) |
-| **Node SAB** | `./node` | Sync `jco transpile` (default) | Wasm runs in a `node:worker_threads.Worker`; parent installs `runHttpNodeMainHandler` |
-| **Browser SAB** | `./browser` | Sync `jco transpile` (default) | Cross-origin isolation (COOP: `same-origin` + COEP: `require-corp`); wasm in dedicated Worker; second Worker runs `runHttpBrowserFetchWorker` |
+| **JSPI** | `./jspi` | Composed component driven by [`wit-js-bindgen`](https://github.com/tegmentum/wit-js-bindgen)-generated bindings, plus a caller-supplied scheduler that wraps the async fetch in `new WebAssembly.Suspending(...)` (see recipe below). | `WebAssembly.Suspending` + `WebAssembly.promising` (workerd, Node 22+, Chrome 128+) |
+| **Node SAB** | `./node` | wit-js-bindgen `consumer` bindings (sync import shape — matches the default emission) | Wasm runs in a `node:worker_threads.Worker`; parent installs `runHttpNodeMainHandler` |
+| **Browser SAB** | `./browser` | wit-js-bindgen `consumer` bindings (sync import shape) | Cross-origin isolation (COOP: `same-origin` + COEP: `require-corp`); wasm in dedicated Worker; second Worker runs `runHttpBrowserFetchWorker` |
 
 Transport selection guide by target environment:
 
@@ -182,23 +182,63 @@ pattern-matches into `error-category::unsupported`, so guests that
 call `info.supports("http")` (or otherwise probe the capability) can
 detect the absence and fall back cleanly.
 
-**JSPI** — recommended primary path where the wasm side is transpiled
-with `jco --async-mode jspi`:
+**JSPI** — recommended primary path. Bindings come from our own
+[`wit-js-bindgen`](https://github.com/tegmentum/wit-js-bindgen) (NOT
+jco); the caller supplies the JSPI scheduler (per wit-js-bindgen's
+design — see [`docs/design.md`](https://github.com/tegmentum/wit-js-bindgen/blob/main/docs/design.md#js-emission-conventions)
+"Async surface").
+
+```bash
+# 1. Generate consumer bindings for the world adapter-wasm-cm implements.
+wit-js-bindgen /path/to/wasmos/crates/adapter-wasm-cm/wit \
+    --world adapter --role consumer \
+    --out ./bindings
+# → ./bindings/adapter.mjs + ./bindings/adapter.d.ts
+```
 
 ```ts
+// 2. Wire it up at instantiate time.
+import { instantiate } from './bindings/adapter.mjs'
 import { enableHttpForJspi } from '@tegmentum/wasmos-host-js/jspi'
 
-// One-liner returns the full makeHostJsImports-shaped bundle with
-// wasmos:host/http.fetch installed as an async function. jco's
-// Suspending wrapper (applied at transpile time by the flag above)
-// awaits the returned Promise on each wasm call.
-const imports = { ...outerWasi, ...enableHttpForJspi() }
+// wit-js-bindgen keys the `imports` bag by *versioned* interface id
+// (`wasmos:host/http@0.1.0`); wasmos-host-js's bundles use the
+// jco-legacy unversioned convention. Rename at the seam.
+const httpJspi = enableHttpForJspi({ fetch: myFetch })
 
-// Options mirror the SAB transports: pass `fetch` to inject a mock,
-// `rejectRequest` for a JS-side allowlist, `bufferBytes` for API
-// symmetry (unused — JSPI has no shared buffer).
-const withMock = enableHttpForJspi({ fetch: myFetch })
+// wit-js-bindgen's default emission produces a *sync* dispatcher for
+// the sync-declared `wasmos:host/http#fetch` — the async fn from
+// enableHttpForJspi can't be plugged directly there. Wrap it in
+// WebAssembly.Suspending yourself and expose the suspending function
+// via the bag; that's the scheduler the design doc leaves to the
+// caller. (When wit-js-bindgen grows an `--async-imports` flag this
+// step goes away — tracked as an issue there.)
+const asyncFetch = (httpJspi['wasmos:host/http'] as {
+  fetch: (r: unknown) => Promise<unknown>
+}).fetch
+const suspendingFetch = new WebAssembly.Suspending(asyncFetch)
+
+const imports = {
+  ...outerWasi,
+  'wasmos:host/http@0.1.0': { fetch: suspendingFetch },
+  'wasmos:host/timers@0.1.0': httpJspi['wasmos:host/timers'],
+  // ...and the remaining versioned-keyed interfaces the world declares.
+}
+
+// The wasm passed here is a *core* module. adapter-wasm-cm ships as
+// a component (wasm version byte 0x0d); use wasm-cm to decode the
+// component into a core-shaped instance before feeding it in.
+const exports = await instantiate(coreModule, imports)
 ```
+
+Options for `enableHttpForJspi` mirror the SAB transports — pass
+`fetch` to inject a mock, `rejectRequest` for a JS-side allowlist,
+`bufferBytes` for API symmetry (unused — JSPI has no shared buffer).
+
+Integration coverage lives in
+[`test/http-jspi-integration.test.ts`](test/http-jspi-integration.test.ts),
+which pins the imports-object shape wit-js-bindgen expects and
+documents the currently-outstanding integration gaps.
 
 **Node SAB** (from a Node worker thread):
 
@@ -258,12 +298,13 @@ self.addEventListener('message', (ev) => {
 **Cloudflare Workers** — the SAB transports do not apply (no
 SharedArrayBuffer, no nested workers). Use the **JSPI** transport
 above: workerd ships `WebAssembly.Suspending` / `WebAssembly.promising`
-without a compat flag on any reasonably-recent release, and jco's
-`--async-mode jspi` builds a compatible import wrapping automatically.
+without a compat flag on any reasonably-recent release, and the
+`new WebAssembly.Suspending(asyncFetch)` wrap shown in the JSPI
+recipe engages the stack switch on every wasm-side `fetch` call.
 See `wasmos/docs/http-on-cf-workers.md` for the full end-to-end
-recipe (upstream state, jco flags, workerd version pins, failure
-modes). Prior guidance to stay on the "unsupported" stub on Workers
-is superseded by this transport.
+recipe (upstream state, workerd version pins, failure modes). Prior
+guidance to stay on the "unsupported" stub on Workers is superseded
+by this transport.
 
 ### Cap gating
 
