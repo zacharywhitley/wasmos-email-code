@@ -919,6 +919,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f1f227452a390804cdb637b74a86990f2a7d7ba4b7d5693aac9b4dd6defd8d6"
 
 [[package]]
+name = "fc-admission-component-tests"
+version = "0.1.0"
+dependencies = [
+ "fc-artifact",
+ "fc-issuer",
+ "fc-manifest",
+ "fc-signature",
+ "fc-signer-software",
+ "sha2",
+ "wasmtime",
+]
+
+[[package]]
 name = "fc-artifact"
 version = "0.1.0"
 dependencies = [
