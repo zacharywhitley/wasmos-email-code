@@ -1239,6 +1239,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-opa-bridge-tests"
+version = "0.1.0"
+dependencies = [
+ "wasmtime",
+]
+
+[[package]]
 name = "fc-principal-resolver"
 version = "0.1.0"
 dependencies = [
