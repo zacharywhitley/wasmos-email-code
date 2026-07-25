@@ -1,0 +1,27 @@
+[package]
+name        = "fc-opa-bridge-tests"
+version     = "0.1.0"
+description = "Host-native test harness for fc-opa-bridge. Embeds wasmtime, implements the fortunecookie:types/context ctx resource (the only interface with runtime methods; the other three imported interfaces are pure-type), loads the pre-built fc_opa_bridge.wasm, and drives the exported verify(ctx) through allow/deny scenarios."
+edition.workspace     = true
+license.workspace     = true
+repository.workspace  = true
+rust-version.workspace = true
+publish = false
+
+# This crate is a member of the runtime workspace and builds on the
+# native host. It loads the sibling `fc-opa-bridge` crate's wasm
+# output from the file system — that crate itself is excluded from
+# the workspace because it targets wasm32-unknown-unknown. Tests
+# read the pre-built .wasm from a well-known path; if missing they
+# panic with instructions to run `cargo component build --release`
+# in the sibling crate first. Same convention as
+# `fc-admission-component-tests`.
+
+[dependencies]
+# Wasmtime with component-model, matching the exact pin the rest of
+# the workspace uses.
+wasmtime.workspace = true
+
+[dev-dependencies]
+# Nothing today — the integration tests use the lib API this crate
+# exposes and standard-library facilities.
