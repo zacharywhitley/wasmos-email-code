@@ -182,12 +182,11 @@ function decodeComponentInner(buf, start, end) {
                 for (let i = 0; i < n; i++) {
                     out.canon.push(decodeCanon(sub, out.features));
                 }
-                // Canon section may contain deferred forms we skip
-                // by advancing; only advance to payloadEnd if fully
-                // consumed. If not, note the tail as opaque.
-                if (sub.pos !== payloadEnd) {
-                    out.features.add("canon-tail-opaque");
-                }
+                // Every discriminant in the current CM spec is decoded
+                // in `decodeCanon`; any unknown byte throws. Assert full
+                // consumption so a truly opaque tail is not silently
+                // ignored — matches the import/export sections.
+                assertConsumed(sub, "canon section");
                 break;
             }
             case SECTION.START:
@@ -407,13 +406,34 @@ function decodeSort(r) {
 }
 
 // -------------------------------------------------------------------
-// Canon section — v0.1 core built-ins (lift/lower/resource.*).
-// Everything else is recognized enough to advance and record on `features`.
+// Canon section.
+//
+// Covers the full canonical-definitions grammar from
+// design/mvp/Binary.md → *Canonical Definitions*:
+//   * lift / lower / resource.{new,drop,rep} — sync core (🪙 base).
+//   * task.{cancel,return} / subtask.{cancel,drop} / context.{get,set} /
+//     backpressure.{set,inc,dec} — async 🔀.
+//   * stream.{new,read,write,cancel-read,cancel-write,drop-readable,
+//     drop-writable} — streams 🔀.
+//   * future.{new,read,write,cancel-read,cancel-write,drop-readable,
+//     drop-writable} — futures 🔀.
+//   * error-context.{new,debug-message,drop} — 📝.
+//   * waitable-set.{new,wait,poll,drop} / waitable.join — 🔀.
+//   * thread.{index,new-indirect,resume-later,suspend,yield,
+//     suspend-then-resume,yield-then-resume,suspend-then-promote,
+//     yield-then-promote,spawn-ref,spawn-indirect,available-parallelism}
+//     — 🧵 and 🧵②.
+//
+// Unknown discriminants throw `DecoderError`; the outer section reader
+// then treats the canon section as truncated. The "canon-tail-opaque"
+// feature flag from the v0.1 stub has been retired now that every
+// discriminant in the current spec is decoded.
 // -------------------------------------------------------------------
 
 function decodeCanon(r, features) {
     const disc = r.readByte();
     switch (disc) {
+        // -- Sync core -------------------------------------------------
         case 0x00: {
             // lift: 0x00 core:funcidx opts typeidx (with a second 0x00 sort byte).
             const sortByte = r.readByte();
@@ -446,22 +466,270 @@ function decodeCanon(r, features) {
             return { kind: "resource.drop", typeIdx: r.readUleb32() };
         case 0x04:
             return { kind: "resource.rep", typeIdx: r.readUleb32() };
+
+        // -- Async: task / subtask / context / backpressure ------------
+        case 0x05:
+            features.add("async");
+            return { kind: "task.cancel" };
+        case 0x06:
+            features.add("async");
+            return { kind: "subtask.cancel", async: decodeAsyncFlag(r) };
+        case 0x08:
+            // backpressure.set was removed from the spec (🔀✕) but must
+            // still be recognized for backward compatibility with old
+            // producers.
+            features.add("async");
+            features.add("backpressure-set-removed");
+            return { kind: "backpressure.set" };
+        case 0x09: {
+            features.add("async");
+            const result = decodeResultList(r, features);
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "task.return", result, opts };
+        }
+        case 0x0a: {
+            features.add("async");
+            const valType = decodeValtype(r, features);
+            const slot = r.readUleb32();
+            return { kind: "context.get", valType, slot };
+        }
+        case 0x0b: {
+            features.add("async");
+            const valType = decodeValtype(r, features);
+            const slot = r.readUleb32();
+            return { kind: "context.set", valType, slot };
+        }
+        case 0x0c:
+            // thread.yield is 🔀 (not 🧵) per Binary.md.
+            features.add("async");
+            return { kind: "thread.yield", cancel: decodeCancelFlag(r) };
+        case 0x0d:
+            features.add("async");
+            return { kind: "subtask.drop" };
+
+        // -- Streams (🔀) ---------------------------------------------
+        case 0x0e:
+            features.add("async"); features.add("streams");
+            return { kind: "stream.new", typeIdx: r.readUleb32() };
+        case 0x0f: {
+            features.add("async"); features.add("streams");
+            const typeIdx = r.readUleb32();
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "stream.read", typeIdx, opts };
+        }
+        case 0x10: {
+            features.add("async"); features.add("streams");
+            const typeIdx = r.readUleb32();
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "stream.write", typeIdx, opts };
+        }
+        case 0x11: {
+            features.add("async"); features.add("streams");
+            const typeIdx = r.readUleb32();
+            return { kind: "stream.cancel-read", typeIdx, async: decodeAsyncFlag(r) };
+        }
+        case 0x12: {
+            features.add("async"); features.add("streams");
+            const typeIdx = r.readUleb32();
+            return { kind: "stream.cancel-write", typeIdx, async: decodeAsyncFlag(r) };
+        }
+        case 0x13:
+            features.add("async"); features.add("streams");
+            return { kind: "stream.drop-readable", typeIdx: r.readUleb32() };
+        case 0x14:
+            features.add("async"); features.add("streams");
+            return { kind: "stream.drop-writable", typeIdx: r.readUleb32() };
+
+        // -- Futures (🔀) ---------------------------------------------
+        case 0x15:
+            features.add("async"); features.add("futures");
+            return { kind: "future.new", typeIdx: r.readUleb32() };
+        case 0x16: {
+            features.add("async"); features.add("futures");
+            const typeIdx = r.readUleb32();
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "future.read", typeIdx, opts };
+        }
+        case 0x17: {
+            features.add("async"); features.add("futures");
+            const typeIdx = r.readUleb32();
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "future.write", typeIdx, opts };
+        }
+        case 0x18: {
+            features.add("async"); features.add("futures");
+            const typeIdx = r.readUleb32();
+            return { kind: "future.cancel-read", typeIdx, async: decodeAsyncFlag(r) };
+        }
+        case 0x19: {
+            features.add("async"); features.add("futures");
+            const typeIdx = r.readUleb32();
+            return { kind: "future.cancel-write", typeIdx, async: decodeAsyncFlag(r) };
+        }
+        case 0x1a:
+            features.add("async"); features.add("futures");
+            return { kind: "future.drop-readable", typeIdx: r.readUleb32() };
+        case 0x1b:
+            features.add("async"); features.add("futures");
+            return { kind: "future.drop-writable", typeIdx: r.readUleb32() };
+
+        // -- Error-context (📝) ---------------------------------------
+        case 0x1c: {
+            features.add("error-context");
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "error-context.new", opts };
+        }
+        case 0x1d: {
+            features.add("error-context");
+            const opts = decodeCanonOpts(r, features);
+            return { kind: "error-context.debug-message", opts };
+        }
+        case 0x1e:
+            features.add("error-context");
+            return { kind: "error-context.drop" };
+
+        // -- Waitables (🔀) -------------------------------------------
+        case 0x1f:
+            features.add("async"); features.add("waitables");
+            return { kind: "waitable-set.new" };
+        case 0x20: {
+            features.add("async"); features.add("waitables");
+            const cancel = decodeCancelFlag(r);
+            const coreMemIdx = r.readUleb32();
+            return { kind: "waitable-set.wait", cancel, coreMemIdx };
+        }
+        case 0x21: {
+            features.add("async"); features.add("waitables");
+            const cancel = decodeCancelFlag(r);
+            const coreMemIdx = r.readUleb32();
+            return { kind: "waitable-set.poll", cancel, coreMemIdx };
+        }
+        case 0x22:
+            features.add("async"); features.add("waitables");
+            return { kind: "waitable-set.drop" };
+        case 0x23:
+            features.add("async"); features.add("waitables");
+            return { kind: "waitable.join" };
+
+        // -- Backpressure inc/dec (🔀) --------------------------------
+        case 0x24:
+            features.add("async");
+            return { kind: "backpressure.inc" };
+        case 0x25:
+            features.add("async");
+            return { kind: "backpressure.dec" };
+
+        // -- Threads (🧵) ---------------------------------------------
+        case 0x26:
+            features.add("threads");
+            return { kind: "thread.index" };
+        case 0x27: {
+            features.add("threads");
+            const coreTypeIdx = r.readUleb32();
+            const coreTableIdx = r.readUleb32();
+            return { kind: "thread.new-indirect", coreTypeIdx, coreTableIdx };
+        }
+        case 0x28:
+            features.add("threads");
+            return { kind: "thread.resume-later" };
+        case 0x29:
+            features.add("threads");
+            return { kind: "thread.suspend", cancel: decodeCancelFlag(r) };
+        case 0x2a:
+            features.add("threads");
+            return { kind: "thread.suspend-then-resume", cancel: decodeCancelFlag(r) };
+        case 0x2b:
+            features.add("threads");
+            return { kind: "thread.yield-then-resume", cancel: decodeCancelFlag(r) };
+        case 0x2c:
+            features.add("threads");
+            return { kind: "thread.suspend-then-promote", cancel: decodeCancelFlag(r) };
+        case 0x2d:
+            features.add("threads");
+            return { kind: "thread.yield-then-promote", cancel: decodeCancelFlag(r) };
+
+        // -- Shared-everything threads (🧵②) --------------------------
+        case 0x40: {
+            features.add("threads"); features.add("threads-shared");
+            const shared = decodeSharedFlag(r);
+            const coreTypeIdx = r.readUleb32();
+            return { kind: "thread.spawn-ref", shared, coreTypeIdx };
+        }
+        case 0x41: {
+            features.add("threads"); features.add("threads-shared");
+            const shared = decodeSharedFlag(r);
+            const coreTypeIdx = r.readUleb32();
+            const coreTableIdx = r.readUleb32();
+            return { kind: "thread.spawn-indirect", shared, coreTypeIdx, coreTableIdx };
+        }
+        case 0x42:
+            features.add("threads"); features.add("threads-shared");
+            return { kind: "thread.available-parallelism", shared: decodeSharedFlag(r) };
+
         default:
-            // Async / task / stream / future / error-context / waitable /
-            // thread families all live at higher discriminants and each
-            // has its own operand shape. We mark the feature bucket and
-            // stop advancing — subsequent canon entries in this section
-            // become unreachable to us. Callers relying on canon should
-            // use the Rust parser via wasmcm-cm-host until we grow full
-            // coverage here (tracked as canon-tail-opaque).
-            features.add(`canon-op-0x${disc.toString(16)}`);
-            features.add("canon-tail-opaque");
-            // Rewind position to the discriminant so the outer loop's
-            // "leftover?" check reports it accurately.
-            r.pos -= 1;
-            // Signal to outer to stop iterating.
-            return { kind: "opaque", disc };
+            throw new DecoderError(
+                `canon: unknown discriminant 0x${disc.toString(16)}`,
+                r.pos - 1,
+            );
     }
+}
+
+// `async?` in Binary.md — 0x00 absent, 0x01 async.
+function decodeAsyncFlag(r) {
+    const b = r.readByte();
+    if (b === 0x00) return false;
+    if (b === 0x01) return true;
+    throw new DecoderError(
+        `canon: bad async? flag 0x${b.toString(16)} (want 0x00 or 0x01)`,
+        r.pos - 1,
+    );
+}
+
+// `cancel?` in Binary.md — 0x00 absent, 0x01 cancellable.
+function decodeCancelFlag(r) {
+    const b = r.readByte();
+    if (b === 0x00) return false;
+    if (b === 0x01) return true;
+    throw new DecoderError(
+        `canon: bad cancel? flag 0x${b.toString(16)} (want 0x00 or 0x01)`,
+        r.pos - 1,
+    );
+}
+
+// `sh?` in Binary.md — 0x00 absent, 0x01 shared 🧵②.
+function decodeSharedFlag(r) {
+    const b = r.readByte();
+    if (b === 0x00) return false;
+    if (b === 0x01) return true;
+    throw new DecoderError(
+        `canon: bad sh? flag 0x${b.toString(16)} (want 0x00 or 0x01)`,
+        r.pos - 1,
+    );
+}
+
+// `resultlist` in Binary.md (§Type Definitions):
+//   0x00 valtype        → single-result
+//   0x01 0x00           → empty (no result)
+// Used by both `functype` and `task.return`.
+function decodeResultList(r, features) {
+    const tag = r.readByte();
+    if (tag === 0x00) {
+        return decodeValtype(r, features);
+    }
+    if (tag === 0x01) {
+        const sub = r.readByte();
+        if (sub !== 0x00) {
+            throw new DecoderError(
+                `resultlist: 0x01 must be followed by 0x00, got 0x${sub.toString(16)}`,
+                r.pos - 1,
+            );
+        }
+        return null;
+    }
+    throw new DecoderError(
+        `resultlist: bad tag 0x${tag.toString(16)} (want 0x00 or 0x01)`,
+        r.pos - 1,
+    );
 }
 
 function decodeCanonOpts(r, features) {
