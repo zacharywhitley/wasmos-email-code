@@ -1,0 +1,14 @@
+// wit-bindgen world for wasi-p3-sockets componentization.
+//
+// Exports wasi:sockets@0.3.0's types (tcp-socket / udp-socket) +
+// ip-name-lookup. wasip2:host/primitives has no socket-shaped leaves
+// today, so every OS-touching op returns error-code::not-supported;
+// stream/future returns wrap wit_stream::new / wit_future::new stubs
+// per docs/wit-bindgen-stream-returns.md.
+
+package tegmentum:wasi-p3-sockets-cm;
+
+world adapter {
+    export wasi:sockets/types@0.3.0;
+    export wasi:sockets/ip-name-lookup@0.3.0;
+}

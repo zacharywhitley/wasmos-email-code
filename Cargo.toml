@@ -22,6 +22,7 @@ members = [
     "crates/wasi-p3-clocks-cm",
     "crates/wasi-p3-cli-cm",
     "crates/wasi-p3-filesystem-cm",
+    "crates/wasi-p3-sockets-cm",
     "examples/hello-wasi",
     "examples/clock-reader",
 ]
