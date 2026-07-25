@@ -1,6 +1,7 @@
-# FC-0028 default policy — deny-by-default with a metadata-driven
-# override so the compiled bridge component can prove admission
-# behaviour without needing a specific FC state shape.
+# FC-0028 default policy — deny-by-default with metadata-driven and
+# widening-verification overrides so the compiled bridge component
+# can prove admission behaviour without needing a specific FC state
+# shape.
 #
 # Deployment workflow: replace this file with your policy, run
 # `cargo component build --release`, and the produced bridge.wasm
@@ -21,6 +22,25 @@ default allow := false
 # `input.signatures`, etc. per FC-0028 §Input projection.
 allow if {
     input.attributes["fc.opa.test-allow"] == "true"
+}
+
+# Allow when at least one effective grant surfaces through the
+# widened `fortunecookie:authorization/grants` projection. Purely a
+# widening witness — this rule exists so downstream tests can
+# confirm the input schema is now populated with real grant records
+# rather than the placeholder empty array the MVP scaffold emitted.
+# Production policies should predicate on interface identity /
+# operations / constraints rather than mere set non-emptiness.
+allow if {
+    count(input.grants) > 0
+}
+
+# Allow when at least one signature entry surfaces through the
+# widened `fortunecookie:evidence/signatures` projection. Same
+# rationale as the grants rule above — a witness that the projection
+# populates `signatures[]` from the artifact's real signature table.
+allow if {
+    count(input.signatures) > 0
 }
 
 # Emit an audit line whenever admission runs — surfaces which
