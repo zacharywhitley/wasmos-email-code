@@ -1,6 +1,6 @@
 # ADR-010 — Transport-Layer Shape: WIT list<u8>, wasmtime API dependency, or core-only
 
-- Status: **Proposed** (blocking WIT-native lane execution)
+- Status: **Accepted** (Option A, phased — sneaky-path first)
 - Date: 2026-07-24
 - Depends on: [ADR-006](ADR-006-wasmos-embedder-wit-surface.md),
   [ADR-008](ADR-008-runtime-guest-wit-canonical-export.md),
@@ -59,8 +59,130 @@ declare pointer-shaped parameters violate the abstraction.
 
 ## Decision
 
-**TBD — this ADR frames the choice; a follow-on commit records the
-selection.**
+**Accept Option A (reshape `transport.wit` to Canonical-ABI-native
+shape) — phased, starting with the "sneaky path": primitives whose
+signatures don't require the host to reach into guest memory.**
+
+Phase 1 (this ADR's activation): reshape the ~5-6 primitives that
+are already memory-safe (`host_alloc`, `host_free`,
+`host_now_monotonic_ns`, `host_read_random`, and any other
+u32/u64-in-and-out or list-return-only signatures identified in the
+scan). No two-memory bridging required — these bind cleanly through
+`wasmtime::component::LinkerInstance::func_wrap` because
+`StoreContextMut` is enough for them. Activation criterion:
+the Rust WIT-native lane can execute a scoped test fixture that
+only exercises these primitives.
+
+Phase 2: extend to the primitives that need Canonical-ABI marshalling
+of `list<u8>` / `string` inputs (e.g. `host_compile`, `host_call_export`,
+`host_module_import_at`). This is where the two-memory bridging in
+env_adapter lands. Blocked on Phase 1 producing a working reference
+implementation of the shape.
+
+Phase 3: retire the pointer-shaped transport surface entirely once
+every primitive is on the Canonical-ABI-native shape. `host_imports.rs`
+may then get renamed/re-signed to match; the JVM raw-extern lane
+migrates in step.
+
+Options B, C, D are rejected for now. Option B stays as a fallback
+if wasmtime upstream unblocks it independently. Option D is worth
+revisiting after Phase 1 if the transport surface turns out to be
+smaller than expected and startup-only in practice. Option C is
+rejected because it explicitly breaks ADR-006's uniform WIT-native
+promise for the Node/browser lane.
+
+## Rationale
+
+**The pillars pick the answer, phasing manages the cost.** Under
+pillar 1 (CM-defined everywhere), Option A is the only architecturally-
+correct choice — a WIT primitive with `u32 ptr, u32 len` parameters
+violates the abstraction the Component Model exists to provide.
+That leaves managing the cost, which is what the phased rollout
+addresses.
+
+**The sneaky path is a real cost-reduction, not just an ordering
+trick.** The reason: env_adapter's two-memory bridging problem
+only exists for primitives that need to marshal bytes across the
+boundary. Primitives that pass `(size, align) -> ptr` (e.g.
+`host_alloc`) or return `list<u8>` (e.g. `host_read_random`) don't
+touch the runtime-guest's memory from the host side at all — the
+host constructs the list; WIT's Canonical ABI copies it into the
+runtime-guest via that side's `cabi_realloc`. No env_adapter
+bridging. No two-memory design piece. Phase 1 unblocks the entire
+memory-safe subset with straight-line work.
+
+**Phase 1 also produces a runnable reference for Phase 2's harder
+work.** Once we have `hosts/rust-cm/src/embedder.rs` implementing
+`wasmos:host/transport@0.1.0` for the memory-safe primitives, we
+have (a) proof that the LinkerInstance wire works end-to-end,
+(b) a template for the harder ones, and (c) a live test that
+strengthens as more primitives migrate. Compare to Phase 1 being
+the two-memory design piece cold — much harder to know if the
+approach is right.
+
+**Rejection of Option D is soft.** Rethinking transport as startup
+plumbing is architecturally clean, but it's the largest refactor and
+we don't have data yet to say the WIT-based approach can't handle
+per-call transport primitives cleanly under Canonical ABI. Phase 1
+generates that data. If Phase 2 turns out to be genuinely
+intractable, D is a documented fallback.
+
+**Rejection of Option C is hard.** Splitting the WIT-native lane
+into "wasmtime-family embedders that can bind transport" vs
+"jco-family embedders that can't" is exactly the drift ADR-006 was
+designed to prevent. Even if Phase 2 is slow, the ADR-006 promise
+holds.
+
+## Consequences
+
+**Positive:**
+
+- Phase 1 unblocks the Rust WIT-native lane for a scoped fixture
+  within ~1-3 days of agent work. Node lane follows the same shape
+  for the same primitives.
+- ADR-006's uniform WIT-native promise stays intact throughout the
+  phasing — no lane gets special-cased.
+- `transport.wit` becomes the reference for what a CM-native
+  transport surface looks like, useful even outside this project
+  (WASI 0.3, wasi:host, etc. may benefit from the same shape work).
+- Task 45's honest failure receipt (`TASK45_TRANSPORT_STUB
+  host-compile: wasmos:host/transport primitive not implementable
+  via CM host trait`) shrinks as each phase lands — becomes a
+  strong signal that migration is progressing.
+
+**Negative:**
+
+- Transport surface has two shapes coexisting during Phases 1-3
+  (memory-safe primitives on the new shape, memory-touching
+  primitives still on pointer-shape stubs). ADR-006's uniform-
+  bindings-for-all promise is only fully met at the end of Phase 3.
+- `host_imports.rs`'s raw extern signatures stay pointer-shaped
+  until Phase 3; the JVM raw-extern lane keeps using them as-is
+  (no regression, but no immediate cleanup either).
+- The env_adapter.wat's `unreachable` stubs for still-pointer-shaped
+  primitives become "TODO(ADR-010 Phase 2/3): reshape to list<u8>"
+  markers — visible receipt of what's not yet migrated.
+
+**Neutral:**
+
+- Total delivered work is the same as Option A monolithic (all 47
+  primitives eventually reshaped). Phasing changes cost distribution,
+  not total cost.
+- No changes to ADR-006/008/009 status. This ADR is a Phase-1 of an
+  Option-A path they all still endorse.
+
+## Deferred (post-Phase-1)
+
+- Exact primitive inventory for Phase 1: which of the 47 are truly
+  memory-safe under the current WIT shape? Phase-1's first agent
+  round scans and reports this list before implementing.
+- Phase 2's env_adapter two-memory bridging design. Blocked on
+  Phase 1 producing a reference implementation.
+- Phase 3's `host_imports.rs` migration + JVM raw-extern lane
+  co-migration.
+- Whether the WASI-preview1-adapter's implementation shape (which
+  bridges core Wasm to Component-level WIT for the WASI 0.1→0.2
+  migration) is a reference for env_adapter's two-memory work.
 
 Three options are on the table. Each has documented cost and
 maintenance implications. The pillars ("CM everywhere",
