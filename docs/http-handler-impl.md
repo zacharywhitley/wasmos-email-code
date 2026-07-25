@@ -1,7 +1,8 @@
 # wasi:http handler — implementation gap and design proposal
 
-**Status: Decided. Route C (HTTP as a wasmos:runtime capability).
-See `wasmos/docs/adr/0003-http-as-runtime-capability.md` (2026-07-25).**
+**Status: Decided and wired. Route C (HTTP as a wasmos:runtime
+capability). See
+`wasmos/docs/adr/0003-http-as-runtime-capability.md` (2026-07-25).**
 
 The rest of this document preserves the original route audit for
 context; the recommendation section (§Recommendation) has been
@@ -10,9 +11,15 @@ a third route — HTTP as an optional `wasmos:runtime/http@0.2.0`
 capability. Same three-tier pattern as timers: sync-WIT + native impl
 per backend + guest-side async facade in `wasi-p3-async`.
 
-Landing the `wasi-p3-http-cm::handler.handle` real impl is step 7 of
-the ADR's rollout (~120 LOC, plumbing only). It becomes viable once
-step 2 (wasmtime backend of the capability) lands.
+Step 7 of the ADR's rollout (~120 LOC, plumbing only) has landed:
+`crates/wasi-p3-http-cm/src/lib.rs::dispatch` pulls the request body,
+calls `wasmos:runtime/http/fetch`, buffers the response, and hands it
+back through the wasi:http `response` resource. `handler.handle` and
+`client.send` share this body per ADR-0003. Body cap is 16 MiB; the
+default timeout is 30s (extractable via an `x-timeout-ms` header until
+canonical `request-options`/capability-config plumbing lands). Only
+useful once step 2 (a wasmtime backend of the cap) is provisioned in
+the host.
 
 ---
 

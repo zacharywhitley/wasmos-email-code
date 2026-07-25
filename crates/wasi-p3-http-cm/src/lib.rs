@@ -1,17 +1,21 @@
 //! Componentized `wasi:http@0.3.0` (types + handler).
 //!
-//! MVP scaffold: fields/request/response/request-options resources present at
-//! the WIT surface; handler.handle stubbed to `internal-error`. Uses the
+//! MVP handler: fields/request/response/request-options resources
+//! present at the WIT surface; `handler.handle` (and, by extension,
+//! `client.send` — they share one body per ADR-0003) dispatches
+//! through the `wasmos:runtime/http@0.2.0` capability. Uses the
 //! wit-bindgen 0.60 stream-return + `wit_stream::new` / `wit_future::new`
 //! pattern per docs/wit-bindgen-stream-returns.md.
 //!
-//! `wasip2:host/primitives` has no HTTP or socket leaves today, so
-//! `handler.handle` returns `error-code::internal-error("scaffold-only …")`.
-//! The audit + design proposal for the two viable routes (sockets +
-//! cleartext HTTP/1.1 vs. an HTTP-shaped host primitive à la
-//! browser-wit `fetch-host`) lives in `docs/http-handler-impl.md`;
-//! when either route lands the guts here swap in without changing the
-//! componentized WIT surface.
+//! Bodies are buffered end-to-end in this MVP: `handle` pulls the
+//! request body `stream<u8>` into a `Vec<u8>` (bounded by
+//! `MAX_REQUEST_BODY`) before calling `fetch`, and stashes the
+//! returned response body until `Response::consume-body` writes it
+//! into the response `stream<u8>`. Streaming variant is a follow-up
+//! (ADR-0003 §Streaming).
+//!
+//! Route history and the two-route audit that ADR-0003 supersedes
+//! lives in docs/http-handler-impl.md.
 
 #![allow(missing_docs, unsafe_op_in_unsafe_fn, dead_code, clippy::all, clippy::pedantic)]
 
@@ -32,11 +36,22 @@ mod component {
         Request as RequestRes, RequestOptions as RequestOptionsRes, RequestOptionsError,
         Response as ResponseRes, Scheme, StatusCode,
     };
+    use tegmentum::common::errors::ErrorCategory;
     use wasi::clocks::types::Duration;
+    use wasmos::runtime::http as http_cap;
     use wit_bindgen::rt::async_support::StreamResult;
     use wit_bindgen::{spawn_local, FutureReader, StreamReader};
 
     pub(super) struct Component;
+
+    /// 16 MiB request-body cap. Anything larger returns
+    /// `HTTP-request-body-size(Some(len))` without invoking the cap.
+    const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
+
+    /// Default end-to-end timeout when the caller doesn't specify one
+    /// via `x-timeout-ms`. Punting on canonical `request-options` /
+    /// capability-config plumbing per ADR-0003 §Rollout.
+    const DEFAULT_TIMEOUT_NS: u64 = 30_000_000_000;
 
     // -----------------------------------------------------------------
     // fields
@@ -149,6 +164,10 @@ mod component {
         scheme: RefCell<Option<Scheme>>,
         authority: RefCell<Option<String>>,
         headers: FieldsRes,
+        /// Body stream stashed from `new` for `handle` to drain. Once
+        /// taken, subsequent reads see `None` and produce an empty
+        /// body.
+        body_reader: RefCell<Option<StreamReader<u8>>>,
     }
 
     impl GuestRequest for RequestImpl {
@@ -160,35 +179,19 @@ mod component {
         ) -> (RequestRes, FutureReader<Result<(), ErrorCode>>) {
             let (fw, fr) =
                 wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
-            // Drain any body-contents stream so the caller isn't blocked;
-            // MVP has no downstream to feed it into.
-            if let Some(reader) = contents {
-                spawn_local(async move {
-                    let mut r = reader;
-                    let mut buf: Vec<u8> = Vec::new();
-                    loop {
-                        let (status, filled) = r.read(buf).await;
-                        match status {
-                            StreamResult::Complete(_) => {
-                                buf = filled;
-                                buf.clear();
-                            }
-                            StreamResult::Dropped | StreamResult::Cancelled => break,
-                        }
-                    }
-                    let _ = fw.write(Ok(())).await;
-                });
-            } else {
-                spawn_local(async move {
-                    let _ = fw.write(Ok(())).await;
-                });
-            }
+            // MVP: signal the body-write-completion future immediately.
+            // A spec-accurate impl would resolve it only after handle()
+            // has finished consuming the body stream.
+            spawn_local(async move {
+                let _ = fw.write(Ok(())).await;
+            });
             let req = RequestRes::new(RequestImpl {
                 method: RefCell::new(Method::Get),
                 path_with_query: RefCell::new(None),
                 scheme: RefCell::new(None),
                 authority: RefCell::new(None),
                 headers,
+                body_reader: RefCell::new(contents),
             });
             (req, fr)
         }
@@ -328,6 +331,10 @@ mod component {
     pub(super) struct ResponseImpl {
         status_code: RefCell<StatusCode>,
         headers: FieldsRes,
+        /// Buffered body from `wasmos:runtime/http/fetch`, awaiting a
+        /// call to `consume-body` to flush it into the response
+        /// `stream<u8>`. `None` after it has been consumed.
+        body: RefCell<Option<Vec<u8>>>,
     }
 
     impl GuestResponse for ResponseImpl {
@@ -362,6 +369,7 @@ mod component {
             let res = ResponseRes::new(ResponseImpl {
                 status_code: RefCell::new(200),
                 headers,
+                body: RefCell::new(None),
             });
             (res, fr)
         }
@@ -377,24 +385,177 @@ mod component {
 
         fn get_headers(&self) -> FieldsRes {
             FieldsRes::new(FieldsImpl {
-                entries: RefCell::new(Vec::new()),
+                entries: RefCell::new(self.headers.get::<FieldsImpl>().entries.borrow().clone()),
             })
         }
 
         fn consume_body(
-            _this: ResponseRes,
+            this: ResponseRes,
             _res: FutureReader<Result<(), ErrorCode>>,
         ) -> (
             StreamReader<u8>,
             FutureReader<Result<Option<FieldsRes>, ErrorCode>>,
         ) {
-            let (_sw, sr) = wit_stream::new::<u8>();
-            let (fw, fr) = wit_future::new::<Result<Option<FieldsRes>, ErrorCode>>(|| Ok(None));
+            let body = this
+                .get::<ResponseImpl>()
+                .body
+                .borrow_mut()
+                .take()
+                .unwrap_or_default();
+            let (mut sw, sr) = wit_stream::new::<u8>();
+            let (fw, fr) =
+                wit_future::new::<Result<Option<FieldsRes>, ErrorCode>>(|| Ok(None));
             spawn_local(async move {
+                if !body.is_empty() {
+                    let _ = sw.write_all(body).await;
+                }
+                drop(sw);
                 let _ = fw.write(Ok(None)).await;
             });
             (sr, fr)
         }
+    }
+
+    // -----------------------------------------------------------------
+    // handler — wasmos:runtime/http/fetch dispatch (ADR-0003)
+    // -----------------------------------------------------------------
+
+    fn method_to_string(method: &Method) -> String {
+        match method {
+            Method::Get => "GET".into(),
+            Method::Head => "HEAD".into(),
+            Method::Post => "POST".into(),
+            Method::Put => "PUT".into(),
+            Method::Delete => "DELETE".into(),
+            Method::Connect => "CONNECT".into(),
+            Method::Options => "OPTIONS".into(),
+            Method::Trace => "TRACE".into(),
+            Method::Patch => "PATCH".into(),
+            Method::Other(s) => s.clone(),
+        }
+    }
+
+    fn build_url(
+        scheme: &Option<Scheme>,
+        authority: &Option<String>,
+        path: &Option<String>,
+    ) -> String {
+        let scheme_str: &str = match scheme.as_ref() {
+            Some(Scheme::Http) => "http",
+            Some(Scheme::Https) => "https",
+            Some(Scheme::Other(s)) => s.as_str(),
+            None => "https",
+        };
+        let authority = authority.as_deref().unwrap_or("");
+        let path = path.as_deref().unwrap_or("/");
+        format!("{}://{}{}", scheme_str, authority, path)
+    }
+
+    /// Pull an `x-timeout-ms` header out of the request. Not
+    /// canonical — a follow-up ADR (per ADR-0003 §Consequences) will
+    /// route timeout via `request-options` and the capability-grant
+    /// schema.
+    fn extract_timeout_ns(headers: &[(FieldName, FieldValue)]) -> u64 {
+        for (name, value) in headers {
+            if name.eq_ignore_ascii_case("x-timeout-ms") {
+                if let Ok(s) = std::str::from_utf8(value) {
+                    if let Ok(ms) = s.trim().parse::<u64>() {
+                        return ms.saturating_mul(1_000_000);
+                    }
+                }
+            }
+        }
+        DEFAULT_TIMEOUT_NS
+    }
+
+    fn map_cap_error(err: http_cap::Error) -> ErrorCode {
+        let msg_lc = err.message.to_ascii_lowercase();
+        match err.category {
+            ErrorCategory::Unsupported => ErrorCode::InternalError(Some(
+                "http capability not provisioned".into(),
+            )),
+            ErrorCategory::InvalidArgument => ErrorCode::HttpRequestUriInvalid,
+            ErrorCategory::PermissionDenied => ErrorCode::HttpRequestDenied,
+            ErrorCategory::ResourceExhausted => ErrorCode::ConnectionLimitReached,
+            ErrorCategory::Io => {
+                if msg_lc.contains("timeout") || msg_lc.contains("timed out") {
+                    ErrorCode::HttpResponseTimeout
+                } else if msg_lc.contains("refused") {
+                    ErrorCode::ConnectionRefused
+                } else if msg_lc.contains("dns") {
+                    ErrorCode::DnsError(exports::wasi::http::types::DnsErrorPayload {
+                        rcode: None,
+                        info_code: None,
+                    })
+                } else if msg_lc.contains("tls") {
+                    ErrorCode::TlsProtocolError
+                } else {
+                    ErrorCode::HttpProtocolError
+                }
+            }
+            _ => ErrorCode::InternalError(Some(err.message)),
+        }
+    }
+
+    async fn dispatch(request: RequestRes) -> Result<ResponseRes, ErrorCode> {
+        let ri = request.get::<RequestImpl>();
+        let method = method_to_string(&ri.method.borrow());
+        let url = build_url(
+            &ri.scheme.borrow(),
+            &ri.authority.borrow(),
+            &ri.path_with_query.borrow(),
+        );
+        let header_entries: Vec<(FieldName, FieldValue)> =
+            ri.headers.get::<FieldsImpl>().entries.borrow().clone();
+        let timeout_ns = extract_timeout_ns(&header_entries);
+
+        // Drain the request body into a bounded Vec<u8>. The
+        // wit-bindgen 0.60 StreamReader loop passes the buffer through
+        // read()/filled and detects end-of-stream via Dropped (see
+        // docs/wit-bindgen-stream-returns.md).
+        let body_reader = ri.body_reader.borrow_mut().take();
+        let body: Vec<u8> = if let Some(mut r) = body_reader {
+            let mut collected: Vec<u8> = Vec::new();
+            loop {
+                if collected.len() == collected.capacity() {
+                    collected.reserve(4096);
+                }
+                let (status, filled) = r.read(collected).await;
+                collected = filled;
+                match status {
+                    StreamResult::Complete(_) => {
+                        if collected.len() > MAX_REQUEST_BODY {
+                            return Err(ErrorCode::HttpRequestBodySize(Some(
+                                collected.len() as u64,
+                            )));
+                        }
+                    }
+                    StreamResult::Dropped | StreamResult::Cancelled => break,
+                }
+            }
+            collected
+        } else {
+            Vec::new()
+        };
+
+        let cap_req = http_cap::Request {
+            method,
+            url,
+            headers: header_entries,
+            body,
+            timeout_ns,
+        };
+
+        let cap_resp = http_cap::fetch(&cap_req).map_err(map_cap_error)?;
+
+        let response_headers = FieldsRes::new(FieldsImpl {
+            entries: RefCell::new(cap_resp.headers),
+        });
+        Ok(ResponseRes::new(ResponseImpl {
+            status_code: RefCell::new(cap_resp.status),
+            headers: response_headers,
+            body: RefCell::new(Some(cap_resp.body)),
+        }))
     }
 
     // -----------------------------------------------------------------
@@ -410,24 +571,9 @@ mod component {
 
     impl HandlerGuest for Component {
         async fn handle(
-            _request: RequestRes,
+            request: RequestRes,
         ) -> Result<ResponseRes, ErrorCode> {
-            // Scaffold: no client-side HTTP wired. `wasip2:host/primitives`
-            // has neither HTTP nor socket leaves today (audit +
-            // sockets-vs-fetch-host design proposal in
-            // docs/http-handler-impl.md). Route A (sockets + guest-side
-            // HTTP/1.1) is blocked on the missing socket primitives and
-            // then on TLS-in-Wasm; Route B (host-side fetch primitive)
-            // needs an ADR-shaped decision on pushing HTTP semantics
-            // below the primitives boundary. Until one lands, return
-            // internal-error with a pointer at the doc rather than
-            // half-implementing either route.
-            Err(ErrorCode::InternalError(Some(
-                "wasi-p3-http-cm: handler.handle is scaffold-only; \
-                 see docs/http-handler-impl.md for the design proposal \
-                 and the two-route audit"
-                    .to_string(),
-            )))
+            dispatch(request).await
         }
     }
 

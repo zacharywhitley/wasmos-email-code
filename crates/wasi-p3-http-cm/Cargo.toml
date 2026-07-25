@@ -25,6 +25,8 @@ world = "adapter"
 [package.metadata.component.target.dependencies]
 "wasi:http" = { path = "wit/deps/wasi-http" }
 "wasi:clocks" = { path = "wit/deps/wasi-clocks" }
+"wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "wit/deps/tegmentum-common" }
 
 [lints]
 workspace = true
