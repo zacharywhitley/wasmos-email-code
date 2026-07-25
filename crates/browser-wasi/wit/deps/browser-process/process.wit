@@ -1,0 +1,60 @@
+package browser:process@0.1.0;
+
+/// Process arguments — the strings a launcher passed at start time.
+/// Browsers have no argv, but embedders (Deno, Bun, Node with browser
+/// polyfills, custom launchers) do. Empty by default on web pages.
+interface args {
+    /// Number of arguments, including any "program name" at index 0.
+    count: func() -> u32;
+    /// Fetch argument at `index`. Traps out of range.
+    get: func(index: u32) -> string;
+}
+
+/// Process environment variables. Same story as `args` — browsers
+/// have no env, but embedders do (Deno reads Deno.env, Bun reads
+/// process.env, etc.). Empty by default on web pages.
+///
+/// Prefer `all` for one-shot reads; the `count` / `get-at` /
+/// `lookup` trio remains for compat and for callers that want to
+/// avoid materializing the whole map.
+interface env {
+    count: func() -> u32;
+    /// Return the (name, value) pair at `index`.
+    get-at: func(index: u32) -> tuple<string, string>;
+    /// Look up a value by name.
+    lookup: func(name: string) -> option<string>;
+    /// Return every (name, value) pair in a single call. Sources
+    /// `wasi:cli/environment.get-environment`. Order is host-defined
+    /// but stable within an instance lifetime.
+    all: func() -> list<tuple<string, string>>;
+    /// The launcher's initial working directory, if the host has a
+    /// notion of one. Browsers return `none`; server-shaped hosts
+    /// (Deno, Bun, Node) return whatever `process.cwd()` reported at
+    /// launch. Sources `wasi:cli/environment.get-initial-cwd`.
+    initial-cwd: func() -> option<string>;
+}
+
+/// Terminate the process. Browsers have no meaningful "exit" — the
+/// default impl throws a distinguished JS Error that the caller can
+/// catch to unwind the wasm instance cleanly. Server-shaped hosts
+/// (Deno, Bun, Node) map this to their platform's exit call.
+interface exit {
+    /// Terminate with an unspecified numeric status. Retained for
+    /// backwards compatibility with 0.1.0 consumers; new callers
+    /// SHOULD use `exit-with-code` (u8, matches p3 range) or map their
+    /// success/failure intent through the bridge's `exit(result)`
+    /// arm.
+    exit: func(status: u32);
+    /// Terminate with a POSIX-shaped exit code. Sources
+    /// `wasi:cli/exit.exit-with-code` directly. Callers that want the
+    /// bare `result` variant (`exit(ok)` / `exit(err)`) map to
+    /// `exit-with-code(0)` / `exit-with-code(1)` at the bridge; this
+    /// interface does not carry the distinction.
+    exit-with-code: func(status-code: u8);
+}
+
+world process-host {
+    export args;
+    export env;
+    export exit;
+}

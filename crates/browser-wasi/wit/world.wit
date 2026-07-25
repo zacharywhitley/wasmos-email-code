@@ -1,0 +1,68 @@
+// browser-wasi bridge world (Phase 1 — cli + clocks + random).
+//
+// Imports the `browser:*` host surface published by tegmentum/browser-wit
+// (crypto, time, process, stdio). Exports the wasi:cli + wasi:clocks +
+// wasi:random subset of wasi:*@0.2.3 plus the wasi:io/{streams, poll,
+// error} resources those interfaces transitively return.
+//
+// Design pattern mirrors ADR-0004's three-layer sandwich in the browser
+// flavour: this component is Layer 2 (WASI semantics live inside wasm),
+// browser-wit occupies the Layer-1 slot that wasmos:host/* occupies on
+// native hosts.
+//
+// Phase 1 scope (this file):
+//   Fully implemented — wasi:random, wasi:clocks/{monotonic,wall}
+//     now+resolution, wasi:cli/{environment,exit},
+//     wasi:cli/{stdin,stdout,stderr} + wasi:io/{streams,poll,error}
+//     backed by sync browser:stdio primitives (pollables always ready).
+//   Stubbed with unimplemented!() (blocked-pending browser-wit async
+//   sleep primitives) — wasi:clocks/monotonic-clock subscribe-instant
+//     and subscribe-duration.
+//
+// Phase 2 (wasi:http, wasi:sockets) and Phase 3 (wasi:filesystem) live
+// on separate worlds and land under crates/browser-wasi-* siblings as
+// browser-wit grows the matching Layer-1 surfaces.
+
+package tegmentum:browser-wasi;
+
+world browser-wasi {
+    // -- Layer-1 imports (browser-wit host surface) -----------------------
+    import browser:crypto/random@0.1.0;
+    // browser:time was bumped to 0.2.0 by the parallel browser-wit growth
+    // agent: async `sleep` / `sleep-until` on monotonic (audit blocker #1
+    // resolved), wall-clock datetime.seconds widened from u64 to s64, and
+    // a new `timezone` interface. Phase 1 only imports the sync monotonic
+    // + wall reads; `sleep` / `sleep-until` are available for the
+    // subscribe-instant / subscribe-duration bodies to land in Phase 1.1
+    // once the pollable-from-async plumbing is in place.
+    import browser:time/monotonic@0.2.0;
+    import browser:time/wall@0.2.0;
+    import browser:process/args@0.1.0;
+    import browser:process/env@0.1.0;
+    import browser:process/exit@0.1.0;
+    import browser:stdio/types@0.1.0;
+    import browser:stdio/stdin@0.1.0;
+    import browser:stdio/stdout@0.1.0;
+    import browser:stdio/stderr@0.1.0;
+
+    // -- wasi:* exports ---------------------------------------------------
+    // wasi:io is exported because wasi:cli/stdio returns wasi:io/streams
+    // resource handles — the bridge must own the resources it returns.
+    // Every stream is backed by sync browser:stdio primitives; pollables
+    // returned by `subscribe` are always-ready no-ops (browser hosts are
+    // sync on the wasm boundary until JSPI lands in Phase 2).
+    export wasi:io/error@0.2.3;
+    export wasi:io/poll@0.2.3;
+    export wasi:io/streams@0.2.3;
+
+    export wasi:random/random@0.2.3;
+
+    export wasi:clocks/monotonic-clock@0.2.3;
+    export wasi:clocks/wall-clock@0.2.3;
+
+    export wasi:cli/environment@0.2.3;
+    export wasi:cli/exit@0.2.3;
+    export wasi:cli/stdin@0.2.3;
+    export wasi:cli/stdout@0.2.3;
+    export wasi:cli/stderr@0.2.3;
+}

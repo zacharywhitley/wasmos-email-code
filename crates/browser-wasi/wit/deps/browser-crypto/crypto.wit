@@ -1,0 +1,53 @@
+package browser:crypto@0.1.0;
+
+/// Random-bytes source. Backed by `crypto.getRandomValues` in every
+/// modern browser and by `crypto.randomUUID` / `crypto.randomBytes`
+/// equivalents in workers/deno/node when they run in browser-emulation
+/// mode.
+///
+/// This interface intentionally does NOT expose SubtleCrypto — hashing,
+/// signing, key derivation, and key wrapping are separate concerns and
+/// will live in `browser:subtle-crypto` once their WIT shape settles.
+interface random {
+    /// Fill a fresh byte buffer of up to `len` bytes with
+    /// cryptographically-strong random bytes. Hosts MAY return a
+    /// shorter buffer (matching `wasi:random.get-random-bytes`'s
+    /// max-length semantics) — callers requesting a specific length
+    /// MUST loop until satisfied. On the web platform the underlying
+    /// primitive (`crypto.getRandomValues`) always fills the request
+    /// or throws; short reads are an escape hatch for future hosts
+    /// (Workers CPU-limit backpressure, embedders with entropy pools).
+    ///
+    /// Length ceiling is 65_536, matching the browser
+    /// QuotaExceededError threshold. Callers requesting more should loop.
+    get-random-bytes: func(len: u32) -> list<u8>;
+
+    /// Random u64 — convenience for callers that would otherwise
+    /// allocate an 8-byte list. Same entropy source as get-random-bytes.
+    get-random-u64: func() -> u64;
+
+    /// Best-effort non-secure random bytes. The web platform has no
+    /// separate insecure entropy source (there is only
+    /// `crypto.getRandomValues` and `Math.random`, and `Math.random`
+    /// is not seedable / not suitable for the "quick throw-away
+    /// noise" role wasi:random/insecure is meant to fill). Hosts
+    /// MUST alias this to `get-random-bytes`; the split exists to
+    /// mirror `wasi:random/insecure` so bridges can plumb it without
+    /// re-exporting the secure primitive under a second name.
+    get-insecure-random-bytes: func(len: u32) -> list<u8>;
+
+    /// Best-effort non-secure random u64. Same aliasing rule as
+    /// `get-insecure-random-bytes`.
+    get-insecure-random-u64: func() -> u64;
+
+    /// Seed for insecure PRNGs — a pair of u64s callers stir into
+    /// SplitMix, xoshiro, HashMap DoS resistance, etc. Sources
+    /// `wasi:random/insecure-seed.insecure-seed`. Sampled once per
+    /// call; hosts back it with `crypto.getRandomValues(new
+    /// BigUint64Array(2))`.
+    get-insecure-seed: func() -> tuple<u64, u64>;
+}
+
+world crypto-host {
+    export random;
+}
