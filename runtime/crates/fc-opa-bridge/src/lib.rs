@@ -59,8 +59,8 @@ impl Guest for Component {
         // `signatures`, `grants`, `attributes`, `now`. This build
         // sources signatures + grants from the widened imports and
         // ctx state for the rest. See `build_input` for the
-        // per-field mapping and the remaining projection gaps
-        // (chain[] + signatures[].trusted/verified).
+        // per-field mapping and the remaining projection gap
+        // (chain[]).
         let input = build_input(c);
 
         // ─── 2. Set up + evaluate ───
@@ -124,15 +124,16 @@ impl Guest for Component {
 ///                          can inspect.)
 /// * `signatures[]`      ← `signatures.list()` + `signatures.info()`,
 ///                          projecting `{signer, algorithm, kid,
-///                          issued_at}`. `trusted` / `verified` are
-///                          `null` — the runtime holds those bits in
-///                          the outer `Verification` struct and does
-///                          not expose them through the guest WIT.
-///                          A follow-up MAY widen
-///                          `fortunecookie:evidence/signatures` with
-///                          `is-trusted(id) -> bool` / `is-verified(id)
-///                          -> bool` accessors; until then policies
-///                          treat those fields as opaque.
+///                          issued_at, trusted, verified}`. `trusted`
+///                          and `verified` come from the widened
+///                          `fortunecookie:evidence/signatures.
+///                          is-trusted(id)` / `is-verified(id)`
+///                          accessors — sourced from
+///                          `Verification::trusted_signers` and
+///                          `Verification::verified_signatures`
+///                          respectively. `verified` is always a
+///                          subset of `trusted`: a structural-only
+///                          signer is trusted but not verified.
 /// * `grants[]`          ← `grants.list()`, projected per FC-0009
 ///                          shape (`interface`, `resource`,
 ///                          `operations`, `constraints`, `expires_at`).
@@ -210,17 +211,23 @@ fn project_signatures() -> serde_json::Value {
         // so a malformed principal still shows up in policy input
         // rather than surfacing as a projection failure.
         let signer = principal_to_scheme_value(&info.signer);
+        // `trusted` and `verified` come from the widened
+        // `is-trusted(id)` / `is-verified(id)` accessors on
+        // `fortunecookie:evidence/signatures`. `verified` is always
+        // a subset of `trusted` — a structural-only signer is
+        // trusted but not verified. Reconstruct the id record each
+        // call so the calls don't fight over ownership of the
+        // loop's `id` (`SignatureId` is a plain `{index: u32}` — the
+        // reconstruction is a bitwise copy at codegen).
+        let trusted = sigs::is_trusted(sigs::SignatureId { index: id.index });
+        let verified = sigs::is_verified(sigs::SignatureId { index: id.index });
         out.push(serde_json::json!({
             "signer": signer,
             "algorithm": info.algorithm,
             "kid": info.kid.map(|k| hex_bytes(&k)),
             "issued_at": info.issued_at,
-            // FC-0028 §Input projection nominally asks for `trusted`
-            // + `verified` booleans here. The guest WIT does not
-            // expose them; null lets policies feature-detect their
-            // absence without assuming false.
-            "trusted": serde_json::Value::Null,
-            "verified": serde_json::Value::Null,
+            "trusted": trusted,
+            "verified": verified,
         }));
     }
     serde_json::Value::Array(out)
