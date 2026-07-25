@@ -1,6 +1,7 @@
 # ADR-010 — Transport-Layer Shape: WIT list<u8>, wasmtime API dependency, or core-only
 
-- Status: **Accepted** (Option A, phased — sneaky-path first)
+- Status: **Accepted** (Option A, phased — Phase 1 landed
+  `dad3c5b`; phasing collapsed 3→2 per §Phase-1 corrections)
 - Date: 2026-07-24
 - Depends on: [ADR-006](ADR-006-wasmos-embedder-wit-surface.md),
   [ADR-008](ADR-008-runtime-guest-wit-canonical-export.md),
@@ -63,26 +64,95 @@ declare pointer-shaped parameters violate the abstraction.
 shape) — phased, starting with the "sneaky path": primitives whose
 signatures don't require the host to reach into guest memory.**
 
-Phase 1 (this ADR's activation): reshape the ~5-6 primitives that
-are already memory-safe (`host_alloc`, `host_free`,
-`host_now_monotonic_ns`, `host_read_random`, and any other
-u32/u64-in-and-out or list-return-only signatures identified in the
-scan). No two-memory bridging required — these bind cleanly through
-`wasmtime::component::LinkerInstance::func_wrap` because
-`StoreContextMut` is enough for them. Activation criterion:
-the Rust WIT-native lane can execute a scoped test fixture that
-only exercises these primitives.
+Phase 1 (LANDED `dad3c5b`): reshape the memory-safe primitives.
+The actual scan (see §Phase-1 corrections below) identified 7
+engine-introspection primitives, not the lifecycle helpers this
+section originally guessed. All 7 implemented for real in
+`hosts/rust-cm/src/embedder.rs`; 8 new unit tests pass.
 
-Phase 2: extend to the primitives that need Canonical-ABI marshalling
-of `list<u8>` / `string` inputs (e.g. `host_compile`, `host_call_export`,
-`host_module_import_at`). This is where the two-memory bridging in
-env_adapter lands. Blocked on Phase 1 producing a working reference
-implementation of the shape.
+Phase 2 (was originally two phases — collapsed after Phase 1's
+findings): reshape the 40 memory-touching primitives to CM-native
+shape (`list<u8>` / `string` in-args, resource-shaped returns),
+retire `env_adapter.wat` entirely, and migrate `host_imports.rs`
+from raw extern block to wit-bindgen-generated imports on the
+runtime-guest side. The two-memory bridging problem the original
+Phase 2/3 split was designed around **disappears** when env_adapter
+is retired: CM's `cabi_realloc` handles memory copying for
+`list<u8>` params natively into the runtime-guest's memory, no
+intermediate module.
 
-Phase 3: retire the pointer-shaped transport surface entirely once
-every primitive is on the Canonical-ABI-native shape. `host_imports.rs`
-may then get renamed/re-signed to match; the JVM raw-extern lane
-migrates in step.
+The JVM raw-extern lane migrates in the same Phase 2 landing —
+its Endive integration currently binds the raw extern signatures;
+after Phase 2 it binds the wit-bindgen imports. This is why the
+original three-phase plan collapsed: there's no clean intermediate
+state where env_adapter partly bridges the new shape while
+host_imports.rs keeps the old shape. Both flip together or neither.
+
+Options B, C, D are rejected for now. Option B stays as a fallback
+if wasmtime upstream unblocks it independently. Option D is worth
+revisiting after Phase 1 if the transport surface turns out to be
+smaller than expected and startup-only in practice. Option C is
+rejected because it explicitly breaks ADR-006's uniform WIT-native
+promise for the Node/browser lane.
+
+## Phase 1 corrections (learned from `dad3c5b`)
+
+The initial Phase 1 sketch cited `host_alloc`, `host_free`,
+`host_now_monotonic_ns`, and `host_read_random` as example
+memory-safe primitives. **None of those exist in
+`transport.wit`.** `now_monotonic_ns` and `read_random` live in
+`embedder-callbacks` (already CM-native, orthogonal to this
+migration). Author should have scanned `transport.wit` before
+writing the fixture sketch.
+
+The **actual scan** classified 48 primitives (47 `host_*` +
+`wasmcm_host_call`):
+
+- **Phase 1 (7):** `host-engine-capabilities`,
+  `host-func-type-size`, `host-memory-size-pages`,
+  `host-table-size`, `host-global-type-of`,
+  `host-module-imports-count`, `host-module-exports-count`.
+  All engine-introspection lookups. All already CM-native
+  (scalar in, scalar out, no pointer args). No WIT reshape
+  required — real host bodies wired.
+- **Phase 2 (40):** every primitive with `bytes-ptr`,
+  `name-ptr`, `imports-frame-ptr`, `out-err-ptr`, `out-val-ptr`,
+  `dest-ptr`, `src-ptr`, or `out-ptr/out-cap` parameter. Marked
+  `TODO(ADR-010 Phase 2)` in `transport.wit`.
+- **Phase 3, now folded into Phase 2 (1):** `wasmcm-host-call`
+  should be retired in favor of the CM-native
+  `embedder-callbacks.host-call`.
+
+**Phase 1's activation criterion did not fire as ADR originally
+predicted.** The criterion — "Rust WIT-native lane can execute a
+scoped test fixture that only exercises these primitives" — assumed
+Phase 1 would move the sandwich's trap point. It did not. Reason:
+6 of the 7 Phase 1 primitives are handle-lookups whose tables get
+populated by Phase 2 primitives (`host_compile` mints module
+handles, `host_instance_export_*` mints instance handles). Under
+Phase 1 alone they honestly return 0 for unknown handles — but
+no runtime-guest workload exercises them before hitting a Phase 2
+primitive first.
+
+The honest Phase 1 receipt is therefore **direct-dispatch unit
+tests**, not a componentized-guest fixture. Landed as 8 new tests
+in `hosts/rust-cm/src/embedder.rs::phase1_transport_tests`;
+sandwich test's trap point unchanged (stays at `host_compile`)
+but a strengthened assertion pins the fact that Phase 1 primitives
+would trap first if still stubbed and don't.
+
+**Wire-level receipt from Phase 1 (the real win):** memory-safe
+primitives DO bind cleanly through
+`wasmtime::component::LinkerInstance::func_wrap`. The semantic
+ceiling identified in §Context applies only to primitives whose
+signatures declare pointer-shaped memory access; Phase 1's 7
+primitives prove the CM-native path works when signatures are
+CM-native.
+
+**Phasing implication:** what was originally three phases collapses
+to two. Phase 2 lands the reshape AND retires env_adapter AND
+migrates `host_imports.rs` in one round. §Decision above updated
+accordingly.
 
 Options B, C, D are rejected for now. Option B stays as a fallback
 if wasmtime upstream unblocks it independently. Option D is worth
@@ -137,52 +207,78 @@ holds.
 
 **Positive:**
 
-- Phase 1 unblocks the Rust WIT-native lane for a scoped fixture
-  within ~1-3 days of agent work. Node lane follows the same shape
-  for the same primitives.
-- ADR-006's uniform WIT-native promise stays intact throughout the
-  phasing — no lane gets special-cased.
+- Phase 1 (`dad3c5b`) established the wire is correct — memory-safe
+  primitives DO bind cleanly through `wasmtime::component::LinkerInstance::func_wrap`.
+  Phase 2 has a validated template.
+- Phase 2 collapses the original Phase 2 + Phase 3 into one round.
+  The two-memory bridging design piece disappears when env_adapter
+  is retired. Estimated cost drops from multi-week to ~1 week.
+- ADR-006's uniform WIT-native promise stays intact throughout —
+  no lane gets special-cased.
 - `transport.wit` becomes the reference for what a CM-native
   transport surface looks like, useful even outside this project
   (WASI 0.3, wasi:host, etc. may benefit from the same shape work).
 - Task 45's honest failure receipt (`TASK45_TRANSPORT_STUB
   host-compile: wasmos:host/transport primitive not implementable
-  via CM host trait`) shrinks as each phase lands — becomes a
-  strong signal that migration is progressing.
+  via CM host trait`) becomes a shrinking marker as Phase 2 lands
+  each of the 40 primitives.
 
 **Negative:**
 
-- Transport surface has two shapes coexisting during Phases 1-3
-  (memory-safe primitives on the new shape, memory-touching
-  primitives still on pointer-shape stubs). ADR-006's uniform-
-  bindings-for-all promise is only fully met at the end of Phase 3.
-- `host_imports.rs`'s raw extern signatures stay pointer-shaped
-  until Phase 3; the JVM raw-extern lane keeps using them as-is
-  (no regression, but no immediate cleanup either).
-- The env_adapter.wat's `unreachable` stubs for still-pointer-shaped
-  primitives become "TODO(ADR-010 Phase 2/3): reshape to list<u8>"
-  markers — visible receipt of what's not yet migrated.
+- Transport surface has two shapes coexisting between Phase 1 and
+  Phase 2 landing (7 memory-safe primitives on CM-native shape;
+  40 memory-touching primitives still on pointer-shape stubs
+  returning `TRANSPORT_STUB_TAG` traps).
+- The JVM raw-extern lane will need co-migration in Phase 2 — its
+  Endive integration currently binds the raw extern signatures.
+  The migration is straightforward (rebind against wit-bindgen-
+  generated shapes) but must happen atomically with the
+  runtime-guest change.
+- The env_adapter.wat file exists in the tree today and will be
+  deleted in Phase 2. Any tooling that references it explicitly
+  (build scripts, doc examples) needs a follow-on grep.
 
 **Neutral:**
 
 - Total delivered work is the same as Option A monolithic (all 47
-  primitives eventually reshaped). Phasing changes cost distribution,
-  not total cost.
-- No changes to ADR-006/008/009 status. This ADR is a Phase-1 of an
-  Option-A path they all still endorse.
+  primitives eventually reshaped). Phasing changes cost distribution
+  and risk, not total cost.
+- No changes to ADR-006/008/009 status. This ADR is a Phase-2-shaped
+  execution of an Option-A path they all still endorse.
+- Phase 1's real value was **shape validation**, not
+  **workload unblock** — see §Phase-1 corrections. Future
+  activation-criterion writing should scan the actual primitive
+  inventory before claiming a sandwich workload would flow through
+  the reshaped primitives.
 
-## Deferred (post-Phase-1)
+## Deferred (post-Phase-1, blocking Phase-2)
 
-- Exact primitive inventory for Phase 1: which of the 47 are truly
-  memory-safe under the current WIT shape? Phase-1's first agent
-  round scans and reports this list before implementing.
-- Phase 2's env_adapter two-memory bridging design. Blocked on
-  Phase 1 producing a reference implementation.
-- Phase 3's `host_imports.rs` migration + JVM raw-extern lane
-  co-migration.
+- Reshape the 40 Phase 2 primitives in `transport.wit`:
+  `list<u8>` / `string` in-args; resource-shaped handle returns
+  where relevant (e.g. `module-handle` instead of `u32` for
+  compiled modules); result-typed error returns.
+- Migrate `crates/wasmcm-runtime-guest/src/host_imports.rs` from
+  raw extern block to `wit_bindgen::generate!` imports on
+  `wasmos:host/transport@0.1.0`.
+- Delete `crates/wasmcm-runtime-guest/adapters/env_adapter.wat`
+  and update the componentize script to stop invoking
+  `wasm-tools component new --adapt env=`.
+- Retire `wasmcm-host-call` in favor of routing through
+  `embedder-callbacks.host-call` (Phase 3 folded in).
+- Migrate `~/git/wasm-cm/adapters/endive/`'s Endive binding layer
+  to rebind against the new signatures (JVM raw-extern lane
+  co-migration).
+- Implement real host bodies in `hosts/rust-cm/src/embedder.rs`
+  for all 40 Phase 2 primitives (host_compile via
+  `wasmtime::Module::new`, host_call_export via
+  `Instance::get_func().call`, etc.).
+- Verify sandwich tests strengthen — Rust lane's `elapsed > 0 &&
+  clock_monotonic_calls >= 1` finally fires; JVM WIT-native lane
+  activates; Node lane advances past its stub-receipt branch.
 - Whether the WASI-preview1-adapter's implementation shape (which
   bridges core Wasm to Component-level WIT for the WASI 0.1→0.2
-  migration) is a reference for env_adapter's two-memory work.
+  migration) is still a reference even though env_adapter is going
+  away — probably not, but worth a note.
 
 Three options are on the table. Each has documented cost and
 maintenance implications. The pillars ("CM everywhere",
