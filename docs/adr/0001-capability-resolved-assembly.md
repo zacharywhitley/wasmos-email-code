@@ -153,7 +153,7 @@ Today's surfaces:
   `crates/host-wamr` — engine-specific bootstrap material.
 - `tegmentum/wasmbrowsers` and `tegmentum/wasmworkers` (per
   `docs/overview.md`) — Layer 1 in a browser / Workers context.
-- External capability probes (`tegmentum/wasm-feature-detect`) are
+- External capability probes (`tegmentum/feature-creature`) are
   Layer 1 satisfiers — they produce the `wasm:*` portion of a
   CapabilitySet. See appendix.
 
@@ -554,7 +554,7 @@ supersede the ADR.
 2. **CapabilitySet wire shape.** **WIT record is primary; canonical
    JSON is a documented projection.** Bootstrap → resolver is
    in-process (WIT record directly); external producers
-   (`wasm-feature-detect`, `wasmosctl`, cross-language build tools)
+   (`feature-creature`, `wasmosctl`, cross-language build tools)
    emit and consume the JSON projection. The projection rule is
    pinned in this ADR's appendix and enforced by a round-trip test
    in `crates/resolver/`.
@@ -636,15 +636,19 @@ format, how the CI prefix-scan is implemented across four repos)
 belong in follow-up ADRs and per-crate design notes — not this
 document.
 
-## Appendix — `wasm-feature-detect` as a Layer 1 satisfier
+## Appendix — `feature-creature` as a Layer 1 satisfier
 
-`tegmentum/wasm-feature-detect` (separate repo) is a portable Wasm
-feature detector that emits a stable JSON capability manifest with
-schema `wasm-feature-detect/capability-manifest/v1`. That JSON is a
-serialised subset of the `wasm:*` namespace of a Layer 1
-CapabilitySet — the namespacing (bare names like `simd`, `gc`,
-`memory64`) needs a small ingest-side rewrite to `wasm:*` before it
-feeds Layer 2.
+`tegmentum/feature-creature` (separate repo; previously
+`wasm-feature-detect`) is a portable Wasm feature detector that
+emits a stable JSON capability manifest with schema
+`wasm-feature-detect/capability-manifest/v1`. The schema URI keeps
+the old identifier because it is the on-the-wire contract every
+existing consumer matches on; a repo rename does not bump the
+schema — a semantic change to the manifest shape would, moving to
+`v2`. That JSON is a serialised subset of the `wasm:*` namespace
+of a Layer 1 CapabilitySet — the namespacing (bare names like
+`simd`, `gc`, `memory64`) needs a small ingest-side rewrite to
+`wasm:*` before it feeds Layer 2.
 
 Concrete integration options (deferred to a follow-up ADR):
 

@@ -85,7 +85,7 @@ pub struct CapabilityEntry {
 }
 
 /// The full CapabilitySet as emitted by bootstrap. `source` names the
-/// producer (`wasmworkers`, `wasmbrowsers`, `wasm-feature-detect`, a
+/// producer (`wasmworkers`, `wasmbrowsers`, `feature-creature`, a
 /// native probe, etc.) for diagnostics only — the algorithm ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

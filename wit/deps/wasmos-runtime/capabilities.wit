@@ -9,7 +9,7 @@ package wasmos:runtime@0.2.0;
 /// This WIT interface is the PRIMARY wire shape per ADR 0001
 /// "Capability-resolved assembly of components" (Decided questions
 /// #2). Bootstrap-to-resolver traffic is in-process WIT records;
-/// external producers (`tegmentum/wasm-feature-detect`, `wasmosctl`,
+/// external producers (`tegmentum/feature-creature`, `wasmosctl`,
 /// cross-language build tooling) emit and consume the CANONICAL JSON
 /// projection documented below.
 ///
@@ -125,7 +125,7 @@ interface capabilities {
     ///   - `source` — a free-form label identifying who produced
     ///     this set. Convention: `"<producer-name>@<version>"`
     ///     (e.g. `"wasmos-host-js/workerd-probe@0.1.0"`,
-    ///     `"wasm-feature-detect@0.3.1"`,
+    ///     `"feature-creature@0.3.1"`,
     ///     `"adapter-wasmtime/bootstrap@0.2.0"`). Not
     ///     machine-interpreted — it exists so a diagnostic can name
     ///     the bootstrap that produced a surprising set without the
