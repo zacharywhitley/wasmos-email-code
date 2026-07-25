@@ -1259,11 +1259,115 @@ fn fused_utf8_string_adapter_validates() {
         .expect("wasmparser validates the fused utf-8 string adapter");
 }
 
+// ---------------------------------------------------------------------
+// R4.2 fused-mode emission — utf-16 / latin1+utf16 strings and
+// list<T> for trivially-copyable scalar `T`.
+//
+// Same `realloc + memory.copy` skeleton as the R4.1 shapes, with a
+// per-plan derivation of byte_len and (for latin1+utf16) align. The
+// executable tests below wire two memories, seed source bytes, and
+// pin that the sink target sees the payload at a target-side address
+// the realloc handed out. The `list<record>` case still defers — a
+// list of aggregates carrying out-of-line data (or a record leaf
+// that isn't a scalar prim) needs a per-element marshal loop the
+// classifier explicitly excludes.
+// ---------------------------------------------------------------------
+
+/// Shared execution harness for the R4.2 executable tests. Wires
+/// src_mem, tgt_mem, a bump-alloc realloc, and a sink that copies
+/// (ptr, count) bytes out of tgt_mem into `seen`.
+///
+/// Returns `seen` alongside the count of bytes the realloc actually
+/// bump-consumed so the caller can pin both the payload and the
+/// alignment / size derivation.
+#[allow(clippy::type_complexity)]
+fn run_fused_copy_case(
+    bytes: &[u8],
+    src_ptr: u32,
+    payload_bytes: &[u8],
+    adapter_second_slot: i32,
+) -> (Vec<u8>, u32) {
+    use std::sync::{Arc, Mutex};
+
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, bytes)
+        .expect("wasmtime accepts the R4.2 fused adapter");
+
+    let mut store = wasmtime::Store::new(&engine, ());
+    let src_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
+        .expect("src mem");
+    let tgt_mem = wasmtime::Memory::new(&mut store, wasmtime::MemoryType::new(1, None))
+        .expect("tgt mem");
+    src_mem
+        .write(&mut store, src_ptr as usize, payload_bytes)
+        .expect("seed src");
+
+    // Bump-allocator realloc — starts at 4096 in tgt_mem. Records
+    // the cumulative bumped byte count so tests can pin exactly
+    // what the plan-derived byte_len was.
+    let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(4096));
+    let bump_clone = Arc::clone(&bump);
+    let realloc = wasmtime::Func::wrap(
+        &mut store,
+        move |_orig_ptr: i32, _orig_size: i32, _align: i32, size: i32| -> i32 {
+            #[allow(clippy::cast_sign_loss)]
+            let s = size as u32;
+            let mut guard = bump_clone.lock().unwrap();
+            let out = *guard;
+            *guard = guard.saturating_add(s);
+            #[allow(clippy::cast_possible_wrap)]
+            {
+                out as i32
+            }
+        },
+    );
+
+    // Sink reads (ptr, second_slot) — but the second slot's
+    // semantic depends on the plan (byte length for `list<u8>`,
+    // code-unit count for utf-16, etc.). We always read
+    // `payload_bytes.len()` bytes out of tgt_mem starting at ptr —
+    // the caller supplies the payload the seed wrote, and we want
+    // to prove the copy round-tripped it byte-identical.
+    let seen: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen);
+    let tgt_mem_clone = tgt_mem;
+    let payload_len: u32 = u32::try_from(payload_bytes.len()).expect("payload fits u32");
+    let sink = wasmtime::Func::wrap(
+        &mut store,
+        move |mut caller: wasmtime::Caller<'_, ()>, ptr: i32, _second_slot: i32| {
+            #[allow(clippy::cast_sign_loss)]
+            let ptr_u = ptr as u32;
+            let mut buf = alloc::vec![0u8; payload_len as usize];
+            tgt_mem_clone
+                .read(&mut caller, ptr_u as usize, &mut buf)
+                .expect("read tgt");
+            *seen_clone.lock().unwrap() = buf;
+        },
+    );
+
+    let instance = wasmtime::Instance::new(
+        &mut store,
+        &module,
+        &[src_mem.into(), tgt_mem.into(), realloc.into(), sink.into()],
+    )
+    .expect("instance wires up");
+    let adapter = instance
+        .get_typed_func::<(i32, i32), ()>(&mut store, "adapter")
+        .expect("adapter has (i32, i32) -> ()");
+    #[allow(clippy::cast_possible_wrap)]
+    adapter
+        .call(&mut store, (src_ptr as i32, adapter_second_slot))
+        .expect("adapter call succeeds");
+    let seen_bytes = seen.lock().unwrap().clone();
+    let bumped = *bump.lock().unwrap() - 4096;
+    (seen_bytes, bumped)
+}
+
 #[test]
-fn fused_utf16_string_is_deferred_with_todo_marker() {
-    // R4.1 declines utf-16 emission with a MemoryModeNotYetImplemented
-    // that carries a `TODO(M10 R4.N)` marker so operators see which
-    // shape needs the follow-up.
+fn fused_utf16_string_adapter_validates_and_executes() {
+    // utf-16 string — second slot is a code-unit count; the plan
+    // must derive `byte_len = code_units << 1` for realloc /
+    // memory.copy, and pass the count verbatim to the target.
     let mut strings = StringTable::new();
     let s = strings.intern("s");
     let ft = FuncType {
@@ -1271,7 +1375,44 @@ fn fused_utf16_string_is_deferred_with_todo_marker() {
         result: None,
         is_async: false,
     };
-    let err = generate_fused_lift_adapter(
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &NoTypeRefs,
+        /* src_memory */ 0,
+        /* tgt_memory */ 1,
+        /* realloc     */ 0,
+        None,
+        /* target      */ 1,
+        StringEncoding::Utf16,
+    )
+    .expect("utf-16 fused adapter generation succeeds");
+
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the utf-16 fused adapter");
+
+    // "hi" = 2 utf-16 code units, 4 bytes.
+    let payload: &[u8] = &[0x68, 0x00, 0x69, 0x00];
+    let (seen, bumped) = run_fused_copy_case(&bytes, 256, payload, 2);
+    assert_eq!(seen, payload, "utf-16 payload must round-trip byte-identical");
+    assert_eq!(bumped, 4, "byte_len must be code_units << 1 = 4");
+}
+
+#[test]
+fn fused_latin1_utf16_string_latin1_branch_executes() {
+    // latin1+utf16 with tag bit CLEAR — plan-derived
+    // `align = 1 << 0 = 1`, `byte_len = tagged << 0 = tagged`.
+    // Second slot passes through unchanged so the target sees the
+    // same tag-bit-clear length it received.
+    let mut strings = StringTable::new();
+    let s = strings.intern("s");
+    let ft = FuncType {
+        params: Box::new([(s, ValType::Prim(PrimValType::String))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
         &ft,
         &NoTypeRefs,
         0,
@@ -1279,20 +1420,138 @@ fn fused_utf16_string_is_deferred_with_todo_marker() {
         0,
         None,
         1,
-        StringEncoding::Utf16,
+        StringEncoding::Latin1Utf16,
     )
-    .expect_err("utf-16 fused emission must defer");
-    match err {
-        GenError::MemoryModeNotYetImplemented { reason } => {
-            assert!(reason.contains("R4.N"), "reason must carry the R4.N marker: {reason}");
-            assert!(reason.contains("utf-16"));
-        }
-        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
-    }
+    .expect("latin1+utf16 fused adapter generation succeeds");
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the latin1+utf16 fused adapter");
+
+    let payload: &[u8] = b"caf\xE9"; // 4 latin-1 bytes, "café"
+    let tagged: i32 = 4; // tag bit clear -> latin-1 branch
+    let (seen, bumped) = run_fused_copy_case(&bytes, 256, payload, tagged);
+    assert_eq!(seen, payload, "latin-1 payload must round-trip byte-identical");
+    assert_eq!(bumped, 4, "latin-1 branch: byte_len == tagged == 4");
+}
+
+#[test]
+fn fused_latin1_utf16_string_utf16_branch_executes() {
+    // latin1+utf16 with tag bit SET — plan-derived
+    // `align = 1 << 1 = 2`, `code_units = tagged ^ UTF16_TAG`,
+    // `byte_len = code_units << 1`. Reuse the same emitted adapter
+    // (the branch-free arithmetic covers both branches without a
+    // re-generate).
+    let mut strings = StringTable::new();
+    let s = strings.intern("s");
+    let ft = FuncType {
+        params: Box::new([(s, ValType::Prim(PrimValType::String))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &NoTypeRefs,
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Latin1Utf16,
+    )
+    .expect("latin1+utf16 fused adapter generation succeeds");
+
+    // "hi" as utf-16 LE = [0x68, 0x00, 0x69, 0x00], 2 code units.
+    let payload: &[u8] = &[0x68, 0x00, 0x69, 0x00];
+    // tagged = code_units | UTF16_TAG = 2 | 0x8000_0000 = 0x8000_0002.
+    // As i32 that's -2_147_483_646.
+    #[allow(clippy::cast_possible_wrap)]
+    let tagged: i32 = (2u32 | wasmcm_canonical::UTF16_TAG) as i32;
+    let (seen, bumped) = run_fused_copy_case(&bytes, 512, payload, tagged);
+    assert_eq!(seen, payload, "utf-16 branch payload must round-trip");
+    assert_eq!(bumped, 4, "utf-16 branch: byte_len == code_units << 1 == 4");
+}
+
+#[test]
+fn fused_list_u32_adapter_validates_and_executes() {
+    // list<u32> — element size 4, align 4. `byte_len = count * 4`.
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::U32)))];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect("list<u32> fused adapter generation succeeds");
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the list<u32> fused adapter");
+
+    // Three u32s little-endian: [0x0000_0001, 0x0000_0002, 0xDEAD_BEEF].
+    let payload: &[u8] = &[
+        0x01, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0xEF, 0xBE, 0xAD, 0xDE,
+    ];
+    let (seen, bumped) = run_fused_copy_case(&bytes, 256, payload, 3);
+    assert_eq!(seen, payload, "list<u32> element buffer must round-trip");
+    assert_eq!(bumped, 12, "byte_len = count * elem_size = 3 * 4 = 12");
+}
+
+#[test]
+fn fused_list_u16_adapter_validates_and_executes() {
+    // list<u16> — element size 2, align 2. Covers the non-4-aligned
+    // trivially-copyable path so the `emit_derived_byte_len::List`
+    // arm isn't just a stand-in for `list<u32>`.
+    let mut strings = StringTable::new();
+    let l = strings.intern("l");
+    let types = vec![DefValType::List(Box::new(ValType::Prim(PrimValType::U16)))];
+    let ft = FuncType {
+        params: Box::new([(l, ValType::Ref(TypeIdx(0)))]),
+        result: None,
+        is_async: false,
+    };
+    let bytes = generate_fused_lift_adapter(
+        &ft,
+        &SliceResolver(&types),
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect("list<u16> fused adapter generation succeeds");
+    let mut validator = Validator::new();
+    validator
+        .validate_all(&bytes)
+        .expect("wasmparser validates the list<u16> fused adapter");
+
+    // Five u16s little-endian.
+    let payload: &[u8] = &[
+        0x01, 0x00, 0x02, 0x00, 0xFF, 0xFF, 0x00, 0x80, 0xEF, 0xBE,
+    ];
+    let (seen, bumped) = run_fused_copy_case(&bytes, 258, payload, 5);
+    assert_eq!(seen, payload, "list<u16> element buffer must round-trip");
+    assert_eq!(bumped, 10, "byte_len = count * elem_size = 5 * 2 = 10");
 }
 
 #[test]
 fn fused_list_of_records_is_deferred_with_todo_marker() {
+    // Records nest structure the classifier does not treat as
+    // trivially-copyable (records aren't scalar prims, even when
+    // every field is one). Emission still refuses with an R4.N
+    // marker naming the missing per-element loop.
     let mut strings = StringTable::new();
     let l = strings.intern("l");
     let field_labels = intern_labels(&mut strings, &["a"]);
@@ -1323,6 +1582,40 @@ fn fused_list_of_records_is_deferred_with_todo_marker() {
         GenError::MemoryModeNotYetImplemented { reason } => {
             assert!(reason.contains("R4.N"), "reason must carry R4.N marker: {reason}");
             assert!(reason.contains("list"));
+        }
+        other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
+    }
+}
+
+#[test]
+fn fused_string_result_still_deferred() {
+    // R4.2 lands more param shapes but leaves the return-side
+    // wiring on R4.N — a function whose result is a string / list
+    // needs a source-side realloc + mirror memory.copy that today's
+    // entry point does not carry. Pin the marker so a future R4.N
+    // that lands the return wiring has to explicitly close this
+    // test.
+    // No params; the return string carries the deferred shape.
+    let ft = FuncType {
+        params: Box::new([]),
+        result: Some(ValType::Prim(PrimValType::String)),
+        is_async: false,
+    };
+    let err = generate_fused_lift_adapter(
+        &ft,
+        &NoTypeRefs,
+        0,
+        1,
+        0,
+        None,
+        1,
+        StringEncoding::Utf8,
+    )
+    .expect_err("fused-mode return of string must defer");
+    match err {
+        GenError::MemoryModeNotYetImplemented { reason } => {
+            assert!(reason.contains("R4.N"), "reason must carry R4.N marker: {reason}");
+            assert!(reason.contains("return"), "reason must name return: {reason}");
         }
         other => panic!("expected MemoryModeNotYetImplemented, got {other:?}"),
     }

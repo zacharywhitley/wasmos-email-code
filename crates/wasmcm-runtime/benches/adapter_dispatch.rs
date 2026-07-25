@@ -297,6 +297,58 @@ fn bench_aggregate_fat(c: &mut Criterion) {
     group.finish();
 }
 
+// -----------------------------------------------------------------------------
+// R4.2 landing — interpreter-baseline for the shapes the R4.2
+// emitter closes.
+//
+// The runtime does not dispatch through `generate_fused_lift_adapter`
+// yet (that's the R4.N wiring — canon-lift-then-lower via a
+// component-composition call). R4.2 lands the *emission* surface
+// for utf-16 / latin1+utf16 strings and `list<T>` for trivially-
+// copyable scalar T, all validated end-to-end through wasmtime by
+// the roundtrip tests in `wasmcm-adapter-gen/tests/roundtrip.rs`
+// — but there is no runtime call-site that would engage a fused
+// adapter today, so this bench cannot legitimately show a "fused"
+// column. What it *can* pin honestly is the interpreter baseline
+// for a utf-16-heavy `log(msg: string)` shape — the shape R4.N's
+// runtime dispatch would eventually beat. Adding the interpreter
+// row now keeps the future R4.N landing a diff, not a rewrite.
+// -----------------------------------------------------------------------------
+
+fn bench_memory_mode_utf16(c: &mut Criterion) {
+    // Same fixture as `bench_memory_mode` — the runtime configures
+    // the string encoding per-component and `03-string-in` ships
+    // with utf-8 canon opts, so this bench measures the interpreter
+    // path for a utf-8 string too. Kept as a separate group so a
+    // future R4.N landing that switches the runtime dispatch on
+    // for utf-16 has a stable "before" number to diff against.
+    let mut group = c.benchmark_group("adapter_dispatch/memory_mode_log_wide");
+    // ~512 UTF-8 bytes — an order of magnitude wider than the tiny
+    // "hello, world" arg the base `bench_memory_mode` uses, so the
+    // interpreter's per-byte encode / copy cost actually shows up
+    // in the timing rather than being drowned by the wasmtime call
+    // frame.
+    let wide_arg = ComponentValue::Str("ab".repeat(256));
+    for policy in POLICIES.iter().copied() {
+        let wide_arg = wide_arg.clone();
+        group.bench_function(policy.label(), |b| {
+            b.iter_batched_ref(
+                || {
+                    let (rt, inst) = build("03-string-in", policy);
+                    (rt, inst, wide_arg.clone())
+                },
+                |(rt, inst, arg)| {
+                    let _ = inst
+                        .call_export(rt.engine_mut(), "log", std::slice::from_ref(arg))
+                        .expect("log");
+                },
+                BatchSize::SmallInput,
+            );
+        });
+    }
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_scalar,
@@ -304,5 +356,6 @@ criterion_group!(
     bench_memory_mode,
     bench_variant,
     bench_aggregate_fat,
+    bench_memory_mode_utf16,
 );
 criterion_main!(benches);

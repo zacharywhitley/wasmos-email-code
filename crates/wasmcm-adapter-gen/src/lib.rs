@@ -49,12 +49,24 @@
 //!
 //! - Fused lift-then-lower emission for the remaining `string` /
 //!   `list<T>` shapes — see [`generate_fused_lift_adapter`] for the
-//!   R4 landing surface: `list<u8>` and utf-8 `string` payloads
-//!   copy end-to-end via `memory.copy` between two named memories +
-//!   a target-side `realloc`. Utf-16 / latin1+utf16 encodings and
-//!   `list<T>` where `T` is anything wider than a scalar byte stay
-//!   `TODO(M10 R4.N)` — they need a per-element store loop the R4.1
-//!   round did not land.
+//!   R4 landing surface. R4.1 landed `list<u8>` and utf-8 `string`
+//!   (single `memory.copy` between two named memories + a
+//!   target-side `realloc`). **R4.2** extends this to utf-16 and
+//!   latin1+utf16 `string`s (derived `byte_len` via `code_units <<
+//!   1`, plus a branch-free `align = 1 << (tagged >> 31)` for the
+//!   latin1+utf16 tag bit) and to `list<T>` for any trivially-
+//!   copyable scalar element type (`byte_len = count * elem_size`,
+//!   `align = elem_align`; covers `list<u16>` / `list<u32>` /
+//!   `list<u64>` / `list<f32>` / `list<f64>` / `list<char>` and
+//!   their signed siblings). What remains `TODO(M10 R4.N)`:
+//!   (a) fused-mode *returns* of a string / `list<T>` (needs a
+//!   second, source-side realloc + mirror `memory.copy` back to
+//!   `src_mem`; the current entry point takes one realloc);
+//!   (b) `list<T>` where `T` carries out-of-line data
+//!   (`list<string>`, `list<list<_>>`, `list<own<_>>`, or a list of
+//!   aggregates containing any of those) — a per-element marshal
+//!   loop is needed to copy sub-payloads / remap resource-handle
+//!   indices, neither of which a bulk `memory.copy` covers.
 //! - `error-context`, `stream<T>`, `future<T>`, `map<K, V>`,
 //!   fixed-length lists — deferred value families.
 //!
@@ -102,8 +114,8 @@ use wasm_encoder::{
     ValType as WasmValType,
 };
 use wasmcm_canonical::{
-    flatten, flatten_enum, flatten_flags, flatten_list, flatten_record, flatten_tuple,
-    flatten_variant, CoreFlatType, StringEncoding,
+    alignment, flatten, flatten_enum, flatten_flags, flatten_list, flatten_record,
+    flatten_tuple, flatten_variant, size_of, CoreFlatType, StringEncoding,
 };
 use wasmcm_ir::{DefValType, FuncType, PrimValType, TypeIdx, ValType};
 
@@ -427,28 +439,43 @@ pub fn generate_lower_adapter(
 ///
 /// The *fused* body is different: the adapter itself moves the
 /// payload from a **source** memory to a **target** memory in-guest,
-/// via `memory.copy`. That closes the interpreter fallback for two
-/// concrete R4.1 shapes:
+/// via `memory.copy`. Every `Copy` shape uses the same
+/// `realloc(0, 0, align, byte_len) -> tgt_ptr; memory.copy` skeleton;
+/// only the `byte_len` / `align` derivation from the second flat
+/// slot differs.
 ///
-/// - `list<u8>` — element size = alignment = 1, so a single
-///   `memory.copy` bulk-move covers the payload with no per-element
-///   store loop.
-/// - `string` under [`StringEncoding::Utf8`] — the same `(ptr,
-///   byte-len)` layout as `list<u8>` on the wire; the byte-len IS
-///   the tagged code-units value and no runtime tag check is needed.
+/// R4.1 closed two shapes with a single-instruction derivation:
 ///
-/// Every other memory-mode shape returns
-/// [`GenError::MemoryModeNotYetImplemented`]:
+/// - `list<u8>` — element size = alignment = 1; `byte_len =
+///   second_slot`, `align = 1`. Single `memory.copy` bulk-move.
+/// - utf-8 `string` — same wire as `list<u8>`; the byte-len IS the
+///   tagged code-units value under [`StringEncoding::Utf8`].
 ///
-/// - Utf-16 / latin1-utf16 strings need a byte-len derivation
-///   (`* 2` for utf-16; a tag branch for latin1+utf16) and per-encoding
-///   alignment — R4.N.
-/// - `list<T>` where `T` is anything other than `u8` needs a per-
-///   element store loop with size / alignment threaded through — R4.N.
-///   The trivially-copyable scalar cases (`list<u16>`, `list<u32>`)
-///   are a narrow follow-up because their layout is still one bulk
-///   `memory.copy` but with `elem_align > 1`; R4.1 kept the API scope
-///   at `u8` to lock the wire.
+/// R4.2 extends the covered surface to:
+///
+/// - utf-16 `string` — `byte_len = code_units << 1`, `align = 2`.
+///   Target sees the code-unit count unchanged.
+/// - latin1+utf16 `string` — branch-free tag-bit arithmetic:
+///   `shift = tagged >> 31; align = 1 << shift; code_units =
+///   tagged & 0x7FFF_FFFF; byte_len = code_units << shift`. Tag bit
+///   passes through verbatim so the target sees the same tagged
+///   word it received.
+/// - `list<T>` for a trivially-copyable scalar `T` (`u16` / `u32` /
+///   `u64` / `s16` / `s32` / `s64` / `f32` / `f64` / `char` and
+///   their signed siblings) — `byte_len = count * elem_size`,
+///   `align = elem_align`. Element buffer is bulk-copied.
+///
+/// Still `TODO(M10 R4.N)`:
+///
+/// - Fused-mode *returns* of a payload-bearing type (mirror
+///   `tgt_mem -> realloc(src) -> src_mem` needs a *second* realloc
+///   import; today's entry point takes one).
+/// - `list<T>` where `T` carries out-of-line data (`list<string>`,
+///   `list<list<_>>`, `list<own<_>>`, or aggregates containing any
+///   of those) — a per-element marshal loop is needed to copy the
+///   sub-payloads and (for `own<_>`) remap resource-handle indices;
+///   a bulk `memory.copy` of the header buffer would leave the
+///   sub-payloads at source-side addresses.
 ///
 /// # Import contract
 ///
@@ -475,8 +502,10 @@ pub fn generate_lower_adapter(
 ///
 /// - Same base error surface as [`generate_lift_adapter`] (async,
 ///   type-idx overflow, unsupported family, unresolved ref).
-/// - [`GenError::MemoryModeNotYetImplemented`] for every string /
-///   list shape outside `list<u8>` + `Utf8 string`.
+/// - [`GenError::MemoryModeNotYetImplemented`] for the two R4.N
+///   holdouts described above: fused-mode returns of a payload-
+///   bearing type, and `list<T>` where `T` itself carries
+///   out-of-line data.
 /// - [`GenError::UnsupportedFeature`] if `src_memory_idx ==
 ///   tgt_memory_idx` (fused emission requires two distinct memories;
 ///   a same-memory fused shape is a passthrough — use
@@ -515,16 +544,27 @@ pub fn generate_fused_lift_adapter(
     for (_, ty) in &func_ty.params {
         param_plans.push(classify_fused_param(ty, resolver, string_encoding)?);
     }
-    // R4.1 supports only zero-flat-result funcs on the fused path.
-    // Any func returning a payload-bearing string / list<T> result
-    // would need a mirror `memory.copy` from target back to source
-    // + a caller-side realloc — that's the R4.N canon-lower fused
-    // story and out of scope here.
+    // Fused-mode returns of a payload-bearing type stay R4.N. The
+    // param path copies `src_mem -> realloc(tgt) -> tgt_mem`; a
+    // return path is the mirror image (`tgt_mem -> realloc(src) ->
+    // src_mem`) but needs a *second* realloc import — one per
+    // direction — and a caller-supplied source-side alignment
+    // policy that today's [`generate_fused_lift_adapter`] signature
+    // does not carry. R4.2 lands additional *param* shapes (utf-16 /
+    // latin1+utf16 strings, `list<T>` for trivially-copyable T) but
+    // the return-side wiring stays deferred; extending it means
+    // growing a new entry point (`generate_fused_lift_adapter_with_ret`
+    // or an opts bag) rather than reusing this one.
     if let Some(rty) = &func_ty.result {
-        if matches!(classify_fused_param(rty, resolver, string_encoding)?, FusedParamPlan::Copy { .. }) {
+        if matches!(
+            classify_fused_param(rty, resolver, string_encoding)?,
+            FusedParamPlan::Copy(_)
+        ) {
             return Err(GenError::MemoryModeNotYetImplemented {
                 reason: "TODO(M10 R4.N): fused-mode return of string / list<T> \
-                         requires caller-side realloc + memory.copy back to source",
+                         needs a source-side realloc import + a mirror memory.copy \
+                         (tgt_mem -> src_mem); the current entry point takes only \
+                         one realloc — extend the signature before wiring the return",
             });
         }
     }
@@ -586,20 +626,54 @@ pub fn generate_fused_lift_adapter(
 }
 
 /// Per-param strategy the fused emitter uses.
+///
+/// Every `Copy(_)` variant emits the same skeleton — derive `byte_len`
+/// and `align` from the two-slot `(src_ptr, second_slot)` wire,
+/// `realloc(0, 0, align, byte_len) -> tgt_ptr`, `memory.copy` from
+/// `src_mem` to `tgt_mem`, and stage `(tgt_ptr, second_slot)` for the
+/// target call. Only the `byte_len` / `align` derivation differs
+/// between the variants.
 #[derive(Debug, Clone, Copy)]
 enum FusedParamPlan {
     /// Scalar / plain aggregate — flat-passthrough. No memory ops
     /// emitted for this param.
     Passthrough { flat_slots: u32 },
-    /// `list<u8>` / utf-8 `string` — copy the payload from
-    /// `src_memory` to `tgt_memory` via a `realloc` + a single
-    /// `memory.copy`. The byte length is the raw second slot for
-    /// `list<u8>` (element count) or the utf-8 tagged code units
-    /// for a utf-8 string; identical byte-count semantics.
-    Copy {
-        /// Alignment passed to realloc. `1` for both R4.1 shapes.
-        align: u32,
-    },
+    /// One of the memory-copy shapes.
+    Copy(CopyPlan),
+}
+
+/// The `byte_len` / `align` derivation used inside a `Copy`.
+#[derive(Debug, Clone, Copy)]
+enum CopyPlan {
+    /// `list<u8>` or utf-8 `string`: the second flat slot IS the
+    /// byte length; `align = 1`. R4.1's original landing surface.
+    Bytes,
+    /// utf-16 `string`: the second flat slot is a code-unit count;
+    /// `byte_len = code_units * 2`, `align = 2`. Passed verbatim to
+    /// the target (the target sees the code-unit count, not the
+    /// byte length). Landed in R4.2.
+    Utf16,
+    /// `latin1+utf16` `string`: the second flat slot is a tagged
+    /// code-units word (bit-31 = 1 -> utf-16 branch, else latin-1).
+    /// `align` and `byte_len` are derived at runtime via
+    /// branch-free arithmetic (`shift = tagged >> 31`;
+    /// `align = 1 << shift`; `code_units = tagged & 0x7FFF_FFFF`;
+    /// `byte_len = code_units << shift`). The tagged word passes
+    /// through to the target unchanged so the target sees the same
+    /// tag bit it received. Landed in R4.2.
+    Latin1Utf16,
+    /// `list<T>` for a trivially-copyable `T` (scalar prim other
+    /// than string / error-context): the second flat slot is the
+    /// element count; `byte_len = count * elem_size`, `align =
+    /// elem_align`. Landed in R4.2.
+    ///
+    /// Element types that themselves carry out-of-line data
+    /// (`list<string>`, `list<list<_>>`, `list<own<_>>`, or lists
+    /// of aggregates containing any of those) stay
+    /// `TODO(M10 R4.N)` — a per-element marshal loop is needed to
+    /// copy the sub-payloads and (for `own`) remap resource-handle
+    /// indices, neither of which a bulk `memory.copy` covers.
+    List { elem_size: u32, elem_align: u32 },
 }
 
 fn classify_fused_param(
@@ -614,49 +688,79 @@ fn classify_fused_param(
     #[allow(clippy::cast_possible_truncation)]
     let flat_slots = flat.len() as u32;
 
-    // Now decide fused-vs-passthrough: the two R4.1 memory-mode
-    // arms need per-param recognition. The `flatten_val_type` walk
-    // above already accepted the shape at the flat level; the
-    // recognition below just picks the emission strategy.
-    if is_list_u8(ty, resolver) {
-        return Ok(FusedParamPlan::Copy { align: 1 });
-    }
     if is_string_prim(ty, resolver) {
-        return match string_encoding {
-            StringEncoding::Utf8 => Ok(FusedParamPlan::Copy { align: 1 }),
-            StringEncoding::Utf16 => Err(GenError::MemoryModeNotYetImplemented {
-                reason: "TODO(M10 R4.N): fused-mode utf-16 string emit needs \
-                         `i32.const 2; i32.mul` byte-length derivation and align=2",
-            }),
-            StringEncoding::Latin1Utf16 => Err(GenError::MemoryModeNotYetImplemented {
-                reason: "TODO(M10 R4.N): fused-mode latin1+utf16 string emit \
-                         needs a runtime tag-bit branch on the second flat slot",
+        return Ok(FusedParamPlan::Copy(match string_encoding {
+            StringEncoding::Utf8 => CopyPlan::Bytes,
+            StringEncoding::Utf16 => CopyPlan::Utf16,
+            StringEncoding::Latin1Utf16 => CopyPlan::Latin1Utf16,
+        }));
+    }
+    if let Some(elem_ty) = list_element_type(ty, resolver) {
+        // `list<u8>` collapses to the R4.1 `Bytes` shape (elem_size
+        // = elem_align = 1) — same encoded skeleton as utf-8 string.
+        // Every other trivially-copyable element type resolves to
+        // its natural (size, align) pair and goes through the
+        // `CopyPlan::List` arm (same skeleton, non-unit
+        // elem_size / elem_align).
+        return match trivially_copyable_layout(elem_ty, resolver) {
+            Some((1, 1)) => Ok(FusedParamPlan::Copy(CopyPlan::Bytes)),
+            Some((elem_size, elem_align)) => {
+                Ok(FusedParamPlan::Copy(CopyPlan::List { elem_size, elem_align }))
+            }
+            None => Err(GenError::MemoryModeNotYetImplemented {
+                reason: "TODO(M10 R4.N): fused-mode list<T> for a T that carries \
+                         out-of-line data (list<string>, list<list<_>>, list<own<_>>, \
+                         list of aggregate-containing-such) needs a per-element marshal \
+                         loop; only trivially-copyable scalar element types are covered \
+                         by R4.2",
             }),
         };
-    }
-    // Any other list<T> — the R4.1 scope caps at `u8` so a per-
-    // element store loop and non-unit alignment stays R4.N. The
-    // interpreter fallback stays authoritative for these.
-    if is_any_list(ty, resolver) {
-        return Err(GenError::MemoryModeNotYetImplemented {
-            reason: "TODO(M10 R4.N): fused-mode list<T> for T != u8 needs \
-                     per-element store loop + non-unit elem_align",
-        });
     }
     Ok(FusedParamPlan::Passthrough { flat_slots })
 }
 
-fn is_list_u8(ty: &ValType, resolver: &dyn TypeResolver) -> bool {
-    let ValType::Ref(idx) = ty else { return false };
-    let Some(def) = resolver.resolve(*idx) else { return false };
-    let DefValType::List(elem) = def else { return false };
-    matches!(elem.as_ref(), ValType::Prim(PrimValType::U8))
+/// If `ty` names a `list<T>`, return `T`. `None` for every other
+/// shape (scalars, non-list aggregates, unresolved refs).
+fn list_element_type<'a>(ty: &ValType, resolver: &'a dyn TypeResolver) -> Option<&'a ValType> {
+    let ValType::Ref(idx) = ty else { return None };
+    let def = resolver.resolve(*idx)?;
+    let DefValType::List(elem) = def else { return None };
+    Some(elem.as_ref())
 }
 
-fn is_any_list(ty: &ValType, resolver: &dyn TypeResolver) -> bool {
-    let ValType::Ref(idx) = ty else { return false };
-    let Some(def) = resolver.resolve(*idx) else { return false };
-    matches!(def, DefValType::List(_))
+/// Layout pair `(size, align)` for a value type whose in-memory
+/// representation is a bulk-copyable byte range — no out-of-line
+/// payloads, no resource-handle indices needing remap.
+///
+/// R4.2 covers the scalar-prim leaves. Aggregates (records / tuples
+/// of trivially-copyable leaves) would extend this cleanly by
+/// recursing through the type table and consulting
+/// `wasmcm_canonical::size_of_record` /
+/// `wasmcm_canonical::alignment_of_record`; that expansion stays
+/// R4.N because it needs additional resolver walks the current
+/// classifier does not exercise.
+fn trivially_copyable_layout(
+    ty: &ValType,
+    resolver: &dyn TypeResolver,
+) -> Option<(u32, u32)> {
+    match ty {
+        ValType::Prim(p) => trivially_copyable_prim(*p),
+        // A `ValType::Ref` that resolves to a `DefValType::Prim` — the
+        // canonical form of a user-defined type-alias `type X = u32`
+        // — should behave identically to the bare prim, so unwrap
+        // one level of type alias.
+        ValType::Ref(idx) => match resolver.resolve(*idx)? {
+            DefValType::Prim(p) => trivially_copyable_prim(*p),
+            _ => None,
+        },
+    }
+}
+
+fn trivially_copyable_prim(p: PrimValType) -> Option<(u32, u32)> {
+    match p {
+        PrimValType::String | PrimValType::ErrorContext => None,
+        _ => Some((size_of(&p), alignment(&p))),
+    }
 }
 
 fn is_string_prim(ty: &ValType, resolver: &dyn TypeResolver) -> bool {
@@ -735,6 +839,107 @@ fn build_import_section_fused(
     imports
 }
 
+/// Index of the first per-slot scratch local. Threaded through as a
+/// named helper so the two derived-local index expressions read the
+/// same way as the later `first_scratch_param_idx` assignment.
+const fn first_scratch_param_idx_of(total_flat_params: u32) -> u32 {
+    total_flat_params
+}
+
+/// Emit the byte-length derivation for a `Copy` param whose second
+/// flat slot is not itself the byte length. No-op for
+/// [`CopyPlan::Bytes`]. Writes the computed byte length into
+/// `tmp_byte_len_idx` (which the caller has arranged to exist for
+/// every arm that returns via this helper).
+fn emit_derived_byte_len(
+    f: &mut Function,
+    cp: CopyPlan,
+    second_slot_local: u32,
+    tmp_byte_len_idx: Option<u32>,
+    tmp_align_idx: Option<u32>,
+) {
+    match cp {
+        CopyPlan::Bytes => {}
+        CopyPlan::Utf16 => {
+            // byte_len = code_units << 1
+            let bl_idx = tmp_byte_len_idx.expect("tmp_byte_len allocated for Utf16 plan");
+            f.instruction(&Instruction::LocalGet(second_slot_local));
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::LocalSet(bl_idx));
+        }
+        CopyPlan::Latin1Utf16 => {
+            // shift = tagged >> 31  (0 or 1)
+            // align = 1 << shift    (1 or 2)
+            // code_units = tagged & 0x7FFF_FFFF
+            // byte_len = code_units << shift
+            let bl_idx = tmp_byte_len_idx.expect("tmp_byte_len allocated for Latin1Utf16");
+            let al_idx = tmp_align_idx.expect("tmp_align allocated for Latin1Utf16");
+
+            // align = 1 << (tagged >> 31)
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::LocalGet(second_slot_local));
+            f.instruction(&Instruction::I32Const(31));
+            f.instruction(&Instruction::I32ShrU);
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::LocalSet(al_idx));
+
+            // byte_len = (tagged & 0x7FFF_FFFF) << (tagged >> 31)
+            f.instruction(&Instruction::LocalGet(second_slot_local));
+            f.instruction(&Instruction::I32Const(0x7FFF_FFFF));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::LocalGet(second_slot_local));
+            f.instruction(&Instruction::I32Const(31));
+            f.instruction(&Instruction::I32ShrU);
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::LocalSet(bl_idx));
+        }
+        CopyPlan::List { elem_size, .. } => {
+            // byte_len = count * elem_size
+            let bl_idx = tmp_byte_len_idx.expect("tmp_byte_len allocated for List plan");
+            f.instruction(&Instruction::LocalGet(second_slot_local));
+            #[allow(clippy::cast_possible_wrap)]
+            f.instruction(&Instruction::I32Const(elem_size as i32));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::LocalSet(bl_idx));
+        }
+    }
+}
+
+/// Push `align` onto the stack for a `Copy` param. `Bytes` / `Utf16`
+/// / `List` push a compile-time constant; `Latin1Utf16` reads the
+/// runtime-derived value out of `tmp_align_idx`.
+fn emit_push_align(f: &mut Function, cp: CopyPlan, tmp_align_idx: Option<u32>) {
+    match cp {
+        CopyPlan::Bytes => f.instruction(&Instruction::I32Const(1)),
+        CopyPlan::Utf16 => f.instruction(&Instruction::I32Const(2)),
+        CopyPlan::Latin1Utf16 => f.instruction(&Instruction::LocalGet(
+            tmp_align_idx.expect("tmp_align allocated for Latin1Utf16"),
+        )),
+        #[allow(clippy::cast_possible_wrap)]
+        CopyPlan::List { elem_align, .. } => {
+            f.instruction(&Instruction::I32Const(elem_align as i32))
+        }
+    };
+}
+
+/// Push `byte_len` onto the stack for a `Copy` param. `Bytes` reads
+/// the raw second flat slot; the others read the pre-computed value
+/// out of `tmp_byte_len_idx`.
+fn emit_push_byte_len(
+    f: &mut Function,
+    cp: CopyPlan,
+    second_slot_local: u32,
+    tmp_byte_len_idx: Option<u32>,
+) {
+    match cp {
+        CopyPlan::Bytes => f.instruction(&Instruction::LocalGet(second_slot_local)),
+        _ => f.instruction(&Instruction::LocalGet(
+            tmp_byte_len_idx.expect("tmp_byte_len allocated for non-Bytes plan"),
+        )),
+    };
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn build_code_section_fused(
     flat_params: &[WasmValType],
@@ -746,6 +951,23 @@ fn build_code_section_fused(
     src_mem_space_idx: u32,
     tgt_mem_space_idx: u32,
 ) -> Result<CodeSection, GenError> {
+    // How many i32 scratch slots the derived-arith path needs.
+    // - `tmp_byte_len` — landing pad for the computed byte length
+    //   whenever the second flat slot is not itself the byte length
+    //   (Utf16 / Latin1Utf16 / List).
+    // - `tmp_align` — landing pad for the runtime-derived alignment
+    //   (only Latin1Utf16 needs this — the other Copy plans use a
+    //   constant align).
+    let (needs_byte_len, needs_align) = param_plans.iter().fold((false, false), |(bl, al), p| {
+        match p {
+            FusedParamPlan::Copy(cp) => match cp {
+                CopyPlan::Bytes => (bl, al),
+                CopyPlan::Utf16 | CopyPlan::List { .. } => (true, al),
+                CopyPlan::Latin1Utf16 => (true, true),
+            },
+            FusedParamPlan::Passthrough { .. } => (bl, al),
+        }
+    });
     // Fused body:
     //   For each param `P` in declaration order:
     //     - If Passthrough: emit `local.get` for each of its flat
@@ -797,6 +1019,31 @@ fn build_code_section_fused(
             }
         }
     }
+    // Derived-arith locals live between the param-scratch block
+    // and the result-scratch block so param / result index math
+    // stays a single delta. All derived locals are `i32`.
+    let mut n_derived: u32 = 0;
+    let tmp_byte_len_idx = if needs_byte_len {
+        let idx = first_scratch_param_idx_of(total_flat_params) + n_derived;
+        n_derived += 1;
+        Some(idx)
+    } else {
+        None
+    };
+    let tmp_align_idx = if needs_align {
+        let idx = first_scratch_param_idx_of(total_flat_params) + n_derived;
+        n_derived += 1;
+        Some(idx)
+    } else {
+        None
+    };
+    if n_derived > 0 {
+        // A single run of i32 locals — cheap to append; wasm-encoder
+        // does not merge runs across separate `locals` entries but
+        // the extra bytes are negligible.
+        locals.push((n_derived, WasmValType::I32));
+    }
+
     if need_result_locals {
         let mut run_ty: Option<WasmValType> = None;
         let mut run_count: u32 = 0;
@@ -819,7 +1066,7 @@ fn build_code_section_fused(
         }
     }
     let first_scratch_param_idx = total_flat_params;
-    let first_result_local_idx = first_scratch_param_idx + total_flat_params;
+    let first_result_local_idx = first_scratch_param_idx + total_flat_params + n_derived;
 
     let mut f = Function::new(locals);
 
@@ -836,31 +1083,46 @@ fn build_code_section_fused(
                     scratch_cursor += 1;
                 }
             }
-            FusedParamPlan::Copy { align } => {
-                // Two flat slots: (src_ptr, byte_len).
+            FusedParamPlan::Copy(cp) => {
+                // Two flat slots: (src_ptr, second_slot). The second
+                // slot's semantic (byte length, code-unit count,
+                // tagged units) depends on `cp` and is fed through
+                // the plan-specific arithmetic below; the target
+                // always sees it verbatim.
                 let src_ptr_local = src_slot_cursor;
-                let byte_len_local = src_slot_cursor + 1;
+                let second_slot_local = src_slot_cursor + 1;
                 let tgt_ptr_scratch = scratch_cursor;
-                let tgt_len_scratch = scratch_cursor + 1;
+                let tgt_second_scratch = scratch_cursor + 1;
                 src_slot_cursor += 2;
                 scratch_cursor += 2;
 
-                // Call realloc(0, 0, align, byte_len) -> tgt_ptr.
+                // 1. Derive byte_len / align according to the plan.
+                //    Stash byte_len into `tmp_byte_len_idx` for the
+                //    Utf16 / Latin1Utf16 / List arms; leave the
+                //    Bytes arm alone (it reads the raw second slot).
+                emit_derived_byte_len(
+                    &mut f,
+                    *cp,
+                    second_slot_local,
+                    tmp_byte_len_idx,
+                    tmp_align_idx,
+                );
+
+                // 2. Call realloc(0, 0, align, byte_len) -> tgt_ptr.
                 f.instruction(&Instruction::I32Const(0));
                 f.instruction(&Instruction::I32Const(0));
-                #[allow(clippy::cast_possible_wrap)]
-                f.instruction(&Instruction::I32Const(*align as i32));
-                f.instruction(&Instruction::LocalGet(byte_len_local));
+                emit_push_align(&mut f, *cp, tmp_align_idx);
+                emit_push_byte_len(&mut f, *cp, second_slot_local, tmp_byte_len_idx);
                 f.instruction(&Instruction::Call(realloc_idx));
                 f.instruction(&Instruction::LocalSet(tgt_ptr_scratch));
 
-                // memory.copy dst=tgt_mem src=src_mem
-                //   dst_addr = tgt_ptr
-                //   src_addr = src_ptr
-                //   count    = byte_len
+                // 3. memory.copy dst=tgt_mem src=src_mem
+                //      dst_addr = tgt_ptr
+                //      src_addr = src_ptr
+                //      count    = byte_len
                 f.instruction(&Instruction::LocalGet(tgt_ptr_scratch));
                 f.instruction(&Instruction::LocalGet(src_ptr_local));
-                f.instruction(&Instruction::LocalGet(byte_len_local));
+                emit_push_byte_len(&mut f, *cp, second_slot_local, tmp_byte_len_idx);
                 f.instruction(&Instruction::MemoryCopy {
                     src_mem: src_mem_space_idx,
                     dst_mem: tgt_mem_space_idx,
@@ -873,10 +1135,11 @@ fn build_code_section_fused(
                     memory_index: tgt_mem_space_idx,
                 };
 
-                // Stage (tgt_ptr, byte_len) into the scratch pair
-                // for target-call.
-                f.instruction(&Instruction::LocalGet(byte_len_local));
-                f.instruction(&Instruction::LocalSet(tgt_len_scratch));
+                // 4. Stage second_slot verbatim (target sees the
+                //    original tagged/count word, not the derived
+                //    byte length).
+                f.instruction(&Instruction::LocalGet(second_slot_local));
+                f.instruction(&Instruction::LocalSet(tgt_second_scratch));
             }
         }
     }
