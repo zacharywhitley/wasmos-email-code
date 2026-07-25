@@ -116,7 +116,10 @@ use crate::issue::{
     build_components, build_metadata, external_source_count, format_principal_kv,
     IssueError, JsonAttribute, JsonComponent, JsonPrincipal,
 };
-use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
+use crate::json_constraints::{
+    build_delegation_constraints, build_static_grants, JsonDelegationConstraint,
+    JsonStaticGrant,
+};
 use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{DelegateArgs, ExitCode};
 
@@ -657,6 +660,13 @@ struct JsonDelegationSpec {
     depth: u32,
     #[serde(default, rename = "delegation_constraints")]
     delegation_constraints: Vec<JsonDelegationConstraint>,
+    /// FC-0025 static grant declarations for the child. When
+    /// non-empty, populated into `Manifest::static_grants` so
+    /// verifiers that cannot execute authorize components can read
+    /// the child's grant set directly. An empty array reads as "no
+    /// declaration."
+    #[serde(default, rename = "static_grants")]
+    static_grants: Vec<JsonStaticGrant>,
 }
 
 impl JsonDelegationSpec {
@@ -683,6 +693,14 @@ impl JsonDelegationSpec {
         // widenings.
         let delegation_constraints = build_delegation_constraints(self.delegation_constraints)?;
 
+        // FC-0025 static_grants for the child. An issuer producing a
+        // delegate whose parent already carries static_grants SHOULD
+        // narrow (or match) them here; the CLI enforces schema shape
+        // and duplicate rules but does NOT yet cross-check against
+        // the parent's declaration (FC-0007 §Grant intersection).
+        // Cross-check lands with the fc-issuer subset enforcement.
+        let static_grants = build_static_grants(self.static_grants)?;
+
         let (components, bag) = build_components(self.components)?;
         let metadata = build_metadata(self.attributes)?;
 
@@ -707,10 +725,7 @@ impl JsonDelegationSpec {
             delegation: Some(delegation),
             metadata,
             delegation_constraints,
-            // FC-0025 — CLI does not yet emit static_grants; a
-            // future --static-grants flag will populate this per
-            // FC-0025 §CLI surface.
-            static_grants: None,
+            static_grants,
         };
         Ok((manifest, bag))
     }
@@ -764,6 +779,7 @@ mod tests {
                     },
                 ],
             }],
+            static_grants: vec![],
         };
         let (manifest, _) = spec.into_manifest(&dummy_parent_info()).unwrap();
         let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
@@ -809,6 +825,7 @@ mod tests {
                     },
                 ],
             }],
+            static_grants: vec![],
         };
         let err = spec.into_manifest(&dummy_parent_info()).unwrap_err();
         assert!(
@@ -833,6 +850,7 @@ mod tests {
                 interface: "not-canonical".into(),
                 constraints: vec![],
             }],
+            static_grants: vec![],
         };
         let err = spec.into_manifest(&dummy_parent_info()).unwrap_err();
         assert!(
@@ -860,6 +878,7 @@ mod tests {
             components: vec![],
             depth: 0,
             delegation_constraints: vec![],
+            static_grants: vec![],
         };
         let (manifest, _) = spec.into_manifest(&dummy_parent_info()).unwrap();
         let d = manifest.delegation.expect("delegate manifest has delegation");
@@ -879,6 +898,7 @@ mod tests {
             components: vec![],
             depth: 1,
             delegation_constraints: vec![],
+            static_grants: vec![],
         };
         let parent_info = ParentInfo {
             cookie_id: [0xcd; 32],
@@ -908,6 +928,7 @@ mod tests {
             components: vec![],
             depth: 42,
             delegation_constraints: vec![],
+            static_grants: vec![],
         };
         let (manifest, _) = spec.into_manifest(&dummy_parent_info()).unwrap();
         assert_eq!(manifest.delegation.as_ref().unwrap().depth, Some(42));

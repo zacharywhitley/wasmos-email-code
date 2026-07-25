@@ -145,7 +145,10 @@ use fc_manifest::{
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::json_constraints::{build_delegation_constraints, JsonDelegationConstraint};
+use crate::json_constraints::{
+    build_delegation_constraints, build_static_grants, JsonDelegationConstraint,
+    JsonStaticGrant,
+};
 use crate::signing_common::{load_signer, read_manifest_bytes, resolve_manifest_cap};
 use crate::{ExitCode, IssueArgs, SignerAlgorithm};
 
@@ -483,6 +486,14 @@ struct JsonManifest {
     /// cookie because there is no parent to widen against).
     #[serde(default, rename = "delegation_constraints")]
     delegation_constraints: Vec<JsonDelegationConstraint>,
+    /// FC-0025 static grant declarations. When non-empty, populated
+    /// into `Manifest::static_grants` so verifiers that cannot execute
+    /// authorize components (e.g. fc-admission running as a
+    /// WebAssembly guest) can read the grant set directly. An empty
+    /// array is treated as "no declaration" — semantically identical
+    /// to omitting the field.
+    #[serde(default, rename = "static_grants")]
+    static_grants: Vec<JsonStaticGrant>,
 }
 
 impl JsonManifest {
@@ -529,6 +540,14 @@ impl JsonManifest {
         // additional narrowing per FC-0009 §Narrowing constraints.
         let delegation_constraints = build_delegation_constraints(self.delegation_constraints)?;
 
+        // FC-0025 static_grants. Absent JSON array = None on the
+        // manifest = "run authorize components" (existing behaviour);
+        // non-empty array populates Some(map). The distinction is
+        // load-bearing per FC-0025 § Verifier semantics — fc-admission
+        // and other component-less verifiers reject cookies without
+        // static_grants.
+        let static_grants = build_static_grants(self.static_grants)?;
+
         let manifest = Manifest {
             version: MANIFEST_VERSION,
             issuer,
@@ -541,10 +560,7 @@ impl JsonManifest {
             delegation,
             metadata,
             delegation_constraints,
-            // FC-0025 — CLI does not yet emit static_grants; a
-            // future --static-grants flag will populate this per
-            // FC-0025 §CLI surface.
-            static_grants: None,
+            static_grants,
         };
         Ok((manifest, bag))
     }
@@ -860,6 +876,7 @@ mod tests {
                 interface: "fortunecookie:core/verify".into(),
             }],
             delegation_constraints: vec![],
+            static_grants: vec![],
         };
         let err = m.into_manifest().unwrap_err();
         assert!(
@@ -899,6 +916,7 @@ mod tests {
                     },
                 }],
             }],
+            static_grants: vec![],
         };
         let (manifest, _) = m.into_manifest().unwrap();
         let iface = InterfaceId::new("wasi", "filesystem", "types", "0.2.3");
@@ -931,6 +949,7 @@ mod tests {
                 interface: "not-canonical".into(),
                 constraints: vec![],
             }],
+            static_grants: vec![],
         };
         let err = m.into_manifest().unwrap_err();
         assert!(
