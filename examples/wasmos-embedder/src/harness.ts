@@ -9,7 +9,8 @@
 
 // -----------------------------------------------------------------
 // wit-js-bindgen consumer bindings (core-module consumer). Emitted
-// from `crates/wasmcm-runtime-guest/wit/embedder.wit`.
+// from `wit/wasmos-host/embedder.wit` (framework WIT, post-Task-43
+// unhoist).
 // -----------------------------------------------------------------
 import type {
   Imports,
