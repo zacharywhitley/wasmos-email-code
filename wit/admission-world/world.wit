@@ -1,0 +1,22 @@
+package wasmos:admission-world@0.1.0;
+
+/// Local aggregation world for the wasmos AdmissionController's
+/// wasmtime bindgen. Names every interface the loaded controller
+/// (typically fc-admission.wasm) imports + exports so bindgen can
+/// generate the host and guest bindings from a single wit path.
+///
+/// This world is a wasmos-side host-loader concern; it is NOT a
+/// portable contract. Guests (fc-admission-component,
+/// guest-demo-admission) declare their own worlds — this world just
+/// mirrors what fc-admission expects the host to satisfy so bindgen
+/// gets the shape it needs.
+///
+/// See `src/admission.rs` for the loader that uses this.
+world fc-admission {
+    import wasmos:runtime/types@0.2.0;
+    import wasmos:admission/types@0.1.0;
+    import fortunecookie:admission-config/config@0.1.0;
+    import host:artifact-fetch/fetch@0.1.0;
+
+    export wasmos:admission/control@0.1.0;
+}

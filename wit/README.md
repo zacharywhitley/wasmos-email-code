@@ -64,6 +64,14 @@ materialise output into them.
   upstream `wasi:random` package. Present so nested-guest demos can
   import cap-gated randomness end-to-end without pulling the full
   WASI tree.
+- `fortunecookie:admission-config@0.1.0`
+  (`deps/fortunecookie-admission-config/`) — vendored from the
+  FortuneCookie repo (`spec/FC-0025`, `wit/admission-config/`).
+  Needed by wasmos's admission-controller loader when the loaded
+  controller is FortuneCookie's `fc-admission.wasm`; the loader
+  implements this interface to hand fc-admission a trust config at
+  instantiation time. Kept as a vendored copy pending a shared
+  distribution mechanism for cross-project WITs.
 
 ## Why the flat layout
 

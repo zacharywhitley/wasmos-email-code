@@ -9,6 +9,13 @@ fn wt_err<E: std::error::Error + Send + Sync + 'static>(e: E) -> wasmtime::Error
     wasmtime::Error::from(e)
 }
 
+/// Admission-controller loader — embeds a wasm admission controller
+/// (typically FortuneCookie's `fc-admission.wasm`) and invokes its
+/// wasmos:admission/control::admit export from the wasmos runtime
+/// before workload instantiation. See `docs/adr/0002-fc-admission-
+/// integration.md` § Concrete integration § wasmos-side call site.
+pub mod admission;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates

@@ -12,10 +12,15 @@ package wasmos:runtime@0.2.0;
 /// portable capability via the standard cap system.
 ///
 /// Signatures are sync (blocking) at the WIT level; guest-side
-/// executors (wasi-p3-async) wrap them in async facades. The sync
-/// shape avoids requiring every adapter to opt into wit-bindgen's
-/// async runtime for a primitive whose host implementation is
-/// synchronous anyway.
+/// executors (wasi-p3-async) wrap them in async facades matching
+/// pillar 2 (implementation in wasm). Adapters do NOT have to opt
+/// into wit-bindgen's async runtime for a primitive whose host
+/// implementation is synchronous anyway.
+///
+/// Attempting async at this WIT level surfaced wit-bindgen trait-vs-
+/// cabi drift (T::async_<name> called from cabi but only sync method
+/// on the Guest trait). Sync WIT + guest-side async wrapping is the
+/// clean path.
 interface timers {
     use types.{error};
 
