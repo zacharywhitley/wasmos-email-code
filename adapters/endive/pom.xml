@@ -85,27 +85,41 @@
         </dependency>
 
         <!--
-             ADR-008 WIT-native path (preparation). The alternate
-             WasmtimeCmEmbedderRuntime backend consumes the componentized
-             `wasmcm_runtime_guest.component.wasm` blob (produced once
-             Task 37's env-mapping fix makes `wasm-tools component new`
-             succeed on the runtime-guest) through webassembly4j's
-             Component surface. `optional` because deployments that stay
-             on the Endive raw-extern path (the pre-ADR-008 shape) do
-             not need wasmtime4j — they must add the dep explicitly to
-             activate the WIT-native path.
+             ADR-008 WIT-native path. WasmtimeCmEmbedderRuntime backends
+             the componentized `wasmcm_runtime_guest.component.wasm` blob
+             through webassembly4j's Component surface. `wasmtime4j-provider`
+             is on the runtime classpath (was <optional>true</optional> at
+             the ADR-008 scaffold landing; promoted to runtime when the
+             WIT-native SPI wire landed and WIT_NATIVE_WIRE_READY flipped
+             true — the componentized-blob path is now a first-class
+             alternate to the raw-extern Endive lane, and the SPI backend's
+             typed WitValue marshalling depends on wasmtime4j's WitValue
+             tree being resolvable at compile + link time).
         -->
         <dependency>
             <groupId>ai.tegmentum.webassembly4j</groupId>
             <artifactId>webassembly4j-api</artifactId>
             <version>${webassembly4j.version}</version>
-            <optional>true</optional>
         </dependency>
         <dependency>
             <groupId>ai.tegmentum.webassembly4j</groupId>
             <artifactId>wasmtime4j-provider</artifactId>
             <version>${webassembly4j.version}</version>
-            <optional>true</optional>
+        </dependency>
+
+        <!--
+             wasmtime4j's WitValue types carry @SuppressFBWarnings annotations from
+             `edu.umd.cs.findbugs.annotations`. Under -Xlint:all -Werror, javac emits
+             "Cannot find annotation method" warnings whenever a referenced class
+             carries an unresolved annotation — which promotes to error and breaks the
+             build. Bring spotbugs-annotations onto the compile classpath so the
+             annotations resolve cleanly. Provided-scope: nothing at runtime needs it.
+        -->
+        <dependency>
+            <groupId>com.github.spotbugs</groupId>
+            <artifactId>spotbugs-annotations</artifactId>
+            <version>4.10.3</version>
+            <scope>provided</scope>
         </dependency>
 
         <dependency>

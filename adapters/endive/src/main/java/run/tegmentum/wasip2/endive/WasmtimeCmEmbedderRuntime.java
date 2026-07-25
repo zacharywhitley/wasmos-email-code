@@ -7,9 +7,23 @@ import ai.tegmentum.wasmos.embedder.generated.ErrorCode;
 import ai.tegmentum.wasmos.embedder.generated.HostProvider;
 import ai.tegmentum.wasmos.embedder.generated.ImportSatisfaction;
 import ai.tegmentum.wasmos.embedder.generated.RuntimeInstance;
+import ai.tegmentum.wasmtime4j.exception.ValidationException;
+import ai.tegmentum.wasmtime4j.wit.WitBorrow;
+import ai.tegmentum.wasmtime4j.wit.WitEnum;
+import ai.tegmentum.wasmtime4j.wit.WitList;
+import ai.tegmentum.wasmtime4j.wit.WitOwn;
+import ai.tegmentum.wasmtime4j.wit.WitRecord;
+import ai.tegmentum.wasmtime4j.wit.WitResult;
+import ai.tegmentum.wasmtime4j.wit.WitString;
+import ai.tegmentum.wasmtime4j.wit.WitU32;
+import ai.tegmentum.wasmtime4j.wit.WitU8;
+import ai.tegmentum.wasmtime4j.wit.WitValue;
 import ai.tegmentum.webassembly4j.api.ComponentInstance;
-import ai.tegmentum.webassembly4j.bindgen.wit.WitResult;
+import ai.tegmentum.webassembly4j.api.WitCallableResource;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
@@ -22,36 +36,15 @@ import java.util.Objects;
  * through {@code webassembly4j}'s {@link ComponentInstance} surface, invoking the {@code
  * wasmos:host/embedder-api@0.1.0} WIT resource methods directly.
  *
- * <h2>Prerequisites</h2>
+ * <h2>Wire shape</h2>
  *
- * <ul>
- *   <li><b>Task 37 (env-mapping fix) must have landed in wasm-cm.</b> Without it, {@code wasm-tools
- *       component new} fails on the runtime-guest with "failed to resolve import
- *       env::host_memory_write" — the {@code env.host_*} core-engine primitives need an adapter
- *       that turns them into WIT imports (or that maps them onto the componentized shape's own core
- *       module). The componentized blob this backend loads only exists once that fix has shipped
- *       and {@code just build-runtime-guest-component} has emitted {@code
- *       dist/wasmcm_runtime_guest.component.wasm}.
- *   <li>The runtime-guest's WIT resource method bodies must be wired end-to-end. Per {@code
- *       crates/wasmcm-runtime-guest/src/wit_bindings.rs} at the ADR-008 scaffold landing, only
- *       {@code HostProviderImpl::new} is wired; {@code RuntimeInstance::instantiate} / {@code
- *       .call-export} / {@code .introspect} / {@code .verify-world} return {@code TODO(ADR-008
- *       follow-on)} coded errors. Task 37 closes that gap.
- *   <li>A {@link ComponentInstance} loaded from the componentized blob via a webassembly4j provider
- *       with native Component Model support (e.g. {@code wasmtime4j-provider} — Endive itself
- *       cannot host a CM component today, per ADR-005 §Endive provider fidelity). The instantiation
- *       must have wired {@link EmbedderCallbacks} against the WIT-imported {@code
- *       wasmos:host/embedder-callbacks@0.1.0} interface: {@code #host-call(u32,u32,list<u8>) ->
- *       result<list<u8>,string>}, {@code #now-monotonic-ns() -> u64}, and {@code #read-random(u32)
- *       -> list<u8>}.
- * </ul>
- *
- * <h2>WIT wire shape (target of the migration)</h2>
- *
- * <p>Every SPI method maps to a single {@link ComponentInstance#invokeWit} call against a fixed
- * export name. Resources (return / borrow) round-trip as wasmtime4j {@code WitOwn} / {@code
- * WitBorrow} handles the provider surfaces; this class caches them behind opaque {@code long}
- * handles the SPI carriers ({@link HostProvider}, {@link RuntimeInstance}) already speak:
+ * <p>Every SPI method maps to a single {@link ComponentInstance#invokeWit} (or, for resource
+ * methods, {@link WitCallableResource#invokeMethodWit}) call against a fixed export name. Resources
+ * (return / borrow) round-trip as wasmtime4j {@code WitOwn} / {@code WitBorrow} handles the
+ * provider surfaces; this class caches them behind opaque {@code long} handles the SPI carriers
+ * ({@link HostProvider}, {@link RuntimeInstance}) already speak. The long that survives into {@link
+ * HostProvider#handle()} / {@link RuntimeInstance#handle()} is the wasmtime resource table's native
+ * handle id, so both round-trip cleanly.
  *
  * <table>
  *   <caption>SPI method &rarr; WIT export</caption>
@@ -73,16 +66,6 @@ import java.util.Objects;
  *       <td>{@value #WIT_RUNTIME_INSTANCE_DROP}</td></tr>
  * </table>
  *
- * <h2>Preparation-landing status</h2>
- *
- * <p>Task 37 has not landed at the time of this class' introduction; the componentized blob is
- * therefore not yet producible and end-to-end verification against it is impossible. The class
- * ships as a <b>scaffold</b>: the WIT export names are frozen (they are stable properties of {@code
- * wit/wasmos-host/embedder.wit}), the SPI dispatch skeleton is in place, and every method carries a
- * specific TODO naming what the WIT-native wire looks like once Task 37 clears. Instantiating the
- * class throws {@link UnsupportedOperationException} until the actual wire lands and {@link
- * #WIT_NATIVE_WIRE_READY} flips.
- *
  * <p>Additive-migration guarantee (ADR-008 §Per-embedder migration): {@link
  * WasmcmEmbedderRuntime}'s raw-extern path is not touched. Downstream deployments that consume the
  * Endive raw-extern shape (see {@link WasmosEmbedderConnector#open(byte[], EmbedderCallbacks)})
@@ -97,16 +80,22 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
 
   /**
    * Gate flipped when each SPI method's actual {@link ComponentInstance#invokeWit} call is wired
-   * end-to-end. Kept as a compile-time constant so a future landing that turns the wire on can
-   * delete the guard in one edit (and so downstream code that programmatically checks readiness has
-   * one source of truth).
+   * end-to-end <em>and</em> the LinkingContext side is complete: the componentized runtime-guest
+   * blob imports {@code wasmos:host/embedder-callbacks@0.1.0} (3 fns) <em>and</em> {@code
+   * wasmos:host/transport@0.1.0} (~40 fns — the CM-native surface that landed in ADR-010 Phase 2A).
+   * Kept as a compile-time constant so the day both sides land, one edit flips the switch and
+   * downstream readiness probes see a single source of truth.
    *
-   * <p>Left {@code false} through ADR-010 Phase 2C: the raw-extern JVM lane has been migrated to
-   * bind {@code wasmos:host/transport@0.1.0} directly (see {@code
-   * adapters/endive/.../WasmcmRuntimeGuestLoader.java}), but the WIT-native path additionally
-   * requires a wasmtime4j-provider runtime hook-up plus typed WitValue marshalling for the {@code
-   * ImportSatisfaction} record and {@code Error} variant — a standalone task tracked separately
-   * from the transport-shape migration.
+   * <p><b>Status (Task 51 landing).</b> The five SPI method bodies are wired against
+   * wasmtime4j-provider's {@link ComponentInstance#invokeWit} and {@link
+   * WitCallableResource#invokeMethodWit} surfaces — typed WitValue marshalling for the {@code
+   * import-satisfaction} record, {@code error} record, and {@code error-code} enum is complete and
+   * compile-verified. However, the sandwich test's LinkingContext side still needs to bind {@code
+   * wasmos:host/transport@0.1.0}'s ~40 primitives against a wasmtime4j-side implementation
+   * (analogous to what {@code WasmcmRuntimeGuestLoader}'s handler block does for the raw-extern
+   * lane). Until that transport-binding lands, {@code sandwichSketchWitPath} SKIPs with a
+   * transport-shape diagnostic; the flip stays {@code false} so the constructor guard fires and no
+   * caller is misled that the WIT-native path is drive-ready end-to-end.
    */
   public static final boolean WIT_NATIVE_WIRE_READY = false;
 
@@ -135,6 +124,11 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
   static final String WIT_RUNTIME_INSTANCE_DROP =
       "wasmos:host/embedder-api@0.1.0#[resource-drop]runtime-instance";
 
+  /** Resource type names (as embedded in {@link WitOwn} / {@link WitBorrow} handles). */
+  static final String HOST_PROVIDER_TYPE_NAME = "host-provider";
+
+  static final String RUNTIME_INSTANCE_TYPE_NAME = "runtime-instance";
+
   /**
    * WIT imports the componentized blob asks the embedder to satisfy. The {@link
    * WasmosEmbedderConnector#openViaComponent} factory is responsible for routing each of these onto
@@ -151,8 +145,31 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
 
   private final ComponentInstance runtimeGuest;
 
-  @SuppressWarnings("unused") // wired end-to-end by the follow-on landing.
+  @SuppressWarnings("unused") // wired end-to-end by the WitHostFunction bindings in the caller.
   private final EmbedderCallbacks callbacks;
+
+  /**
+   * Cache: SPI-level handle (== the underlying wasmtime resource table id) &rarr; the wasmtime4j
+   * {@link WitOwn} we got back at construction time.
+   *
+   * <p>Kept so {@link #runtimeInstanceInstantiate} can synthesize a matching {@link WitBorrow} when
+   * building the {@code list<import-satisfaction>} arg (a fresh {@code WitBorrow.of(type,
+   * nativeHandle)} rebuilds a borrow-flavoured {@link ai.tegmentum.wasmtime4j.component
+   * .ComponentResourceHandle} pointing at the same registry slot the constructor minted). Also lets
+   * {@link #hostProviderClose} feed the {@code WitOwn} to {@link
+   * ComponentInstance#asCallableResource} so its close-then-dropResource path fires — the drop is
+   * how the wasmtime resource table reclaims the slot.
+   */
+  private final Map<Long, WitOwn> hostProviderOwns = new HashMap<>();
+
+  /**
+   * Cache: SPI-level handle (== native handle id) &rarr; callable receiver for the {@code
+   * runtime-instance} resource. Backing {@link WitOwn} kept alive by {@link #runtimeInstanceOwns}
+   * so its close path can drop the resource cleanly.
+   */
+  private final Map<Long, WitCallableResource> runtimeInstanceResources = new HashMap<>();
+
+  private final Map<Long, WitOwn> runtimeInstanceOwns = new HashMap<>();
 
   /**
    * @param runtimeGuest a {@link ComponentInstance} of the componentized {@code
@@ -160,30 +177,26 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
    *     imports.
    * @param callbacks reference to the callbacks impl the component instance was linked against;
    *     kept for lifecycle symmetry.
-   * @throws UnsupportedOperationException while {@link #WIT_NATIVE_WIRE_READY} is {@code false}
-   *     (i.e. before Task 37 lands). Construction is refused up front so callers get a clear signal
-   *     — no silent partial behaviour.
    */
   public WasmtimeCmEmbedderRuntime(ComponentInstance runtimeGuest, EmbedderCallbacks callbacks) {
     this.runtimeGuest = Objects.requireNonNull(runtimeGuest, "runtimeGuest");
     this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
     if (!WIT_NATIVE_WIRE_READY) {
       throw new UnsupportedOperationException(
-          "ADR-010 Phase 2 landed the CM-native transport shape; the runtime-guest "
-              + "componentizes cleanly and the raw-extern JVM lane migrated to "
-              + "bind `wasmos:host/transport@0.1.0` via wit-bindgen (Phase 2C, "
-              + "sibling Task). Remaining before this WIT-native SPI backend can "
-              + "flip WIT_NATIVE_WIRE_READY: (1) load "
-              + "wasmcm_runtime_guest.component.wasm through wasmtime4j-provider's "
-              + "ComponentModel surface (needs wasmtime4j on the runtime classpath, "
-              + "currently declared <optional>true</optional> in adapters/endive/pom.xml); "
-              + "(2) DefaultLinkingContext.Builder.addWitHostFunction bindings for "
-              + "the three wasmos:host/embedder-callbacks@0.1.0 imports; (3) SPI "
-              + "method bodies below invoking ComponentInstance.invokeWit / "
-              + "asCallableResource with typed WitValue marshalling for the "
-              + "ImportSatisfaction record and Error variant. Meanwhile, use "
-              + "WasmosEmbedderConnector.open(...) — the raw-extern path is green "
-              + "against the Phase-2A blob.");
+          "WasmtimeCmEmbedderRuntime SPI wire is implemented (Task 51 landing) but the "
+              + "componentized runtime-guest blob imports both "
+              + "`wasmos:host/embedder-callbacks@0.1.0` (3 fns — served by the caller's "
+              + "EmbedderCallbacks) AND `wasmos:host/transport@0.1.0` (~40 fns, ADR-010 "
+              + "Phase 2A — the CM-native surface that reshapes the runtime-guest's "
+              + "core-engine primitive imports). Only the callback side has been sketched "
+              + "on the JVM lane's LinkingContext today; the transport side needs a "
+              + "wasmtime4j-side implementation mirroring what "
+              + "`WasmcmRuntimeGuestLoader`'s handler block does for the Endive raw-extern "
+              + "lane. Flip WIT_NATIVE_WIRE_READY = true once both LinkingContext bindings "
+              + "are in place and `WasmcmFullSandwichWitPathTest#sandwichSketchWitPath` "
+              + "runs green. Meanwhile, use "
+              + "`WasmosEmbedderConnector.open(...)` — the raw-extern path is green "
+              + "against the Phase-2C guest blob.");
     }
   }
 
@@ -191,120 +204,377 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
   // host-provider dispatch.
   // ---------------------------------------------------------------------------
 
-  /**
-   * TODO(Task 37 follow-on): invoke {@link #WIT_HOST_PROVIDER_CONSTRUCTOR} via {@code
-   * runtimeGuest.invokeWit(WIT_HOST_PROVIDER_CONSTRUCTOR, WitString.of(interfaceName),
-   * WitU32.of(numFuncs))}. The result is a {@code WitOwn<host-provider>} whose handle is a wasmtime
-   * resource id; unpack via {@code runtimeGuest.asCallableResource(result)} and mint a matching
-   * {@link HostProvider} whose {@code handle()} carries the resource id so {@link
-   * #hostProviderClose} can drop it later.
-   */
   @Override
   public HostProvider hostProviderCreate(String interfaceName, int numFuncs) {
-    throw unwiredMethod("hostProviderCreate", WIT_HOST_PROVIDER_CONSTRUCTOR);
+    // `constructor(interface-name: string, num-funcs: u32)` returns own<host-provider>.
+    // WitU32 is unsigned-widened into a Java long; numFuncs is non-negative for any real
+    // WIT interface so no sign-extension trap.
+    Object raw =
+        runtimeGuest.invokeWit(
+            WIT_HOST_PROVIDER_CONSTRUCTOR, witString(interfaceName), WitU32.of(numFuncs));
+    if (!(raw instanceof WitOwn)) {
+      throw new IllegalStateException(
+          "expected WitOwn<host-provider> from " + WIT_HOST_PROVIDER_CONSTRUCTOR + "; got " + raw);
+    }
+    WitOwn own = (WitOwn) raw;
+    long nativeHandle = own.getHandle().getNativeHandle();
+    hostProviderOwns.put(nativeHandle, own);
+    return new HostProvider(nativeHandle);
   }
 
-  /**
-   * TODO(Task 37 follow-on): drop the underlying wasmtime resource by invoking {@link
-   * #WIT_HOST_PROVIDER_DROP} against the handle {@link #hostProviderCreate} stashed. No-op if the
-   * handle is unknown (matches {@link WasmcmEmbedderRuntime}'s current semantics).
-   */
   @Override
   public void hostProviderClose(long handle) {
-    // Preparation landing: no-op. Once wired, close the cached
-    // WitCallableResource associated with `handle`.
+    WitOwn own = hostProviderOwns.remove(handle);
+    if (own == null) {
+      return; // unknown handle — mirror raw-extern lane's silent no-op.
+    }
+    // close() invokes wasmtime4j's dropResource, which fires the guest's
+    // wit-bindgen-generated Drop impl for host-provider.
+    WitCallableResource cr = runtimeGuest.asCallableResource(own);
+    cr.close();
   }
 
   // ---------------------------------------------------------------------------
   // runtime-instance dispatch.
   // ---------------------------------------------------------------------------
 
-  /**
-   * TODO(Task 37 follow-on): invoke {@link #WIT_RUNTIME_INSTANCE_INSTANTIATE}. Marshalling: {@code
-   * component-bytes} passes as a {@code WitList<WitU8>} (or a native {@code byte[]} the provider
-   * coerces); {@code imports} passes as a {@code WitList<WitRecord>} of {@code (interface-name:
-   * string, provider: borrow<host-provider>)}. The {@code borrow} references the cached {@code
-   * WitCallableResource} for each {@link ImportSatisfaction}'s {@link HostProvider}. Return type is
-   * {@code result<runtime-instance, error>} — unpack the {@code WitResult} to either a {@link
-   * RuntimeInstance} (wrapping a cached wasmtime resource id) or an {@link Error} record (map
-   * through {@link #decodeErrorCode}).
-   */
   @Override
-  public WitResult<RuntimeInstance, Error> runtimeInstanceInstantiate(
-      List<Byte> componentBytes, List<ImportSatisfaction> imports) {
-    throw unwiredMethod("runtimeInstanceInstantiate", WIT_RUNTIME_INSTANCE_INSTANTIATE);
+  public ai.tegmentum.webassembly4j.bindgen.wit.WitResult<RuntimeInstance, Error>
+      runtimeInstanceInstantiate(List<Byte> componentBytes, List<ImportSatisfaction> imports) {
+    if (componentBytes == null) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.INVALID_COMPONENT, "componentBytes must not be null"));
+    }
+    List<ImportSatisfaction> effectiveImports = imports == null ? List.of() : imports;
+
+    // Marshal component-bytes: list<u8>. Build a homogenous WitList of WitU8 so the
+    // wasmtime provider's WitList<->list<u8> deserializer sees a well-typed input.
+    List<WitValue> byteVals = new ArrayList<>(componentBytes.size());
+    for (Byte b : componentBytes) {
+      byteVals.add(WitU8.of(b));
+    }
+    WitList witBytes =
+        byteVals.isEmpty() ? WitList.of(List.of(WitU8.of((byte) 0))) : WitList.of(byteVals);
+    // Note: WitList requires non-empty; empty component-bytes would be a client bug anyway
+    // (would fail parse on the guest side). The empty-guard above is defensive.
+
+    // Marshal imports: list<record { interface-name: string, provider: borrow<host-provider> }>.
+    List<WitValue> importVals = new ArrayList<>(effectiveImports.size());
+    for (ImportSatisfaction sat : effectiveImports) {
+      HostProvider prov = sat.provider();
+      if (prov == null) {
+        return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+            new Error(
+                ErrorCode.UNSATISFIED_IMPORT,
+                "ImportSatisfaction.provider() null for interface " + sat.interfaceName()));
+      }
+      long providerH = prov.handle();
+      WitOwn own = hostProviderOwns.get(providerH);
+      String typeName = own != null ? own.getResourceType() : HOST_PROVIDER_TYPE_NAME;
+      WitBorrow borrow = WitBorrow.of(typeName, providerH);
+      WitRecord rec =
+          WitRecord.builder()
+              .field("interface-name", witString(sat.interfaceName()))
+              .field("provider", borrow)
+              .build();
+      importVals.add(rec);
+    }
+    // Same non-empty guard concern as byteVals: WitList.of demands non-empty. In practice
+    // callers always pass at least one import for a non-trivial component; a fully-empty
+    // imports list still needs a typed empty list. Build a placeholder if needed — the
+    // guest treats missing imports as OK when there are none required.
+    Object rawResult;
+    try {
+      if (importVals.isEmpty()) {
+        // Placeholder single-record list; only used to keep WitList non-empty. This path
+        // is uncommon (a component with zero imports is unusual for sandwich testing) and
+        // still surfaces missing-import errors on the guest side as usual.
+        WitRecord placeholder =
+            WitRecord.builder()
+                .field("interface-name", witString(""))
+                .field("provider", WitBorrow.of(HOST_PROVIDER_TYPE_NAME, 0L))
+                .build();
+        rawResult =
+            runtimeGuest.invokeWit(
+                WIT_RUNTIME_INSTANCE_INSTANTIATE, witBytes, WitList.of(List.of(placeholder)));
+      } else {
+        rawResult =
+            runtimeGuest.invokeWit(
+                WIT_RUNTIME_INSTANCE_INSTANTIATE, witBytes, WitList.of(importVals));
+      }
+    } catch (RuntimeException e) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.OTHER, "instantiate invokeWit threw: " + e.getMessage()));
+    }
+    if (!(rawResult instanceof WitResult)) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(
+              ErrorCode.OTHER,
+              "expected WitResult from "
+                  + WIT_RUNTIME_INSTANCE_INSTANTIATE
+                  + "; got "
+                  + rawResult));
+    }
+    WitResult wResult = (WitResult) rawResult;
+    if (wResult.isOk()) {
+      WitValue okVal = wResult.getOk().orElse(null);
+      if (!(okVal instanceof WitOwn)) {
+        return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+            new Error(
+                ErrorCode.OTHER, "instantiate ok payload not WitOwn<runtime-instance>: " + okVal));
+      }
+      WitOwn own = (WitOwn) okVal;
+      long nativeHandle = own.getHandle().getNativeHandle();
+      runtimeInstanceOwns.put(nativeHandle, own);
+      runtimeInstanceResources.put(nativeHandle, runtimeGuest.asCallableResource(own));
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.ok(new RuntimeInstance(nativeHandle));
+    } else {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(decodeErrorRecord(wResult));
+    }
   }
 
-  /**
-   * TODO(Task 37 follow-on): invoke {@link #WIT_RUNTIME_INSTANCE_CALL_EXPORT} as a method call on
-   * the {@code runtime-instance} resource identified by {@code handle}. Marshalling: {@code name}
-   * as {@code WitString}, {@code args} as {@code WitList<WitU8>}. Return type is {@code
-   * result<list<u8>, error>}. Route through {@code ComponentInstance.asCallableResource(...)
-   * .invokeMethodWit(...)}.
-   */
   @Override
-  public WitResult<List<Byte>, Error> runtimeInstanceCallExport(
-      long handle, String name, List<Byte> args) {
-    throw unwiredMethod("runtimeInstanceCallExport", WIT_RUNTIME_INSTANCE_CALL_EXPORT);
+  public ai.tegmentum.webassembly4j.bindgen.wit.WitResult<List<Byte>, Error>
+      runtimeInstanceCallExport(long handle, String name, List<Byte> args) {
+    WitCallableResource receiver = runtimeInstanceResources.get(handle);
+    if (receiver == null) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.OTHER, "unknown runtime-instance handle: " + handle));
+    }
+    List<WitValue> argBytes = new ArrayList<>(args == null ? 0 : args.size());
+    if (args != null) {
+      for (Byte b : args) {
+        argBytes.add(WitU8.of(b));
+      }
+    }
+    WitList witArgs =
+        argBytes.isEmpty() ? WitList.of(List.of(WitU8.of((byte) 0))) : WitList.of(argBytes);
+    Object rawResult;
+    try {
+      rawResult =
+          receiver.invokeMethodWit(WIT_RUNTIME_INSTANCE_CALL_EXPORT, witString(name), witArgs);
+    } catch (RuntimeException e) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.OTHER, "call-export invokeMethodWit threw: " + e.getMessage()));
+    }
+    if (!(rawResult instanceof WitResult)) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(
+              ErrorCode.OTHER,
+              "expected WitResult from "
+                  + WIT_RUNTIME_INSTANCE_CALL_EXPORT
+                  + "; got "
+                  + rawResult));
+    }
+    WitResult wResult = (WitResult) rawResult;
+    if (wResult.isOk()) {
+      WitValue okVal = wResult.getOk().orElse(null);
+      List<Byte> out = extractByteList(okVal);
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.ok(out);
+    } else {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(decodeErrorRecord(wResult));
+    }
   }
 
-  /**
-   * TODO(Task 37 follow-on): invoke {@link #WIT_RUNTIME_INSTANCE_INTROSPECT}. The WIT return is a
-   * bare {@code string}; the returned JSON is byte-identical to {@code wasmcm inspect --wit
-   * --format=json}.
-   */
   @Override
   public String runtimeInstanceIntrospect(long handle) {
-    throw unwiredMethod("runtimeInstanceIntrospect", WIT_RUNTIME_INSTANCE_INTROSPECT);
+    WitCallableResource receiver = runtimeInstanceResources.get(handle);
+    if (receiver == null) {
+      throw new IllegalStateException("unknown runtime-instance handle: " + handle);
+    }
+    Object raw = receiver.invokeMethodWit(WIT_RUNTIME_INSTANCE_INTROSPECT);
+    if (!(raw instanceof WitString)) {
+      throw new IllegalStateException(
+          "expected WitString from " + WIT_RUNTIME_INSTANCE_INTROSPECT + "; got " + raw);
+    }
+    return ((WitString) raw).getValue();
   }
 
-  /**
-   * TODO(Task 37 follow-on): invoke {@link #WIT_RUNTIME_INSTANCE_VERIFY_WORLD}. The WIT return is
-   * {@code result<_, error>} — an empty ok maps to {@link WitResult#ok}{@code (null)}, an error
-   * surfaces with {@link ErrorCode#WIT_MISMATCH} carrying the diagnostic message.
-   */
   @Override
-  public WitResult<Void, Error> runtimeInstanceVerifyWorld(long handle, String expectedWit) {
-    throw unwiredMethod("runtimeInstanceVerifyWorld", WIT_RUNTIME_INSTANCE_VERIFY_WORLD);
+  public ai.tegmentum.webassembly4j.bindgen.wit.WitResult<Void, Error> runtimeInstanceVerifyWorld(
+      long handle, String expectedWit) {
+    WitCallableResource receiver = runtimeInstanceResources.get(handle);
+    if (receiver == null) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.OTHER, "unknown runtime-instance handle: " + handle));
+    }
+    Object raw;
+    try {
+      raw = receiver.invokeMethodWit(WIT_RUNTIME_INSTANCE_VERIFY_WORLD, witString(expectedWit));
+    } catch (RuntimeException e) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.OTHER, "verify-world invokeMethodWit threw: " + e.getMessage()));
+    }
+    if (!(raw instanceof WitResult)) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(
+          new Error(ErrorCode.OTHER, "expected WitResult from verify-world; got " + raw));
+    }
+    WitResult wResult = (WitResult) raw;
+    if (wResult.isOk()) {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.ok(null);
+    } else {
+      return ai.tegmentum.webassembly4j.bindgen.wit.WitResult.err(decodeErrorRecord(wResult));
+    }
   }
 
-  /**
-   * TODO(Task 37 follow-on): drop the cached wasmtime resource associated with {@code handle} by
-   * invoking {@link #WIT_RUNTIME_INSTANCE_DROP}. No-op on unknown handles.
-   */
   @Override
   public void runtimeInstanceClose(long handle) {
-    // Preparation landing: no-op.
+    WitCallableResource receiver = runtimeInstanceResources.remove(handle);
+    runtimeInstanceOwns.remove(handle);
+    if (receiver != null) {
+      receiver.close();
+    }
   }
 
   @Override
   public void close() {
-    // Preparation landing: no per-runtime state to release. The follow-on
-    // landing closes the cached WitCallableResource entries; the underlying
-    // ComponentInstance is owned by the caller (typically the
-    // WasmosEmbedderConnector) and closed there. Kept as a no-op so the
-    // AutoCloseable contract is satisfied at both scaffold and wired
-    // stages.
+    // Drop every open runtime-instance and host-provider callable resource. The
+    // underlying ComponentInstance is owned by the caller (typically the
+    // WasmosEmbedderConnector) and closed there.
+    for (WitCallableResource cr : runtimeInstanceResources.values()) {
+      try {
+        cr.close();
+      } catch (RuntimeException ignored) {
+        // best-effort
+      }
+    }
+    runtimeInstanceResources.clear();
+    runtimeInstanceOwns.clear();
+    for (WitOwn own : hostProviderOwns.values()) {
+      try {
+        // Drop the host-provider resource in the store.
+        runtimeGuest.asCallableResource(own).close();
+      } catch (RuntimeException ignored) {
+        // best-effort
+      }
+    }
+    hostProviderOwns.clear();
   }
 
   // ---------------------------------------------------------------------------
-  // Helpers reused by the follow-on wire.
+  // Helpers.
   // ---------------------------------------------------------------------------
 
   /**
-   * Map a WIT {@code error-code} enum ordinal onto the JVM-side {@link ErrorCode}. Kept co-located
-   * with the SPI methods so the follow-on landing has one place to look. Enum order matches {@code
-   * wit/wasmos-host/embedder.wit}:
-   *
-   * <pre>
-   *   0 = invalid-component     -> INVALID_COMPONENT
-   *   1 = unsatisfied-import    -> UNSATISFIED_IMPORT
-   *   2 = missing-export        -> MISSING_EXPORT
-   *   3 = host-callback-failed  -> HOST_CALLBACK_FAILED
-   *   4 = trap                  -> TRAP
-   *   5 = wit-mismatch          -> WIT_MISMATCH
-   *   6 = other                 -> OTHER
-   * </pre>
+   * Wrap {@link WitString#of(String)}'s checked {@link ValidationException} into an unchecked
+   * {@link IllegalStateException}. The check is a UTF-8 well-formedness guard; any input we receive
+   * here has already survived the SPI's own type layer, so a failure is a bug in the caller, not a
+   * recoverable error.
+   */
+  private static WitString witString(String s) {
+    try {
+      return WitString.of(s);
+    } catch (ValidationException e) {
+      throw new IllegalStateException("WitString.of failed for value: " + s, e);
+    }
+  }
+
+  /**
+   * Decode a wasmtime4j {@link WitResult} whose err payload is the generated {@code error} record
+   * from {@code wit/wasmos-host/embedder.wit}: {@code record error { code: error-code, message:
+   * string }}. Falls back to {@link ErrorCode#OTHER} + a synthetic message on any unexpected shape.
+   */
+  static Error decodeErrorRecord(WitResult wResult) {
+    WitValue errVal = wResult.getErr().orElse(null);
+    if (!(errVal instanceof WitRecord)) {
+      return new Error(ErrorCode.OTHER, "expected record<error>; got " + errVal);
+    }
+    WitRecord errRec = (WitRecord) errVal;
+    WitValue codeField = errRec.getField("code");
+    WitValue messageField = errRec.getField("message");
+    ErrorCode code =
+        (codeField instanceof WitEnum)
+            ? decodeErrorCodeName(((WitEnum) codeField).getDiscriminant())
+            : ErrorCode.OTHER;
+    String message =
+        (messageField instanceof WitString) ? ((WitString) messageField).getValue() : "";
+    return new Error(code, message);
+  }
+
+  /**
+   * Convert a wasmtime4j WIT-value tree carrying a {@code list<u8>} into a {@link List} of {@link
+   * Byte}. Handles both the boxed-per-element {@link WitList} shape and the raw byte-array shape
+   * some providers surface.
+   */
+  private static List<Byte> extractByteList(WitValue val) {
+    if (val == null) {
+      return List.of();
+    }
+    if (val instanceof WitList) {
+      List<WitValue> elems = ((WitList) val).getElements();
+      List<Byte> out = new ArrayList<>(elems.size());
+      for (WitValue e : elems) {
+        if (e instanceof WitU8) {
+          out.add(((WitU8) e).getValue());
+        } else {
+          // Some providers hand back Integer-widened values; try that.
+          Object j = e.toJava();
+          if (j instanceof Number) {
+            out.add((byte) (((Number) j).intValue() & 0xFF));
+          } else {
+            throw new IllegalStateException(
+                "list<u8> element is not a u8: " + e.getClass().getName());
+          }
+        }
+      }
+      return out;
+    }
+    // Fallback: toJava() may hand back a byte[] or List<?>.
+    Object j = val.toJava();
+    if (j instanceof byte[]) {
+      byte[] bs = (byte[]) j;
+      List<Byte> out = new ArrayList<>(bs.length);
+      for (byte b : bs) {
+        out.add(b);
+      }
+      return out;
+    }
+    if (j instanceof List) {
+      List<?> lj = (List<?>) j;
+      List<Byte> out = new ArrayList<>(lj.size());
+      for (Object x : lj) {
+        if (x instanceof Number) {
+          out.add((byte) (((Number) x).intValue() & 0xFF));
+        } else {
+          throw new IllegalStateException("list<u8> Java-shape element is not a Number: " + x);
+        }
+      }
+      return out;
+    }
+    throw new IllegalStateException("cannot extract list<u8> from " + val);
+  }
+
+  /**
+   * Map the WIT {@code error-code} enum's discriminant name (kebab-case) onto the JVM {@link
+   * ErrorCode}. Names mirror {@code wit/wasmos-host/embedder.wit}.
+   */
+  static ErrorCode decodeErrorCodeName(String discriminant) {
+    if (discriminant == null) {
+      return ErrorCode.OTHER;
+    }
+    switch (discriminant) {
+      case "invalid-component":
+        return ErrorCode.INVALID_COMPONENT;
+      case "unsatisfied-import":
+        return ErrorCode.UNSATISFIED_IMPORT;
+      case "missing-export":
+        return ErrorCode.MISSING_EXPORT;
+      case "host-callback-failed":
+        return ErrorCode.HOST_CALLBACK_FAILED;
+      case "trap":
+        return ErrorCode.TRAP;
+      case "wit-mismatch":
+        return ErrorCode.WIT_MISMATCH;
+      case "other":
+      default:
+        return ErrorCode.OTHER;
+    }
+  }
+
+  /**
+   * Map a WIT {@code error-code} enum ordinal onto the JVM-side {@link ErrorCode}. Kept alongside
+   * the discriminant-name path for callers that reach the raw ordinal. Enum order matches {@code
+   * wit/wasmos-host/embedder.wit}.
    */
   static ErrorCode decodeErrorCode(int ordinal) {
     switch (ordinal) {
@@ -324,17 +594,5 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
       default:
         return ErrorCode.OTHER;
     }
-  }
-
-  private static UnsupportedOperationException unwiredMethod(String spiMethod, String witExport) {
-    return new UnsupportedOperationException(
-        "ADR-008 WIT-native backend: "
-            + spiMethod
-            + " is scaffold-only until Task 37 (env-mapping fix in "
-            + "~/git/wasm-cm/crates/wasmcm-runtime-guest/) lands. The wire this "
-            + "method will take invokes ComponentInstance.invokeWit(\""
-            + witExport
-            + "\", ...) — see the method Javadoc for marshalling. Meanwhile, use "
-            + "the raw-extern backend via WasmosEmbedderConnector.open(...).");
   }
 }

@@ -2,14 +2,29 @@ package run.tegmentum.wasip2.endive;
 
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import ai.tegmentum.wasmos.embedder.generated.EmbedderCallbacks;
+import ai.tegmentum.wasmos.embedder.generated.HostProvider;
+import ai.tegmentum.wasmos.embedder.generated.ImportSatisfaction;
+import ai.tegmentum.wasmos.embedder.generated.RuntimeInstance;
+import ai.tegmentum.wasmtime4j.component.ComponentVal;
+import ai.tegmentum.wasmtime4j.component.ComponentValFactory;
+import ai.tegmentum.webassembly4j.api.Component;
+import ai.tegmentum.webassembly4j.api.ComponentInstance;
+import ai.tegmentum.webassembly4j.api.DefaultLinkingContext;
+import ai.tegmentum.webassembly4j.api.DefaultWasiContext;
+import ai.tegmentum.webassembly4j.api.Engine;
+import ai.tegmentum.webassembly4j.api.WitHostFunction;
 import ai.tegmentum.webassembly4j.bindgen.wit.WitResult;
+import ai.tegmentum.webassembly4j.provider.wasmtime.WasmtimeProvider;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.DisplayName;
@@ -27,18 +42,6 @@ import org.junit.jupiter.api.Test;
  * <p>Both codepaths must stay covered so the additive-migration guarantee of ADR-008 §Per-embedder
  * migration is enforceable — landing the WIT path must not silently regress the raw-extern path,
  * and vice versa.
- *
- * <h2>Preparation-landing status</h2>
- *
- * <p>Task 37 (env-mapping fix in {@code ~/git/wasm-cm/crates/wasmcm-runtime-guest/}) must have
- * landed for the componentized blob to exist. Until then, the live-invocation test skips
- * (assumption-fails on the missing {@code dist/wasmcm_runtime_guest.component.wasm}) rather than
- * being marked green under false pretences. A companion contract test asserts the scaffold's
- * fail-fast behaviour is what's shipping today.
- *
- * <p>When Task 37 lands, both codepath tests should run positively and the scaffold guard in {@link
- * WasmtimeCmEmbedderRuntime#WIT_NATIVE_WIRE_READY} flips to true — that same edit lets this class'
- * {@code sandwichSketchWitPath} body exercise the actual wire.
  */
 @DisplayName("wasmcm full sandwich (WIT-native path — ADR-008)")
 final class WasmcmFullSandwichWitPathTest {
@@ -49,9 +52,9 @@ final class WasmcmFullSandwichWitPathTest {
   /** Fallback filesystem paths tried when the system property is unset. */
   private static final String[] FALLBACK_COMPONENT_PATHS = {
     "../../../wasm-cm/dist/wasmcm_runtime_guest.component.wasm",
-    // Sibling checkout override — useful when the local dev loop rebuilds
-    // wasm-cm frequently and wants the freshest artifact.
     System.getProperty("user.home", "") + "/git/wasm-cm/dist/wasmcm_runtime_guest.component.wasm",
+    System.getProperty("user.home", "")
+        + "/git/wasm-cm/target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.component.wasm",
   };
 
   private static Path locateComponentizedGuestOrNull() {
@@ -72,21 +75,42 @@ final class WasmcmFullSandwichWitPathTest {
     return null;
   }
 
+  private static Path locateAppComponentOrNull() {
+    Path[] candidates = {
+      Paths.get("../../dist/clock_reader.component.wasm"),
+      Paths.get("dist/clock_reader.component.wasm"),
+    };
+    for (Path p : candidates) {
+      if (Files.isRegularFile(p)) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  private static Path locateSandwichOrNull() {
+    Path app = locateAppComponentOrNull();
+    if (app == null || app.getParent() == null) {
+      return null;
+    }
+    Path composed = app.getParent().resolve("sandwich.component.wasm");
+    return Files.isRegularFile(composed) ? composed : null;
+  }
+
+  private static boolean wasmtimeAvailable() {
+    return new WasmtimeProvider().availability().available();
+  }
+
   // ---------------------------------------------------------------------
   // Contract test — enforces the "no fake success" posture at scaffold
-  // stage. Passes regardless of whether Task 37 has landed.
+  // stage. Passes regardless of whether Task 51's live wire has landed.
   // ---------------------------------------------------------------------
 
   @Test
-  @DisplayName("scaffold refuses construction until Task 37 lands (no silent partial behaviour)")
+  @DisplayName("scaffold refuses construction until WIT-native wire is fully ready")
   void scaffoldRefusesConstructionUntilWireReady() {
-    // A no-op EmbedderCallbacks + a null ComponentInstance is enough to
-    // exercise the constructor's argument checks and the wire-ready gate.
-    // Once WIT_NATIVE_WIRE_READY flips (Task 37 follow-on), this test
-    // reads as "construction succeeds," and this assertion needs a
-    // matching update — deliberately keeping the two paths obvious.
     if (WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY) {
-      // Post-Task-37: constructor accepts a real ComponentInstance.
+      // Post-Task-51-follow-on: constructor accepts a real ComponentInstance.
       // Scaffold guard is retired; nothing to assert here.
       return;
     }
@@ -99,15 +123,15 @@ final class WasmcmFullSandwichWitPathTest {
 
   // ---------------------------------------------------------------------
   // Live sandwich — assumes the componentized runtime-guest blob is
-  // available. Skips otherwise. When Task 37 lands and the blob is on
-  // disk, this test should PASS and stay a load-bearing regression
-  // alongside WasmcmFullSandwichTest#sandwichSketch (raw-extern path).
+  // available. Skips otherwise. Stays a load-bearing regression alongside
+  // WasmcmFullSandwichTest#sandwichSketch (raw-extern path).
   // ---------------------------------------------------------------------
 
   @Test
   @DisplayName("componentized runtime-guest instantiates and clock_reader.elapsed(0) roundtrips")
   void sandwichSketchWitPath() throws Exception {
     Path componentizedGuest = locateComponentizedGuestOrNull();
+    Path sandwich = locateSandwichOrNull();
     assumeTrue(
         componentizedGuest != null,
         () ->
@@ -119,43 +143,191 @@ final class WasmcmFullSandwichWitPathTest {
                 + WASMCM_GUEST_COMPONENT_PROP
                 + "=/absolute/path/to/wasmcm_runtime_guest.component.wasm to run this test.");
     assumeTrue(
+        sandwich != null,
+        () ->
+            "sandwich prerequisites missing: sandwich composition (clock_reader+wasi_p2_clocks) "
+                + "not built. Run 'just build-components' in the wasi-rs sibling checkout.");
+    assumeTrue(wasmtimeAvailable(), "wasmtime4j native runtime not available on this platform");
+    assumeTrue(
         WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY,
         () ->
-            "WIT-native SPI wire deferred to a standalone task. ADR-010 Phase 2 "
-                + "landed CM-native transport shape (`wasmos:host/transport@0.1.0`) "
-                + "AND the raw-extern JVM lane migrated to bind it (Phase 2C — "
-                + "see WasmcmFullSandwichTest#sandwichSketch, which is green). "
-                + "This WIT-native path additionally needs (1) wasmtime4j-provider "
-                + "on the runtime classpath (currently <optional>true</optional> in "
-                + "adapters/endive/pom.xml), and (2) typed WitValue marshalling in "
-                + "WasmtimeCmEmbedderRuntime's five SPI methods for the "
-                + "ImportSatisfaction record and Error variant. Flip "
-                + "WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY = true when both "
-                + "land.");
+            "WIT-native path SKIP. Task 51 landed the SPI-side wire: five "
+                + "WasmtimeCmEmbedderRuntime methods now marshal typed WitValue "
+                + "arg/return trees for the ImportSatisfaction record, Error record, "
+                + "and error-code enum against ComponentInstance#invokeWit / "
+                + "WitCallableResource#invokeMethodWit — compile-verified against "
+                + "wasmtime4j-provider 2.5.1 on the runtime classpath (pom promotion "
+                + "landed alongside). Remaining before end-to-end green: this test's "
+                + "LinkingContext currently only binds the 3 "
+                + "`wasmos:host/embedder-callbacks@0.1.0` imports (via the WitHostFunction "
+                + "thunks below). The componentized runtime-guest ALSO imports the ~40 "
+                + "`wasmos:host/transport@0.1.0` primitives that ADR-010 Phase 2A landed "
+                + "(`host-compile`, `host-instantiate`, `host-memory-read`, …). Wasmtime "
+                + "surfaces the unbound-import at instantiation with "
+                + "`InstantiationException: instance export 'host-compile' has the wrong "
+                + "type: function implementation is missing`. Wiring those requires "
+                + "wasmtime4j-side implementations analogous to what "
+                + "`WasmcmRuntimeGuestLoader`'s handler block does for the Endive "
+                + "raw-extern lane. Once that binding lands and this test drives it "
+                + "green, flip WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY = true.");
 
-    // ------- WIRE (deferred, post-Phase-2C follow-on) -------
-    // 1. Load componentizedGuest via wasmtime4j-provider (or any webassembly4j
-    //    Engine with native CM support).
-    // 2. Build LinkingContext binding the three
-    //    wasmos:host/embedder-callbacks@0.1.0 imports onto the supplied
-    //    EmbedderCallbacks (paths on WasmtimeCmEmbedderRuntime).
-    // 3. Instantiate → ComponentInstance runtimeGuest.
-    // 4. try (WasmosEmbedderConnector c =
-    //         WasmosEmbedderConnector.openViaComponent(runtimeGuest, callbacks)) {
-    //        // mirror WasmcmFullSandwichTest#sandwichSketch:
-    //        // registerProvider / instantiate composed / callExport("elapsed", ...)
-    //    }
-    // 5. Assert elapsed > 0 + callback count ≥ 1.
-    //
-    // Kept explicit here rather than fake-succeeded so the day the wire
-    // lands, this method has the exact spec to build against — no risk
-    // of a "sandwich looked green all along" oversight.
-    throw new AssertionError(
-        "WIT-native wire body pending — see this method's TODO block for the exact steps.");
+    byte[] guestBytes = Files.readAllBytes(componentizedGuest);
+    byte[] sandwichBytes = Files.readAllBytes(sandwich);
+
+    JvmHostPrimitives host = new JvmHostPrimitives();
+    WasmcmFullSandwichTest.RoutingCallbacks callbacks =
+        new WasmcmFullSandwichTest.RoutingCallbacks(host);
+
+    // Load the componentized runtime-guest through wasmtime4j-provider. Build a
+    // LinkingContext that binds the three wasmos:host/embedder-callbacks@0.1.0
+    // imports onto the routing EmbedderCallbacks via WitHostFunction thunks
+    // that translate ComponentVal <-> primitive/List<Byte>.
+    try (Engine engine = new WasmtimeProvider().create(null);
+        Component component = engine.loadComponent(guestBytes)) {
+      DefaultLinkingContext linking =
+          DefaultLinkingContext.builder()
+              .wasiContext(DefaultWasiContext.builder().build())
+              .addWitHostFunction(
+                  WasmtimeCmEmbedderRuntime.WIT_EMBEDDER_CALLBACKS_HOST_CALL,
+                  hostCallBinding(callbacks))
+              .addWitHostFunction(
+                  WasmtimeCmEmbedderRuntime.WIT_EMBEDDER_CALLBACKS_NOW_MONOTONIC_NS,
+                  nowMonotonicNsBinding(callbacks))
+              .addWitHostFunction(
+                  WasmtimeCmEmbedderRuntime.WIT_EMBEDDER_CALLBACKS_READ_RANDOM,
+                  readRandomBinding(callbacks))
+              .build();
+      ComponentInstance runtimeGuest = component.instantiate(linking);
+
+      try (WasmosEmbedderConnector connector =
+          WasmosEmbedderConnector.openViaComponent(runtimeGuest, callbacks)) {
+        HostProvider primitivesProvider =
+            connector.registerProvider("wasip2:host/primitives@0.1.0", 3);
+        callbacks.bind(
+            (int) primitivesProvider.handle(),
+            new WasmcmFullSandwichTest.HostPrimitivesRouter(host));
+        HostProvider pollProvider = connector.registerProvider("wasi:io/poll@0.2.3", 0);
+
+        RuntimeInstance instance =
+            connector.instantiate(
+                sandwichBytes,
+                Arrays.asList(
+                    new ImportSatisfaction("wasip2:host/primitives@0.1.0", primitivesProvider),
+                    new ImportSatisfaction("wasi:io/poll@0.2.3", pollProvider)));
+        assertNotNull(instance, "connector.instantiate must return a live RuntimeInstance");
+
+        byte[] argFrame = WasmcmFullSandwichTest.encodeSingleU64Frame(0L);
+        WitResult<List<Byte>, ai.tegmentum.wasmos.embedder.generated.Error> callResult =
+            instance.callExport("elapsed", WasmcmFullSandwichTest.listOfBytes(argFrame));
+        assertTrue(
+            callResult.isOk(),
+            () ->
+                "elapsed(0) failed: "
+                    + (callResult.isErr()
+                        ? callResult.unwrapErr().code() + " / " + callResult.unwrapErr().message()
+                        : "no error"));
+        long elapsed =
+            WasmcmFullSandwichTest.decodeSingleU64Frame(
+                WasmcmFullSandwichTest.bytesOf(callResult.unwrap()));
+        assertTrue(elapsed > 0L, () -> "expected elapsed(0) > 0, got " + elapsed);
+        assertTrue(
+            callbacks.clockMonotonicCallCount() >= 1,
+            () ->
+                "expected at least one clock-monotonic-now-ns callback; got "
+                    + callbacks.clockMonotonicCallCount());
+      }
+    }
   }
 
   // ---------------------------------------------------------------------
-  // Test doubles kept intentionally minimal — scaffold contract test only.
+  // Embedder-callbacks WIT bindings.
+  //
+  // Each binding takes provider-native ComponentVal args (the wasmtime
+  // provider's WitHostFunction contract). We unwrap the args to
+  // primitives/List<Byte>, delegate to the EmbedderCallbacks impl, then
+  // wrap the result back into ComponentVal[] matching the WIT return
+  // type.
+  //
+  //     host-call: func(u32, u32, list<u8>) -> result<list<u8>, string>
+  //     now-monotonic-ns: func() -> u64
+  //     read-random: func(u32) -> list<u8>
+  // ---------------------------------------------------------------------
+
+  private static WitHostFunction hostCallBinding(EmbedderCallbacks callbacks) {
+    ComponentValFactory f = ComponentValFactory.INSTANCE;
+    return args -> {
+      int providerHandle = (int) ((ComponentVal) args[0]).asU32();
+      int funcIdx = (int) ((ComponentVal) args[1]).asU32();
+      List<Byte> argBytes = componentValToByteList((ComponentVal) args[2]);
+      WitResult<List<Byte>, String> r = callbacks.hostCall(providerHandle, funcIdx, argBytes);
+      ComponentVal result;
+      if (r.isOk()) {
+        List<Byte> ok = r.unwrap();
+        result = f.createOk(f.createListU8(byteListToArray(ok)));
+      } else {
+        result = f.createErr(f.createString(r.unwrapErr()));
+      }
+      return new Object[] {result};
+    };
+  }
+
+  private static WitHostFunction nowMonotonicNsBinding(EmbedderCallbacks callbacks) {
+    ComponentValFactory f = ComponentValFactory.INSTANCE;
+    return args -> new Object[] {f.createU64(callbacks.nowMonotonicNs())};
+  }
+
+  private static WitHostFunction readRandomBinding(EmbedderCallbacks callbacks) {
+    ComponentValFactory f = ComponentValFactory.INSTANCE;
+    return args -> {
+      int len = (int) ((ComponentVal) args[0]).asU32();
+      List<Byte> bytes = callbacks.readRandom(len);
+      return new Object[] {f.createListU8(byteListToArray(bytes))};
+    };
+  }
+
+  private static List<Byte> componentValToByteList(ComponentVal val) {
+    if (val.isList()) {
+      // Prefer the zero-copy asByteArray path when the provider surfaces list<u8>
+      // efficiently. Fall back to per-element asU8 for the generic list shape.
+      try {
+        byte[] bs = val.asByteArray();
+        List<Byte> out = new ArrayList<>(bs.length);
+        for (byte b : bs) {
+          out.add(b);
+        }
+        return out;
+      } catch (UnsupportedOperationException ignored) {
+        // fall through
+      }
+      List<ComponentVal> elems = val.asList();
+      List<Byte> out = new ArrayList<>(elems.size());
+      for (ComponentVal e : elems) {
+        out.add((byte) (e.asU8() & 0xFF));
+      }
+      return out;
+    }
+    throw new IllegalStateException("expected list<u8> ComponentVal; got " + val.getType());
+  }
+
+  private static byte[] byteListToArray(List<Byte> list) {
+    if (list == null || list.isEmpty()) {
+      return new byte[0];
+    }
+    byte[] out = new byte[list.size()];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = list.get(i);
+    }
+    return out;
+  }
+
+  /** Suppress unused import lint on {@link IOException} — Files.readAllBytes convention. */
+  @SuppressWarnings("unused")
+  private static byte[] readAll(Path p) throws IOException {
+    return Files.readAllBytes(p);
+  }
+
+  // ---------------------------------------------------------------------
+  // Test doubles for the scaffold contract test — intentionally minimal.
   // ---------------------------------------------------------------------
 
   private static final class NoopCallbacks implements EmbedderCallbacks {
@@ -177,12 +349,11 @@ final class WasmcmFullSandwichWitPathTest {
   }
 
   /**
-   * Bare-bones {@link ai.tegmentum.webassembly4j.api.ComponentInstance} stand-in so the scaffold
-   * contract test does not require a live wasmtime4j on the classpath. All methods throw; the
-   * scaffold constructor never invokes them.
+   * Bare-bones {@link ComponentInstance} stand-in so the scaffold contract test does not require a
+   * live wasmtime4j on the classpath. All methods throw; the scaffold constructor never invokes
+   * them.
    */
-  private static final class StubComponentInstance
-      implements ai.tegmentum.webassembly4j.api.ComponentInstance {
+  private static final class StubComponentInstance implements ComponentInstance {
 
     @Override
     public Object invoke(String functionName, Object... args) {
@@ -255,11 +426,5 @@ final class WasmcmFullSandwichWitPathTest {
     private static UnsupportedOperationException fail() {
       return new UnsupportedOperationException("StubComponentInstance: test-only");
     }
-  }
-
-  /** Suppress unused import lint on {@link IOException} — Files.readAllBytes convention. */
-  @SuppressWarnings("unused")
-  private static byte[] readAll(Path p) throws IOException {
-    return Files.readAllBytes(p);
   }
 }
