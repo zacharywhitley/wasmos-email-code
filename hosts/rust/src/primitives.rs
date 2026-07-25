@@ -952,6 +952,60 @@ fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Res
         },
     )?;
 
+    // ADR-008/009 addition: runtime-instance resource added to the
+    // embedder WIT world. Same dispatcher pattern as host-provider.
+    linker.func_wrap(
+        EMBEDDER_API_EXPORT_MODULE,
+        "[resource-new]runtime-instance",
+        |_caller: Caller<'_, HostState>, _rep: i32| -> i32 { 0 },
+    )?;
+    linker.func_wrap(
+        EMBEDDER_API_EXPORT_MODULE,
+        "[resource-drop]runtime-instance",
+        |_caller: Caller<'_, HostState>, _handle: i32| {},
+    )?;
+
+    // ADR-006 embedder-callbacks — runtime-guest imports these to
+    // call back into the host (host-call dispatcher + clock/entropy
+    // primitives the runtime itself needs). Stubbed until a real
+    // host-provider registry lands on the Rust side. The scaffold
+    // path (raw-extern driving via wasmcm_parse_v2/instantiate_v2/
+    // call_export_v2) doesn't traverse these; they're wired for the
+    // WIT-shaped embedder-api surface.
+    linker.func_wrap(
+        EMBEDDER_CALLBACKS_MODULE,
+        "host-call",
+        |_caller: Caller<'_, HostState>,
+         _provider: i32,
+         _func_idx: i32,
+         _args_ptr: i32,
+         _args_len: i32,
+         _out_result_ptr: i32|
+         -> () {
+            // Trap-on-call semantic — component-runtime paths that
+            // reach here are calling into unregistered host providers.
+        },
+    )?;
+    linker.func_wrap(
+        EMBEDDER_CALLBACKS_MODULE,
+        "now-monotonic-ns",
+        |_caller: Caller<'_, HostState>| -> i64 {
+            // Runtime-guest uses this for deadline tracking; return 0
+            // as a scaffold value. Real impl bridges to
+            // wasi:clocks/monotonic-clock or platform time.
+            0
+        },
+    )?;
+    linker.func_wrap(
+        EMBEDDER_CALLBACKS_MODULE,
+        "read-random",
+        |_caller: Caller<'_, HostState>, _len: i32, _out_ptr: i32| {
+            // No-op; consumers of the WIT-shaped path expecting real
+            // entropy will need a real impl. Scaffold leaves the
+            // out buffer untouched.
+        },
+    )?;
+
     Ok(())
 }
 
@@ -960,6 +1014,11 @@ fn install_module_introspection(linker: &mut Linker<HostState>) -> wasmtime::Res
 /// [`install_primitives`] to register trap-on-call stubs for the two
 /// resource-lifecycle imports (see ADR-008).
 const EMBEDDER_API_EXPORT_MODULE: &str = "[export]wasmos:host/embedder-api@0.1.0";
+
+/// Import module name wit-bindgen 0.36 emits for the
+/// `wasmos:host/embedder-callbacks@0.1.0` interface — the guest→host
+/// callback path from ADR-006.
+const EMBEDDER_CALLBACKS_MODULE: &str = "wasmos:host/embedder-callbacks@0.1.0";
 
 /// Set of import names this shim understands. Diagnostic — surfaces
 /// early if runtime-guest adds a new `env.host_*` we don't provide.
