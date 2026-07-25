@@ -57,3 +57,31 @@ missing_docs = "warn"
 pedantic = { level = "warn", priority = -1 }
 # "WasmCM" is a product name, not a code identifier.
 doc_markdown = "allow"
+
+# ---------------------------------------------------------------------------
+# Size-tuned release profile (M11 blob-shrink initiative).
+#
+# The `wasmcm-runtime-guest` and `wasmcm-tools-guest` cdylibs ship in every
+# embedder (JVM Endive, Rust CM, Node, browser). Their raw + componentized
+# sizes are user-visible: they pay the load cost at every embedder startup.
+#
+# `opt-level = "z"`   — optimize for size, not speed. Guest is I/O-bound at
+#                       the host-call boundary; loop micro-perf is dwarfed.
+# `lto = "fat"`       — cross-crate dead-code elimination; huge wins because
+#                       the guest pulls transitive libraries (wit-parser,
+#                       wasmparser) that only use a small slice.
+# `codegen-units = 1` — required for LTO to see the whole program.
+# `panic = "abort"`   — no unwinding machinery in the guest.
+# `strip = "symbols"` — belt-and-suspenders alongside wasm-opt --strip-debug.
+#
+# All numbers are guest wasm sizes; native builds pay compile-time only.
+# The determinism receipt in
+# `crates/wasmcm-runtime-guest/tests/componentize.rs` still holds: two clean
+# rebuilds produce byte-identical output.
+# ---------------------------------------------------------------------------
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

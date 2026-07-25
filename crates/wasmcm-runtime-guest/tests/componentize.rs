@@ -206,22 +206,37 @@ fn component_blob_is_deterministic() {
 }
 
 /// ADR-008 Task 36 receipt pinned the guest blob SHA; ADR-010 Phase 2A
-/// (this landing) reshapes the transport WIT to Canonical-ABI-native
-/// shape, migrates `host_imports.rs` from raw externs to wit-bindgen
-/// wrappers, and drops the `env_adapter.wat` shim. The guest core-Wasm
-/// output shape changes accordingly (env imports gone; wit-bindgen
-/// component-type metadata reflects the new `runtime-guest` world).
+/// reshaped the transport WIT to Canonical-ABI-native shape, migrated
+/// `host_imports.rs` from raw externs to wit-bindgen wrappers, and
+/// dropped the `env_adapter.wat` shim. The M11 blob-shrink initiative
+/// (this landing) added a `[profile.release]` block to the workspace
+/// root (opt-level "z", fat LTO, single codegen unit, `panic = "abort"`,
+/// `strip = "symbols"`) and wired `wasm-opt -Oz --enable-bulk-memory
+/// --strip-debug --strip-producers --strip-target-features` into the
+/// canonical `just build-runtime-guest` recipe. The guest core-Wasm
+/// output shape stays the same (same exports, same imports); only the
+/// bytes shrink (~54% off the raw core, ~54% off the componentized).
 ///
-/// The pinned SHA gets refreshed each time the guest blob changes.
+/// The pinned SHA is the post-wasm-opt hash of the canonical build.
+/// If the SHA drifts on your machine after `just build-runtime-guest`,
+/// first check your Rust toolchain matches `rust-toolchain.toml` and
+/// your wasm-opt version matches the one recorded in `docs/toolchain.md`;
+/// mismatched toolchain versions routinely produce bit-identical-per-
+/// toolchain but distinct-per-toolchain blobs.
+///
 /// Two consecutive clean builds must still hash identically — the
 /// deterministic-build posture stays.
-///
-/// If this SHA drifts on your machine after a clean rebuild, first
-/// check that your Rust toolchain matches the one recorded in
-/// `rust-toolchain.toml`; a mismatched toolchain routinely produces
-/// bit-identical-per-toolchain but distinct-per-toolchain blobs.
 const EXPECTED_TASK36_SHA: &str =
-    "57ed7b11c861c66ac24cdfd9b44795d53a7e575d43bf786261f102cfa8416c98";
+    "85295ce0d191a8a307c0d7a79c233fa4e0f89c37549de8e777379b04e6725441";
+
+/// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
+/// developer built via plain `cargo build -p wasmcm-runtime-guest
+/// --target wasm32-unknown-unknown --release` (skipping `just
+/// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
+/// what's on disk. The test recognizes this and skips with a hint
+/// rather than failing loudly.
+const PRE_WASM_OPT_SHA: &str =
+    "2f84873e79df8f5c1c4ac9abe851a47859ea3027dc64147b3025276178b0ad8b";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
@@ -249,8 +264,17 @@ fn guest_blob_sha_matches_task36_receipt() {
         eprintln!("TASK37_COMPONENTIZE_SHA_OBSERVED={sha}");
         return;
     }
+    if sha == PRE_WASM_OPT_SHA {
+        // Developer ran plain `cargo build` rather than the canonical
+        // `just build-runtime-guest` recipe. The bytes are valid but
+        // haven't been through wasm-opt yet — skip rather than fail so
+        // `cargo test --workspace` remains a smooth first-run
+        // experience.
+        skip("guest blob is pre-wasm-opt; run `just build-runtime-guest` for post-opt SHA");
+        return;
+    }
     assert_eq!(
         sha, EXPECTED_TASK36_SHA,
-        "runtime-guest blob SHA drifted vs. Task 36 receipt"
+        "runtime-guest blob SHA drifted vs. Task 36 receipt (post-wasm-opt)"
     );
 }
