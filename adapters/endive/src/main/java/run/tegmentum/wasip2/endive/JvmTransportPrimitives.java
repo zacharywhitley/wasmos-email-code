@@ -652,21 +652,17 @@ public final class JvmTransportPrimitives {
    * Imports frame row: {@code u32 mod_ptr | u32 mod_len | u32 name_ptr | u32 name_len | u32 kind |
    * u32 pad | u64 handle_raw}.
    *
-   * <p><b>Known wire mismatch — TODO(task-59.instantiate-with-imports).</b> The runtime-guest's
-   * frame encoder ({@code wasmcm_runtime_guest::host_engine::HostEngineWasm::instantiate}) writes
-   * {@code mod_ptr / name_ptr} as raw guest-memory {@code u32} pointers, dispatch-scratch allocated
-   * per row. The raw-extern lane shares the guest's linear memory so those pointers dereference
-   * cleanly via {@code memory.readBytes(namePtr, nameLen)}. The WIT-native lane transports the
-   * frame as a self-contained {@code list<u8>} across the Canonical ABI — the bytes are a copy, but
-   * the pointer values still name locations in the runtime-guest's OWN linear memory the host
-   * cannot reach through wasmtime4j-provider's {@link
-   * ai.tegmentum.webassembly4j.api.ComponentInstance} API. This decoder treats the ptr slots as
-   * offsets into the frame (the shape that would work with an inlined-strings encoding); when the
-   * guest emits guest-memory pointers, the resulting out-of-bounds surfaces as {@link
-   * IllegalStateException} from {@link #extractString} and the WIT-native path fails loudly rather
-   * than silently mis-linking. Closing the gap needs a wasm-cm-side change: either inline the
-   * module/name UTF-8 bytes into the frame tail (host-side decoder already expects that shape) or
-   * promote the frame to a WIT record shape that carries strings directly.
+   * <p><b>Task-61A wire.</b> The runtime-guest inlines each row's module + name UTF-8 bytes at
+   * the tail of the frame, immediately after the last row. {@code mod_ptr / name_ptr} in each row
+   * remain absolute guest-memory addresses ({@code frame_ptr + tail_offset}) so the raw-extern
+   * lane (which shares linear memory with the guest) keeps working via {@code
+   * memory.readBytes(mod_ptr, mod_len)}. On the WIT-native lane the frame is copied whole across
+   * the Canonical ABI — including the inlined tail — so this decoder walks the tail via a running
+   * offset (starting at {@code 4 + count * 32}) and ignores the ptr fields entirely, since the
+   * guest addresses are meaningless in the host's address space. Kinds + handle-raw are still
+   * read directly from the row. Sibling to the guest encoder in {@code
+   * wasmcm_runtime_guest::host_engine::HostEngineWasm::instantiate} and the raw-extern JVM
+   * decoder in {@code WasmcmRuntimeGuestLoader.java}.
    */
   private List<ExternImport> decodeImportsFrame(byte[] frame) {
     if (frame == null || frame.length == 0) {
@@ -677,22 +673,37 @@ public final class JvmTransportPrimitives {
     }
     ByteBuffer bb = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
     int count = bb.getInt(0);
-    int expectedRows = 4 + 32 * count;
-    if (frame.length < expectedRows) {
+    int rowsEnd = 4 + 32 * count;
+    if (frame.length < rowsEnd) {
       throw new IllegalStateException(
-          "imports frame shorter than declared count implies (need " + expectedRows + ")");
+          "imports frame shorter than declared count implies (need " + rowsEnd + ")");
     }
+    int tailOff = rowsEnd;
     List<ExternImport> out = new ArrayList<>(count);
     for (int i = 0; i < count; i++) {
       int rowBase = 4 + i * 32;
-      int modOff = bb.getInt(rowBase);
       int modLen = bb.getInt(rowBase + 4);
-      int nameOff = bb.getInt(rowBase + 8);
       int nameLen = bb.getInt(rowBase + 12);
       int kind = bb.getInt(rowBase + 16);
       long handleRaw = bb.getLong(rowBase + 24);
-      String moduleStr = extractString(frame, modOff, modLen);
-      String nameStr = extractString(frame, nameOff, nameLen);
+      if (modLen < 0 || nameLen < 0) {
+        throw new IllegalStateException(
+            "imports frame row " + i + " has negative length (mod=" + modLen + ", name=" + nameLen + ")");
+      }
+      if ((long) tailOff + modLen + nameLen > frame.length) {
+        throw new IllegalStateException(
+            "imports frame inline-strings tail truncated at row "
+                + i
+                + " (need "
+                + ((long) tailOff + modLen + nameLen)
+                + ", have "
+                + frame.length
+                + ")");
+      }
+      String moduleStr = modLen == 0 ? "" : new String(frame, tailOff, modLen, StandardCharsets.UTF_8);
+      tailOff += modLen;
+      String nameStr = nameLen == 0 ? "" : new String(frame, tailOff, nameLen, StandardCharsets.UTF_8);
+      tailOff += nameLen;
       ImportKey key = new ImportKey(moduleStr, nameStr);
       ExternBinding binding;
       switch (kind) {
@@ -740,17 +751,6 @@ public final class JvmTransportPrimitives {
       out.add(new ExternImport(key, binding));
     }
     return out;
-  }
-
-  private static String extractString(byte[] frame, int off, int len) {
-    if (len == 0) {
-      return "";
-    }
-    if (off < 0 || len < 0 || (long) off + len > frame.length) {
-      throw new IllegalStateException(
-          "imports frame string (off=" + off + ", len=" + len + ") out of bounds");
-    }
-    return new String(frame, off, len, StandardCharsets.UTF_8);
   }
 
   /** {@code u32 params_len | u32 results_len | u8[params_len] | u8[results_len]}. */
