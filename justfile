@@ -183,24 +183,85 @@ fetch-corpus:
         cat "$skipped_list"
     fi
 
+# wasm-opt canonical flags used by every M11 guest build.
+#
+# `-Oz`                     — smallest binary, tolerate slower.
+# `--enable-bulk-memory`    — cargo emits `memory.copy` from `[profile.release]
+#                             opt-level = "z"` + LTO; wasm-opt defaults off for
+#                             portability. Enabled here to match what rustc
+#                             already produced.
+# `--strip-debug`           — drops the DWARF custom sections rustc keeps for
+#                             `panic!` locations even under `strip = "symbols"`.
+# `--strip-producers`       — removes the `producers` custom section (embedder
+#                             version fingerprint; not load-bearing).
+# `--strip-target-features` — the `target_features` custom section is advisory
+#                             metadata about what the module needs; ~1 KB.
+#
+# See `Cargo.toml` `[profile.release]` for the paired rustc-side knobs.
+# Output is byte-identical across runs — the guest-build determinism
+# receipt in `crates/wasmcm-runtime-guest/tests/componentize.rs` holds.
+WASM_OPT_FLAGS := "-Oz --enable-bulk-memory --strip-debug --strip-producers --strip-target-features"
+
+# Build the runtime-guest cdylib + componentize it, applying wasm-opt for the
+# M11 size cut before `wasm-tools component new` wraps it into a component.
+# Produces:
+#   * target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm         (raw core, opt)
+#   * target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.component.wasm
+#   * dist/wasmcm_runtime_guest.component.wasm                                (canonical)
+#
+# The raw core blob is rewritten in place by wasm-opt so downstream tests
+# (`hosts/rust/tests/smoke.rs`, `hosts/rust-cm/tests/component_runtime.rs`,
+# `crates/wasmcm-runtime-guest/tests/componentize.rs`) all see the same
+# optimized bytes and the SHA receipt matches. Deterministic across
+# clean rebuilds.
+build-runtime-guest:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for bin in wasm-tools wasm-opt; do
+        if ! command -v "$bin" >/dev/null 2>&1; then
+            echo "error: $bin not on PATH. See docs/toolchain.md." >&2
+            exit 1
+        fi
+    done
+    cargo build -p wasmcm-runtime-guest --target wasm32-unknown-unknown --release
+    RAW="target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm"
+    wasm-opt {{WASM_OPT_FLAGS}} "$RAW" -o "$RAW.opt"
+    mv "$RAW.opt" "$RAW"
+    mkdir -p dist
+    wasm-tools component new "$RAW" -o dist/wasmcm_runtime_guest.component.wasm
+    cp dist/wasmcm_runtime_guest.component.wasm \
+        target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.component.wasm
+    echo "built: dist/wasmcm_runtime_guest.component.wasm"
+    shasum -a 256 "$RAW" dist/wasmcm_runtime_guest.component.wasm
+
 # Build the wasmcm-tools guest component (portable replacement for
 # per-platform `wasmcm inspect --wit --format=json` / `wit-to-json`).
 # Produces dist/wasmcm_tools.component.wasm; deterministic across
-# clean rebuilds.
+# clean rebuilds. Applies wasm-opt to the raw core before componentization
+# (see build-runtime-guest for the flag rationale).
 build-tools-component:
     #!/usr/bin/env bash
     set -euo pipefail
-    if ! command -v wasm-tools >/dev/null 2>&1; then
-        echo "error: wasm-tools not on PATH. See docs/toolchain.md." >&2
-        exit 1
-    fi
+    for bin in wasm-tools wasm-opt; do
+        if ! command -v "$bin" >/dev/null 2>&1; then
+            echo "error: $bin not on PATH. See docs/toolchain.md." >&2
+            exit 1
+        fi
+    done
     cargo build -p wasmcm-tools-guest --target wasm32-unknown-unknown --release
+    RAW="target/wasm32-unknown-unknown/release/wasmcm_tools_guest.wasm"
+    wasm-opt {{WASM_OPT_FLAGS}} "$RAW" -o "$RAW.opt"
+    mv "$RAW.opt" "$RAW"
     mkdir -p dist
-    wasm-tools component new \
-        target/wasm32-unknown-unknown/release/wasmcm_tools_guest.wasm \
-        -o dist/wasmcm_tools.component.wasm
+    wasm-tools component new "$RAW" -o dist/wasmcm_tools.component.wasm
     echo "built: dist/wasmcm_tools.component.wasm"
-    shasum -a 256 dist/wasmcm_tools.component.wasm
+    shasum -a 256 "$RAW" dist/wasmcm_tools.component.wasm
+
+# Build every guest artifact (runtime-guest + tools) in one shot. This is
+# the canonical build for every embedder — the resulting `dist/` layout is
+# what the sibling repos (webassembly4j, wasi-rs) and the in-tree sandwich
+# tests consume.
+build-guests: build-runtime-guest build-tools-component
 
 # End-to-end quality gate.
 ci: fmt-check check lint test
