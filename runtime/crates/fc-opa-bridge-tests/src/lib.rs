@@ -20,16 +20,16 @@
 //! [`Harness::from_default_path`] resolves it relative to
 //! `CARGO_MANIFEST_DIR`; if missing it panics with instructions.
 //!
-//! Ctx design note: the FC-0004 ctx resource has six methods
-//! (`self-name`, `cookie-id`, `now`, `get`, `all`, `config`, `log`).
-//! This test double implements each with the minimum semantics the
-//! embedded Rego policy needs — a hardcoded name/id/now, an
-//! in-memory attribute map for `get`/`all`, an in-memory config map,
-//! and a log sink that stashes messages on the host state for later
-//! assertion. See `fc-runtime-wasmtime` for the production ctx
-//! implementation used at runtime — it is much heavier because it
-//! also wires framing attributes, evidence, grants, and broker
-//! reflection.
+//! Ctx design note: the FC-0004 ctx resource exposes `self-name`,
+//! `cookie-id`, `delegation-chain`, `now`, `get`, `all`, `config`,
+//! and `log`. This test double implements each with the minimum
+//! semantics the embedded Rego policy needs — a hardcoded
+//! name/id/chain/now, an in-memory attribute map for `get`/`all`,
+//! an in-memory config map, and a log sink that stashes messages on
+//! the host state for later assertion. See `fc-runtime-wasmtime` for
+//! the production ctx implementation used at runtime — it is much
+//! heavier because it also wires framing attributes, evidence,
+//! grants, and broker reflection.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -81,6 +81,10 @@ const DEFAULT_WASM_PATH: &str =
 pub struct CtxState {
     pub self_name: String,
     pub cookie_id: Vec<u8>,
+    /// Ancestry chain root-first, excluding the current cookie. Empty
+    /// by default so the standard fixture models a root cookie; set
+    /// via [`CtxState::with_delegation_chain`] to stage a delegate.
+    pub delegation_chain: Vec<Vec<u8>>,
     pub now: i64,
     pub attributes: BTreeMap<String, AttributeValue>,
     pub config: BTreeMap<String, AttributeValue>,
@@ -95,6 +99,10 @@ impl Default for CtxState {
             // policies rendering the id see the same hex every run
             // so assertions on projected input are deterministic.
             cookie_id: vec![0xAB; 32],
+            // Root-cookie fixture: no ancestors. Tests that want to
+            // exercise the delegation-chain projection populate this
+            // via [`CtxState::with_delegation_chain`].
+            delegation_chain: Vec::new(),
             // 2026-01-01T00:00:00Z — well past any plausible
             // not-before / issued timestamp a test might set.
             now: 1_767_225_600,
@@ -121,6 +129,15 @@ impl CtxState {
     /// Chainable builder-style setter for a config key.
     pub fn with_config(mut self, key: impl Into<String>, value: AttributeValue) -> Self {
         self.config.insert(key.into(), value);
+        self
+    }
+
+    /// Chainable builder-style setter for the delegation chain. Each
+    /// entry is a cookie-id (raw bytes) in root-first order and MUST
+    /// exclude the current cookie, matching the semantics of
+    /// `Verification::delegation_chain` in fc-verify.
+    pub fn with_delegation_chain(mut self, chain: Vec<Vec<u8>>) -> Self {
+        self.delegation_chain = chain;
         self
     }
 }
@@ -251,6 +268,14 @@ impl bindings::fortunecookie::types::context::HostCtx for HostState {
     fn cookie_id(&mut self, this: Resource<CtxState>) -> wasmtime::Result<Vec<u8>> {
         let ctx = self.table.get(&this)?;
         Ok(ctx.cookie_id.clone())
+    }
+
+    fn delegation_chain(
+        &mut self,
+        this: Resource<CtxState>,
+    ) -> wasmtime::Result<Vec<Vec<u8>>> {
+        let ctx = self.table.get(&this)?;
+        Ok(ctx.delegation_chain.clone())
     }
 
     fn now(&mut self, this: Resource<CtxState>) -> wasmtime::Result<i64> {

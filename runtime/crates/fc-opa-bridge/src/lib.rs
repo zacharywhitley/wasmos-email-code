@@ -4,11 +4,11 @@
 //! with a Rego policy embedded via `include_str!`. On each verify
 //! call:
 //!
-//! 1. Read ctx state (cookie-id, self-name, now, attribute bag) via
-//!    the FC-0004 imported context resource, plus the artifact's
-//!    signature table (`fortunecookie:evidence/signatures`) and the
-//!    caller's effective grant set
-//!    (`fortunecookie:authorization/grants`).
+//! 1. Read ctx state (cookie-id, delegation-chain, self-name, now,
+//!    attribute bag) via the FC-0004 imported context resource, plus
+//!    the artifact's signature table
+//!    (`fortunecookie:evidence/signatures`) and the caller's effective
+//!    grant set (`fortunecookie:authorization/grants`).
 //! 2. Project into a JSON `input` document per FC-0028 §Input
 //!    projection.
 //! 3. Evaluate the embedded Rego policy against the input.
@@ -58,9 +58,9 @@ impl Guest for Component {
         // FC-0028 §Input projection populates `cookie`, `chain`,
         // `signatures`, `grants`, `attributes`, `now`. This build
         // sources signatures + grants from the widened imports and
-        // ctx state for the rest. See `build_input` for the
-        // per-field mapping and the remaining projection gaps
-        // (chain[] + signatures[].trusted/verified).
+        // ctx state (including the delegation chain) for the rest.
+        // See `build_input` for the per-field mapping and the
+        // remaining projection gap (signatures[].trusted/verified).
         let input = build_input(c);
 
         // ─── 2. Set up + evaluate ───
@@ -140,14 +140,16 @@ impl Guest for Component {
 ///                          effective set already reflects any
 ///                          `static_grants` sourcing — the bridge sees
 ///                          whichever the runtime materialised.
-/// * `chain[]`           ← empty. `ctx` exposes no delegation-chain
-///                          accessor and `grants.list()` publishes only
-///                          a `delegation-chain` hash on
-///                          `grant-provenance`, not a per-hop record
-///                          shape. Widening the WIT to add
-///                          `ctx.delegation-chain()` (or similar) is
-///                          FC-0028 §Scope discipline — a follow-up,
-///                          not this widening pass.
+/// * `chain[]`           ← `ctx.delegation-chain()` — root-first,
+///                          excluding the current cookie. Each entry
+///                          renders as a `sha256:<hex>` string matching
+///                          the `cookie.id` shape. FC-0028 §Input
+///                          projection nominally asks for per-hop
+///                          `{cookie_id, issuer}` objects, but the guest
+///                          WIT does not expose ancestor manifests —
+///                          policies see the id string only. A follow-up
+///                          MAY widen `ctx` (or add a companion
+///                          interface) to surface per-hop issuers.
 /// * `attributes`        ← FC-0009 attribute bag via `ctx.all()`.
 /// * `now`               ← `ctx.now()`.
 fn build_input(c: &Ctx) -> String {
@@ -162,6 +164,11 @@ fn build_input(c: &Ctx) -> String {
     let signatures_json = project_signatures();
     let grants_json = project_grants();
     let brokers_json = project_brokers();
+    let chain_json: Vec<serde_json::Value> = c
+        .delegation_chain()
+        .into_iter()
+        .map(|id| serde_json::Value::String(format!("sha256:{}", hex_bytes(&id))))
+        .collect();
 
     let root = serde_json::json!({
         "cookie": {
@@ -172,11 +179,9 @@ fn build_input(c: &Ctx) -> String {
         "attributes": attributes_json,
         "signatures": signatures_json,
         "grants": grants_json,
-        // chain[] intentionally empty — see build_input's doc
-        // comment. FC-0028 §Scope discipline: document the gap,
-        // populate with the closest fail-closed default, defer the
-        // fix to a follow-up widening.
-        "chain": serde_json::Value::Array(Vec::new()),
+        // chain[] projected from ctx.delegation-chain(); each entry
+        // is a `sha256:<hex>` string matching the `cookie.id` shape.
+        "chain": chain_json,
         // `brokers` is an additive extension over FC-0028's pinned
         // input schema — a list of interface-id strings the runtime
         // has a broker registered for. Sourced from

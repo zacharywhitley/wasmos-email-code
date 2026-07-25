@@ -88,6 +88,32 @@ fn deny_when_ctx_test_allow_value_is_not_string_true() {
     }
 }
 
+#[test]
+fn allow_when_ctx_carries_non_empty_delegation_chain() {
+    // Widening witness for the FC-0028 chain[] projection: with a
+    // non-empty `ctx.delegation-chain()`, the bridge must populate
+    // `input.chain[]` and the policy's `count(input.chain) > 0`
+    // rule must fire. If the projection ever regresses to the
+    // pre-widening "empty array" behaviour, this test starts
+    // returning Deny — the failure mode is loud.
+    let harness = Harness::from_default_path();
+
+    // Two ancestors, root first: a synthetic root (0x11) and its
+    // immediate child (0x22). The current cookie itself is not
+    // included, matching Verification::delegation_chain semantics.
+    let ctx = CtxState::new().with_delegation_chain(vec![vec![0x11; 32], vec![0x22; 32]]);
+
+    match harness.verify(ctx) {
+        Decision::Allow => {}
+        Decision::Deny(reason) => panic!(
+            "expected Allow via chain-widening witness, got Deny: code={} message={}",
+            reason.code, reason.message,
+        ),
+        Decision::Abstain => panic!("expected Allow, got Abstain"),
+        Decision::Challenge(_) => panic!("expected Allow, got Challenge"),
+    }
+}
+
 // Abstain branch: the default policy has no path that produces
 // abstain — the bridge only returns `Decision::Abstain` when the
 // `data.fc.allow` query fails outright (a broken policy). That's

@@ -26,6 +26,12 @@ interface context {
         /// SHA-256 of the manifest for the cookie under verification.
         cookie-id: func() -> component-id;
 
+        /// Cookie ids of every ancestor in the delegation chain,
+        /// root-first, excluding the current cookie. Empty for a
+        /// root cookie. Matches Verification::delegation_chain in
+        /// fc-verify.
+        delegation-chain: func() -> list<component-id>;
+
         /// Runtime clock at the start of verification. Fixed for the
         /// lifetime of one verification so constraint components are
         /// deterministic across a single evaluation.

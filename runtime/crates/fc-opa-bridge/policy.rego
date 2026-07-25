@@ -43,6 +43,16 @@ allow if {
     count(input.signatures) > 0
 }
 
+# Allow when at least one ancestor surfaces through the widened
+# `ctx.delegation-chain()` projection. Same rationale — a witness
+# that the bridge threads the delegation chain through to
+# `input.chain[]` for delegate cookies. Production policies should
+# predicate on specific ancestor ids rather than mere set
+# non-emptiness.
+allow if {
+    count(input.chain) > 0
+}
+
 # Emit an audit line whenever admission runs — surfaces which
 # policy branch fired for operators watching the FC verifier's
 # ctx.log output. Advisory only per FC-0028 §Security; MUST NOT
