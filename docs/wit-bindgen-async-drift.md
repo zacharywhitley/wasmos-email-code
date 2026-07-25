@@ -2,6 +2,29 @@
 
 **Verdict: A. Clean pattern exists. HIGH confidence.**
 
+**⚠ Superseded recipe — see `cm-async-intrinsics.md` for the
+production version.** This doc's original recommendation was
+wit-bindgen 0.42; applying that surfaced a second wall (CM async
+intrinsic imports). The refined recipe (validated across 6 -cm
+crates as of `5d0a559`) is:
+
+```toml
+wit-bindgen    = "0.60"
+wit-bindgen-rt = { version = "0.44", features = ["async"] }
+```
+
+Plus `wasm-tools ≥ 1.254.0` on toolchain (cargo-component 0.21.1
+embeds an older wit-component). Build via bare `cargo build` +
+`wasm-tools component new` (see `justfile` recipe `build-wasip3-cm`).
+
+The `async: true` macro option is optional — WIT `async func`
+keyword is sufficient for wit-bindgen 0.60 to emit async trait
+methods.
+
+For stream/future return details, see `wit-bindgen-stream-returns.md`.
+
+## Original investigation (below) — preserved for context
+
 The drift is fixed by bumping wit-bindgen from 0.36 to 0.37+ (recommend
 0.42.1, the last pre-0.60 release) and adding `async: true` to the
 `generate!` macro invocation. Prior to 0.37, the Rust generator emitted
