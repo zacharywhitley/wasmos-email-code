@@ -1,5 +1,5 @@
 //! `wasi:clocks@0.3.0` (monotonic-clock + system-clock) implemented
-//! over `wasip2:host/primitives`.
+//! over `wasip2:host/primitives` + `wasmos:runtime/timers`.
 //!
 //! Shape-proof shim. See `wasi-p2-clocks` for the module docs on this
 //! layer's role in the sandwich.
@@ -14,11 +14,30 @@
 //!   instead of raw `u64` ns. The two fields are surfaced as separate
 //!   extern-C accessors here; wit-bindgen's -cm wrapper composes them
 //!   into the record.
-//! - `wait-until` / `wait-for` are `async func`s. Host-primitives has
-//!   no sleep primitive; the wrappers return immediately (§5.4 signoff
-//!   defers real async coordination to the guest side).
+//! - `wait-until` / `wait-for` are `async func`s in the WIT. They
+//!   route through the `wasmos:runtime/timers` capability (§5.4
+//!   signoff — sleep at the wasmos:runtime layer, not host-primitives).
+//!   Adapters that back the timers cap with a real sleep make these
+//!   block; adapters that stub it return immediately.
 
 use wasi_p2_common::host_primitives;
+
+// wit-bindgen import for the wasmos:runtime/timers capability. Only
+// enables real bindings when compiling to wasm — on host builds
+// (unit tests, IDE checks) the timers module is a no-op alias so
+// the extern-C wait_* bodies fall back to immediate-return.
+#[cfg(target_family = "wasm")]
+mod bindings {
+    #![allow(missing_docs, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit",
+        generate_all,
+    });
+}
+
+#[cfg(target_family = "wasm")]
+use bindings::wasmos::runtime::timers;
 
 // -----------------------------------------------------------------------------
 // monotonic-clock
@@ -38,17 +57,28 @@ pub extern "C" fn wasi_clocks_monotonic_get_resolution() -> u64 {
 
 /// `wasi:clocks/monotonic-clock.wait-until: async func(when: mark)`.
 ///
-/// Immediately-resolving: host-primitives has no sleep leaf, so we
-/// return without blocking. When a `host_sleep_until_ns` primitive
-/// lands, this becomes a real bounce.
+/// Routes through `wasmos:runtime/timers.wait-until-nanos`. Adapters
+/// that back the timers cap with a real sleep make this block; stubbed
+/// adapters return immediately with an unsupported error, which we
+/// swallow (the extern-C signature is `-> ()`).
 #[no_mangle]
-pub extern "C" fn wasi_clocks_monotonic_wait_until(_when: u64) {}
+pub extern "C" fn wasi_clocks_monotonic_wait_until(when: u64) {
+    #[cfg(target_family = "wasm")]
+    let _ = timers::wait_until_nanos(when);
+    #[cfg(not(target_family = "wasm"))]
+    let _ = when;
+}
 
 /// `wasi:clocks/monotonic-clock.wait-for: async func(how-long: duration)`.
 ///
-/// Same immediate-return as `wait-until`.
+/// Same pattern as `wait-until`, via `timers.wait-for-nanos`.
 #[no_mangle]
-pub extern "C" fn wasi_clocks_monotonic_wait_for(_how_long: u64) {}
+pub extern "C" fn wasi_clocks_monotonic_wait_for(how_long: u64) {
+    #[cfg(target_family = "wasm")]
+    let _ = timers::wait_for_nanos(how_long);
+    #[cfg(not(target_family = "wasm"))]
+    let _ = how_long;
+}
 
 // -----------------------------------------------------------------------------
 // system-clock
