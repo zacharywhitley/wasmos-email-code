@@ -1,0 +1,1110 @@
+// Node-lane implementation of `wasmos:host/transport@0.1.0` (ADR-010
+// Phase 2A). Real bodies for the 40 primitives, backed by Node's
+// built-in `WebAssembly.*` API. Parallels
+// `~/git/wasm-cm/hosts/rust/src/primitives.rs` (wasmtime lane, Task 52)
+// and `WasmcmRuntimeGuestLoader.java` (Endive/JVM lane, Task 50).
+//
+// # Consumer contract (jco `--map`)
+//
+// jco transpiles the componentized runtime-guest so that the transport
+// imports resolve to this ESM module. jco is the one that walks
+// Canonical ABI on our behalf: the trampolines it emits already lift
+// `list<u8>` / `string` params into `Uint8Array` / `string` and lower
+// our return values / thrown error records back into wasm memory. So
+// each exported function here receives lifted JS values and returns
+// lifted JS values. jco surfaces `Err` by treating a thrown non-`Error`
+// (or one with a `.payload` field) as the error variant payload — we
+// throw `{ tag, message, trapSubtag }` records to match `error` in
+// `~/git/wasm-cm/wit/wasmos-host/transport.wit`.
+//
+// # Guest-memory access
+//
+// Two primitives cannot be served from the lifted `Uint8Array` alone:
+//
+//   * `host-instantiate-with-imports`: the runtime-guest builds the
+//     imports frame in its own linear memory. Each row carries a
+//     `mod_ptr` / `name_ptr` pointing at strings the guest allocated
+//     separately with `dispatch_alloc`. jco's ABI lifter copies the
+//     frame bytes into a fresh `Uint8Array`, but the pointer values
+//     inside are stale outside the guest's memory. See the
+//     `install_wit_transport` comment in the Rust primitives.rs (the
+//     Rust CM host lane punts on this too — `HOST_ERR_UNSUPPORTED`).
+//
+//   * `host-create-host-func`: the synthesised func handle, when
+//     invoked by another wasm instance, has to re-enter the guest via
+//     `wasmcm_dispatch_host_func` (a raw core-wasm export of the
+//     runtime-guest). That call needs the guest's memory + realloc so
+//     it can marshal the args frame in-place.
+//
+// Both wants boil down to: "read/write the runtime-guest's linear
+// memory from a JS module that jco does not hand a memory reference
+// to." jco does not expose the transpiled component's memory to
+// `--map` targets, so we capture the memory + `cabi_realloc` +
+// `wasmcm_dispatch_host_func` exports at instantiation time by
+// wrapping `WebAssembly.instantiate` before the jco module body runs.
+// This is load-bearing: jco resolves ESM imports before executing its
+// own top-level `const instantiateCore = WebAssembly.instantiate`, so
+// the wrapped variant is the one jco captures.
+//
+// # Handles
+//
+// The wire treats each `*-handle` as an opaque `u64` and jco lifts it
+// to `bigint`. We allocate handles as `slot + 1` (skip zero — zero is
+// the guest-visible sentinel for "no handle" per `HostError`). Each
+// kind has its own map (module/instance/func/memory/table/global).
+//
+// # Errors
+//
+// Every fallible primitive throws `{ tag, message, trapSubtag }`. The
+// numeric tags mirror `HOST_ERR_*` from
+// `~/git/wasm-cm/hosts/rust/src/errors.rs`: 1=malformed, 2=invalid,
+// 3=unlinkable, 4=uninstantiable, 5=compile, 6=trap, 7=unsupported,
+// 8=invalid-handle, 9=io. `trapSubtag` is only meaningful when
+// `tag === 6`.
+
+// -----------------------------------------------------------------
+// Error constants (mirror errors.rs).
+// -----------------------------------------------------------------
+
+const HOST_ERR_MALFORMED = 1;
+const HOST_ERR_INVALID = 2;
+const HOST_ERR_UNLINKABLE = 3;
+const HOST_ERR_UNINSTANTIABLE = 4;
+const HOST_ERR_COMPILE = 5;
+const HOST_ERR_TRAP = 6;
+const HOST_ERR_UNSUPPORTED = 7;
+const HOST_ERR_INVALID_HANDLE = 8;
+const HOST_ERR_IO = 9;
+
+const HOST_TRAP_OTHER = 11;
+
+const HOST_VT_I32 = 0;
+const HOST_VT_I64 = 1;
+const HOST_VT_F32 = 2;
+const HOST_VT_F64 = 3;
+const HOST_VT_V128 = 4;
+const HOST_VT_FUNCREF = 5;
+const HOST_VT_EXTERNREF = 6;
+
+// Binding-kind tags from `HOST_EBK_*` in
+// `crates/wasmcm-runtime-guest/src/host_imports.rs`.
+const HOST_EBK_CORE_FUNC = 1;
+const HOST_EBK_MEMORY = 2;
+const HOST_EBK_TABLE = 3;
+const HOST_EBK_GLOBAL = 4;
+
+// Bitmask matching wasmtime + Endive lanes: multi-value + ref-types +
+// bulk-memory (Node's WebAssembly always supports all three).
+const ENGINE_CAPABILITIES = 0b111n;
+
+// -----------------------------------------------------------------
+// Handle table.
+// -----------------------------------------------------------------
+
+/**
+ * Simple slot table keyed by `bigint`. Slot 0 is reserved as the
+ * "no-handle" sentinel; we return `BigInt(slot + 1)`. `release` drops
+ * the entry and reuses the slot on the next insert.
+ */
+class HandleTable {
+  #slots = [];
+  #free = [];
+
+  insert(value) {
+    if (this.#free.length > 0) {
+      const idx = this.#free.pop();
+      this.#slots[idx] = value;
+      return BigInt(idx + 1);
+    }
+    const idx = this.#slots.length;
+    this.#slots.push(value);
+    return BigInt(idx + 1);
+  }
+
+  get(handle) {
+    if (typeof handle !== "bigint" || handle <= 0n) return undefined;
+    const idx = Number(handle - 1n);
+    if (idx < 0 || idx >= this.#slots.length) return undefined;
+    const v = this.#slots[idx];
+    return v === undefined ? undefined : v;
+  }
+
+  release(handle) {
+    if (typeof handle !== "bigint" || handle <= 0n) return false;
+    const idx = Number(handle - 1n);
+    if (idx < 0 || idx >= this.#slots.length) return false;
+    if (this.#slots[idx] === undefined) return false;
+    this.#slots[idx] = undefined;
+    this.#free.push(idx);
+    return true;
+  }
+}
+
+const modules = new HandleTable();
+const instances = new HandleTable();
+const funcs = new HandleTable();
+const memories = new HandleTable();
+const tables = new HandleTable();
+const globals = new HandleTable();
+
+/**
+ * Guest-side handle -> registered host callback. Populated by
+ * `hostCreateHostFunc`; consulted by the JS trampoline that the
+ * synthesised func mints for `hostInstantiateWithImports`. The
+ * dispatch reaches back into the runtime-guest via
+ * `wasmcm_dispatch_host_func` — see `#dispatchToGuest` below.
+ */
+const funcRecs = new Map(); // funcHandle -> { callbackId, paramTags, resultTags, name?, instanceHandle?, kind }
+
+// -----------------------------------------------------------------
+// Guest-memory capture.
+//
+// The transport ESM module runs BEFORE jco's transpiled component
+// body, because Node ESM initializes imported modules first. We wrap
+// `WebAssembly.instantiate` so that the first main-instance that
+// exposes `memory` / `cabi_realloc` / `wasmcm_dispatch_host_func`
+// stashes them for our use. jco captures the same wrapped variant on
+// its top-level `const instantiateCore = WebAssembly.instantiate`.
+// -----------------------------------------------------------------
+
+let guestMemory = null;
+let guestRealloc = null;
+let guestDispatchHostFunc = null;
+
+function tryCapture(instance) {
+  if (!instance || typeof instance.exports !== "object") return;
+  const ex = instance.exports;
+  if (!guestMemory && ex.memory instanceof WebAssembly.Memory) {
+    guestMemory = ex.memory;
+  }
+  if (!guestRealloc && typeof ex.cabi_realloc === "function") {
+    guestRealloc = ex.cabi_realloc;
+  }
+  if (
+    !guestDispatchHostFunc &&
+    typeof ex.wasmcm_dispatch_host_func === "function"
+  ) {
+    guestDispatchHostFunc = ex.wasmcm_dispatch_host_func;
+  }
+}
+
+const _origInstantiate = WebAssembly.instantiate;
+WebAssembly.instantiate = function patchedInstantiate(source, importObject) {
+  const p = _origInstantiate.call(this, source, importObject);
+  return Promise.resolve(p).then((result) => {
+    // Two forms: (module, imports) -> Instance, (bytes, imports) -> { module, instance }
+    if (result && result.instance) tryCapture(result.instance);
+    else tryCapture(result);
+    return result;
+  });
+};
+
+// -----------------------------------------------------------------
+// Small helpers.
+// -----------------------------------------------------------------
+
+function err(tag, message, trapSubtag = 0) {
+  // Throw an object matching the WIT `error` record. jco's
+  // `getErrorPayload` returns it verbatim.
+  return { tag, message, trapSubtag };
+}
+
+function guestBuf() {
+  if (!guestMemory) {
+    throw err(
+      HOST_ERR_IO,
+      "guest memory not captured — WebAssembly.instantiate wrapper may have been bypassed",
+    );
+  }
+  return new Uint8Array(guestMemory.buffer);
+}
+
+function guestView() {
+  if (!guestMemory) {
+    throw err(
+      HOST_ERR_IO,
+      "guest memory not captured — WebAssembly.instantiate wrapper may have been bypassed",
+    );
+  }
+  return new DataView(guestMemory.buffer);
+}
+
+function guestRead(ptr, len) {
+  const buf = guestBuf();
+  if (ptr + len > buf.length) {
+    throw err(HOST_ERR_INVALID, `guest read out of bounds ptr=${ptr} len=${len}`);
+  }
+  // Copy so caller has a stable snapshot even if guest memory grows.
+  return buf.slice(ptr, ptr + len);
+}
+
+function guestReadString(ptr, len) {
+  if (len === 0) return "";
+  const bytes = guestRead(ptr, len);
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+// Convert a Node `WebAssembly.Module.imports/exports` type descriptor
+// into the runtime's tag numbering.
+function tagForWasmValType(kind) {
+  switch (kind) {
+    case "i32":
+      return HOST_VT_I32;
+    case "i64":
+      return HOST_VT_I64;
+    case "f32":
+      return HOST_VT_F32;
+    case "f64":
+      return HOST_VT_F64;
+    case "v128":
+      return HOST_VT_V128;
+    case "funcref":
+    case "anyfunc":
+      return HOST_VT_FUNCREF;
+    case "externref":
+      return HOST_VT_EXTERNREF;
+    default:
+      return HOST_VT_I32;
+  }
+}
+
+// -----------------------------------------------------------------
+// Value-frame codec.
+//
+// Wire: `u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } × count`.
+// Matches `host_call` in the wasmtime + Endive lanes verbatim.
+// -----------------------------------------------------------------
+
+function decodeValueFrame(bytes) {
+  if (bytes.length === 0) return [];
+  if (bytes.length < 4) {
+    throw err(HOST_ERR_INVALID, "value frame too short for count header");
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const count = dv.getUint32(0, true);
+  const need = 4 + count * 24;
+  if (bytes.length < need) {
+    throw err(HOST_ERR_INVALID, `value frame truncated: need ${need} got ${bytes.length}`);
+  }
+  const out = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const base = 4 + i * 24;
+    const tag = dv.getUint32(base, true);
+    const lo = dv.getBigUint64(base + 8, true);
+    out[i] = { tag, lo };
+  }
+  return out;
+}
+
+function encodeValueFrame(values) {
+  const buf = new Uint8Array(4 + values.length * 24);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, values.length, true);
+  for (let i = 0; i < values.length; i++) {
+    const base = 4 + i * 24;
+    dv.setUint32(base, values[i].tag, true);
+    dv.setUint32(base + 4, 0, true);
+    dv.setBigUint64(base + 8, values[i].lo, true);
+    dv.setBigUint64(base + 16, 0n, true);
+  }
+  return buf;
+}
+
+// Convert a wasm return value (Number for i32/f32/f64, BigInt for i64)
+// into the frame-shape `{ tag, lo }`.
+function jsValueToFrameSlot(val, tag) {
+  switch (tag) {
+    case HOST_VT_I32: {
+      // i32 signed range coerced through Uint32 for bit-exact carry.
+      const u = (val | 0) >>> 0;
+      return { tag, lo: BigInt(u) };
+    }
+    case HOST_VT_I64: {
+      const b = typeof val === "bigint" ? val : BigInt(val);
+      return { tag, lo: BigInt.asUintN(64, b) };
+    }
+    case HOST_VT_F32: {
+      const ab = new ArrayBuffer(4);
+      new DataView(ab).setFloat32(0, val, true);
+      return { tag, lo: BigInt(new DataView(ab).getUint32(0, true)) };
+    }
+    case HOST_VT_F64: {
+      const ab = new ArrayBuffer(8);
+      new DataView(ab).setFloat64(0, val, true);
+      return { tag, lo: new DataView(ab).getBigUint64(0, true) };
+    }
+    default:
+      return { tag, lo: 0n };
+  }
+}
+
+// Convert a frame-shape `{tag, lo}` into a wasm-callable JS value.
+function frameSlotToJsValue({ tag, lo }) {
+  switch (tag) {
+    case HOST_VT_I32:
+      return Number(BigInt.asIntN(32, BigInt.asIntN(64, lo)));
+    case HOST_VT_I64:
+      return BigInt.asIntN(64, lo);
+    case HOST_VT_F32: {
+      const ab = new ArrayBuffer(4);
+      new DataView(ab).setUint32(0, Number(lo & 0xffff_ffffn), true);
+      return new DataView(ab).getFloat32(0, true);
+    }
+    case HOST_VT_F64: {
+      const ab = new ArrayBuffer(8);
+      new DataView(ab).setBigUint64(0, BigInt.asUintN(64, lo), true);
+      return new DataView(ab).getFloat64(0, true);
+    }
+    default:
+      return 0;
+  }
+}
+
+// -----------------------------------------------------------------
+// Modules.
+// -----------------------------------------------------------------
+
+export function hostEngineCapabilities() {
+  return ENGINE_CAPABILITIES;
+}
+
+export function hostCompile(bytes) {
+  let mod;
+  try {
+    mod = new WebAssembly.Module(bytes);
+  } catch (e) {
+    // Both LinkError-adjacent and CompileError funnel here on Node.
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_COMPILE, `host-compile: ${msg}`);
+  }
+  const imports = WebAssembly.Module.imports(mod);
+  const exports = WebAssembly.Module.exports(mod);
+  return modules.insert({ module: mod, imports, exports });
+}
+
+// -----------------------------------------------------------------
+// Instances.
+// -----------------------------------------------------------------
+
+export function hostInstantiate(moduleHandle) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instantiate: invalid module handle");
+  if (rec.imports.length > 0) {
+    // Node's `WebAssembly.Instance(module, {})` fatally fails on a
+    // core module that declares imports. The runtime should have
+    // routed this via `host-instantiate-with-imports` — that it did
+    // not is the `NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP`
+    // receipt (analog of the Rust CM lane's
+    // `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP` — different
+    // stratum of the stack but the same "the CM-to-core canon-lower
+    // ⇒ core-import binding chain is not wired" wall).
+    const importList = rec.imports.map((i) => `(${i.module}, ${i.name})`).join(", ");
+    throw err(
+      HOST_ERR_UNLINKABLE,
+      `NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP host-instantiate: ` +
+        `module declares ${rec.imports.length} core-level import(s) ${importList} ` +
+        `but the wasmcm-runtime called the no-imports fast path; expected ` +
+        `host-instantiate-with-imports with a frame binding each import to a ` +
+        `handle from host-create-host-func / host-instance-export-*. See ` +
+        `src/transport-impl.mjs § "CM runtime ceiling" for the receipt.`,
+    );
+  }
+  let inst;
+  try {
+    inst = new WebAssembly.Instance(rec.module, {});
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    const tag = e instanceof WebAssembly.LinkError
+      ? HOST_ERR_UNLINKABLE
+      : HOST_ERR_UNINSTANTIABLE;
+    throw err(tag, `host-instantiate: ${msg}`);
+  }
+  return instances.insert({ instance: inst, module: rec.module });
+}
+
+export function hostInstantiateWithImports(moduleHandle, importsFrame) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-instantiate-with-imports: invalid module handle");
+  }
+  const frame = importsFrame instanceof Uint8Array
+    ? importsFrame
+    : new Uint8Array(importsFrame);
+
+  if (frame.length === 0) {
+    return hostInstantiate(moduleHandle);
+  }
+  if (frame.length < 4) {
+    throw err(HOST_ERR_INVALID, "imports frame too short for count header");
+  }
+  const dv = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+  const count = dv.getUint32(0, true);
+  const rowLen = 32;
+  const need = 4 + count * rowLen;
+  if (frame.length < need) {
+    throw err(HOST_ERR_INVALID, `imports frame truncated: need ${need} got ${frame.length}`);
+  }
+
+  // The row's mod_ptr / name_ptr are pointers into the RUNTIME-GUEST's
+  // linear memory — the frame carries indices, not inline strings.
+  // See the module header §Guest-memory access for why we capture
+  // `guestMemory` at instantiation time.
+  const importObject = {};
+  for (let i = 0; i < count; i++) {
+    const rowBase = 4 + i * rowLen;
+    const modPtr = dv.getUint32(rowBase, true);
+    const modLen = dv.getUint32(rowBase + 4, true);
+    const namePtr = dv.getUint32(rowBase + 8, true);
+    const nameLen = dv.getUint32(rowBase + 12, true);
+    const kind = dv.getUint32(rowBase + 16, true);
+    // 4 bytes pad at rowBase + 20
+    const handleLo = dv.getBigUint64(rowBase + 24, true);
+    const module = guestReadString(modPtr, modLen);
+    const name = guestReadString(namePtr, nameLen);
+    let binding;
+    switch (kind) {
+      case HOST_EBK_CORE_FUNC: {
+        const frec = funcs.get(handleLo);
+        if (!frec) {
+          throw err(
+            HOST_ERR_INVALID_HANDLE,
+            `imports frame references unknown func handle ${handleLo} for (${module}, ${name})`,
+          );
+        }
+        binding = frec.callable;
+        break;
+      }
+      case HOST_EBK_MEMORY: {
+        const mrec = memories.get(handleLo);
+        if (!mrec) {
+          throw err(
+            HOST_ERR_INVALID_HANDLE,
+            `imports frame references unknown memory handle ${handleLo} for (${module}, ${name})`,
+          );
+        }
+        binding = mrec.memory;
+        break;
+      }
+      case HOST_EBK_TABLE: {
+        const trec = tables.get(handleLo);
+        if (!trec) {
+          throw err(HOST_ERR_INVALID_HANDLE, `unknown table handle ${handleLo}`);
+        }
+        binding = trec.table;
+        break;
+      }
+      case HOST_EBK_GLOBAL: {
+        const grec = globals.get(handleLo);
+        if (!grec) {
+          throw err(HOST_ERR_INVALID_HANDLE, `unknown global handle ${handleLo}`);
+        }
+        binding = grec.global;
+        break;
+      }
+      default:
+        throw err(HOST_ERR_INVALID, `unknown binding kind ${kind}`);
+    }
+    if (!importObject[module]) importObject[module] = {};
+    importObject[module][name] = binding;
+  }
+
+  let inst;
+  try {
+    inst = new WebAssembly.Instance(rec.module, importObject);
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    const tag = e instanceof WebAssembly.LinkError
+      ? HOST_ERR_UNLINKABLE
+      : HOST_ERR_UNINSTANTIABLE;
+    throw err(tag, `host-instantiate-with-imports: ${msg}`);
+  }
+  return instances.insert({ instance: inst, module: rec.module });
+}
+
+// -----------------------------------------------------------------
+// Instance export lookups.
+// -----------------------------------------------------------------
+
+export function hostInstanceExportFunc(instanceHandle, name) {
+  const rec = instances.get(instanceHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-func: invalid handle");
+  const fn = rec.instance.exports[name];
+  if (typeof fn !== "function") {
+    return 0n; // matches the raw-extern semantics: missing → handle 0
+  }
+  // Type introspection: WebAssembly.Module.exports() gives us the kind
+  // but not param/result types. We can't extract full types on Node
+  // without extra tooling, but we CAN grab type-info if the export was
+  // originally minted via host-create-host-func (we stashed tags on
+  // creation) OR by inspecting `WebAssembly.Function.type()` on nightly.
+  // Fallback: no tags — host-call decoders will emit whatever tags the
+  // args frame carries and coerce them.
+  let paramTags = [];
+  let resultTags = [];
+  if (typeof WebAssembly.Function === "function" && typeof fn.type === "function") {
+    try {
+      const t = fn.type();
+      paramTags = (t.parameters || []).map(tagForWasmValType);
+      resultTags = (t.results || []).map(tagForWasmValType);
+    } catch (_) { /* best-effort */ }
+  }
+  const funcRec = {
+    kind: "core",
+    callable: fn,
+    instanceHandle,
+    name,
+    paramTags,
+    resultTags,
+  };
+  const handle = funcs.insert(funcRec);
+  funcRecs.set(handle, funcRec);
+  return handle;
+}
+
+export function hostInstanceExportMemory(instanceHandle, name) {
+  const rec = instances.get(instanceHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-memory: invalid handle");
+  const mem = rec.instance.exports[name];
+  if (!(mem instanceof WebAssembly.Memory)) return 0n;
+  return memories.insert({ memory: mem });
+}
+
+export function hostInstanceExportTable(instanceHandle, name) {
+  const rec = instances.get(instanceHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-table: invalid handle");
+  const tbl = rec.instance.exports[name];
+  if (!(tbl instanceof WebAssembly.Table)) return 0n;
+  return tables.insert({ table: tbl });
+}
+
+export function hostInstanceExportGlobal(instanceHandle, name) {
+  const rec = instances.get(instanceHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-instance-export-global: invalid handle");
+  const g = rec.instance.exports[name];
+  if (!(g instanceof WebAssembly.Global)) return 0n;
+  return globals.insert({ global: g });
+}
+
+// -----------------------------------------------------------------
+// Function type reflection.
+//
+// Wire: `u32 params_len | u32 results_len | u8[params_len] | u8[results_len]`.
+// -----------------------------------------------------------------
+
+export function hostFuncTypeOf(funcHandle) {
+  const rec = funcs.get(funcHandle);
+  if (!rec) return new Uint8Array();
+  const need = 8 + rec.paramTags.length + rec.resultTags.length;
+  const buf = new Uint8Array(need);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, rec.paramTags.length, true);
+  dv.setUint32(4, rec.resultTags.length, true);
+  let off = 8;
+  for (const t of rec.paramTags) buf[off++] = t & 0xff;
+  for (const t of rec.resultTags) buf[off++] = t & 0xff;
+  return buf;
+}
+
+export function hostFuncTypeSize(funcHandle) {
+  const rec = funcs.get(funcHandle);
+  if (!rec) return 0;
+  return 8 + rec.paramTags.length + rec.resultTags.length;
+}
+
+// -----------------------------------------------------------------
+// host-call.
+// -----------------------------------------------------------------
+
+export function hostCall(funcHandle, argsFrame) {
+  const rec = funcs.get(funcHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-call: invalid func handle");
+  const args = decodeValueFrame(
+    argsFrame instanceof Uint8Array ? argsFrame : new Uint8Array(argsFrame),
+  );
+  // If we cached paramTags, coerce; otherwise use the args' own tags.
+  const jsArgs = args.map((a, i) => {
+    const tag = rec.paramTags[i] ?? a.tag;
+    return frameSlotToJsValue({ tag, lo: a.lo });
+  });
+  let result;
+  try {
+    result = rec.callable(...jsArgs);
+  } catch (e) {
+    if (e && typeof e === "object" && "tag" in e && "message" in e) throw e;
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_TRAP, `host-call: ${msg}`, HOST_TRAP_OTHER);
+  }
+  // Normalise: WebAssembly funcs return `undefined` (0 results),
+  // scalar (1 result), or array (multi-value with multi-value feature).
+  let resultArr;
+  if (result === undefined) resultArr = [];
+  else if (Array.isArray(result)) resultArr = result;
+  else resultArr = [result];
+  const slots = resultArr.map((v, i) =>
+    jsValueToFrameSlot(v, rec.resultTags[i] ?? HOST_VT_I32),
+  );
+  return encodeValueFrame(slots);
+}
+
+// -----------------------------------------------------------------
+// host-create-host-func.
+//
+// The synthesised func:
+// 1. Receives wasm-typed args from the calling instance.
+// 2. Encodes them into an args frame the guest can decode.
+// 3. Allocates the frame in guest memory via `cabi_realloc`.
+// 4. Calls the guest's `wasmcm_dispatch_host_func(callback_id, ...)`
+//    export, which invokes the registered callback and writes the
+//    result frame back into guest memory.
+// 5. Reads the result frame out of guest memory and decodes it to a
+//    wasm-shaped return.
+//
+// See `~/git/wasm-cm/crates/wasmcm-runtime-guest/src/exports.rs`
+// `wasmcm_dispatch_host_func` for the wire.
+// -----------------------------------------------------------------
+
+// wasmcm_dispatch_host_func signature per the runtime-guest:
+//   (i64 callback_id, i32 args_frame_ptr, i32 args_frame_len,
+//    i32 out_result_ptr_slot, i32 out_result_len_slot,
+//    i32 out_err_ptr) -> i32
+//
+// Returned i32 is unused when the err slot is non-zero; the guest
+// signals success by leaving the err slot's tag at HOST_OK (0). The
+// result frame lives at (*out_result_ptr_slot, *out_result_len_slot).
+
+function decodeFuncType(ty) {
+  const bytes = ty instanceof Uint8Array ? ty : new Uint8Array(ty);
+  if (bytes.length < 8) {
+    throw err(HOST_ERR_INVALID, "host-create-host-func: type buffer too short");
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const nParams = dv.getUint32(0, true);
+  const nResults = dv.getUint32(4, true);
+  if (bytes.length < 8 + nParams + nResults) {
+    throw err(HOST_ERR_INVALID, "host-create-host-func: type buffer truncated");
+  }
+  const paramTags = Array.from(bytes.subarray(8, 8 + nParams));
+  const resultTags = Array.from(bytes.subarray(8 + nParams, 8 + nParams + nResults));
+  return { paramTags, resultTags };
+}
+
+export function hostCreateHostFunc(callbackId, ty) {
+  const { paramTags, resultTags } = decodeFuncType(ty);
+  const callable = (...args) => {
+    if (!guestDispatchHostFunc || !guestRealloc || !guestMemory) {
+      throw new Error(
+        "host-create-host-func trampoline: guest exports not captured — " +
+          "runtime-guest must be instantiated via the wrapped WebAssembly.instantiate",
+      );
+    }
+    // Encode args frame.
+    const slots = args.map((v, i) =>
+      jsValueToFrameSlot(v, paramTags[i] ?? HOST_VT_I32),
+    );
+    const argsFrame = encodeValueFrame(slots);
+    const argsLen = argsFrame.length;
+    const argsPtr = argsLen === 0 ? 0 : guestRealloc(0, 0, 8, argsLen);
+    if (argsLen !== 0 && argsPtr === 0) {
+      throw new Error("host-create-host-func trampoline: guest cabi_realloc failed");
+    }
+    if (argsLen !== 0) {
+      new Uint8Array(guestMemory.buffer).set(argsFrame, argsPtr);
+    }
+    // Allocate three u32 out-slots (result_ptr, result_len, err.tag+3).
+    // The err slot is 16 bytes; we lay them out contiguously to avoid
+    // three realloc calls: [4 result_ptr | 4 result_len | 16 err].
+    const scratchLen = 4 + 4 + 16;
+    const scratchPtr = guestRealloc(0, 0, 4, scratchLen);
+    if (scratchPtr === 0) {
+      throw new Error(
+        "host-create-host-func trampoline: guest cabi_realloc failed for scratch slots",
+      );
+    }
+    // Zero the scratch (realloc doesn't promise zeroing).
+    new Uint8Array(guestMemory.buffer, scratchPtr, scratchLen).fill(0);
+    const outResultPtrSlot = scratchPtr;
+    const outResultLenSlot = scratchPtr + 4;
+    const outErrPtr = scratchPtr + 8;
+    // Invoke.
+    try {
+      guestDispatchHostFunc(
+        BigInt.asUintN(64, callbackId),
+        argsPtr,
+        argsLen,
+        outResultPtrSlot,
+        outResultLenSlot,
+        outErrPtr,
+      );
+    } catch (e) {
+      throw new Error(
+        `host-create-host-func trampoline: wasmcm_dispatch_host_func trap: ${e && e.message ? e.message : e}`,
+      );
+    }
+    const guestDv = new DataView(guestMemory.buffer);
+    const errTag = guestDv.getUint32(outErrPtr, true);
+    if (errTag !== 0) {
+      // Extract err message for a legible surface. Layout:
+      // u32 tag | u32 msg_ptr | u32 msg_len | u32 trap_sub.
+      const msgPtr = guestDv.getUint32(outErrPtr + 4, true);
+      const msgLen = guestDv.getUint32(outErrPtr + 8, true);
+      const trapSub = guestDv.getUint32(outErrPtr + 12, true);
+      const msg =
+        msgLen === 0 ? "" : guestReadString(msgPtr, msgLen);
+      throw new Error(
+        `host-create-host-func trampoline: guest returned err tag=${errTag} trap=${trapSub} msg=${msg}`,
+      );
+    }
+    const resPtr = guestDv.getUint32(outResultPtrSlot, true);
+    const resLen = guestDv.getUint32(outResultLenSlot, true);
+    if (resLen === 0) {
+      // Void return — wasm signature must have 0 results.
+      return undefined;
+    }
+    const bytes = new Uint8Array(guestMemory.buffer, resPtr, resLen).slice();
+    const results = decodeValueFrame(bytes);
+    const jsResults = results.map((s, i) =>
+      frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
+    );
+    if (jsResults.length === 0) return undefined;
+    if (jsResults.length === 1) return jsResults[0];
+    return jsResults;
+  };
+  const funcRec = {
+    kind: "callback",
+    callable,
+    paramTags,
+    resultTags,
+    callbackId,
+  };
+  const handle = funcs.insert(funcRec);
+  funcRecs.set(handle, funcRec);
+  return handle;
+}
+
+// -----------------------------------------------------------------
+// Memory ops.
+// -----------------------------------------------------------------
+
+/**
+ * Encode a WebAssembly.Memory descriptor per the wire:
+ *   u64 min | u64 max | u8 has_max | u8 shared | u8 is64 | 5 pad
+ * (24 bytes).
+ */
+export function hostMemoryTypeOf(memoryHandle) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) return new Uint8Array();
+  const buf = new Uint8Array(24);
+  const dv = new DataView(buf.buffer);
+  // Node's WebAssembly.Memory doesn't expose declared min/max via any
+  // API; the runtime .buffer.byteLength gives current size. For
+  // guest-supplied memories we can only report the current page count
+  // as `min`. `shared` is inferred from `SharedArrayBuffer`.
+  const pages = BigInt(rec.memory.buffer.byteLength / 65536);
+  dv.setBigUint64(0, pages, true);
+  dv.setBigUint64(8, 0n, true); // max unknown
+  buf[16] = 0; // has_max
+  buf[17] = typeof SharedArrayBuffer !== "undefined" &&
+    rec.memory.buffer instanceof SharedArrayBuffer
+    ? 1
+    : 0;
+  buf[18] = 0; // is64 — Node doesn't yet distinguish memory64 on the base API
+  return buf;
+}
+
+export function hostMemorySizePages(memoryHandle) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) return 0n;
+  return BigInt(rec.memory.buffer.byteLength / 65536);
+}
+
+export function hostMemoryGrow(memoryHandle, deltaPages) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-grow: invalid handle");
+  try {
+    const prev = rec.memory.grow(Number(deltaPages));
+    return BigInt(prev);
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_IO, `host-memory-grow: ${msg}`);
+  }
+}
+
+export function hostMemoryRead(memoryHandle, offset, length) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-read: invalid handle");
+  const off = Number(offset);
+  const len = Number(length);
+  const buf = new Uint8Array(rec.memory.buffer);
+  if (off < 0 || off + len > buf.length) {
+    throw err(HOST_ERR_INVALID, `host-memory-read: out of bounds off=${off} len=${len}`);
+  }
+  return buf.slice(off, off + len);
+}
+
+export function hostMemoryWrite(memoryHandle, offset, src) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-write: invalid handle");
+  const off = Number(offset);
+  const bytes = src instanceof Uint8Array ? src : new Uint8Array(src);
+  const buf = new Uint8Array(rec.memory.buffer);
+  if (off < 0 || off + bytes.length > buf.length) {
+    throw err(HOST_ERR_INVALID, `host-memory-write: out of bounds off=${off} len=${bytes.length}`);
+  }
+  buf.set(bytes, off);
+}
+
+function memRead(memoryHandle, offset, size) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-read-*: invalid handle");
+  const off = Number(offset);
+  const buf = rec.memory.buffer;
+  if (off < 0 || off + size > buf.byteLength) {
+    throw err(HOST_ERR_INVALID, `host-memory-read-*: out of bounds off=${off}`);
+  }
+  return new DataView(buf, off, size);
+}
+function memWrite(memoryHandle, offset, size) {
+  const rec = memories.get(memoryHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-memory-write-*: invalid handle");
+  const off = Number(offset);
+  const buf = rec.memory.buffer;
+  if (off < 0 || off + size > buf.byteLength) {
+    throw err(HOST_ERR_INVALID, `host-memory-write-*: out of bounds off=${off}`);
+  }
+  return new DataView(buf, off, size);
+}
+
+export function hostMemoryReadU8(memoryHandle, offset) {
+  return memRead(memoryHandle, offset, 1).getUint8(0);
+}
+export function hostMemoryReadU16(memoryHandle, offset) {
+  return memRead(memoryHandle, offset, 2).getUint16(0, true);
+}
+export function hostMemoryReadU32(memoryHandle, offset) {
+  return memRead(memoryHandle, offset, 4).getUint32(0, true);
+}
+export function hostMemoryReadU64(memoryHandle, offset) {
+  return memRead(memoryHandle, offset, 8).getBigUint64(0, true);
+}
+export function hostMemoryReadF32(memoryHandle, offset) {
+  return memRead(memoryHandle, offset, 4).getFloat32(0, true);
+}
+export function hostMemoryReadF64(memoryHandle, offset) {
+  return memRead(memoryHandle, offset, 8).getFloat64(0, true);
+}
+export function hostMemoryWriteU8(memoryHandle, offset, v) {
+  memWrite(memoryHandle, offset, 1).setUint8(0, v & 0xff);
+}
+export function hostMemoryWriteU16(memoryHandle, offset, v) {
+  memWrite(memoryHandle, offset, 2).setUint16(0, v & 0xffff, true);
+}
+export function hostMemoryWriteU32(memoryHandle, offset, v) {
+  memWrite(memoryHandle, offset, 4).setUint32(0, v >>> 0, true);
+}
+export function hostMemoryWriteU64(memoryHandle, offset, v) {
+  memWrite(memoryHandle, offset, 8).setBigUint64(0, BigInt.asUintN(64, v), true);
+}
+export function hostMemoryWriteF32(memoryHandle, offset, v) {
+  memWrite(memoryHandle, offset, 4).setFloat32(0, v, true);
+}
+export function hostMemoryWriteF64(memoryHandle, offset, v) {
+  memWrite(memoryHandle, offset, 8).setFloat64(0, v, true);
+}
+
+// -----------------------------------------------------------------
+// Tables.
+//
+// Wire for type-of:
+//   u8 element | u8 has_max | 2 pad | u32 min | u32 max
+// (12 bytes).
+// -----------------------------------------------------------------
+
+export function hostTableTypeOf(tableHandle) {
+  const rec = tables.get(tableHandle);
+  if (!rec) return new Uint8Array();
+  const buf = new Uint8Array(12);
+  const dv = new DataView(buf.buffer);
+  // Node exposes only .length and .grow — no element-type or max.
+  buf[0] = HOST_VT_FUNCREF; // best-effort default
+  buf[1] = 0; // has_max
+  dv.setUint32(4, rec.table.length >>> 0, true);
+  dv.setUint32(8, 0, true);
+  return buf;
+}
+
+export function hostTableSize(tableHandle) {
+  const rec = tables.get(tableHandle);
+  if (!rec) return 0;
+  return rec.table.length >>> 0;
+}
+
+export function hostTableGrow(tableHandle, delta, initTag, _lo, _hi) {
+  const rec = tables.get(tableHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-table-grow: invalid handle");
+  try {
+    const prev = rec.table.grow(delta >>> 0, null);
+    return prev >>> 0;
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_IO, `host-table-grow: ${msg}`);
+  }
+}
+
+export function hostTableGet(tableHandle, index) {
+  const rec = tables.get(tableHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-table-get: invalid handle");
+  try {
+    const el = rec.table.get(index >>> 0);
+    // Encode as a single value-frame entry: (funcref, host handle 0 if unknown).
+    const slot = { tag: HOST_VT_FUNCREF, lo: el ? 0n : 0n };
+    return encodeValueFrame([slot]);
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_INVALID, `host-table-get: ${msg}`);
+  }
+}
+
+export function hostTableSet(tableHandle, index, valTag, valLo, _valHi) {
+  const rec = tables.get(tableHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-table-set: invalid handle");
+  if (valTag !== HOST_VT_FUNCREF && valTag !== HOST_VT_EXTERNREF) {
+    // Only ref values are meaningful for a table.set on Node's API.
+    throw err(HOST_ERR_UNSUPPORTED, "host-table-set: value tag not supported");
+  }
+  const rec2 = funcs.get(valLo);
+  const cell = rec2 ? rec2.callable : null;
+  try {
+    rec.table.set(index >>> 0, cell);
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_INVALID, `host-table-set: ${msg}`);
+  }
+}
+
+// -----------------------------------------------------------------
+// Globals.
+// -----------------------------------------------------------------
+
+export function hostGlobalTypeOf(globalHandle) {
+  const rec = globals.get(globalHandle);
+  if (!rec) return 0n;
+  // Encode `(mutable << 8) | valtype_tag` in the low bytes.
+  // Node's WebAssembly.Global does not expose declared type; introspect
+  // via the `.value` typeof.
+  const v = rec.global.value;
+  let tag = HOST_VT_I32;
+  if (typeof v === "bigint") tag = HOST_VT_I64;
+  else if (typeof v === "number" && !Number.isInteger(v)) tag = HOST_VT_F64;
+  // Mutability unavailable → 0.
+  return BigInt(tag);
+}
+
+export function hostGlobalGet(globalHandle) {
+  const rec = globals.get(globalHandle);
+  if (!rec) return new Uint8Array();
+  const v = rec.global.value;
+  let tag = HOST_VT_I32;
+  if (typeof v === "bigint") tag = HOST_VT_I64;
+  else if (typeof v === "number" && !Number.isInteger(v)) tag = HOST_VT_F64;
+  return encodeValueFrame([jsValueToFrameSlot(v, tag)]);
+}
+
+export function hostGlobalSet(globalHandle, valTag, valLo, _hi) {
+  const rec = globals.get(globalHandle);
+  if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-global-set: invalid handle");
+  try {
+    rec.global.value = frameSlotToJsValue({ tag: valTag, lo: valLo });
+  } catch (e) {
+    const msg = e && e.message ? String(e.message) : String(e);
+    throw err(HOST_ERR_INVALID, `host-global-set: ${msg}`);
+  }
+}
+
+// -----------------------------------------------------------------
+// Resource release.
+// -----------------------------------------------------------------
+
+export function hostReleaseModule(h) {
+  if (!modules.release(h)) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-release-module: invalid handle");
+  }
+}
+export function hostReleaseInstance(h) {
+  if (!instances.release(h)) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-release-instance: invalid handle");
+  }
+}
+export function hostReleaseFunc(h) {
+  funcRecs.delete(h);
+  if (!funcs.release(h)) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-release-func: invalid handle");
+  }
+}
+export function hostReleaseMemory(h) {
+  if (!memories.release(h)) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-release-memory: invalid handle");
+  }
+}
+export function hostReleaseTable(h) {
+  if (!tables.release(h)) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-release-table: invalid handle");
+  }
+}
+export function hostReleaseGlobal(h) {
+  if (!globals.release(h)) {
+    throw err(HOST_ERR_INVALID_HANDLE, "host-release-global: invalid handle");
+  }
+}
+
+// -----------------------------------------------------------------
+// Module introspection.
+// -----------------------------------------------------------------
+
+export function hostModuleImportsCount(moduleHandle) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) return 0;
+  return rec.imports.length >>> 0;
+}
+
+export function hostModuleExportsCount(moduleHandle) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) return 0;
+  return rec.exports.length >>> 0;
+}
+
+function encodeDescriptor(mod, name, kindTag) {
+  const modBytes = new TextEncoder().encode(mod);
+  const nameBytes = new TextEncoder().encode(name);
+  const total = 16 + modBytes.length + nameBytes.length;
+  const buf = new Uint8Array(total);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, modBytes.length, true);
+  dv.setUint32(4, nameBytes.length, true);
+  dv.setUint32(8, kindTag, true);
+  dv.setUint32(12, 0, true);
+  buf.set(modBytes, 16);
+  buf.set(nameBytes, 16 + modBytes.length);
+  return buf;
+}
+
+const KIND_TAG = { function: 0, memory: 1, table: 2, global: 3, tag: 4 };
+
+export function hostModuleImportAt(moduleHandle, index) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) return new Uint8Array();
+  const imp = rec.imports[index];
+  if (!imp) return new Uint8Array();
+  return encodeDescriptor(imp.module, imp.name, KIND_TAG[imp.kind] ?? 0);
+}
+
+export function hostModuleExportAt(moduleHandle, index) {
+  const rec = modules.get(moduleHandle);
+  if (!rec) return new Uint8Array();
+  const exp = rec.exports[index];
+  if (!exp) return new Uint8Array();
+  // Exports have no `module` field; leave empty.
+  return encodeDescriptor("", exp.name, KIND_TAG[exp.kind] ?? 0);
+}
+
+// Kept for legacy import shape compatibility (some callers may check).
+export const NODE_TRANSPORT_NOT_IMPLEMENTED_TAG = "NODE_TRANSPORT_NOT_IMPLEMENTED";

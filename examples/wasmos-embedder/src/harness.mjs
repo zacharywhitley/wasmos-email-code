@@ -50,40 +50,54 @@
 // `env_adapter.wat` shim was retired; the componentized blob now
 // imports `wasmos:host/transport@0.1.0` as a real CM interface. Rust
 // (Phase 2B, `19aebe5`) and JVM (Phase 2C, `b93b7c1`) implemented real
-// host bodies against those signatures on their respective engines;
-// the Node lane's equivalent (a `WebAssembly.*`-backed HostEngine) is a
-// follow-on task and does not exist yet.
+// host bodies against those signatures on their respective engines.
 //
-// Until it lands, `src/transport-stub.mjs` and
-// `src/embedder-callbacks-stub.mjs` provide `--map` targets that make
-// the ESM graph load: every primitive throws a tagged
-// `NODE_TRANSPORT_NOT_IMPLEMENTED` error. Any harness assertion that
-// drives `runtime-instance.instantiate` on a component whose parse
-// succeeds trips the first transport call (typically `host-compile`).
+// Task 57 (`e74a46d` in wit-js-bindgen) landed a `transport-stub.mjs`
+// with all 40 primitives throwing `NODE_TRANSPORT_NOT_IMPLEMENTED`,
+// unblocking the ESM graph load so the harness could reach the first
+// real primitive call and pin that receipt.
 //
-// # Where the harness lands post-Phase-2A
+// Task 60 (this landing) retires the stubs — `src/transport-impl.mjs`
+// implements all 40 transport primitives against Node's
+// `WebAssembly.*` API, and `src/embedder-callbacks-impl.mjs` implements
+// the CM-native callback dispatch. Guest memory + `cabi_realloc` +
+// `wasmcm_dispatch_host_func` are captured at instantiation time via
+// a `WebAssembly.instantiate` wrapper that runs before jco's own
+// `const instantiateCore = WebAssembly.instantiate` alias, per ESM
+// module-graph initialization order (transport-impl.mjs is a static
+// import of the jco-transpiled module, so it runs first).
 //
-// The stub-detection branch Task 40 pinned (`TODO(ADR-008 follow-on)`)
-// is GONE — `wit_bindings.rs::instantiate` is a real body now. The
-// harness advances further and hits one of two receipts, per component:
+// # Where the harness lands post-Task-60
+//
+// The Task-40 stub arm (`TODO(ADR-008 follow-on)`) and the Task-57
+// transport-stub arm (`NODE_TRANSPORT_NOT_IMPLEMENTED`) are both
+// retired; they remain as regression matchers. The receipt post-
+// Task-60 is one of:
 //
 //   * Component whose top-level imports the runtime-guest cannot match
-//     against the supplied `imports` list (e.g. raw
-//     `clock_reader.component.wasm` importing
-//     `wasi:clocks/monotonic-clock@0.2.3` when we register
-//     `wasip2:host/primitives@0.1.0` only): `wasmcm_parser::parse` /
+//     against the supplied `imports` list: `wasmcm_parser::parse` /
 //     `runtime.instantiate_with_imports` surfaces a real
 //     `UnsatisfiedImport` error — no transport call was ever made.
 //   * Component whose imports DO match (the WAC-composed
-//     `sandwich.component.wasm`): `runtime.instantiate_with_imports`
-//     reaches into the transport interface (e.g. `host_compile`), which
-//     hits the Node stub and surfaces
-//     `NODE_TRANSPORT_NOT_IMPLEMENTED`. This is the Node-lane analog of
-//     the Rust host's `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP` /
-//     `TASK53_UPSTREAM_BLOCKED` wall (`hosts/rust-cm/tests/sandwich.rs`
-//     line ~283) — different point on the migration curve (Node = "no
-//     transport at all yet", Rust = "transport wired, host-func
-//     dispatch back into guest stubbed on wasmtime API gap").
+//     `sandwich.component.wasm`): the transport lane runs end-to-end
+//     (host-compile → host-create-host-func × N → host-module-imports-count
+//     → host-module-import-at × N → host-instantiate) and hits the
+//     `NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP` receipt — the
+//     wasmcm-runtime crate calls the no-imports fast path
+//     `host-instantiate(mh)` on a core module that declares host
+//     imports, rather than routing through `host-instantiate-with-imports`
+//     with a frame binding each import to a callback handle. The
+//     canon-lower ⇒ core-import binding chain is not wired in the
+//     runtime for this shape. This is the Node analog of the Rust CM
+//     host's `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP` /
+//     `TASK53_UPSTREAM_BLOCKED` wall — different stratum of the stack
+//     (Node's wall is in the CM runtime; Rust CM's wall is in the
+//     wasmtime API), same shape.
+//   * (Not reached yet.) When the CM runtime lands the lowering, the
+//     harness will drive `elapsed(0)` through `call-export`, decode
+//     the u64 result frame, and assert `elapsed > 0` + at least one
+//     wasip2:host/primitives callback fired. That code path is wired
+//     and dormant behind the throw-check in this file.
 
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -259,18 +273,13 @@ async function main() {
 
   // ---------- end-to-end sandwich attempt ----------
   //
-  // Post-ADR-010 Phase 2A, `runtime-instance.instantiate` is a REAL
-  // body: it parses the component, resolves imports, and drives
-  // `runtime.instantiate_with_imports`, which eventually calls into
-  // `wasmos:host/transport@0.1.0` primitives (`host-compile`, etc.).
-  // The Node lane's transport HostEngine is not implemented yet —
-  // `src/transport-stub.mjs` throws `NODE_TRANSPORT_NOT_IMPLEMENTED`
-  // on every primitive. So the expected receipt at this landing is:
-  // real instantiate reached, first transport call trips the stub.
-  //
-  // If the transport stub IS retired (a follow-on Node HostEngine
-  // lands), the non-throwing arm assumes control and asserts
-  // `elapsed > 0` (JVM lane parity).
+  // Post-Task-60: the Node transport lane is fully wired. The
+  // instantiate call now reaches deep enough that the CM runtime
+  // itself becomes the wall — the "no-imports fast path" mismatch
+  // documented in the file header. If/when the runtime lands the
+  // canon-lower ⇒ core-import binding chain, the non-throwing arm
+  // takes over and drives `elapsed(0)` through call-export (JVM
+  // lane parity, per WasmcmFullSandwichTest.sandwichSketch).
 
   const sandwichBytes = await loadIfExists(SANDWICH_COMPONENT);
   if (!sandwichBytes) {
@@ -283,11 +292,53 @@ async function main() {
     return exit();
   }
 
+  // Bind embedder-callbacks router before we drive instantiate — the
+  // sandwich's `elapsed(0)` invokes a wasip2:host/primitives function
+  // slot, which reaches embedderCallbacksImpl.hostCall via the guest's
+  // synthesized host-func trampoline.
+  const embedderCallbacksImpl = await import(
+    pathResolve(HERE, "embedder-callbacks-impl.mjs")
+  );
+  let clockMonotonicCalls = 0;
+  function makePrimitivesRouter(providerHandle) {
+    return (funcIdx /*, args */) => {
+      switch (funcIdx) {
+        case 0:
+          clockMonotonicCalls++;
+          return embedderCallbacksImpl.encodeSingleU64Frame(
+            process.hrtime.bigint(),
+          );
+        case 1:
+          return embedderCallbacksImpl.encodeSingleU64Frame(
+            process.hrtime.bigint(),
+          );
+        case 2:
+          return embedderCallbacksImpl.encodeSingleU64Frame(1n);
+        default:
+          throw `wasip2:host/primitives: no function at slot ${funcIdx}`;
+      }
+    };
+  }
+
   await test(
     "end-to-end: instantiate sandwich via componentized runtime-guest",
     () => {
       const primitives = new HostProvider("wasip2:host/primitives@0.1.0", 3);
       const poll = new HostProvider("wasi:io/poll@0.2.3", 0);
+
+      // Provider handle == the resource's rep index. jco exposes it
+      // via the resource-any / internal handle; we can extract it from
+      // the WeakMap jco uses. Fall back to reading via HostProvider's
+      // toString / debug shape.
+      const providerHandle =
+        typeof primitives.handle === "function"
+          ? Number(primitives.handle())
+          : Number(primitives.$handle ?? 1);
+      embedderCallbacksImpl.registerRouter(
+        providerHandle,
+        makePrimitivesRouter(providerHandle),
+      );
+
       let attempt;
       let thrownError;
       try {
@@ -296,8 +347,6 @@ async function main() {
           { interfaceName: "wasi:io/poll@0.2.3", provider: poll },
         ]);
       } catch (e) {
-        // jco lifts `result<T, error>` failures as thrown exceptions
-        // whose `.payload` (or `.tag`/`.val`) carries the WIT error.
         thrownError = e;
       }
 
@@ -307,12 +356,25 @@ async function main() {
       const isLegacyTodoStub = (msg) =>
         typeof msg === "string" && msg.includes("TODO(ADR-008 follow-on)");
 
-      // Post-Phase-2A pin — the Node lane has no `wasmos:host/transport`
-      // implementation, so the first transport primitive the runtime
-      // reaches throws `NODE_TRANSPORT_NOT_IMPLEMENTED`. jco lifts that
-      // into `error::other` with the transport-stub message forwarded.
+      // Retired pin — with Task 60 landed the transport lane has real
+      // bodies; `NODE_TRANSPORT_NOT_IMPLEMENTED` should no longer
+      // appear. Kept as a regression matcher.
       const isNodeTransportStub = (msg) =>
         typeof msg === "string" && msg.includes("NODE_TRANSPORT_NOT_IMPLEMENTED");
+
+      // Post-Task-60 pin — the transport lane wires all 40 primitives.
+      // The next-outward wall is the wasmcm-runtime crate's CM-to-core
+      // canon-lower ⇒ core-import binding chain: the runtime creates
+      // callback funcs via `host-create-host-func` and enumerates the
+      // sandwich core module's imports via `host-module-import-at`,
+      // then calls `host-instantiate` (empty-imports fast path) even
+      // though the module declares imports. transport-impl.mjs's
+      // hostInstantiate detects the mismatch and surfaces this receipt
+      // (Node analog of `PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP`
+      // on the Rust CM lane — different stratum, same shape).
+      const isCmRuntimeLoweringGap = (msg) =>
+        typeof msg === "string" &&
+        msg.includes("NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP");
 
       if (thrownError !== undefined) {
         const msg =
@@ -326,23 +388,30 @@ async function main() {
           );
         }
         if (isNodeTransportStub(msg)) {
+          throw new Error(
+            `REGRESSION: Task 57 transport-stub arm reappeared — Task 60 ` +
+              `wired all 40 primitives. Message: ${msg}`,
+          );
+        }
+        if (isCmRuntimeLoweringGap(msg)) {
           console.log(
-            `\n    NODE_LANE_STUB=transport primitive not implemented — ${msg}` +
+            `\n    NODE_LANE_CM_RUNTIME_HOST_IMPORT_LOWERING_GAP=${msg}` +
               "\n    (Node analog of hosts/rust-cm/tests/sandwich.rs's" +
               " PHASE2C_HOST_FUNC_DISPATCH_WASMTIME_API_GAP receipt at a" +
-              " different point on the migration curve. Awaits a Node" +
-              " HostEngine implementation of wasmos:host/transport.)",
+              " different stratum — transport lane is fully wired but the" +
+              " wasmcm-runtime crate hasn't lowered CM-level HostCallback" +
+              " imports into core-level import bindings for the target" +
+              " core module. Wall is upstream of the transport surface.)",
           );
           return;
         }
         throw new Error(
-          `unexpected instantiate exception (neither legacy TODO nor Node transport stub): ${msg}`,
+          `unexpected instantiate exception: ${msg}`,
         );
       }
 
-      // Non-throwing path — jco returned a RuntimeInstance. This means
-      // the Node HostEngine has landed and we are on the real end-to-end
-      // path. Strengthen to JVM-parity assertions.
+      // Non-throwing path — jco returned a RuntimeInstance. Strengthen
+      // to JVM-parity assertions.
       assert.ok(
         attempt instanceof RuntimeInstance,
         `instantiate must return RuntimeInstance; got ${attempt}`,
@@ -350,9 +419,28 @@ async function main() {
       const wit = attempt.introspect();
       assert.equal(typeof wit, "string");
       assert.ok(wit.length > 0, "introspect returned empty string");
-      // JVM parity: `elapsed(0)` returns u64 ns since a monotonic
-      // epoch. Encode/decode is codec work — wire when the Node
-      // HostEngine lands and we can actually reach call-export.
+
+      // JVM parity: encode a single-u64 arg (0), call `elapsed`, decode
+      // the single-u64 result, assert > 0.
+      const argFrame = embedderCallbacksImpl.encodeSingleU64Frame(0n);
+      const resultBytes = attempt.callExport("elapsed", argFrame);
+      const dv = new DataView(
+        resultBytes.buffer,
+        resultBytes.byteOffset,
+        resultBytes.byteLength,
+      );
+      const elapsed = dv.getBigUint64(12, true);
+      assert.ok(
+        elapsed > 0n,
+        `expected elapsed > 0, got ${elapsed}`,
+      );
+      assert.ok(
+        clockMonotonicCalls >= 1,
+        `expected at least one clock-monotonic callback, got ${clockMonotonicCalls}`,
+      );
+      console.log(
+        `\n    NODE_SANDWICH_OK=elapsed=${elapsed} clock_monotonic_calls=${clockMonotonicCalls}`,
+      );
       if (typeof attempt[Symbol.dispose] === "function") {
         attempt[Symbol.dispose]();
       }

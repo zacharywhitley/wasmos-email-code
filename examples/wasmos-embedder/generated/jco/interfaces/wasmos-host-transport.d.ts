@@ -11,11 +11,11 @@ export function hostMemoryWrite(memoryHandle: MemoryHandle, offset: bigint, src:
 export function hostModuleImportsCount(moduleHandle: ModuleHandle): number;
 export function hostModuleImportAt(moduleHandle: ModuleHandle, index: number): Uint8Array;
 export type ModuleHandle = bigint;
-export type InstanceHandle = bigint;
 export interface Error {
   tag: number,
   message: string,
   trapSubtag: number,
 }
+export type InstanceHandle = bigint;
 export type MemoryHandle = bigint;
 export type FuncHandle = bigint;

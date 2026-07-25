@@ -1,6 +1,6 @@
 "use components";
-import { hostCall as hostCall$1 } from '../../src/embedder-callbacks-stub.mjs';
-import { hostCall, hostCompile, hostCreateHostFunc, hostInstanceExportFunc, hostInstanceExportMemory, hostInstantiate, hostInstantiateWithImports, hostMemoryRead, hostMemoryWrite, hostModuleImportAt, hostModuleImportsCount } from '../../src/transport-stub.mjs';
+import { hostCall as hostCall$1 } from '../../src/embedder-callbacks-impl.mjs';
+import { hostCall, hostCompile, hostCreateHostFunc, hostInstanceExportFunc, hostInstanceExportMemory, hostInstantiate, hostInstantiateWithImports, hostMemoryRead, hostMemoryWrite, hostModuleImportAt, hostModuleImportsCount } from '../../src/transport-impl.mjs';
 
 function promiseWithResolvers() {
   if (Promise.withResolvers) {
@@ -3631,7 +3631,7 @@ const instantiateCore = WebAssembly.instantiate;
 
 let exports0;
 
-const _trampoline0 = function(arg0) {
+const _trampoline2 = function(arg0) {
   _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-module-imports-count"] [Instruction::CallInterface] (sync, @ enter)');
   const hostProvided = true;
   
@@ -3709,718 +3709,13 @@ const _trampoline0 = function(arg0) {
   task.exit();
   return toUint32(ret);
 }
-_trampoline0.fnName = 'wasmos:host/transport@0.1.0#hostModuleImportsCount';
+_trampoline2.fnName = 'wasmos:host/transport@0.1.0#hostModuleImportsCount';
 let exports1;
 let memory0;
 let realloc0;
 let realloc0Async;
 
-const _trampoline5 = function(arg0, arg1) {
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostInstantiate',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'result-catch-handler',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  try {
-    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostInstantiate(BigInt.asUintN(64, BigInt(arg0))),
-    })
-  };
-} catch (e) {
-  ret = { tag: 'err', val: getErrorPayload(e) };
-}
-
-var variant2 = ret;
-switch (variant2.tag) {
-  case 'ok': {
-    const e = variant2.val;
-    dataView(memory0).setInt8(arg1 + 0, 0, true);
-    dataView(memory0).setBigInt64(arg1 + 8, toUint64(e), true);
-    
-    break;
-  }
-  case 'err': {
-    const e = variant2.val;
-    dataView(memory0).setInt8(arg1 + 0, 1, true);
-    var {tag: v0_0, message: v0_1, trapSubtag: v0_2 } = e;
-    dataView(memory0).setInt32(arg1 + 8, toUint32(v0_0), true);
-    
-    var encodeRes = _utf8AllocateAndEncode(v0_1, realloc0, memory0);
-    var ptr1= encodeRes.ptr;
-    var len1 = encodeRes.len;
-    
-    dataView(memory0).setUint32(arg1 + 16, len1, true);
-    dataView(memory0).setUint32(arg1 + 12, ptr1, true);
-    dataView(memory0).setInt32(arg1 + 20, toUint32(v0_2), true);
-    
-    break;
-  }
-  default: {
-    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant2, valueType: typeof variant2});
-    throw new TypeError('invalid variant specified for result');
-  }
-}
-_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate"][Instruction::Return]', {
-  funcName: 'host-instantiate',
-  paramCount: 0,
-  async: false,
-  postReturn: false
-});
-task.resolve([ret]);
-task.exit();
-}
-_trampoline5.fnName = 'wasmos:host/transport@0.1.0#hostInstantiate';
-
-const _trampoline6 = function(arg0, arg1, arg2, arg3) {
-  var ptr0 = arg1;
-  var len0 = arg2;
-  var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate-with-imports"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostInstantiateWithImports',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'result-catch-handler',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  try {
-    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostInstantiateWithImports(BigInt.asUintN(64, BigInt(arg0)), result0),
-    })
-  };
-} catch (e) {
-  ret = { tag: 'err', val: getErrorPayload(e) };
-}
-
-var variant3 = ret;
-switch (variant3.tag) {
-  case 'ok': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 0, true);
-    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
-    
-    break;
-  }
-  case 'err': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 1, true);
-    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
-    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
-    
-    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
-    var ptr2= encodeRes.ptr;
-    var len2 = encodeRes.len;
-    
-    dataView(memory0).setUint32(arg3 + 16, len2, true);
-    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
-    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
-    
-    break;
-  }
-  default: {
-    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
-    throw new TypeError('invalid variant specified for result');
-  }
-}
-_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate-with-imports"][Instruction::Return]', {
-  funcName: 'host-instantiate-with-imports',
-  paramCount: 0,
-  async: false,
-  postReturn: false
-});
-task.resolve([ret]);
-task.exit();
-}
-_trampoline6.fnName = 'wasmos:host/transport@0.1.0#hostInstantiateWithImports';
-
-const _trampoline7 = function(arg0, arg1, arg2, arg3, arg4) {
-  var ptr0 = arg2;
-  var len0 = arg3;
-  var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-memory-write"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostMemoryWrite',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'result-catch-handler',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  try {
-    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostMemoryWrite(BigInt.asUintN(64, BigInt(arg0)), BigInt.asUintN(64, BigInt(arg1)), result0),
-    })
-  };
-} catch (e) {
-  ret = { tag: 'err', val: getErrorPayload(e) };
-}
-
-var variant3 = ret;
-switch (variant3.tag) {
-  case 'ok': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg4 + 0, 0, true);
-    
-    break;
-  }
-  case 'err': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg4 + 0, 1, true);
-    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
-    dataView(memory0).setInt32(arg4 + 4, toUint32(v1_0), true);
-    
-    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
-    var ptr2= encodeRes.ptr;
-    var len2 = encodeRes.len;
-    
-    dataView(memory0).setUint32(arg4 + 12, len2, true);
-    dataView(memory0).setUint32(arg4 + 8, ptr2, true);
-    dataView(memory0).setInt32(arg4 + 16, toUint32(v1_2), true);
-    
-    break;
-  }
-  default: {
-    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
-    throw new TypeError('invalid variant specified for result');
-  }
-}
-_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-memory-write"][Instruction::Return]', {
-  funcName: 'host-memory-write',
-  paramCount: 0,
-  async: false,
-  postReturn: false
-});
-task.resolve([ret]);
-task.exit();
-}
-_trampoline7.fnName = 'wasmos:host/transport@0.1.0#hostMemoryWrite';
-
-const _trampoline8 = function(arg0, arg1, arg2) {
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-module-import-at"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostModuleImportAt',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'none',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  
-  try {
-    ret = _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostModuleImportAt(BigInt.asUintN(64, BigInt(arg0)), arg1 >>> 0),
-    })
-    ;
-  } catch (err) {
-    
-    _debugLog('[Instruction::CallInterface] error during sync call', {
-      taskID: task.id(),
-      subtaskID: task.getParentSubtask()?.id(),
-      err,
-    });
-    task.setErrored(err);
-    task.reject(err);
-    task.exit();
-    throw err;
-    
-  }
-  
-  var val0 = ret;
-  var len0 = Array.isArray(val0) ? val0.length : val0.byteLength;
-  var ptr0 = realloc0(0, 0, 1, len0 * 1);
-  
-  let valData0;
-  const valLenBytes0 = len0 * 1;
-  if (Array.isArray(val0)) {
-    // Regular array likely containing numbers, write values to memory
-    let offset = 0;
-    const dv0 = new DataView(memory0.buffer);
-    for (const v of val0) {
-      _requireValidNumericPrimitive.bind(null, 'u8')(v);
-      dv0.setUint8(ptr0+ offset, v, true);
-      offset += 1;
-    }
-  } else {
-    // TypedArray / ArrayBuffer-like, direct copy
-    valData0 = new Uint8Array(val0.buffer || val0, val0.byteOffset, valLenBytes0);
-    const out0 = new Uint8Array(memory0.buffer, ptr0, valLenBytes0);
-    out0.set(valData0);
-  }
-  
-  dataView(memory0).setUint32(arg2 + 4, len0, true);
-  dataView(memory0).setUint32(arg2 + 0, ptr0, true);
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-module-import-at"][Instruction::Return]', {
-    funcName: 'host-module-import-at',
-    paramCount: 0,
-    async: false,
-    postReturn: false
-  });
-  task.resolve([ret]);
-  task.exit();
-}
-_trampoline8.fnName = 'wasmos:host/transport@0.1.0#hostModuleImportAt';
-
-const _trampoline9 = function(arg0, arg1, arg2, arg3) {
-  var ptr0 = arg1;
-  var len0 = arg2;
-  var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-create-host-func"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostCreateHostFunc',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'result-catch-handler',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  try {
-    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostCreateHostFunc(BigInt.asUintN(64, BigInt(arg0)), result0),
-    })
-  };
-} catch (e) {
-  ret = { tag: 'err', val: getErrorPayload(e) };
-}
-
-var variant3 = ret;
-switch (variant3.tag) {
-  case 'ok': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 0, true);
-    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
-    
-    break;
-  }
-  case 'err': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 1, true);
-    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
-    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
-    
-    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
-    var ptr2= encodeRes.ptr;
-    var len2 = encodeRes.len;
-    
-    dataView(memory0).setUint32(arg3 + 16, len2, true);
-    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
-    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
-    
-    break;
-  }
-  default: {
-    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
-    throw new TypeError('invalid variant specified for result');
-  }
-}
-_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-create-host-func"][Instruction::Return]', {
-  funcName: 'host-create-host-func',
-  paramCount: 0,
-  async: false,
-  postReturn: false
-});
-task.resolve([ret]);
-task.exit();
-}
-_trampoline9.fnName = 'wasmos:host/transport@0.1.0#hostCreateHostFunc';
-
-const _trampoline10 = function(arg0, arg1, arg2, arg3) {
-  var ptr0 = arg1;
-  var len0 = arg2;
-  var result0 = TEXT_DECODER_UTF8.decode(new Uint8Array(memory0.buffer, ptr0, len0));
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-func"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostInstanceExportFunc',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'result-catch-handler',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  try {
-    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostInstanceExportFunc(BigInt.asUintN(64, BigInt(arg0)), result0),
-    })
-  };
-} catch (e) {
-  ret = { tag: 'err', val: getErrorPayload(e) };
-}
-
-var variant3 = ret;
-switch (variant3.tag) {
-  case 'ok': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 0, true);
-    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
-    
-    break;
-  }
-  case 'err': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 1, true);
-    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
-    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
-    
-    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
-    var ptr2= encodeRes.ptr;
-    var len2 = encodeRes.len;
-    
-    dataView(memory0).setUint32(arg3 + 16, len2, true);
-    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
-    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
-    
-    break;
-  }
-  default: {
-    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
-    throw new TypeError('invalid variant specified for result');
-  }
-}
-_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-func"][Instruction::Return]', {
-  funcName: 'host-instance-export-func',
-  paramCount: 0,
-  async: false,
-  postReturn: false
-});
-task.resolve([ret]);
-task.exit();
-}
-_trampoline10.fnName = 'wasmos:host/transport@0.1.0#hostInstanceExportFunc';
-
-const _trampoline11 = function(arg0, arg1, arg2, arg3) {
-  var ptr0 = arg1;
-  var len0 = arg2;
-  var result0 = TEXT_DECODER_UTF8.decode(new Uint8Array(memory0.buffer, ptr0, len0));
-  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-memory"] [Instruction::CallInterface] (sync, @ enter)');
-  const hostProvided = true;
-  
-  let parentTask;
-  let task;
-  let subtask;
-  
-  const createTask = () => {
-    const results = createNewCurrentTask({
-      componentIdx: -1,
-      isAsync: false,
-      entryFnName: 'hostInstanceExportMemory',
-      getCallbackFn: () => null,
-      callbackFnName: null,
-      errHandling: 'result-catch-handler',
-      callingWasmExport: false,
-    });
-    task = results[0];
-  };
-  
-  taskCreation: {
-    parentTask = getCurrentTask(
-    0,
-    _getGlobalCurrentTaskMeta(0)?.taskID,
-    )?.task;
-    
-    if (!parentTask) {
-      createTask();
-      break taskCreation;
-    }
-    
-    createTask();
-    
-    if (hostProvided) {
-      subtask = parentTask.getLatestSubtask();
-      if (!subtask) {
-        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
-      }
-      task.setParentSubtask(subtask);
-    }
-  }
-  
-  const started = task.enterSync();
-  
-  let ret;
-  try {
-    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
-      componentIdx: task.componentIdx(),
-      taskID: task.id(),
-      fn: () => hostInstanceExportMemory(BigInt.asUintN(64, BigInt(arg0)), result0),
-    })
-  };
-} catch (e) {
-  ret = { tag: 'err', val: getErrorPayload(e) };
-}
-
-var variant3 = ret;
-switch (variant3.tag) {
-  case 'ok': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 0, true);
-    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
-    
-    break;
-  }
-  case 'err': {
-    const e = variant3.val;
-    dataView(memory0).setInt8(arg3 + 0, 1, true);
-    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
-    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
-    
-    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
-    var ptr2= encodeRes.ptr;
-    var len2 = encodeRes.len;
-    
-    dataView(memory0).setUint32(arg3 + 16, len2, true);
-    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
-    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
-    
-    break;
-  }
-  default: {
-    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
-    throw new TypeError('invalid variant specified for result');
-  }
-}
-_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-memory"][Instruction::Return]', {
-  funcName: 'host-instance-export-memory',
-  paramCount: 0,
-  async: false,
-  postReturn: false
-});
-task.resolve([ret]);
-task.exit();
-}
-_trampoline11.fnName = 'wasmos:host/transport@0.1.0#hostInstanceExportMemory';
-
-const _trampoline12 = function(arg0, arg1, arg2) {
+const _trampoline5 = function(arg0, arg1, arg2) {
   var ptr0 = arg0;
   var len0 = arg1;
   var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
@@ -4519,9 +3814,107 @@ _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-compile"][Instru
 task.resolve([ret]);
 task.exit();
 }
-_trampoline12.fnName = 'wasmos:host/transport@0.1.0#hostCompile';
+_trampoline5.fnName = 'wasmos:host/transport@0.1.0#hostCompile';
 
-const _trampoline13 = function(arg0, arg1, arg2, arg3) {
+const _trampoline6 = function(arg0, arg1) {
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostInstantiate',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'result-catch-handler',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  try {
+    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostInstantiate(BigInt.asUintN(64, BigInt(arg0))),
+    })
+  };
+} catch (e) {
+  ret = { tag: 'err', val: getErrorPayload(e) };
+}
+
+var variant2 = ret;
+switch (variant2.tag) {
+  case 'ok': {
+    const e = variant2.val;
+    dataView(memory0).setInt8(arg1 + 0, 0, true);
+    dataView(memory0).setBigInt64(arg1 + 8, toUint64(e), true);
+    
+    break;
+  }
+  case 'err': {
+    const e = variant2.val;
+    dataView(memory0).setInt8(arg1 + 0, 1, true);
+    var {tag: v0_0, message: v0_1, trapSubtag: v0_2 } = e;
+    dataView(memory0).setInt32(arg1 + 8, toUint32(v0_0), true);
+    
+    var encodeRes = _utf8AllocateAndEncode(v0_1, realloc0, memory0);
+    var ptr1= encodeRes.ptr;
+    var len1 = encodeRes.len;
+    
+    dataView(memory0).setUint32(arg1 + 16, len1, true);
+    dataView(memory0).setUint32(arg1 + 12, ptr1, true);
+    dataView(memory0).setInt32(arg1 + 20, toUint32(v0_2), true);
+    
+    break;
+  }
+  default: {
+    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant2, valueType: typeof variant2});
+    throw new TypeError('invalid variant specified for result');
+  }
+}
+_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate"][Instruction::Return]', {
+  funcName: 'host-instantiate',
+  paramCount: 0,
+  async: false,
+  postReturn: false
+});
+task.resolve([ret]);
+task.exit();
+}
+_trampoline6.fnName = 'wasmos:host/transport@0.1.0#hostInstantiate';
+
+const _trampoline7 = function(arg0, arg1, arg2, arg3) {
   _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-memory-read"] [Instruction::CallInterface] (sync, @ enter)');
   const hostProvided = true;
   
@@ -4640,7 +4033,614 @@ _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-memory-read"][In
 task.resolve([ret]);
 task.exit();
 }
-_trampoline13.fnName = 'wasmos:host/transport@0.1.0#hostMemoryRead';
+_trampoline7.fnName = 'wasmos:host/transport@0.1.0#hostMemoryRead';
+
+const _trampoline8 = function(arg0, arg1, arg2, arg3, arg4) {
+  var ptr0 = arg2;
+  var len0 = arg3;
+  var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-memory-write"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostMemoryWrite',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'result-catch-handler',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  try {
+    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostMemoryWrite(BigInt.asUintN(64, BigInt(arg0)), BigInt.asUintN(64, BigInt(arg1)), result0),
+    })
+  };
+} catch (e) {
+  ret = { tag: 'err', val: getErrorPayload(e) };
+}
+
+var variant3 = ret;
+switch (variant3.tag) {
+  case 'ok': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg4 + 0, 0, true);
+    
+    break;
+  }
+  case 'err': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg4 + 0, 1, true);
+    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
+    dataView(memory0).setInt32(arg4 + 4, toUint32(v1_0), true);
+    
+    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
+    var ptr2= encodeRes.ptr;
+    var len2 = encodeRes.len;
+    
+    dataView(memory0).setUint32(arg4 + 12, len2, true);
+    dataView(memory0).setUint32(arg4 + 8, ptr2, true);
+    dataView(memory0).setInt32(arg4 + 16, toUint32(v1_2), true);
+    
+    break;
+  }
+  default: {
+    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
+    throw new TypeError('invalid variant specified for result');
+  }
+}
+_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-memory-write"][Instruction::Return]', {
+  funcName: 'host-memory-write',
+  paramCount: 0,
+  async: false,
+  postReturn: false
+});
+task.resolve([ret]);
+task.exit();
+}
+_trampoline8.fnName = 'wasmos:host/transport@0.1.0#hostMemoryWrite';
+
+const _trampoline9 = function(arg0, arg1, arg2, arg3) {
+  var ptr0 = arg1;
+  var len0 = arg2;
+  var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-create-host-func"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostCreateHostFunc',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'result-catch-handler',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  try {
+    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostCreateHostFunc(BigInt.asUintN(64, BigInt(arg0)), result0),
+    })
+  };
+} catch (e) {
+  ret = { tag: 'err', val: getErrorPayload(e) };
+}
+
+var variant3 = ret;
+switch (variant3.tag) {
+  case 'ok': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 0, true);
+    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
+    
+    break;
+  }
+  case 'err': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 1, true);
+    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
+    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
+    
+    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
+    var ptr2= encodeRes.ptr;
+    var len2 = encodeRes.len;
+    
+    dataView(memory0).setUint32(arg3 + 16, len2, true);
+    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
+    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
+    
+    break;
+  }
+  default: {
+    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
+    throw new TypeError('invalid variant specified for result');
+  }
+}
+_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-create-host-func"][Instruction::Return]', {
+  funcName: 'host-create-host-func',
+  paramCount: 0,
+  async: false,
+  postReturn: false
+});
+task.resolve([ret]);
+task.exit();
+}
+_trampoline9.fnName = 'wasmos:host/transport@0.1.0#hostCreateHostFunc';
+
+const _trampoline10 = function(arg0, arg1, arg2) {
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-module-import-at"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostModuleImportAt',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'none',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  
+  try {
+    ret = _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostModuleImportAt(BigInt.asUintN(64, BigInt(arg0)), arg1 >>> 0),
+    })
+    ;
+  } catch (err) {
+    
+    _debugLog('[Instruction::CallInterface] error during sync call', {
+      taskID: task.id(),
+      subtaskID: task.getParentSubtask()?.id(),
+      err,
+    });
+    task.setErrored(err);
+    task.reject(err);
+    task.exit();
+    throw err;
+    
+  }
+  
+  var val0 = ret;
+  var len0 = Array.isArray(val0) ? val0.length : val0.byteLength;
+  var ptr0 = realloc0(0, 0, 1, len0 * 1);
+  
+  let valData0;
+  const valLenBytes0 = len0 * 1;
+  if (Array.isArray(val0)) {
+    // Regular array likely containing numbers, write values to memory
+    let offset = 0;
+    const dv0 = new DataView(memory0.buffer);
+    for (const v of val0) {
+      _requireValidNumericPrimitive.bind(null, 'u8')(v);
+      dv0.setUint8(ptr0+ offset, v, true);
+      offset += 1;
+    }
+  } else {
+    // TypedArray / ArrayBuffer-like, direct copy
+    valData0 = new Uint8Array(val0.buffer || val0, val0.byteOffset, valLenBytes0);
+    const out0 = new Uint8Array(memory0.buffer, ptr0, valLenBytes0);
+    out0.set(valData0);
+  }
+  
+  dataView(memory0).setUint32(arg2 + 4, len0, true);
+  dataView(memory0).setUint32(arg2 + 0, ptr0, true);
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-module-import-at"][Instruction::Return]', {
+    funcName: 'host-module-import-at',
+    paramCount: 0,
+    async: false,
+    postReturn: false
+  });
+  task.resolve([ret]);
+  task.exit();
+}
+_trampoline10.fnName = 'wasmos:host/transport@0.1.0#hostModuleImportAt';
+
+const _trampoline11 = function(arg0, arg1, arg2, arg3) {
+  var ptr0 = arg1;
+  var len0 = arg2;
+  var result0 = TEXT_DECODER_UTF8.decode(new Uint8Array(memory0.buffer, ptr0, len0));
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-func"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostInstanceExportFunc',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'result-catch-handler',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  try {
+    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostInstanceExportFunc(BigInt.asUintN(64, BigInt(arg0)), result0),
+    })
+  };
+} catch (e) {
+  ret = { tag: 'err', val: getErrorPayload(e) };
+}
+
+var variant3 = ret;
+switch (variant3.tag) {
+  case 'ok': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 0, true);
+    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
+    
+    break;
+  }
+  case 'err': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 1, true);
+    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
+    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
+    
+    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
+    var ptr2= encodeRes.ptr;
+    var len2 = encodeRes.len;
+    
+    dataView(memory0).setUint32(arg3 + 16, len2, true);
+    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
+    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
+    
+    break;
+  }
+  default: {
+    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
+    throw new TypeError('invalid variant specified for result');
+  }
+}
+_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-func"][Instruction::Return]', {
+  funcName: 'host-instance-export-func',
+  paramCount: 0,
+  async: false,
+  postReturn: false
+});
+task.resolve([ret]);
+task.exit();
+}
+_trampoline11.fnName = 'wasmos:host/transport@0.1.0#hostInstanceExportFunc';
+
+const _trampoline12 = function(arg0, arg1, arg2, arg3) {
+  var ptr0 = arg1;
+  var len0 = arg2;
+  var result0 = TEXT_DECODER_UTF8.decode(new Uint8Array(memory0.buffer, ptr0, len0));
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-memory"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostInstanceExportMemory',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'result-catch-handler',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  try {
+    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostInstanceExportMemory(BigInt.asUintN(64, BigInt(arg0)), result0),
+    })
+  };
+} catch (e) {
+  ret = { tag: 'err', val: getErrorPayload(e) };
+}
+
+var variant3 = ret;
+switch (variant3.tag) {
+  case 'ok': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 0, true);
+    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
+    
+    break;
+  }
+  case 'err': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 1, true);
+    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
+    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
+    
+    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
+    var ptr2= encodeRes.ptr;
+    var len2 = encodeRes.len;
+    
+    dataView(memory0).setUint32(arg3 + 16, len2, true);
+    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
+    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
+    
+    break;
+  }
+  default: {
+    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
+    throw new TypeError('invalid variant specified for result');
+  }
+}
+_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instance-export-memory"][Instruction::Return]', {
+  funcName: 'host-instance-export-memory',
+  paramCount: 0,
+  async: false,
+  postReturn: false
+});
+task.resolve([ret]);
+task.exit();
+}
+_trampoline12.fnName = 'wasmos:host/transport@0.1.0#hostInstanceExportMemory';
+
+const _trampoline13 = function(arg0, arg1, arg2, arg3) {
+  var ptr0 = arg1;
+  var len0 = arg2;
+  var result0 = new Uint8Array(memory0.buffer.slice(ptr0, ptr0 + len0 * 1));
+  _debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate-with-imports"] [Instruction::CallInterface] (sync, @ enter)');
+  const hostProvided = true;
+  
+  let parentTask;
+  let task;
+  let subtask;
+  
+  const createTask = () => {
+    const results = createNewCurrentTask({
+      componentIdx: -1,
+      isAsync: false,
+      entryFnName: 'hostInstantiateWithImports',
+      getCallbackFn: () => null,
+      callbackFnName: null,
+      errHandling: 'result-catch-handler',
+      callingWasmExport: false,
+    });
+    task = results[0];
+  };
+  
+  taskCreation: {
+    parentTask = getCurrentTask(
+    0,
+    _getGlobalCurrentTaskMeta(0)?.taskID,
+    )?.task;
+    
+    if (!parentTask) {
+      createTask();
+      break taskCreation;
+    }
+    
+    createTask();
+    
+    if (hostProvided) {
+      subtask = parentTask.getLatestSubtask();
+      if (!subtask) {
+        throw new Error(`Missing subtask (in parent task [${parentTask.id()}]) for host import, has the import been lowered? (ensure asyncImports are set properly)`);
+      }
+      task.setParentSubtask(subtask);
+    }
+  }
+  
+  const started = task.enterSync();
+  
+  let ret;
+  try {
+    ret = { tag: 'ok', val: _withGlobalCurrentTaskMeta({
+      componentIdx: task.componentIdx(),
+      taskID: task.id(),
+      fn: () => hostInstantiateWithImports(BigInt.asUintN(64, BigInt(arg0)), result0),
+    })
+  };
+} catch (e) {
+  ret = { tag: 'err', val: getErrorPayload(e) };
+}
+
+var variant3 = ret;
+switch (variant3.tag) {
+  case 'ok': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 0, true);
+    dataView(memory0).setBigInt64(arg3 + 8, toUint64(e), true);
+    
+    break;
+  }
+  case 'err': {
+    const e = variant3.val;
+    dataView(memory0).setInt8(arg3 + 0, 1, true);
+    var {tag: v1_0, message: v1_1, trapSubtag: v1_2 } = e;
+    dataView(memory0).setInt32(arg3 + 8, toUint32(v1_0), true);
+    
+    var encodeRes = _utf8AllocateAndEncode(v1_1, realloc0, memory0);
+    var ptr2= encodeRes.ptr;
+    var len2 = encodeRes.len;
+    
+    dataView(memory0).setUint32(arg3 + 16, len2, true);
+    dataView(memory0).setUint32(arg3 + 12, ptr2, true);
+    dataView(memory0).setInt32(arg3 + 20, toUint32(v1_2), true);
+    
+    break;
+  }
+  default: {
+    _debugLog("ERROR: invalid value (expected result as object with 'tag' member)", { value: variant3, valueType: typeof variant3});
+    throw new TypeError('invalid variant specified for result');
+  }
+}
+_debugLog('[iface="wasmos:host/transport@0.1.0", function="host-instantiate-with-imports"][Instruction::Return]', {
+  funcName: 'host-instantiate-with-imports',
+  paramCount: 0,
+  async: false,
+  postReturn: false
+});
+task.resolve([ret]);
+task.exit();
+}
+_trampoline13.fnName = 'wasmos:host/transport@0.1.0#hostInstantiateWithImports';
 
 const _trampoline14 = function(arg0, arg1, arg2, arg3) {
   var ptr0 = arg1;
@@ -4894,14 +4894,14 @@ let postReturn1Async;
 let postReturn2;
 let postReturn2Async;
 
-const handleTable1 = [T_FLAG, 0];
-handleTable1._createdReps = new Set();
-const finalizationRegistry1 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable1, handle);
+const handleTable0 = [T_FLAG, 0];
+handleTable0._createdReps = new Set();
+const finalizationRegistry0 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable0, handle);
   exports0['11'](rep);
 });
 
-HANDLE_TABLES[1] = handleTable1;
+HANDLE_TABLES[0] = handleTable0;
 let embedderApi010ConstructorHostProvider;
 
 class HostProvider{
@@ -4962,13 +4962,13 @@ class HostProvider{
     var handle2 = ret;
     var rsc1 = new.target === HostProvider ? this : Object.create(HostProvider.prototype);
     Object.defineProperty(rsc1, symbolRscHandle, { writable: true, value: handle2});
-    finalizationRegistry1.register(rsc1, handle2, rsc1);
+    finalizationRegistry0.register(rsc1, handle2, rsc1);
     Object.defineProperty(rsc1, symbolDispose, { writable: true, value: function () {
-      finalizationRegistry1.unregister(rsc1);
-      rscTableRemove(handleTable1, handle2);
+      finalizationRegistry0.unregister(rsc1);
+      rscTableRemove(handleTable0, handle2);
       rsc1[symbolDispose] = emptyFunc;
       rsc1[symbolRscHandle] = undefined;
-      exports0['11'](handleTable1[(handle2 << 1) + 1] & ~T_FLAG);
+      exports0['11'](handleTable0[(handle2 << 1) + 1] & ~T_FLAG);
     }});
     _debugLog('[iface="wasmos:host/embedder-api@0.1.0", function="[constructor]host-provider"][Instruction::Return]', {
       funcName: '[constructor]host-provider',
@@ -4982,14 +4982,14 @@ class HostProvider{
   }
 }
 
-const handleTable0 = [T_FLAG, 0];
-handleTable0._createdReps = new Set();
-const finalizationRegistry0 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable0, handle);
+const handleTable1 = [T_FLAG, 0];
+handleTable1._createdReps = new Set();
+const finalizationRegistry1 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable1, handle);
   exports0['12'](rep);
 });
 
-HANDLE_TABLES[0] = handleTable0;
+HANDLE_TABLES[1] = handleTable1;
 let embedderApi010StaticRuntimeInstanceInstantiate;
 
 class RuntimeInstance{
@@ -5036,10 +5036,10 @@ RuntimeInstance.instantiate = function instantiate(arg0, arg1) {
     dataView(memory0).setUint32(base + 0, ptr2, true);
     
     var handle4 = v1_1[symbolRscHandle];
-    if (!handle4 || (handleTable1[(handle4 << 1) + 1] & T_FLAG) === 0) {
+    if (!handle4 || (handleTable0[(handle4 << 1) + 1] & T_FLAG) === 0) {
       throw new TypeError('Resource error: Not a valid \"HostProvider\" resource.');
     }
-    var handle3 = handleTable1[(handle4 << 1) + 1] & ~T_FLAG;
+    var handle3 = handleTable0[(handle4 << 1) + 1] & ~T_FLAG;
     
     dataView(memory0).setInt32(base + 8, handle3, true);
   }
@@ -5097,13 +5097,13 @@ RuntimeInstance.instantiate = function instantiate(arg0, arg1) {
       var handle7 = dataView(memory0).getInt32(ret + 4, true);
       var rsc6 = new.target === RuntimeInstance ? this : Object.create(RuntimeInstance.prototype);
       Object.defineProperty(rsc6, symbolRscHandle, { writable: true, value: handle7});
-      finalizationRegistry0.register(rsc6, handle7, rsc6);
+      finalizationRegistry1.register(rsc6, handle7, rsc6);
       Object.defineProperty(rsc6, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry0.unregister(rsc6);
-        rscTableRemove(handleTable0, handle7);
+        finalizationRegistry1.unregister(rsc6);
+        rscTableRemove(handleTable1, handle7);
         rsc6[symbolDispose] = emptyFunc;
         rsc6[symbolRscHandle] = undefined;
-        exports0['12'](handleTable0[(handle7 << 1) + 1] & ~T_FLAG);
+        exports0['12'](handleTable1[(handle7 << 1) + 1] & ~T_FLAG);
       }});
       variant10= {
         tag: 'ok',
@@ -5190,10 +5190,10 @@ let embedderApi010MethodRuntimeInstanceCallExport;
 RuntimeInstance.prototype.callExport = function callExport(arg1, arg2) {
   
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable0[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable1[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid \"RuntimeInstance\" resource.');
   }
-  var handle0 = handleTable0[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable1[(handle1 << 1) + 1] & ~T_FLAG;
   
   
   var encodeRes = _utf8AllocateAndEncode(arg1, realloc0, memory0);
@@ -5361,10 +5361,10 @@ let embedderApi010MethodRuntimeInstanceIntrospect;
 RuntimeInstance.prototype.introspect = function introspect() {
   
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable0[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable1[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid \"RuntimeInstance\" resource.');
   }
-  var handle0 = handleTable0[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable1[(handle1 << 1) + 1] & ~T_FLAG;
   
   _debugLog('[iface="wasmos:host/embedder-api@0.1.0", function="[method]runtime-instance.introspect"][Instruction::CallWasm] enter', {
     funcName: '[method]runtime-instance.introspect',
@@ -5439,10 +5439,10 @@ let embedderApi010MethodRuntimeInstanceVerifyWorld;
 RuntimeInstance.prototype.verifyWorld = function verifyWorld(arg1) {
   
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable0[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable1[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid \"RuntimeInstance\" resource.');
   }
-  var handle0 = handleTable0[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable1[(handle1 << 1) + 1] & ~T_FLAG;
   
   
   var encodeRes = _utf8AllocateAndEncode(arg1, realloc0, memory0);
@@ -5580,13 +5580,15 @@ RuntimeInstance.prototype.verifyWorld = function verifyWorld(arg1) {
   return retCopy.val;
   
 };
-let trampoline0 = _trampoline0.manuallyAsync ? new WebAssembly.Suspending(_lowerImportBackwardsCompat.bind(
+const trampoline0 = rscTableCreateOwn.bind(null, handleTable0);
+const trampoline1 = rscTableCreateOwn.bind(null, handleTable1);
+let trampoline2 = _trampoline2.manuallyAsync ? new WebAssembly.Suspending(_lowerImportBackwardsCompat.bind(
 null,
 {
-  trampolineIdx: 0,
+  trampolineIdx: 2,
   componentIdx: 0,
   isAsync: false,
-  isManualAsync: _trampoline0.manuallyAsync,
+  isManualAsync: _trampoline2.manuallyAsync,
   paramLiftFns: [_liftFlatU64],
   resultLowerFns: [_lowerFlatU32],
   hasResultPointer: false,
@@ -5598,15 +5600,15 @@ null,
   stringEncoding: 'utf8',
   getMemoryFn: () => null,
   getReallocFn: undefined,
-  importFn: _trampoline0,
+  importFn: _trampoline2,
 },
 )) : _lowerImportBackwardsCompat.bind(
 null,
 {
-  trampolineIdx: 0,
+  trampolineIdx: 2,
   componentIdx: 0,
   isAsync: false,
-  isManualAsync: _trampoline0.manuallyAsync,
+  isManualAsync: _trampoline2.manuallyAsync,
   paramLiftFns: [_liftFlatU64],
   resultLowerFns: [_lowerFlatU32],
   hasResultPointer: false,
@@ -5618,20 +5620,18 @@ null,
   stringEncoding: 'utf8',
   getMemoryFn: () => null,
   getReallocFn: undefined,
-  importFn: _trampoline0,
+  importFn: _trampoline2,
 },
 );
-const trampoline1 = rscTableCreateOwn.bind(null, handleTable0);
-const trampoline2 = rscTableCreateOwn.bind(null, handleTable1);
 function trampoline3(handle) {
-  const handleEntry = rscTableRemove(handleTable1, handle);
+  const handleEntry = rscTableRemove(handleTable0, handle);
   if (handleEntry.own) {
     
     exports0['11'](handleEntry.rep);
   }
 }
 function trampoline4(handle) {
-  const handleEntry = rscTableRemove(handleTable0, handle);
+  const handleEntry = rscTableRemove(handleTable1, handle);
   if (handleEntry.own) {
     
     exports0['12'](handleEntry.rep);
@@ -5644,7 +5644,12 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline5.manuallyAsync,
-  paramLiftFns: [_liftFlatU64],
+  paramLiftFns: [_liftFlatList({
+    elemLiftFn: _liftFlatU8,
+    elemAlign32: 1,
+    elemSize32: 1,
+    typedArray: Uint8Array,
+  })],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
@@ -5675,7 +5680,12 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline5.manuallyAsync,
-  paramLiftFns: [_liftFlatU64],
+  paramLiftFns: [_liftFlatList({
+    elemLiftFn: _liftFlatU8,
+    elemAlign32: 1,
+    elemSize32: 1,
+    typedArray: Uint8Array,
+  })],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
@@ -5707,12 +5717,7 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline6.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatList({
-    elemLiftFn: _liftFlatU8,
-    elemAlign32: 1,
-    elemSize32: 1,
-    typedArray: Uint8Array,
-  })],
+  paramLiftFns: [_liftFlatU64],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
@@ -5743,12 +5748,7 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline6.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatList({
-    elemLiftFn: _liftFlatU8,
-    elemAlign32: 1,
-    elemSize32: 1,
-    typedArray: Uint8Array,
-  })],
+  paramLiftFns: [_liftFlatU64],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
@@ -5780,16 +5780,15 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline7.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatList({
-    elemLiftFn: _liftFlatU8,
-    elemAlign32: 1,
-    elemSize32: 1,
-    typedArray: Uint8Array,
-  })],
+  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatU64],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
-    [ 'ok', null, 20, 4, 4 ],
+    [ 'ok', _lowerFlatList({
+      elemLowerFn: _lowerFlatU8,
+      elemSize32: 1,
+      elemAlign32: 1,
+    }), 20, 4, 4 ],
     [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 20, 4, 4 ],
     ],
     variantSize32: 20,
@@ -5816,16 +5815,15 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline7.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatList({
-    elemLiftFn: _liftFlatU8,
-    elemAlign32: 1,
-    elemSize32: 1,
-    typedArray: Uint8Array,
-  })],
+  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatU64],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
-    [ 'ok', null, 20, 4, 4 ],
+    [ 'ok', _lowerFlatList({
+      elemLowerFn: _lowerFlatU8,
+      elemSize32: 1,
+      elemAlign32: 1,
+    }), 20, 4, 4 ],
     [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 20, 4, 4 ],
     ],
     variantSize32: 20,
@@ -5853,12 +5851,24 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline8.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatU32],
-  resultLowerFns: [_lowerFlatList({
-    elemLowerFn: _lowerFlatU8,
-    elemSize32: 1,
+  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatList({
+    elemLiftFn: _liftFlatU8,
     elemAlign32: 1,
+    elemSize32: 1,
+    typedArray: Uint8Array,
   })],
+  resultLowerFns: [
+  _lowerFlatResult({
+    caseMetas: [
+    [ 'ok', null, 20, 4, 4 ],
+    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 20, 4, 4 ],
+    ],
+    variantSize32: 20,
+    variantAlign32: 4,
+    variantPayloadOffset32: 4,
+    variantFlatCount: 5,
+  })
+  ],
   hasResultPointer: true,
   funcTypeIsAsync: false,
   getCallbackFn: () => null,
@@ -5877,12 +5887,24 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline8.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatU32],
-  resultLowerFns: [_lowerFlatList({
-    elemLowerFn: _lowerFlatU8,
-    elemSize32: 1,
+  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatList({
+    elemLiftFn: _liftFlatU8,
     elemAlign32: 1,
+    elemSize32: 1,
+    typedArray: Uint8Array,
   })],
+  resultLowerFns: [
+  _lowerFlatResult({
+    caseMetas: [
+    [ 'ok', null, 20, 4, 4 ],
+    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 20, 4, 4 ],
+    ],
+    variantSize32: 20,
+    variantAlign32: 4,
+    variantPayloadOffset32: 4,
+    variantFlatCount: 5,
+  })
+  ],
   hasResultPointer: true,
   funcTypeIsAsync: false,
   getCallbackFn: () => null,
@@ -5975,19 +5997,12 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline10.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatStringAny],
-  resultLowerFns: [
-  _lowerFlatResult({
-    caseMetas: [
-    [ 'ok', _lowerFlatU64, 24, 8, 8 ],
-    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 24, 8, 8 ],
-    ],
-    variantSize32: 24,
-    variantAlign32: 8,
-    variantPayloadOffset32: 8,
-    variantFlatCount: 5,
-  })
-  ],
+  paramLiftFns: [_liftFlatU64,_liftFlatU32],
+  resultLowerFns: [_lowerFlatList({
+    elemLowerFn: _lowerFlatU8,
+    elemSize32: 1,
+    elemAlign32: 1,
+  })],
   hasResultPointer: true,
   funcTypeIsAsync: false,
   getCallbackFn: () => null,
@@ -6006,19 +6021,12 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline10.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatStringAny],
-  resultLowerFns: [
-  _lowerFlatResult({
-    caseMetas: [
-    [ 'ok', _lowerFlatU64, 24, 8, 8 ],
-    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 24, 8, 8 ],
-    ],
-    variantSize32: 24,
-    variantAlign32: 8,
-    variantPayloadOffset32: 8,
-    variantFlatCount: 5,
-  })
-  ],
+  paramLiftFns: [_liftFlatU64,_liftFlatU32],
+  resultLowerFns: [_lowerFlatList({
+    elemLowerFn: _lowerFlatU8,
+    elemSize32: 1,
+    elemAlign32: 1,
+  })],
   hasResultPointer: true,
   funcTypeIsAsync: false,
   getCallbackFn: () => null,
@@ -6101,12 +6109,7 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline12.manuallyAsync,
-  paramLiftFns: [_liftFlatList({
-    elemLiftFn: _liftFlatU8,
-    elemAlign32: 1,
-    elemSize32: 1,
-    typedArray: Uint8Array,
-  })],
+  paramLiftFns: [_liftFlatU64,_liftFlatStringAny],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
@@ -6137,12 +6140,7 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline12.manuallyAsync,
-  paramLiftFns: [_liftFlatList({
-    elemLiftFn: _liftFlatU8,
-    elemAlign32: 1,
-    elemSize32: 1,
-    typedArray: Uint8Array,
-  })],
+  paramLiftFns: [_liftFlatU64,_liftFlatStringAny],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
@@ -6174,20 +6172,21 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline13.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatU64],
+  paramLiftFns: [_liftFlatU64,_liftFlatList({
+    elemLiftFn: _liftFlatU8,
+    elemAlign32: 1,
+    elemSize32: 1,
+    typedArray: Uint8Array,
+  })],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
-    [ 'ok', _lowerFlatList({
-      elemLowerFn: _lowerFlatU8,
-      elemSize32: 1,
-      elemAlign32: 1,
-    }), 20, 4, 4 ],
-    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 20, 4, 4 ],
+    [ 'ok', _lowerFlatU64, 24, 8, 8 ],
+    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 24, 8, 8 ],
     ],
-    variantSize32: 20,
-    variantAlign32: 4,
-    variantPayloadOffset32: 4,
+    variantSize32: 24,
+    variantAlign32: 8,
+    variantPayloadOffset32: 8,
     variantFlatCount: 5,
   })
   ],
@@ -6209,20 +6208,21 @@ null,
   componentIdx: 0,
   isAsync: false,
   isManualAsync: _trampoline13.manuallyAsync,
-  paramLiftFns: [_liftFlatU64,_liftFlatU64,_liftFlatU64],
+  paramLiftFns: [_liftFlatU64,_liftFlatList({
+    elemLiftFn: _liftFlatU8,
+    elemAlign32: 1,
+    elemSize32: 1,
+    typedArray: Uint8Array,
+  })],
   resultLowerFns: [
   _lowerFlatResult({
     caseMetas: [
-    [ 'ok', _lowerFlatList({
-      elemLowerFn: _lowerFlatU8,
-      elemSize32: 1,
-      elemAlign32: 1,
-    }), 20, 4, 4 ],
-    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 20, 4, 4 ],
+    [ 'ok', _lowerFlatU64, 24, 8, 8 ],
+    [ 'err', _lowerFlatRecord({ fieldMetas: [['tag', _lowerFlatU32, 4, 4 ],['message', _lowerFlatStringAny, 8, 4 ],['trapSubtag', _lowerFlatU32, 4, 4 ],], size32: 16, align32: 4 }), 24, 8, 8 ],
     ],
-    variantSize32: 20,
-    variantAlign32: 4,
-    variantPayloadOffset32: 4,
+    variantSize32: 24,
+    variantAlign32: 8,
+    variantPayloadOffset32: 8,
     variantFlatCount: 5,
   })
   ],
@@ -6404,14 +6404,14 @@ null,
 const $init = (() => {
   let gen = (function* _initGenerator () {
     const module0 = fetchCompile(new URL('./wasmcm_runtime_guest.component.core.wasm', import.meta.url));
-    const module1 = base64Compile('AGFzbQEAAAABNAhgAn5/AGAEfn9/fwBgBX5+f39/AGADfn9/AGADf39/AGAEfn5+fwBgBX9/f39/AGABfwADDg0AAQIDAQEBBAUBBgcHBAUBcAENDQdDDgEwAAABMQABATIAAgEzAAMBNAAEATUABQE2AAYBNwAHATgACAE5AAkCMTAACgIxMQALAjEyAAwIJGltcG9ydHMBAArBAQ0LACAAIAFBABEAAAsPACAAIAEgAiADQQERAQALEQAgACABIAIgAyAEQQIRAgALDQAgACABIAJBAxEDAAsPACAAIAEgAiADQQQRAQALDwAgACABIAIgA0EFEQEACw8AIAAgASACIANBBhEBAAsNACAAIAEgAkEHEQQACw8AIAAgASACIANBCBEFAAsPACAAIAEgAiADQQkRAQALEQAgACABIAIgAyAEQQoRBgALCQAgAEELEQcACwkAIABBDBEHAAsALwlwcm9kdWNlcnMBDHByb2Nlc3NlZC1ieQENd2l0LWNvbXBvbmVudAcwLjI1Mi4w');
-    const module2 = base64Compile('AGFzbQEAAAABNAhgAn5/AGAEfn9/fwBgBX5+f39/AGADfn9/AGADf39/AGAEfn5+fwBgBX9/f39/AGABfwACVA4AATAAAAABMQABAAEyAAIAATMAAwABNAABAAE1AAEAATYAAQABNwAEAAE4AAUAATkAAQACMTAABgACMTEABwACMTIABwAIJGltcG9ydHMBcAENDQkTAQBBAAsNAAECAwQFBgcICQoLDAAvCXByb2R1Y2VycwEMcHJvY2Vzc2VkLWJ5AQ13aXQtY29tcG9uZW50BzAuMjUyLjA');
+    const module1 = base64Compile('AGFzbQEAAAABNAhgA39/fwBgAn5/AGAEfn5+fwBgBX5+f39/AGAEfn9/fwBgA35/fwBgBX9/f39/AGABfwADDg0AAQIDBAUEBAQEBgcHBAUBcAENDQdDDgEwAAABMQABATIAAgEzAAMBNAAEATUABQE2AAYBNwAHATgACAE5AAkCMTAACgIxMQALAjEyAAwIJGltcG9ydHMBAArBAQ0NACAAIAEgAkEAEQAACwsAIAAgAUEBEQEACw8AIAAgASACIANBAhECAAsRACAAIAEgAiADIARBAxEDAAsPACAAIAEgAiADQQQRBAALDQAgACABIAJBBREFAAsPACAAIAEgAiADQQYRBAALDwAgACABIAIgA0EHEQQACw8AIAAgASACIANBCBEEAAsPACAAIAEgAiADQQkRBAALEQAgACABIAIgAyAEQQoRBgALCQAgAEELEQcACwkAIABBDBEHAAsALwlwcm9kdWNlcnMBDHByb2Nlc3NlZC1ieQENd2l0LWNvbXBvbmVudAcwLjI1Mi4w');
+    const module2 = base64Compile('AGFzbQEAAAABNAhgA39/fwBgAn5/AGAEfn5+fwBgBX5+f39/AGAEfn9/fwBgA35/fwBgBX9/f39/AGABfwACVA4AATAAAAABMQABAAEyAAIAATMAAwABNAAEAAE1AAUAATYABAABNwAEAAE4AAQAATkABAACMTAABgACMTEABwACMTIABwAIJGltcG9ydHMBcAENDQkTAQBBAAsNAAECAwQFBgcICQoLDAAvCXByb2R1Y2VycwEMcHJvY2Vzc2VkLWJ5AQ13aXQtY29tcG9uZW50BzAuMjUyLjA');
     ({ exports: exports0 } = yield instantiateCore(yield module1));
     ({ exports: exports1 } = yield instantiateCore(yield module0, {
       '[export]wasmos:host/embedder-api@0.1.0': {
         '[resource-drop]host-provider': trampoline3,
         '[resource-drop]runtime-instance': trampoline4,
-        '[resource-new]host-provider': trampoline2,
+        '[resource-new]host-provider': trampoline0,
         '[resource-new]runtime-instance': trampoline1,
       },
       'wasmos:host/embedder-callbacks@0.1.0': {
@@ -6419,25 +6419,25 @@ const $init = (() => {
       },
       'wasmos:host/transport@0.1.0': {
         'host-call': exports0['9'],
-        'host-compile': exports0['7'],
+        'host-compile': exports0['0'],
         'host-create-host-func': exports0['4'],
-        'host-instance-export-func': exports0['5'],
-        'host-instance-export-memory': exports0['6'],
-        'host-instantiate': exports0['0'],
-        'host-instantiate-with-imports': exports0['1'],
-        'host-memory-read': exports0['8'],
-        'host-memory-write': exports0['2'],
-        'host-module-import-at': exports0['3'],
-        'host-module-imports-count': trampoline0,
+        'host-instance-export-func': exports0['6'],
+        'host-instance-export-memory': exports0['7'],
+        'host-instantiate': exports0['1'],
+        'host-instantiate-with-imports': exports0['8'],
+        'host-memory-read': exports0['2'],
+        'host-memory-write': exports0['3'],
+        'host-module-import-at': exports0['5'],
+        'host-module-imports-count': trampoline2,
       },
     }));
     memory0 = exports1.memory;
-    realloc0 = exports1.cabi_realloc;
+    realloc0 = exports1.cabi_realloc_wit_bindgen_0_36_0;
     
     try {
-      realloc0Async = WebAssembly.promising(exports1.cabi_realloc);
+      realloc0Async = WebAssembly.promising(exports1.cabi_realloc_wit_bindgen_0_36_0);
     } catch(err) {
-      realloc0Async = exports1.cabi_realloc;
+      realloc0Async = exports1.cabi_realloc_wit_bindgen_0_36_0;
     }
     
     ({ exports: exports2 } = yield instantiateCore(yield module2, {
