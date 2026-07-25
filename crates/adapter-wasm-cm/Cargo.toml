@@ -29,6 +29,8 @@ name = "adapter-wasm-cm"
 requires = [
     "wasm:mvp",
     "wasmos:runtime/core",
+    "wasmos:host/http",
+    "wasmos:host/timers",
 ]
 enhanced-by = [
     "component-model:resources",
@@ -37,6 +39,8 @@ enhanced-by = [
 provides = [
     "wasmos:runtime/component-model",
     "wasmos:runtime/info",
+    "wasmos:runtime/http",
+    "wasmos:runtime/timers",
 ]
 priority = 50
 
@@ -48,5 +52,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
+"wasmos:host" = { path = "wit/deps/wasmos-host" }
 "tegmentum:common" = { path = "wit/deps/tegmentum-common" }
 "wasmcm:host" = { path = "wit/deps/wasmcm-host" }

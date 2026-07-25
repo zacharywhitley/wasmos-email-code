@@ -3,7 +3,9 @@
   "name": "adapter-wasm-cm",
   "requires": [
     "wasm:mvp",
-    "wasmos:runtime/core"
+    "wasmos:runtime/core",
+    "wasmos:host/http",
+    "wasmos:host/timers"
   ],
   "enhanced-by": [
     "component-model:resources",
@@ -11,7 +13,9 @@
   ],
   "provides": [
     "wasmos:runtime/component-model",
-    "wasmos:runtime/info"
+    "wasmos:runtime/info",
+    "wasmos:runtime/http",
+    "wasmos:runtime/timers"
   ],
   "priority": 50
 }

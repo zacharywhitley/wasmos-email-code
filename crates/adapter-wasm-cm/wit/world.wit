@@ -13,8 +13,16 @@ world adapter {
     import wasmos:runtime/core@0.2.0;
     import wasmcm:host/component-runtime@0.1.0;
 
+    // ADR-0004 Layer 1 — uniform per-host primitives for capability
+    // semantics implemented in this adapter (Layer 2). Every wasm-cm
+    // host provides `wasmos:host/*`; adapter-wasm-cm's `HttpGuest` and
+    // `TimersGuest` impls call through them.
+    import wasmos:host/http@0.1.0;
+    import wasmos:host/timers@0.1.0;
+
     // === Provided to the portable control plane above us ===
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/info@0.2.0;
     export wasmos:runtime/timers@0.2.0;
+    export wasmos:runtime/http@0.2.0;
 }

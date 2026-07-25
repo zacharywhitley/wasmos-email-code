@@ -41,11 +41,16 @@ use bindings::exports::wasmos::runtime::component_model::{
     self as export_component_model, Capability as PortableCapability, ComponentBorrow, Error,
     Guest as ComponentModelGuest, GuestComponent, GuestInstance, Value as PortableValue,
 };
+use bindings::exports::wasmos::runtime::http::{
+    Guest as HttpGuest, Request as ExportedRequest, Response as ExportedResponse,
+};
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::tegmentum::common::errors::ErrorCategory;
 use bindings::wasmcm::host::component_runtime as cr;
 use bindings::wasmcm::host::core_engine as ce;
+use bindings::wasmos::host::http as host_http;
+use bindings::wasmos::host::timers as host_timers;
 use bindings::wasmos::runtime::core::Runtime as PortableRuntime;
 
 pub(crate) fn err(category: ErrorCategory, message: impl Into<String>) -> Error {
@@ -182,16 +187,86 @@ impl InfoGuest for Adapter {
     }
 }
 
-// wasmos:runtime/timers stub. adapter-wasm-cm has no time source of its own —
-// it delegates through wasmcm:host/component-runtime, which doesn't expose
-// sleep. If a caller needs timing, compose adapter-wasm-cm with an adapter
-// that provides real timers.
+// --------------------------------------------------------------------
+// ADR-0004 Layer 2 — capability semantics live in adapter-wasm-cm.wasm.
+// Both `TimersGuest` and `HttpGuest` are the ONE wasm impl per capability
+// that every backend uses; they call through the uniform Layer-1
+// `wasmos:host/*` primitives that every wasm-cm host provides.
+// --------------------------------------------------------------------
+
+/// Default end-to-end HTTP timeout when the caller passes 0. Matches
+/// the ADR-0003 §MVP ceiling.
+const DEFAULT_HTTP_TIMEOUT_NANOS: u64 = 30_000_000_000;
+
+/// Body-size ceiling for both request and response in the buffered
+/// MVP. Streaming lifts this in the follow-up capability sibling
+/// (ADR-0003 §Streaming).
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+// wasmos:runtime/timers — thin translation into wasmos:host/timers.
+// The Error type on both sides is the same underlying
+// `tegmentum:common/errors::error` record (wit-bindgen aliases both
+// import-site and export-site `Error`s back to that single Rust type),
+// so no arm-mapping is needed.
 impl TimersGuest for Adapter {
-    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
-        Err(err(ErrorCategory::Unsupported, "wasmos:runtime/timers: adapter-wasm-cm has no time source; compose with an adapter that provides timers"))
+    fn wait_for_nanos(nanos: u64) -> Result<(), Error> {
+        host_timers::wait_for_nanos(nanos)
     }
-    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
-        Err(err(ErrorCategory::Unsupported, "wasmos:runtime/timers: adapter-wasm-cm has no time source; compose with an adapter that provides timers"))
+    fn wait_until_nanos(deadline_monotonic_ns: u64) -> Result<(), Error> {
+        host_timers::wait_until_nanos(deadline_monotonic_ns)
+    }
+}
+
+// wasmos:runtime/http — bindings-only translation over
+// wasmos:host/http::fetch. Bodies are buffered on both sides
+// (list<u8> at the WIT layer, not stream — the MVP is buffered per
+// ADR-0003 §Streaming). Enforces the 16 MiB body cap and substitutes
+// the 30s default timeout when the caller passes 0.
+impl HttpGuest for Adapter {
+    fn fetch(req: ExportedRequest) -> Result<ExportedResponse, Error> {
+        if req.body.len() > MAX_BODY_BYTES {
+            return Err(err(
+                ErrorCategory::InvalidArgument,
+                format!(
+                    "request body exceeds {} MiB cap (was {} bytes)",
+                    MAX_BODY_BYTES / (1024 * 1024),
+                    req.body.len()
+                ),
+            ));
+        }
+
+        let timeout_ns = if req.timeout_ns == 0 {
+            DEFAULT_HTTP_TIMEOUT_NANOS
+        } else {
+            req.timeout_ns
+        };
+
+        let host_req = host_http::Request {
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+            timeout_ns,
+        };
+
+        let host_resp = host_http::fetch(&host_req)?;
+
+        if host_resp.body.len() > MAX_BODY_BYTES {
+            return Err(err(
+                ErrorCategory::ResourceExhausted,
+                format!(
+                    "response body exceeds {} MiB cap (was {} bytes)",
+                    MAX_BODY_BYTES / (1024 * 1024),
+                    host_resp.body.len()
+                ),
+            ));
+        }
+
+        Ok(ExportedResponse {
+            status: host_resp.status,
+            headers: host_resp.headers,
+            body: host_resp.body,
+        })
     }
 }
 
