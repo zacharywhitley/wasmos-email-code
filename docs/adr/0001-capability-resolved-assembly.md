@@ -641,11 +641,10 @@ document.
 `tegmentum/feature-creature` (separate repo; previously
 `wasm-feature-detect`) is a portable Wasm feature detector that
 emits a stable JSON capability manifest with schema
-`wasm-feature-detect/capability-manifest/v1`. The schema URI keeps
-the old identifier because it is the on-the-wire contract every
-existing consumer matches on; a repo rename does not bump the
-schema — a semantic change to the manifest shape would, moving to
-`v2`. That JSON is a serialised subset of the `wasm:*` namespace
+`feature-creature/capability-manifest/v1` (bumped from the pre-
+rename `wasm-feature-detect/capability-manifest/v1` as part of
+the coordinated project rename — same shape, same fields, new
+URI). That JSON is a serialised subset of the `wasm:*` namespace
 of a Layer 1 CapabilitySet — the namespacing (bare names like
 `simd`, `gc`, `memory64`) needs a small ingest-side rewrite to
 `wasm:*` before it feeds Layer 2.
