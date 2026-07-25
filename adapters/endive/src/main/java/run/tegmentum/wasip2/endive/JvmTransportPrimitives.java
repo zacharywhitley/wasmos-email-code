@@ -2,6 +2,15 @@ package run.tegmentum.wasip2.endive;
 
 import ai.tegmentum.wasmtime4j.component.ComponentVal;
 import ai.tegmentum.wasmtime4j.component.ComponentValFactory;
+import ai.tegmentum.wasmtime4j.wit.WitEnum;
+import ai.tegmentum.wasmtime4j.wit.WitList;
+import ai.tegmentum.wasmtime4j.wit.WitRecord;
+import ai.tegmentum.wasmtime4j.wit.WitResult;
+import ai.tegmentum.wasmtime4j.wit.WitString;
+import ai.tegmentum.wasmtime4j.wit.WitU64;
+import ai.tegmentum.wasmtime4j.wit.WitU8;
+import ai.tegmentum.wasmtime4j.wit.WitValue;
+import ai.tegmentum.webassembly4j.api.ComponentInstance;
 import ai.tegmentum.webassembly4j.api.DefaultLinkingContext;
 import ai.tegmentum.webassembly4j.api.WitHostFunction;
 import java.nio.ByteBuffer;
@@ -56,27 +65,52 @@ import run.tegmentum.wasmcm.endive.WasmcmEndiveAdapter;
  * remaining ~30 stay unbound (wit-bindgen never emits a matching import for a dead-code-stripped
  * WIT function, so wasmtime never asks for one).
  *
- * <h2>host-create-host-func caveat</h2>
+ * <h2>host-create-host-func re-entry (Task 64A / wasm-cm Task 61B)</h2>
  *
- * <p>{@link #hostCreateHostFunc} is the one primitive that cannot be implemented purely on the JVM
- * side of the WIT-native lane. In the raw-extern lane the trampoline that host-create-host-func
- * mints calls back into the guest's core-Wasm export {@code wasmcm_dispatch_host_func}, whose sole
- * job is to look up the callback registered under the opaque {@code callback-id} and re-enter the
- * guest closure that ultimately fires {@code embedder-callbacks.host-call(provider, funcIdx,
- * args)}. The componentized guest blob still ships that dispatch in its inner core module (visible
- * via {@code wasm-tools print}), but no path exists through {@code wasmtime4j-provider}'s {@code
- * ComponentInstance} API to reach a core-module export of the wrapped inner module. The trampoline
- * this class synthesises therefore surfaces a clean {@link Error.Kind#UNSUPPORTED_FEATURE} at
- * invocation time, naming the gap; the sandwich flow reaches this primitive (canon-lower ⇒
- * HostCallback synthesis in {@code wasmcm-runtime::synthesize_canon_lower_func}) so the sandwich
- * test remains blocked until the componentized runtime-guest either promotes {@code
- * wasmcm_dispatch_host_func} to a WIT-level export or the dispatch is refactored to route directly
- * through {@code embedder-callbacks.host-call} (retiring the trampoline chain entirely).
+ * <p>{@link #hostCreateHostFunc} mints a synthetic {@link ExportFunction} trampoline whose body
+ * routes back into the componentized runtime-guest through the WIT-level export {@code
+ * wasmos:host/embedder-api@0.1.0#dispatch-host-callback} — the wire wasm-cm Task 61B added (commit
+ * {@code ffc8b9c}) as the WIT-native counterpart to the raw-extern lane's inner-core-module {@code
+ * wasmcm_dispatch_host_func} export. Sibling to what {@code
+ * WasmcmRuntimeGuestLoader#buildHostFuncTrampoline} does on the raw-extern lane, except the
+ * trampoline body invokes {@link ComponentInstance#invokeWit} against the cached componentized
+ * runtime-guest instance (set via {@link #attachRuntimeGuest}) instead of writing bytes into shared
+ * guest linear memory.
+ *
+ * <p>Wire parity: the {@code args-frame} / {@code result-frame} value-frame layout ({@code u32
+ * count | { u32 tag, u32 pad, u64 lo, u64 hi } * count}, 24-byte stride) is identical to the
+ * raw-extern lane so the two wires share the same {@code host_func_registry} singleton on the guest
+ * side and observably interchange for embedders that interleave them. See {@code
+ * wasmcm-runtime-guest::wit_bindings::dispatch_host_callback} for the guest-side codec.
+ *
+ * <p>The caller MUST invoke {@link #attachRuntimeGuest} after {@code component.instantiate(...)}
+ * returns the runtime-guest {@link ComponentInstance} and before dispatching any workload that
+ * flows through {@code host-create-host-func}; the trampoline traps at invocation time with a
+ * diagnostic if the runtime-guest reference is still {@code null} (typical embedder mistake:
+ * calling into a sandwich workload before the WIT-native wire is fully attached).
+ *
+ * <p><b>Known wasmtime4j re-entry gap</b> — with {@code wasmtime4j-provider 47.0.2-1.5.1} the
+ * trampoline's inner {@link ComponentInstance#invokeWit} deadlocks when it fires from within an
+ * enclosing {@link WitHostFunction} body (the enclosing {@code nativeInvokeResourceMethod} still
+ * owns the wasmtime {@code Store}; the JNI layer does not permit re-acquiring it on the same
+ * thread). This is the reason {@link WasmtimeCmEmbedderRuntime#WIT_NATIVE_WIRE_READY} is still
+ * {@code false}: the wire is complete on the guest side (Task 61B) and on the JVM side (this Task
+ * 64A landing), but the embedder JNI layer needs re-entrant store dispatch before the JVM
+ * WIT-native sandwich turns green. Callers that hit the deadlock should stay on the raw-extern lane
+ * ({@code WasmosEmbedderConnector.open}).
  */
 public final class JvmTransportPrimitives {
 
   /** Fully-qualified WIT interface id — used to build the per-function import paths. */
   public static final String WIT_INTERFACE = "wasmos:host/transport@0.1.0";
+
+  /**
+   * WIT export path for the componentized runtime-guest's re-entry channel for host-func
+   * trampolines. Mirrors the raw-extern lane's inner-core-module {@code wasmcm_dispatch_host_func}
+   * export; shape parity is guaranteed by wasm-cm Task 61B (commit {@code ffc8b9c}).
+   */
+  public static final String WIT_DISPATCH_HOST_CALLBACK =
+      "wasmos:host/embedder-api@0.1.0#dispatch-host-callback";
 
   // ---------------------------------------------------------------------------
   // Wire constants — MUST match wasmcm_runtime_guest::host_imports::HOST_* /
@@ -123,6 +157,18 @@ public final class JvmTransportPrimitives {
   private final Map<Long, FuncHandle> funcsByRaw = new HashMap<>();
   private final Map<Long, MemoryHandle> memoriesByRaw = new HashMap<>();
 
+  /**
+   * Componentized runtime-guest {@link ComponentInstance} attached post-instantiation. Load-bearing
+   * for {@link #hostCreateHostFunc}'s trampoline body — see {@link #attachRuntimeGuest}. Nullable;
+   * the trampoline traps with a clean diagnostic if the caller forgot to attach.
+   *
+   * <p>Volatile so the trampoline sees the reference the moment {@link #attachRuntimeGuest}
+   * publishes it, even under embedders that dispatch imports on a worker thread. In practice
+   * wasmtime4j is single-threaded per store and the sandwich test drives everything on the test
+   * thread; the qualifier is defensive.
+   */
+  private volatile ComponentInstance runtimeGuest;
+
   public JvmTransportPrimitives(WasmcmEndiveAdapter adapter) {
     this.adapter = Objects.requireNonNull(adapter, "adapter");
   }
@@ -135,6 +181,24 @@ public final class JvmTransportPrimitives {
   /** Access the backing adapter — useful for host-side introspection in tests. */
   public HostEngine adapter() {
     return adapter;
+  }
+
+  /**
+   * Attach the componentized runtime-guest {@link ComponentInstance} that owns the WIT {@code
+   * dispatch-host-callback} export. Load-bearing for {@link #hostCreateHostFunc}'s trampoline body:
+   * without an attached instance the trampoline traps with a diagnostic naming the missing wire.
+   *
+   * <p>Call this after {@code component.instantiate(linkingContext)} returns and before dispatching
+   * any workload that flows through {@code host-create-host-func}. Idempotent replaces are
+   * permitted (the second attach wins) so callers driving multi-guest test rigs stay simple; the
+   * sandwich path attaches exactly once.
+   *
+   * @param runtimeGuest a live {@link ComponentInstance} of the componentized runtime-guest blob,
+   *     already wired against the embedder's {@code embedder-callbacks} imports plus this transport
+   *     instance's own {@code transport} imports.
+   */
+  public void attachRuntimeGuest(ComponentInstance runtimeGuest) {
+    this.runtimeGuest = Objects.requireNonNull(runtimeGuest, "runtimeGuest");
   }
 
   // ---------------------------------------------------------------------------
@@ -296,9 +360,10 @@ public final class JvmTransportPrimitives {
    * {@code host-create-host-func: func(callback-id: u64, ty: list<u8>) -> result<func-handle,
    * error>}
    *
-   * <p>See class-level javadoc for the componentized-blob gap: the synthesised trampoline surfaces
-   * a clean {@link Error.Kind#UNSUPPORTED_FEATURE} at invocation time because the WIT-native lane
-   * has no way to reach the guest's inner-module {@code wasmcm_dispatch_host_func} export.
+   * <p>Trampoline body routes back into the componentized runtime-guest through the WIT-level
+   * {@code dispatch-host-callback} export (see {@link #WIT_DISPATCH_HOST_CALLBACK}). The {@link
+   * ComponentInstance} the trampoline invokes must have been attached via {@link
+   * #attachRuntimeGuest}; without it the trampoline traps at invocation time.
    */
   Object[] hostCreateHostFunc(Object[] args) {
     long callbackId = ((ComponentVal) args[0]).asU64();
@@ -401,22 +466,277 @@ public final class JvmTransportPrimitives {
 
   private ExportFunction buildHostFuncTrampoline(long callbackId, FuncType type) {
     return (long... rawArgs) -> {
-      // See class-level javadoc — the WIT-native lane cannot re-enter the componentized
-      // runtime-guest through wasmcm_dispatch_host_func. Any invocation of this trampoline
-      // signals a genuine architectural gap; surface it as a trap rather than a silent 0.
-      throw new Error.Thrown(
-          Error.trap(
-              TrapCode.other(
-                  "host-create-host-func trampoline (callback-id="
-                      + Long.toUnsignedString(callbackId)
-                      + ") invoked on the WIT-native lane — the componentized "
-                      + "wasmcm_runtime_guest blob does not expose "
-                      + "`wasmcm_dispatch_host_func` at the WIT layer, so the trampoline "
-                      + "cannot re-enter the guest's callback registry. This blocks the "
-                      + "sandwich test's HostProvider callback wire. See "
-                      + "JvmTransportPrimitives.java's class javadoc for the "
-                      + "wasm-cm-side change needed to close this gap.")));
+      ComponentInstance rg = this.runtimeGuest;
+      if (rg == null) {
+        throw new Error.Thrown(
+            Error.trap(
+                TrapCode.other(
+                    "host-create-host-func trampoline (callback-id="
+                        + Long.toUnsignedString(callbackId)
+                        + ") invoked before JvmTransportPrimitives.attachRuntimeGuest — "
+                        + "the WIT-native lane needs the componentized runtime-guest "
+                        + "ComponentInstance attached post-instantiation so the trampoline "
+                        + "can route through wasmos:host/embedder-api@0.1.0"
+                        + "#dispatch-host-callback.")));
+      }
+      // Encode the flat rawArgs into a value-frame buffer laid out exactly like
+      // wasmcm_dispatch_host_func's args frame — u32 count | { u32 tag, u32 pad, u64 lo,
+      // u64 hi } * count, 24-byte stride. Sibling to WasmcmRuntimeGuestLoader's
+      // buildHostFuncTrampoline on the raw-extern lane so the two wires share the same
+      // host_func_registry singleton on the guest side.
+      byte[] argFrame = encodeArgsValueFrame(type, rawArgs);
+      Object rawResult;
+      try {
+        rawResult =
+            rg.invokeWit(
+                WIT_DISPATCH_HOST_CALLBACK, WitU64.of(callbackId), bytesToWitListU8(argFrame));
+      } catch (RuntimeException e) {
+        throw new Error.Thrown(
+            Error.trap(
+                TrapCode.other(
+                    "dispatch-host-callback invokeWit threw (callback-id="
+                        + Long.toUnsignedString(callbackId)
+                        + "): "
+                        + e.getMessage())));
+      }
+      if (!(rawResult instanceof WitResult)) {
+        throw new Error.Thrown(
+            Error.trap(
+                TrapCode.other(
+                    "dispatch-host-callback returned non-WitResult shape (callback-id="
+                        + Long.toUnsignedString(callbackId)
+                        + "): "
+                        + (rawResult == null ? "null" : rawResult.getClass().getName()))));
+      }
+      WitResult wr = (WitResult) rawResult;
+      if (wr.isErr()) {
+        throw new Error.Thrown(errorFromDispatchErr(callbackId, wr));
+      }
+      byte[] resultFrame = extractWitListU8Bytes(wr.getOk().orElse(null));
+      return unpackResultsValueFrame(type, resultFrame);
     };
+  }
+
+  /**
+   * Pack a flat {@code long[]} of Endive-conventioned raw args into the wasmcm value-frame wire.
+   * Layout matches {@code wasmcm_dispatch_host_func}: {@code u32 count | { u32 tag, u32 pad, u64
+   * lo, u64 hi } * count}. Flat slot allocation per {@link ValType} mirrors the raw-extern lane's
+   * {@code WasmcmRuntimeGuestLoader#buildHostFuncTrampoline} — one slot per param except {@link
+   * ValType#V128} which consumes two.
+   */
+  private static byte[] encodeArgsValueFrame(FuncType type, long[] rawArgs) {
+    int argCount = type.params().size();
+    ByteBuffer bb = ByteBuffer.allocate(4 + 24 * argCount).order(ByteOrder.LITTLE_ENDIAN);
+    bb.putInt(argCount);
+    int flatIdx = 0;
+    for (int i = 0; i < argCount; i++) {
+      ValType vt = type.params().get(i);
+      int tag = valTypeTag(vt);
+      long lo;
+      long hi = 0L;
+      switch (vt) {
+        case I32:
+          lo = ((long) (int) rawArgs[flatIdx++]) & 0xFFFFFFFFL;
+          break;
+        case I64:
+          lo = rawArgs[flatIdx++];
+          break;
+        case F32:
+          lo = ((long) (int) rawArgs[flatIdx++]) & 0xFFFFFFFFL;
+          break;
+        case F64:
+          lo = rawArgs[flatIdx++];
+          break;
+        case V128:
+          lo = rawArgs[flatIdx++];
+          hi = rawArgs[flatIdx++];
+          break;
+        case FUNCREF:
+        case EXTERNREF:
+          lo = rawArgs[flatIdx++];
+          break;
+        default:
+          throw new IllegalStateException(vt.name());
+      }
+      int base = 4 + i * 24;
+      bb.putInt(base, tag);
+      bb.putInt(base + 4, 0);
+      bb.putLong(base + 8, lo);
+      bb.putLong(base + 16, hi);
+    }
+    return bb.array();
+  }
+
+  /**
+   * Unpack a value-frame buffer emitted by {@code dispatch-host-callback}'s ok arm back into a flat
+   * {@code long[]} the Endive ExportFunction contract speaks. Symmetric to {@link
+   * #encodeArgsValueFrame} and mirrors {@code WasmcmRuntimeGuestLoader#unpackHostFuncResults} on
+   * the raw-extern lane.
+   */
+  private static long[] unpackResultsValueFrame(FuncType type, byte[] frame) {
+    int expected = type.results().size();
+    if (expected == 0 || frame == null || frame.length == 0) {
+      return new long[0];
+    }
+    if (frame.length < 4) {
+      throw new IllegalStateException("dispatch-host-callback result frame too short");
+    }
+    ByteBuffer bb = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
+    int count = bb.getInt(0);
+    if (count != expected) {
+      throw new IllegalStateException(
+          "dispatch-host-callback returned "
+              + count
+              + " results but signature declared "
+              + expected);
+    }
+    int flatWidth = 0;
+    for (ValType vt : type.results()) {
+      flatWidth += (vt == ValType.V128 ? 2 : 1);
+    }
+    long[] flat = new long[flatWidth];
+    int flatIdx = 0;
+    for (int i = 0; i < count; i++) {
+      int base = 4 + i * 24;
+      long lo = bb.getLong(base + 8);
+      long hi = bb.getLong(base + 16);
+      ValType vt = type.results().get(i);
+      switch (vt) {
+        case I32:
+        case F32:
+          flat[flatIdx++] = (int) lo;
+          break;
+        case I64:
+        case F64:
+        case FUNCREF:
+        case EXTERNREF:
+          flat[flatIdx++] = lo;
+          break;
+        case V128:
+          flat[flatIdx++] = lo;
+          flat[flatIdx++] = hi;
+          break;
+        default:
+          throw new IllegalStateException(vt.name());
+      }
+    }
+    return flat;
+  }
+
+  /**
+   * Materialise a {@code list<u8>} {@link WitList} from a byte buffer for the {@code args-frame}
+   * parameter of {@code dispatch-host-callback}. {@link WitList#of(java.util.List)} demands a
+   * non-empty element list; a zero-arg trampoline still produces a 4-byte frame (the count header),
+   * so this is always populated by construction — the length-guard is defensive.
+   */
+  private static WitList bytesToWitListU8(byte[] frame) {
+    List<WitValue> elems = new ArrayList<>(frame.length);
+    for (byte b : frame) {
+      elems.add(WitU8.of(b));
+    }
+    if (elems.isEmpty()) {
+      elems.add(WitU8.of((byte) 0));
+    }
+    return WitList.of(elems);
+  }
+
+  /** Convert the ok payload of {@code dispatch-host-callback} back into a byte buffer. */
+  private static byte[] extractWitListU8Bytes(WitValue val) {
+    if (val == null) {
+      return new byte[0];
+    }
+    if (val instanceof WitList) {
+      List<WitValue> elems = ((WitList) val).getElements();
+      byte[] out = new byte[elems.size()];
+      for (int i = 0; i < out.length; i++) {
+        WitValue e = elems.get(i);
+        if (e instanceof WitU8) {
+          out[i] = ((WitU8) e).getValue();
+        } else {
+          Object j = e.toJava();
+          if (j instanceof Number) {
+            out[i] = (byte) (((Number) j).intValue() & 0xFF);
+          } else {
+            throw new IllegalStateException(
+                "dispatch-host-callback ok list<u8> element is not a u8: "
+                    + e.getClass().getName());
+          }
+        }
+      }
+      return out;
+    }
+    Object j = val.toJava();
+    if (j instanceof byte[]) {
+      return (byte[]) j;
+    }
+    if (j instanceof List) {
+      List<?> lj = (List<?>) j;
+      byte[] out = new byte[lj.size()];
+      for (int i = 0; i < out.length; i++) {
+        Object x = lj.get(i);
+        if (x instanceof Number) {
+          out[i] = (byte) (((Number) x).intValue() & 0xFF);
+        } else {
+          throw new IllegalStateException(
+              "dispatch-host-callback ok payload element not numeric: " + x);
+        }
+      }
+      return out;
+    }
+    throw new IllegalStateException(
+        "dispatch-host-callback ok payload has unexpected shape: " + val.getClass().getName());
+  }
+
+  /**
+   * Map an err payload from {@code dispatch-host-callback} into an Endive-side {@link Error}. The
+   * WIT err arm is {@code record error { code: error-code, message: string }}; guest-side codec is
+   * {@code wasmcm-runtime-guest::wit_bindings::err_of_engine_wit}. Trap-flavoured errors surface
+   * with {@link TrapCode#other(String)} carrying the guest's message verbatim so an embedder that
+   * pattern-matches the raw-wire trap strings still finds them.
+   */
+  private static Error errorFromDispatchErr(long callbackId, WitResult wr) {
+    WitValue errVal = wr.getErr().orElse(null);
+    String code = "other";
+    String message = "";
+    if (errVal instanceof WitRecord) {
+      WitRecord rec = (WitRecord) errVal;
+      WitValue codeField = rec.getField("code");
+      WitValue msgField = rec.getField("message");
+      if (codeField instanceof WitEnum) {
+        code = ((WitEnum) codeField).getDiscriminant();
+      }
+      if (msgField instanceof WitString) {
+        message = ((WitString) msgField).getValue();
+      }
+    } else if (errVal != null) {
+      message = "unexpected err shape: " + errVal.getClass().getName();
+    }
+    String diag =
+        "dispatch-host-callback (callback-id="
+            + Long.toUnsignedString(callbackId)
+            + ") returned "
+            + code
+            + ": "
+            + message;
+    if ("trap".equals(code)) {
+      return Error.trap(TrapCode.other(diag));
+    }
+    if ("host-callback-failed".equals(code)) {
+      return Error.io(diag);
+    }
+    if ("invalid-component".equals(code)) {
+      return Error.invalid(diag);
+    }
+    if ("unsatisfied-import".equals(code)) {
+      return Error.unlinkable(diag);
+    }
+    if ("missing-export".equals(code)) {
+      return Error.invalid(diag);
+    }
+    if ("wit-mismatch".equals(code)) {
+      return Error.invalid(diag);
+    }
+    return Error.io(diag);
   }
 
   // ---------------------------------------------------------------------------
@@ -652,17 +972,17 @@ public final class JvmTransportPrimitives {
    * Imports frame row: {@code u32 mod_ptr | u32 mod_len | u32 name_ptr | u32 name_len | u32 kind |
    * u32 pad | u64 handle_raw}.
    *
-   * <p><b>Task-61A wire.</b> The runtime-guest inlines each row's module + name UTF-8 bytes at
-   * the tail of the frame, immediately after the last row. {@code mod_ptr / name_ptr} in each row
-   * remain absolute guest-memory addresses ({@code frame_ptr + tail_offset}) so the raw-extern
-   * lane (which shares linear memory with the guest) keeps working via {@code
-   * memory.readBytes(mod_ptr, mod_len)}. On the WIT-native lane the frame is copied whole across
-   * the Canonical ABI — including the inlined tail — so this decoder walks the tail via a running
-   * offset (starting at {@code 4 + count * 32}) and ignores the ptr fields entirely, since the
-   * guest addresses are meaningless in the host's address space. Kinds + handle-raw are still
-   * read directly from the row. Sibling to the guest encoder in {@code
-   * wasmcm_runtime_guest::host_engine::HostEngineWasm::instantiate} and the raw-extern JVM
-   * decoder in {@code WasmcmRuntimeGuestLoader.java}.
+   * <p><b>Task-61A wire.</b> The runtime-guest inlines each row's module + name UTF-8 bytes at the
+   * tail of the frame, immediately after the last row. {@code mod_ptr / name_ptr} in each row
+   * remain absolute guest-memory addresses ({@code frame_ptr + tail_offset}) so the raw-extern lane
+   * (which shares linear memory with the guest) keeps working via {@code memory.readBytes(mod_ptr,
+   * mod_len)}. On the WIT-native lane the frame is copied whole across the Canonical ABI —
+   * including the inlined tail — so this decoder walks the tail via a running offset (starting at
+   * {@code 4 + count * 32}) and ignores the ptr fields entirely, since the guest addresses are
+   * meaningless in the host's address space. Kinds + handle-raw are still read directly from the
+   * row. Sibling to the guest encoder in {@code
+   * wasmcm_runtime_guest::host_engine::HostEngineWasm::instantiate} and the raw-extern JVM decoder
+   * in {@code WasmcmRuntimeGuestLoader.java}.
    */
   private List<ExternImport> decodeImportsFrame(byte[] frame) {
     if (frame == null || frame.length == 0) {
@@ -688,7 +1008,13 @@ public final class JvmTransportPrimitives {
       long handleRaw = bb.getLong(rowBase + 24);
       if (modLen < 0 || nameLen < 0) {
         throw new IllegalStateException(
-            "imports frame row " + i + " has negative length (mod=" + modLen + ", name=" + nameLen + ")");
+            "imports frame row "
+                + i
+                + " has negative length (mod="
+                + modLen
+                + ", name="
+                + nameLen
+                + ")");
       }
       if ((long) tailOff + modLen + nameLen > frame.length) {
         throw new IllegalStateException(
@@ -700,9 +1026,11 @@ public final class JvmTransportPrimitives {
                 + frame.length
                 + ")");
       }
-      String moduleStr = modLen == 0 ? "" : new String(frame, tailOff, modLen, StandardCharsets.UTF_8);
+      String moduleStr =
+          modLen == 0 ? "" : new String(frame, tailOff, modLen, StandardCharsets.UTF_8);
       tailOff += modLen;
-      String nameStr = nameLen == 0 ? "" : new String(frame, tailOff, nameLen, StandardCharsets.UTF_8);
+      String nameStr =
+          nameLen == 0 ? "" : new String(frame, tailOff, nameLen, StandardCharsets.UTF_8);
       tailOff += nameLen;
       ImportKey key = new ImportKey(moduleStr, nameStr);
       ExternBinding binding;

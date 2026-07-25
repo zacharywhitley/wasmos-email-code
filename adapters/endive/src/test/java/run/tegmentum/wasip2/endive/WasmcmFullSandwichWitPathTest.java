@@ -151,22 +151,21 @@ final class WasmcmFullSandwichWitPathTest {
     assumeTrue(
         WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY,
         () ->
-            "WIT-native path SKIP. Task 51 landed the SPI-side wire; Task 59 lands the "
-                + "LinkingContext-side wire — this test now binds the 3 "
+            "WIT-native path SKIP. Task 51 landed the SPI-side wire; Task 59 landed the "
+                + "LinkingContext-side wire — this test binds the 3 "
                 + "`wasmos:host/embedder-callbacks@0.1.0` WitHostFunctions AND all 11 "
-                + "`wasmos:host/transport@0.1.0` primitives (via JvmTransportPrimitives, "
-                + "sibling to what WasmcmRuntimeGuestLoader's raw-extern handler block does "
-                + "on the Endive core lane). The runtime-guest instantiates cleanly through "
-                + "wasmtime4j-provider — the pre-Task-59 `InstantiationException: instance "
-                + "export 'host-compile' has the wrong type: function implementation is "
-                + "missing` no longer fires. Two componentized-blob-side gaps still block "
-                + "end-to-end green (both live in the wasm-cm runtime-guest crate): (1) "
-                + "`host-instantiate-with-imports` frame carries guest-only pointers the "
-                + "host cannot dereference through Canonical-ABI-copied `list<u8>`, (2) "
-                + "`host-create-host-func`'s minted trampoline has no re-entry channel to "
-                + "the guest's inner-module `wasmcm_dispatch_host_func` export. See "
+                + "`wasmos:host/transport@0.1.0` primitives (via JvmTransportPrimitives). "
+                + "Task 62 (wasm-cm 873eafd + wasi-rs c905eb4) closed the "
+                + "host-instantiate-with-imports inlined-strings gap; Task 64A + wasm-cm "
+                + "Task 61B (ffc8b9c) wired host-create-host-func's trampoline back through "
+                + "the guest's `wasmos:host/embedder-api@0.1.0#dispatch-host-callback` WIT "
+                + "export. One embedder-side gap remains: wasmtime4j-provider's "
+                + "`JniComponentInstanceImpl.invokeWit` deadlocks when called synchronously "
+                + "from within a WitHostFunction body — the enclosing "
+                + "nativeInvokeResourceMethod still owns the wasmtime Store. See "
                 + "WasmtimeCmEmbedderRuntime's WIT_NATIVE_WIRE_READY javadoc for the full "
-                + "gap analysis and the wasm-cm fixes needed to close them.");
+                + "gap analysis. Flip the flag once wasmtime4j-provider grows re-entrant "
+                + "store dispatch.");
 
     byte[] guestBytes = Files.readAllBytes(componentizedGuest);
     byte[] sandwichBytes = Files.readAllBytes(sandwich);
@@ -203,6 +202,10 @@ final class WasmcmFullSandwichWitPathTest {
       transport.bindOn(linkingBuilder);
       DefaultLinkingContext linking = linkingBuilder.build();
       ComponentInstance runtimeGuest = component.instantiate(linking);
+      // Task 64A: attach the componentized runtime-guest to the transport so
+      // host-create-host-func can mint trampolines that route back through the
+      // WIT-level dispatch-host-callback export (wasm-cm Task 61B, commit ffc8b9c).
+      transport.attachRuntimeGuest(runtimeGuest);
 
       try (WasmosEmbedderConnector connector =
           WasmosEmbedderConnector.openViaComponent(runtimeGuest, callbacks)) {

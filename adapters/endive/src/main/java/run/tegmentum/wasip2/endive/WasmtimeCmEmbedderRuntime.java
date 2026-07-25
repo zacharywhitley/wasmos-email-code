@@ -96,31 +96,37 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
    * "instance export 'host-compile' has the wrong type: function implementation is missing"}
    * InstantiationException the pre-Task-59 build hit.
    *
-   * <p><b>Two componentized-blob-side gaps</b> still stop {@link
-   * WasmcmFullSandwichWitPathTest#sandwichSketchWitPath} from turning green end-to-end; both need a
-   * wasm-cm-side landing on the runtime-guest crate before this flip can flip:
+   * <p><b>Task 64A landing (2026-07-25).</b> Two of the three original gaps are closed on the
+   * embedder side; one remains in {@code wasmtime4j-provider}:
    *
    * <ol>
-   *   <li><b>host-instantiate-with-imports frame carries guest-only pointers</b> — the imports
-   *       frame the guest emits (see {@code wasmcm_runtime_guest::host_engine::instantiate})
-   *       inlines each row as {@code (mod_ptr, mod_len, name_ptr, name_len, kind, pad, handle_raw)}
-   *       with {@code mod_ptr / name_ptr} being raw {@code u32} pointers into the guest's own
-   *       linear memory. The raw-extern lane shares that memory so {@code memory.readBytes(namePtr,
-   *       nameLen)} resolves them; the WIT-native lane copies the frame as a self-contained {@code
-   *       list<u8>} via the Canonical ABI so the pointers land in the host meaningless. The fix is
-   *       to inline the strings into the frame's tail (guest-side wire change on {@code
-   *       encode_imports_frame}); the host-side decoder here already expects that inlined shape.
-   *   <li><b>host-create-host-func has no re-entry channel</b> — see {@link
-   *       JvmTransportPrimitives}'s class javadoc. Trampolines the guest asks to synthesise for
-   *       HostProvider-satisfied imports need to route back through the guest's inner-module {@code
-   *       wasmcm_dispatch_host_func} export, which the componentized blob does not surface through
-   *       the WIT layer. Either promote that dispatch to a WIT-level export or refactor to route
-   *       directly through {@code embedder-callbacks.host-call}.
+   *   <li><b>[CLOSED] host-instantiate-with-imports inlined-strings frame</b> — Task 62 (wasm-cm
+   *       {@code 873eafd}, wasi-rs {@code c905eb4}) rewrote {@code
+   *       wasmcm_runtime_guest::host_engine::encode_imports_frame} to inline module/name UTF-8
+   *       bytes at the frame tail; {@link JvmTransportPrimitives#decodeImportsFrame} walks that
+   *       shape.
+   *   <li><b>[CLOSED, guest side] host-create-host-func re-entry channel</b> — wasm-cm Task 61B
+   *       ({@code ffc8b9c}) added WIT export {@code
+   *       wasmos:host/embedder-api@0.1.0#dispatch-host-callback}; Task 64A (this landing) wires
+   *       {@link JvmTransportPrimitives#hostCreateHostFunc}'s trampoline to invoke it via {@link
+   *       ComponentInstance#invokeWit} against the runtime-guest instance attached with {@link
+   *       JvmTransportPrimitives#attachRuntimeGuest}. Wire shape matches the raw-extern lane
+   *       byte-for-byte — 24-byte-stride value frame in / out — so the two lanes share the guest's
+   *       {@code host_func_registry} singleton.
+   *   <li><b>[OPEN, wasmtime4j-provider] synchronous store re-entry</b> — the JVM WIT-native lane
+   *       cannot yet complete a full sandwich round trip because {@code wasmtime4j-provider}'s
+   *       {@code JniComponentInstanceImpl.invokeWit} deadlocks when called synchronously from
+   *       within a {@link ai.tegmentum.webassembly4j.api.WitHostFunction} body — the enclosing
+   *       {@code nativeInvokeResourceMethod} still owns the wasmtime {@code Store}, and the second
+   *       JNI call cannot re-acquire it on the same thread. Thread dumps show the second {@code
+   *       nativeComponentInvokeFunction} sitting {@code RUNNABLE} with ~0.3% CPU for the full test
+   *       timeout. This is the same architectural constraint the Rust CM lane hits ({@code
+   *       hosts/rust-cm/src/embedder.rs} — "wasmtime API gap for host-func dispatch back"). The
+   *       trampoline body is nonetheless correct and ready — the moment {@code wasmtime4j-provider}
+   *       grows re-entrant store dispatch (async support, a Yielded resumption model, or an
+   *       explicit callback-safe re-entry API), flipping {@link #WIT_NATIVE_WIRE_READY} to {@code
+   *       true} completes the wire without further host-side change.
    * </ol>
-   *
-   * <p>Both gaps live in the wasm-cm crates (out of scope for this Task 59 wasi-rs landing). Once
-   * they're closed, flip {@link #WIT_NATIVE_WIRE_READY} to {@code true} — the JVM lane's wire is
-   * complete and awaiting them.
    */
   public static final boolean WIT_NATIVE_WIRE_READY = false;
 
@@ -208,20 +214,19 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
     this.callbacks = Objects.requireNonNull(callbacks, "callbacks");
     if (!WIT_NATIVE_WIRE_READY) {
       throw new UnsupportedOperationException(
-          "WasmtimeCmEmbedderRuntime SPI wire is implemented (Task 51 landing) but the "
-              + "componentized runtime-guest blob imports both "
-              + "`wasmos:host/embedder-callbacks@0.1.0` (3 fns — served by the caller's "
-              + "EmbedderCallbacks) AND `wasmos:host/transport@0.1.0` (~40 fns, ADR-010 "
-              + "Phase 2A — the CM-native surface that reshapes the runtime-guest's "
-              + "core-engine primitive imports). Only the callback side has been sketched "
-              + "on the JVM lane's LinkingContext today; the transport side needs a "
-              + "wasmtime4j-side implementation mirroring what "
-              + "`WasmcmRuntimeGuestLoader`'s handler block does for the Endive raw-extern "
-              + "lane. Flip WIT_NATIVE_WIRE_READY = true once both LinkingContext bindings "
-              + "are in place and `WasmcmFullSandwichWitPathTest#sandwichSketchWitPath` "
-              + "runs green. Meanwhile, use "
-              + "`WasmosEmbedderConnector.open(...)` — the raw-extern path is green "
-              + "against the Phase-2C guest blob.");
+          "WasmtimeCmEmbedderRuntime SPI wire is implemented (Task 51), the LinkingContext side "
+              + "is complete (Task 59 — embedder-callbacks + JvmTransportPrimitives), and the "
+              + "host-create-host-func trampoline now routes back through the guest's "
+              + "`wasmos:host/embedder-api@0.1.0#dispatch-host-callback` WIT export (Task 64A + "
+              + "wasm-cm Task 61B). One embedder-side gap remains: "
+              + "`wasmtime4j-provider`'s `JniComponentInstanceImpl.invokeWit` deadlocks when "
+              + "called synchronously from within a `WitHostFunction` body — the enclosing "
+              + "`nativeInvokeResourceMethod` still owns the wasmtime `Store` and the second JNI "
+              + "call cannot re-acquire it on the same thread. Flip WIT_NATIVE_WIRE_READY = true "
+              + "once wasmtime4j-provider grows re-entrant store dispatch (async support, a "
+              + "Yielded resumption model, or an explicit callback-safe re-entry API). "
+              + "Meanwhile, use `WasmosEmbedderConnector.open(...)` — the raw-extern path is "
+              + "green against the Phase-2C guest blob.");
     }
   }
 
