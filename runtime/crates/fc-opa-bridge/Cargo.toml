@@ -42,5 +42,13 @@ package = "fc:opa-bridge"
 path = "wit"
 
 [package.metadata.component.target.dependencies]
-"fortunecookie:core"  = { path = "wit/deps/fortunecookie-core" }
-"fortunecookie:types" = { path = "wit/deps/fortunecookie-types" }
+"fortunecookie:core"          = { path = "wit/deps/fortunecookie-core" }
+"fortunecookie:types"         = { path = "wit/deps/fortunecookie-types" }
+# FC-0028 §Input projection widening: signer identity, effective
+# grants, and broker-registry reflection. `broker/registry` is pulled
+# in because `authorization/grants` publishes the `interface-id` shape
+# `broker/registry` re-uses — the WIT resolver needs both packages
+# even though the bridge itself only reads from grants + signatures.
+"fortunecookie:evidence"      = { path = "wit/deps/fortunecookie-evidence" }
+"fortunecookie:authorization" = { path = "wit/deps/fortunecookie-authorization" }
+"fortunecookie:broker"        = { path = "wit/deps/fortunecookie-broker" }

@@ -5,7 +5,10 @@
 //! call:
 //!
 //! 1. Read ctx state (cookie-id, self-name, now, attribute bag) via
-//!    the FC-0004 imported context resource.
+//!    the FC-0004 imported context resource, plus the artifact's
+//!    signature table (`fortunecookie:evidence/signatures`) and the
+//!    caller's effective grant set
+//!    (`fortunecookie:authorization/grants`).
 //! 2. Project into a JSON `input` document per FC-0028 §Input
 //!    projection.
 //! 3. Evaluate the embedded Rego policy against the input.
@@ -32,7 +35,10 @@ fn fail_closed_getrandom(_dest: &mut [u8]) -> Result<(), getrandom::Error> {
 }
 
 use bindings::exports::fortunecookie::core::verify::Guest;
+use bindings::fortunecookie::authorization::grants as g;
+use bindings::fortunecookie::broker::registry as reg;
 use bindings::fortunecookie::core::types::{Decision, DenyReason};
+use bindings::fortunecookie::evidence::signatures as sigs;
 use bindings::fortunecookie::types::context::Ctx;
 
 /// The Rego policy this bridge evaluates. Embedded at build time so
@@ -49,12 +55,12 @@ impl Guest for Component {
     fn verify(c: &Ctx) -> Decision {
         // ─── 1. Project ctx into a Rego input JSON document ───
         //
-        // MVP scope: cookie-id (hex), self-name, now, and the
-        // attribute bag. Signatures / chain / grants projection
-        // is deferred until the bridge widens its world to
-        // include fortunecookie:evidence + fortunecookie:authorization
-        // (a follow-up commit — the current v0.1 world imports only
-        // context + types per its declaration in wit/world.wit).
+        // FC-0028 §Input projection populates `cookie`, `chain`,
+        // `signatures`, `grants`, `attributes`, `now`. This build
+        // sources signatures + grants from the widened imports and
+        // ctx state for the rest. See `build_input` for the
+        // per-field mapping and the remaining projection gaps
+        // (chain[] + signatures[].trusted/verified).
         let input = build_input(c);
 
         // ─── 2. Set up + evaluate ───
@@ -106,6 +112,44 @@ impl Guest for Component {
 /// Build the Rego `input` JSON string from FC verifier context.
 /// Uses serde_json's Value builder to keep the shape declarative
 /// and diffable.
+///
+/// Projection sources per FC-0028 §Input projection field mapping:
+///
+/// * `cookie.id`         ← `ctx.cookie-id()` (hex, `sha256:` prefixed)
+/// * `cookie.self_name`  ← `ctx.self-name()` (bridge-specific; the
+///                          spec's `cookie.issuer` / `issued` / etc.
+///                          come from the manifest and are not
+///                          reachable from `ctx` — the WIT surface
+///                          intentionally scopes what a verify guest
+///                          can inspect.)
+/// * `signatures[]`      ← `signatures.list()` + `signatures.info()`,
+///                          projecting `{signer, algorithm, kid,
+///                          issued_at}`. `trusted` / `verified` are
+///                          `null` — the runtime holds those bits in
+///                          the outer `Verification` struct and does
+///                          not expose them through the guest WIT.
+///                          A follow-up MAY widen
+///                          `fortunecookie:evidence/signatures` with
+///                          `is-trusted(id) -> bool` / `is-verified(id)
+///                          -> bool` accessors; until then policies
+///                          treat those fields as opaque.
+/// * `grants[]`          ← `grants.list()`, projected per FC-0009
+///                          shape (`interface`, `resource`,
+///                          `operations`, `constraints`, `expires_at`).
+///                          FC-0028 §Interaction-with-FC-0025 says the
+///                          effective set already reflects any
+///                          `static_grants` sourcing — the bridge sees
+///                          whichever the runtime materialised.
+/// * `chain[]`           ← empty. `ctx` exposes no delegation-chain
+///                          accessor and `grants.list()` publishes only
+///                          a `delegation-chain` hash on
+///                          `grant-provenance`, not a per-hop record
+///                          shape. Widening the WIT to add
+///                          `ctx.delegation-chain()` (or similar) is
+///                          FC-0028 §Scope discipline — a follow-up,
+///                          not this widening pass.
+/// * `attributes`        ← FC-0009 attribute bag via `ctx.all()`.
+/// * `now`               ← `ctx.now()`.
 fn build_input(c: &Ctx) -> String {
     let attributes_json: serde_json::Map<String, serde_json::Value> = c
         .all()
@@ -115,6 +159,9 @@ fn build_input(c: &Ctx) -> String {
         .collect();
 
     let cookie_id_hex = hex_bytes(&c.cookie_id());
+    let signatures_json = project_signatures();
+    let grants_json = project_grants();
+    let brokers_json = project_brokers();
 
     let root = serde_json::json!({
         "cookie": {
@@ -123,15 +170,183 @@ fn build_input(c: &Ctx) -> String {
         },
         "now": c.now(),
         "attributes": attributes_json,
-        // Fields deferred to a later commit when the world widens:
-        // chain, signatures, grants. Emitting them as empty arrays
-        // now lets policies be written against a stable input shape
-        // without breaking when the projection grows.
-        "chain": [],
-        "signatures": [],
-        "grants": [],
+        "signatures": signatures_json,
+        "grants": grants_json,
+        // chain[] intentionally empty — see build_input's doc
+        // comment. FC-0028 §Scope discipline: document the gap,
+        // populate with the closest fail-closed default, defer the
+        // fix to a follow-up widening.
+        "chain": serde_json::Value::Array(Vec::new()),
+        // `brokers` is an additive extension over FC-0028's pinned
+        // input schema — a list of interface-id strings the runtime
+        // has a broker registered for. Sourced from
+        // `fortunecookie:broker/registry.list-interfaces()`.
+        // Policies MAY use it for feature detection ("is a
+        // filesystem broker even present?") without having to
+        // scan `input.grants[]`. Policies that don't reference it
+        // are unaffected — FC-0028's pinned fields remain
+        // untouched.
+        "brokers": brokers_json,
     });
     root.to_string()
+}
+
+/// Project the artifact's signature table into the FC-0028
+/// `signatures[]` shape. The runtime numbers signature entries in
+/// COSE order starting at 0 — this iteration preserves that order,
+/// which FC-0028 §Security calls out as a normative determinism
+/// requirement so policies iterating `signatures[_]` observe the
+/// same order across runs.
+fn project_signatures() -> serde_json::Value {
+    let ids = sigs::list();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let info = sigs::info(id);
+        // The FC-0003 principal renders as `"<scheme>:<value>"` per
+        // fc-runtime-wasmtime's `render_principal`. Split on the
+        // last colon to accommodate schemes that themselves contain
+        // one (`did:web`, `did:key`). Anything without a colon
+        // separator falls back to `{scheme: "opaque", value: raw}`
+        // so a malformed principal still shows up in policy input
+        // rather than surfacing as a projection failure.
+        let signer = principal_to_scheme_value(&info.signer);
+        out.push(serde_json::json!({
+            "signer": signer,
+            "algorithm": info.algorithm,
+            "kid": info.kid.map(|k| hex_bytes(&k)),
+            "issued_at": info.issued_at,
+            // FC-0028 §Input projection nominally asks for `trusted`
+            // + `verified` booleans here. The guest WIT does not
+            // expose them; null lets policies feature-detect their
+            // absence without assuming false.
+            "trusted": serde_json::Value::Null,
+            "verified": serde_json::Value::Null,
+        }));
+    }
+    serde_json::Value::Array(out)
+}
+
+/// Project the caller's effective grant set into the FC-0028
+/// `grants[]` shape. Grant order matches whatever the runtime
+/// returns — FC-0025 §Verifier semantics pins interface-id-sorted
+/// ordering, which the runtime honours upstream of the guest call.
+fn project_grants() -> serde_json::Value {
+    let grants = g::list();
+    let mut out = Vec::with_capacity(grants.len());
+    for grant in grants {
+        out.push(serde_json::json!({
+            "interface": interface_id_to_string(&grant.interface),
+            "operations": grant.operations,
+            "constraints": grant
+                .constraints
+                .iter()
+                .map(constraint_to_json)
+                .collect::<Vec<_>>(),
+            "resource": grant.resource,
+            "expires_at": grant.expires_at,
+        }));
+    }
+    serde_json::Value::Array(out)
+}
+
+/// Render an FC-0009 interface-id as its canonical
+/// `namespace:package/interface@version` text form. Matches how
+/// FC-0028's input schema example prints grants.
+fn interface_id_to_string(iface: &g::InterfaceId) -> String {
+    format!(
+        "{}:{}/{}@{}",
+        iface.namespace, iface.package, iface.interface, iface.version,
+    )
+}
+
+/// Project the runtime's broker registry into an extension array
+/// `input.brokers[]` — one canonical interface-id string per
+/// broker the runtime has wired up. Additive to FC-0028's pinned
+/// schema (see `build_input`'s comment on `brokers`); the world
+/// imports `fortunecookie:broker/registry` per FC-0004's
+/// `verifier` world baseline even though the guest surface has no
+/// other need for it in v0.1.
+fn project_brokers() -> serde_json::Value {
+    // Sort the projected interface-id strings before wrapping in
+    // JSON — the registry already returns canonical-form-sorted per
+    // its interface docs, but sorting here guarantees the JSON
+    // emitted matches that order even if the upstream ever changes.
+    let mut ids: Vec<String> = reg::list_interfaces()
+        .iter()
+        .map(interface_id_to_string)
+        .collect();
+    ids.sort();
+    serde_json::Value::Array(
+        ids.into_iter().map(serde_json::Value::String).collect(),
+    )
+}
+
+/// Map an FC-0009 constraint variant into the FC-0028 input shape:
+/// a JSON object of `{kind, key, value}` where `kind` is the variant
+/// tag (`"string-value"`, `"integer-value"`, …), matching the
+/// spec's example under §Input projection.
+fn constraint_to_json(c: &g::Constraint) -> serde_json::Value {
+    use g::Constraint as C;
+    match c {
+        C::StringValue((k, v)) => serde_json::json!({
+            "kind": "string-value",
+            "key": k,
+            "value": v,
+        }),
+        C::BytesValue((k, v)) => serde_json::json!({
+            "kind": "bytes-value",
+            "key": k,
+            "value": hex_bytes(v),
+        }),
+        C::IntegerValue((k, v)) => serde_json::json!({
+            "kind": "integer-value",
+            "key": k,
+            "value": *v,
+        }),
+        C::BooleanValue((k, v)) => serde_json::json!({
+            "kind": "boolean-value",
+            "key": k,
+            "value": *v,
+        }),
+        C::ListStringValue((k, v)) => serde_json::json!({
+            "kind": "list-string-value",
+            "key": k,
+            "value": v,
+        }),
+    }
+}
+
+/// Split an FC-0003 principal text form (`"<scheme>:<value>"`) into
+/// its `{scheme, value}` object shape. Matches the spec's
+/// `cookie.issuer` and `signatures[].signer` example objects.
+///
+/// The multi-colon FC-0003 schemes (`did:web:`, `did:key:`,
+/// `spiffe:`) are matched by longest-prefix first so
+/// `"did:web:issuer.example"` splits into
+/// `{scheme:"did:web", value:"issuer.example"}` rather than
+/// `{scheme:"did", value:"web:issuer.example"}`.
+fn principal_to_scheme_value(s: &str) -> serde_json::Value {
+    for prefix in ["did:web:", "did:key:", "spiffe://", "spiffe:"] {
+        if let Some(v) = s.strip_prefix(prefix) {
+            return serde_json::json!({
+                "scheme": prefix.trim_end_matches(':').trim_end_matches('/').to_string(),
+                "value": v,
+            });
+        }
+    }
+    if let Some((scheme, value)) = s.split_once(':') {
+        return serde_json::json!({
+            "scheme": scheme,
+            "value": value,
+        });
+    }
+    // No scheme separator — surface the raw text under an "opaque"
+    // scheme so policies can still see the value rather than
+    // observing a projection failure.
+    serde_json::json!({
+        "scheme": "opaque",
+        "value": s,
+    })
 }
 
 /// Convert the FC-0004 attribute-value variant into a JSON value.
