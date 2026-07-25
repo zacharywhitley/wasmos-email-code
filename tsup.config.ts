@@ -11,7 +11,15 @@ export default defineConfig({
   // default entry so Cloudflare Workers builds (which stay on the
   // http-stub in the default entry) don't accidentally reach for
   // APIs (SharedArrayBuffer, Worker) that workerd doesn't support.
-  entry: ['src/index.ts', 'src/node.ts', 'src/browser.ts'],
+  //
+  // `./jspi` subpath entry ships the WebAssembly JSPI transport —
+  // the recommended path on any runtime with `WebAssembly.Suspending`
+  // (Cloudflare Workers, Node 22+, Chrome 128+). No `node:` imports
+  // and no SharedArrayBuffer requirement, so it's safe for every
+  // bundler to pull in on its own; kept as a separate entry because
+  // consumers shouldn't be forced to pull the JSPI-specific comments
+  // into their bundle when they're on the SAB path.
+  entry: ['src/index.ts', 'src/node.ts', 'src/browser.ts', 'src/jspi.ts'],
   format: ['esm'],
   dts: true,
   clean: true,

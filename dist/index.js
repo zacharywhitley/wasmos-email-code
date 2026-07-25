@@ -17,7 +17,7 @@ import {
   setHttpFetchImpl,
   unwrapArgs,
   wrapResults
-} from "./chunk-I3XYXPI3.js";
+} from "./chunk-R3WOJU56.js";
 
 // src/wasi-plumbing.ts
 import {

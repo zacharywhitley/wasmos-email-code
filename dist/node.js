@@ -27,7 +27,7 @@ import {
 } from "./chunk-O4MOUNIT.js";
 import {
   setHttpFetchImpl
-} from "./chunk-I3XYXPI3.js";
+} from "./chunk-R3WOJU56.js";
 
 // src/http-node.ts
 import { parentPort, isMainThread } from "worker_threads";

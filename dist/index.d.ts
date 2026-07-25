@@ -231,7 +231,7 @@ declare class StubKvNamespace {
     delete(_key: string): Promise<void>;
 }
 declare function makeWorkersStubImports(): Record<string, Record<string, unknown>>;
-declare function makeHostJsImports(): Record<string, Record<string, unknown>>;
+declare function makeHostJsImports(options?: MakeHostJsImportsOptions): Record<string, Record<string, unknown>>;
 declare function makeTimersImports(): Record<string, unknown>;
 
 /**
@@ -245,7 +245,33 @@ declare function makeTimersImports(): Record<string, unknown>;
  * "unsupported" stub.
  */
 declare function setHttpFetchImpl(impl: ((req: WasmosHostHttpRequest) => WasmosHostHttpResponse) | undefined): void;
-declare function makeHttpImports(): Record<string, unknown>;
+/**
+ * Options for `makeHttpImports` / `makeHostJsImports`.
+ *
+ * `jspi` — when set, use the JavaScript Promise Integration transport
+ * instead of the sync SAB-based one. The value is an async fetch
+ * function that jco's transpile will wrap with `WebAssembly.Suspending`
+ * at build time (via `--async-mode jspi --async-imports 'wasmos:host/http@0.1.0#fetch'`).
+ * See `docs/http-on-cf-workers.md` (in wasmos) for the recipe and
+ * upstream state; see `./jspi` for the higher-level configuration
+ * helper.
+ *
+ * `true` alone plugs in a minimal default that wraps
+ * `globalThis.fetch` with no options. Consumers that need custom
+ * fetch / rejectRequest / timeout handling should use
+ * `enableHttpForJspi(opts)` from `@tegmentum/wasmos-host-js/jspi` —
+ * that helper returns the same bundle shape, pre-configured.
+ *
+ * Direct swap semantics: an async function returned into the imports
+ * object short-circuits the `_httpFetchImpl` slot entirely (the slot
+ * is for the sync SAB transports and jco's Suspending wrapper doesn't
+ * go through it). SAB flow — `setHttpFetchImpl` + `enableHttpForNodeWorker`
+ * / `enableHttpForBrowserWorker` — is unchanged when `jspi` is unset.
+ */
+interface MakeHostJsImportsOptions {
+    readonly jspi?: boolean | ((req: WasmosHostHttpRequest) => Promise<WasmosHostHttpResponse>);
+}
+declare function makeHttpImports(options?: MakeHostJsImportsOptions): Record<string, unknown>;
 
 /**
  * Cap-name → import-bundle mapping.
@@ -421,4 +447,4 @@ declare function buildFreshWasi(interfaces: readonly string[], polyfillOrMode?: 
  */
 declare function camelCaseMembers(iface: Record<string, unknown>): Record<string, unknown>;
 
-export { ACCEPTED_CAPS, type CapGrant, type CapName, Component, ComponentFunc, ComponentInstance, ComponentLinker, type ComponentVal, DEFAULT_WASI_INTERFACES, type DeniedCapPrefix, Engine, type HostJsOptions, type PreRegisteredNestedComponent, Store, type StoreLimits, StubKvNamespace, WasmosHostHttpRequest, WasmosHostHttpResponse, buildDefaultPolyfill, buildFreshWasi, buildImportsFromCaps, camelCaseMembers, configureHostJs, isAcceptedCap, makeHostJsImports, makeHttpImports, makeTimersImports, makeWorkersStubImports, setHttpFetchImpl, unwrapArgs, wrapResults };
+export { ACCEPTED_CAPS, type CapGrant, type CapName, Component, ComponentFunc, ComponentInstance, ComponentLinker, type ComponentVal, DEFAULT_WASI_INTERFACES, type DeniedCapPrefix, Engine, type HostJsOptions, type MakeHostJsImportsOptions, type PreRegisteredNestedComponent, Store, type StoreLimits, StubKvNamespace, WasmosHostHttpRequest, WasmosHostHttpResponse, buildDefaultPolyfill, buildFreshWasi, buildImportsFromCaps, camelCaseMembers, configureHostJs, isAcceptedCap, makeHostJsImports, makeHttpImports, makeTimersImports, makeWorkersStubImports, setHttpFetchImpl, unwrapArgs, wrapResults };

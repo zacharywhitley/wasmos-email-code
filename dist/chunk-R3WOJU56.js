@@ -345,7 +345,7 @@ function makeWorkersStubImports() {
     }
   };
 }
-function makeHostJsImports() {
+function makeHostJsImports(options = {}) {
   return {
     "host:js/types": {},
     "host:js/engine": { Engine },
@@ -363,7 +363,7 @@ function makeHostJsImports() {
       listFeatures: () => [..._features]
     },
     "wasmos:host/timers": makeTimersImports(),
-    "wasmos:host/http": makeHttpImports(),
+    "wasmos:host/http": makeHttpImports(options),
     ...makeWorkersStubImports()
   };
 }
@@ -431,10 +431,53 @@ function setHttpFetchImpl(impl) {
 function httpFetch(req) {
   return _httpFetchImpl(req);
 }
-function makeHttpImports() {
-  return {
-    fetch: httpFetch
-  };
+function makeHttpImports(options = {}) {
+  const jspi = options.jspi;
+  if (jspi) {
+    const impl = typeof jspi === "function" ? jspi : defaultJspiFetch;
+    return { fetch: impl };
+  }
+  return { fetch: httpFetch };
+}
+async function defaultJspiFetch(req) {
+  const doFetch = globalThis.fetch;
+  if (typeof doFetch !== "function") {
+    throw new Error(
+      "wasmos:host/http: JSPI default fetch requires globalThis.fetch; pass options.fetch to `enableHttpForJspi()` if the runtime lacks one."
+    );
+  }
+  const headers = new Headers();
+  for (const [name, value] of req.headers) {
+    headers.append(name, new TextDecoder().decode(value));
+  }
+  const controller = new AbortController();
+  let timeoutHandle;
+  if (req.timeoutNs > 0n) {
+    const ms = Number((req.timeoutNs + 999999n) / 1000000n);
+    timeoutHandle = setTimeout(() => controller.abort(), ms);
+  }
+  try {
+    const methodUpper = req.method.toUpperCase();
+    const hasBody = req.body.length > 0 && methodUpper !== "GET" && methodUpper !== "HEAD";
+    const res = await doFetch(req.url, {
+      method: req.method,
+      headers,
+      body: hasBody ? req.body : void 0,
+      signal: controller.signal
+    });
+    const bodyBuf = await res.arrayBuffer();
+    const respHeaders = [];
+    res.headers.forEach((value, name) => {
+      respHeaders.push([name, new TextEncoder().encode(value)]);
+    });
+    return {
+      status: res.status,
+      headers: respHeaders,
+      body: new Uint8Array(bodyBuf)
+    };
+  } finally {
+    if (timeoutHandle !== void 0) clearTimeout(timeoutHandle);
+  }
 }
 
 export {
@@ -457,4 +500,4 @@ export {
   setHttpFetchImpl,
   makeHttpImports
 };
-//# sourceMappingURL=chunk-I3XYXPI3.js.map
+//# sourceMappingURL=chunk-R3WOJU56.js.map

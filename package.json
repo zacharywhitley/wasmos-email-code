@@ -26,6 +26,10 @@
     "./browser": {
       "types": "./dist/browser.d.ts",
       "import": "./dist/browser.js"
+    },
+    "./jspi": {
+      "types": "./dist/jspi.d.ts",
+      "import": "./dist/jspi.js"
     }
   },
   "files": [

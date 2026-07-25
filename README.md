@@ -148,14 +148,59 @@ The arena convention mirrors `host:wasmtime/component :: component-val`
 in wasmos so the same policy code can move between backends with only
 an adapter swap.
 
-### Synchronous HTTP (`wasmos:host/http`)
+### `wasmos:host/http` — transport options
 
-The wasm→JS import boundary is sync (jco emits sync bindings), but
-every real HTTP stack in JS is async. The default `wasmos:host/http`
-implementation throws an "unsupported" error; each runtime opts in
-to a real transport via a subpath export.
+The wasm→JS import boundary is sync (jco emits sync bindings by
+default), but every real HTTP stack in JS is async. Three transports
+exist to bridge that gap; each is a separate subpath export so
+consumers only pay for what they use.
 
-**Node** (from a Node worker thread):
+| Transport | Subpath | Wasm-side prereq | Runtime prereq |
+|---|---|---|---|
+| **JSPI** | `./jspi` | Composed component transpiled with `jco --async-mode jspi --async-imports 'wasmos:host/http@0.1.0#fetch'` | `WebAssembly.Suspending` + `WebAssembly.promising` (workerd, Node 22+, Chrome 128+) |
+| **Node SAB** | `./node` | Sync `jco transpile` (default) | Wasm runs in a `node:worker_threads.Worker`; parent installs `runHttpNodeMainHandler` |
+| **Browser SAB** | `./browser` | Sync `jco transpile` (default) | Cross-origin isolation (COOP: `same-origin` + COEP: `require-corp`); wasm in dedicated Worker; second Worker runs `runHttpBrowserFetchWorker` |
+
+Transport selection guide by target environment:
+
+| Environment | Recommended | Fallback | Notes |
+|---|---|---|---|
+| Cloudflare Workers | **JSPI** | (none) | No SAB (Workers refuses to allocate one); no nested `Worker` — JSPI is the only viable path. See `wasmos/docs/http-on-cf-workers.md`. |
+| Node 22+ | **JSPI** | Node SAB | JSPI is on-by-default from Node 22; simpler topology (no worker split). SAB stays as a second option for pre-22 rollouts. |
+| Node 18–21 | Node SAB | — | JSPI is behind `--experimental-wasm-jspi` on Node 18–21 and off entirely on Node < 18. Prefer SAB. |
+| Browser (modern, JSPI-enabled) | **JSPI** | Browser SAB | JSPI dodges the COOP/COEP requirement entirely. Chrome 128+ ships JSPI without a flag; Firefox / Safari are catching up ([state-wasm-2026]). |
+| Browser (cross-origin isolated, JSPI unavailable) | Browser SAB | (none) | Two Web Workers + MessageChannel + SharedArrayBuffer. Requires the hosting page to set COOP/COEP headers. |
+| Browser (not cross-origin isolated, no JSPI) | (unsupported) | — | Default stub throws with an `error-category::unsupported`-classifiable message. |
+| Deno | Node SAB or JSPI | — | Deno has SharedArrayBuffer + JSPI (in recent releases). Node-flavored SAB works via Deno's `node:worker_threads` polyfill; not exercised in CI here. |
+| Bun | Node SAB | — | Bun has SharedArrayBuffer and worker threads; not exercised in CI here. |
+
+[state-wasm-2026]: https://platform.uno/blog/the-state-of-webassembly-2025-2026/
+
+The default `wasmos:host/http` implementation (with no transport
+opted-in) throws an "unsupported" error whose message adapter-wasm-cm
+pattern-matches into `error-category::unsupported`, so guests that
+call `info.supports("http")` (or otherwise probe the capability) can
+detect the absence and fall back cleanly.
+
+**JSPI** — recommended primary path where the wasm side is transpiled
+with `jco --async-mode jspi`:
+
+```ts
+import { enableHttpForJspi } from '@tegmentum/wasmos-host-js/jspi'
+
+// One-liner returns the full makeHostJsImports-shaped bundle with
+// wasmos:host/http.fetch installed as an async function. jco's
+// Suspending wrapper (applied at transpile time by the flag above)
+// awaits the returned Promise on each wasm call.
+const imports = { ...outerWasi, ...enableHttpForJspi() }
+
+// Options mirror the SAB transports: pass `fetch` to inject a mock,
+// `rejectRequest` for a JS-side allowlist, `bufferBytes` for API
+// symmetry (unused — JSPI has no shared buffer).
+const withMock = enableHttpForJspi({ fetch: myFetch })
+```
+
+**Node SAB** (from a Node worker thread):
 
 ```ts
 // Parent thread:
@@ -168,7 +213,7 @@ import { enableHttpForNodeWorker } from '@tegmentum/wasmos-host-js/node'
 enableHttpForNodeWorker()  // now makeHttpImports().fetch does real fetches
 ```
 
-**Browsers** — requires **cross-origin isolation**:
+**Browser SAB** — requires **cross-origin isolation**:
 
 ```
 Cross-Origin-Opener-Policy:   same-origin
@@ -210,10 +255,15 @@ self.addEventListener('message', (ev) => {
 })
 ```
 
-**Cloudflare Workers** — no `SharedArrayBuffer` and no nested
-workers; stays on the "unsupported" stub. A future path could proxy
-the fetch through an outer request handler, but that's a distinct
-architecture.
+**Cloudflare Workers** — the SAB transports do not apply (no
+SharedArrayBuffer, no nested workers). Use the **JSPI** transport
+above: workerd ships `WebAssembly.Suspending` / `WebAssembly.promising`
+without a compat flag on any reasonably-recent release, and jco's
+`--async-mode jspi` builds a compatible import wrapping automatically.
+See `wasmos/docs/http-on-cf-workers.md` for the full end-to-end
+recipe (upstream state, jco flags, workerd version pins, failure
+modes). Prior guidance to stay on the "unsupported" stub on Workers
+is superseded by this transport.
 
 ### Cap gating
 

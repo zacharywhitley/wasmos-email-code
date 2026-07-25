@@ -373,7 +373,9 @@ export function makeWorkersStubImports(): Record<string, Record<string, unknown>
   }
 }
 
-export function makeHostJsImports(): Record<string, Record<string, unknown>> {
+export function makeHostJsImports(
+  options: MakeHostJsImportsOptions = {},
+): Record<string, Record<string, unknown>> {
   return {
     'host:js/types': {},
     'host:js/engine': { Engine },
@@ -391,7 +393,7 @@ export function makeHostJsImports(): Record<string, Record<string, unknown>> {
       listFeatures: () => [..._features],
     },
     'wasmos:host/timers': makeTimersImports(),
-    'wasmos:host/http': makeHttpImports(),
+    'wasmos:host/http': makeHttpImports(options),
     ...makeWorkersStubImports(),
   }
 }
@@ -609,8 +611,93 @@ function httpFetch(req: WasmosHostHttpRequest): WasmosHostHttpResponse {
   return _httpFetchImpl(req)
 }
 
-export function makeHttpImports(): Record<string, unknown> {
-  return {
-    fetch: httpFetch,
+/**
+ * Options for `makeHttpImports` / `makeHostJsImports`.
+ *
+ * `jspi` — when set, use the JavaScript Promise Integration transport
+ * instead of the sync SAB-based one. The value is an async fetch
+ * function that jco's transpile will wrap with `WebAssembly.Suspending`
+ * at build time (via `--async-mode jspi --async-imports 'wasmos:host/http@0.1.0#fetch'`).
+ * See `docs/http-on-cf-workers.md` (in wasmos) for the recipe and
+ * upstream state; see `./jspi` for the higher-level configuration
+ * helper.
+ *
+ * `true` alone plugs in a minimal default that wraps
+ * `globalThis.fetch` with no options. Consumers that need custom
+ * fetch / rejectRequest / timeout handling should use
+ * `enableHttpForJspi(opts)` from `@tegmentum/wasmos-host-js/jspi` —
+ * that helper returns the same bundle shape, pre-configured.
+ *
+ * Direct swap semantics: an async function returned into the imports
+ * object short-circuits the `_httpFetchImpl` slot entirely (the slot
+ * is for the sync SAB transports and jco's Suspending wrapper doesn't
+ * go through it). SAB flow — `setHttpFetchImpl` + `enableHttpForNodeWorker`
+ * / `enableHttpForBrowserWorker` — is unchanged when `jspi` is unset.
+ */
+export interface MakeHostJsImportsOptions {
+  readonly jspi?:
+    | boolean
+    | ((req: WasmosHostHttpRequest) => Promise<WasmosHostHttpResponse>)
+}
+
+export function makeHttpImports(
+  options: MakeHostJsImportsOptions = {},
+): Record<string, unknown> {
+  const jspi = options.jspi
+  if (jspi) {
+    const impl = typeof jspi === 'function' ? jspi : defaultJspiFetch
+    return { fetch: impl }
+  }
+  return { fetch: httpFetch }
+}
+
+/**
+ * Minimal default JSPI fetch — wraps `globalThis.fetch` with buffered
+ * body handling and the same timeout / abort semantics as the SAB
+ * transports. Callers wanting rejectRequest / a custom fetch / bigger
+ * knobs should use `enableHttpForJspi()` from `./jspi`.
+ */
+async function defaultJspiFetch(
+  req: WasmosHostHttpRequest,
+): Promise<WasmosHostHttpResponse> {
+  const doFetch = (globalThis as unknown as { fetch?: typeof fetch }).fetch
+  if (typeof doFetch !== 'function') {
+    throw new Error(
+      'wasmos:host/http: JSPI default fetch requires globalThis.fetch; ' +
+        "pass options.fetch to `enableHttpForJspi()` if the runtime lacks one.",
+    )
+  }
+  const headers = new Headers()
+  for (const [name, value] of req.headers) {
+    headers.append(name, new TextDecoder().decode(value))
+  }
+  const controller = new AbortController()
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined
+  if (req.timeoutNs > 0n) {
+    const ms = Number((req.timeoutNs + 999_999n) / 1_000_000n)
+    timeoutHandle = setTimeout(() => controller.abort(), ms)
+  }
+  try {
+    const methodUpper = req.method.toUpperCase()
+    const hasBody =
+      req.body.length > 0 && methodUpper !== 'GET' && methodUpper !== 'HEAD'
+    const res = await doFetch(req.url, {
+      method: req.method,
+      headers,
+      body: hasBody ? (req.body as unknown as BodyInit) : undefined,
+      signal: controller.signal,
+    })
+    const bodyBuf = await res.arrayBuffer()
+    const respHeaders: [string, Uint8Array][] = []
+    res.headers.forEach((value, name) => {
+      respHeaders.push([name, new TextEncoder().encode(value)])
+    })
+    return {
+      status: res.status,
+      headers: respHeaders,
+      body: new Uint8Array(bodyBuf),
+    }
+  } finally {
+    if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
   }
 }
