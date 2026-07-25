@@ -3,6 +3,11 @@
 # source of truth is the WIT + Cargo.toml component metadata.
 **/src/bindings.rs
 /target/
+# Nested target/ dirs for out-of-workspace crates (e.g.
+# examples/fc-admission-demo/ which lives outside the workspace and
+# therefore builds into its own local target/). `/target/` only
+# catches the repo root; `**/target/` catches nested ones too.
+**/target/
 
 # Build artifacts
 *.wasm

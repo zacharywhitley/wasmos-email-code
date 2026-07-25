@@ -12,6 +12,11 @@ exclude = [
     "crates/controller-allow-all",
     "examples/guest-demo-embedder-info",
     "examples/guest-demo-seed",
+    # Cross-repo demo — depends on sibling fortunecookie repo via path
+    # deps. Excluded so `cargo build --workspace` doesn't break for
+    # anyone without fortunecookie checked out next to wasmos.
+    # Run via `cd examples/fc-admission-demo && cargo run`.
+    "examples/fc-admission-demo",
 ]
 
 [package]

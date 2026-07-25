@@ -1,0 +1,32 @@
+[package]
+name        = "fc-admission-demo"
+version     = "0.1.0"
+edition     = "2021"
+description = "End-to-end demo: generate an FC anchor key, issue a signed workload token with FC-0025 static_grants, load fc-admission.wasm via wasmos-runtime's AdmissionController, and prove the full loop works. Excluded from the wasmos workspace because it depends on the sibling fortunecookie repo — see README.md."
+publish     = false
+
+# This crate is deliberately OUTSIDE the wasmos workspace (see
+# wasmos/Cargo.toml [workspace] exclude). It depends on FC crates via
+# sibling-repo path deps, which would break `cargo build --workspace`
+# for anyone without fortunecookie checked out. Run this demo
+# separately by cd'ing into this directory and invoking cargo.
+#
+# Prereq: fc-admission.wasm must be pre-built in the sibling repo.
+# The demo panics with instructions if it can't find the wasm.
+
+[dependencies]
+# wasmos-runtime — the crate under demonstration. AdmissionController
+# lives at `wasmos_runtime::admission`.
+wasmos-runtime = { path = "../.." }
+
+# FortuneCookie side: fixture generation. All path deps into the
+# sibling repo.
+fc-artifact        = { path = "../../../fortunecookie/runtime/crates/fc-artifact" }
+fc-manifest        = { path = "../../../fortunecookie/runtime/crates/fc-manifest" }
+fc-signature       = { path = "../../../fortunecookie/runtime/crates/fc-signature" }
+fc-issuer          = { path = "../../../fortunecookie/runtime/crates/fc-issuer" }
+fc-signer-software = { path = "../../../fortunecookie/runtime/crates/fc-signer-software" }
+
+# Utilities.
+anyhow = "1"
+sha2   = "0.10"
