@@ -1,7 +1,7 @@
 package run.tegmentum.wasip2.endive;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -11,7 +11,12 @@ import ai.tegmentum.wasmos.embedder.generated.HostProvider;
 import ai.tegmentum.wasmos.embedder.generated.ImportSatisfaction;
 import ai.tegmentum.wasmos.embedder.generated.RuntimeInstance;
 import ai.tegmentum.webassembly4j.bindgen.wit.WitResult;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpHandler;
+import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -21,14 +26,13 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import run.tegmentum.wasip2.endive.wasmcm.ComponentValue;
 import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
 
 /**
- * Step-3 harness proof for the ADR-0004 sandwich (portable adapter owns capability semantics).
+ * Steps 3+4 harness proof for the ADR-0004 sandwich (portable adapter owns capability semantics).
  *
  * <p>Landing check-list this test enforces:
  *
@@ -41,28 +45,23 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
  *   <li><b>Slot-order manifest.</b> {@code adapter-wasm-cm.slots.json} sits next to the wasm and
  *       pins the WIT-declared function order for every imported {@code wasmos:host/*} + {@code
  *       wasmcm:host/*} interface. This test asserts the manifest's declared slots for {@code
- *       wasmos:host/timers@0.1.0} + {@code wasmos:host/http@0.1.0} match the Step-4 {@code
- *       JvmWasmosHost}'s upcoming binding contract, so slot drift after a WIT edit is caught in
- *       Endive rather than at runtime through a mystery {@code hostCall} misroute.
- *   <li><b>ProviderRouter wiring.</b> A {@link ProviderRouter} is built per host interface from the
- *       manifest, bound to canned {@link MockTimersHandler} / {@link MockHttpHandler} handlers, and
- *       registered through a {@link WasmosEmbedderConnector}. Full instantiation through the
- *       raw-extern runtime-guest lane still depends on wasm-cm's Endive-backed runtime-guest wasm
- *       blob; when the blob is missing the test asserts what CAN be verified (routers built +
- *       handlers dispatched via a synthetic {@code hostCall}) and skips the instantiate/callExport
- *       arm. When the blob IS present, the test attempts to instantiate adapter-wasm-cm and invoke
- *       {@code wait-for-nanos(0)}; instantiation failure is tolerated with a descriptive skip since
- *       the adapter also imports {@code wasmcm:host/component-runtime} (resource-typed) which
- *       Step-4 still needs to wire.
+ *       wasmos:host/timers@0.1.0} + {@code wasmos:host/http@0.1.0} match the {@link
+ *       JvmWasmosHost}'s binding contract, so slot drift after a WIT edit is caught in Endive
+ *       rather than at runtime through a mystery {@code hostCall} misroute.
+ *   <li><b>ProviderRouter wiring.</b> A {@link ProviderRouter} is built per host interface via
+ *       {@link JvmWasmosHost#defaultProviders()} (real handlers backed by {@link
+ *       java.net.http.HttpClient} + {@link Thread#sleep(long)}) and registered through a {@link
+ *       WasmosEmbedderConnector}. The timers dispatch test asserts a real ~10 ms wait; the HTTP
+ *       dispatch test asserts a real round-trip against a loopback {@link
+ *       com.sun.net.httpserver.HttpServer}. Full instantiation through the raw-extern runtime-guest
+ *       lane still depends on wasm-cm's Endive-backed runtime-guest wasm blob; when the blob is
+ *       missing the test skips the instantiate/callExport arm. When the blob IS present, the test
+ *       attempts to instantiate adapter-wasm-cm and invoke {@code wait-for-nanos(0)}; instantiation
+ *       failure is tolerated with a descriptive skip since the adapter also imports {@code
+ *       wasmcm:host/component-runtime} (resource-typed) which a follow-up still needs to wire.
  * </ul>
- *
- * <p>Step 4 ({@code JvmWasmosHost}) plugs in by replacing {@link MockTimersHandler} and {@link
- * MockHttpHandler} with real ones bound to {@code java.net.http.HttpClient} + {@code Thread.sleep}
- * — the {@link ProviderRouter.Builder#slot(int, ProviderHandler)} shape and the slot-index
- * constants surfaced through {@link AdapterSlots} keep the wire-side contract stable across the
- * swap.
  */
-@DisplayName("adapter-wasm-cm dist artefact + ProviderRouter smoke harness (ADR-0004 Step 3)")
+@DisplayName("adapter-wasm-cm dist artefact + ProviderRouter smoke harness (ADR-0004 Steps 3-4)")
 final class WasmcmAdapterSmokeTest {
 
   private static final String ADAPTER_WASM = "adapter-wasm-cm.component.wasm";
@@ -177,61 +176,161 @@ final class WasmcmAdapterSmokeTest {
   // -----------------------------------------------------------------
 
   @Test
-  @DisplayName("ProviderRouter dispatch: mock timers.wait-for-nanos returns Ok immediately")
-  void providerRouterMockTimersRoundtrip() {
-    MockTimersHandler timers = new MockTimersHandler();
-    ProviderRouter router =
-        ProviderRouter.builder(TIMERS_INTERFACE)
-            .slot(AdapterSlots.TIMERS_WAIT_FOR_NANOS, timers::waitForNanos)
-            .slot(AdapterSlots.TIMERS_WAIT_UNTIL_NANOS, timers::waitUntilNanos)
-            .build();
+  @DisplayName("ProviderRouter dispatch: real timers.wait-for-nanos(10ms) blocks for at least 10ms")
+  void providerRouterRealTimersRoundtrip() {
+    Map<String, ProviderRouter> providers = new JvmWasmosHost().defaultProviders();
+    ProviderRouter router = providers.get(TIMERS_INTERFACE);
+    assertNotNull(router, "defaultProviders() must include " + TIMERS_INTERFACE);
 
-    // Simulate the wire call adapter-wasm-cm would make: wait-for-nanos(0).
-    List<ComponentValue> args = Collections.singletonList(ComponentValue.u64(0L));
+    // Simulate the wire call adapter-wasm-cm would make: wait-for-nanos(10ms in ns).
+    long requestedNs = 10_000_000L;
+    List<ComponentValue> args = Collections.singletonList(ComponentValue.u64(requestedNs));
     byte[] argFrame = run.tegmentum.wasip2.endive.wasmcm.WasmcmCodec.encodeFrame(args);
+    long start = System.nanoTime();
     byte[] resultFrame = router.dispatch(AdapterSlots.TIMERS_WAIT_FOR_NANOS, argFrame);
+    long elapsedNs = System.nanoTime() - start;
     List<ComponentValue> decoded =
         run.tegmentum.wasip2.endive.wasmcm.WasmcmCodec.decodeFrame(resultFrame);
+
     assertEquals(1, decoded.size(), "wait-for-nanos returns a single result<_, error>");
     assertTrue(
         decoded.get(0) instanceof ComponentValue.Result,
         () -> "expected a Result value, got " + decoded.get(0).getClass().getSimpleName());
     ComponentValue.Result r = (ComponentValue.Result) decoded.get(0);
-    assertTrue(r.isOk(), () -> "expected Ok arm for wait-for-nanos(0), got Err");
-    assertEquals(1, timers.waitForNanosCalls.get(), "handler was invoked exactly once");
+    assertTrue(r.isOk(), () -> "expected Ok arm for wait-for-nanos, got Err: " + r);
+    // Real blocking behaviour: elapsed >= requested minus one scheduler tick of
+    // slop, and generously bounded above to keep flaky-test risk down on a
+    // loaded CI runner.
+    assertTrue(
+        elapsedNs >= requestedNs,
+        () ->
+            "wait-for-nanos returned too fast: elapsed="
+                + elapsedNs
+                + "ns, requested="
+                + requestedNs
+                + "ns");
+    long upperBoundNs = 200_000_000L; // 200 ms — generous ceiling for CI jitter
+    assertTrue(
+        elapsedNs <= upperBoundNs,
+        () ->
+            "wait-for-nanos slept too long: elapsed="
+                + elapsedNs
+                + "ns (cap "
+                + upperBoundNs
+                + "ns)");
   }
 
   @Test
-  @DisplayName("ProviderRouter dispatch: mock http.fetch returns canned 200 response")
-  void providerRouterMockHttpRoundtrip() {
-    MockHttpHandler http = new MockHttpHandler();
-    ProviderRouter router =
-        ProviderRouter.builder(HTTP_INTERFACE).slot(AdapterSlots.HTTP_FETCH, http::fetch).build();
+  @DisplayName("ProviderRouter dispatch: real http.fetch round-trips against a loopback server")
+  void providerRouterRealHttpRoundtrip() throws IOException {
+    Map<String, ProviderRouter> providers = new JvmWasmosHost().defaultProviders();
+    ProviderRouter router = providers.get(HTTP_INTERFACE);
+    assertNotNull(router, "defaultProviders() must include " + HTTP_INTERFACE);
 
-    // Build a minimal http.request record: method="GET", url, headers=[], body=[], timeout=0.
-    ComponentValue req =
-        ComponentValue.record(
-            Arrays.asList(
-                new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                    "method", ComponentValue.str("GET")),
-                new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                    "url", ComponentValue.str("https://example.invalid/health")),
-                new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                    "headers", ComponentValue.list(Collections.emptyList())),
-                new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                    "body", ComponentValue.list(Collections.emptyList())),
-                new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                    "timeout-ns", ComponentValue.u64(0L))));
-    byte[] argFrame =
-        run.tegmentum.wasip2.endive.wasmcm.WasmcmCodec.encodeFrame(Collections.singletonList(req));
-    byte[] resultFrame = router.dispatch(AdapterSlots.HTTP_FETCH, argFrame);
-    List<ComponentValue> decoded =
-        run.tegmentum.wasip2.endive.wasmcm.WasmcmCodec.decodeFrame(resultFrame);
-    assertEquals(1, decoded.size(), "http.fetch returns a single result<response, error>");
-    assertTrue(
-        decoded.get(0) instanceof ComponentValue.Result,
-        () -> "expected Result value, got " + decoded.get(0).getClass().getSimpleName());
-    assertEquals(1, http.fetchCalls.get(), "handler was invoked exactly once");
+    // Spin up an ephemeral loopback HTTP server serving `{"echo": "hello"}`
+    // on GET /echo. Keeps the test hermetic and works offline.
+    HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    byte[] payload = "{\"echo\": \"hello\"}".getBytes(StandardCharsets.UTF_8);
+    server.createContext(
+        "/echo",
+        new HttpHandler() {
+          @Override
+          public void handle(HttpExchange ex) throws IOException {
+            try {
+              if (!"GET".equals(ex.getRequestMethod())) {
+                ex.sendResponseHeaders(405, -1);
+                return;
+              }
+              ex.getResponseHeaders().add("Content-Type", "application/json");
+              ex.sendResponseHeaders(200, payload.length);
+              ex.getResponseBody().write(payload);
+            } finally {
+              ex.close();
+            }
+          }
+        });
+    server.start();
+    try {
+      int port = server.getAddress().getPort();
+      String url = "http://127.0.0.1:" + port + "/echo";
+      ComponentValue req =
+          ComponentValue.record(
+              Arrays.asList(
+                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
+                      "method", ComponentValue.str("GET")),
+                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
+                      "url", ComponentValue.str(url)),
+                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
+                      "headers", ComponentValue.list(Collections.emptyList())),
+                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
+                      "body", ComponentValue.list(Collections.emptyList())),
+                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
+                      "timeout-ns", ComponentValue.u64(0L))));
+      byte[] argFrame =
+          run.tegmentum.wasip2.endive.wasmcm.WasmcmCodec.encodeFrame(
+              Collections.singletonList(req));
+      byte[] resultFrame = router.dispatch(AdapterSlots.HTTP_FETCH, argFrame);
+      List<ComponentValue> decoded =
+          run.tegmentum.wasip2.endive.wasmcm.WasmcmCodec.decodeFrame(resultFrame);
+
+      assertEquals(1, decoded.size(), "http.fetch returns a single result<response, error>");
+      assertTrue(
+          decoded.get(0) instanceof ComponentValue.Result,
+          () -> "expected Result value, got " + decoded.get(0).getClass().getSimpleName());
+      ComponentValue.Result result = (ComponentValue.Result) decoded.get(0);
+      assertTrue(result.isOk(), () -> "http.fetch returned Err: " + result.payload().orElse(null));
+      ComponentValue payloadValue =
+          result.payload().orElseThrow(() -> new AssertionError("Ok arm missing response payload"));
+      assertTrue(
+          payloadValue instanceof ComponentValue.Record,
+          () -> "expected response record, got " + payloadValue.getClass().getSimpleName());
+      ComponentValue.Record response = (ComponentValue.Record) payloadValue;
+
+      ComponentValue statusValue =
+          response
+              .field("status")
+              .orElseThrow(() -> new AssertionError("response missing status field"));
+      assertTrue(
+          statusValue instanceof ComponentValue.U16,
+          () -> "status field not u16: " + statusValue.getClass().getSimpleName());
+      assertEquals(200, ((ComponentValue.U16) statusValue).value(), "expected HTTP 200");
+
+      ComponentValue bodyValue =
+          response
+              .field("body")
+              .orElseThrow(() -> new AssertionError("response missing body field"));
+      assertTrue(
+          bodyValue instanceof ComponentValue.ListVal,
+          () -> "body field not list<u8>: " + bodyValue.getClass().getSimpleName());
+      byte[] echoed = extractBytes((ComponentValue.ListVal) bodyValue);
+      assertArrayEquals(
+          payload,
+          echoed,
+          () ->
+              "echoed body mismatch: expected="
+                  + new String(payload, StandardCharsets.UTF_8)
+                  + " got="
+                  + new String(echoed, StandardCharsets.UTF_8));
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  private static byte[] extractBytes(ComponentValue.ListVal list) {
+    List<ComponentValue> items = list.items();
+    byte[] out = new byte[items.size()];
+    for (int i = 0; i < items.size(); i++) {
+      ComponentValue item = items.get(i);
+      if (item instanceof ComponentValue.U8) {
+        out[i] = (byte) ((ComponentValue.U8) item).value();
+      } else if (item instanceof ComponentValue.S8) {
+        out[i] = ((ComponentValue.S8) item).value();
+      } else {
+        throw new AssertionError(
+            "body list contains non-u8 element at " + i + ": " + item.getClass().getSimpleName());
+      }
+    }
+    return out;
   }
 
   // -----------------------------------------------------------------
@@ -241,7 +340,9 @@ final class WasmcmAdapterSmokeTest {
   // -----------------------------------------------------------------
 
   @Test
-  @DisplayName("connector: adapter-wasm-cm loads through raw-extern lane (skip: needs Step 4)")
+  @DisplayName(
+      "connector: adapter-wasm-cm loads through raw-extern lane (skip:"
+          + " needs wasmcm:host/component-runtime wiring)")
   void connectorInstantiateSmoke() throws IOException {
     Path adapterWasm = locateDistFileOrNull(ADAPTER_WASM);
     Path manifestPath = locateDistFileOrNull(ADAPTER_SLOTS);
@@ -258,18 +359,12 @@ final class WasmcmAdapterSmokeTest {
             "wasm-cm runtime-guest wasm not built -- see WasmcmFullSandwichTest.sandwichSketch "
                 + "for the recipe; the harness itself is landed regardless");
 
-    SlotManifest manifest = SlotManifest.parse(Files.readAllBytes(manifestPath));
-    MockTimersHandler timers = new MockTimersHandler();
-    MockHttpHandler http = new MockHttpHandler();
-    ProviderRouter timersRouter =
-        ProviderRouter.builder(TIMERS_INTERFACE)
-            .slot(manifest.slotFor(TIMERS_INTERFACE, "wait-for-nanos"), timers::waitForNanos)
-            .slot(manifest.slotFor(TIMERS_INTERFACE, "wait-until-nanos"), timers::waitUntilNanos)
-            .build();
-    ProviderRouter httpRouter =
-        ProviderRouter.builder(HTTP_INTERFACE)
-            .slot(manifest.slotFor(HTTP_INTERFACE, "fetch"), http::fetch)
-            .build();
+    // Step 4: real JvmWasmosHost replaces the retired MockTimersHandler/MockHttpHandler.
+    // The manifest cross-check still runs above (slotManifestPinsHostSlots) so a WIT
+    // reorder surfaces as an assertion failure rather than a wire misroute.
+    Map<String, ProviderRouter> hostProviders = new JvmWasmosHost().defaultProviders();
+    ProviderRouter timersRouter = hostProviders.get(TIMERS_INTERFACE);
+    ProviderRouter httpRouter = hostProviders.get(HTTP_INTERFACE);
 
     RoutingCallbacks callbacks = new RoutingCallbacks();
     byte[] adapterBytes = Files.readAllBytes(adapterWasm);
@@ -279,10 +374,9 @@ final class WasmcmAdapterSmokeTest {
           connector.registerProvider(TIMERS_INTERFACE, timersRouter.slots().size());
       HostProvider httpProvider =
           connector.registerProvider(HTTP_INTERFACE, httpRouter.slots().size());
-      // http-streaming has one function slot (async fetch). Nothing binds it in
-      // the smoke rig — Step-4's JvmWasmosHost will register a real router;
-      // the empty provider registration here proves the interface name
-      // roundtrips through the connector.
+      // http-streaming has one function slot (async fetch). Not yet wired by
+      // JvmWasmosHost -- the empty provider registration here proves the
+      // interface name roundtrips through the connector.
       HostProvider httpStreamingProvider = connector.registerProvider(HTTP_STREAMING_INTERFACE, 1);
 
       callbacks.bind((int) timersProvider.handle(), timersRouter);
@@ -299,12 +393,12 @@ final class WasmcmAdapterSmokeTest {
                     new ImportSatisfaction(HTTP_STREAMING_INTERFACE, httpStreamingProvider)));
       } catch (RuntimeException e) {
         // Adapter also imports wasmcm:host/component-runtime + wasmos:runtime/core
-        // (resource-typed). Wiring those is Step 4 (JvmWasmosHost). Skip
-        // cleanly rather than failing so the rest of the suite stays green.
+        // (resource-typed). Wiring those is a follow-up step. Skip cleanly
+        // rather than failing so the rest of the suite stays green.
         assumeTrue(
             false,
-            "adapter-wasm-cm instantiate failed -- expected until Step 4 (JvmWasmosHost) wires "
-                + "wasmcm:host/component-runtime + wasmos:runtime/core resources. Diagnostic: "
+            "adapter-wasm-cm instantiate failed -- expected until wasmcm:host/component-runtime + "
+                + "wasmos:runtime/core resources are wired. Diagnostic: "
                 + e.getMessage());
         return;
       }
@@ -324,19 +418,16 @@ final class WasmcmAdapterSmokeTest {
                   + (callResult.isErr()
                       ? callResult.unwrapErr().code() + " / " + callResult.unwrapErr().message()
                       : "no error"));
-      assertTrue(
-          timers.waitForNanosCalls.get() >= 1,
-          () ->
-              "expected the mock host handler to be reached at least once; got "
-                  + timers.waitForNanosCalls.get());
-      assertFalse(timers.lastArgs.isEmpty(), "handler observed args from the adapter");
     }
   }
 
   // -----------------------------------------------------------------
-  // Test-side helper shapes. Step 4's JvmWasmosHost replaces these
-  // with real handlers routing to java.net.http.HttpClient +
-  // Thread.sleep / LockSupport.parkNanos.
+  // Test-side helper shapes.
+  //
+  // Step 4 (landed): the retired MockTimersHandler/MockHttpHandler are
+  // replaced by JvmWasmosHost (main sources) bound to real
+  // java.net.http.HttpClient + Thread.sleep. Slot constants stay here
+  // as the manifest-cross-check anchor.
   // -----------------------------------------------------------------
 
   /** Constants pinning the slot indices published by the current adapter-wasm-cm build. */
@@ -352,54 +443,6 @@ final class WasmcmAdapterSmokeTest {
     static final int HTTP_STREAMING_FETCH = 0;
 
     private AdapterSlots() {}
-  }
-
-  /**
-   * Canned handler for {@code wasmos:host/timers}. All slots return {@code Ok} immediately; records
-   * the invocation count so the smoke rig can assert the adapter's guest export actually reached
-   * the router.
-   */
-  static final class MockTimersHandler {
-    final AtomicInteger waitForNanosCalls = new AtomicInteger();
-    final AtomicInteger waitUntilNanosCalls = new AtomicInteger();
-    volatile List<ComponentValue> lastArgs = Collections.emptyList();
-
-    List<ComponentValue> waitForNanos(List<ComponentValue> args) {
-      waitForNanosCalls.incrementAndGet();
-      lastArgs = args;
-      // result<_, error>::Ok(())
-      return Collections.singletonList(ComponentValue.okNoPayload());
-    }
-
-    List<ComponentValue> waitUntilNanos(List<ComponentValue> args) {
-      waitUntilNanosCalls.incrementAndGet();
-      lastArgs = args;
-      return Collections.singletonList(ComponentValue.okNoPayload());
-    }
-  }
-
-  /**
-   * Canned handler for {@code wasmos:host/http}. {@code fetch} returns a 200 with an empty body.
-   */
-  static final class MockHttpHandler {
-    final AtomicInteger fetchCalls = new AtomicInteger();
-    volatile List<ComponentValue> lastArgs = Collections.emptyList();
-
-    List<ComponentValue> fetch(List<ComponentValue> args) {
-      fetchCalls.incrementAndGet();
-      lastArgs = args;
-      // record http.response { status: u16, headers: list<...>, body: list<u8> }
-      ComponentValue resp =
-          ComponentValue.record(
-              Arrays.asList(
-                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                      "status", ComponentValue.u16(200)),
-                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                      "headers", ComponentValue.list(Collections.emptyList())),
-                  new run.tegmentum.wasip2.endive.wasmcm.RecordField(
-                      "body", ComponentValue.list(Collections.emptyList()))));
-      return Collections.singletonList(ComponentValue.ok(resp));
-    }
   }
 
   /** Multi-provider dispatcher — key {@code (providerHandle) -> ProviderRouter}. */
