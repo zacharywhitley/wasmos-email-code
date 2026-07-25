@@ -327,11 +327,24 @@ impl HostEngine for HostEngineWasm {
         m: ModuleHandle,
         imports: &[ExternImport],
     ) -> Result<InstanceHandle, Error> {
-        // Fast path: empty imports — matches every core-instance
-        // instantiation up through the M4 scope. Skips the frame
-        // allocation entirely and calls the original `host_instantiate`
-        // extern the host has always exposed.
-        if imports.is_empty() {
+        // Task-61A Bug 1 — dispatch decision.
+        //
+        // The fast (no-imports) path is only safe when BOTH the caller
+        // hands us zero [`ExternImport`] rows AND the underlying module
+        // declares zero imports. When the module DOES declare imports —
+        // even if the runtime built an empty `imports` slice because
+        // the caller's core-instance-instantiate `args` were empty —
+        // we must route through `host_instantiate_with_imports`. A
+        // module with declared imports fed into `host_instantiate`
+        // either (a) trips a `LinkError` on strict WIT-native lanes
+        // (Node's `WebAssembly.Instance`, wasmtime, JVM WIT-native) or
+        // (b) mis-links against an ambient host registry on lax lanes
+        // (raw-extern Endive). Consulting the module up front makes the
+        // wire self-describing across every lane.
+        //
+        // SAFETY: extern call.
+        let module_import_count = unsafe { h::host_module_imports_count(m.to_raw()) };
+        if imports.is_empty() && module_import_count == 0 {
             let err = ErrSlot::new();
             let raw = unsafe { h::host_instantiate(m.to_raw(), 0, 0, err.ptr()) };
             if err.read_tag() != h::HOST_OK {
@@ -339,90 +352,130 @@ impl HostEngine for HostEngineWasm {
             }
             return Ok(InstanceHandle::from_raw(raw));
         }
-        // Wall 8: encode the imports frame per the wire layout
-        // documented on `host_instantiate_with_imports`.
+        // Task-61A Bug 2 — frame wire encoding.
+        //
         // Row size: 32 bytes, aligned to 8 for the tail u64 handle.
+        // Row layout (unchanged): `u32 mod_ptr | u32 mod_len | u32
+        // name_ptr | u32 name_len | u32 kind | u32 pad | u64 handle`.
+        //
+        // The module + name UTF-8 bytes are now inlined at the tail of
+        // the frame instead of being separately allocated. `mod_ptr /
+        // name_ptr` remain absolute guest-memory addresses — computed
+        // as `frame_ptr + tail_offset` — so the raw-extern lane (which
+        // reads the strings via `memory.readBytes(mod_ptr, mod_len)`)
+        // keeps working unchanged. On the WIT-native lanes the whole
+        // frame (including the inlined tail) is copied to the host via
+        // the Canonical ABI as a self-contained `list<u8>`; those
+        // decoders walk the tail via a running offset (starting at
+        // `4 + count * 32`) and ignore the ptr fields, since the guest
+        // pointers are meaningless in the host's address space. See
+        // the sibling decoders in `WasmcmRuntimeGuestLoader.java`
+        // (frozen, absolute-ptr), `JvmTransportPrimitives.java` and
+        // `transport-impl.mjs` (WIT-native, tail-iterate) for the
+        // three consumers.
         const ROW_LEN: usize = 32;
         let count = imports.len();
-        let frame_len = 4 + ROW_LEN * count;
-        // SAFETY: dispatch scratch; freed below.
+        let rows_end = 4 + ROW_LEN * count;
+        // First pass: reject any [`ExternBinding::Func`] rows before
+        // we compute the tail size — those cannot be encoded through
+        // `host_instantiate_with_imports` today.
+        for import in imports {
+            if matches!(import.binding, ExternBinding::Func(_)) {
+                return Err(Error::UnsupportedFeature(
+                    "wasmcm-runtime-guest cannot forward FuncBinding \
+                     (dispatcher-pattern) imports through host_instantiate_with_imports \
+                     at this milestone — the runtime only produces handle-based bindings \
+                     today"
+                        .into(),
+                ));
+            }
+        }
+        // Second pass: sum inline-strings tail length.
+        let mut tail_len: usize = 0;
+        for import in imports {
+            tail_len = tail_len
+                .checked_add(import.key.module.len())
+                .and_then(|v| v.checked_add(import.key.name.len()))
+                .ok_or_else(|| Error::Io("imports frame tail size overflow".into()))?;
+        }
+        let frame_len = rows_end
+            .checked_add(tail_len)
+            .ok_or_else(|| Error::Io("imports frame size overflow".into()))?;
+        // SAFETY: dispatch scratch; freed via `dispatch_free` below.
         let frame_ptr = unsafe { dispatch_alloc(frame_len, 8) };
         if frame_ptr.is_null() {
             return Err(Error::Io("dispatch scratch exhausted".into()));
         }
-        // Track allocated name buffers so we can LIFO-free them below.
-        // (module, name) pairs share a single frame — we allocate each
-        // string once and reference it from the row.
-        struct NameSlot {
-            ptr: *mut u8,
-            len: usize,
+        // Zero the header + rows region so any padding is deterministic
+        // (deterministic-blob posture — SHAs stay stable across runs).
+        // SAFETY: buffer just allocated at exactly `frame_len` bytes.
+        unsafe {
+            core::ptr::write_bytes(frame_ptr, 0, frame_len);
         }
-        let mut name_slots: alloc::vec::Vec<NameSlot> =
-            alloc::vec::Vec::with_capacity(count * 2);
         // Encode count first.
         #[allow(clippy::cast_possible_truncation)]
         unsafe {
             core::ptr::write_unaligned(frame_ptr.cast::<u32>(), count as u32);
         }
-        // Helper to duplicate a `&str` into dispatch scratch.
-        let copy_str = |s: &str, out: &mut alloc::vec::Vec<NameSlot>| -> Option<(u32, u32)> {
-            let bytes = s.as_bytes();
-            if bytes.is_empty() {
-                return Some((0, 0));
-            }
-            // SAFETY: dispatch scratch; freed by LIFO drop below.
-            let p = unsafe { dispatch_alloc(bytes.len(), 1) };
-            if p.is_null() {
-                return None;
-            }
-            // SAFETY: buffer just allocated at exactly this length.
-            unsafe {
-                core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-            }
-            out.push(NameSlot {
-                ptr: p,
-                len: bytes.len(),
-            });
-            #[allow(clippy::cast_possible_truncation)]
-            Some((p as u32, bytes.len() as u32))
-        };
-        // Free helper — LIFO frees the name buffers, then the frame.
-        let cleanup = |names: &alloc::vec::Vec<NameSlot>, frame: *mut u8| {
-            for n in names.iter().rev() {
-                // SAFETY: paired with `dispatch_alloc` above.
-                unsafe { dispatch_free(n.ptr, n.len) };
-            }
-            // SAFETY: paired with the frame allocation.
-            unsafe { dispatch_free(frame, frame_len) };
-        };
+        // Walk each row twice: once to write the row header (with
+        // absolute guest ptrs into the inlined tail), and copy the
+        // UTF-8 bytes into the tail region as we go.
+        let mut tail_off = rows_end;
         for (i, import) in imports.iter().enumerate() {
             let (kind, handle_raw) = match &import.binding {
                 ExternBinding::CoreFunc(f) => (h::HOST_EBK_CORE_FUNC, f.to_raw()),
                 ExternBinding::Memory(m) => (h::HOST_EBK_MEMORY, m.to_raw()),
                 ExternBinding::Table(t) => (h::HOST_EBK_TABLE, t.to_raw()),
                 ExternBinding::Global(g) => (h::HOST_EBK_GLOBAL, g.to_raw()),
-                ExternBinding::Func(_) => {
-                    cleanup(&name_slots, frame_ptr);
-                    return Err(Error::UnsupportedFeature(
-                        "wasmcm-runtime-guest cannot forward FuncBinding \
-                         (dispatcher-pattern) imports through host_instantiate_with_imports \
-                         at this milestone — the runtime only produces handle-based bindings \
-                         today"
-                            .into(),
-                    ));
-                }
+                // Func-binding is rejected in the first pass above.
+                ExternBinding::Func(_) => unreachable!(),
             };
-            let (Some((mod_ptr, mod_len)), Some((name_ptr, name_len))) = (
-                copy_str(&import.key.module, &mut name_slots),
-                copy_str(&import.key.name, &mut name_slots),
-            ) else {
-                cleanup(&name_slots, frame_ptr);
-                return Err(Error::Io(
-                    "dispatch scratch exhausted encoding imports name buffer".into(),
-                ));
+            let mod_bytes = import.key.module.as_bytes();
+            let name_bytes = import.key.name.as_bytes();
+            #[allow(clippy::cast_possible_truncation)]
+            let mod_len = mod_bytes.len() as u32;
+            #[allow(clippy::cast_possible_truncation)]
+            let name_len = name_bytes.len() as u32;
+            let mod_off = tail_off;
+            // SAFETY: bounded write inside the pre-allocated tail region.
+            if !mod_bytes.is_empty() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        mod_bytes.as_ptr(),
+                        frame_ptr.add(mod_off),
+                        mod_bytes.len(),
+                    );
+                }
+            }
+            tail_off += mod_bytes.len();
+            let name_off = tail_off;
+            // SAFETY: bounded write inside the pre-allocated tail region.
+            if !name_bytes.is_empty() {
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        name_bytes.as_ptr(),
+                        frame_ptr.add(name_off),
+                        name_bytes.len(),
+                    );
+                }
+            }
+            tail_off += name_bytes.len();
+            // Absolute guest addresses for the raw-extern lane. Empty
+            // strings get a 0 ptr (matches the pre-Task-61A shape).
+            #[allow(clippy::cast_possible_truncation)]
+            let mod_ptr = if mod_bytes.is_empty() {
+                0u32
+            } else {
+                frame_ptr as u32 + mod_off as u32
+            };
+            #[allow(clippy::cast_possible_truncation)]
+            let name_ptr = if name_bytes.is_empty() {
+                0u32
+            } else {
+                frame_ptr as u32 + name_off as u32
             };
             let row = unsafe { frame_ptr.add(4 + i * ROW_LEN) };
-            // SAFETY: bounded write inside the frame.
+            // SAFETY: bounded write inside the frame's rows region.
             unsafe {
                 core::ptr::write_unaligned(row.cast::<u32>(), mod_ptr);
                 core::ptr::write_unaligned(row.add(4).cast::<u32>(), mod_len);
@@ -433,6 +486,7 @@ impl HostEngine for HostEngineWasm {
                 core::ptr::write_unaligned(row.add(24).cast::<u64>(), handle_raw);
             }
         }
+        debug_assert_eq!(tail_off, frame_len, "tail write overran frame size");
         let err = ErrSlot::new();
         #[allow(clippy::cast_possible_truncation)]
         let raw = unsafe {
@@ -447,11 +501,13 @@ impl HostEngine for HostEngineWasm {
         if tag != h::HOST_OK {
             let e = decode_err(&err);
             drop(err);
-            cleanup(&name_slots, frame_ptr);
+            // SAFETY: paired with the frame allocation.
+            unsafe { dispatch_free(frame_ptr, frame_len) };
             return Err(e);
         }
         drop(err);
-        cleanup(&name_slots, frame_ptr);
+        // SAFETY: paired with the frame allocation.
+        unsafe { dispatch_free(frame_ptr, frame_len) };
         Ok(InstanceHandle::from_raw(raw))
     }
 

@@ -230,7 +230,7 @@ fn component_blob_is_deterministic() {
 /// Two consecutive clean builds must still hash identically — the
 /// deterministic-build posture stays.
 const EXPECTED_TASK36_SHA: &str =
-    "1fe340ee74fc653ebdbc42c1970d889c29f1adfedaa3790139bc332a83c885d9";
+    "09e69b8602b68c3913808ca5abc6dc54e51e613ccc4ffcc94c12ff0d59713fb8";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -239,7 +239,7 @@ const EXPECTED_TASK36_SHA: &str =
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
 const PRE_WASM_OPT_SHA: &str =
-    "fa063ded861e94e506e09da18f188b1706d70dbe2702de00e4021353720a0de2";
+    "6451927ee1c9c968c4d9e0d49cf5cffc908cd1bb2a31261331c5c34971d5721e";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
