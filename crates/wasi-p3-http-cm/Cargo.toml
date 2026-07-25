@@ -1,6 +1,6 @@
 [package]
 name = "wasi-p3-http-cm"
-description = "Componentized wasi:http@0.3.0 (types + handler). MVP: request/response/fields resources present as scaffolds; handler.handle stubbed to internal-error. Uses wit-bindgen 0.60 stream-return + wit_stream::new / wit_future::new pattern. wasip2:host/primitives has no http leaves; full impl awaits a socket-backed HTTP client."
+description = "Componentized wasi:http@0.3.0 (types + handler). MVP: request/response/fields resources present as scaffolds; handler.handle stubbed to internal-error. Uses wit-bindgen 0.60 stream-return + wit_stream::new / wit_future::new pattern. wasip2:host/primitives has no HTTP or socket leaves; the two-route audit and design proposal (sockets vs fetch-host) is in docs/http-handler-impl.md."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

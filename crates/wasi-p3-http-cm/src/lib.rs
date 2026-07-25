@@ -5,9 +5,13 @@
 //! wit-bindgen 0.60 stream-return + `wit_stream::new` / `wit_future::new`
 //! pattern per docs/wit-bindgen-stream-returns.md.
 //!
-//! `wasip2:host/primitives` has no HTTP leaves; full impl awaits a
-//! socket-backed HTTP client. When it lands, the guts of these methods
-//! swap in without changing the componentized WIT surface.
+//! `wasip2:host/primitives` has no HTTP or socket leaves today, so
+//! `handler.handle` returns `error-code::internal-error("scaffold-only …")`.
+//! The audit + design proposal for the two viable routes (sockets +
+//! cleartext HTTP/1.1 vs. an HTTP-shaped host primitive à la
+//! browser-wit `fetch-host`) lives in `docs/http-handler-impl.md`;
+//! when either route lands the guts here swap in without changing the
+//! componentized WIT surface.
 
 #![allow(missing_docs, unsafe_op_in_unsafe_fn, dead_code, clippy::all, clippy::pedantic)]
 
@@ -408,11 +412,20 @@ mod component {
         async fn handle(
             _request: RequestRes,
         ) -> Result<ResponseRes, ErrorCode> {
-            // Scaffold: no client-side HTTP wired. Return internal-error
-            // pointing at the deferred plain-crate work.
+            // Scaffold: no client-side HTTP wired. `wasip2:host/primitives`
+            // has neither HTTP nor socket leaves today (audit +
+            // sockets-vs-fetch-host design proposal in
+            // docs/http-handler-impl.md). Route A (sockets + guest-side
+            // HTTP/1.1) is blocked on the missing socket primitives and
+            // then on TLS-in-Wasm; Route B (host-side fetch primitive)
+            // needs an ADR-shaped decision on pushing HTTP semantics
+            // below the primitives boundary. Until one lands, return
+            // internal-error with a pointer at the doc rather than
+            // half-implementing either route.
             Err(ErrorCode::InternalError(Some(
                 "wasi-p3-http-cm: handler.handle is scaffold-only; \
-                 no request routing wired yet"
+                 see docs/http-handler-impl.md for the design proposal \
+                 and the two-route audit"
                     .to_string(),
             )))
         }
