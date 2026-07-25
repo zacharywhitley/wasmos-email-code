@@ -209,5 +209,6 @@ export async function instantiate(module, imports = {}) {
         _instance.exports["swap"](((args[0])[0]) | 0, _s0[0], _s0[1], _retPtr);
         return _lift_anon1(_memory, _retPtr);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

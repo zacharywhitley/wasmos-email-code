@@ -181,5 +181,6 @@ export async function instantiate(module, imports = {}) {
         const _s0 = _writeString(_memory, _realloc, args[0]);
         return _liftStream(_instance.exports["read-file"](_s0[0], _s0[1]));
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

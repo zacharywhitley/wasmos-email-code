@@ -190,5 +190,6 @@ export async function instantiate(module, imports = {}) {
         _instance.exports["ping"](_retPtr);
         return _lift_prim_string(_memory, _retPtr);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

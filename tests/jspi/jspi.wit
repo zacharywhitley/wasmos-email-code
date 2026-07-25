@@ -1,0 +1,11 @@
+// Runtime fixture for the --async-imports flag JSPI wrap test.
+//
+// One world-level freestanding import + one world-level export that
+// simply forwards to the import. The import is sync-declared in WIT
+// (`func(x: u32) -> u32`) but its JS implementation is async — the
+// exact shape --async-imports exists to bridge.
+package t:jspi;
+world jspi-demo {
+  import async-double: func(x: u32) -> u32;
+  export call: func(x: u32) -> u32;
+}

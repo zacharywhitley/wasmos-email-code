@@ -180,5 +180,6 @@ export async function instantiate(module, imports = {}) {
     _exports["slow-op"] = async (...args) => {
         return _liftFuture(_instance.exports["slow-op"]((args[0]) | 0));
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

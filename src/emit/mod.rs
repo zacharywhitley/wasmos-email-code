@@ -11,8 +11,24 @@ use wit_parser::{
     TypeOwner, WorldId, WorldItem, WorldKey,
 };
 
+pub mod async_imports;
 pub mod js;
 pub mod ts;
+
+pub use async_imports::AsyncImports;
+
+/// Knobs an emission run consults besides the WIT world itself.
+///
+/// Kept separate from `Role` because the role picks *which* function
+/// gets emitted (consumer vs implementer scaffolding), while these
+/// affect *how* the function's body is written (JSPI wrapping,
+/// future flags).
+#[derive(Debug, Default, Clone)]
+pub struct EmitOptions {
+    /// Imports the emitted module should wrap in
+    /// `WebAssembly.Suspending` — see `emit::async_imports`.
+    pub async_imports: AsyncImports,
+}
 
 /// Which side of the wasm/JS boundary the emitted code sits on.
 ///
@@ -59,6 +75,9 @@ pub struct Ctx<'a> {
     /// "freestanding exports"; we route them to their owning resource
     /// via `collect_resources` and consume them as class methods.
     pub world_resource_funcs: Vec<&'a Function>,
+    /// Emission-time knobs; kept on the context so downstream helpers
+    /// don't need a parallel plumbing pass.
+    pub options: EmitOptions,
 }
 
 pub struct IfaceGroup<'a> {
@@ -84,6 +103,14 @@ pub struct ResourceInfo<'a> {
 
 impl<'a> Ctx<'a> {
     pub fn build(resolve: &'a Resolve, world: WorldId) -> Result<Self> {
+        Self::build_with(resolve, world, EmitOptions::default())
+    }
+
+    pub fn build_with(
+        resolve: &'a Resolve,
+        world: WorldId,
+        options: EmitOptions,
+    ) -> Result<Self> {
         let world_ref = &resolve.worlds[world];
         let mut visited = IndexSet::new();
 
@@ -139,6 +166,7 @@ impl<'a> Ctx<'a> {
             export_funcs,
             resources,
             world_resource_funcs,
+            options,
         })
     }
 

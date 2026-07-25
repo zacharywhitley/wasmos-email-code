@@ -23,13 +23,16 @@ release-cadence coordination with wasm-cm in
 ## Usage
 
 ```
-wit-js-bindgen <WIT_PATH> [--world <NAME>] [--role <ROLES>] --out <OUT_DIR>
+wit-js-bindgen <WIT_PATH> [--world <NAME>] [--role <ROLES>] \
+               [--async-imports <SPEC>[,<SPEC>...]]... --out <OUT_DIR>
 ```
 
 `WIT_PATH` is a `.wit` file or a WIT package directory. `--world`
 defaults to the sole world in the package. `--role` accepts
 `consumer` (default), `implementer`, or a comma-separated combination.
-Output goes under `<OUT_DIR>`:
+`--async-imports` (see below) opts individual imports into a
+`WebAssembly.Suspending` wrap for JSPI hosts. Output goes under
+`<OUT_DIR>`:
 
 - Consumer: `<world>.mjs` + `<world>.d.ts` — call a wasm module that
   exports the WIT.
@@ -73,6 +76,29 @@ box.instance = (await WebAssembly.instantiate(module, { ...bag })).instance;
 Runtime canonical-ABI helpers (string transcode, list marshal,
 record layout, variant discriminant, flags pack) are inlined into
 each generated `.mjs` — no companion npm package to install.
+
+### `--async-imports` (JSPI opt-in)
+
+Some sync-declared imports are inherently async on some targets — a
+browser or Cloudflare Workers host implementing
+`wasmos:host/http#fetch` returns a `Promise`, but the WIT declares
+the function as sync. `--async-imports` names those imports so the
+emitted module wraps them in `WebAssembly.Suspending` (JS Promise
+Integration). The WIT is untouched.
+
+```
+--async-imports 'pkg:name/iface[@ver]#fn'   # one function
+--async-imports 'pkg:name/iface[@ver]'      # every function in an interface
+--async-imports 'freestanding-fn'           # world-level import
+```
+
+Entries are comma-separated within a single flag and the flag may be
+passed multiple times. The emitted module fails loud at load time on
+hosts without `WebAssembly.Suspending`. For a JSPI import to actually
+suspend the caller, the wasm export it is called from must be invoked
+through `WebAssembly.promising(...)` — consumer-role bindings expose
+the underlying instance as a non-enumerable `exports._instance` for
+that purpose.
 
 ## What this owns
 

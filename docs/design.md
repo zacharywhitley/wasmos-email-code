@@ -233,6 +233,47 @@ before v1.0:
   respectively. Async-marked functions (`async func`) always return
   `Promise<T>` on the JS side. The `--async-mode` split from jco is
   not exposed; we pick the correct behavior per WIT signature.
+
+  **`--async-imports` (JSPI opt-in for sync-declared imports).**
+  Some sync-declared imports are inherently async on some targets —
+  `wasmos:host/http#fetch` on browser / Workers is the canonical
+  example: WIT declares it as `func(req: request) -> result<response,
+  error>`, but any real implementation returns a `Promise`. The
+  `--async-imports` flag names those imports at transpile time:
+
+  ```
+  wit-js-bindgen ... --async-imports 'pkg:name/iface[@ver]#fn'
+  wit-js-bindgen ... --async-imports 'pkg:name/iface[@ver]'       # every fn
+  wit-js-bindgen ... --async-imports 'freestanding-fn'
+  ```
+
+  Entries are comma-separated within one flag and the flag may be
+  passed multiple times. Matched imports are emitted as
+  `new WebAssembly.Suspending(async (...args) => { ... await ... })`
+  so a Promise-returning JS impl suspends the calling wasm frame
+  (JSPI) instead of being silently mis-lowered. The WIT surface is
+  unchanged — this is a JS-side transpile choice, not a WIT edit.
+
+  The emitted module fails loud at load time
+  (`WebAssembly.Suspending !== "function"` → thrown Error) on hosts
+  without JSPI. No silent fallback: the whole point of the flag is to
+  admit an async contract at the boundary, and a sync stub that
+  silently drops the Promise would be a footgun.
+
+  Traps to know about:
+  - A Suspending-wrapped import only actually suspends when the wasm
+    export was invoked through a `WebAssembly.promising` wrapper (the
+    JSPI export side) or via an async component-model task. Calling
+    the raw wasm export directly with a Suspending import in play
+    throws `WebAssembly.SuspendError`. Consumer-role callers who need
+    that wrap can reach the underlying instance via the
+    `exports._instance` escape hatch (non-enumerable).
+  - The Promise the JS impl returns is single-shot; the wasm resumes
+    once with the resolved value. Reentrancy across suspension is the
+    caller's problem, not the flag's.
+  - Suspending inherits ambient async behavior — if the impl throws /
+    rejects, the wasm sees a trap on resume, not a silently-swallowed
+    error.
 - **Future / stream wire:** waitables are i32 handles on the wire;
   the runtime keeps a `_futureTable` / `_streamTable` (freelist-
   backed like resources) that maps handles to Promise / AsyncIterable

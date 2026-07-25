@@ -197,5 +197,6 @@ export async function instantiate(module, imports = {}) {
         const _s0 = _writeString(_memory, _realloc, args[0]);
         _instance.exports["local:demo/metrics#incr"](_s0[0], _s0[1], (args[1]) | 0);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

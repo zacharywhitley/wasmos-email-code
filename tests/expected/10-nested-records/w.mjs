@@ -224,5 +224,6 @@ export async function instantiate(module, imports = {}) {
         const _l0 = _writeList(_memory, _realloc, args[0], _elemSize_anon2, _elemAlign_anon2, _writeElem_anon2);
         _instance.exports["process"](_l0[0], _l0[1]);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

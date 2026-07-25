@@ -197,5 +197,6 @@ export async function instantiate(module, imports = {}) {
     _memory = _instance.exports.memory;
     _realloc = _instance.exports.cabi_realloc || _instance.exports.realloc;
     const _exports = {};
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

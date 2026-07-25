@@ -201,5 +201,6 @@ export async function instantiate(module, imports = {}) {
         _instance.exports["try-parse"](_s0[0], _s0[1], _retPtr);
         return _lift_anon0(_memory, _retPtr);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

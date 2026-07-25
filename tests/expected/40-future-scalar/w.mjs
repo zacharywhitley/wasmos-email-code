@@ -183,5 +183,6 @@ export async function instantiate(module, imports = {}) {
     _exports["do-work"] = async (...args) => {
         return _liftFuture(_instance.exports["do-work"]());
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

@@ -199,5 +199,6 @@ export async function instantiate(module, imports = {}) {
     _exports["run"] = (...args) => {
         return ((_instance.exports["run"]()) >>> 0);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

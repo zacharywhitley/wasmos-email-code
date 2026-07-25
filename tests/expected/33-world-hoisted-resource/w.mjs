@@ -355,5 +355,6 @@ export async function instantiate(module, imports = {}) {
     const _exports = {};
     _exports["Instance"] = Instance;
     _exports["Provider"] = Provider;
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

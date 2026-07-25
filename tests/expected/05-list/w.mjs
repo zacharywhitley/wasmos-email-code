@@ -198,5 +198,6 @@ export async function instantiate(module, imports = {}) {
         const _l0 = _writeList(_memory, _realloc, args[0], _elemSize_anon0, _elemAlign_anon0, _writeElem_anon0);
         return ((_instance.exports["sum"](_l0[0], _l0[1])) >>> 0);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

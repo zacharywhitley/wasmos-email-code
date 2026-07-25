@@ -212,5 +212,6 @@ export async function instantiate(module, imports = {}) {
         _instance.exports["local:demo/tokens#claim"]((args[0])._handle, _retPtr);
         return _lift_prim_string(_memory, _retPtr);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

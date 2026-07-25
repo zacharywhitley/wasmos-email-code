@@ -244,5 +244,6 @@ export async function instantiate(module, imports = {}) {
         _instance.exports["process"](_argPtr0, _argPtr1, _retPtr);
         return _lift_anon2(_memory, _retPtr);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

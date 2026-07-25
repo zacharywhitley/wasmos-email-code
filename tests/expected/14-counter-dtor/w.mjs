@@ -204,5 +204,6 @@ export async function instantiate(module, imports = {}) {
     const _exports = {};
     _exports["local:demo/counters"] = {};
     _exports["local:demo/counters"]["Counter"] = Counter;
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

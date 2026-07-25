@@ -209,5 +209,6 @@ export async function instantiate(module, imports = {}) {
     _exports["set-color"] = (...args) => {
         _instance.exports["set-color"](_cases_Color.indexOf(args[0]));
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

@@ -14,7 +14,7 @@ pub mod emit;
 pub mod marshal;
 pub mod names;
 
-pub use emit::Role;
+pub use emit::{AsyncImports, EmitOptions, Role};
 
 pub struct Generated {
     pub world_name: String,
@@ -115,8 +115,20 @@ pub fn generate(resolve: &Resolve, world: WorldId) -> Result<Generated> {
 /// - `Role::Implementer` — JS *satisfies* a WIT that some wasm module
 ///   imports.
 pub fn generate_with(resolve: &Resolve, world: WorldId, role: Role) -> Result<Generated> {
+    generate_with_options(resolve, world, role, EmitOptions::default())
+}
+
+/// Same as [`generate_with`], plus emission-time knobs like the
+/// `--async-imports` JSPI wrap set. Callers that don't need those
+/// options should stick to [`generate_with`].
+pub fn generate_with_options(
+    resolve: &Resolve,
+    world: WorldId,
+    role: Role,
+    options: EmitOptions,
+) -> Result<Generated> {
     let world_name = resolve.worlds[world].name.clone();
-    let js = emit::js::emit_with(resolve, world, role)?;
+    let js = emit::js::emit_with_options(resolve, world, role, options.clone())?;
     let ts = emit::ts::emit_with(resolve, world, role)?;
     Ok(Generated {
         world_name,

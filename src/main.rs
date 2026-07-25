@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::Parser;
 
-use wit_js_bindgen::{generate_with, load_wit, select_world, Role};
+use wit_js_bindgen::{
+    generate_with_options, load_wit, select_world, AsyncImports, EmitOptions, Role,
+};
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +28,21 @@ struct Cli {
     /// Comma-separated list emits both in one invocation.
     #[arg(long = "role", default_value = "consumer")]
     role: String,
+
+    /// Imports whose JS implementations should be wrapped in
+    /// `WebAssembly.Suspending` (JSPI). Accepts comma-separated
+    /// entries and may be given multiple times. Entry forms:
+    ///   `pkg:ns/iface[@ver]#fn` — one function on an interface
+    ///   `pkg:ns/iface[@ver]`    — every function on an interface
+    ///   `fn`                    — a world-level freestanding import
+    ///
+    /// The WIT stays sync; this is a JS-side transpile choice for
+    /// sync-declared imports whose implementation is inherently async
+    /// on some target (e.g. `wasmos:host/http#fetch` in a browser).
+    /// The emitted module fails loud at load time if
+    /// `WebAssembly.Suspending` isn't available on the host.
+    #[arg(long = "async-imports", value_delimiter = ',')]
+    async_imports: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -42,6 +59,10 @@ fn main() -> Result<()> {
         anyhow::bail!("--role requires at least one of `consumer`, `implementer`");
     }
 
+    let async_imports = AsyncImports::from_specs(cli.async_imports.iter())
+        .context("failed to parse --async-imports")?;
+    let options = EmitOptions { async_imports };
+
     let (resolve, worlds) = load_wit(&cli.wit_path)?;
     let world = select_world(&resolve, &worlds, cli.world.as_deref())?;
 
@@ -49,7 +70,7 @@ fn main() -> Result<()> {
         .with_context(|| format!("failed to create out dir: {}", cli.out.display()))?;
 
     for role in roles {
-        let generated = generate_with(&resolve, world, role)?;
+        let generated = generate_with_options(&resolve, world, role, options.clone())?;
         let stem = format!("{}{}", generated.world_name, role.file_stem_suffix());
         let js_path = cli.out.join(format!("{stem}.mjs"));
         let ts_path = cli.out.join(format!("{stem}.d.ts"));

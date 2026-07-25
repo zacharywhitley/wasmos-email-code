@@ -190,5 +190,6 @@ export async function instantiate(module, imports = {}) {
     _exports["tick"] = (...args) => {
         return ((_instance.exports["tick"]()) >>> 0);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }

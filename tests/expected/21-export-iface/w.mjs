@@ -187,5 +187,6 @@ export async function instantiate(module, imports = {}) {
         _instance.exports["local:demo/greeter#greet"](_s0[0], _s0[1], _retPtr);
         return _lift_prim_string(_memory, _retPtr);
     };
+    Object.defineProperty(_exports, "_instance", { value: _instance, enumerable: false });
     return _exports;
 }
