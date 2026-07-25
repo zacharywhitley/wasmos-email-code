@@ -46,6 +46,7 @@ pub mod conform;
 pub mod delegate;
 pub mod inspect;
 pub mod issue;
+pub mod issue_policy;
 mod json_constraints;
 pub mod revoke;
 mod signing_common;
@@ -247,15 +248,40 @@ pub struct VerifyArgs {
 /// current wall-clock time is used only if the JSON manifest itself
 /// omits `issued`; a JSON value takes precedence over "now" but not
 /// over an explicit `--issued-at`.
+///
+/// ## Subcommands
+///
+/// `fc issue` doubles as a subcommand parent for operator-facing
+/// shortcuts that share the signing plumbing but preset the manifest
+/// shape. Today only [`IssueSubcommand::Policy`] is registered — see
+/// [`crate::issue_policy`] for the wasmos policy-cookie surface. When a
+/// subcommand is present the top-level `--manifest` / `--signer` /
+/// `--output` flags are unrequired (clap's `subcommand_negates_reqs`)
+/// and the subcommand's own flags drive the run.
 #[derive(Debug, Parser)]
+#[command(
+    subcommand_negates_reqs = true,
+    args_conflicts_with_subcommands = true,
+)]
 pub struct IssueArgs {
+    /// Optional subcommand. When present, the flags below are unused
+    /// and the subcommand's own arguments drive the signing path.
+    /// Today only `policy` is registered — see [`crate::issue_policy`].
+    #[command(subcommand)]
+    pub subcommand: Option<IssueSubcommand>,
     /// Path to a JSON manifest description. Schema is documented in
     /// FC-0012 §`fc issue`. A bare `-` reads the JSON from stdin
     /// until EOF (8 MiB default cap; override with `--manifest-cap`);
     /// useful for pipelines like
     /// `terraform show -json … | fc issue --manifest -`.
-    #[arg(long, value_name = "PATH_OR_DASH")]
-    pub manifest: PathBuf,
+    //
+    // Wrapped in `Option` (with `required = true`) so clap's
+    // `subcommand_negates_reqs` can skip the required-check when a
+    // subcommand is present. The manifest-flow branch of `run`
+    // unwraps this — clap's required-check keeps the invocation
+    // honest when no subcommand is used.
+    #[arg(long, value_name = "PATH_OR_DASH", required = true)]
+    pub manifest: Option<PathBuf>,
     /// Override the stdin manifest cap, in bytes. Applies only when
     /// `--manifest` is `-`; ignored when `--manifest` is a filesystem
     /// path (the OS's own file-size limits already gate that branch).
@@ -287,11 +313,11 @@ pub struct IssueArgs {
     ///   raw scalar, either form as above.
     /// * `ps256` — a PKCS#8 DER-encoded RSA private key of at least
     ///   3072 bits (FC-0006 §Registered algorithms).
-    #[arg(long, value_name = "KEY_OR_PATH")]
-    pub signer: String,
+    #[arg(long, value_name = "KEY_OR_PATH", required = true)]
+    pub signer: Option<String>,
     /// Path to write the resulting `.fc` envelope bytes.
-    #[arg(long, value_name = "PATH")]
-    pub output: PathBuf,
+    #[arg(long, value_name = "PATH", required = true)]
+    pub output: Option<PathBuf>,
     /// Optional POSIX timestamp to stamp onto the manifest's `issued`
     /// field. Overrides any `issued` value present in the JSON.
     #[arg(long = "issued-at", value_name = "UNIX_TS")]
@@ -317,6 +343,72 @@ pub struct IssueArgs {
     /// failure.
     #[arg(long = "dry-run", action = ArgAction::SetTrue)]
     pub dry_run: bool,
+}
+
+/// Subcommands nested under `fc issue`.
+///
+/// Each variant is a shortcut that presets the manifest shape and
+/// shares the signing plumbing with `fc issue`. Today only `policy`
+/// is registered; future shortcuts (e.g. `fc issue attest`) can land
+/// as siblings without touching the top-level [`Command`] enum.
+#[derive(Debug, Subcommand)]
+pub enum IssueSubcommand {
+    /// Assemble a wasmos-shaped policy cookie from a compact menu
+    /// spec, an anchor signing key, and an FC-issuer principal.
+    /// See [`crate::issue_policy`] for the JSON menu schema and the
+    /// output cookie layout.
+    Policy(IssuePolicyArgs),
+}
+
+/// Arguments for `fc issue policy`.
+///
+/// The subcommand takes a compact menu spec (`--menu`), the anchor
+/// signing key (`--anchor-key`), the FC-issuer principal that the
+/// admission runtime should honour (`--issuer-principal`), an
+/// expiration timestamp (`--expires`), and an output path (`--out`).
+/// See [`crate::issue_policy`] for the JSON menu schema and the
+/// resulting cookie's layout.
+#[derive(Debug, Parser)]
+pub struct IssuePolicyArgs {
+    /// Path to a JSON menu spec describing the interfaces + operations
+    /// + optional constraints the policy grants. See
+    /// [`crate::issue_policy`] for the schema.
+    #[arg(long, value_name = "PATH")]
+    pub menu: PathBuf,
+    /// Anchor signing key material. Same three-shape interpretation
+    /// `fc issue --signer` accepts: 64-char inline hex, hex-encoded
+    /// file, or raw-bytes file. Interpreted per `--algorithm`.
+    #[arg(long = "anchor-key", value_name = "KEY_OR_PATH")]
+    pub anchor_key: String,
+    /// FC-issuer principal that the emitted policy cookie authorises
+    /// as the downstream signer, in colon-form (e.g.
+    /// `did:key:z6Mk…`, `did:web:issuer.example`, `spiffe://…`,
+    /// `opaque:legacy`). Recorded on the manifest until a real static
+    /// delegate component lands (see [`crate::issue_policy`]).
+    #[arg(long = "issuer-principal", value_name = "PRINCIPAL")]
+    pub issuer_principal: String,
+    /// POSIX timestamp at which the cookie expires. Required — a
+    /// wasmos policy cookie is expected to have a bounded lifetime.
+    #[arg(long, value_name = "UNIX_TS")]
+    pub expires: i64,
+    /// Path to write the resulting `.fc` policy-cookie envelope
+    /// bytes.
+    #[arg(long, value_name = "PATH")]
+    pub out: PathBuf,
+    /// COSE algorithm to sign with. Case-insensitive; same value set
+    /// `fc issue --algorithm` accepts.
+    #[arg(
+        long,
+        value_name = "ALG",
+        value_enum,
+        default_value_t = SignerAlgorithm::Eddsa,
+        ignore_case = true,
+    )]
+    pub algorithm: SignerAlgorithm,
+    /// Optional POSIX timestamp for the manifest's `issued` field.
+    /// Defaults to wall-clock time.
+    #[arg(long = "issued-at", value_name = "UNIX_TS")]
+    pub issued_at: Option<i64>,
 }
 
 /// Arguments for `fc delegate`.
@@ -639,7 +731,12 @@ pub fn run(
         Command::Audit(AuditCommand::Summarise(args)) => {
             audit::run_summarise(&args, stdout, stderr)
         }
-        Command::Issue(args) => issue::run(&args, stdout, stderr),
+        Command::Issue(args) => match args.subcommand {
+            Some(IssueSubcommand::Policy(policy)) => {
+                issue_policy::run(&policy, stdout, stderr)
+            }
+            None => issue::run(&args, stdout, stderr),
+        },
         Command::Delegate(args) => delegate::run(&args, stdout, stderr),
     }
 }

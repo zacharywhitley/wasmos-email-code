@@ -108,6 +108,11 @@ fn issue() {
 }
 
 #[test]
+fn issue_policy() {
+    insta::assert_snapshot!(capture_help(&["issue", "policy"]));
+}
+
+#[test]
 fn delegate() {
     insta::assert_snapshot!(capture_help(&["delegate"]));
 }
