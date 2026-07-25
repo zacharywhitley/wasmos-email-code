@@ -1,0 +1,17 @@
+{
+    "name": "@tegmentum/wasmcm-component-decoder",
+    "version": "0.0.1",
+    "private": true,
+    "description": "Zero-dependency pure-JS decoder for Component Model binaries. Extracts core-module bytes, imports, exports, canonical-ABI ops, and section directory so a wit-js-bindgen-driven caller can lift/lower without a Rust runtime.",
+    "type": "module",
+    "exports": {
+        ".": "./src/index.mjs"
+    },
+    "scripts": {
+        "test": "node --test 'test/**/*.test.mjs'"
+    },
+    "license": "Apache-2.0",
+    "engines": {
+        "node": ">=20"
+    }
+}
