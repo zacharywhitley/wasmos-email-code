@@ -9,6 +9,11 @@
 # catches the repo root; `**/target/` catches nested ones too.
 **/target/
 
+# Publishable componentized outputs. Rebuilt via `just
+# dist-adapter-wasm-cm` (and downstream by wasi-rs's recipe of the
+# same name); matches wasi-rs's own gitignore convention.
+/dist
+
 # Build artifacts
 *.wasm
 *.wat

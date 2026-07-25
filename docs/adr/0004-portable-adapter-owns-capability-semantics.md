@@ -177,3 +177,53 @@ Negative / open:
 
 Steps 1 + 2 + 3 are the minimum viable landing that gets Endive
 (and every other adapter-wasm-cm user) real HTTP + timers.
+
+## Endive-lane sub-rollout (JVM path via wasm-cm)
+
+The Endive/JVM lane consumes adapter-wasm-cm through wasm-cm's
+runtime-guest, so it lands in four incremental JVM-side steps:
+
+1. **Endive Step 1** — cross-repo dependency wire from the Endive
+   shim to the generated `wasmos:host/embedder` surface. *Landed.*
+2. **Endive Step 2** — production `ProviderRouter` + `ProviderHandler`
+   in `run.tegmentum.wasip2.endive`. Middle bridge from the raw
+   `(funcIdx, argFrame) -> resultFrame` shape onto typed
+   `List<ComponentValue>` handlers, plus a codec-round-trip test
+   pack. *Landed.*
+3. **Endive Step 3 — harness for adapter-wasm-cm.** *Landed.*
+   - **Dist artefact discovery.** The componentized artefact is
+     published as `wasmos/dist/adapter-wasm-cm.component.wasm`
+     (`just dist-adapter-wasm-cm` in this repo). Endive's smoke
+     test discovers it via the same `Path[] { "../../dist/…",
+     "dist/…" }` fallback that the wasi-p2-clocks fixtures use;
+     the `WASMOS_ADAPTER_WASM_CM=/abs/path/to/dist` env var
+     overrides the search. wasi-rs's `just dist-adapter-wasm-cm`
+     copies the pair from a sibling `../wasmos` checkout into
+     `wasi-rs/dist/`.
+   - **Slot-order manifest.** `wasmos/dist/adapter-wasm-cm.slots.json`
+     is emitted by `scripts/adapter-wasm-cm-slots.py` reading the
+     JSON dump of `wasm-tools component wit --json`. Every imported
+     `wasmos:host/*` and `wasmcm:host/*` interface publishes an
+     ordered slot list: `{ interfaceName, [ { funcIdx, name } ] }`.
+     `funcIdx` is the WIT-declared function position embedded in
+     the built component; downstream hosts route
+     `(providerHandle, funcIdx)` off it. Endive's
+     `WasmcmAdapterSmokeTest` parses the manifest and asserts the
+     current slots match `AdapterSlots.TIMERS_*` / `HTTP_*` — WIT
+     reorderings surface as an in-repo test failure, not a wire
+     misroute.
+   - **Smoke rig.** `WasmcmAdapterSmokeTest` builds
+     `ProviderRouter`s for the mock-timers / mock-http lanes,
+     registers them through `WasmosEmbedderConnector`, and
+     attempts to instantiate + call `wait-for-nanos(0)`. The
+     instantiate arm is `assumeTrue`-gated on the wasm-cm
+     runtime-guest wasm being buildable and on Step 4 wiring the
+     resource-typed `wasmcm:host/component-runtime` imports; the
+     dispatch and slot-manifest arms run unconditionally.
+4. **Endive Step 4 — `JvmWasmosHost`.** Replaces
+   `WasmcmAdapterSmokeTest.MockTimersHandler` /
+   `MockHttpHandler` with real handlers backed by
+   `java.net.http.HttpClient` + `Thread.sleep` /
+   `LockSupport.parkNanos`. The `ProviderRouter.Builder.slot(int,
+   ProviderHandler)` shape and `AdapterSlots` constants set by
+   Step 3 are the plug-in seams. *Not yet landed.*

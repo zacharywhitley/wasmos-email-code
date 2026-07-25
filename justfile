@@ -13,6 +13,7 @@ set shell := ["bash", "-cu"]
 
 WASM_TARGET := "wasm32-unknown-unknown"
 TARGET_DIR := "target/" + WASM_TARGET + "/release"
+DIST_DIR := "dist"
 
 # Default: host-side workspace check. Same as `make ci-check` minus act.
 default: check
@@ -61,8 +62,28 @@ validate-adapter-wasm-cm: build-adapter-wasm-cm
     wasm-tools validate {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
     wasm-tools component wit {{TARGET_DIR}}/adapter_wasm_cm.component.wasm | head -40
 
+# Publish the componentized adapter to `dist/` alongside a slot-order
+# manifest — the pair downstream Component-Model hosts (e.g. Endive's
+# JVM ProviderRouter) load to route `hostCall(providerHandle, funcIdx,
+# argFrame)` invocations back to typed handlers. See
+# `docs/adr/0004-portable-adapter-owns-capability-semantics.md`
+# §Rollout Step 3 for the discovery contract downstream repos agree
+# to; the same pair is copied into `wasi-rs/dist/` from a sibling
+# checkout by that repo's `dist-adapter-wasm-cm` recipe, or via the
+# `WASMOS_ADAPTER_WASM_CM` env override.
+dist-adapter-wasm-cm: build-adapter-wasm-cm
+    @mkdir -p {{DIST_DIR}}
+    cp {{TARGET_DIR}}/adapter_wasm_cm.component.wasm {{DIST_DIR}}/adapter-wasm-cm.component.wasm
+    wasm-tools component wit --json {{TARGET_DIR}}/adapter_wasm_cm.component.wasm \
+        | python3 scripts/adapter-wasm-cm-slots.py \
+        > {{DIST_DIR}}/adapter-wasm-cm.slots.json
+    @echo "dist:"
+    @ls -la {{DIST_DIR}}/adapter-wasm-cm.component.wasm {{DIST_DIR}}/adapter-wasm-cm.slots.json
+
 # Clean the adapter's build artefacts only (leaves the rest of the
 # workspace's target dir alone).
 clean-adapter-wasm-cm:
     rm -f {{TARGET_DIR}}/adapter_wasm_cm.wasm
     rm -f {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
+    rm -f {{DIST_DIR}}/adapter-wasm-cm.component.wasm
+    rm -f {{DIST_DIR}}/adapter-wasm-cm.slots.json
