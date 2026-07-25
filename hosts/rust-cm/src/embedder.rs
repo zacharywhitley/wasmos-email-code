@@ -63,7 +63,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use wasmtime::component::{Component, HasData, Linker, ResourceAny};
-use wasmtime::{Engine, Store};
+use wasmtime::{AsContextMut, Engine, ExternType, Global, Instance, Memory, Module, Store, Table, Val, ValType};
 
 // ---------------------------------------------------------------------------
 // wasmtime::component::bindgen! — host-role bindings for the canonical
@@ -215,18 +215,133 @@ pub trait EmbedderCallbacks: Send + Sync {
 // Store data + generated-import trait plumbing.
 // ---------------------------------------------------------------------------
 
-/// Per-store state carried by the wasmtime `Store<HostState>`. Holds
-/// an `Arc<dyn EmbedderCallbacks>` the generated import trait
-/// dispatches through. No `ResourceTable` needed — the resources this
-/// world declares are **exports** the host consumes, not imports the
-/// host implements, so bindgen never asks for a table.
+/// Per-store state carried by the wasmtime `Store<HostState>`.
+///
+/// # Contents
+///
+/// * `callbacks` — `Arc<dyn EmbedderCallbacks>` the
+///   `embedder-callbacks` import trait dispatches through.
+/// * `inner_engine` / `inner_store` — a **second, distinct** wasmtime
+///   engine and store used to hold the core-Wasm artefacts (`Module`,
+///   `Instance`, `Memory`, `Table`, `Global`, `Func`) that the
+///   runtime-guest asks the host to manage via `wasmos:host/transport`.
+///   Keeping them separate from the outer component-runtime store avoids
+///   coupling the CM host state to core-engine handle lifetimes and
+///   sidesteps wasmtime's "handles panic across stores" rule.
+/// * Six handle tables — one per core-Wasm object kind — keyed by the
+///   opaque `u64` handle typedefs `transport.wit` returns.
+///
+/// The struct is only `Send` (not `Sync`) because `Store<()>` is
+/// single-owner; the outer `Store<HostState>` inherits that.
 pub struct HostState {
     callbacks: Arc<dyn EmbedderCallbacks>,
+    inner_engine: Engine,
+    inner_store: Store<()>,
+    modules: TransportTable<Module>,
+    instances: TransportTable<Instance>,
+    funcs: TransportTable<wasmtime::Func>,
+    memories: TransportTable<Memory>,
+    tables: TransportTable<Table>,
+    globals: TransportTable<Global>,
 }
 
 impl HostState {
     fn new(callbacks: Arc<dyn EmbedderCallbacks>) -> Self {
-        Self { callbacks }
+        let inner_engine = Engine::default();
+        let inner_store = Store::new(&inner_engine, ());
+        Self {
+            callbacks,
+            inner_engine,
+            inner_store,
+            modules: TransportTable::new(),
+            instances: TransportTable::new(),
+            funcs: TransportTable::new(),
+            memories: TransportTable::new(),
+            tables: TransportTable::new(),
+            globals: TransportTable::new(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Handle table — a `Vec<Option<T>>` freelist keyed by an opaque `u64`.
+//
+// `transport.wit`'s handle typedefs stay `u64` for the ADR-010 Phase 2A
+// pass (WIT resources are the Phase-2 follow-up). Slot 0 is reserved as
+// the null handle to match the raw-extern wire (`wasmcm_host_api`'s
+// `to_raw()` / `from_raw()` treats 0 as unmapped).
+// ---------------------------------------------------------------------------
+
+/// Freelist-backed table keyed by `u64` handles. Slot 0 is the null
+/// handle sentinel.
+pub struct TransportTable<T> {
+    slots: Vec<Option<T>>,
+    free: Vec<usize>,
+}
+
+impl<T> Default for TransportTable<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> TransportTable<T> {
+    /// Fresh table with slot 0 reserved.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            slots: vec![None],
+            free: Vec::new(),
+        }
+    }
+
+    /// Insert a value; returns the handle (>= 1).
+    pub fn insert(&mut self, v: T) -> u64 {
+        if let Some(idx) = self.free.pop() {
+            self.slots[idx] = Some(v);
+            idx as u64
+        } else {
+            let idx = self.slots.len();
+            self.slots.push(Some(v));
+            idx as u64
+        }
+    }
+
+    /// Look up by handle. `None` on null / stale / out-of-range.
+    #[must_use]
+    pub fn get(&self, handle: u64) -> Option<&T> {
+        if handle == 0 {
+            return None;
+        }
+        self.slots
+            .get(usize::try_from(handle).ok()?)
+            .and_then(Option::as_ref)
+    }
+
+    /// Look up by handle (mutable). Same null / stale semantics as
+    /// [`Self::get`].
+    #[must_use]
+    pub fn get_mut(&mut self, handle: u64) -> Option<&mut T> {
+        if handle == 0 {
+            return None;
+        }
+        self.slots
+            .get_mut(usize::try_from(handle).ok()?)
+            .and_then(Option::as_mut)
+    }
+
+    /// Remove and return the value, freeing the slot for reuse.
+    pub fn remove(&mut self, handle: u64) -> Option<T> {
+        if handle == 0 {
+            return None;
+        }
+        let idx = usize::try_from(handle).ok()?;
+        if idx >= self.slots.len() {
+            return None;
+        }
+        let v = self.slots[idx].take()?;
+        self.free.push(idx);
+        Some(v)
     }
 }
 
@@ -240,63 +355,55 @@ impl HasData for HostStateData {
 }
 
 // ---------------------------------------------------------------------------
-// Transport binding — ADR-010 Phase 1 partial resolution.
+// Transport binding — ADR-010 Phase 2B landing.
 //
-// Task 45 wired the componentized runtime-guest's `env.host_*` block
-// through `env_adapter.wat`'s pass-through into
-// `wasmos:host/transport@0.1.0`. The componentized blob imports the
-// transport interface at the CM level, and this host must bind every
-// function on its linker or the wasmtime component instance fails to
-// link.
+// Phase 1 (`dad3c5b`) wired the 7 memory-safe primitives. Phase 2A
+// (`a3acaae`) reshaped the remaining 40 primitives to CM-native
+// signatures (`list<u8>` / `string` in-args, `result<T, error>` returns,
+// opaque `u64` handle typedefs) and retired `env_adapter.wat`. Phase 2B
+// (this landing) implements real host bodies for those 40 primitives
+// against the wasmtime API and closes the ADR-010 Rust lane.
 //
-// # ADR-010 Phase 1 landing
+// # Architecture
 //
-// ADR-010 (accepted 2026-07-24) picks Option A / phased migration onto
-// the Canonical-ABI-native shape. Phase 1 (this landing — the "sneaky
-// path") wires real host bodies for the seven memory-safe primitives:
-// their WIT signatures already take no `u32 ptr` args, so the CM host
-// trait can service them without reaching into guest memory. They are:
+// The `wasmos:host/transport` primitives operate on **core-Wasm**
+// artefacts (module / instance / memory / table / global / func) that
+// live in an *inner* wasmtime engine + store distinct from the outer
+// component-runtime store the runtime-guest itself runs in. Six
+// `TransportTable`s (one per artefact kind) hand out opaque `u64`
+// handles the CM wire uses to name their entries. `host-release-*`
+// removes; `host-compile` / `host-instantiate` / `host-instance-export-*`
+// / `host-create-host-func` mint fresh ones.
 //
-//   * `host_engine_capabilities`      — no args, u64 out
-//   * `host_func_type_size`           — u64 in, u32 out
-//   * `host_memory_size_pages`        — u64 in, u64 out
-//   * `host_table_size`               — u64 in, u32 out
-//   * `host_global_type_of`           — u64 in, u64 out
-//   * `host_module_imports_count`     — u64 in, u32 out
-//   * `host_module_exports_count`     — u64 in, u32 out
+// # `embedder-callbacks::host-call` — the retired `wasmcm-host-call`
 //
-// `host_engine_capabilities` returns the fixed bitmask this host
-// advertises (see `HOST_ENGINE_CAPABILITY_BITS`). The six handle-based
-// primitives return `0` for handles they don't recognise, matching the
-// documented `host_module_import_at` convention ("Passing a bogus
-// module handle returns `0`"). No Phase-2 primitive has yet run in
-// this landing, so the handle tables are empty and every lookup takes
-// the `0` path — that is the honest response, not fake success, and
-// it becomes the real response once Phase 2 populates the tables.
+// ADR-010 Phase 2A retired `wasmcm-host-call` from `transport.wit`; its
+// inverse-direction dispatch now routes through
+// `embedder-callbacks.host-call` (which was already CM-native). The
+// runtime-guest's `host_imports.rs::wasmcm_host_call` wrapper now
+// delegates to `t::host_call` on `embedder-callbacks`. On the Rust host
+// side, `impl bindings::wasmos::host::embedder_callbacks::Host for
+// HostState::host_call` receives the dispatch and forwards to
+// `self.callbacks.host_call(...)`.
 //
-// # Phase 2 primitives (still trap)
+// # Known Phase 2B holdouts
 //
-// Every other primitive still returns `TRANSPORT_STUB_TAG` because it
-// takes a `u32` pointer into guest memory (bytes, name strings, error
-// slots, out-buffers, argument frames, ...). Phase 2 lands when
-// transport.wit is reshaped to `list<u8>` inputs / returns and
-// env_adapter grows the two-memory bridging that marshals bytes
-// between its own module memory and the runtime-guest's.
-//
-// # Phase 3 primitive
-//
-// `wasmcm_host_call` is callback-driven; its natural resolution is to
-// retire it in favour of `wasmos:host/embedder-callbacks.host-call`,
-// which every embedder already implements CM-natively.
-//
-// # Sandwich receipt after Phase 1
-//
-// Nothing in the runtime-guest's `instantiate → compile → module
-// introspection` path calls `host_engine_capabilities` before it
-// calls `host_compile` (Phase 2). The sandwich test therefore still
-// traps at `host-compile`; the trap point does not move under Phase 1
-// alone. Phase 1 correctness is exercised by the unit tests at the
-// bottom of this module, which drive the trait methods directly.
+// * `host_instantiate_with_imports` **rejects non-empty imports frames**
+//   with `HOST_ERR_UNSUPPORTED`. The current guest-side wire encodes the
+//   frame with 32-byte rows that embed raw `u32` pointers into the guest's
+//   own dispatch scratch (see `crates/wasmcm-runtime-guest/src/host_engine.rs`
+//   §"Wall 8"). Under CM those pointer values arrive on the host as opaque
+//   integers pointing into an unreachable address space; deserialising them
+//   requires either (a) reshaping the frame to inline the strings, or
+//   (b) round-tripping the whole frame through a separate `list<u8>` per
+//   row. The Phase-2C follow-up owns that reshape. Empty-imports use the
+//   fast path via `host_instantiate` and works today.
+// * `host_create_host_func` returns `HOST_ERR_UNSUPPORTED`. Building a
+//   `wasmtime::Func` that dispatches back into the guest closure keyed by
+//   `callback_id` requires wiring a bidirectional dispatcher — this is
+//   the same shape as `hosts/rust-cm/src/lib.rs`'s `build_dispatch_callback`
+//   but keyed on the runtime-guest's own callback table rather than a
+//   registered `GuestDispatch`. Not on the sandwich path; deferred.
 
 /// Bitmask advertised by [`WasmosHostTransport::host_engine_capabilities`].
 ///
@@ -327,6 +434,241 @@ pub const HOST_ENGINE_CAPABILITY_BITS: u64 = (1 << 0) // multi-value
     | (1 << 9) // simd
     | (1 << 10); // tail-call
 
+// ---------------------------------------------------------------------------
+// Wire-encoding helpers.
+//
+// The `list<u8>`-returning primitives on `transport.wit` carry the
+// same byte layouts the raw-extern lane defined; matching them keeps
+// the runtime-guest's decoders unchanged. Layouts pinned to
+// `crates/wasmcm-runtime-guest/src/host_engine.rs`:
+//
+//   * `host_memory_type_of` (24 bytes):
+//     `u64 min | u64 max | u8 has_max | u8 shared | u8 is64 | 5 pad`
+//   * `host_table_type_of` (12 bytes):
+//     `u8 element | u8 has_max | 2 pad | u32 min | u32 max`
+//   * `host_global_type_of` (u64 scalar): low u8 = element, byte 1 = mutable.
+//   * `host_global_get` / `host_table_get` value-frame entry (24 bytes):
+//     `u32 tag | u32 pad | u64 lo | u64 hi`
+//   * `host_call` args/results frame:
+//     `u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } * count`
+//   * `host_module_import_at`:
+//     16-byte header + module_bytes + name_bytes + payload_bytes
+//   * `host_module_export_at`:
+//     12-byte header + name_bytes + payload_bytes
+//   * `host_func_type_of`:
+//     `u32 params_len | u32 results_len | u8[params_len] | u8[results_len]`
+//
+// Wall 9 valtype tag numbering:
+//   HOST_VT_I32=0, I64=1, F32=2, F64=3, V128=4, FUNCREF=5, EXTERNREF=6.
+// Wall 9 externkind numbering:
+//   HOST_ETK_FUNC=1, MEMORY=2, TABLE=3, GLOBAL=4.
+// ---------------------------------------------------------------------------
+
+/// Value-frame value-type tags — mirror
+/// `wasmcm_runtime_guest::host_imports::HOST_VT_*`.
+const VT_I32: u32 = 0;
+const VT_I64: u32 = 1;
+const VT_F32: u32 = 2;
+const VT_F64: u32 = 3;
+const VT_V128: u32 = 4;
+const VT_FUNCREF: u32 = 5;
+const VT_EXTERNREF: u32 = 6;
+
+/// Extern-type kind tags — mirror
+/// `wasmcm_runtime_guest::host_imports::HOST_ETK_*`.
+const ETK_FUNC: u32 = 1;
+const ETK_MEMORY: u32 = 2;
+const ETK_TABLE: u32 = 3;
+const ETK_GLOBAL: u32 = 4;
+
+/// Error-tag numbering — mirror `HOST_ERR_*` on `wasmcm_host_api::Error`.
+const HOST_ERR_INVALID: u32 = 2;
+const HOST_ERR_UNLINKABLE: u32 = 3;
+const HOST_ERR_UNINSTANTIABLE: u32 = 4;
+const HOST_ERR_COMPILE: u32 = 5;
+const HOST_ERR_TRAP: u32 = 6;
+const HOST_ERR_UNSUPPORTED: u32 = 7;
+const HOST_ERR_INVALID_HANDLE: u32 = 8;
+const HOST_ERR_IO: u32 = 9;
+
+/// `HOST_TRAP_OTHER` — the raw wire's catch-all trap sub-tag.
+const HOST_TRAP_OTHER: u32 = 11;
+
+/// Size in bytes of one row in the `host-instantiate-with-imports`
+/// frame — matches the layout `HostEngineWasm::instantiate` writes:
+/// `u32 mod_ptr | u32 mod_len | u32 name_ptr | u32 name_len | u32 kind
+/// | u32 pad | u64 handle_raw`.
+const IMPORTS_FRAME_ROW_LEN: usize = 32;
+
+fn err(tag: u32, message: impl Into<String>) -> transport_bindings::wasmos::host::transport::Error {
+    transport_bindings::wasmos::host::transport::Error {
+        tag,
+        message: message.into(),
+        trap_subtag: 0,
+    }
+}
+
+fn trap_err(
+    message: impl Into<String>,
+) -> transport_bindings::wasmos::host::transport::Error {
+    transport_bindings::wasmos::host::transport::Error {
+        tag: HOST_ERR_TRAP,
+        message: message.into(),
+        trap_subtag: HOST_TRAP_OTHER,
+    }
+}
+
+fn invalid_handle() -> transport_bindings::wasmos::host::transport::Error {
+    err(HOST_ERR_INVALID_HANDLE, "unknown or stale transport handle")
+}
+
+fn valtype_tag(vt: &ValType) -> u32 {
+    match vt {
+        ValType::I32 => VT_I32,
+        ValType::I64 => VT_I64,
+        ValType::F32 => VT_F32,
+        ValType::F64 => VT_F64,
+        ValType::V128 => VT_V128,
+        ValType::Ref(r) => {
+            if r.heap_type().is_extern() {
+                VT_EXTERNREF
+            } else {
+                VT_FUNCREF
+            }
+        }
+    }
+}
+
+/// Inverse of [`valtype_tag`].
+fn decode_valtype(tag: u32) -> Result<ValType, transport_bindings::wasmos::host::transport::Error> {
+    match tag {
+        VT_I32 => Ok(ValType::I32),
+        VT_I64 => Ok(ValType::I64),
+        VT_F32 => Ok(ValType::F32),
+        VT_F64 => Ok(ValType::F64),
+        VT_V128 => Ok(ValType::V128),
+        VT_FUNCREF => Ok(ValType::FUNCREF),
+        VT_EXTERNREF => Ok(ValType::EXTERNREF),
+        _ => Err(err(HOST_ERR_INVALID, format!("unknown valtype tag {tag}"))),
+    }
+}
+
+#[allow(clippy::match_wildcard_for_single_variants)]
+fn extern_kind_tag(ty: &ExternType) -> u32 {
+    match ty {
+        ExternType::Func(_) => ETK_FUNC,
+        ExternType::Memory(_) => ETK_MEMORY,
+        ExternType::Table(_) => ETK_TABLE,
+        ExternType::Global(_) => ETK_GLOBAL,
+        // wasmtime 47's `Tag` (exceptions proposal) plus any future
+        // variants aren't part of the runtime-guest wire. Emit 0 as a
+        // sentinel the runtime-guest decoder rejects.
+        _ => 0,
+    }
+}
+
+/// Encode the kind-specific payload for `host_module_import_at` /
+/// `host_module_export_at`. Symmetric with
+/// `wasmcm_runtime_guest::host_engine::decode_extern_type`.
+#[allow(clippy::match_wildcard_for_single_variants)]
+fn encode_extern_payload(ty: &ExternType) -> Vec<u8> {
+    let mut buf = Vec::new();
+    match ty {
+        ExternType::Func(ft) => {
+            let params: Vec<ValType> = ft.params().collect();
+            let results: Vec<ValType> = ft.results().collect();
+            buf.extend_from_slice(&u32::try_from(params.len()).unwrap_or(0).to_le_bytes());
+            buf.extend_from_slice(&u32::try_from(results.len()).unwrap_or(0).to_le_bytes());
+            for p in &params {
+                buf.push(u8::try_from(valtype_tag(p)).unwrap_or(0));
+            }
+            for r in &results {
+                buf.push(u8::try_from(valtype_tag(r)).unwrap_or(0));
+            }
+        }
+        ExternType::Memory(mt) => {
+            buf.extend_from_slice(&mt.minimum().to_le_bytes());
+            buf.extend_from_slice(&mt.maximum().unwrap_or(0).to_le_bytes());
+            buf.push(u8::from(mt.maximum().is_some()));
+            buf.push(u8::from(mt.is_shared()));
+            buf.push(u8::from(mt.is_64()));
+        }
+        ExternType::Table(tt) => {
+            let elem_tag = valtype_tag(&tt.element().clone().into());
+            buf.push(u8::try_from(elem_tag).unwrap_or(0));
+            buf.push(u8::from(tt.maximum().is_some()));
+            #[allow(clippy::cast_possible_truncation)]
+            buf.extend_from_slice(&(tt.minimum() as u32).to_le_bytes());
+            #[allow(clippy::cast_possible_truncation)]
+            buf.extend_from_slice(&(tt.maximum().unwrap_or(0) as u32).to_le_bytes());
+        }
+        ExternType::Global(gt) => {
+            buf.push(u8::try_from(valtype_tag(gt.content())).unwrap_or(0));
+            buf.push(u8::from(matches!(gt.mutability(), wasmtime::Mutability::Var)));
+        }
+        // wasmtime 47's exceptions-proposal `Tag` variant — not on the
+        // runtime-guest wire. Emit an empty payload; the decoder rejects
+        // unknown kinds anyway.
+        _ => {}
+    }
+    buf
+}
+
+/// One entry in the args / results value frame (24 bytes: tag+pad+lo+hi).
+fn encode_val(tag: u32, lo: u64, hi: u64) -> [u8; 24] {
+    let mut buf = [0u8; 24];
+    buf[0..4].copy_from_slice(&tag.to_le_bytes());
+    // bytes 4..8 = pad
+    buf[8..16].copy_from_slice(&lo.to_le_bytes());
+    buf[16..24].copy_from_slice(&hi.to_le_bytes());
+    buf
+}
+
+/// Decode one value-frame entry into a wasmtime `Val`.
+fn decode_val(tag: u32, lo: u64, _hi: u64) -> Result<Val, transport_bindings::wasmos::host::transport::Error> {
+    match tag {
+        VT_I32 => {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+            Ok(Val::I32(lo as u32 as i32))
+        }
+        #[allow(clippy::cast_possible_wrap)]
+        VT_I64 => Ok(Val::I64(lo as i64)),
+        VT_F32 => {
+            #[allow(clippy::cast_possible_truncation)]
+            Ok(Val::F32((lo & 0xffff_ffff) as u32))
+        }
+        VT_F64 => Ok(Val::F64(lo)),
+        _ => Err(err(
+            HOST_ERR_UNSUPPORTED,
+            format!("value-frame tag {tag} is not currently supported (V128/ref-types)"),
+        )),
+    }
+}
+
+/// Encode a wasmtime `Val` as one value-frame entry.
+fn encode_wasm_val(v: &Val) -> [u8; 24] {
+    match v {
+        #[allow(clippy::cast_sign_loss)]
+        Val::I32(x) => encode_val(VT_I32, u64::from(*x as u32), 0),
+        #[allow(clippy::cast_sign_loss)]
+        Val::I64(x) => encode_val(VT_I64, *x as u64, 0),
+        Val::F32(bits) => encode_val(VT_F32, u64::from(*bits), 0),
+        Val::F64(bits) => encode_val(VT_F64, *bits, 0),
+        Val::V128(v) => {
+            let raw: u128 = (*v).into();
+            #[allow(clippy::cast_possible_truncation)]
+            let lo = raw as u64;
+            #[allow(clippy::cast_possible_truncation)]
+            let hi = (raw >> 64) as u64;
+            encode_val(VT_V128, lo, hi)
+        }
+        // Ref types collapse to a null-value entry keyed on their tag.
+        Val::FuncRef(_) => encode_val(VT_FUNCREF, 0, 0),
+        Val::ExternRef(_) => encode_val(VT_EXTERNREF, 0, 0),
+        _ => encode_val(VT_I32, 0, 0),
+    }
+}
+
 impl transport_bindings::wasmos::host::transport::Host for HostState {
     fn host_engine_capabilities(&mut self) -> wasmtime::Result<u64> {
         // ADR-010 Phase 1: fixed bitmask advertising the proposals this
@@ -337,454 +679,893 @@ impl transport_bindings::wasmos::host::transport::Host for HostState {
 
     fn host_compile(
         &mut self,
-        _bytes_ptr: u32,
-        _bytes_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-compile"))
+        bytes: Vec<u8>,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::ModuleHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        match Module::new(&self.inner_engine, &bytes) {
+            Ok(module) => Ok(Ok(self.modules.insert(module))),
+            Err(e) => Ok(Err(err(HOST_ERR_COMPILE, format!("{e:#}")))),
+        }
     }
 
     fn host_instantiate(
         &mut self,
-        _module_handle: u64,
-        _imports_frame_ptr: u32,
-        _imports_frame_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-instantiate"))
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::InstanceHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        let Some(module) = self.modules.get(module_handle).cloned() else {
+            return Ok(Err(invalid_handle()));
+        };
+        match Instance::new(self.inner_store.as_context_mut(), &module, &[]) {
+            Ok(instance) => Ok(Ok(self.instances.insert(instance))),
+            Err(e) => Ok(Err(err(HOST_ERR_UNINSTANTIABLE, format!("{e:#}")))),
+        }
     }
 
     fn host_instantiate_with_imports(
         &mut self,
-        _module_handle: u64,
-        _imports_frame_ptr: u32,
-        _imports_frame_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-instantiate-with-imports"))
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
+        imports_frame: Vec<u8>,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::InstanceHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        // Fast path: empty imports frame → same as `host_instantiate`.
+        let count = if imports_frame.len() >= 4 {
+            u32::from_le_bytes([
+                imports_frame[0],
+                imports_frame[1],
+                imports_frame[2],
+                imports_frame[3],
+            ]) as usize
+        } else {
+            0
+        };
+        if count == 0 {
+            return self.host_instantiate(module_handle);
+        }
+
+        // Phase 2B best-effort: the guest-side wire packs each row as
+        //   `u32 mod_ptr | u32 mod_len | u32 name_ptr | u32 name_len |
+        //    u32 kind | u32 pad | u64 handle_raw`  (32 bytes)
+        // The `mod_ptr` / `name_ptr` values are guest-scratch addresses
+        // the host cannot dereference. We read only the `kind` and
+        // `handle_raw` fields and assume the guest packs rows in the
+        // same order the module declares imports (which is how the
+        // in-tree `Runtime::instantiate_with_imports` builds the vec).
+        // A Phase-2C wire reshape will make this robust; today it's the
+        // best we can do without cross-memory access.
+        let expected = 4 + IMPORTS_FRAME_ROW_LEN * count;
+        if imports_frame.len() < expected {
+            return Ok(Err(err(
+                HOST_ERR_INVALID,
+                format!(
+                    "imports frame short: expected {} bytes, got {}",
+                    expected,
+                    imports_frame.len()
+                ),
+            )));
+        }
+        let Some(module) = self.modules.get(module_handle).cloned() else {
+            return Ok(Err(invalid_handle()));
+        };
+        let declared: Vec<_> = module.imports().collect();
+        if declared.len() != count {
+            return Ok(Err(err(
+                HOST_ERR_UNLINKABLE,
+                format!(
+                    "imports count mismatch: module declares {} imports, guest supplied {}",
+                    declared.len(),
+                    count
+                ),
+            )));
+        }
+        let mut externs: Vec<wasmtime::Extern> = Vec::with_capacity(count);
+        for i in 0..count {
+            let base = 4 + i * IMPORTS_FRAME_ROW_LEN;
+            let kind = u32::from_le_bytes([
+                imports_frame[base + 16],
+                imports_frame[base + 17],
+                imports_frame[base + 18],
+                imports_frame[base + 19],
+            ]);
+            let handle_raw = u64::from_le_bytes([
+                imports_frame[base + 24],
+                imports_frame[base + 25],
+                imports_frame[base + 26],
+                imports_frame[base + 27],
+                imports_frame[base + 28],
+                imports_frame[base + 29],
+                imports_frame[base + 30],
+                imports_frame[base + 31],
+            ]);
+            // Kinds: HOST_EBK_CORE_FUNC=1, MEMORY=2, TABLE=3, GLOBAL=4.
+            let ext = match kind {
+                1 => match self.funcs.get(handle_raw).copied() {
+                    Some(f) => wasmtime::Extern::Func(f),
+                    None => return Ok(Err(invalid_handle())),
+                },
+                2 => match self.memories.get(handle_raw).copied() {
+                    Some(m) => wasmtime::Extern::Memory(m),
+                    None => return Ok(Err(invalid_handle())),
+                },
+                3 => match self.tables.get(handle_raw).copied() {
+                    Some(t) => wasmtime::Extern::Table(t),
+                    None => return Ok(Err(invalid_handle())),
+                },
+                4 => match self.globals.get(handle_raw).copied() {
+                    Some(g) => wasmtime::Extern::Global(g),
+                    None => return Ok(Err(invalid_handle())),
+                },
+                _ => {
+                    return Ok(Err(err(
+                        HOST_ERR_UNLINKABLE,
+                        format!("import row {i}: unknown extern-binding kind {kind}"),
+                    )))
+                }
+            };
+            externs.push(ext);
+        }
+        match Instance::new(self.inner_store.as_context_mut(), &module, &externs) {
+            Ok(instance) => Ok(Ok(self.instances.insert(instance))),
+            Err(e) => Ok(Err(err(HOST_ERR_UNINSTANTIABLE, format!("{e:#}")))),
+        }
     }
 
     fn host_instance_export_func(
         &mut self,
-        _instance_handle: u64,
-        _name_ptr: u32,
-        _name_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-instance-export-func"))
+        instance_handle: transport_bindings::wasmos::host::transport::InstanceHandle,
+        name: String,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::FuncHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        let Some(instance) = self.instances.get(instance_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        match instance.get_func(self.inner_store.as_context_mut(), &name) {
+            Some(f) => Ok(Ok(self.funcs.insert(f))),
+            None => Ok(Ok(0)),
+        }
     }
 
     fn host_instance_export_memory(
         &mut self,
-        _instance_handle: u64,
-        _name_ptr: u32,
-        _name_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-instance-export-memory"))
+        instance_handle: transport_bindings::wasmos::host::transport::InstanceHandle,
+        name: String,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::MemoryHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        let Some(instance) = self.instances.get(instance_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        match instance.get_memory(self.inner_store.as_context_mut(), &name) {
+            Some(m) => Ok(Ok(self.memories.insert(m))),
+            None => Ok(Ok(0)),
+        }
     }
 
     fn host_instance_export_table(
         &mut self,
-        _instance_handle: u64,
-        _name_ptr: u32,
-        _name_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-instance-export-table"))
+        instance_handle: transport_bindings::wasmos::host::transport::InstanceHandle,
+        name: String,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::TableHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        let Some(instance) = self.instances.get(instance_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        match instance.get_table(self.inner_store.as_context_mut(), &name) {
+            Some(t) => Ok(Ok(self.tables.insert(t))),
+            None => Ok(Ok(0)),
+        }
     }
 
     fn host_instance_export_global(
         &mut self,
-        _instance_handle: u64,
-        _name_ptr: u32,
-        _name_len: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-instance-export-global"))
+        instance_handle: transport_bindings::wasmos::host::transport::InstanceHandle,
+        name: String,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::GlobalHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        let Some(instance) = self.instances.get(instance_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        match instance.get_global(self.inner_store.as_context_mut(), &name) {
+            Some(g) => Ok(Ok(self.globals.insert(g))),
+            None => Ok(Ok(0)),
+        }
     }
 
     fn host_func_type_of(
         &mut self,
-        _func_handle: u64,
-        _out_ptr: u32,
-        _out_cap: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-func-type-of"))
+        func_handle: transport_bindings::wasmos::host::transport::FuncHandle,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let Some(func) = self.funcs.get(func_handle).copied() else {
+            return Ok(Vec::new());
+        };
+        let ty = func.ty(&self.inner_store);
+        let params: Vec<ValType> = ty.params().collect();
+        let results: Vec<ValType> = ty.results().collect();
+        let mut buf = Vec::with_capacity(8 + params.len() + results.len());
+        buf.extend_from_slice(&u32::try_from(params.len()).unwrap_or(0).to_le_bytes());
+        buf.extend_from_slice(&u32::try_from(results.len()).unwrap_or(0).to_le_bytes());
+        for p in &params {
+            buf.push(u8::try_from(valtype_tag(p)).unwrap_or(0));
+        }
+        for r in &results {
+            buf.push(u8::try_from(valtype_tag(r)).unwrap_or(0));
+        }
+        Ok(buf)
     }
 
-    fn host_func_type_size(&mut self, _func_handle: u64) -> wasmtime::Result<u32> {
-        // ADR-010 Phase 1: memory-safe handle lookup. The func-handle
-        // table is populated by Phase-2 primitives (`host_call`,
-        // `host_create_host_func`, `host_instance_export_func`); until
-        // one of those runs, no handle exists and the honest response
-        // is 0 (per the "bogus handle returns 0" wire convention).
-        Ok(0)
+    fn host_func_type_size(
+        &mut self,
+        func_handle: transport_bindings::wasmos::host::transport::FuncHandle,
+    ) -> wasmtime::Result<u32> {
+        let Some(func) = self.funcs.get(func_handle).copied() else {
+            return Ok(0);
+        };
+        let ty = func.ty(&self.inner_store);
+        let params = ty.params().count();
+        let results = ty.results().count();
+        Ok(u32::try_from(8 + params + results).unwrap_or(0))
     }
 
     fn host_call(
         &mut self,
-        _func_handle: u64,
-        _args_frame_ptr: u32,
-        _args_frame_len: u32,
-        _out_result_ptr_ptr: u32,
-        _out_result_len_ptr: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-call"))
+        func_handle: transport_bindings::wasmos::host::transport::FuncHandle,
+        args_frame: Vec<u8>,
+    ) -> wasmtime::Result<Result<Vec<u8>, transport_bindings::wasmos::host::transport::Error>> {
+        let Some(func) = self.funcs.get(func_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        let ty = func.ty(&self.inner_store);
+        let n_results = ty.results().count();
+
+        // Decode args frame: `u32 count | { tag pad lo hi } * count`.
+        let mut args: Vec<Val> = Vec::new();
+        if !args_frame.is_empty() {
+            if args_frame.len() < 4 {
+                return Ok(Err(err(HOST_ERR_INVALID, "args frame < 4 bytes")));
+            }
+            let count = u32::from_le_bytes([
+                args_frame[0],
+                args_frame[1],
+                args_frame[2],
+                args_frame[3],
+            ]) as usize;
+            let expected = 4 + count * 24;
+            if args_frame.len() < expected {
+                return Ok(Err(err(
+                    HOST_ERR_INVALID,
+                    format!(
+                        "args frame short: expected {} bytes, got {}",
+                        expected,
+                        args_frame.len()
+                    ),
+                )));
+            }
+            args.reserve(count);
+            for i in 0..count {
+                let base = 4 + i * 24;
+                let tag = u32::from_le_bytes([
+                    args_frame[base],
+                    args_frame[base + 1],
+                    args_frame[base + 2],
+                    args_frame[base + 3],
+                ]);
+                let lo = u64::from_le_bytes([
+                    args_frame[base + 8],
+                    args_frame[base + 9],
+                    args_frame[base + 10],
+                    args_frame[base + 11],
+                    args_frame[base + 12],
+                    args_frame[base + 13],
+                    args_frame[base + 14],
+                    args_frame[base + 15],
+                ]);
+                let hi = u64::from_le_bytes([
+                    args_frame[base + 16],
+                    args_frame[base + 17],
+                    args_frame[base + 18],
+                    args_frame[base + 19],
+                    args_frame[base + 20],
+                    args_frame[base + 21],
+                    args_frame[base + 22],
+                    args_frame[base + 23],
+                ]);
+                match decode_val(tag, lo, hi) {
+                    Ok(v) => args.push(v),
+                    Err(e) => return Ok(Err(e)),
+                }
+            }
+        }
+
+        let mut results: Vec<Val> = ty
+            .results()
+            .map(|t| match t {
+                ValType::I64 => Val::I64(0),
+                ValType::F32 => Val::F32(0),
+                ValType::F64 => Val::F64(0),
+                ValType::V128 => Val::V128(0u128.into()),
+                _ => Val::I32(0),
+            })
+            .collect();
+        if let Err(e) = func.call(self.inner_store.as_context_mut(), &args, &mut results) {
+            return Ok(Err(trap_err(format!("wasmtime call failed: {e:#}"))));
+        }
+        let mut buf = Vec::with_capacity(4 + n_results * 24);
+        buf.extend_from_slice(&u32::try_from(n_results).unwrap_or(0).to_le_bytes());
+        for v in &results {
+            buf.extend_from_slice(&encode_wasm_val(v));
+        }
+        Ok(Ok(buf))
     }
 
     fn host_create_host_func(
         &mut self,
-        _callback_id: u64,
-        _ty_ptr: u32,
-        _ty_len: u32,
-        _out_err_ptr: u32,
+        callback_id: u64,
+        ty: Vec<u8>,
+    ) -> wasmtime::Result<
+        Result<
+            transport_bindings::wasmos::host::transport::FuncHandle,
+            transport_bindings::wasmos::host::transport::Error,
+        >,
+    > {
+        // Decode the type blob (host_func_type_of layout):
+        //   u32 params_len | u32 results_len | u8[params_len] | u8[results_len]
+        if ty.len() < 8 {
+            return Ok(Err(err(HOST_ERR_INVALID, "ty blob < 8 bytes")));
+        }
+        let params_len = u32::from_le_bytes([ty[0], ty[1], ty[2], ty[3]]) as usize;
+        let results_len = u32::from_le_bytes([ty[4], ty[5], ty[6], ty[7]]) as usize;
+        let expected = 8 + params_len + results_len;
+        if ty.len() < expected {
+            return Ok(Err(err(HOST_ERR_INVALID, "ty blob short")));
+        }
+        let mut params = Vec::with_capacity(params_len);
+        for i in 0..params_len {
+            match decode_valtype(u32::from(ty[8 + i])) {
+                Ok(v) => params.push(v),
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        let mut results = Vec::with_capacity(results_len);
+        for i in 0..results_len {
+            match decode_valtype(u32::from(ty[8 + params_len + i])) {
+                Ok(v) => results.push(v),
+                Err(e) => return Ok(Err(e)),
+            }
+        }
+        let func_ty = wasmtime::FuncType::new(&self.inner_engine, params, results);
+
+        // Phase 2B: the wasmtime::Func mints successfully so the guest
+        // can build its imports frame, but its callback body TRAPs on
+        // invocation with a clear marker. Wiring the callback body to
+        // route back through the componentized runtime-guest's
+        // `wasmcm_dispatch_host_func` (a core export the componentization
+        // does not surface at the WIT level) is a Phase-2C follow-up.
+        let cb_id = callback_id;
+        let func = wasmtime::Func::new(
+            self.inner_store.as_context_mut(),
+            func_ty,
+            move |_caller, _args, _results| {
+                Err(wasmtime::Error::msg(format!(
+                    "PHASE2B_HOST_FUNC_DISPATCH_STUB callback_id={cb_id}: routing wasmtime \
+                     invocation through the componentized runtime-guest's \
+                     wasmcm_dispatch_host_func is a Phase-2C follow-up. See \
+                     hosts/rust-cm/src/embedder.rs §\"Known Phase 2B holdouts\"."
+                )))
+            },
+        );
+        Ok(Ok(self.funcs.insert(func)))
+    }
+
+    fn host_memory_type_of(
+        &mut self,
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let Some(memory) = self.memories.get(memory_handle).copied() else {
+            return Ok(Vec::new());
+        };
+        let ty = memory.ty(&self.inner_store);
+        let mut buf = vec![0u8; 24];
+        buf[0..8].copy_from_slice(&ty.minimum().to_le_bytes());
+        buf[8..16].copy_from_slice(&ty.maximum().unwrap_or(0).to_le_bytes());
+        buf[16] = u8::from(ty.maximum().is_some());
+        buf[17] = u8::from(ty.is_shared());
+        buf[18] = u8::from(ty.is_64());
+        Ok(buf)
+    }
+
+    fn host_memory_size_pages(
+        &mut self,
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
     ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-create-host-func"))
-    }
-
-    fn host_memory_type_of(&mut self, _memory_handle: u64, _out_ptr: u32) -> wasmtime::Result<()> {
-        Err(transport_stub_trap("host-memory-type-of"))
-    }
-
-    fn host_memory_size_pages(&mut self, _memory_handle: u64) -> wasmtime::Result<u64> {
-        // ADR-010 Phase 1: memory-safe handle lookup. Populated by
-        // Phase-2 `host_instance_export_memory`; no handle in flight
-        // yet, so 0 pages is the honest response.
-        Ok(0)
+        let Some(memory) = self.memories.get(memory_handle).copied() else {
+            return Ok(0);
+        };
+        Ok(memory.size(&self.inner_store))
     }
 
     fn host_memory_grow(
         &mut self,
-        _memory_handle: u64,
-        _delta_pages: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-memory-grow"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        delta_pages: u64,
+    ) -> wasmtime::Result<Result<u64, transport_bindings::wasmos::host::transport::Error>> {
+        let Some(memory) = self.memories.get(memory_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        match memory.grow(self.inner_store.as_context_mut(), delta_pages) {
+            Ok(before) => Ok(Ok(before)),
+            Err(e) => Ok(Err(err(HOST_ERR_IO, format!("memory.grow: {e:#}")))),
+        }
     }
 
     fn host_memory_read(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _length: u64,
-        _dest_ptr: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-read"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        length: u64,
+    ) -> wasmtime::Result<Result<Vec<u8>, transport_bindings::wasmos::host::transport::Error>> {
+        let Some(memory) = self.memories.get(memory_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(Err(err(HOST_ERR_INVALID, "offset overflow")));
+        };
+        let Ok(len) = usize::try_from(length) else {
+            return Ok(Err(err(HOST_ERR_INVALID, "length overflow")));
+        };
+        let Some(end) = start.checked_add(len) else {
+            return Ok(Err(err(HOST_ERR_INVALID, "offset+length overflow")));
+        };
+        let data = memory.data(&self.inner_store);
+        if end > data.len() {
+            return Ok(Err(trap_err(format!(
+                "memory read out of bounds: end={end} len={}",
+                data.len()
+            ))));
+        }
+        Ok(Ok(data[start..end].to_vec()))
     }
 
     fn host_memory_write(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _src_ptr: u32,
-        _length: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        src: Vec<u8>,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let Some(memory) = self.memories.get(memory_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        let Ok(start) = usize::try_from(offset) else {
+            return Ok(Err(err(HOST_ERR_INVALID, "offset overflow")));
+        };
+        match memory.write(self.inner_store.as_context_mut(), start, &src) {
+            Ok(()) => Ok(Ok(())),
+            Err(e) => Ok(Err(trap_err(format!("memory.write: {e:#}")))),
+        }
     }
 
     fn host_memory_read_u8(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-read-u8"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+    ) -> wasmtime::Result<Result<u32, transport_bindings::wasmos::host::transport::Error>> {
+        match self.host_memory_read(memory_handle, offset, 1)? {
+            Ok(bytes) => Ok(Ok(u32::from(bytes[0]))),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     fn host_memory_read_u16(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-read-u16"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+    ) -> wasmtime::Result<Result<u32, transport_bindings::wasmos::host::transport::Error>> {
+        match self.host_memory_read(memory_handle, offset, 2)? {
+            Ok(bytes) => Ok(Ok(u32::from(u16::from_le_bytes([bytes[0], bytes[1]])))),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     fn host_memory_read_u32(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-read-u32"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+    ) -> wasmtime::Result<Result<u32, transport_bindings::wasmos::host::transport::Error>> {
+        match self.host_memory_read(memory_handle, offset, 4)? {
+            Ok(b) => Ok(Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     fn host_memory_read_u64(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u64> {
-        Err(transport_stub_trap("host-memory-read-u64"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+    ) -> wasmtime::Result<Result<u64, transport_bindings::wasmos::host::transport::Error>> {
+        match self.host_memory_read(memory_handle, offset, 8)? {
+            Ok(b) => Ok(Ok(u64::from_le_bytes([
+                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+            ]))),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     fn host_memory_read_f32(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<f32> {
-        Err(transport_stub_trap("host-memory-read-f32"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+    ) -> wasmtime::Result<Result<f32, transport_bindings::wasmos::host::transport::Error>> {
+        match self.host_memory_read_u32(memory_handle, offset)? {
+            Ok(bits) => Ok(Ok(f32::from_bits(bits))),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     fn host_memory_read_f64(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<f64> {
-        Err(transport_stub_trap("host-memory-read-f64"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+    ) -> wasmtime::Result<Result<f64, transport_bindings::wasmos::host::transport::Error>> {
+        match self.host_memory_read_u64(memory_handle, offset)? {
+            Ok(bits) => Ok(Ok(f64::from_bits(bits))),
+            Err(e) => Ok(Err(e)),
+        }
     }
 
     fn host_memory_write_u8(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _v: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write-u8"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        v: u32,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        #[allow(clippy::cast_possible_truncation)]
+        self.host_memory_write(memory_handle, offset, vec![v as u8])
     }
 
     fn host_memory_write_u16(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _v: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write-u16"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        v: u32,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        #[allow(clippy::cast_possible_truncation)]
+        let bytes = (v as u16).to_le_bytes().to_vec();
+        self.host_memory_write(memory_handle, offset, bytes)
     }
 
     fn host_memory_write_u32(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _v: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write-u32"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        v: u32,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        self.host_memory_write(memory_handle, offset, v.to_le_bytes().to_vec())
     }
 
     fn host_memory_write_u64(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _v: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write-u64"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        v: u64,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        self.host_memory_write(memory_handle, offset, v.to_le_bytes().to_vec())
     }
 
     fn host_memory_write_f32(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _v: f32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write-f32"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        v: f32,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        self.host_memory_write_u32(memory_handle, offset, v.to_bits())
     }
 
     fn host_memory_write_f64(
         &mut self,
-        _memory_handle: u64,
-        _offset: u64,
-        _v: f64,
-        _out_err_ptr: u32,
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+        offset: u64,
+        v: f64,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        self.host_memory_write_u64(memory_handle, offset, v.to_bits())
+    }
+
+    fn host_table_type_of(
+        &mut self,
+        table_handle: transport_bindings::wasmos::host::transport::TableHandle,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let Some(table) = self.tables.get(table_handle).copied() else {
+            return Ok(Vec::new());
+        };
+        let ty = table.ty(&self.inner_store);
+        let mut buf = vec![0u8; 12];
+        let elem_tag = valtype_tag(&ty.element().clone().into());
+        buf[0] = u8::try_from(elem_tag).unwrap_or(0);
+        buf[1] = u8::from(ty.maximum().is_some());
+        // bytes 2..4 pad
+        #[allow(clippy::cast_possible_truncation)]
+        buf[4..8].copy_from_slice(&(ty.minimum() as u32).to_le_bytes());
+        #[allow(clippy::cast_possible_truncation)]
+        buf[8..12].copy_from_slice(&(ty.maximum().unwrap_or(0) as u32).to_le_bytes());
+        Ok(buf)
+    }
+
+    fn host_table_size(
+        &mut self,
+        table_handle: transport_bindings::wasmos::host::transport::TableHandle,
     ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-memory-write-f64"))
-    }
-
-    fn host_table_type_of(&mut self, _table_handle: u64, _out_ptr: u32) -> wasmtime::Result<()> {
-        Err(transport_stub_trap("host-table-type-of"))
-    }
-
-    fn host_table_size(&mut self, _table_handle: u64) -> wasmtime::Result<u32> {
-        // ADR-010 Phase 1: memory-safe handle lookup. Populated by
-        // Phase-2 `host_instance_export_table`; no handle in flight
-        // yet, so 0 is the honest response.
-        Ok(0)
+        let Some(table) = self.tables.get(table_handle).copied() else {
+            return Ok(0);
+        };
+        Ok(u32::try_from(table.size(&self.inner_store)).unwrap_or(u32::MAX))
     }
 
     fn host_table_grow(
         &mut self,
-        _table_handle: u64,
+        _table_handle: transport_bindings::wasmos::host::transport::TableHandle,
         _delta: u32,
         _init_tag: u32,
         _init_payload_lo: u64,
         _init_payload_hi: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-table-grow"))
+    ) -> wasmtime::Result<Result<u32, transport_bindings::wasmos::host::transport::Error>> {
+        // Growing a table requires constructing an initial funcref /
+        // externref which the current CM wire cannot carry. Matches the
+        // raw-extern lane's `HOST_ERR_UNSUPPORTED` for table-grow.
+        Ok(Err(err(
+            HOST_ERR_UNSUPPORTED,
+            "table-grow requires funcref/externref construction across the WIT boundary",
+        )))
     }
 
     fn host_table_get(
         &mut self,
-        _table_handle: u64,
+        _table_handle: transport_bindings::wasmos::host::transport::TableHandle,
         _index: u32,
-        _out_val_ptr: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-table-get"))
+    ) -> wasmtime::Result<Result<Vec<u8>, transport_bindings::wasmos::host::transport::Error>> {
+        // Table entries are funcref/externref which don't cross the WIT
+        // value-frame boundary. Match the raw-extern lane's behaviour.
+        Ok(Err(err(
+            HOST_ERR_UNSUPPORTED,
+            "table-get returns funcref/externref which don't cross the WIT boundary",
+        )))
     }
 
     fn host_table_set(
         &mut self,
-        _table_handle: u64,
+        _table_handle: transport_bindings::wasmos::host::transport::TableHandle,
         _index: u32,
         _val_tag: u32,
         _val_payload_lo: u64,
         _val_payload_hi: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-table-set"))
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        Ok(Err(err(
+            HOST_ERR_UNSUPPORTED,
+            "table-set requires funcref/externref construction",
+        )))
     }
 
-    fn host_global_type_of(&mut self, _global_handle: u64) -> wasmtime::Result<u64> {
-        // ADR-010 Phase 1: memory-safe handle lookup. Populated by
-        // Phase-2 `host_instance_export_global`; no handle in flight
-        // yet, so 0 is the honest response (`0` means "unknown handle"
-        // in the encoded global-type wire — the low 8 bits carry the
-        // ValType tag and 0 == i32 collapses to "no info").
-        Ok(0)
+    fn host_global_type_of(
+        &mut self,
+        global_handle: transport_bindings::wasmos::host::transport::GlobalHandle,
+    ) -> wasmtime::Result<u64> {
+        let Some(global) = self.globals.get(global_handle).copied() else {
+            return Ok(0);
+        };
+        let ty = global.ty(&self.inner_store);
+        let content = valtype_tag(ty.content());
+        let mutable = matches!(ty.mutability(), wasmtime::Mutability::Var);
+        // low u8 = element tag, byte 1 = mutable flag.
+        Ok(u64::from(content) | (u64::from(u8::from(mutable)) << 8))
     }
 
-    fn host_global_get(&mut self, _global_handle: u64, _out_val_ptr: u32) -> wasmtime::Result<()> {
-        Err(transport_stub_trap("host-global-get"))
+    fn host_global_get(
+        &mut self,
+        global_handle: transport_bindings::wasmos::host::transport::GlobalHandle,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let Some(global) = self.globals.get(global_handle).copied() else {
+            return Ok(Vec::new());
+        };
+        let v = global.get(self.inner_store.as_context_mut());
+        Ok(encode_wasm_val(&v).to_vec())
     }
 
     fn host_global_set(
         &mut self,
-        _global_handle: u64,
-        _val_tag: u32,
-        _val_payload_lo: u64,
-        _val_payload_hi: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-global-set"))
+        global_handle: transport_bindings::wasmos::host::transport::GlobalHandle,
+        val_tag: u32,
+        val_payload_lo: u64,
+        val_payload_hi: u64,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let Some(global) = self.globals.get(global_handle).copied() else {
+            return Ok(Err(invalid_handle()));
+        };
+        let val = match decode_val(val_tag, val_payload_lo, val_payload_hi) {
+            Ok(v) => v,
+            Err(e) => return Ok(Err(e)),
+        };
+        match global.set(self.inner_store.as_context_mut(), val) {
+            Ok(()) => Ok(Ok(())),
+            Err(e) => Ok(Err(err(HOST_ERR_IO, format!("global.set: {e:#}")))),
+        }
     }
 
     fn host_release_module(
         &mut self,
-        _module_handle: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-release-module"))
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let _ = self.modules.remove(module_handle);
+        Ok(Ok(()))
     }
 
     fn host_release_instance(
         &mut self,
-        _instance_handle: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-release-instance"))
+        instance_handle: transport_bindings::wasmos::host::transport::InstanceHandle,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let _ = self.instances.remove(instance_handle);
+        Ok(Ok(()))
     }
 
     fn host_release_func(
         &mut self,
-        _func_handle: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-release-func"))
+        func_handle: transport_bindings::wasmos::host::transport::FuncHandle,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let _ = self.funcs.remove(func_handle);
+        Ok(Ok(()))
     }
 
     fn host_release_memory(
         &mut self,
-        _memory_handle: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-release-memory"))
+        memory_handle: transport_bindings::wasmos::host::transport::MemoryHandle,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let _ = self.memories.remove(memory_handle);
+        Ok(Ok(()))
     }
 
     fn host_release_table(
         &mut self,
-        _table_handle: u64,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-release-table"))
+        table_handle: transport_bindings::wasmos::host::transport::TableHandle,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let _ = self.tables.remove(table_handle);
+        Ok(Ok(()))
     }
 
     fn host_release_global(
         &mut self,
-        _global_handle: u64,
-        _out_err_ptr: u32,
+        global_handle: transport_bindings::wasmos::host::transport::GlobalHandle,
+    ) -> wasmtime::Result<Result<(), transport_bindings::wasmos::host::transport::Error>> {
+        let _ = self.globals.remove(global_handle);
+        Ok(Ok(()))
+    }
+
+    fn host_module_imports_count(
+        &mut self,
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
     ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-release-global"))
+        let Some(module) = self.modules.get(module_handle) else {
+            return Ok(0);
+        };
+        Ok(u32::try_from(module.imports().len()).unwrap_or(0))
     }
 
-    fn host_module_imports_count(&mut self, _module_handle: u64) -> wasmtime::Result<u32> {
-        // ADR-010 Phase 1: memory-safe handle lookup. Populated by
-        // Phase-2 `host_compile`; no module handle in flight yet, so
-        // the "bogus handle returns 0" wire convention applies.
-        Ok(0)
-    }
-
-    fn host_module_exports_count(&mut self, _module_handle: u64) -> wasmtime::Result<u32> {
-        // ADR-010 Phase 1: memory-safe handle lookup. Populated by
-        // Phase-2 `host_compile`; no module handle in flight yet, so
-        // the "bogus handle returns 0" wire convention applies.
-        Ok(0)
+    fn host_module_exports_count(
+        &mut self,
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
+    ) -> wasmtime::Result<u32> {
+        let Some(module) = self.modules.get(module_handle) else {
+            return Ok(0);
+        };
+        Ok(u32::try_from(module.exports().len()).unwrap_or(0))
     }
 
     fn host_module_import_at(
         &mut self,
-        _module_handle: u64,
-        _index: u32,
-        _out_ptr: u32,
-        _out_cap: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-module-import-at"))
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
+        index: u32,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let Some(module) = self.modules.get(module_handle) else {
+            return Ok(Vec::new());
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(Vec::new());
+        };
+        let imports: Vec<_> = module.imports().collect();
+        let Some(imp) = imports.get(idx) else {
+            return Ok(Vec::new());
+        };
+        let mod_bytes = imp.module().as_bytes();
+        let name_bytes = imp.name().as_bytes();
+        let kind = extern_kind_tag(&imp.ty());
+        let payload = encode_extern_payload(&imp.ty());
+        let mut buf = Vec::with_capacity(16 + mod_bytes.len() + name_bytes.len() + payload.len());
+        buf.extend_from_slice(&u32::try_from(mod_bytes.len()).unwrap_or(0).to_le_bytes());
+        buf.extend_from_slice(&u32::try_from(name_bytes.len()).unwrap_or(0).to_le_bytes());
+        buf.extend_from_slice(&kind.to_le_bytes());
+        buf.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_le_bytes());
+        buf.extend_from_slice(mod_bytes);
+        buf.extend_from_slice(name_bytes);
+        buf.extend_from_slice(&payload);
+        Ok(buf)
     }
 
     fn host_module_export_at(
         &mut self,
-        _module_handle: u64,
-        _index: u32,
-        _out_ptr: u32,
-        _out_cap: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("host-module-export-at"))
-    }
-
-    fn wasmcm_host_call(
-        &mut self,
-        _provider_handle: u32,
-        _func_idx: u32,
-        _args_frame_ptr: u32,
-        _args_frame_len: u32,
-        _out_results_ptr: u32,
-        _out_results_len_ptr: u32,
-        _out_err_ptr: u32,
-    ) -> wasmtime::Result<u32> {
-        Err(transport_stub_trap("wasmcm-host-call"))
+        module_handle: transport_bindings::wasmos::host::transport::ModuleHandle,
+        index: u32,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let Some(module) = self.modules.get(module_handle) else {
+            return Ok(Vec::new());
+        };
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(Vec::new());
+        };
+        let exports: Vec<_> = module.exports().collect();
+        let Some(exp) = exports.get(idx) else {
+            return Ok(Vec::new());
+        };
+        let name_bytes = exp.name().as_bytes();
+        let kind = extern_kind_tag(&exp.ty());
+        let payload = encode_extern_payload(&exp.ty());
+        let mut buf = Vec::with_capacity(12 + name_bytes.len() + payload.len());
+        buf.extend_from_slice(&u32::try_from(name_bytes.len()).unwrap_or(0).to_le_bytes());
+        buf.extend_from_slice(&kind.to_le_bytes());
+        buf.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_le_bytes());
+        buf.extend_from_slice(name_bytes);
+        buf.extend_from_slice(&payload);
+        Ok(buf)
     }
 }
 
-/// Sentinel string embedded in every transport-stub trap so the
-/// sandwich test can pin the receipt. Present verbatim in the
-/// wasmtime `Error` message chain.
+/// Silence the never-read warning on the ref-type tags — they exist so
+/// the encoder / decoder round-trip is symmetric with the raw-extern
+/// wire; the current Phase-2B call/get paths collapse refs to null.
+#[allow(dead_code)]
+const _: [u32; 3] = [VT_V128, VT_FUNCREF, VT_EXTERNREF];
+#[allow(dead_code)]
+const _: u32 = HOST_ERR_UNLINKABLE;
+
+/// Sentinel string that used to be embedded in every transport-stub
+/// trap message so the sandwich test could pin the Task 45 receipt.
 ///
 /// # Landing history
 ///
 /// - Task 45 introduced the tag when every transport primitive trapped.
-/// - ADR-010 Phase 1 (2026-07-24) replaced the trap bodies for the
-///   seven memory-safe primitives with real implementations; the tag
-///   now only fires on Phase 2 / Phase 3 primitives.
+/// - ADR-010 Phase 1 (`dad3c5b`, 2026-07-24) replaced the trap bodies
+///   for the seven memory-safe primitives with real implementations.
+/// - ADR-010 Phase 2A (`a3acaae`, 2026-07-24) reshaped the remaining 40
+///   primitives to CM-native signatures.
+/// - ADR-010 Phase 2B (this landing) wired real host bodies for all 40.
+///   No transport primitive returns `TRANSPORT_STUB_TAG` anymore.
 ///
-/// The literal is preserved verbatim from Task 45 so downstream
-/// receipt-checkers (`hosts/rust-cm/tests/sandwich.rs`) keep matching.
+/// The constant remains exported so downstream receipt-checkers
+/// (`hosts/rust-cm/tests/sandwich.rs`) that grep for it keep compiling
+/// — its Task-45 arm now records "would fire if a stub returned"
+/// history without actually firing on the current path.
 pub const TRANSPORT_STUB_TAG: &str = "TASK45_TRANSPORT_STUB";
-
-fn transport_stub_trap(primitive: &str) -> wasmtime::Error {
-    wasmtime::Error::msg(format!(
-        "{TRANSPORT_STUB_TAG} {primitive}: wasmos:host/transport primitive not yet implementable via CM host trait — takes u32 pointers into guest linear memory; wasmtime component-linker exposes neither Caller nor the inner core Instance's memory. ADR-010 Phase 2 (`list<u8>` reshape + env_adapter two-memory bridging) unblocks a real body. See hosts/rust-cm/src/embedder.rs §\"Transport binding — ADR-010 Phase 1 partial resolution\"."
-    ))
-}
 
 impl bindings::wasmos::host::embedder_callbacks::Host for HostState {
     fn host_call(
@@ -838,12 +1619,13 @@ pub fn wasmos_start(
         |s| s,
     )
     .map_err(|e| other_err(format!("add embedder-callbacks to linker: {e}")))?;
-    // Task 45: componentized runtime-guest additionally imports
-    // `wasmos:host/transport@0.1.0` after env_adapter.wat's pass-through
-    // rewiring. Bind the transport interface on the same linker so
-    // wasmtime resolves every import at Component::instantiate. Every
-    // method traps (`TASK45_TRANSPORT_STUB`); see the trait impl below
-    // §"Transport binding — semantic ceiling".
+    // ADR-010 Phase 2A retired `env_adapter.wat`; the componentized
+    // runtime-guest imports `wasmos:host/transport@0.1.0` directly via
+    // wit-bindgen. Phase 2B (the current landing) wires real host bodies
+    // for all 40 memory-touching primitives. Bind the transport interface
+    // on the same linker so wasmtime resolves every import at
+    // `Component::instantiate` — see the `impl transport_bindings::
+    // wasmos::host::transport::Host for HostState` block for the bodies.
     transport_bindings::wasmos::host::transport::add_to_linker::<_, HostStateData>(
         &mut linker,
         |s| s,
@@ -1063,33 +1845,16 @@ pub fn locate_componentized_runtime_guest(manifest_dir: &str) -> Option<PathBuf>
 }
 
 // ---------------------------------------------------------------------------
-// ADR-010 Phase 1 receipt — direct-dispatch tests for the seven
-// memory-safe transport primitives.
+// ADR-010 Phase 2B receipt — direct-dispatch tests exercising the real
+// host bodies for compile → instantiate → export lookup → call.
 //
-// # Why not a componentized-guest fixture
-//
-// The task-plan sketch called for a runtime-guest fixture that only
-// exercises Phase-1 primitives, on the model of the hypothetical
-// `alloc(64,8); read_random(32); free(ptr,64,8); now_monotonic_ns()`
-// sequence. In the actual `transport.wit` inventory those primitives
-// don't exist — the seven memory-safe primitives are `-capabilities`,
-// `-func-type-size`, `-memory-size-pages`, `-table-size`,
-// `-global-type-of`, `-module-imports-count`, `-module-exports-count`.
-// Six of the seven are handle-based lookups whose handles are minted
-// exclusively by Phase-2 primitives (`host_compile`, `host_instantiate`,
-// `host_instance_export_*`). No path through the runtime-guest reaches
-// a Phase-1 primitive before it reaches a Phase-2 one — `instantiate`
-// calls `engine.compile` directly. A fixture that only exercises
-// Phase-1 primitives at the componentized boundary would need a new
-// guest-side entry point, which is out of scope for the "sneaky path".
-//
-// Directly dispatching against the `transport_bindings::wasmos::host::
-// transport::Host` trait impl is the honest fixture — it verifies the
-// Phase-1 bodies compile against the wit-bindgen-generated shape,
-// return non-trap values, and honour the "bogus handle returns 0"
-// wire convention that Phase 2 will populate.
+// The seven memory-safe primitives already had Phase 1 receipts; those
+// arms are preserved below. The Phase 2 primitives now have real bodies
+// too, so the tests round-trip a `(i32) -> i32` module through the whole
+// pipeline: `Module::new` (host_compile) → `Instance::new` (host_instantiate)
+// → `instance.get_func` (host_instance_export_func) → `func.call` (host_call).
 #[cfg(test)]
-mod phase1_transport_tests {
+mod phase2_transport_tests {
     use super::*;
     use crate::embedder::transport_bindings::wasmos::host::transport::Host as TransportHost;
 
@@ -1115,95 +1880,171 @@ mod phase1_transport_tests {
         HostState::new(Arc::new(NoopCallbacks))
     }
 
+    /// A trivial `(i32 x) -> i32` module: identity function via
+    /// `local.get 0`. Compiled by `wat::parse_str` in the test bodies.
+    const ID_WAT: &str = r#"
+        (module
+            (func (export "id") (param i32) (result i32)
+                local.get 0)
+            (memory (export "memory") 1))
+    "#;
+
     #[test]
     fn host_engine_capabilities_returns_expected_bitmask() {
         let mut s = state();
-        let bits = TransportHost::host_engine_capabilities(&mut s).expect("phase 1: no trap");
+        let bits = TransportHost::host_engine_capabilities(&mut s).expect("no trap");
+        assert_eq!(bits, HOST_ENGINE_CAPABILITY_BITS);
+    }
+
+    #[test]
+    fn unknown_handle_lookups_return_zero() {
+        let mut s = state();
         assert_eq!(
-            bits, HOST_ENGINE_CAPABILITY_BITS,
-            "engine capabilities bitmask must match the documented default"
+            TransportHost::host_func_type_size(&mut s, 0xdead_beef_dead_beef).unwrap(),
+            0
         );
-        // Spot-check the individual bits documented in the constant's
-        // rustdoc — a drift on either side surfaces as a mismatched
-        // expected bitmask above, but pin the "yes" rows too so the
-        // proposals we've verified stay verified.
-        assert_eq!(bits & (1 << 0), 1 << 0, "multi-value must be set");
-        assert_eq!(bits & (1 << 1), 1 << 1, "reference-types must be set");
-        assert_eq!(bits & (1 << 2), 1 << 2, "bulk-memory must be set");
-        assert_eq!(bits & (1 << 3), 1 << 3, "multi-memory must be set");
-        assert_eq!(bits & (1 << 9), 1 << 9, "simd must be set");
-        assert_eq!(bits & (1 << 10), 1 << 10, "tail-call must be set");
-    }
-
-    #[test]
-    fn host_func_type_size_returns_zero_for_unknown_handle() {
-        let mut s = state();
-        let n = TransportHost::host_func_type_size(&mut s, 0xdead_beef_dead_beef)
-            .expect("phase 1: no trap");
-        assert_eq!(n, 0, "bogus func handle must return 0 per wire convention");
-    }
-
-    #[test]
-    fn host_memory_size_pages_returns_zero_for_unknown_handle() {
-        let mut s = state();
-        let n = TransportHost::host_memory_size_pages(&mut s, 0xdead_beef_dead_beef)
-            .expect("phase 1: no trap");
-        assert_eq!(n, 0, "bogus memory handle must return 0 pages");
-    }
-
-    #[test]
-    fn host_table_size_returns_zero_for_unknown_handle() {
-        let mut s = state();
-        let n = TransportHost::host_table_size(&mut s, 0xdead_beef_dead_beef)
-            .expect("phase 1: no trap");
-        assert_eq!(n, 0, "bogus table handle must return 0");
-    }
-
-    #[test]
-    fn host_global_type_of_returns_zero_for_unknown_handle() {
-        let mut s = state();
-        let n = TransportHost::host_global_type_of(&mut s, 0xdead_beef_dead_beef)
-            .expect("phase 1: no trap");
-        assert_eq!(n, 0, "bogus global handle must return 0");
-    }
-
-    #[test]
-    fn host_module_imports_count_returns_zero_for_unknown_handle() {
-        let mut s = state();
-        let n = TransportHost::host_module_imports_count(&mut s, 0xdead_beef_dead_beef)
-            .expect("phase 1: no trap");
         assert_eq!(
-            n, 0,
-            "bogus module handle must return 0 per host_module_import_at wire contract"
+            TransportHost::host_memory_size_pages(&mut s, 0xdead_beef_dead_beef).unwrap(),
+            0
+        );
+        assert_eq!(
+            TransportHost::host_table_size(&mut s, 0xdead_beef_dead_beef).unwrap(),
+            0
+        );
+        assert_eq!(
+            TransportHost::host_global_type_of(&mut s, 0xdead_beef_dead_beef).unwrap(),
+            0
+        );
+        assert_eq!(
+            TransportHost::host_module_imports_count(&mut s, 0xdead_beef_dead_beef).unwrap(),
+            0
+        );
+        assert_eq!(
+            TransportHost::host_module_exports_count(&mut s, 0xdead_beef_dead_beef).unwrap(),
+            0
         );
     }
 
     #[test]
-    fn host_module_exports_count_returns_zero_for_unknown_handle() {
+    fn compile_instantiate_export_call_roundtrip() {
         let mut s = state();
-        let n = TransportHost::host_module_exports_count(&mut s, 0xdead_beef_dead_beef)
-            .expect("phase 1: no trap");
+        let bytes = wat::parse_str(ID_WAT).expect("parse wat");
+        let module_handle = TransportHost::host_compile(&mut s, bytes)
+            .expect("no trap")
+            .expect("compile ok");
+        assert!(module_handle > 0, "handles start at 1");
         assert_eq!(
-            n, 0,
-            "bogus module handle must return 0 per host_module_export_at wire contract"
+            TransportHost::host_module_exports_count(&mut s, module_handle).unwrap(),
+            2,
+            "id + memory"
+        );
+        let instance_handle = TransportHost::host_instantiate(&mut s, module_handle)
+            .expect("no trap")
+            .expect("instantiate ok");
+        assert!(instance_handle > 0);
+        let func_handle =
+            TransportHost::host_instance_export_func(&mut s, instance_handle, "id".into())
+                .expect("no trap")
+                .expect("export lookup ok");
+        assert!(func_handle > 0, "func handle minted");
+        // Confirm func-type-size reports the encoded blob length.
+        let size = TransportHost::host_func_type_size(&mut s, func_handle).unwrap();
+        assert_eq!(size, 8 + 1 + 1, "1 param + 1 result byte + 8-byte header");
+        // Build args frame: one i32 = 42.
+        let mut args = Vec::with_capacity(4 + 24);
+        args.extend_from_slice(&1u32.to_le_bytes());
+        args.extend_from_slice(&VT_I32.to_le_bytes()); // tag
+        args.extend_from_slice(&0u32.to_le_bytes()); // pad
+        args.extend_from_slice(&42u64.to_le_bytes()); // lo
+        args.extend_from_slice(&0u64.to_le_bytes()); // hi
+        let result_frame = TransportHost::host_call(&mut s, func_handle, args)
+            .expect("no trap")
+            .expect("call ok");
+        assert_eq!(result_frame.len(), 4 + 24, "one-result frame");
+        let count = u32::from_le_bytes(result_frame[0..4].try_into().unwrap());
+        assert_eq!(count, 1);
+        let tag = u32::from_le_bytes(result_frame[4..8].try_into().unwrap());
+        assert_eq!(tag, VT_I32);
+        let lo = u64::from_le_bytes(result_frame[12..20].try_into().unwrap());
+        assert_eq!(lo, 42, "identity function returns its input");
+    }
+
+    #[test]
+    fn memory_export_and_size_pages() {
+        let mut s = state();
+        let bytes = wat::parse_str(ID_WAT).expect("parse wat");
+        let module_handle = TransportHost::host_compile(&mut s, bytes).unwrap().unwrap();
+        let instance_handle = TransportHost::host_instantiate(&mut s, module_handle)
+            .unwrap()
+            .unwrap();
+        let mem_handle = TransportHost::host_instance_export_memory(
+            &mut s,
+            instance_handle,
+            "memory".into(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(mem_handle > 0);
+        assert_eq!(
+            TransportHost::host_memory_size_pages(&mut s, mem_handle).unwrap(),
+            1,
+            "declared as (memory 1) — one page"
+        );
+        // Write 4 bytes at offset 0, then read back via read_u32.
+        TransportHost::host_memory_write(&mut s, mem_handle, 0, vec![0xde, 0xad, 0xbe, 0xef])
+            .unwrap()
+            .unwrap();
+        let v = TransportHost::host_memory_read_u32(&mut s, mem_handle, 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(v, 0xefbe_adde, "little-endian round-trip");
+    }
+
+    #[test]
+    fn release_module_frees_handle() {
+        let mut s = state();
+        let bytes = wat::parse_str(ID_WAT).expect("parse wat");
+        let h = TransportHost::host_compile(&mut s, bytes).unwrap().unwrap();
+        assert_eq!(
+            TransportHost::host_module_exports_count(&mut s, h).unwrap(),
+            2
+        );
+        TransportHost::host_release_module(&mut s, h).unwrap().unwrap();
+        assert_eq!(
+            TransportHost::host_module_exports_count(&mut s, h).unwrap(),
+            0,
+            "released handle is now stale"
         );
     }
 
-    /// Phase-2 primitive receipt — verifies the trap tag still fires
-    /// so the sandwich test's Phase-2-arm matcher keeps working.
     #[test]
-    fn host_compile_still_traps_with_phase2_tag() {
+    fn compile_bad_bytes_returns_compile_error() {
         let mut s = state();
-        let err = TransportHost::host_compile(&mut s, 0, 0, 0)
-            .expect_err("host-compile must still trap in Phase 1");
-        let msg = format!("{err:#}");
+        let e = TransportHost::host_compile(&mut s, vec![0, 0, 0, 0])
+            .unwrap()
+            .expect_err("bogus bytes must not compile");
+        assert_eq!(e.tag, HOST_ERR_COMPILE);
+        assert!(!e.message.is_empty());
+    }
+
+    #[test]
+    fn instantiate_with_imports_count_mismatch_is_unlinkable() {
+        let mut s = state();
+        // ID_WAT declares no imports; a frame claiming 1 row must
+        // surface as Unlinkable.
+        let bytes = wat::parse_str(ID_WAT).expect("parse wat");
+        let module_handle = TransportHost::host_compile(&mut s, bytes).unwrap().unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&1u32.to_le_bytes());
+        frame.extend_from_slice(&[0u8; 32]);
+        let e = TransportHost::host_instantiate_with_imports(&mut s, module_handle, frame)
+            .unwrap()
+            .expect_err("mismatched-count frame must be Unlinkable");
+        assert_eq!(e.tag, HOST_ERR_UNLINKABLE);
         assert!(
-            msg.contains(TRANSPORT_STUB_TAG),
-            "host-compile trap must carry TRANSPORT_STUB_TAG for the sandwich receipt; got: {msg}"
-        );
-        assert!(
-            msg.contains("host-compile"),
-            "trap must name the offending primitive; got: {msg}"
+            e.message.contains("mismatch"),
+            "message must explain the mismatch; got: {}",
+            e.message
         );
     }
 }

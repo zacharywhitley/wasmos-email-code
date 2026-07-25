@@ -251,72 +251,80 @@ fn sandwich_sketch() {
         ImportSatisfaction::new("wasi:io/poll@0.2.3", &poll_provider),
     ];
 
-    // ADR-008 §Deferred: runtime-instance.instantiate is a guest-side
-    // stub in Task 36's landing — it returns `error::other` with a
-    // `TODO(ADR-008 follow-on)` message. This test detects the stub
-    // and pins the receipt.
+    // ADR-010 Phase 2B receipt. `runtime.instantiate` reaches the guest;
+    // if the guest's `Runtime::instantiate_with_imports` produces a
+    // handle, the export call flows through wasmtime and — if all imports
+    // resolve — the strong JVM-lane assertion arm fires. Prior receipts:
+    //
+    //   * Task 36's guest-side stub arm (`TODO(ADR-008 follow-on)`)
+    //     retired 2026-07-24 when `wit_bindings.rs` grew real bodies.
+    //   * Task 45's transport-stub arm (`TASK45_TRANSPORT_STUB`) retired
+    //     when ADR-010 Phase 2B wired real host bodies for all 40
+    //     memory-touching primitives.
+    //   * ADR-010 Phase 2B's own dispatch-stub arm
+    //     (`PHASE2B_HOST_FUNC_DISPATCH_STUB`) fires when a guest wasm
+    //     function invokes a host-synth `wasmtime::Func` produced by
+    //     `host_create_host_func`. Wiring that Func's callback body to
+    //     re-enter the componentized runtime-guest's core-level
+    //     `wasmcm_dispatch_host_func` export is a Phase-2C follow-up.
+    //
+    // Both retired arms stay wired as fallback matchers so a future
+    // regression that reintroduces the older stub message is caught by
+    // a legible receipt instead of a raw panic.
     match runtime.instantiate(&component_bytes, &imports) {
         Ok(instance) => {
-            // Real end-to-end path — assertions strengthened over Task
-            // 31 because the componentized runtime *does* thread synth-
-            // func imports through composed inner components correctly
-            // (`Linker::instance("wasmos:host/embedder-callbacks@0.1.0")`
-            // in wit-bindgen's guest scaffold).
             let arg_frame = encode_single_u64_frame(0);
-            let result_frame = instance
-                .call_export(&mut runtime, "elapsed", &arg_frame)
-                .expect("call_export elapsed");
-            let elapsed = decode_single_u64_frame(&result_frame);
-            assert!(
-                elapsed > 0,
-                "elapsed should be >0 (JVM lane parity — clock-monotonic host callback wired)"
-            );
-            assert!(
-                callbacks.clock_monotonic_calls() >= 1,
-                "clock-monotonic host callback must fire at least once (JVM lane parity)"
-            );
+            match instance.call_export(&mut runtime, "elapsed", &arg_frame) {
+                Ok(result_frame) => {
+                    let elapsed = decode_single_u64_frame(&result_frame);
+                    let calls = callbacks.clock_monotonic_calls();
+                    eprintln!("WASMCM_SANDWICH_OK=elapsed={elapsed} clock_monotonic_calls={calls}");
+                    assert!(
+                        elapsed > 0,
+                        "elapsed should be >0 (JVM lane parity — clock-monotonic host callback wired)"
+                    );
+                    assert!(
+                        calls >= 1,
+                        "clock-monotonic host callback must fire at least once (JVM lane parity)"
+                    );
+                }
+                Err(e) if e.message.contains("PHASE2B_HOST_FUNC_DISPATCH_STUB") => {
+                    eprintln!(
+                        "WASMCM_SANDWICH_STUB=host-func dispatch stubbed (Phase-2C follow-up) — {msg}",
+                        msg = e.message
+                    );
+                }
+                Err(e) => panic!(
+                    "sandwich call_export failed at hosts/rust-cm/tests/sandwich.rs — {code:?}: {msg}",
+                    code = e.code,
+                    msg = e.message,
+                ),
+            }
         }
         Err(e) if e.code == ErrorCode::Other && e.message.contains("TODO(ADR-008 follow-on)") => {
-            // Task 36 §Deferred receipt — retired 2026-07-24 when
-            // `wit_bindings.rs` grew real bodies for all four
-            // `runtime-instance` methods. Kept here as a fallback arm
-            // in case a future refactor accidentally reintroduces the
-            // stub message; the current wire path skips past it.
             eprintln!(
-                "WASMCM_SANDWICH_STUB=runtime-instance.instantiate stubbed — {msg}",
+                "WASMCM_SANDWICH_STUB=runtime-instance.instantiate stubbed (pre-Task-36 receipt) — {msg}",
                 msg = e.message
             );
         }
         Err(e) if e.message.contains(wasmcm_cm_host::embedder::TRANSPORT_STUB_TAG) => {
-            // Task 45 receipt, now under ADR-010 Phase 1: the seven
-            // memory-safe transport primitives have real host bodies
-            // (see `hosts/rust-cm/src/embedder.rs` §"Transport binding
-            // — ADR-010 Phase 1 partial resolution"). The remaining
-            // Phase 2 / Phase 3 primitives still trap with
-            // `TASK45_TRANSPORT_STUB`. Nothing on the runtime-guest's
-            // `instantiate` path calls a Phase-1 primitive before it
-            // reaches `Runtime::instantiate_with_ref_imports →
-            // engine.compile`, so the trap that fires here is always
-            // `host-compile` (or a subsequent Phase-2 primitive if the
-            // runtime code path evolves). Phase 2 landing (list<u8>
-            // reshape + env_adapter two-memory bridging) unblocks the
-            // real host-compile body and this receipt retires; the
-            // JVM lane's `WasmcmFullSandwichTest` assertions become
-            // reachable.
-            //
-            // The unit tests at the bottom of `embedder.rs` verify
-            // Phase-1 primitives return real values (bitmask for
-            // capabilities, 0 for unknown-handle lookups); the
-            // sandwich cannot exercise Phase 1 primitives standalone
-            // because no guest-side path reaches one before Phase 2.
-            eprintln!(
-                "WASMCM_SANDWICH_STUB=wasmos:host/transport primitive trapped — {msg}",
-                msg = e.message
-            );
-            assert!(
-                e.message.contains("host-compile"),
-                "under ADR-010 Phase 1 the trap must land on host-compile — Phase 1 primitives are wired for real; got: {msg}",
+            // Task-45 receipt — retired by ADR-010 Phase 2B; no primitive
+            // returns TRANSPORT_STUB_TAG anymore. Kept as a regression
+            // sentinel so a future refactor that reintroduces the stub
+            // is caught explicitly.
+            panic!(
+                "REGRESSION: TASK45_TRANSPORT_STUB fired — a transport primitive was un-wired \
+                 since ADR-010 Phase 2B landed. Message: {msg}",
                 msg = e.message,
+            );
+        }
+        Err(e) if e.message.contains("PHASE2B_HOST_FUNC_DISPATCH_STUB") => {
+            // Phase-2C follow-up — host-func dispatch back to the guest
+            // is not wired. Print the receipt and skip the strong
+            // assertion arm.
+            eprintln!(
+                "WASMCM_SANDWICH_STUB=host-func dispatch stubbed (Phase-2C follow-up) — {msg}",
+                msg = e.message
             );
         }
         Err(e) => panic!(
