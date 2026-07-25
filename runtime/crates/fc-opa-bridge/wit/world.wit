@@ -1,0 +1,32 @@
+package fc:opa-bridge;
+
+/// FortuneCookie OPA composition bridge world (FC-0028 v0.1).
+///
+/// A guest component targeting this world implements the FC-0004
+/// `verify` role by evaluating an embedded Rego policy. The
+/// component:
+///
+/// 1. Reads FC verifier context via the imported `context` interface
+///    (ctx.now, ctx.get, ctx.all, ctx.config, ctx.self-name,
+///    ctx.cookie-id).
+/// 2. Projects that context into a JSON `input` document per FC-0028
+///    §Input projection.
+/// 3. Evaluates the embedded Rego policy against the input.
+/// 4. Lifts the policy's decision back into
+///    `fortunecookie:core/verify::decision` (allow / deny / abstain
+///    per FC-0028 §Output mapping).
+///
+/// This world is a NARROW subset of `fortunecookie:core/verifier` —
+/// only the ctx read surface + the verify export. Widening to include
+/// FC-0004's WASI baseline, evidence, authorization, and broker
+/// imports is a follow-up when a real Rego policy needs to consult
+/// them. The v0.1 bridge answers admission decisions from ctx state
+/// alone, which is enough for the initial composition proof.
+world fc-opa-bridge {
+    import fortunecookie:core/types@0.1.0;
+    import fortunecookie:core/context@0.1.0;
+    import fortunecookie:types/types@0.1.0;
+    import fortunecookie:types/context@0.1.0;
+
+    export fortunecookie:core/verify@0.1.0;
+}

@@ -7,7 +7,15 @@ members = ["crates/*"]
 # `cargo component build` from inside the crate. Excluding it keeps
 # `cargo build` at the workspace root from tripping on the wasm-only
 # build configuration.
-exclude = ["crates/fc-admission-component"]
+exclude = [
+    "crates/fc-admission-component",
+    # fc-opa-bridge is a cargo-component guest crate that targets
+    # wasm32-unknown-unknown via its own .cargo/config.toml (like
+    # fc-admission-component). Excluded from the workspace so
+    # `cargo build` at the workspace root doesn't try to build a
+    # wasm-only crate for the native target.
+    "crates/fc-opa-bridge",
+]
 
 [workspace.package]
 edition = "2021"
