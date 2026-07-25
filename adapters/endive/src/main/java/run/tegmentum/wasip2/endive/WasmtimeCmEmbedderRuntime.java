@@ -86,16 +86,41 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
    * Kept as a compile-time constant so the day both sides land, one edit flips the switch and
    * downstream readiness probes see a single source of truth.
    *
-   * <p><b>Status (Task 51 landing).</b> The five SPI method bodies are wired against
-   * wasmtime4j-provider's {@link ComponentInstance#invokeWit} and {@link
-   * WitCallableResource#invokeMethodWit} surfaces — typed WitValue marshalling for the {@code
-   * import-satisfaction} record, {@code error} record, and {@code error-code} enum is complete and
-   * compile-verified. However, the sandwich test's LinkingContext side still needs to bind {@code
-   * wasmos:host/transport@0.1.0}'s ~40 primitives against a wasmtime4j-side implementation
-   * (analogous to what {@code WasmcmRuntimeGuestLoader}'s handler block does for the raw-extern
-   * lane). Until that transport-binding lands, {@code sandwichSketchWitPath} SKIPs with a
-   * transport-shape diagnostic; the flip stays {@code false} so the constructor guard fires and no
-   * caller is misled that the WIT-native path is drive-ready end-to-end.
+   * <p><b>Status (Task 59 landing).</b> The five SPI method bodies were wired at Task 51 against
+   * wasmtime4j-provider's {@link ComponentInstance#invokeWit} / {@link
+   * WitCallableResource#invokeMethodWit} surfaces. Task 59 lands the LinkingContext-side wire for
+   * the {@code wasmos:host/transport@0.1.0} imports (see {@link JvmTransportPrimitives}) — every
+   * one of the 11 transport primitives the componentized runtime-guest blob actually asks for now
+   * has a real body driving a {@link run.tegmentum.wasmcm.endive.WasmcmEndiveAdapter} on the JVM
+   * side. Instantiation of the runtime-guest through wasmtime4j-provider no longer trips the {@code
+   * "instance export 'host-compile' has the wrong type: function implementation is missing"}
+   * InstantiationException the pre-Task-59 build hit.
+   *
+   * <p><b>Two componentized-blob-side gaps</b> still stop {@link
+   * WasmcmFullSandwichWitPathTest#sandwichSketchWitPath} from turning green end-to-end; both need a
+   * wasm-cm-side landing on the runtime-guest crate before this flip can flip:
+   *
+   * <ol>
+   *   <li><b>host-instantiate-with-imports frame carries guest-only pointers</b> — the imports
+   *       frame the guest emits (see {@code wasmcm_runtime_guest::host_engine::instantiate})
+   *       inlines each row as {@code (mod_ptr, mod_len, name_ptr, name_len, kind, pad, handle_raw)}
+   *       with {@code mod_ptr / name_ptr} being raw {@code u32} pointers into the guest's own
+   *       linear memory. The raw-extern lane shares that memory so {@code memory.readBytes(namePtr,
+   *       nameLen)} resolves them; the WIT-native lane copies the frame as a self-contained {@code
+   *       list<u8>} via the Canonical ABI so the pointers land in the host meaningless. The fix is
+   *       to inline the strings into the frame's tail (guest-side wire change on {@code
+   *       encode_imports_frame}); the host-side decoder here already expects that inlined shape.
+   *   <li><b>host-create-host-func has no re-entry channel</b> — see {@link
+   *       JvmTransportPrimitives}'s class javadoc. Trampolines the guest asks to synthesise for
+   *       HostProvider-satisfied imports need to route back through the guest's inner-module {@code
+   *       wasmcm_dispatch_host_func} export, which the componentized blob does not surface through
+   *       the WIT layer. Either promote that dispatch to a WIT-level export or refactor to route
+   *       directly through {@code embedder-callbacks.host-call}.
+   * </ol>
+   *
+   * <p>Both gaps live in the wasm-cm crates (out of scope for this Task 59 wasi-rs landing). Once
+   * they're closed, flip {@link #WIT_NATIVE_WIRE_READY} to {@code true} — the JVM lane's wire is
+   * complete and awaiting them.
    */
   public static final boolean WIT_NATIVE_WIRE_READY = false;
 

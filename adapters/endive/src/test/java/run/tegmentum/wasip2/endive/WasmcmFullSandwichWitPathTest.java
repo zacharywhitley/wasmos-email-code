@@ -151,25 +151,22 @@ final class WasmcmFullSandwichWitPathTest {
     assumeTrue(
         WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY,
         () ->
-            "WIT-native path SKIP. Task 51 landed the SPI-side wire: five "
-                + "WasmtimeCmEmbedderRuntime methods now marshal typed WitValue "
-                + "arg/return trees for the ImportSatisfaction record, Error record, "
-                + "and error-code enum against ComponentInstance#invokeWit / "
-                + "WitCallableResource#invokeMethodWit — compile-verified against "
-                + "wasmtime4j-provider 2.5.1 on the runtime classpath (pom promotion "
-                + "landed alongside). Remaining before end-to-end green: this test's "
-                + "LinkingContext currently only binds the 3 "
-                + "`wasmos:host/embedder-callbacks@0.1.0` imports (via the WitHostFunction "
-                + "thunks below). The componentized runtime-guest ALSO imports the ~40 "
-                + "`wasmos:host/transport@0.1.0` primitives that ADR-010 Phase 2A landed "
-                + "(`host-compile`, `host-instantiate`, `host-memory-read`, …). Wasmtime "
-                + "surfaces the unbound-import at instantiation with "
-                + "`InstantiationException: instance export 'host-compile' has the wrong "
-                + "type: function implementation is missing`. Wiring those requires "
-                + "wasmtime4j-side implementations analogous to what "
-                + "`WasmcmRuntimeGuestLoader`'s handler block does for the Endive "
-                + "raw-extern lane. Once that binding lands and this test drives it "
-                + "green, flip WasmtimeCmEmbedderRuntime.WIT_NATIVE_WIRE_READY = true.");
+            "WIT-native path SKIP. Task 51 landed the SPI-side wire; Task 59 lands the "
+                + "LinkingContext-side wire — this test now binds the 3 "
+                + "`wasmos:host/embedder-callbacks@0.1.0` WitHostFunctions AND all 11 "
+                + "`wasmos:host/transport@0.1.0` primitives (via JvmTransportPrimitives, "
+                + "sibling to what WasmcmRuntimeGuestLoader's raw-extern handler block does "
+                + "on the Endive core lane). The runtime-guest instantiates cleanly through "
+                + "wasmtime4j-provider — the pre-Task-59 `InstantiationException: instance "
+                + "export 'host-compile' has the wrong type: function implementation is "
+                + "missing` no longer fires. Two componentized-blob-side gaps still block "
+                + "end-to-end green (both live in the wasm-cm runtime-guest crate): (1) "
+                + "`host-instantiate-with-imports` frame carries guest-only pointers the "
+                + "host cannot dereference through Canonical-ABI-copied `list<u8>`, (2) "
+                + "`host-create-host-func`'s minted trampoline has no re-entry channel to "
+                + "the guest's inner-module `wasmcm_dispatch_host_func` export. See "
+                + "WasmtimeCmEmbedderRuntime's WIT_NATIVE_WIRE_READY javadoc for the full "
+                + "gap analysis and the wasm-cm fixes needed to close them.");
 
     byte[] guestBytes = Files.readAllBytes(componentizedGuest);
     byte[] sandwichBytes = Files.readAllBytes(sandwich);
@@ -179,12 +176,19 @@ final class WasmcmFullSandwichWitPathTest {
         new WasmcmFullSandwichTest.RoutingCallbacks(host);
 
     // Load the componentized runtime-guest through wasmtime4j-provider. Build a
-    // LinkingContext that binds the three wasmos:host/embedder-callbacks@0.1.0
-    // imports onto the routing EmbedderCallbacks via WitHostFunction thunks
-    // that translate ComponentVal <-> primitive/List<Byte>.
+    // LinkingContext that binds:
+    //   1. the three wasmos:host/embedder-callbacks@0.1.0 imports onto the routing
+    //      EmbedderCallbacks via WitHostFunction thunks that translate
+    //      ComponentVal <-> primitive / List<Byte> (host-call / now-monotonic-ns / read-random),
+    //   2. all 11 wasmos:host/transport@0.1.0 imports the componentized runtime-guest asks
+    //      for (host-compile / host-instantiate / ... / host-module-import-at) onto a fresh
+    //      {@link JvmTransportPrimitives}, which routes them onto a WasmcmEndiveAdapter for
+    //      real core-Wasm compile / instantiate / call semantics. Sibling to what
+    //      WasmcmRuntimeGuestLoader's handler block does for the raw-extern lane.
+    JvmTransportPrimitives transport = new JvmTransportPrimitives();
     try (Engine engine = new WasmtimeProvider().create(null);
         Component component = engine.loadComponent(guestBytes)) {
-      DefaultLinkingContext linking =
+      DefaultLinkingContext.Builder linkingBuilder =
           DefaultLinkingContext.builder()
               .wasiContext(DefaultWasiContext.builder().build())
               .addWitHostFunction(
@@ -195,8 +199,9 @@ final class WasmcmFullSandwichWitPathTest {
                   nowMonotonicNsBinding(callbacks))
               .addWitHostFunction(
                   WasmtimeCmEmbedderRuntime.WIT_EMBEDDER_CALLBACKS_READ_RANDOM,
-                  readRandomBinding(callbacks))
-              .build();
+                  readRandomBinding(callbacks));
+      transport.bindOn(linkingBuilder);
+      DefaultLinkingContext linking = linkingBuilder.build();
       ComponentInstance runtimeGuest = component.instantiate(linking);
 
       try (WasmosEmbedderConnector connector =
