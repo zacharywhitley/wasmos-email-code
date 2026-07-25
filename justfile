@@ -169,3 +169,13 @@ clean:
     rm -rf {{DIST_DIR}}
     cd adapters/endive && mvn -q clean
     cd tools/host-primitives-codegen && cargo clean
+
+# Two-step build for wasip3 -cm crates. cargo-component 0.21.1 embeds
+# wit-component 0.227 which predates CM async intrinsics ([context-*]);
+# bypass with bare cargo + wasm-tools ≥ 1.254.0. See
+# docs/cm-async-intrinsics.md.
+build-wasip3-cm crate:
+    cargo build -p wasi-p3-{{crate}}-cm --target {{WASM_TARGET}} --release
+    wasm-tools component new \
+        target/{{WASM_TARGET}}/release/wasi_p3_{{crate}}_cm.wasm \
+        -o target/{{WASM_TARGET}}/release/wasi_p3_{{crate}}_cm.component.wasm
