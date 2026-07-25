@@ -1,0 +1,356 @@
+//! Componentized `wasi:filesystem@0.3.0`. Wraps the `wasip2:host/primitives`
+//! `fs-*` leaves into a `descriptor` resource + preopens listing. Operations
+//! without a host analogue return `error-code::unsupported`.
+
+#![allow(missing_docs, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
+
+#[cfg(target_family = "wasm")]
+mod component {
+    wit_bindgen::generate!({
+        world: "adapter",
+        path: "wit",
+        generate_all,
+    });
+
+    use exports::wasi::filesystem::preopens::Guest as PreopensGuest;
+    use exports::wasi::filesystem::types::{
+        Advice, Descriptor as DescriptorRes, DescriptorBorrow, DescriptorFlags, DescriptorStat,
+        DescriptorType, DirectoryEntry, ErrorCode, Filesize, Guest as TypesGuest, GuestDescriptor,
+        MetadataHashValue, NewTimestamp, OpenFlags, PathFlags,
+    };
+    use wasi::clocks::system_clock::Instant;
+    use wasip2::host::primitives as host;
+    use wit_bindgen::rt::async_support::StreamResult;
+    use wit_bindgen::{spawn_local, FutureReader, StreamReader};
+
+    pub(super) struct Component;
+
+    // -----------------------------------------------------------------
+    // Descriptor resource — thin wrapper around a host-owned u32 fd.
+    // Drop closes the fd. All async methods delegate to fs-* leaves;
+    // unsupported ones fail fast.
+    // -----------------------------------------------------------------
+
+    pub(super) struct DescriptorImpl {
+        fd: u32,
+    }
+
+    impl Drop for DescriptorImpl {
+        fn drop(&mut self) {
+            let _ = host::fs_close(self.fd);
+        }
+    }
+
+    fn map_host_err(err: host::HostError) -> ErrorCode {
+        match err {
+            host::HostError::NotFound => ErrorCode::NoEntry,
+            host::HostError::PermissionDenied => ErrorCode::Access,
+            host::HostError::InvalidArgument => ErrorCode::Invalid,
+            host::HostError::Io(_) => ErrorCode::Io,
+            host::HostError::Internal(_) => ErrorCode::Other(None),
+        }
+    }
+
+    fn map_kind(kind: host::FsKind) -> DescriptorType {
+        match kind {
+            host::FsKind::RegularFile => DescriptorType::RegularFile,
+            host::FsKind::Directory => DescriptorType::Directory,
+            host::FsKind::Symlink => DescriptorType::SymbolicLink,
+            host::FsKind::Other => DescriptorType::Other(None),
+        }
+    }
+
+    fn to_instant(ns: u64) -> Instant {
+        Instant {
+            seconds: (ns / 1_000_000_000) as i64,
+            nanoseconds: (ns % 1_000_000_000) as u32,
+        }
+    }
+
+    /// Build the host's flag bitfield (bit0=read, bit1=write, bit2=create,
+    /// bit3=truncate) from wasi:filesystem's descriptor-flags + open-flags.
+    fn encode_flags(dflags: DescriptorFlags, oflags: OpenFlags) -> u32 {
+        let mut bits: u32 = 0;
+        if dflags.contains(DescriptorFlags::READ) {
+            bits |= 1;
+        }
+        if dflags.contains(DescriptorFlags::WRITE) {
+            bits |= 2;
+        }
+        if oflags.contains(OpenFlags::CREATE) {
+            bits |= 4;
+        }
+        if oflags.contains(OpenFlags::TRUNCATE) {
+            bits |= 8;
+        }
+        bits
+    }
+
+    const CHUNK: u32 = 4096;
+
+    impl GuestDescriptor for DescriptorImpl {
+        fn read_via_stream(
+            &self,
+            offset: Filesize,
+        ) -> (StreamReader<u8>, FutureReader<Result<(), ErrorCode>>) {
+            let (mut w, r) = wit_stream::new::<u8>();
+            let (fw, fr) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+            let fd = self.fd;
+            if offset != 0 {
+                let _ = fw.write(Err(ErrorCode::Unsupported));
+                return (r, fr);
+            }
+            spawn_local(async move {
+                loop {
+                    match host::fs_read(fd, CHUNK) {
+                        Ok(chunk) if chunk.is_empty() => break,
+                        Ok(chunk) => {
+                            let leftover = w.write_all(chunk).await;
+                            if !leftover.is_empty() {
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = fw.write(Err(map_host_err(e))).await;
+                            return;
+                        }
+                    }
+                }
+                let _ = fw.write(Ok(())).await;
+            });
+            (r, fr)
+        }
+
+        fn write_via_stream(
+            &self,
+            data: StreamReader<u8>,
+            offset: Filesize,
+        ) -> FutureReader<Result<(), ErrorCode>> {
+            let (fw, fr) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+            let fd = self.fd;
+            if offset != 0 {
+                let _ = fw.write(Err(ErrorCode::Unsupported));
+                return fr;
+            }
+            spawn_local(async move {
+                let mut reader = data;
+                let mut buf = Vec::with_capacity(CHUNK as usize);
+                loop {
+                    let (status, filled) = reader.read(buf).await;
+                    if !filled.is_empty() {
+                        if let Err(e) = host::fs_write(fd, &filled) {
+                            let _ = fw.write(Err(map_host_err(e))).await;
+                            return;
+                        }
+                    }
+                    match status {
+                        StreamResult::Complete(_) => {
+                            buf = filled;
+                            buf.clear();
+                        }
+                        StreamResult::Dropped | StreamResult::Cancelled => break,
+                    }
+                }
+                let _ = fw.write(Ok(())).await;
+            });
+            fr
+        }
+
+        fn append_via_stream(
+            &self,
+            data: StreamReader<u8>,
+        ) -> FutureReader<Result<(), ErrorCode>> {
+            let (fw, fr) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+            let fd = self.fd;
+            spawn_local(async move {
+                let mut reader = data;
+                let mut buf = Vec::with_capacity(CHUNK as usize);
+                loop {
+                    let (status, filled) = reader.read(buf).await;
+                    if !filled.is_empty() {
+                        if let Err(e) = host::fs_write(fd, &filled) {
+                            let _ = fw.write(Err(map_host_err(e))).await;
+                            return;
+                        }
+                    }
+                    match status {
+                        StreamResult::Complete(_) => {
+                            buf = filled;
+                            buf.clear();
+                        }
+                        StreamResult::Dropped | StreamResult::Cancelled => break,
+                    }
+                }
+                let _ = fw.write(Ok(())).await;
+            });
+            fr
+        }
+
+        async fn advise(
+            &self,
+            _offset: Filesize,
+            _length: Filesize,
+            _advice: Advice,
+        ) -> Result<(), ErrorCode> {
+            Ok(())
+        }
+
+        async fn sync_data(&self) -> Result<(), ErrorCode> {
+            Ok(())
+        }
+
+        async fn get_flags(&self) -> Result<DescriptorFlags, ErrorCode> {
+            Ok(DescriptorFlags::READ | DescriptorFlags::WRITE)
+        }
+
+        async fn get_type(&self) -> Result<DescriptorType, ErrorCode> {
+            let s = host::fs_stat(self.fd).map_err(map_host_err)?;
+            Ok(map_kind(s.kind))
+        }
+
+        async fn set_size(&self, _size: Filesize) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn set_times(
+            &self,
+            _data_access_timestamp: NewTimestamp,
+            _data_modification_timestamp: NewTimestamp,
+        ) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        fn read_directory(
+            &self,
+        ) -> (
+            StreamReader<DirectoryEntry>,
+            FutureReader<Result<(), ErrorCode>>,
+        ) {
+            let (_w, r) = wit_stream::new::<DirectoryEntry>();
+            let (fw, fr) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
+            let _ = fw.write(Err(ErrorCode::Unsupported));
+            (r, fr)
+        }
+
+        async fn sync(&self) -> Result<(), ErrorCode> {
+            Ok(())
+        }
+
+        async fn create_directory_at(&self, _path: String) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn stat(&self) -> Result<DescriptorStat, ErrorCode> {
+            let s = host::fs_stat(self.fd).map_err(map_host_err)?;
+            Ok(DescriptorStat {
+                type_: map_kind(s.kind),
+                link_count: 1,
+                size: s.size_bytes,
+                data_access_timestamp: Some(to_instant(s.mtime_ns)),
+                data_modification_timestamp: Some(to_instant(s.mtime_ns)),
+                status_change_timestamp: Some(to_instant(s.mtime_ns)),
+            })
+        }
+
+        async fn stat_at(
+            &self,
+            _path_flags: PathFlags,
+            _path: String,
+        ) -> Result<DescriptorStat, ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn set_times_at(
+            &self,
+            _path_flags: PathFlags,
+            _path: String,
+            _data_access_timestamp: NewTimestamp,
+            _data_modification_timestamp: NewTimestamp,
+        ) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn link_at(
+            &self,
+            _old_path_flags: PathFlags,
+            _old_path: String,
+            _new_descriptor: DescriptorBorrow<'_>,
+            _new_path: String,
+        ) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn open_at(
+            &self,
+            _path_flags: PathFlags,
+            path: String,
+            open_flags: OpenFlags,
+            flags: DescriptorFlags,
+        ) -> Result<DescriptorRes, ErrorCode> {
+            let bits = encode_flags(flags, open_flags);
+            let fd = host::fs_open(self.fd, &path, bits).map_err(map_host_err)?;
+            Ok(DescriptorRes::new(DescriptorImpl { fd }))
+        }
+
+        async fn readlink_at(&self, _path: String) -> Result<String, ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn remove_directory_at(&self, _path: String) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn rename_at(
+            &self,
+            _old_path: String,
+            _new_descriptor: DescriptorBorrow<'_>,
+            _new_path: String,
+        ) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn symlink_at(&self, _old_path: String, _new_path: String) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn unlink_file_at(&self, _path: String) -> Result<(), ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn is_same_object(&self, _other: DescriptorBorrow<'_>) -> bool {
+            false
+        }
+
+        async fn metadata_hash(&self) -> Result<MetadataHashValue, ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+
+        async fn metadata_hash_at(
+            &self,
+            _path_flags: PathFlags,
+            _path: String,
+        ) -> Result<MetadataHashValue, ErrorCode> {
+            Err(ErrorCode::Unsupported)
+        }
+    }
+
+    impl TypesGuest for Component {
+        type Descriptor = DescriptorImpl;
+    }
+
+    impl PreopensGuest for Component {
+        fn get_directories() -> Vec<(DescriptorRes, String)> {
+            let count = host::fs_preopen_count();
+            let mut out = Vec::with_capacity(count as usize);
+            for i in 0..count {
+                let name = host::fs_preopen_name(i);
+                // The host uses preopen ids in [0, count) as directory fds
+                // for fs-open's `dir` argument. Surface each as a descriptor.
+                out.push((DescriptorRes::new(DescriptorImpl { fd: i }), name));
+            }
+            out
+        }
+    }
+
+    export!(Component);
+}

@@ -515,6 +515,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasi-p3-filesystem-cm"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.60.0",
+ "wit-bindgen-rt 0.44.0",
+]
+
+[[package]]
 name = "wasi-p3-random"
 version = "0.1.0"
 dependencies = [
