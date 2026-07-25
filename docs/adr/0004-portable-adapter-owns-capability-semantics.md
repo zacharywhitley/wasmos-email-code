@@ -220,10 +220,23 @@ runtime-guest, so it lands in four incremental JVM-side steps:
      runtime-guest wasm being buildable and on Step 4 wiring the
      resource-typed `wasmcm:host/component-runtime` imports; the
      dispatch and slot-manifest arms run unconditionally.
-4. **Endive Step 4 — `JvmWasmosHost`.** Replaces
+4. **Endive Step 4 — `JvmWasmosHost`.** *Landed.* Replaced
    `WasmcmAdapterSmokeTest.MockTimersHandler` /
-   `MockHttpHandler` with real handlers backed by
-   `java.net.http.HttpClient` + `Thread.sleep` /
-   `LockSupport.parkNanos`. The `ProviderRouter.Builder.slot(int,
-   ProviderHandler)` shape and `AdapterSlots` constants set by
-   Step 3 are the plug-in seams. *Not yet landed.*
+   `MockHttpHandler` with real handlers moved from the test
+   source into `run.tegmentum.wasip2.endive.JvmWasmosHost`,
+   backed by `java.net.http.HttpClient` (buffered
+   `BodyHandlers.ofByteArray()`) + `Thread.sleep`. The
+   `ProviderRouter.Builder.slot(int, ProviderHandler)` shape
+   and `AdapterSlots` constants set by Step 3 were the plug-in
+   seams. Error mapping matches the WIT
+   `tegmentum:common/errors.error-category`: `ConnectException`
+   -> `io("connection refused")`, `HttpTimeoutException` ->
+   `io("timeout")`, `IllegalArgumentException` ->
+   `invalid-argument`, else `internal`. The two smoke tests
+   now assert real behaviour: `wait-for-nanos(10 ms)` blocks
+   for ≥10 ms, and `http.fetch` round-trips against a
+   loopback `com.sun.net.httpserver.HttpServer`. The
+   connector-instantiate test still `assumeTrue`-skips
+   pending the resource-typed
+   `wasmcm:host/component-runtime` wiring, which is the next
+   follow-up.
