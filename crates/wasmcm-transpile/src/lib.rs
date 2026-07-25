@@ -576,6 +576,29 @@ fn rewrite(
                 out.extend_from_slice(&extended);
                 inserted_data = true;
             }
+            0x0c => {
+                // DataCount section (id 12). Present iff the code section
+                // references data segments by index (memory.init /
+                // data.drop). wasm-opt post-processing emits both, so
+                // the runtime-guest wasm carries a DataCount. Since we
+                // are appending one active data segment to the Data
+                // section, the DataCount must be incremented by one for
+                // the module to validate. If we leave it verbatim,
+                // validators (wasmparser + wasmtime) reject the
+                // transpiled module with "data count and data section
+                // have inconsistent lengths".
+                let orig_body = &bytes[rec.range.clone()];
+                let mut reader = wasmparser::BinaryReader::new(orig_body, 0);
+                let orig_count = reader
+                    .read_var_u32()
+                    .map_err(|e| TranspileError::InvalidRuntimeGuest(format!("data count: {e}")))?;
+                let new_count = orig_count.checked_add(1).ok_or_else(|| {
+                    TranspileError::InvalidRuntimeGuest("data count overflow".into())
+                })?;
+                let mut body = Vec::with_capacity(5);
+                write_uleb128(&mut body, u64::from(new_count));
+                out.extend_from_slice(&with_section_header(0x0c, body));
+            }
             0 => {
                 // Custom section — verbatim.
                 let raw = &bytes[rec.range.clone()];
