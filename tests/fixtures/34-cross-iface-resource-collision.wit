@@ -1,0 +1,26 @@
+// 34-cross-iface-resource-collision — two imported interfaces both
+// declare a `resource foo`. Before the handle-table slug was
+// namespaced by owning interface, both would emit
+// `const _ht_foo = _makeHandleTable();` at world level, producing
+// a JS SyntaxError ("Identifier '_ht_foo' has already been declared").
+// The snapshot must show distinct, per-interface handle-table names.
+package local:demo;
+
+interface alpha {
+  resource foo {
+    constructor(name: string);
+    ping: func() -> u32;
+  }
+}
+
+interface beta {
+  resource foo {
+    constructor(name: string);
+    pong: func() -> u32;
+  }
+}
+
+world w {
+  import alpha;
+  import beta;
+}

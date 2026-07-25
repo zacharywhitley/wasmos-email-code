@@ -68,6 +68,35 @@ fn run_input(name: &str, input: &Path, world: Option<&str>) {
 // World-hoisted resources: `resource` declared directly at world level
 // (no wrapping interface). Exercises the ADR-006 embedder.wit shape.
 #[test] fn world_hoisted_resource() { run("33-world-hoisted-resource"); }
+// Two imported interfaces both declare a `resource foo`. Handle-table
+// slugs must be namespaced by owning interface, otherwise the emitted
+// `.mjs` fails to parse ("Identifier '_ht_foo' has already been
+// declared").
+#[test] fn cross_iface_resource_collision() {
+    run("34-cross-iface-resource-collision");
+    // Belt-and-braces guard against a future re-regression: even if
+    // the snapshot is re-blessed to something that still parses, the
+    // *shape* invariant (no duplicate `_ht_<...>` declarations) is
+    // what the world was written to exercise. Assert directly.
+    let expected = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/expected/34-cross-iface-resource-collision/w.mjs");
+    let js = std::fs::read_to_string(&expected).expect("snapshot missing");
+    let mut seen = std::collections::HashSet::new();
+    for line in js.lines() {
+        // Match `const _ht_<slug> = _makeHandleTable();`.
+        let l = line.trim_start();
+        if let Some(rest) = l.strip_prefix("const _ht_") {
+            if let Some(eq_idx) = rest.find(' ') {
+                let slug = &rest[..eq_idx];
+                assert!(
+                    seen.insert(slug.to_string()),
+                    "duplicate handle-table declaration `_ht_{slug}` in cross-iface fixture"
+                );
+            }
+        }
+    }
+    assert!(seen.len() >= 2, "expected at least two `_ht_*` declarations, got {}", seen.len());
+}
 #[test] fn future_scalar()         { run("40-future-scalar"); }
 #[test] fn stream_bytes()          { run("41-stream-bytes"); }
 #[test] fn stream_record()         { run("42-stream-record"); }

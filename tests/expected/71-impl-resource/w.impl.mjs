@@ -172,7 +172,7 @@ export function createImportBag(impls = {}, memoryProvider) {
         throw new Error("createImportBag: memoryProvider must have .memory() and .realloc()");
     }
     const _mp = memoryProvider;
-    const _ht_session = _makeHandleTable();
+    const _ht_local_demo_logger__session = _makeHandleTable();
     const _wasmImports = {};
     _wasmImports["local:demo/logger"] = {};
     _wasmImports["local:demo/logger"]["[constructor]session"] = (...args) => {
@@ -180,16 +180,16 @@ export function createImportBag(impls = {}, memoryProvider) {
         const _cls = (impls["local:demo/logger"] ?? {}).Session;
         if (!_cls) throw new Error("missing imported class: local:demo/logger.Session");
         const _inst = new _cls(_readString(_memory, args[0], args[1]));
-        return _ht_session.insert(_inst);
+        return _ht_local_demo_logger__session.insert(_inst);
     };
     _wasmImports["local:demo/logger"]["[method]session.end"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        const _self = _ht_session.get(args[0]);
+        const _self = _ht_local_demo_logger__session.get(args[0]);
         return (_self.end()) | 0;
     };
     _wasmImports["local:demo/logger"]["[method]session.log"] = (...args) => {
         const _memory = _mp.memory(); const _realloc = _mp.realloc;
-        const _self = _ht_session.get(args[0]);
+        const _self = _ht_local_demo_logger__session.get(args[0]);
         _self.log(_readString(_memory, args[1], args[2]));
     };
     _wasmImports["local:demo/logger"]["[static]session.default-level"] = (...args) => {
@@ -199,7 +199,7 @@ export function createImportBag(impls = {}, memoryProvider) {
         return (_cls.defaultLevel()) | 0;
     };
     _wasmImports["local:demo/logger"]["[resource-drop]session"] = (handle) => {
-        const _inst = _ht_session.remove(handle);
+        const _inst = _ht_local_demo_logger__session.remove(handle);
         _dropHandle(_inst);
     };
     return _wasmImports;

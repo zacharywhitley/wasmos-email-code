@@ -425,10 +425,11 @@ fn collect_resources<'a>(
                 }
             }
         }
+        let slug = handle_slug(owner_ns.as_deref(), &wit_name);
         out.push(ResourceInfo {
             type_id: *id,
             ts_class: wit_name.to_upper_camel_case(),
-            slug: sanitize_slug_local(&wit_name),
+            slug,
             wit_name,
             owner_ns,
             owner_iface: owner_iface_id,
@@ -446,4 +447,22 @@ fn sanitize_slug_local(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+/// Build a per-resource slug used in generated handle-table variable
+/// names (e.g. `_ht_<slug>`). Interface-owned resources are prefixed
+/// with the sanitized owning namespace (`local:demo/logger` →
+/// `local_demo_logger`) so two interfaces that both declare a
+/// `resource foo` do not collide on a single `_ht_foo`. World-hoisted
+/// resources use a fixed `$root` prefix — they cannot themselves
+/// collide (a world declares each resource once), and the prefix
+/// keeps them disjoint from any interface-owned resource of the same
+/// name.
+fn handle_slug(owner_ns: Option<&str>, wit_name: &str) -> String {
+    let name = sanitize_slug_local(wit_name);
+    let ns = match owner_ns {
+        Some(ns) => sanitize_slug_local(ns),
+        None => "$root".to_string(),
+    };
+    format!("{ns}__{name}")
 }

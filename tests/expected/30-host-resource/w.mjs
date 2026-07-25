@@ -170,7 +170,7 @@ export async function instantiate(module, imports = {}) {
     module = _resolveModule(module);
     if (module && typeof module.then === "function") module = await module;
     let _memory, _realloc, _instance;
-    const _ht_session = _makeHandleTable();
+    const _ht_local_demo_logger__session = _makeHandleTable();
     const _wasmImports = {};
     _wasmImports["$root"] = {};
     _wasmImports["local:demo/logger"] = {};
@@ -178,18 +178,18 @@ export async function instantiate(module, imports = {}) {
         const _cls = (imports["local:demo/logger"] ?? {}).Session;
         if (!_cls) throw new Error("missing imported class: local:demo/logger.Session");
         const _inst = new _cls(_readString(_memory, args[0], args[1]));
-        return _ht_session.insert(_inst);
+        return _ht_local_demo_logger__session.insert(_inst);
     };
     _wasmImports["local:demo/logger"]["[method]session.end"] = (...args) => {
-        const _self = _ht_session.get(args[0]);
+        const _self = _ht_local_demo_logger__session.get(args[0]);
         return (_self.end()) | 0;
     };
     _wasmImports["local:demo/logger"]["[method]session.log"] = (...args) => {
-        const _self = _ht_session.get(args[0]);
+        const _self = _ht_local_demo_logger__session.get(args[0]);
         _self.log(_readString(_memory, args[1], args[2]));
     };
     _wasmImports["local:demo/logger"]["[resource-drop]session"] = (handle) => {
-        const _inst = _ht_session.remove(handle);
+        const _inst = _ht_local_demo_logger__session.remove(handle);
         _dropHandle(_inst);
     };
     const _instance_ = await WebAssembly.instantiate(module, _wasmImports);
