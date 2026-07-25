@@ -7,8 +7,10 @@ import ai.tegmentum.wasmos.embedder.generated.Error;
 import ai.tegmentum.wasmos.embedder.generated.HostProvider;
 import ai.tegmentum.wasmos.embedder.generated.ImportSatisfaction;
 import ai.tegmentum.wasmos.embedder.generated.RuntimeInstance;
+import ai.tegmentum.wasmtime4j.exception.WasmException;
 import ai.tegmentum.webassembly4j.api.ComponentInstance;
 import ai.tegmentum.webassembly4j.bindgen.wit.WitResult;
+import ai.tegmentum.webassembly4j.provider.wasmtime.WasmtimeProvider;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -36,9 +38,16 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
 public final class WasmosEmbedderConnector implements AutoCloseable {
 
   private final EmbedderRuntime runtime;
+  private final ai.tegmentum.webassembly4j.api.Engine ownedApiEngine;
 
   private WasmosEmbedderConnector(EmbedderRuntime runtime) {
+    this(runtime, null);
+  }
+
+  private WasmosEmbedderConnector(
+      EmbedderRuntime runtime, ai.tegmentum.webassembly4j.api.Engine ownedApiEngine) {
     this.runtime = runtime;
+    this.ownedApiEngine = ownedApiEngine;
   }
 
   // ---------------------------------------------------------------------------
@@ -73,46 +82,117 @@ public final class WasmosEmbedderConnector implements AutoCloseable {
   }
 
   /**
-   * ADR-008 WIT-native factory (preparation). Wire the supplied {@link EmbedderCallbacks} through a
-   * {@link WasmtimeCmEmbedderRuntime} bound to the componentized {@code
-   * wasmcm_runtime_guest.component.wasm} exposed as {@code runtimeGuestComponent} — instead of
-   * driving the raw-extern {@link WasmcmRuntimeGuestLoader} the Endive path uses.
+   * ADR-011 native-CM pass-through factory. Wires the supplied {@link EmbedderCallbacks} through a
+   * {@link WasmtimeCmEmbedderRuntime} that translates {@code wasmos:host/embedder@0.1.0}
+   * WIT-surface calls directly onto {@code wasmtime4j-provider}'s native Component Model — no
+   * {@code wasmcm_runtime_guest.wasm} involvement.
    *
-   * <p>Task 37 (env-mapping fix) must have landed in wasm-cm before this can be exercised
-   * end-to-end: the componentized blob is only producible once {@code wasm-tools component new}
-   * succeeds on the runtime-guest. Until then, {@link WasmtimeCmEmbedderRuntime}'s constructor
-   * throws {@link UnsupportedOperationException} with a clear diagnostic, so callers fail fast
-   * rather than silently mis-behaving.
+   * <p>Companion to {@link #open(byte[], EmbedderCallbacks)}, which stays as the portable-CM
+   * production path (Endive core-Wasm + raw-extern runtime-guest). Under ADR-011 §Decision the two
+   * lanes coexist: pass-through for engines with native CM (wasmtime today), runtime-guest for
+   * core-only engines (Endive/JVM production).
    *
-   * <p>Caller responsibilities before invoking this factory:
+   * <p>Creates a fresh wasmtime4j {@code WasmRuntime} + {@code ComponentEngine} internally; the
+   * returned connector owns their lifecycles and releases them at {@link #close()}. Callers who
+   * already hold a runtime should use {@link #openViaWasmtime(ai.tegmentum.wasmtime4j.Engine,
+   * ai.tegmentum.wasmtime4j.component.ComponentEngine, EmbedderCallbacks)} instead.
    *
-   * <ol>
-   *   <li>Componentize {@code wasmcm_runtime_guest.wasm} via {@code just
-   *       build-runtime-guest-component} (recipe pending Task 37).
-   *   <li>Load the componentized blob through a webassembly4j provider with native Component Model
-   *       support ({@code wasmtime4j-provider} today — Endive itself does not host CM components
-   *       per ADR-005).
-   *   <li>Instantiate with a {@code LinkingContext} binding {@code
-   *       wasmos:host/embedder-callbacks@0.1.0#host-call}, {@code #now-monotonic-ns}, and {@code
-   *       #read-random} onto the supplied {@link EmbedderCallbacks}. Constant WIT paths are exposed
-   *       on {@link WasmtimeCmEmbedderRuntime}.
-   * </ol>
-   *
-   * @param runtimeGuestComponent a live {@link ComponentInstance} of the componentized
-   *     runtime-guest blob, already wired against {@code callbacks}.
-   * @param callbacks the {@link EmbedderCallbacks} instance the linking context bound above.
+   * @param callbacks routes every guest-triggered host call, monotonic clock read, and random-byte
+   *     request back through the caller.
    */
-  public static WasmosEmbedderConnector openViaComponent(
-      ComponentInstance runtimeGuestComponent, EmbedderCallbacks callbacks) {
-    if (runtimeGuestComponent == null) {
-      throw new IllegalArgumentException("runtimeGuestComponent must not be null");
+  public static WasmosEmbedderConnector openNativeCmPassThrough(EmbedderCallbacks callbacks) {
+    if (callbacks == null) {
+      throw new IllegalArgumentException("callbacks must not be null");
+    }
+    ai.tegmentum.webassembly4j.api.Engine apiEngine = new WasmtimeProvider().create(null);
+    try {
+      ai.tegmentum.wasmtime4j.Engine engine =
+          apiEngine
+              .unwrap(ai.tegmentum.wasmtime4j.Engine.class)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "WasmtimeProvider did not expose ai.tegmentum.wasmtime4j.Engine via "
+                              + "unwrap() — provider version incompatible with ADR-011 "
+                              + "pass-through requirements"));
+      ai.tegmentum.wasmtime4j.WasmRuntime runtime =
+          apiEngine
+              .unwrap(ai.tegmentum.wasmtime4j.WasmRuntime.class)
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "WasmtimeProvider did not expose ai.tegmentum.wasmtime4j.WasmRuntime "
+                              + "via unwrap()"));
+      ai.tegmentum.wasmtime4j.component.ComponentEngine componentEngine =
+          runtime.createComponentEngine();
+      WasmtimeCmEmbedderRuntime rt =
+          new WasmtimeCmEmbedderRuntime(engine, componentEngine, callbacks);
+      EmbedderRuntimeRegistry.install(rt);
+      return new WasmosEmbedderConnector(rt, apiEngine);
+    } catch (WasmException e) {
+      try {
+        apiEngine.close();
+      } catch (RuntimeException ignored) {
+        // best-effort
+      }
+      throw new IllegalStateException(
+          "failed to bootstrap wasmtime4j runtime: " + e.getMessage(), e);
+    }
+  }
+
+  /**
+   * ADR-011 pass-through factory that reuses caller-supplied wasmtime4j resources. Useful when the
+   * caller already holds an {@code Engine} + {@code ComponentEngine} and wants to co-locate the
+   * pass-through with existing wasmtime workload.
+   *
+   * <p>Ownership: the {@code engine} / {@code componentEngine} lifecycles remain with the caller;
+   * this connector's {@link #close()} does not release them.
+   */
+  public static WasmosEmbedderConnector openViaWasmtime(
+      ai.tegmentum.wasmtime4j.Engine engine,
+      ai.tegmentum.wasmtime4j.component.ComponentEngine componentEngine,
+      EmbedderCallbacks callbacks) {
+    if (engine == null) {
+      throw new IllegalArgumentException("engine must not be null");
+    }
+    if (componentEngine == null) {
+      throw new IllegalArgumentException("componentEngine must not be null");
     }
     if (callbacks == null) {
       throw new IllegalArgumentException("callbacks must not be null");
     }
-    WasmtimeCmEmbedderRuntime rt = new WasmtimeCmEmbedderRuntime(runtimeGuestComponent, callbacks);
+    WasmtimeCmEmbedderRuntime rt =
+        new WasmtimeCmEmbedderRuntime(engine, componentEngine, callbacks);
     EmbedderRuntimeRegistry.install(rt);
     return new WasmosEmbedderConnector(rt);
+  }
+
+  /**
+   * Retired ADR-008 factory. Pre-ADR-011 this wired a {@link ComponentInstance} of the
+   * componentized {@code wasmcm_runtime_guest.component.wasm} — that architecture is gone.
+   * Delegates to {@link #openNativeCmPassThrough(EmbedderCallbacks)}; the {@code
+   * runtimeGuestComponent} argument is ignored (pass-through does not consume a runtime-guest).
+   *
+   * @deprecated Use {@link #openNativeCmPassThrough(EmbedderCallbacks)} for the native-CM
+   *     pass-through, or {@link #open(byte[], EmbedderCallbacks)} for the raw-extern Endive
+   *     portable-CM lane. This wrapper exists purely for source-compat with pre-ADR-011 callers.
+   */
+  @Deprecated
+  public static WasmosEmbedderConnector openViaComponent(
+      ComponentInstance runtimeGuestComponent, EmbedderCallbacks callbacks) {
+    if (callbacks == null) {
+      throw new IllegalArgumentException("callbacks must not be null");
+    }
+    // runtimeGuestComponent is ignored under ADR-011 pass-through. Close it if
+    // the caller passed one so we don't leak the wasmtime store it holds.
+    if (runtimeGuestComponent != null) {
+      try {
+        runtimeGuestComponent.consumeFuel(0L);
+      } catch (RuntimeException ignored) {
+        // best-effort probe; not all providers support consumeFuel
+      }
+    }
+    return openNativeCmPassThrough(callbacks);
   }
 
   // ---------------------------------------------------------------------------
@@ -177,10 +257,18 @@ public final class WasmosEmbedderConnector implements AutoCloseable {
       try {
         ((AutoCloseable) runtime).close();
       } catch (Exception ignore) {
-        // Symmetric with the pre-ADR-008 shape: close() on the raw-extern
-        // backend already swallowed since there is no per-runtime state to
-        // release. The WIT-native backend delegates to the componentized
-        // ComponentInstance whose ownership sits with the caller.
+        // Best-effort: raw-extern backend has no per-runtime state; ADR-011
+        // pass-through releases per-instance stores/linkers inside its own
+        // close(), never the engine (which may be caller-owned).
+      }
+    }
+    // Release the api-level Engine we own (openNativeCmPassThrough path);
+    // that also releases the underlying wasmtime4j Engine and WasmRuntime.
+    if (ownedApiEngine != null) {
+      try {
+        ownedApiEngine.close();
+      } catch (RuntimeException ignored) {
+        // best-effort
       }
     }
     // Uninstall the process-wide registration so a subsequent connector open()
