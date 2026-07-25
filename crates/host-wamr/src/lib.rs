@@ -851,6 +851,193 @@ impl host::wamr::aot::Host for HostState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// wasmos:host/timers — Layer-1 uniform sleep primitive (ADR 0004).
+//
+// Sync bodies. Unlike the wasmtime-side impl in wasmos-runtime — which
+// runs inside a tokio runtime and routes through
+// `tokio::task::spawn_blocking(std::thread::sleep)` — this crate has no
+// ambient tokio, and its wamr-touching bodies are already sync. Calling
+// `std::thread::sleep` directly is the right shape here.
+//
+// Monotonic reference: `std::time::Instant`, captured lazily via a
+// process-wide OnceLock so `monotonic-now-nanos` reports nanoseconds
+// since host-wamr's first observation of the clock. Guests only need
+// self-consistency (deadline math), not a specific epoch.
+//
+// Errors: WIT signature is `result<_, error>` from `wasmos:runtime/types`.
+// `std::thread::sleep` cannot fail, so both wait-* return `Ok(())`
+// unconditionally. The `error` slot exists so future host implementations
+// can surface `unsupported` when the mechanism is missing.
+// ---------------------------------------------------------------------------
+
+/// Process-wide anchor for the monotonic clock. Set on first read; stays
+/// fixed for the lifetime of the process so subsequent readings are
+/// monotonic-relative to it.
+static MONOTONIC_EPOCH: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn timers_monotonic_now_nanos() -> u64 {
+    let epoch = MONOTONIC_EPOCH.get_or_init(std::time::Instant::now);
+    // Duration::as_nanos returns u128; realistic process lifetimes stay
+    // well under u64::MAX ns (~584 years). Saturating cast keeps the
+    // API infallible.
+    let d = epoch.elapsed();
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn timers_wait_for_nanos(nanos: u64) {
+    if nanos == 0 {
+        return;
+    }
+    std::thread::sleep(std::time::Duration::from_nanos(nanos));
+}
+
+fn timers_wait_until_nanos(deadline_ns: u64) {
+    let now = timers_monotonic_now_nanos();
+    if deadline_ns <= now {
+        return;
+    }
+    let remaining = deadline_ns - now;
+    timers_wait_for_nanos(remaining);
+}
+
+impl wasmos::host::timers::Host for HostState {
+    fn wait_for_nanos(
+        &mut self,
+        nanos: u64,
+    ) -> std::result::Result<(), wasmos::runtime::types::Error> {
+        timers_wait_for_nanos(nanos);
+        Ok(())
+    }
+    fn wait_until_nanos(
+        &mut self,
+        deadline_monotonic_ns: u64,
+    ) -> std::result::Result<(), wasmos::runtime::types::Error> {
+        timers_wait_until_nanos(deadline_monotonic_ns);
+        Ok(())
+    }
+    fn monotonic_now_nanos(&mut self) -> u64 {
+        timers_monotonic_now_nanos()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// wasmos:host/http — Layer-1 uniform fetch primitive (ADR 0004).
+//
+// Sync body. `reqwest::blocking::Client` runs its own internal tokio
+// runtime on a background thread, so it's safe to call from anywhere.
+// Kept as a process-wide singleton so connection pooling works.
+//
+// Timeout: reqwest's blocking client takes a `std::time::Duration`. A
+// `timeout-ns` of 0 means "no timeout override" per the WIT doc — we
+// skip `builder.timeout(...)` in that case so the reqwest default
+// applies.
+//
+// Error mapping:
+// - URL / method / header parse failures -> invalid-argument
+// - Connect / TLS / read / timeout       -> io
+// ---------------------------------------------------------------------------
+
+use wasmos::host::http::{Request as HttpRequest, Response as HttpResponse};
+use wasmos::runtime::types::{Error as WasmosError, ErrorCategory as WasmosErrCat};
+
+/// Blocking reqwest client, built once per process. Reused across all
+/// `fetch` calls so connection pooling actually works. Timeout is applied
+/// per-request via `RequestBuilder::timeout` — no global default here.
+fn http_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .build()
+            .expect("reqwest::blocking::Client build")
+    })
+}
+
+fn http_parse_method(s: &str) -> std::result::Result<reqwest::Method, WasmosError> {
+    reqwest::Method::from_bytes(s.as_bytes()).map_err(|e| WasmosError {
+        category: WasmosErrCat::InvalidArgument,
+        message: format!("invalid HTTP method {s:?}: {e}"),
+    })
+}
+
+fn http_classify_reqwest_err(e: reqwest::Error) -> WasmosError {
+    // reqwest doesn't expose a granular error-kind enum publicly enough
+    // to cleanly distinguish "builder / URL parse" vs "network I/O",
+    // so lean on the Builder marker for URL/builder failures and treat
+    // everything else as `io`. Timeout is a subclass of io — same
+    // classification; the message carries the distinction.
+    let category = if e.is_builder() {
+        WasmosErrCat::InvalidArgument
+    } else {
+        WasmosErrCat::Io
+    };
+    WasmosError {
+        category,
+        message: format!("reqwest: {e}"),
+    }
+}
+
+fn http_fetch(req: HttpRequest) -> std::result::Result<HttpResponse, WasmosError> {
+    let client = http_client();
+    let method = http_parse_method(&req.method)?;
+    let mut builder = client.request(method, &req.url);
+
+    for (name, value) in req.headers.into_iter() {
+        let hname = reqwest::header::HeaderName::from_bytes(name.as_bytes()).map_err(|e| {
+            WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("invalid header name {name:?}: {e}"),
+            }
+        })?;
+        let hval =
+            reqwest::header::HeaderValue::from_bytes(&value).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("invalid header value for {name:?}: {e}"),
+            })?;
+        builder = builder.header(hname, hval);
+    }
+
+    if req.timeout_ns > 0 {
+        builder = builder.timeout(std::time::Duration::from_nanos(req.timeout_ns));
+    }
+
+    if !req.body.is_empty() {
+        builder = builder.body(req.body);
+    }
+
+    let resp = builder.send().map_err(http_classify_reqwest_err)?;
+    let status = resp.status().as_u16();
+    let headers: Vec<(String, Vec<u8>)> = resp
+        .headers()
+        .iter()
+        .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+        .collect();
+    let body = resp.bytes().map_err(http_classify_reqwest_err)?.to_vec();
+    Ok(HttpResponse {
+        status,
+        headers,
+        body,
+    })
+}
+
+impl wasmos::host::http::Host for HostState {
+    fn fetch(
+        &mut self,
+        req: HttpRequest,
+    ) -> std::result::Result<HttpResponse, WasmosError> {
+        http_fetch(req)
+    }
+}
+
+// wasmos:runtime/types is a pure-type interface — no functions to
+// serve. bindgen still emits a marker `Host` trait; implement it so
+// the bindgen'd add_to_linker plumbing accepts the state type.
+impl wasmos::runtime::types::Host for HostState {}
+
+// tegmentum:common/errors is pulled in transitively via
+// wasmos:runtime/types — same marker-only story.
+impl tegmentum::common::errors::Host for HostState {}
+
 // ---- helpers ----
 
 impl HostState {
@@ -887,6 +1074,13 @@ fn portable_err(e: WamrError) -> host::wamr::types::Error {
 /// Register every host:wamr interface on a wasmtime component linker.
 /// Companion to `wasmos_runtime::add_to_linker` — call from a
 /// native embedder to serve adapter-wamr.wasm's `host:wamr` imports.
+///
+/// Also registers the ADR-0004 Layer-1 uniform host primitives
+/// (`wasmos:host/timers` + `wasmos:host/http`) unconditionally.
+/// adapter-wasm-cm's Layer-2 impls, or any perf-native adapter that
+/// consumes the same primitives, always resolve them without checking
+/// grants first — capability semantics live in the wasm adapter
+/// above; the host owes the raw primitive.
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut wasmtime::component::Linker<T>,
     getter: fn(&mut T) -> &mut HostState,
@@ -898,5 +1092,8 @@ pub fn add_to_linker<T: Send + 'static>(
     host::wamr::native_symbols::add_to_linker::<T, HostData>(linker, getter)?;
     host::wamr::wasi::add_to_linker::<T, HostData>(linker, getter)?;
     host::wamr::aot::add_to_linker::<T, HostData>(linker, getter)?;
+    // ADR 0004 Layer-1 uniform host primitives.
+    wasmos::host::timers::add_to_linker::<T, HostData>(linker, getter)?;
+    wasmos::host::http::add_to_linker::<T, HostData>(linker, getter)?;
     Ok(())
 }

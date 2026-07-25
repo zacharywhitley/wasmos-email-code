@@ -18,4 +18,14 @@ world runtime-host {
     import native-symbols;
     import wasi;
     import aot;
+
+    // ADR 0004 Layer-1 uniform host primitives. Any adapter that
+    // wants portable HTTP + timing on the WAMR backend imports
+    // these; the WAMR-native host (this crate) satisfies them
+    // with std::thread::sleep + reqwest::blocking. Kept in the
+    // core `runtime-host` world so nested targets always resolve
+    // the imports — capability semantics live in the wasm
+    // adapter above; the host owes the raw primitive.
+    import wasmos:host/timers@0.1.0;
+    import wasmos:host/http@0.1.0;
 }

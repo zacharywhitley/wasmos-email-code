@@ -1317,6 +1317,11 @@ name = "host-wamr"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
+ "tokio",
  "wamr-rust-sdk",
  "wamr-sys",
  "wasmtime 46.0.1",
