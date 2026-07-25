@@ -34,6 +34,7 @@ Each RFC is a Markdown file in this directory, numbered `FC-NNNN`.
 | FC-0023 | [Conformance Suite](./FC-0023-conformance-suite.md) — v0.1                           | Pending |
 | FC-0024 | [Revocation Transport and Cache](./FC-0024-revocation-transport-and-cache.md) — v0.1  | Reference |
 | FC-0025 | [Static Grant Declarations](./FC-0025-static-grant-declarations.md) — v0.1          | Draft   |
+| FC-0026 | [External-System Integration Bridges](./FC-0026-external-integration-bridges.md) — v0.1 | Reference |
 
 ## Statuses
 
