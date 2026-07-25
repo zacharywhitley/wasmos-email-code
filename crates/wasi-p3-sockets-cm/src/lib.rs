@@ -245,10 +245,36 @@ mod component {
 
     impl LookupGuest for Component {
         async fn resolve_addresses(
-            _name: String,
+            name: String,
         ) -> Result<Vec<IpAddress>, LookupErrorCode> {
+            // wasi:sockets/ip-name-lookup spec: "If the input is an IP
+            // address string, the address is parsed and returned as-is
+            // without making any external requests." Handle that path
+            // in-guest so callers that pass a literal address work even
+            // without a host DNS primitive. Anything else falls through
+            // to permanent failure until a real resolver leaf lands (see
+            // docs/host-primitives-fs-sockets.md).
+            if let Some(addr) = parse_ip_literal(&name) {
+                return Ok(vec![addr]);
+            }
             Err(LookupErrorCode::PermanentResolverFailure)
         }
+    }
+
+    /// Parse `name` as a literal IPv4 or IPv6 address. Returns `None`
+    /// for anything that needs a real resolver.
+    fn parse_ip_literal(name: &str) -> Option<IpAddress> {
+        if let Ok(v4) = name.parse::<core::net::Ipv4Addr>() {
+            let o = v4.octets();
+            return Some(IpAddress::Ipv4((o[0], o[1], o[2], o[3])));
+        }
+        if let Ok(v6) = name.parse::<core::net::Ipv6Addr>() {
+            let s = v6.segments();
+            return Some(IpAddress::Ipv6((
+                s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+            )));
+        }
+        None
     }
 
     export!(Component);
