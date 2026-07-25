@@ -38,9 +38,9 @@
  *  - Streaming request or response bodies. WIT `request`/`response`
  *    are `list<u8>` today; a follow-up capability sibling would
  *    split them into resource-typed streams (see ADR-0003 §Streaming).
- *  - Browsers. The same protocol works with a dedicated fetch Worker
- *    on cross-origin-isolated pages, but that transport isn't in
- *    this file. See the note near `enableHttpForBrowser` (TODO).
+ *  - Browsers. Covered by the sibling `http-browser.ts` (reached via
+ *    the `@tegmentum/wasmos-host-js/browser` subpath) — same wire
+ *    format, different postMessage topology.
  *  - Cloudflare Workers. No SharedArrayBuffer and no nested workers;
  *    stays on the "unsupported" stub. A future path could proxy the
  *    fetch through an outer request handler, but that's a distinct

@@ -1,0 +1,167 @@
+import { W as WasmosHostHttpRequest } from './http-types-B3ypCV_8.js';
+export { a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
+export { C as CTRL_BODY_LEN, a as CTRL_ERR_CODE, b as CTRL_ERR_MSG_LEN, c as CTRL_HEADERS_LEN, d as CTRL_NUM_HEADERS, e as CTRL_RESERVED, f as CTRL_SIGNAL, g as CTRL_SLOTS, h as CTRL_STATUS, D as DATA_OFFSET, i as DEFAULT_BUFFER_BYTES, E as ERR_INVALID_ARG, j as ERR_NETWORK, k as ERR_OK, l as ERR_OTHER, m as ERR_TIMEOUT, n as ERR_TOO_LARGE, o as ERR_UNSUPPORTED, H as HttpFetchRequestMessage, M as MIN_BUFFER_BYTES, S as SIGNAL_PENDING, p as SIGNAL_READY, q as decodeResponse, r as encodeResponseSuccess, s as isHttpFetchRequestMessage, w as writeErrorInto } from './http-protocol-ByuMRH1_.js';
+
+/**
+ * Browser Web-Worker transport for `wasmos:host/http`.
+ *
+ * Implements the SAB proxy pattern described in `http-protocol.ts` on
+ * browsers: the wasm side runs in a dedicated Web Worker (Worker A);
+ * a second dedicated Web Worker (Worker B) does the async `fetch()`
+ * and writes the response back via a SharedArrayBuffer. The two
+ * workers exchange requests over a MessagePort pair (typically the
+ * two ends of a `MessageChannel` handed out by the main page), so
+ * per-request traffic never touches the main thread.
+ *
+ * ## Hard prerequisite: cross-origin isolation
+ *
+ * SharedArrayBuffer is only constructable on pages served with:
+ *
+ *   Cross-Origin-Opener-Policy:   same-origin
+ *   Cross-Origin-Embedder-Policy: require-corp
+ *
+ * Without these headers, `new SharedArrayBuffer(...)` throws with a
+ * message like "SharedArrayBuffer is not defined". This module's
+ * `enableHttpForBrowserWorker` fails fast with a diagnostic that
+ * points at the required headers so callers don't have to decode a
+ * naked ReferenceError.
+ *
+ * ## Contract
+ *
+ * Three setup calls — one on the main page, one on each worker:
+ *
+ *   // Main page (cross-origin isolated), once:
+ *   const wasm    = new Worker('./wasm-worker.js',  { type: 'module' })
+ *   const fetcher = new Worker('./fetch-worker.js', { type: 'module' })
+ *   const chan = new MessageChannel()
+ *   wasm.postMessage(   { __wasmosHttp: 'init', port: chan.port1 }, [chan.port1])
+ *   fetcher.postMessage({ __wasmosHttp: 'init', port: chan.port2 }, [chan.port2])
+ *
+ *   // Worker A (wasm worker):
+ *   import { enableHttpForBrowserWorker } from '@tegmentum/wasmos-host-js/browser'
+ *   self.addEventListener('message', (ev) => {
+ *     if (ev.data?.__wasmosHttp === 'init') {
+ *       enableHttpForBrowserWorker({ port: ev.data.port })
+ *     }
+ *   })
+ *
+ *   // Worker B (fetch worker) — can be the entire body of the script:
+ *   import { runHttpBrowserFetchWorker } from '@tegmentum/wasmos-host-js/browser'
+ *   self.addEventListener('message', (ev) => {
+ *     if (ev.data?.__wasmosHttp === 'init') {
+ *       runHttpBrowserFetchWorker({ port: ev.data.port })
+ *     }
+ *   })
+ *
+ * `runHttpBrowserFetchWorker` also accepts no arguments; in that
+ * shape it listens on `self` directly (useful when Worker A owns
+ * Worker B as a nested worker and posts to it via `worker.postMessage`).
+ *
+ * ## Timeouts
+ *
+ * Identical semantics to the Node transport: the caller's
+ * `timeout-ns` is enforced end-to-end on the fetch worker via
+ * `AbortController`, and the wasm-side `Atomics.wait` uses
+ * `timeout-ns + slack` (default 5s) as a belt-and-suspenders bound
+ * so the wasm worker doesn't stall on a misbehaving fetch worker.
+ *
+ * ## Not covered
+ *
+ *  - Main-thread wasm. `Atomics.wait` is spec-forbidden on the
+ *    browser main thread. The wasm side MUST live in a Worker.
+ *  - Streaming bodies. WIT `request`/`response` are `list<u8>` today;
+ *    matches the Node transport.
+ *  - Cloudflare Workers. No SharedArrayBuffer and no nested workers;
+ *    stays on the "unsupported" stub in `host-js.ts`.
+ */
+
+interface HttpBrowserClientOptions {
+    /**
+     * Where to postMessage HTTP fetch requests. Typically a `MessagePort`
+     * received from the main page (one half of a `MessageChannel` bound
+     * to the fetch worker). A `Worker` handle also works — useful if
+     * Worker A owns Worker B as a nested worker and wants to talk to
+     * it directly rather than via a channel.
+     */
+    readonly port: MessagePort | Worker;
+    /**
+     * SAB size in bytes. Each request allocates one. Default 4 MiB.
+     * If a response payload wouldn't fit, the fetch worker signals
+     * `ERR_TOO_LARGE` and the throw carries `too large` in the message
+     * (adapter-wasm-cm classifies it as `error-category::other`).
+     *
+     * Callers with very large responses can bump this — but keep in
+     * mind: one SAB is allocated per request today, so a large default
+     * increases memory pressure even for small responses.
+     */
+    readonly bufferBytes?: number;
+    /**
+     * Extra millis added to the caller's `timeout-ns` when computing
+     * the SAB `Atomics.wait` deadline. Guards against a hung fetch
+     * worker outliving the caller's declared HTTP budget. Default 5000.
+     *
+     * A `timeout-ns == 0` (caller wants no timeout) waits forever.
+     */
+    readonly waitSlackMs?: number;
+}
+/**
+ * Enable synchronous `wasmos:host/http` in a browser wasm Worker.
+ * Replaces the built-in "unsupported" stub with a client that speaks
+ * the SAB protocol to the fetch worker on the far side of `port`.
+ * Idempotent — a second call rebuilds the client with the new options
+ * and rewires the impl.
+ *
+ * Throws fast if SharedArrayBuffer or Atomics.wait is unavailable
+ * (typically: the hosting page isn't cross-origin isolated). The
+ * error message names the required COOP/COEP headers so the fix is
+ * obvious.
+ *
+ * Should be called from a dedicated Worker — `Atomics.wait` is
+ * spec-forbidden on the browser main thread. This module can't
+ * detect "main thread" reliably across browsers, so the failure
+ * surfaces at first-fetch as an Atomics.wait TypeError rather than
+ * here at install time.
+ */
+declare function enableHttpForBrowserWorker(options: HttpBrowserClientOptions): void;
+interface HttpBrowserFetchWorkerOptions {
+    /**
+     * Where to listen for fetch requests. Typically a `MessagePort`
+     * received from the main page. When omitted, listens on
+     * `globalThis` (the `DedicatedWorkerGlobalScope`) — useful when
+     * Worker A owns Worker B as a nested worker and posts to it
+     * directly via `worker.postMessage`.
+     */
+    readonly port?: MessagePort;
+    /**
+     * Fetch implementation to use. Defaults to `globalThis.fetch`.
+     * Test suites can inject a mock here; production callers should
+     * leave it alone.
+     */
+    readonly fetch?: typeof fetch;
+    /**
+     * Additional per-request URL/scheme guard. Return `null` to allow
+     * the request; return a string reason to reject it as
+     * `error-category::invalid-argument`. Called synchronously before
+     * `fetch()`.
+     *
+     * Not enforced by default — the primitive layer per ADR-0004 stays
+     * policy-free; capability logic lives in wasm. This escape hatch
+     * is for embedders that want a JS-side allowlist as defense in
+     * depth.
+     */
+    readonly rejectRequest?: (req: WasmosHostHttpRequest) => string | null;
+}
+/**
+ * Bootstrap the fetch-worker side. Install this as (or from) the
+ * body of a dedicated Web Worker script; it listens on `port` (or on
+ * `self` if `port` is omitted) for `__wasmosHttp: 'fetch'` envelopes
+ * posted by the wasm worker, performs the async `fetch()`, writes the
+ * response into the caller-supplied SAB, and notifies the waiter.
+ *
+ * Non-HTTP messages are ignored so this can share the source with
+ * other traffic (init handshakes, control-plane pings). Returns an
+ * unsubscribe function.
+ */
+declare function runHttpBrowserFetchWorker(options?: HttpBrowserFetchWorkerOptions): () => void;
+
+export { type HttpBrowserClientOptions, type HttpBrowserFetchWorkerOptions, WasmosHostHttpRequest, enableHttpForBrowserWorker, runHttpBrowserFetchWorker };

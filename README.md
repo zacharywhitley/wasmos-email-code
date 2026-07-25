@@ -148,6 +148,73 @@ The arena convention mirrors `host:wasmtime/component :: component-val`
 in wasmos so the same policy code can move between backends with only
 an adapter swap.
 
+### Synchronous HTTP (`wasmos:host/http`)
+
+The wasm→JS import boundary is sync (jco emits sync bindings), but
+every real HTTP stack in JS is async. The default `wasmos:host/http`
+implementation throws an "unsupported" error; each runtime opts in
+to a real transport via a subpath export.
+
+**Node** (from a Node worker thread):
+
+```ts
+// Parent thread:
+import { runHttpNodeMainHandler } from '@tegmentum/wasmos-host-js/node'
+const worker = new Worker('./wasm-worker.mjs')
+const stop = runHttpNodeMainHandler(worker)
+
+// Wasm worker (worker_threads):
+import { enableHttpForNodeWorker } from '@tegmentum/wasmos-host-js/node'
+enableHttpForNodeWorker()  // now makeHttpImports().fetch does real fetches
+```
+
+**Browsers** — requires **cross-origin isolation**:
+
+```
+Cross-Origin-Opener-Policy:   same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+Without these headers `SharedArrayBuffer` is not constructable and
+`enableHttpForBrowserWorker` throws with a diagnostic that names the
+required headers. Additionally, the wasm side MUST live in a
+dedicated Web Worker — `Atomics.wait` is spec-forbidden on the
+browser main thread.
+
+Topology: two Web Workers (wasm worker + fetch worker) connected by
+a `MessageChannel`. Per-request traffic never touches the main
+thread.
+
+```ts
+// Main page:
+const wasm    = new Worker('./wasm-worker.js',  { type: 'module' })
+const fetcher = new Worker('./fetch-worker.js', { type: 'module' })
+const chan = new MessageChannel()
+wasm.postMessage(   { __wasmosHttp: 'init', port: chan.port1 }, [chan.port1])
+fetcher.postMessage({ __wasmosHttp: 'init', port: chan.port2 }, [chan.port2])
+
+// wasm-worker.js:
+import { enableHttpForBrowserWorker } from '@tegmentum/wasmos-host-js/browser'
+self.addEventListener('message', (ev) => {
+  if (ev.data?.__wasmosHttp === 'init') {
+    enableHttpForBrowserWorker({ port: ev.data.port })
+  }
+})
+
+// fetch-worker.js:
+import { runHttpBrowserFetchWorker } from '@tegmentum/wasmos-host-js/browser'
+self.addEventListener('message', (ev) => {
+  if (ev.data?.__wasmosHttp === 'init') {
+    runHttpBrowserFetchWorker({ port: ev.data.port })
+  }
+})
+```
+
+**Cloudflare Workers** — no `SharedArrayBuffer` and no nested
+workers; stays on the "unsupported" stub. A future path could proxy
+the fetch through an outer request handler, but that's a distinct
+architecture.
+
 ### Cap gating
 
 ```ts

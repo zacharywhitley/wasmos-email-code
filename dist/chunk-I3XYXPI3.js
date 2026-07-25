@@ -421,7 +421,7 @@ function makeTimersImports() {
 }
 function httpFetchUnsupported(_req) {
   throw new Error(
-    "wasmos:host/http: sync fetch unsupported here \u2014 the wasm\u2192JS boundary is sync but `fetch()` is async, so bridging requires a SharedArrayBuffer + worker-proxy pipeline. On Node, opt into the real impl from a worker via `enableHttpForNodeWorker()` in `@tegmentum/wasmos-host-js/node` (and install `runHttpNodeMainHandler(worker)` on the parent). Browsers and Cloudflare Workers stay on this stub for now."
+    "wasmos:host/http: sync fetch unsupported here \u2014 the wasm\u2192JS boundary is sync but `fetch()` is async, so bridging requires a SharedArrayBuffer + worker-proxy pipeline. On Node, opt into the real impl from a worker via `enableHttpForNodeWorker()` in `@tegmentum/wasmos-host-js/node` (and install `runHttpNodeMainHandler(worker)` on the parent). In cross-origin-isolated browsers, opt in via `enableHttpForBrowserWorker()` / `runHttpBrowserFetchWorker()` in `@tegmentum/wasmos-host-js/browser`. Cloudflare Workers stay on this stub (no SharedArrayBuffer)."
   );
 }
 var _httpFetchImpl = httpFetchUnsupported;
@@ -457,4 +457,4 @@ export {
   setHttpFetchImpl,
   makeHttpImports
 };
-//# sourceMappingURL=chunk-F4H5R5LJ.js.map
+//# sourceMappingURL=chunk-I3XYXPI3.js.map

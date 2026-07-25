@@ -576,7 +576,9 @@ function httpFetchUnsupported(_req: WasmosHostHttpRequest): WasmosHostHttpRespon
       'worker-proxy pipeline. On Node, opt into the real impl from a worker ' +
       "via `enableHttpForNodeWorker()` in `@tegmentum/wasmos-host-js/node` " +
       '(and install `runHttpNodeMainHandler(worker)` on the parent). ' +
-      'Browsers and Cloudflare Workers stay on this stub for now.',
+      'In cross-origin-isolated browsers, opt in via `enableHttpForBrowserWorker()` / ' +
+      "`runHttpBrowserFetchWorker()` in `@tegmentum/wasmos-host-js/browser`. " +
+      'Cloudflare Workers stay on this stub (no SharedArrayBuffer).',
   )
 }
 
