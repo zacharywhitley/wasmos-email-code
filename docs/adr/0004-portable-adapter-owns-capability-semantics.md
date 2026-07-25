@@ -149,7 +149,9 @@ Negative / open:
 - The JS SAB+worker sync-crossing problem (open from ADR-0003) is
   unchanged. Layer 1's browser/Workers impl of `wasmos:host/http`
   still needs it; the win is that it only needs to be solved once
-  (not per-adapter).
+  (not per-adapter). Cloudflare Workers path is covered separately in
+  `docs/http-on-cf-workers.md` — JSPI recommended over SAB (which
+  Workers doesn't have).
 
 ## Rollout
 
