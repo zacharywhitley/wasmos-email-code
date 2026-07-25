@@ -109,6 +109,35 @@ mvn-test:
 # built wasi-p2-clocks.wasm and run the shape-proof smoke test).
 e2e: build-wasm mvn-test
 
+# Copy the adapter-wasm-cm.component.wasm + slot manifest produced by
+# the sibling wasmos checkout into this repo's `dist/`. Endive's
+# WasmcmAdapterSmokeTest discovers the artifact through the same
+# `Path[] { "../../dist/…", "dist/…" }` fallback pattern the
+# wasi_p2_clocks fixtures use (see wasmos ADR-0004 §Rollout Step 3).
+#
+# Source-of-truth path: `../wasmos/dist/adapter-wasm-cm.component.wasm`
+# (produced by `just dist-adapter-wasm-cm` in wasmos). Override the
+# lookup by setting `WASMOS_ADAPTER_WASM_CM=/absolute/path/to/dir`
+# (the directory containing both files); the recipe falls back to a
+# sibling `../wasmos` checkout when the env var is unset.
+#
+# The slot manifest (`adapter-wasm-cm.slots.json`) pins the
+# WIT-declared function slot ordering for `wasmos:host/timers` +
+# `wasmos:host/http` + `wasmos:host/http-streaming`. The JVM
+# `ProviderRouter` reads it (or its Java-constant echo) so slot
+# indices stay in one place across repos.
+dist-adapter-wasm-cm:
+    @mkdir -p {{DIST_DIR}}
+    @src="${WASMOS_ADAPTER_WASM_CM:-../wasmos/dist}"; \
+    for f in adapter-wasm-cm.component.wasm adapter-wasm-cm.slots.json; do \
+        if [ ! -f "$src/$f" ]; then \
+            echo "error: missing $src/$f -- run 'just dist-adapter-wasm-cm' in the wasmos checkout, or set WASMOS_ADAPTER_WASM_CM=/abs/path/to/dist" >&2; \
+            exit 1; \
+        fi; \
+        cp "$src/$f" "{{DIST_DIR}}/$f"; \
+    done
+    @ls -la {{DIST_DIR}}/adapter-wasm-cm.component.wasm {{DIST_DIR}}/adapter-wasm-cm.slots.json
+
 # Regenerate the wit-parser-driven host-primitives bindings.
 #
 # `tools/host-primitives-codegen` reads `wit/host-primitives.wit` and
