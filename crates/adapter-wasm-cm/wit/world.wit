@@ -16,4 +16,5 @@ world adapter {
     // === Provided to the portable control plane above us ===
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/info@0.2.0;
+    export wasmos:runtime/timers@0.2.0;
 }

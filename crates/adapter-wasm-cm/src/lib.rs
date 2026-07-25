@@ -42,6 +42,7 @@ use bindings::exports::wasmos::runtime::component_model::{
     Guest as ComponentModelGuest, GuestComponent, GuestInstance, Value as PortableValue,
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
+use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::tegmentum::common::errors::ErrorCategory;
 use bindings::wasmcm::host::component_runtime as cr;
 use bindings::wasmcm::host::core_engine as ce;
@@ -178,6 +179,19 @@ impl InfoGuest for Adapter {
 
     fn supports(feature: String) -> bool {
         FEATURES.contains(&feature.as_str())
+    }
+}
+
+// wasmos:runtime/timers stub. adapter-wasm-cm has no time source of its own —
+// it delegates through wasmcm:host/component-runtime, which doesn't expose
+// sleep. If a caller needs timing, compose adapter-wasm-cm with an adapter
+// that provides real timers.
+impl TimersGuest for Adapter {
+    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
+        Err(err(ErrorCategory::Unsupported, "wasmos:runtime/timers: adapter-wasm-cm has no time source; compose with an adapter that provides timers"))
+    }
+    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
+        Err(err(ErrorCategory::Unsupported, "wasmos:runtime/timers: adapter-wasm-cm has no time source; compose with an adapter that provides timers"))
     }
 }
 

@@ -35,4 +35,5 @@ world adapter {
     export wasmos:runtime/core@0.2.0;
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/run@0.2.0;
+    export wasmos:runtime/timers@0.2.0;
 }

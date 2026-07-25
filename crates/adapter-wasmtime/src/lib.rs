@@ -51,6 +51,7 @@ use bindings::exports::wasmos::runtime::core::{
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
+use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::host::wasmtime as hw;
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
@@ -615,6 +616,32 @@ fn component_val_to_portable_val(v: hw::component::ComponentVal) -> Result<Value
             });
         }
     })
+}
+
+// wasmos:runtime/timers — sleep primitives.
+//
+// Stubbed as Unsupported: host:wasmtime doesn't currently expose a sleep
+// primitive. Real impl needs either a new host:wasmtime/timers WIT with
+// sleep-for-nanos (then wasmos-runtime library provides via
+// tokio::time::sleep), OR routing through host:wasmtime/interrupt's
+// epoch machinery. Follow-up per docs/wasip3-plan.md §5.4 discussion.
+impl TimersGuest for Component {
+    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-wasmtime lacks a host-side sleep primitive; \
+                      needs host:wasmtime/timers WIT extension (follow-up)"
+                .into(),
+        })
+    }
+    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-wasmtime lacks a host-side sleep primitive; \
+                      needs host:wasmtime/timers WIT extension (follow-up)"
+                .into(),
+        })
+    }
 }
 
 bindings::export!(Component with_types_in bindings);

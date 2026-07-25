@@ -37,6 +37,7 @@ use bindings::exports::wasmos::runtime::core::{
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
+use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
 };
@@ -346,6 +347,18 @@ impl InfoGuest for Component {
     fn supports(feature: String) -> bool {
         FEATURES.contains(&feature.as_str())
     }
+
+    fn native(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+    }
+
+    fn available(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+    }
+
+    fn provider(feature: String) -> Option<String> {
+        FEATURES.contains(&feature.as_str()).then(|| "adapter-wamr".into())
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -361,6 +374,22 @@ fn unimplemented_err(msg: &str) -> Error {
     Error {
         message: format!("adapter-wamr stub: {msg}"),
         category: ErrorCategory::Internal,
+    }
+}
+
+// wasmos:runtime/timers stub. Real impl needs a host:wamr sleep binding.
+impl TimersGuest for Component {
+    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-wamr stub — needs host:wamr sleep binding".into(),
+        })
+    }
+    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-wamr stub — needs host:wamr sleep binding".into(),
+        })
     }
 }
 

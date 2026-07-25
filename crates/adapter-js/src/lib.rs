@@ -55,6 +55,7 @@ use bindings::exports::wasmos::runtime::core::{
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
+use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::host::js as hb;
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
@@ -330,6 +331,22 @@ impl InfoGuest for Component {
         FEATURES.contains(&feature.as_str())
             || cached_host_features().iter().any(|f| f == &feature)
     }
+
+    fn native(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+            || cached_host_features().iter().any(|f| f == &feature)
+    }
+
+    fn available(feature: String) -> bool {
+        FEATURES.contains(&feature.as_str())
+            || cached_host_features().iter().any(|f| f == &feature)
+    }
+
+    fn provider(feature: String) -> Option<String> {
+        let has = FEATURES.contains(&feature.as_str())
+            || cached_host_features().iter().any(|f| f == &feature);
+        has.then(|| "adapter-js".into())
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -421,6 +438,22 @@ fn component_val_to_portable_val(v: hb::component::ComponentVal) -> Result<Value
             });
         }
     })
+}
+
+// wasmos:runtime/timers stub. Real impl routes to setTimeout/Promise-based sleep.
+impl TimersGuest for Component {
+    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-js stub — needs host:js sleep binding".into(),
+        })
+    }
+    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/timers: adapter-js stub — needs host:js sleep binding".into(),
+        })
+    }
 }
 
 bindings::export!(Component with_types_in bindings);
