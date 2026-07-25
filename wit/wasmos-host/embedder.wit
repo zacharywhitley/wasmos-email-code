@@ -204,6 +204,47 @@ interface embedder-api {
         // qualified names + generational handles.
         verify-world: func(expected-wit: string) -> result<_, error>;
     }
+
+    // -----------------------------------------------------------------
+    // Host-func trampoline re-entry channel (Task 61B).
+    //
+    // Companion to the raw-extern export `wasmcm_dispatch_host_func`.
+    // When the guest's `wasmos:host/transport.host-create-host-func`
+    // asked the host to synthesise a core-engine func handle backed by
+    // guest-side closure id `callback-id`, the host received back a
+    // func handle it now owns. On the raw-extern lane the trampoline
+    // reaches the guest's inner-core-module export
+    // `wasmcm_dispatch_host_func` directly. On the WIT-native lane
+    // that inner core export is unreachable through both
+    // `wasmtime::component::Instance` (47.0.2) and
+    // `wasmtime4j-provider`'s `ComponentInstance` public API — so the
+    // trampoline had no re-entry channel.
+    //
+    // `dispatch-host-callback` closes that gap: WIT-native embedders
+    // route their trampoline through this export instead. The
+    // implementation looks up `callback-id` in the same
+    // `host_func_registry` singleton `wasmcm_dispatch_host_func`
+    // consults, decodes `args-frame` per the same 24-byte-stride
+    // value-frame layout the raw wire uses (`u32 count | { u32 tag,
+    // u32 pad, u64 lo, u64 hi } * count`), runs the closure, and
+    // returns the result value frame in the same shape.
+    //
+    // Error surface: a stale callback id maps to `error-code::other`
+    // with a diagnostic; a callback-body engine error maps to
+    // `error-code::trap` (matching how the raw wire tags it via
+    // `HOST_ERR_TRAP`); frame-decode failures surface as
+    // `error-code::other`.
+    //
+    // The raw-extern `wasmcm_dispatch_host_func` export remains
+    // published on the core-Wasm side so the JVM raw-extern lane
+    // (`WasmcmRuntimeGuestLoader`) is unaffected — both wires share
+    // one registry and one closure body.
+    // -----------------------------------------------------------------
+
+    dispatch-host-callback: func(
+        callback-id: u64,
+        args-frame: list<u8>,
+    ) -> result<list<u8>, error>;
 }
 
 world embedder {

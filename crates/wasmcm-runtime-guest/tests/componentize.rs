@@ -209,13 +209,16 @@ fn component_blob_is_deterministic() {
 /// reshaped the transport WIT to Canonical-ABI-native shape, migrated
 /// `host_imports.rs` from raw externs to wit-bindgen wrappers, and
 /// dropped the `env_adapter.wat` shim. The M11 blob-shrink initiative
-/// (this landing) added a `[profile.release]` block to the workspace
-/// root (opt-level "z", fat LTO, single codegen unit, `panic = "abort"`,
-/// `strip = "symbols"`) and wired `wasm-opt -Oz --enable-bulk-memory
-/// --strip-debug --strip-producers --strip-target-features` into the
-/// canonical `just build-runtime-guest` recipe. The guest core-Wasm
-/// output shape stays the same (same exports, same imports); only the
-/// bytes shrink (~54% off the raw core, ~54% off the componentized).
+/// added a `[profile.release]` block to the workspace root (opt-level
+/// "z", fat LTO, single codegen unit, `panic = "abort"`, `strip =
+/// "symbols"`) and wired `wasm-opt -Oz --enable-bulk-memory --strip-debug
+/// --strip-producers --strip-target-features` into the canonical
+/// `just build-runtime-guest` recipe. Task 61B (this refresh) added
+/// the `dispatch-host-callback` WIT-level export on
+/// `wasmos:host/embedder-api@0.1.0` — the WIT-native re-entry channel
+/// the host-func trampoline the componentized runtime-guest hands the
+/// host now routes through (see `wit_bindings.rs::Guest::dispatch_host_callback`
+/// and the `embedder.wit` doc-block). New wire surface, new SHA.
 ///
 /// The pinned SHA is the post-wasm-opt hash of the canonical build.
 /// If the SHA drifts on your machine after `just build-runtime-guest`,
@@ -227,7 +230,7 @@ fn component_blob_is_deterministic() {
 /// Two consecutive clean builds must still hash identically — the
 /// deterministic-build posture stays.
 const EXPECTED_TASK36_SHA: &str =
-    "85295ce0d191a8a307c0d7a79c233fa4e0f89c37549de8e777379b04e6725441";
+    "1fe340ee74fc653ebdbc42c1970d889c29f1adfedaa3790139bc332a83c885d9";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -236,7 +239,7 @@ const EXPECTED_TASK36_SHA: &str =
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
 const PRE_WASM_OPT_SHA: &str =
-    "2f84873e79df8f5c1c4ac9abe851a47859ea3027dc64147b3025276178b0ad8b";
+    "fa063ded861e94e506e09da18f188b1706d70dbe2702de00e4021353720a0de2";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

@@ -154,6 +154,77 @@ pub struct Component;
 impl Guest for Component {
     type HostProvider = HostProviderImpl;
     type RuntimeInstance = RuntimeInstanceImpl;
+
+    /// WIT-native re-entry channel for the host-func trampoline the
+    /// `wasmos:host/transport.host-create-host-func` primitive minted.
+    ///
+    /// # Why this exists
+    ///
+    /// On the raw-extern lane a host-side trampoline reaches the guest's
+    /// core-Wasm export `wasmcm_dispatch_host_func` directly — the JVM
+    /// raw-extern lane (`WasmcmRuntimeGuestLoader.buildHostFuncTrampoline`)
+    /// binds it via Chicory and does a pointer-shaped call. On the
+    /// WIT-native lane the componentized runtime-guest wraps that core
+    /// export inside an inner core module the outer host cannot reach —
+    /// verified for `wasmtime::component::Instance` on 47.0.2 (see
+    /// `hosts/rust-cm/src/embedder.rs` §"wasmtime API gap for host-func
+    /// dispatch back") and for `wasmtime4j-provider`'s
+    /// `ComponentInstance` API (see `JvmTransportPrimitives.java`'s
+    /// class-level javadoc). This WIT-level export gives the WIT-native
+    /// trampolines a well-typed re-entry channel through the same
+    /// `host_func_registry` singleton the raw-extern
+    /// `wasmcm_dispatch_host_func` consults.
+    ///
+    /// # Shape parity with the raw-extern wire
+    ///
+    /// * `callback-id` matches the `u64` id the guest returned from
+    ///   `host_func_registry::register` and handed to the host inside
+    ///   `host-create-host-func`.
+    /// * `args-frame` is a value-frame buffer laid out exactly as the
+    ///   raw-extern `wasmcm_dispatch_host_func` expects — `u32 count |
+    ///   { u32 tag, u32 pad, u64 lo, u64 hi } * count`. Same 24-byte
+    ///   stride so an adapter that already speaks the raw wire's frame
+    ///   codec can reuse it verbatim.
+    /// * The `Ok` return is the results value frame in the same layout.
+    /// * The `Err` return carries the guest-side engine error mapped
+    ///   through [`err_of_engine_wit`] onto the WIT
+    ///   [`Error`] / [`ErrorCode`] pair — trap-flavoured engine errors
+    ///   surface with [`ErrorCode::Trap`], everything else with
+    ///   [`ErrorCode::Other`]. A stale `callback-id` surfaces as
+    ///   [`ErrorCode::Other`] with the raw wire's identical diagnostic
+    ///   ("unknown callback id").
+    ///
+    /// # No allocator round-trip
+    ///
+    /// Unlike the raw-extern export the WIT surface owns marshalling
+    /// through the Canonical ABI, so the guest never touches the
+    /// dispatch-scratch allocator here — `wit-bindgen`'s realloc handles
+    /// the crossing on both sides. Frames are `Vec<u8>` in / out.
+    fn dispatch_host_callback(
+        callback_id: u64,
+        args_frame: alloc::vec::Vec<u8>,
+    ) -> Result<alloc::vec::Vec<u8>, Error> {
+        use crate::host_func_registry;
+
+        // SAFETY: single-threaded registry lookup; the clone releases the
+        // borrow before we invoke the callback. Mirrors
+        // `crate::exports::wasmcm_dispatch_host_func` verbatim so the two
+        // wires share the same closure body.
+        let Some(cb) = (unsafe { host_func_registry::get(callback_id) }) else {
+            return Err(Error {
+                code: ErrorCode::Other,
+                message: alloc::format!(
+                    "dispatch-host-callback: unknown callback id {callback_id}",
+                ),
+            });
+        };
+        let args = decode_value_frame_wit(&args_frame).map_err(|msg| Error {
+            code: ErrorCode::Other,
+            message: alloc::format!("dispatch-host-callback: {msg}"),
+        })?;
+        let results = (cb)(&args).map_err(|e| err_of_engine_wit(&e))?;
+        Ok(encode_value_frame_wit(&results))
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -464,6 +535,191 @@ fn host_callback_dispatch_wit(
             wasmcm_host_api::Error::Io(msg),
         )),
     }
+}
+
+// -----------------------------------------------------------------------------
+// Value-frame codec (Task 61B).
+//
+// Same 24-byte-stride layout the raw-extern
+// `wasmcm_dispatch_host_func` speaks — `u32 count | { u32 tag,
+// u32 pad, u64 lo, u64 hi } * count`. Kept next to the WIT surface so
+// the two wires stay observably interchangeable for embedders that
+// route their host-func trampoline through this WIT entry point
+// instead of the raw core export.
+// -----------------------------------------------------------------------------
+
+/// Decode a value-frame buffer into a [`wasmcm_host_api::Value`] list.
+///
+/// Mirrors [`crate::exports::wasmcm_dispatch_host_func`]'s inner
+/// `decode_value_frame` — same wire layout, same error surface
+/// (`&'static str` diagnostics the caller wraps into a WIT
+/// [`Error`]). Empty frame decodes to an empty vec.
+#[cfg(target_arch = "wasm32")]
+fn decode_value_frame_wit(
+    frame: &[u8],
+) -> Result<alloc::vec::Vec<wasmcm_host_api::Value>, &'static str> {
+    if frame.is_empty() {
+        return Ok(alloc::vec::Vec::new());
+    }
+    if frame.len() < 4 {
+        return Err("value frame too short for count header");
+    }
+    let count = u32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
+    let expected = 4usize
+        .checked_add((count as usize).checked_mul(24).ok_or("value frame overflow")?)
+        .ok_or("value frame overflow")?;
+    if frame.len() < expected {
+        return Err("value frame shorter than declared count implies");
+    }
+    let mut out = alloc::vec::Vec::with_capacity(count as usize);
+    for i in 0..count as usize {
+        let base = 4 + i * 24;
+        let tag = u32::from_le_bytes([
+            frame[base],
+            frame[base + 1],
+            frame[base + 2],
+            frame[base + 3],
+        ]);
+        let lo = u64::from_le_bytes([
+            frame[base + 8],
+            frame[base + 9],
+            frame[base + 10],
+            frame[base + 11],
+            frame[base + 12],
+            frame[base + 13],
+            frame[base + 14],
+            frame[base + 15],
+        ]);
+        let hi = u64::from_le_bytes([
+            frame[base + 16],
+            frame[base + 17],
+            frame[base + 18],
+            frame[base + 19],
+            frame[base + 20],
+            frame[base + 21],
+            frame[base + 22],
+            frame[base + 23],
+        ]);
+        out.push(decode_wasm_value_wit(tag, lo, hi).ok_or("unknown value tag")?);
+    }
+    Ok(out)
+}
+
+/// Serialise a [`wasmcm_host_api::Value`] list back into the
+/// value-frame layout. Symmetric with [`decode_value_frame_wit`].
+#[cfg(target_arch = "wasm32")]
+fn encode_value_frame_wit(values: &[wasmcm_host_api::Value]) -> alloc::vec::Vec<u8> {
+    let count = values.len();
+    let mut buf = alloc::vec::Vec::with_capacity(4 + count * 24);
+    #[allow(clippy::cast_possible_truncation)]
+    buf.extend_from_slice(&(count as u32).to_le_bytes());
+    for v in values {
+        let (tag, lo, hi) = encode_wasm_value_wit(*v);
+        buf.extend_from_slice(&tag.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes()); // pad
+        buf.extend_from_slice(&lo.to_le_bytes());
+        buf.extend_from_slice(&hi.to_le_bytes());
+    }
+    buf
+}
+
+/// Value-type tags — mirror `crate::host_imports::HOST_VT_*` /
+/// `hosts/rust-cm/src/embedder.rs::VT_*`. Kept as local constants so
+/// this module is self-contained (the `host_imports` block is `#[cfg(target_arch = "wasm32")]`
+/// gated but pulling it in here would drag the whole raw-wire surface
+/// along for what is a one-line-per-tag mapping).
+#[cfg(target_arch = "wasm32")]
+const VT_I32: u32 = 0;
+#[cfg(target_arch = "wasm32")]
+const VT_I64: u32 = 1;
+#[cfg(target_arch = "wasm32")]
+const VT_F32: u32 = 2;
+#[cfg(target_arch = "wasm32")]
+const VT_F64: u32 = 3;
+#[cfg(target_arch = "wasm32")]
+const VT_V128: u32 = 4;
+#[cfg(target_arch = "wasm32")]
+const VT_FUNCREF: u32 = 5;
+#[cfg(target_arch = "wasm32")]
+const VT_EXTERNREF: u32 = 6;
+
+#[cfg(target_arch = "wasm32")]
+fn encode_wasm_value_wit(v: wasmcm_host_api::Value) -> (u32, u64, u64) {
+    match v {
+        #[allow(clippy::cast_sign_loss)]
+        wasmcm_host_api::Value::I32(x) => (VT_I32, u64::from(x as u32), 0),
+        #[allow(clippy::cast_sign_loss)]
+        wasmcm_host_api::Value::I64(x) => (VT_I64, x as u64, 0),
+        wasmcm_host_api::Value::F32(x) => (VT_F32, u64::from(x.to_bits()), 0),
+        wasmcm_host_api::Value::F64(x) => (VT_F64, x.to_bits(), 0),
+        #[allow(clippy::cast_possible_truncation)]
+        wasmcm_host_api::Value::V128(x) => (VT_V128, x as u64, (x >> 64) as u64),
+        wasmcm_host_api::Value::FuncRef(Some(fh)) => (VT_FUNCREF, fh.to_raw(), 0),
+        wasmcm_host_api::Value::FuncRef(None) => (VT_FUNCREF, 0, 0),
+        wasmcm_host_api::Value::ExternRef(Some(id)) => (VT_EXTERNREF, id, 0),
+        wasmcm_host_api::Value::ExternRef(None) => (VT_EXTERNREF, 0, 0),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn decode_wasm_value_wit(tag: u32, lo: u64, hi: u64) -> Option<wasmcm_host_api::Value> {
+    Some(match tag {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        VT_I32 => wasmcm_host_api::Value::I32(lo as u32 as i32),
+        #[allow(clippy::cast_possible_wrap)]
+        VT_I64 => wasmcm_host_api::Value::I64(lo as i64),
+        #[allow(clippy::cast_possible_truncation)]
+        VT_F32 => wasmcm_host_api::Value::F32(f32::from_bits(lo as u32)),
+        VT_F64 => wasmcm_host_api::Value::F64(f64::from_bits(lo)),
+        VT_V128 => wasmcm_host_api::Value::V128((u128::from(hi) << 64) | u128::from(lo)),
+        VT_FUNCREF => {
+            if lo == 0 {
+                wasmcm_host_api::Value::FuncRef(None)
+            } else {
+                wasmcm_host_api::Value::FuncRef(Some(wasmcm_host_api::FuncHandle::from_raw(lo)))
+            }
+        }
+        VT_EXTERNREF => {
+            if lo == 0 {
+                wasmcm_host_api::Value::ExternRef(None)
+            } else {
+                wasmcm_host_api::Value::ExternRef(Some(lo))
+            }
+        }
+        _ => return None,
+    })
+}
+
+/// Map a [`wasmcm_host_api::Error`] onto the WIT
+/// [`Error`] / [`ErrorCode`] pair for the [`Guest::dispatch_host_callback`]
+/// return channel. Engine traps surface as [`ErrorCode::Trap`];
+/// [`wasmcm_host_api::Error::Io`] and everything else surface as
+/// [`ErrorCode::Other`] with the message text preserved verbatim so an
+/// embedder that pattern-matches the raw wire's trap tags can still find
+/// its receipt string.
+#[cfg(target_arch = "wasm32")]
+fn err_of_engine_wit(e: &wasmcm_host_api::Error) -> Error {
+    let (code, message) = match e {
+        wasmcm_host_api::Error::Trap(code) => (
+            ErrorCode::Trap,
+            alloc::format!("engine trap: {code:?}"),
+        ),
+        wasmcm_host_api::Error::InvalidHandle => (
+            ErrorCode::Other,
+            alloc::string::String::from("engine: invalid handle"),
+        ),
+        wasmcm_host_api::Error::Malformed(s)
+        | wasmcm_host_api::Error::Invalid(s)
+        | wasmcm_host_api::Error::Unlinkable(s)
+        | wasmcm_host_api::Error::Uninstantiable(s)
+        | wasmcm_host_api::Error::Compile(s)
+        | wasmcm_host_api::Error::UnsupportedFeature(s)
+        | wasmcm_host_api::Error::Io(s) => (
+            ErrorCode::Other,
+            alloc::format!("engine: {s}"),
+        ),
+    };
+    Error { code, message }
 }
 
 /// Map a [`wasmcm_runtime::RuntimeError`] onto the WIT
