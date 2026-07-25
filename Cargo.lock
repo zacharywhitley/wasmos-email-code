@@ -1510,6 +1510,7 @@ dependencies = [
  "wasmcm-ir",
  "wasmcm-parser",
  "wasmcm-resources",
+ "wasmparser 0.254.0",
 ]
 
 [[package]]

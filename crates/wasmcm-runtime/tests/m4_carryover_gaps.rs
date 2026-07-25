@@ -36,11 +36,11 @@ use wasmcm_host_api::engine::HostEngine;
 use wasmcm_host_api::{FuncType as CoreFuncType, ValType as CoreValType, Value};
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance,
-    ComponentInstantiateArg, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance,
-    CoreInstantiateArg, CoreInstanceIdx, CoreModule, Export, ExternAttribute, ExternName,
-    ExternType, FuncIdx, FuncType, Import, InstanceIdx, InstanceTypeBody, InstanceTypeDecl,
-    PrimValType, SortIdx, SortTag, TypeBound, TypeDef, TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentIdx, ComponentInstance, ComponentInstantiateArg,
+    ComponentTypeExtern, CoreFuncIdx, CoreInlineExport, CoreInstance, CoreInstanceIdx,
+    CoreInstantiateArg, CoreModule, Export, ExternAttribute, ExternName, ExternType, FuncIdx,
+    FuncType, Import, InstanceIdx, InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx,
+    SortTag, TypeBound, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
 
@@ -165,8 +165,7 @@ fn build_inline_exports_component_named(reexport_name: &str) -> Component {
         },
         ty: ExternType::Instance(TypeIdx(0)),
     });
-    c.instances_by_idx
-        .push(ResolvedRef::new(Origin::Import(0)));
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
 
     // Alias the imported instance's `probe` func up to the outer
     // component's func space (alias export instance 0 probe).
@@ -216,14 +215,18 @@ fn build_inline_exports_component_named(reexport_name: &str) -> Component {
 /// ```
 const IMPORTS_CB_MODULE: &[u8] = &[
     // magic + version
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    // Type section: one type `() -> i64`
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, // Type section: one type `() -> i64`
     0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7e,
-    // Import section: env :: cb (type 0)
-    0x02, 0x0b, 0x01, 0x03, b'e', b'n', b'v', 0x02, b'c', b'b', 0x00, 0x00,
+    // Import section: env :: cb (type 0). Length prefix 0x0a = 10
+    // bytes, matching the exact payload (count 0x01 | modlen 0x03 |
+    // "env" | namelen 0x02 | "cb" | kind 0x00 | typeidx 0x00). Task-
+    // 67: the runtime now walks these bytes with wasmparser directly
+    // and strict-validates the section length; the historical 0x0b
+    // prefix was off-by-one and previously masked by engine-delegated
+    // introspection.
+    0x02, 0x0a, 0x01, 0x03, b'e', b'n', b'v', 0x02, b'c', b'b', 0x00, 0x00,
     // Function section: one function of type 0
-    0x03, 0x02, 0x01, 0x00,
-    // Export section: "call" -> func 1
+    0x03, 0x02, 0x01, 0x00, // Export section: "call" -> func 1
     0x07, 0x08, 0x01, 0x04, b'c', b'a', b'l', b'l', 0x00, 0x01,
     // Code section: one body `call 0; end`
     0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,
@@ -263,15 +266,13 @@ fn core_instance_instantiate_with_args_binds_inline_export() {
     };
     component.core_modules.push(module);
     let env_name = component.strings.intern("env");
-    component
-        .core_instances
-        .push(CoreInstance::Instantiate {
-            module: wasmcm_ir::CoreModuleIdx(0),
-            args: Box::from([CoreInstantiateArg {
-                name: env_name,
-                instance: CoreInstanceIdx(0),
-            }]),
-        });
+    component.core_instances.push(CoreInstance::Instantiate {
+        module: wasmcm_ir::CoreModuleIdx(0),
+        args: Box::from([CoreInstantiateArg {
+            name: env_name,
+            instance: CoreInstanceIdx(0),
+        }]),
+    });
     component
         .core_instances_by_idx
         .push(ResolvedRef::new(Origin::Definition(1)));
@@ -283,9 +284,8 @@ fn core_instance_instantiate_with_args_binds_inline_export() {
     engine.register_module(IMPORTS_CB_MODULE.to_vec(), descriptor);
 
     let mut rt = Runtime::new(engine);
-    let dispatch: HostCallbackDispatch = Arc::new(|_func_idx, _args| {
-        Ok(vec![ComponentValue::U64(9999)])
-    });
+    let dispatch: HostCallbackDispatch =
+        Arc::new(|_func_idx, _args| Ok(vec![ComponentValue::U64(9999)]));
     let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
     imports.insert(
         "wasip2:host/probe".into(),
@@ -332,10 +332,7 @@ fn mock_module_descriptor_cb_re_export() -> wasmcm_adapter_mock::module::ModuleD
         )],
         exports: vec![ExportDecl {
             name: "call".into(),
-            spec: ExportSpec::Func(MockFunc {
-                ty: cb_ty,
-                body,
-            }),
+            spec: ExportSpec::Func(MockFunc { ty: cb_ty, body }),
         }],
         start: None,
     }
@@ -407,12 +404,16 @@ fn build_canon_lift_arg_outer_component() -> Component {
         is_async: false,
     });
     outer.types.push(func_ty.clone());
-    outer.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    outer
+        .types_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
 
     // Nested component: one func-typed import, nothing else.
     let mut nested = Component::empty(0);
     nested.types.push(func_ty);
-    nested.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    nested
+        .types_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
     nested.imports.push(Import {
         name: ExternName {
             name: "import-func-now".into(),
@@ -441,16 +442,18 @@ fn build_canon_lift_arg_outer_component() -> Component {
 
     // Component-instance: instantiate the nested with the canon-lifted
     // func as its `import-func-now` arg.
-    outer.component_instances.push(ComponentInstance::Instantiate {
-        component: ComponentIdx(0),
-        args: Box::from([ComponentInstantiateArg {
-            name: ExternName {
-                name: "import-func-now".into(),
-                attrs: Box::from([] as [ExternAttribute; 0]),
-            },
-            target: SortIdx::Func(FuncIdx(0)),
-        }]),
-    });
+    outer
+        .component_instances
+        .push(ComponentInstance::Instantiate {
+            component: ComponentIdx(0),
+            args: Box::from([ComponentInstantiateArg {
+                name: ExternName {
+                    name: "import-func-now".into(),
+                    attrs: Box::from([] as [ExternAttribute; 0]),
+                },
+                target: SortIdx::Func(FuncIdx(0)),
+            }]),
+        });
     outer
         .instances_by_idx
         .push(ResolvedRef::new(Origin::Definition(0)));
@@ -561,10 +564,14 @@ fn build_type_arg_outer_component() -> Component {
 
     // Outer type 0: a plain u64. Serves only as an in-bounds handle
     // the arg-source resolver can pass through.
-    outer.types.push(TypeDef::Defined(
-        wasmcm_ir::DefValType::Prim(PrimValType::U64),
-    ));
-    outer.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+    outer
+        .types
+        .push(TypeDef::Defined(wasmcm_ir::DefValType::Prim(
+            PrimValType::U64,
+        )));
+    outer
+        .types_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
 
     // Nested component: one type-typed import, nothing else.
     let mut nested = Component::empty(0);
@@ -585,16 +592,18 @@ fn build_type_arg_outer_component() -> Component {
 
     // Component-instance: instantiate the nested with the outer's
     // type as the `import-type-pollable` arg.
-    outer.component_instances.push(ComponentInstance::Instantiate {
-        component: ComponentIdx(0),
-        args: Box::from([ComponentInstantiateArg {
-            name: ExternName {
-                name: "import-type-pollable".into(),
-                attrs: Box::from([] as [ExternAttribute; 0]),
-            },
-            target: SortIdx::Type(TypeIdx(0)),
-        }]),
-    });
+    outer
+        .component_instances
+        .push(ComponentInstance::Instantiate {
+            component: ComponentIdx(0),
+            args: Box::from([ComponentInstantiateArg {
+                name: ExternName {
+                    name: "import-type-pollable".into(),
+                    attrs: Box::from([] as [ExternAttribute; 0]),
+                },
+                target: SortIdx::Type(TypeIdx(0)),
+            }]),
+        });
     outer
         .instances_by_idx
         .push(ResolvedRef::new(Origin::Definition(0)));
@@ -657,10 +666,12 @@ fn build_instance_reexport_outer_component() -> Component {
         .push(ResolvedRef::new(Origin::Definition(0)));
 
     // Component-instance: instantiate the nested with no args.
-    outer.component_instances.push(ComponentInstance::Instantiate {
-        component: ComponentIdx(0),
-        args: Box::from([] as [ComponentInstantiateArg; 0]),
-    });
+    outer
+        .component_instances
+        .push(ComponentInstance::Instantiate {
+            component: ComponentIdx(0),
+            args: Box::from([] as [ComponentInstantiateArg; 0]),
+        });
     outer
         .instances_by_idx
         .push(ResolvedRef::new(Origin::Definition(0)));

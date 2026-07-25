@@ -9,6 +9,13 @@ description = "Top-level runtime: instantiation planner, execution driver, dispa
 
 [dependencies]
 thiserror = { workspace = true }
+# Task-67: we walk the raw core-module import section ourselves — via
+# the same wasmparser the component parser uses — so ext-import binding
+# does not depend on the underlying [`wasmcm_host_api::HostEngine`]
+# reporting the module's declared imports (some hosts implement
+# `module_imports` as an under-descriptive stub; the runtime must not
+# silently ship an empty ExternImport slice when that happens).
+wasmparser = { workspace = true }
 wasmcm-ir = { workspace = true }
 wasmcm-canonical = { workspace = true }
 wasmcm-host-api = { workspace = true }
