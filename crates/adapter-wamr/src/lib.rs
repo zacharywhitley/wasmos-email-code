@@ -377,19 +377,20 @@ fn unimplemented_err(msg: &str) -> Error {
     }
 }
 
-// wasmos:runtime/timers stub. Real impl needs a host:wamr sleep binding.
+// wasmos:runtime/timers — delegates to host:wamr/timers, which
+// blocks the calling wasmtime host thread for the requested
+// duration. `wait-for-nanos` and `wait-until-nanos` are declared
+// synchronous at the WIT level; the guest-side async runtime wraps
+// them in an async facade if needed (see wasmos:runtime/timers
+// docstring).
 impl TimersGuest for Component {
-    fn wait_for_nanos(_nanos: u64) -> Result<(), Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/timers: adapter-wamr stub — needs host:wamr sleep binding".into(),
-        })
+    fn wait_for_nanos(nanos: u64) -> Result<(), Error> {
+        bindings::host::wamr::timers::wait_for_nanos(nanos)
+            .map_err(map_host_wamr_err)
     }
-    fn wait_until_nanos(_deadline_monotonic_ns: u64) -> Result<(), Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/timers: adapter-wamr stub — needs host:wamr sleep binding".into(),
-        })
+    fn wait_until_nanos(deadline_monotonic_ns: u64) -> Result<(), Error> {
+        bindings::host::wamr::timers::wait_until_nanos(deadline_monotonic_ns)
+            .map_err(map_host_wamr_err)
     }
 }
 

@@ -18,4 +18,5 @@ world runtime-host {
     import native-symbols;
     import wasi;
     import aot;
+    import timers;
 }
