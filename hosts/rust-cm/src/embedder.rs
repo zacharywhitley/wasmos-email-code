@@ -94,6 +94,37 @@ pub mod bindings {
     });
 }
 
+/// Generated host bindings for `wasmos:host/transport@0.1.0` — the
+/// WIT-canonical shape of the 47 primitives the runtime-guest reaches
+/// through `env.host_*` (Task 45).
+///
+/// # Why a second bindgen
+///
+/// `world embedder` in `embedder.wit` imports only
+/// `embedder-callbacks`; transport is a sibling interface declared in
+/// `transport.wit` (same package). `world transport-only` is the
+/// marker world in `transport.wit` that pins the interface for
+/// standalone Resolve — bindgen against it emits the transport
+/// `Host` trait we need to `add_to_linker` alongside the embedder
+/// bindings. Adding `import transport;` to `world embedder` would
+/// have been cleaner but the ADR-008 guardrail keeps `embedder.wit`
+/// stable in this round.
+#[allow(clippy::pedantic, missing_docs)]
+pub mod transport_bindings {
+    wasmtime::component::bindgen!({
+        world: "transport-only",
+        path: "../../wit/wasmos-host",
+        // Every transport primitive becomes fallible on the host side —
+        // needed because the current Rust-lane binding cannot fulfil
+        // them semantically (they take u32 pointers into the guest's
+        // linear memory, which is not reachable through the CM Host
+        // trait's `StoreContextMut`) and must surface a clean trap.
+        // See the module header §"Transport binding — semantic ceiling".
+        imports: { default: trappable },
+        with: {},
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Public API surface — mirrors Task 31's shape so downstream callers
 // (`hosts/rust-cm/tests/sandwich.rs`, future embedder consumers) see
@@ -208,6 +239,472 @@ impl HasData for HostStateData {
     type Data<'a> = &'a mut HostState;
 }
 
+// ---------------------------------------------------------------------------
+// Transport binding — semantic ceiling.
+//
+// Task 45 wires the componentized runtime-guest's `env.host_*` block
+// through `env_adapter.wat`'s pass-through into
+// `wasmos:host/transport@0.1.0`. The componentized blob therefore
+// imports the transport interface at the CM level, and this host must
+// bind every function on its linker or the wasmtime component instance
+// fails to link.
+//
+// # Why every method traps
+//
+// The 47 transport primitives take u32 pointer arguments (`bytes-ptr`,
+// `imports-frame-ptr`, `out-err-ptr`, ...) into the runtime-guest's
+// linear memory. `wasmtime::component::LinkerInstance::func_wrap`
+// hands the host a `StoreContextMut<'_, T>` and typed CM-level values
+// — no `Caller<'_, T>`, no way to reach the underlying core module's
+// memory export. Since transport.wit uses primitive-only signatures,
+// the CM canonical ABI does not copy buffers across the boundary; the
+// host receives raw u32 pointer values it cannot dereference.
+//
+// Two follow-ons unblock a real body:
+//   (a) Reshape transport.wit to `list<u8>` buffer args so the CM
+//       canonical ABI handles the memory copy on the guest side (and
+//       env_adapter grows a small marshaling shim). Blocked on the
+//       guardrail against touching transport.wit this round.
+//   (b) Plumb the componentized instance's inner core memory into
+//       `HostState` at instantiation time so the trap bodies below can
+//       read/write it. Blocked on wasmtime's component API not exposing
+//       the inner core `Instance::get_memory` on
+//       `wasmtime::component::Instance`.
+//
+// Until one lands, every transport primitive returns a wasmtime trap
+// tagged `TASK45_TRANSPORT_STUB` so the sandwich test can pin the
+// receipt without silently reporting success.
+//
+// The rest of the componentized pipeline — `EmbedderRuntime::start`,
+// `register_host_provider`, `runtime-instance.instantiate` reaching
+// `HostEngineWasm::compile` — links cleanly. The trap fires exactly at
+// the boundary the raw-extern host would have satisfied, which is the
+// correct fault surface for a "pass-through wired, semantics deferred"
+// state.
+impl transport_bindings::wasmos::host::transport::Host for HostState {
+    fn host_engine_capabilities(&mut self) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-engine-capabilities"))
+    }
+
+    fn host_compile(
+        &mut self,
+        _bytes_ptr: u32,
+        _bytes_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-compile"))
+    }
+
+    fn host_instantiate(
+        &mut self,
+        _module_handle: u64,
+        _imports_frame_ptr: u32,
+        _imports_frame_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-instantiate"))
+    }
+
+    fn host_instantiate_with_imports(
+        &mut self,
+        _module_handle: u64,
+        _imports_frame_ptr: u32,
+        _imports_frame_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-instantiate-with-imports"))
+    }
+
+    fn host_instance_export_func(
+        &mut self,
+        _instance_handle: u64,
+        _name_ptr: u32,
+        _name_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-instance-export-func"))
+    }
+
+    fn host_instance_export_memory(
+        &mut self,
+        _instance_handle: u64,
+        _name_ptr: u32,
+        _name_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-instance-export-memory"))
+    }
+
+    fn host_instance_export_table(
+        &mut self,
+        _instance_handle: u64,
+        _name_ptr: u32,
+        _name_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-instance-export-table"))
+    }
+
+    fn host_instance_export_global(
+        &mut self,
+        _instance_handle: u64,
+        _name_ptr: u32,
+        _name_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-instance-export-global"))
+    }
+
+    fn host_func_type_of(
+        &mut self,
+        _func_handle: u64,
+        _out_ptr: u32,
+        _out_cap: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-func-type-of"))
+    }
+
+    fn host_func_type_size(&mut self, _func_handle: u64) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-func-type-size"))
+    }
+
+    fn host_call(
+        &mut self,
+        _func_handle: u64,
+        _args_frame_ptr: u32,
+        _args_frame_len: u32,
+        _out_result_ptr_ptr: u32,
+        _out_result_len_ptr: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-call"))
+    }
+
+    fn host_create_host_func(
+        &mut self,
+        _callback_id: u64,
+        _ty_ptr: u32,
+        _ty_len: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-create-host-func"))
+    }
+
+    fn host_memory_type_of(&mut self, _memory_handle: u64, _out_ptr: u32) -> wasmtime::Result<()> {
+        Err(transport_stub_trap("host-memory-type-of"))
+    }
+
+    fn host_memory_size_pages(&mut self, _memory_handle: u64) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-memory-size-pages"))
+    }
+
+    fn host_memory_grow(
+        &mut self,
+        _memory_handle: u64,
+        _delta_pages: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-memory-grow"))
+    }
+
+    fn host_memory_read(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _length: u64,
+        _dest_ptr: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-read"))
+    }
+
+    fn host_memory_write(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _src_ptr: u32,
+        _length: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write"))
+    }
+
+    fn host_memory_read_u8(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-read-u8"))
+    }
+
+    fn host_memory_read_u16(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-read-u16"))
+    }
+
+    fn host_memory_read_u32(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-read-u32"))
+    }
+
+    fn host_memory_read_u64(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-memory-read-u64"))
+    }
+
+    fn host_memory_read_f32(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<f32> {
+        Err(transport_stub_trap("host-memory-read-f32"))
+    }
+
+    fn host_memory_read_f64(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<f64> {
+        Err(transport_stub_trap("host-memory-read-f64"))
+    }
+
+    fn host_memory_write_u8(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _v: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write-u8"))
+    }
+
+    fn host_memory_write_u16(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _v: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write-u16"))
+    }
+
+    fn host_memory_write_u32(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _v: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write-u32"))
+    }
+
+    fn host_memory_write_u64(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _v: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write-u64"))
+    }
+
+    fn host_memory_write_f32(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _v: f32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write-f32"))
+    }
+
+    fn host_memory_write_f64(
+        &mut self,
+        _memory_handle: u64,
+        _offset: u64,
+        _v: f64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-memory-write-f64"))
+    }
+
+    fn host_table_type_of(&mut self, _table_handle: u64, _out_ptr: u32) -> wasmtime::Result<()> {
+        Err(transport_stub_trap("host-table-type-of"))
+    }
+
+    fn host_table_size(&mut self, _table_handle: u64) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-table-size"))
+    }
+
+    fn host_table_grow(
+        &mut self,
+        _table_handle: u64,
+        _delta: u32,
+        _init_tag: u32,
+        _init_payload_lo: u64,
+        _init_payload_hi: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-table-grow"))
+    }
+
+    fn host_table_get(
+        &mut self,
+        _table_handle: u64,
+        _index: u32,
+        _out_val_ptr: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-table-get"))
+    }
+
+    fn host_table_set(
+        &mut self,
+        _table_handle: u64,
+        _index: u32,
+        _val_tag: u32,
+        _val_payload_lo: u64,
+        _val_payload_hi: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-table-set"))
+    }
+
+    fn host_global_type_of(&mut self, _global_handle: u64) -> wasmtime::Result<u64> {
+        Err(transport_stub_trap("host-global-type-of"))
+    }
+
+    fn host_global_get(&mut self, _global_handle: u64, _out_val_ptr: u32) -> wasmtime::Result<()> {
+        Err(transport_stub_trap("host-global-get"))
+    }
+
+    fn host_global_set(
+        &mut self,
+        _global_handle: u64,
+        _val_tag: u32,
+        _val_payload_lo: u64,
+        _val_payload_hi: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-global-set"))
+    }
+
+    fn host_release_module(
+        &mut self,
+        _module_handle: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-release-module"))
+    }
+
+    fn host_release_instance(
+        &mut self,
+        _instance_handle: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-release-instance"))
+    }
+
+    fn host_release_func(
+        &mut self,
+        _func_handle: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-release-func"))
+    }
+
+    fn host_release_memory(
+        &mut self,
+        _memory_handle: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-release-memory"))
+    }
+
+    fn host_release_table(
+        &mut self,
+        _table_handle: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-release-table"))
+    }
+
+    fn host_release_global(
+        &mut self,
+        _global_handle: u64,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-release-global"))
+    }
+
+    fn host_module_imports_count(&mut self, _module_handle: u64) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-module-imports-count"))
+    }
+
+    fn host_module_exports_count(&mut self, _module_handle: u64) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-module-exports-count"))
+    }
+
+    fn host_module_import_at(
+        &mut self,
+        _module_handle: u64,
+        _index: u32,
+        _out_ptr: u32,
+        _out_cap: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-module-import-at"))
+    }
+
+    fn host_module_export_at(
+        &mut self,
+        _module_handle: u64,
+        _index: u32,
+        _out_ptr: u32,
+        _out_cap: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("host-module-export-at"))
+    }
+
+    fn wasmcm_host_call(
+        &mut self,
+        _provider_handle: u32,
+        _func_idx: u32,
+        _args_frame_ptr: u32,
+        _args_frame_len: u32,
+        _out_results_ptr: u32,
+        _out_results_len_ptr: u32,
+        _out_err_ptr: u32,
+    ) -> wasmtime::Result<u32> {
+        Err(transport_stub_trap("wasmcm-host-call"))
+    }
+}
+
+/// Sentinel string embedded in every transport-stub trap so the
+/// sandwich test can pin the receipt. Present verbatim in the
+/// wasmtime `Error` message chain.
+pub const TRANSPORT_STUB_TAG: &str = "TASK45_TRANSPORT_STUB";
+
+fn transport_stub_trap(primitive: &str) -> wasmtime::Error {
+    wasmtime::Error::msg(format!(
+        "{TRANSPORT_STUB_TAG} {primitive}: wasmos:host/transport primitive not implementable via CM host trait — takes u32 pointers into guest linear memory; wasmtime component-linker exposes neither Caller nor the inner core Instance's memory. See hosts/rust-cm/src/embedder.rs §\"Transport binding — semantic ceiling\"."
+    ))
+}
+
 impl bindings::wasmos::host::embedder_callbacks::Host for HostState {
     fn host_call(
         &mut self,
@@ -260,6 +757,17 @@ pub fn wasmos_start(
         |s| s,
     )
     .map_err(|e| other_err(format!("add embedder-callbacks to linker: {e}")))?;
+    // Task 45: componentized runtime-guest additionally imports
+    // `wasmos:host/transport@0.1.0` after env_adapter.wat's pass-through
+    // rewiring. Bind the transport interface on the same linker so
+    // wasmtime resolves every import at Component::instantiate. Every
+    // method traps (`TASK45_TRANSPORT_STUB`); see the trait impl below
+    // §"Transport binding — semantic ceiling".
+    transport_bindings::wasmos::host::transport::add_to_linker::<_, HostStateData>(
+        &mut linker,
+        |s| s,
+    )
+    .map_err(|e| other_err(format!("add wasmos:host/transport to linker: {e}")))?;
     let mut store = Store::new(&engine, HostState::new(callbacks));
     let embedder = bindings::Embedder::instantiate(&mut store, &component, &linker)
         .map_err(|e| other_err(format!("instantiate componentized runtime-guest: {e}")))?;
@@ -353,7 +861,7 @@ impl EmbedderRuntime {
             .wasmos_host_embedder_api()
             .runtime_instance()
             .call_instantiate(&mut self.store, component_bytes, &wit_imports)
-            .map_err(|e| other_err(format!("runtime-instance.instantiate host call: {e}")))?
+            .map_err(|e| other_err(format!("runtime-instance.instantiate host call: {e:#}")))?
             .map_err(map_guest_err)?;
         Ok(RuntimeInstance { resource })
     }

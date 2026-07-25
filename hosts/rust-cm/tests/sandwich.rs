@@ -277,12 +277,29 @@ fn sandwich_sketch() {
             );
         }
         Err(e) if e.code == ErrorCode::Other && e.message.contains("TODO(ADR-008 follow-on)") => {
-            // Expected stub failure — Task 36's `wit_bindings.rs`
-            // wires only `host-provider.new`. Pin the receipt so a
-            // future landing that removes the stub without wiring the
-            // method surfaces immediately.
+            // Task 36 §Deferred receipt — retired 2026-07-24 when
+            // `wit_bindings.rs` grew real bodies for all four
+            // `runtime-instance` methods. Kept here as a fallback arm
+            // in case a future refactor accidentally reintroduces the
+            // stub message; the current wire path skips past it.
             eprintln!(
                 "WASMCM_SANDWICH_STUB=runtime-instance.instantiate stubbed — {msg}",
+                msg = e.message
+            );
+        }
+        Err(e) if e.message.contains(wasmcm_cm_host::embedder::TRANSPORT_STUB_TAG) => {
+            // Task 45 receipt — the componentized runtime-guest now
+            // routes `env.host_*` through `wasmos:host/transport@0.1.0`
+            // (env_adapter.wat pass-through, Task 45); the Rust-lane
+            // Host trait for transport traps because the primitives
+            // take u32 pointers into guest linear memory and wasmtime's
+            // component-linker exposes neither `Caller` nor the inner
+            // core `Instance::get_memory`. See
+            // `hosts/rust-cm/src/embedder.rs` §"Transport binding —
+            // semantic ceiling" for the two follow-on paths that
+            // unblock a real body.
+            eprintln!(
+                "WASMCM_SANDWICH_STUB=wasmos:host/transport primitive trapped — {msg}",
                 msg = e.message
             );
         }

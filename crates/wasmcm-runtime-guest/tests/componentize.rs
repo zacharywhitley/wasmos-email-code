@@ -31,6 +31,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const ADAPTER_WAT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/adapters/env_adapter.wat");
+const TRANSPORT_WIT_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../wit/wasmos-host");
+const TRANSPORT_WORLD: &str = "transport-only";
 
 fn wasm_tools_available() -> bool {
     Command::new("wasm-tools")
@@ -95,14 +97,36 @@ fn sha256_of(path: &Path) -> String {
 }
 
 fn build_adapter(out: &Path) {
+    // Task 45: two-step build. First parse the wat → core wasm, then
+    // embed the transport-only WIT world so `wasm-tools component new`
+    // can resolve the `wasmos:host/transport@0.1.0` imports the wat
+    // references. Prior to Task 45 the adapter's exports were
+    // `unreachable` stubs and no WIT metadata was needed.
+    let raw = out.with_extension("raw.wasm");
     let status = Command::new("wasm-tools")
         .arg("parse")
         .arg(ADAPTER_WAT)
         .arg("-o")
-        .arg(out)
+        .arg(&raw)
         .status()
         .expect("wasm-tools parse adapter");
     assert!(status.success(), "wasm-tools parse failed for adapter");
+
+    let embed_status = Command::new("wasm-tools")
+        .arg("component")
+        .arg("embed")
+        .arg(TRANSPORT_WIT_DIR)
+        .arg("--world")
+        .arg(TRANSPORT_WORLD)
+        .arg(&raw)
+        .arg("-o")
+        .arg(out)
+        .status()
+        .expect("wasm-tools component embed adapter");
+    assert!(
+        embed_status.success(),
+        "wasm-tools component embed failed for adapter"
+    );
 
     let validate = Command::new("wasm-tools")
         .arg("validate")
@@ -185,6 +209,18 @@ fn component_new_completes_on_runtime_guest() {
     assert!(
         wit.contains("resource runtime-instance"),
         "expected runtime-instance resource in component WIT, got:\n{wit}"
+    );
+    // Task 45: env_adapter now pass-throughs env.host_* to
+    // wasmos:host/transport@0.1.0. The componentized surface must carry
+    // the transport interface as a component-level import so any
+    // embedder can implement it.
+    assert!(
+        wit.contains("interface transport"),
+        "expected wasmos:host/transport interface in component WIT, got:\n{wit}"
+    );
+    assert!(
+        wit.contains("import wasmos:host/transport"),
+        "expected component to import wasmos:host/transport, got:\n{wit}"
     );
 }
 

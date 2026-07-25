@@ -1,4 +1,4 @@
-;; env_adapter.wat — ADR-008 §Deferred follow-on
+;; env_adapter.wat — ADR-008 §Deferred follow-on (Task 45)
 ;;
 ;; Hand-written wasm core module fed to `wasm-tools component new` via
 ;; `--adapt env=env_adapter.wasm` to satisfy the raw `env.host_*` (and
@@ -8,170 +8,427 @@
 ;; JVM (Endive), Rust (wasmtime), and Node (wit-js-bindgen) lanes
 ;; consume via the `wasmos:host/embedder-api@0.1.0` WIT surface.
 ;;
-;; # What each function does
+;; # What each function does — Task 45 update
 ;;
-;; Every export is a trap (`unreachable`). The componentized blob's
-;; WIT surface is currently the ADR-008 scaffold (Task 36) whose
-;; resource methods are all TODO stubs except
-;; `host-provider.constructor` — and that constructor's body reaches
-;; `RuntimeState::register_host_provider`, which does not call any
-;; `env.host_*` primitive. So no reachable code path from the
-;; componentized surface fires the adapter's traps, and componentized
-;; consumers can drive the current scaffold end-to-end.
-;;
-;; A future round replaces these traps with `wasmos:host/transport`
-;; imports (per `wit/wasmos-host/transport.wit`) so the componentized
-;; blob's WIT surface grows a real host-implemented transport interface
-;; and the raw `env.host_*` block in `host_imports.rs` can be retired.
-;; See ADR-008 §Deferred bullet "Whether embedder-callbacks.host-call
-;; supersedes env.wasmcm_host_call in the componentized blob."
+;; Every export is now a **pass-through** to `wasmos:host/transport@0.1.0`
+;; (per `wit/wasmos-host/transport.wit`, the WIT-canonical expression of
+;; the runtime-guest's raw C-ABI primitive surface). Task 37 shipped
+;; these as `unreachable` stubs; Task 45 wires the WIT interface as
+;; component-level imports so any embedder (wasmtime on Rust, Endive on
+;; JVM, wit-js-bindgen on Node) implements the transport surface once
+;; and the componentized runtime-guest can execute end-to-end.
 ;;
 ;; # Signatures
 ;;
 ;; Exact signatures match the extern "C" block in
-;; `crates/wasmcm-runtime-guest/src/host_imports.rs`. LTO stripping
-;; on the release-profile guest blob currently keeps only 12 of the 47
-;; declared imports actually reachable; the adapter exports all 47
-;; anyway so a future guest-code change that lights up a previously
-;; dead extern does not silently break `wasm-tools component new`.
+;; `crates/wasmcm-runtime-guest/src/host_imports.rs` AND
+;; `wit/wasmos-host/transport.wit`. WIT names use kebab-case
+;; (`host-compile`); the wasm-level import string keeps that shape
+;; because wit-component canonicalizes WIT names verbatim into the
+;; core-wasm import name. The `env.host_*` exports use snake_case to
+;; match the raw extern block on the guest side.
+;;
+;; # Semantic ceiling
+;;
+;; The transport primitives take u32 pointers into the guest's linear
+;; memory. Because transport.wit uses primitive-only signatures (no
+;; `list<u8>` marshaling), the CM canonical ABI does not automatically
+;; copy buffers across the boundary — the host implementing
+;; `wasmos:host/transport` receives raw u32 pointer values with no
+;; direct route to guest memory through the CM Host trait. A follow-on
+;; that reshapes transport.wit to `list<u8>` buffers (or plumbs the
+;; guest's core memory through StoreContextMut) is needed to close
+;; the loop; see the accompanying host binding in
+;; `hosts/rust-cm/src/embedder.rs` for the current stub bodies.
 ;;
 ;; # Determinism
 ;;
 ;; No data section, no memories, no globals, no start function — just
-;; type-and-function declarations. `wasm-tools parse env_adapter.wat`
-;; is byte-for-byte deterministic across runs.
+;; type-and-function declarations plus trivial local-forwarding bodies.
+;; `wasm-tools parse env_adapter.wat` is byte-for-byte deterministic
+;; across runs.
 
 (module
   ;; -----------------------------------------------------------------
-  ;; Capabilities.
+  ;; Imports — one row per WIT `host-*` primitive.
   ;; -----------------------------------------------------------------
-  (func (export "host_engine_capabilities") (result i64) unreachable)
+
+  (import "wasmos:host/transport@0.1.0" "host-engine-capabilities"
+    (func $ext_host_engine_capabilities (result i64)))
+
+  (import "wasmos:host/transport@0.1.0" "host-compile"
+    (func $ext_host_compile (param i32 i32 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-instantiate"
+    (func $ext_host_instantiate (param i64 i32 i32 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-instantiate-with-imports"
+    (func $ext_host_instantiate_with_imports (param i64 i32 i32 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-instance-export-func"
+    (func $ext_host_instance_export_func (param i64 i32 i32 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-instance-export-memory"
+    (func $ext_host_instance_export_memory (param i64 i32 i32 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-instance-export-table"
+    (func $ext_host_instance_export_table (param i64 i32 i32 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-instance-export-global"
+    (func $ext_host_instance_export_global (param i64 i32 i32 i32) (result i64)))
+
+  (import "wasmos:host/transport@0.1.0" "host-func-type-of"
+    (func $ext_host_func_type_of (param i64 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-func-type-size"
+    (func $ext_host_func_type_size (param i64) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-call"
+    (func $ext_host_call (param i64 i32 i32 i32 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-create-host-func"
+    (func $ext_host_create_host_func (param i64 i32 i32 i32) (result i64)))
+
+  (import "wasmos:host/transport@0.1.0" "host-memory-type-of"
+    (func $ext_host_memory_type_of (param i64 i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-size-pages"
+    (func $ext_host_memory_size_pages (param i64) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-grow"
+    (func $ext_host_memory_grow (param i64 i64 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-read"
+    (func $ext_host_memory_read (param i64 i64 i64 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-write"
+    (func $ext_host_memory_write (param i64 i64 i32 i64 i32) (result i32)))
+
+  (import "wasmos:host/transport@0.1.0" "host-memory-read-u8"
+    (func $ext_host_memory_read_u8 (param i64 i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-read-u16"
+    (func $ext_host_memory_read_u16 (param i64 i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-read-u32"
+    (func $ext_host_memory_read_u32 (param i64 i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-read-u64"
+    (func $ext_host_memory_read_u64 (param i64 i64 i32) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-read-f32"
+    (func $ext_host_memory_read_f32 (param i64 i64 i32) (result f32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-read-f64"
+    (func $ext_host_memory_read_f64 (param i64 i64 i32) (result f64)))
+
+  (import "wasmos:host/transport@0.1.0" "host-memory-write-u8"
+    (func $ext_host_memory_write_u8 (param i64 i64 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-write-u16"
+    (func $ext_host_memory_write_u16 (param i64 i64 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-write-u32"
+    (func $ext_host_memory_write_u32 (param i64 i64 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-write-u64"
+    (func $ext_host_memory_write_u64 (param i64 i64 i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-write-f32"
+    (func $ext_host_memory_write_f32 (param i64 i64 f32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-memory-write-f64"
+    (func $ext_host_memory_write_f64 (param i64 i64 f64 i32) (result i32)))
+
+  (import "wasmos:host/transport@0.1.0" "host-table-type-of"
+    (func $ext_host_table_type_of (param i64 i32)))
+  (import "wasmos:host/transport@0.1.0" "host-table-size"
+    (func $ext_host_table_size (param i64) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-table-grow"
+    (func $ext_host_table_grow (param i64 i32 i32 i64 i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-table-get"
+    (func $ext_host_table_get (param i64 i32 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-table-set"
+    (func $ext_host_table_set (param i64 i32 i32 i64 i64 i32) (result i32)))
+
+  (import "wasmos:host/transport@0.1.0" "host-global-type-of"
+    (func $ext_host_global_type_of (param i64) (result i64)))
+  (import "wasmos:host/transport@0.1.0" "host-global-get"
+    (func $ext_host_global_get (param i64 i32)))
+  (import "wasmos:host/transport@0.1.0" "host-global-set"
+    (func $ext_host_global_set (param i64 i32 i64 i64 i32) (result i32)))
+
+  (import "wasmos:host/transport@0.1.0" "host-release-module"
+    (func $ext_host_release_module (param i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-release-instance"
+    (func $ext_host_release_instance (param i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-release-func"
+    (func $ext_host_release_func (param i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-release-memory"
+    (func $ext_host_release_memory (param i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-release-table"
+    (func $ext_host_release_table (param i64 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-release-global"
+    (func $ext_host_release_global (param i64 i32) (result i32)))
+
+  (import "wasmos:host/transport@0.1.0" "host-module-imports-count"
+    (func $ext_host_module_imports_count (param i64) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-module-exports-count"
+    (func $ext_host_module_exports_count (param i64) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-module-import-at"
+    (func $ext_host_module_import_at (param i64 i32 i32 i32) (result i32)))
+  (import "wasmos:host/transport@0.1.0" "host-module-export-at"
+    (func $ext_host_module_export_at (param i64 i32 i32 i32) (result i32)))
+
+  (import "wasmos:host/transport@0.1.0" "wasmcm-host-call"
+    (func $ext_wasmcm_host_call (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
 
   ;; -----------------------------------------------------------------
-  ;; Modules / instances.
+  ;; Exports — one row per raw `env.host_*` name the runtime-guest
+  ;; declares in `host_imports.rs`. Each body forwards its parameters
+  ;; verbatim to the matching WIT import above.
   ;; -----------------------------------------------------------------
-  (func (export "host_compile")
-        (param i32 i32 i32) (result i64) unreachable)
-  (func (export "host_instantiate")
-        (param i64 i32 i32 i32) (result i64) unreachable)
-  (func (export "host_instantiate_with_imports")
-        (param i64 i32 i32 i32) (result i64) unreachable)
-  (func (export "host_instance_export_func")
-        (param i64 i32 i32 i32) (result i64) unreachable)
-  (func (export "host_instance_export_memory")
-        (param i64 i32 i32 i32) (result i64) unreachable)
-  (func (export "host_instance_export_table")
-        (param i64 i32 i32 i32) (result i64) unreachable)
-  (func (export "host_instance_export_global")
-        (param i64 i32 i32 i32) (result i64) unreachable)
 
-  ;; -----------------------------------------------------------------
-  ;; Functions.
-  ;; -----------------------------------------------------------------
-  (func (export "host_func_type_of")
-        (param i64 i32 i32) (result i32) unreachable)
-  (func (export "host_func_type_size")
-        (param i64) (result i32) unreachable)
-  (func (export "host_call")
-        (param i64 i32 i32 i32 i32 i32) (result i32) unreachable)
-  (func (export "host_create_host_func")
-        (param i64 i32 i32 i32) (result i64) unreachable)
+  (func (export "host_engine_capabilities") (result i64)
+    call $ext_host_engine_capabilities)
 
-  ;; -----------------------------------------------------------------
-  ;; Memory.
-  ;; -----------------------------------------------------------------
-  (func (export "host_memory_type_of")
-        (param i64 i32) unreachable)
-  (func (export "host_memory_size_pages")
-        (param i64) (result i64) unreachable)
-  (func (export "host_memory_grow")
-        (param i64 i64 i32) (result i64) unreachable)
-  (func (export "host_memory_read")
-        (param i64 i64 i64 i32 i32) (result i32) unreachable)
-  (func (export "host_memory_write")
-        (param i64 i64 i32 i64 i32) (result i32) unreachable)
+  (func (export "host_compile") (param i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_compile)
+  (func (export "host_instantiate") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_instantiate)
+  (func (export "host_instantiate_with_imports") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_instantiate_with_imports)
+  (func (export "host_instance_export_func") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_instance_export_func)
+  (func (export "host_instance_export_memory") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_instance_export_memory)
+  (func (export "host_instance_export_table") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_instance_export_table)
+  (func (export "host_instance_export_global") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_instance_export_global)
 
-  (func (export "host_memory_read_u8")
-        (param i64 i64 i32) (result i32) unreachable)
-  (func (export "host_memory_read_u16")
-        (param i64 i64 i32) (result i32) unreachable)
-  (func (export "host_memory_read_u32")
-        (param i64 i64 i32) (result i32) unreachable)
-  (func (export "host_memory_read_u64")
-        (param i64 i64 i32) (result i64) unreachable)
-  (func (export "host_memory_read_f32")
-        (param i64 i64 i32) (result f32) unreachable)
-  (func (export "host_memory_read_f64")
-        (param i64 i64 i32) (result f64) unreachable)
+  (func (export "host_func_type_of") (param i64 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_func_type_of)
+  (func (export "host_func_type_size") (param i64) (result i32)
+    local.get 0
+    call $ext_host_func_type_size)
+  (func (export "host_call") (param i64 i32 i32 i32 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    local.get 5
+    call $ext_host_call)
+  (func (export "host_create_host_func") (param i64 i32 i32 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_create_host_func)
 
-  (func (export "host_memory_write_u8")
-        (param i64 i64 i32 i32) (result i32) unreachable)
-  (func (export "host_memory_write_u16")
-        (param i64 i64 i32 i32) (result i32) unreachable)
-  (func (export "host_memory_write_u32")
-        (param i64 i64 i32 i32) (result i32) unreachable)
-  (func (export "host_memory_write_u64")
-        (param i64 i64 i64 i32) (result i32) unreachable)
-  (func (export "host_memory_write_f32")
-        (param i64 i64 f32 i32) (result i32) unreachable)
-  (func (export "host_memory_write_f64")
-        (param i64 i64 f64 i32) (result i32) unreachable)
+  (func (export "host_memory_type_of") (param i64 i32)
+    local.get 0
+    local.get 1
+    call $ext_host_memory_type_of)
+  (func (export "host_memory_size_pages") (param i64) (result i64)
+    local.get 0
+    call $ext_host_memory_size_pages)
+  (func (export "host_memory_grow") (param i64 i64 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_grow)
+  (func (export "host_memory_read") (param i64 i64 i64 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    call $ext_host_memory_read)
+  (func (export "host_memory_write") (param i64 i64 i32 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    call $ext_host_memory_write)
 
-  ;; -----------------------------------------------------------------
-  ;; Tables.
-  ;; -----------------------------------------------------------------
-  (func (export "host_table_type_of")
-        (param i64 i32) unreachable)
-  (func (export "host_table_size")
-        (param i64) (result i32) unreachable)
-  (func (export "host_table_grow")
-        (param i64 i32 i32 i64 i64 i32) (result i32) unreachable)
-  (func (export "host_table_get")
-        (param i64 i32 i32 i32) (result i32) unreachable)
-  (func (export "host_table_set")
-        (param i64 i32 i32 i64 i64 i32) (result i32) unreachable)
+  (func (export "host_memory_read_u8") (param i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_read_u8)
+  (func (export "host_memory_read_u16") (param i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_read_u16)
+  (func (export "host_memory_read_u32") (param i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_read_u32)
+  (func (export "host_memory_read_u64") (param i64 i64 i32) (result i64)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_read_u64)
+  (func (export "host_memory_read_f32") (param i64 i64 i32) (result f32)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_read_f32)
+  (func (export "host_memory_read_f64") (param i64 i64 i32) (result f64)
+    local.get 0
+    local.get 1
+    local.get 2
+    call $ext_host_memory_read_f64)
 
-  ;; -----------------------------------------------------------------
-  ;; Globals.
-  ;; -----------------------------------------------------------------
-  (func (export "host_global_type_of")
-        (param i64) (result i64) unreachable)
-  (func (export "host_global_get")
-        (param i64 i32) unreachable)
-  (func (export "host_global_set")
-        (param i64 i32 i64 i64 i32) (result i32) unreachable)
+  (func (export "host_memory_write_u8") (param i64 i64 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_memory_write_u8)
+  (func (export "host_memory_write_u16") (param i64 i64 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_memory_write_u16)
+  (func (export "host_memory_write_u32") (param i64 i64 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_memory_write_u32)
+  (func (export "host_memory_write_u64") (param i64 i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_memory_write_u64)
+  (func (export "host_memory_write_f32") (param i64 i64 f32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_memory_write_f32)
+  (func (export "host_memory_write_f64") (param i64 i64 f64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_memory_write_f64)
 
-  ;; -----------------------------------------------------------------
-  ;; Resource release.
-  ;; -----------------------------------------------------------------
-  (func (export "host_release_module")
-        (param i64 i32) (result i32) unreachable)
-  (func (export "host_release_instance")
-        (param i64 i32) (result i32) unreachable)
-  (func (export "host_release_func")
-        (param i64 i32) (result i32) unreachable)
-  (func (export "host_release_memory")
-        (param i64 i32) (result i32) unreachable)
-  (func (export "host_release_table")
-        (param i64 i32) (result i32) unreachable)
-  (func (export "host_release_global")
-        (param i64 i32) (result i32) unreachable)
+  (func (export "host_table_type_of") (param i64 i32)
+    local.get 0
+    local.get 1
+    call $ext_host_table_type_of)
+  (func (export "host_table_size") (param i64) (result i32)
+    local.get 0
+    call $ext_host_table_size)
+  (func (export "host_table_grow") (param i64 i32 i32 i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    local.get 5
+    call $ext_host_table_grow)
+  (func (export "host_table_get") (param i64 i32 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_table_get)
+  (func (export "host_table_set") (param i64 i32 i32 i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    local.get 5
+    call $ext_host_table_set)
 
-  ;; -----------------------------------------------------------------
-  ;; Module introspection.
-  ;; -----------------------------------------------------------------
-  (func (export "host_module_imports_count")
-        (param i64) (result i32) unreachable)
-  (func (export "host_module_exports_count")
-        (param i64) (result i32) unreachable)
-  (func (export "host_module_import_at")
-        (param i64 i32 i32 i32) (result i32) unreachable)
-  (func (export "host_module_export_at")
-        (param i64 i32 i32 i32) (result i32) unreachable)
+  (func (export "host_global_type_of") (param i64) (result i64)
+    local.get 0
+    call $ext_host_global_type_of)
+  (func (export "host_global_get") (param i64 i32)
+    local.get 0
+    local.get 1
+    call $ext_host_global_get)
+  (func (export "host_global_set") (param i64 i32 i64 i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    call $ext_host_global_set)
+
+  (func (export "host_release_module") (param i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    call $ext_host_release_module)
+  (func (export "host_release_instance") (param i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    call $ext_host_release_instance)
+  (func (export "host_release_func") (param i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    call $ext_host_release_func)
+  (func (export "host_release_memory") (param i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    call $ext_host_release_memory)
+  (func (export "host_release_table") (param i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    call $ext_host_release_table)
+  (func (export "host_release_global") (param i64 i32) (result i32)
+    local.get 0
+    local.get 1
+    call $ext_host_release_global)
+
+  (func (export "host_module_imports_count") (param i64) (result i32)
+    local.get 0
+    call $ext_host_module_imports_count)
+  (func (export "host_module_exports_count") (param i64) (result i32)
+    local.get 0
+    call $ext_host_module_exports_count)
+  (func (export "host_module_import_at") (param i64 i32 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_module_import_at)
+  (func (export "host_module_export_at") (param i64 i32 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    call $ext_host_module_export_at)
 
   ;; -----------------------------------------------------------------
   ;; Wall 2: host-provider callback dispatch (inverse direction).
   ;; -----------------------------------------------------------------
   (func (export "wasmcm_host_call")
-        (param i32 i32 i32 i32 i32 i32 i32) (result i32) unreachable)
+        (param i32 i32 i32 i32 i32 i32 i32) (result i32)
+    local.get 0
+    local.get 1
+    local.get 2
+    local.get 3
+    local.get 4
+    local.get 5
+    local.get 6
+    call $ext_wasmcm_host_call)
 )
