@@ -244,7 +244,100 @@ impl AdmissionController {
             .call_admit(&mut store, &request)?;
         Ok(decision)
     }
+
+    /// Workload-instantiation convenience — the shape most embedders
+    /// want. Runs [`Self::admit`] and enforces the executor
+    /// obligations from `wasmos:admission/control.wit`
+    /// § Executor obligations §§ 1–2:
+    ///
+    /// - Cap subsetting (§1): the returned caps SHALL be a subset of
+    ///   `requested_caps`. Anything the controller returned that
+    ///   isn't in `requested_caps` is dropped.
+    /// - Outer bound (§2): the returned caps SHALL also be a subset
+    ///   of `outer_bound` (what the OUTER host granted THIS
+    ///   embedder). Anything not in `outer_bound` is dropped.
+    ///
+    /// Returns `Ok(caps)` when admission allowed and the intersection
+    /// is non-empty, or the raw `Ok(caps)` when the intersection is
+    /// empty (the workload gets zero caps — semantically a valid
+    /// outcome for a restrictive policy). Returns `Err(AdmissionRefused)`
+    /// on Deny with the reason preserved.
+    ///
+    /// # Example integration
+    ///
+    /// ```ignore
+    /// // Called from an embedder just before Store::new for a
+    /// // workload component:
+    /// let final_caps = admission_controller.admit_workload(
+    ///     digest.clone(),
+    ///     requested_caps.clone(),
+    ///     &outer_bound,
+    ///     workload_metadata,
+    /// )?;
+    /// let workload = load_workload(digest);
+    /// let instance = runtime.instantiate(&workload, final_caps)?;
+    /// ```
+    pub fn admit_workload(
+        &self,
+        digest: String,
+        requested_caps: Vec<Capability>,
+        outer_bound: &[Capability],
+        metadata: Vec<(String, String)>,
+    ) -> Result<Vec<Capability>, AdmissionRefused> {
+        let request = WorkloadRequest {
+            digest: digest.clone(),
+            requested_caps: requested_caps.clone(),
+            metadata,
+        };
+        let decision = self.admit(request).map_err(|e| AdmissionRefused {
+            digest: digest.clone(),
+            reason: format!("admission-controller invocation failed: {}", e),
+        })?;
+        match decision {
+            Decision::Deny(reason) => Err(AdmissionRefused { digest, reason }),
+            Decision::Allow(caps) => Ok(intersect_caps(caps, &requested_caps, outer_bound)),
+        }
+    }
 }
+
+/// Enforce the two intersection obligations from
+/// `wasmos:admission/control.wit` § Executor obligations §§ 1–2 on
+/// an already-decided cap set. Pulled out of
+/// [`AdmissionController::admit_workload`] as a pure function so the
+/// intersection logic is unit-testable without wasmtime plumbing.
+///
+/// Compares on `name` only — scope is not part of admission identity
+/// today (scope-aware intersection is a follow-up when the wire shape
+/// carries structured scope).
+pub fn intersect_caps(
+    granted: Vec<Capability>,
+    requested: &[Capability],
+    outer_bound: &[Capability],
+) -> Vec<Capability> {
+    granted
+        .into_iter()
+        .filter(|c| requested.iter().any(|r| r.name == c.name))
+        .filter(|c| outer_bound.iter().any(|o| o.name == c.name))
+        .collect()
+}
+
+/// Error surface for [`AdmissionController::admit_workload`]. Carries
+/// both the workload digest that was refused and the human-readable
+/// deny reason from the admission controller — enough context for an
+/// embedder to log and surface to the workload submitter.
+#[derive(Debug, Clone)]
+pub struct AdmissionRefused {
+    pub digest: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for AdmissionRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "admission refused for `{}`: {}", self.digest, self.reason)
+    }
+}
+
+impl std::error::Error for AdmissionRefused {}
 
 #[cfg(test)]
 mod tests {
@@ -276,6 +369,62 @@ mod tests {
         let c = e.to_common();
         assert!(matches!(c.category, CommonErrorCategory::InvalidArgument));
         assert!(c.message.contains("bad digest scheme"));
+    }
+
+    fn cap(name: &str) -> Capability {
+        Capability {
+            name: name.into(),
+            scope: None,
+        }
+    }
+
+    #[test]
+    fn intersect_caps_returns_only_names_in_all_three_sets() {
+        // granted = {a, b, c}; requested = {a, b}; outer = {b, c}
+        // Expected: {b} — the only name present in all three.
+        let out = intersect_caps(
+            vec![cap("a"), cap("b"), cap("c")],
+            &[cap("a"), cap("b")],
+            &[cap("b"), cap("c")],
+        );
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].name, "b");
+    }
+
+    #[test]
+    fn intersect_caps_empty_when_requested_disjoint_from_granted() {
+        // Executor obligation §1 in action: submitter asked for caps
+        // the controller didn't grant → nothing survives.
+        let out = intersect_caps(
+            vec![cap("a")],
+            &[cap("z")],
+            &[cap("a"), cap("z")],
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn intersect_caps_empty_when_outer_bound_excludes_granted() {
+        // Executor obligation §2 in action: the outer host never
+        // granted the embedder authority for these caps → nothing
+        // survives even though controller and submitter agreed.
+        let out = intersect_caps(
+            vec![cap("a"), cap("b")],
+            &[cap("a"), cap("b")],
+            &[cap("c")],
+        );
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn admission_refused_displays_digest_and_reason() {
+        let e = AdmissionRefused {
+            digest: "sha256:aa".into(),
+            reason: "cookie expired".into(),
+        };
+        let s = format!("{}", e);
+        assert!(s.contains("sha256:aa"));
+        assert!(s.contains("cookie expired"));
     }
 
     #[test]
