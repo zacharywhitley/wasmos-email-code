@@ -1384,6 +1384,7 @@ dependencies = [
  "hyper-util",
  "reqwest",
  "tokio",
+ "tungstenite",
  "wamr-rust-sdk",
  "wamr-sys",
  "wasmtime 46.0.1",

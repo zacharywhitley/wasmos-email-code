@@ -28,4 +28,10 @@ world runtime-host {
     // adapter above; the host owes the raw primitive.
     import wasmos:host/timers@0.1.0;
     import wasmos:host/http@0.1.0;
+    // ADR 0007 Layer-1 uniform WebSocket primitive. Backed by the
+    // sync `tungstenite` crate — host-wamr's Host impls call
+    // `tungstenite::connect` / `read` / `write` / `close` directly,
+    // no `spawn_blocking` needed (HostState here is sync, unlike
+    // wasmos-runtime's async lane).
+    import wasmos:host/websocket@0.1.0;
 }

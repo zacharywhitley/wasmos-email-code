@@ -26,6 +26,14 @@ anyhow = "1.0"
 # in this crate. Matches the wasmtime-side dependency shape from
 # wasmos-runtime (c701bcf) for consistency.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+# ADR 0007 Layer-1 `wasmos:host/websocket` — sync tungstenite drives
+# handshake / send / recv / close. HostState in this crate is sync
+# (no ambient tokio, no async host methods) so `tungstenite::connect`
+# is called directly — no `spawn_blocking` wrapper needed. Matches the
+# wasmtime-side version + feature set from the workspace root Cargo.toml
+# (94a10dd). Plain `ws://` works out of the box; downstream embedders
+# that need `wss://` enable `tungstenite/rustls-tls-webpki-roots`.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 wamr-rust-sdk = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v1.0.0", optional = true }
 # wamr-sys is a workspace member of wamr-rust-sdk; take it from the
 # same git rev so both crates reference the SAME WAMR C sources.
@@ -37,6 +45,10 @@ wamr-sys = { git = "https://github.com/bytecodealliance/wamr-rust-sdk", tag = "v
 [dev-dependencies]
 # Tiny hyper server used by tests to serve canned responses on
 # 127.0.0.1 — keeps the wasmos:host/http tests offline + deterministic.
+# The wasmos:host/websocket e2e test reuses the `tungstenite`
+# non-dev dependency to stand up a sync accept-loop on a
+# std::thread — no extra dev-dep needed there because both server
+# accept + client side are sync.
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
