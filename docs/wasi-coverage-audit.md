@@ -12,6 +12,16 @@ coverage matrix and gaps list below are annotated inline with
 `[shipped 2026-07-25]` where the underlying primitive now exists;
 residual filesystem / sockets / http-server work is unchanged.
 
+**Update 2026-07-26:** Phase 3 filesystem completes for the
+OPFS-representable surface. `browser:filesystem` 0.2.1 → 0.2.2
+grew `fs-stat-at`, `fs-set-size`, `fs-open-directory-at`, and the
+`oflags::append` bit. The wasi:filesystem bridge in
+`browser-wasi` graduates `descriptor.{stat-at, set-size,
+append-via-stream}` and the directory arm of `descriptor.open-at`
+from `error-code::unsupported` to real behaviour. The remaining
+`unsupported` returns are the permanent OPFS-imposed gaps
+(symlink / hardlink family) formalised in §3.3.
+
 **Scope:** The bridge component imports `browser:*` from this repo and
 exports `wasi:*` (clocks, random, cli, filesystem, sockets, http, io).
 This audit checks whether the eight current browser-wit interfaces
@@ -45,7 +55,7 @@ host (Chrome, Firefox, Safari, Edge, Workers, Deno with polyfills).
 | `wasi:cli/stderr@0.3.0`             | `browser:stdio/stderr`                       | Wrong shape      | Same as stdout |
 | `wasi:cli/terminal-{input,output,stdin,stdout,stderr}@0.3.0` | — | Missing         | Bridge can stub `get-terminal-* -> none`; no browser-wit primitive needed |
 | `wasi:cli/run@0.3.0`                | n/a                                          | Exported by guest| Bridge does not implement |
-| `wasi:filesystem/types@0.3.0`       | `browser:filesystem/types` + `.../files`     | Severely under   | 20+ p3 descriptor methods vs 5 in browser-wit; no streams, no offsets, no dir ops, no timestamps, no symlinks, no rename |
+| `wasi:filesystem/types@0.3.0`       | `browser:filesystem/types` + `.../files`     | Broadly covered  | OPFS-representable surface complete after 0.2.2 (stat-at, set-size, open-at for dirs, append oflag) [shipped 2026-07-26]; only symlink/hardlink family (link-at / symlink-at / readlink-at) permanently unsupported — OPFS has no way to represent them |
 | `wasi:filesystem/preopens@0.3.0`    | `browser:filesystem/preopens`                | Wrong shape      | browser gives `count`+`name(i)`; p3 gives `list<tuple<descriptor,string>>` |
 | `wasi:sockets/types@0.3.0`          | —                                            | Missing (WAD)    | Browsers cannot expose raw TCP/UDP — bridge stubs to `access-denied` |
 | `wasi:sockets/ip-name-lookup@0.3.0` | —                                            | Missing          | DNS could be polyfilled via `fetch`, but out of scope for MVP |
@@ -85,7 +95,7 @@ Unmapped from the browser side (not required by any wasi:*):
    `none` without a browser-wit primitive, but a helper such as
    `browser:stdio/is-tty: func(stream: stream-kind) -> bool` would
    avoid stubbing lies for embedders (Deno, Bun) that *do* have TTYs.
-5. **Filesystem breadth.** The p3 `descriptor` resource carries the
+5. ~~**Filesystem breadth.** The p3 `descriptor` resource carries the
    POSIX-adjacent surface (`open-at`, `read-directory`, `stat`,
    `stat-at`, `link-at`, `rename-at`, `symlink-at`, `unlink-file-at`,
    `remove-directory-at`, `readlink-at`, `create-directory-at`,
@@ -94,7 +104,13 @@ Unmapped from the browser side (not required by any wasi:*):
    `metadata-hash-at`, `is-same-object`, `read-via-stream`,
    `write-via-stream`, `append-via-stream`). browser-wit has
    `open/read/write/close/stat` on an opaque `u32` fd. Everything else
-   is missing.
+   is missing.~~ **[largely shipped 2026-07-25 in
+   `browser:filesystem@0.2.0`/`@0.2.1` and closed 2026-07-26 in
+   `@0.2.2`]** — every OPFS-representable descriptor method now has a
+   real backing primitive (see §3.2 for the primitive list). The only
+   remaining `error-code::unsupported` returns from the bridge are
+   the permanent OPFS-imposed gaps formalised in §3.3
+   (symlink-at / readlink-at / link-at).
 6. **HTTP surface.** `wasi:http/types@0.3.0` is roughly 220 lines of
    WIT (fields resource, request/response resources, request-options,
    30+ error-code arms, trailers, streaming bodies). `browser:fetch`
@@ -260,10 +276,30 @@ Unmapped from the browser side (not required by any wasi:*):
     exposes no stable dev/inode, and the WASI spec explicitly leaves
     the hash function's stability implementation-defined.
 
-  `open-at` for directory descriptors (not just files) is the last
-  outstanding item — nested `read-directory` iteration and per-dir
-  `stat-at` both need it. Deferred until a caller actually walks past
-  the preopen level.
+  **The last four OPFS-representable holes shipped 2026-07-26 in
+  `browser:filesystem@0.2.2`:**
+  - `fs-stat-at` — path-based stat under a preopen or nested-dir
+    (backs `wasi:filesystem/types.descriptor.stat-at`, and lets
+    `metadata-hash-at` skip its open+stat+close dance).
+  - `fs-set-size` — truncate/extend a regular file (backs
+    `descriptor.set-size`; OPFS `SyncAccessHandle.truncate(size)`).
+  - `fs-open-directory-at` — opens a nested directory as a new
+    descriptor (backs the directory branch of
+    `descriptor.open-at` when `open-flags::directory` is set;
+    enables nested `read-directory` and per-nested-dir `stat-at`).
+    Directory fds share the u32 slot family with file fds; hosts
+    MUST allocate them above `preopens.count()` so preopen indices
+    do not collide.
+  - `oflags::append` — bit 4, additive on top of the 0.2.1 flag
+    set. Setting it makes `files.open` initialise the fd's
+    implicit-offset cursor to end-of-file; the browser-wasi bridge
+    routes `descriptor.append-via-stream` through it (opens a
+    fresh append-mode fd, wraps as an implicit-offset OutputStream).
+
+  With 0.2.2 landed, the audit's original `open-at`-for-directories
+  gap is closed. The remaining `error-code::unsupported` returns on
+  the `wasi:filesystem` side are the permanent OPFS gaps formalised
+  in §3.3 (symlink / hardlink family).
 - **`browser:subtle-crypto@0.1.0`** — hashing, signing, HKDF.
   Referenced in `crypto.wit` docstring as future work. Not required
   for MVP.
@@ -275,9 +311,23 @@ Unmapped from the browser side (not required by any wasi:*):
 - **`wasi:http/handler` (incoming).** Only reachable on server-shaped
   hosts (Workers, Deno). Route through `workers-wit` / `deno-wit`
   rather than force it into browser-wit.
-- **POSIX filesystem semantics that OPFS cannot honour** — hard links,
-  symlinks pointing outside the OPFS root, sync `fsync` guarantees.
-  Bridge returns `unsupported`; browser-wit does not lie about them.
+- **POSIX filesystem semantics that OPFS cannot honour.** Bridge
+  returns `error-code::unsupported`; browser-wit does not lie about
+  them. Formalised as **permanent** — none is fixable without a
+  matching OPFS primitive, which the WICG File System Access spec
+  does not plan and no shipping browser exposes:
+  - `wasi:filesystem/types.descriptor.symlink-at` — OPFS has no
+    symlink primitive; `FileSystemHandle` cannot represent a symlink
+    as anything other than a copy of the target.
+  - `wasi:filesystem/types.descriptor.readlink-at` — no symlinks
+    exist to be read.
+  - `wasi:filesystem/types.descriptor.link-at` — OPFS has no
+    hardlink primitive; every `FileSystemFileHandle` has exactly one
+    inode-equivalent.
+  - Strict `fsync` durability guarantees — the bridge's `sync` /
+    `sync-data` return `ok` (spec-legal best-effort) rather than
+    trapping, but OPFS provides no ordering-vs-metadata guarantee
+    a real `fsync(2)` caller might rely on.
 
 ### 3.4 Landing order
 
@@ -297,10 +347,11 @@ recommendations.
 
 **Phase 3 — filesystem-serious guests.** Expand `browser:filesystem`
 to the full p3 descriptor surface (or fork into `browser:opfs`).
-*(largely landed 2026-07-25 in `browser:filesystem@0.2.0` +
-`@0.2.1` — see §3.2. Residual: `open-at` for directory descriptors
-so nested walks work; `append-via-stream` if a caller ever needs
-O_APPEND semantics.)*
+*(landed 2026-07-25 through 2026-07-26 in `browser:filesystem@0.2.0`
++ `@0.2.1` + `@0.2.2` — see §3.2. Residual is limited to the
+permanent-unsupported symlink/hardlink family formalised in §3.3;
+every OPFS-representable descriptor method is real behaviour in the
+browser-wasi bridge.)*
 
 **Phase 4 — cross-cutting.** WebSocket namespace; SubtleCrypto
 package; `is-tty` helper on `browser:stdio`. *(not started)*
