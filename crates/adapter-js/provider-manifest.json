@@ -3,7 +3,8 @@
   "name": "adapter-js",
   "requires": [
     "wasm:mvp",
-    "wasmos:host/http"
+    "wasmos:host/http",
+    "wasmos:host/websocket"
   ],
   "enhanced-by": [
     "component-model",
@@ -12,7 +13,8 @@
   "provides": [
     "wasmos:runtime/core",
     "wasmos:runtime/info",
-    "wasmos:runtime/http"
+    "wasmos:runtime/http",
+    "wasmos:runtime/websocket"
   ],
   "priority": 100
 }

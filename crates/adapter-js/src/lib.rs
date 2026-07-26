@@ -84,8 +84,13 @@ use bindings::exports::wasmos::runtime::http::{
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
+use bindings::exports::wasmos::runtime::websocket::{
+    Connection as ExportedWsConnection, Frame as ExportedWsFrame,
+    Guest as WebsocketGuest, GuestConnection as WsGuestConnection,
+};
 use bindings::host::js as hb;
 use bindings::wasmos::host::http as host_http;
+use bindings::wasmos::host::websocket as host_ws;
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
 };
@@ -323,6 +328,14 @@ const FEATURES: &[&str] = &[
     // capability is honest here — the adapter's Layer-2 impl is real
     // and complete; only the host-side transport is opt-in.
     "http",
+    // Frame-buffered WebSocket (ADR-0007 Layer-2) via
+    // `wasmos:host/websocket`. Same honesty caveat as `http`: the
+    // JS host is responsible for wiring the transport. `@tegmentum/
+    // wasmos-host-js` bridges to the browser `new WebSocket()` on the
+    // browser lane and to Cloudflare Workers' `WebSocketPair` +
+    // `accept()` flow on the Workers lane. Hosts that don't wire a
+    // transport surface `error-category::unsupported` from `open`.
+    "websocket",
     // NOT advertised (with reasons):
     //   - resource-limits:memory
     //       max-memory-bytes flows through Store.setLimits but never
@@ -557,6 +570,86 @@ impl HttpGuest for Component {
             body: host_resp.body,
         })
     }
+}
+
+// wasmos:runtime/websocket — ADR-0007 Layer-2 impl on top of the
+// uniform `wasmos:host/websocket` primitive. Structurally identical to
+// adapter-wasm-cm's `WebsocketGuest`: the guest-facing `connection`
+// resource wraps a Layer-1 `host_ws::Connection`, frame variants
+// (text/binary) round-trip verbatim, and the error carrier is the same
+// shared `tegmentum:common/errors::error` on both sides so no per-arm
+// mapping is needed — wit-bindgen aliases `Error` at both ends.
+//
+// Concrete backend on the JS side is selected by the host:
+//   * Browser        — `new WebSocket(url, subprotocols)` in the JS
+//                      host, driven synchronously across the wasm
+//                      boundary via a SharedArrayBuffer worker proxy
+//                      (Node + cross-origin-isolated browsers) or JSPI
+//                      (Chrome/Deno with the flag).
+//   * Cloudflare
+//     Workers        — the Workers-runtime `WebSocket` global reached
+//                      via `fetch(url, { headers: { Upgrade: 'websocket' } })`
+//                      + `webSocket.accept()`, exposed to wasm through
+//                      JSPI (Workers' first-class async-wasm surface).
+//
+// Both paths land at the same `wasmos:host/websocket` shape, so this
+// adapter has no runtime-detection code — it forwards to the primitive
+// and lets @tegmentum/wasmos-host-js pick the concrete backend. Hosts
+// that don't wire either lane surface `error-category::unsupported`
+// from `open`, per the sentinel-phrase policy applied to `http`.
+
+/// Guest-facing `connection` resource. Owns a Layer-1
+/// `host_ws::Connection` — the sync-shaped native primitive host
+/// implementation lives behind that handle. Drop order flows
+/// naturally: dropping the adapter's resource drops the host's,
+/// which closes the socket.
+pub struct WebsocketConnectionRes {
+    inner: host_ws::Connection,
+}
+
+fn ws_frame_export_to_host(f: ExportedWsFrame) -> host_ws::Frame {
+    match f {
+        ExportedWsFrame::Text(s) => host_ws::Frame::Text(s),
+        ExportedWsFrame::Binary(b) => host_ws::Frame::Binary(b),
+    }
+}
+
+fn ws_frame_host_to_export(f: host_ws::Frame) -> ExportedWsFrame {
+    match f {
+        host_ws::Frame::Text(s) => ExportedWsFrame::Text(s),
+        host_ws::Frame::Binary(b) => ExportedWsFrame::Binary(b),
+    }
+}
+
+impl WsGuestConnection for WebsocketConnectionRes {
+    fn open(
+        url: String,
+        subprotocols: Option<Vec<String>>,
+        headers: Option<Vec<(String, Vec<u8>)>>,
+    ) -> Result<ExportedWsConnection, Error> {
+        let inner = host_ws::Connection::open(
+            &url,
+            subprotocols.as_deref(),
+            headers.as_deref(),
+        )?;
+        Ok(ExportedWsConnection::new(WebsocketConnectionRes { inner }))
+    }
+
+    fn send(&self, f: ExportedWsFrame) -> Result<(), Error> {
+        self.inner.send(&ws_frame_export_to_host(f))
+    }
+
+    fn recv(&self) -> Result<ExportedWsFrame, Error> {
+        self.inner.recv().map(ws_frame_host_to_export)
+    }
+
+    fn close(&self, code: Option<u16>, reason: Option<String>) -> Result<(), Error> {
+        self.inner.close(code, reason.as_deref())
+    }
+}
+
+impl WebsocketGuest for Component {
+    type Connection = WebsocketConnectionRes;
 }
 
 /// Default end-to-end HTTP timeout applied when the caller passes 0.

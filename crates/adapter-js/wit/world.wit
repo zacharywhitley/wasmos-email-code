@@ -36,6 +36,18 @@ world adapter {
     // parallel bridge shapes, and so the Layer-2 impl can stay
     // structurally identical to adapter-wasm-cm's.
     import wasmos:host/http@0.1.0;
+    // ADR-0007 Layer 1 — uniform per-host WebSocket primitive.
+    // adapter-js's Layer-2 `WebsocketGuest` impl translates portable
+    // frame ops into this sync API, same shape as adapter-wasm-cm.
+    // The JS host implementation lives in @tegmentum/wasmos-host-js:
+    // `makeWebsocketImports` bridges to `new WebSocket()` in browsers
+    // and to Cloudflare Workers' `WebSocketPair`/`accept()` flow on
+    // Workers, both driven by the same SAB / JSPI transports used for
+    // `wasmos:host/http`. Kept as `wasmos:host/websocket` — not
+    // `host:js/websocket` — so the JS host bridges one shape, and so
+    // the Layer-2 impl can stay structurally identical to
+    // adapter-wasm-cm's.
+    import wasmos:host/websocket@0.1.0;
 
     // === Exposed to portable control planes ===
     //
@@ -56,4 +68,11 @@ world adapter {
     // (SAB-worker proxy in Node/browser, JSPI on Workers) and this
     // adapter owns the marshaling + body-cap + timeout defaults.
     export wasmos:runtime/http@0.2.0;
+    // ADR-0007 — WebSocket capability, frame-buffered v1. Wired
+    // through the `wasmos:host/websocket` Layer-1 primitive imported
+    // above. Environments whose JS host lacks the transport surface
+    // (browser main thread without an SAB proxy, Workers without the
+    // native `WebSocket` binding) receive `error-category::unsupported`
+    // from `open` per the sentinel-phrase policy.
+    export wasmos:runtime/websocket@0.2.0;
 }

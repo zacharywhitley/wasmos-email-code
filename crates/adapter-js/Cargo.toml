@@ -7,8 +7,30 @@ description = "WASM adapter — implements wasmos:runtime on top of host:js"
 [dependencies]
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 
+# Integration-test-only deps for `tests/websocket_sandwich.rs`. The
+# adapter-js.wasm produced by `cargo component build -p adapter-js` is
+# loaded into a native wasmtime linker, its `host:js/*` imports are
+# trap-stubbed via `define_unknown_imports_as_traps` (the WebSocket
+# path never touches them), and `wasmos:host/websocket` is satisfied
+# by `wasmos-runtime`'s real `tungstenite`-backed Layer-1 primitive.
+# Same sandwich shape as root `tests/e2e_sandwich_websocket.rs` for
+# adapter-wasm-cm — see the test's module doc for the composition
+# diagram. Pinned to the same wasmtime / tokio / tungstenite versions
+# as the root crate so the workspace resolves a single copy.
+[dev-dependencies]
+wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
+wasmos-runtime = { path = "../.." }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
+tokio-tungstenite = "0.29"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
 [lib]
-crate-type = ["cdylib"]
+# `rlib` is added alongside `cdylib` so `cargo test -p adapter-js` can
+# link the integration test binaries in `tests/`. On native the crate
+# body is entirely gated by `#[cfg(target_family = "wasm")]`, so the
+# native rlib is an empty artefact — the wasm cdylib output that
+# `cargo component build -p adapter-js` produces is unchanged.
+crate-type = ["cdylib", "rlib"]
 
 # ADR 0001 (Decided #3) — provider-manifest is static metadata carried
 # by the artefact. For .wasm adapters the canonical carrier is a
@@ -19,19 +41,22 @@ crate-type = ["cdylib"]
 # ground truth.
 #
 # adapter-js's Phase 1 CM/run bodies return "unsupported", so it
-# advertises `core` + `info` + `http` (ADR Layer 4 provider table).
-# `http` is real: the ADR-0004 Layer-2 impl in src/lib.rs bridges the
-# portable `wasmos:runtime/http` export to the uniform Layer-1
-# `wasmos:host/http` primitive (declared under `requires`). When a
-# JS-native CM binding lands, `wasmos:runtime/component-model` moves
-# into `provides` here, in provider-manifest.json, and in the
-# link-section static in lib.rs.
+# advertises `core` + `info` + `http` + `websocket` (ADR Layer 4
+# provider table). `http` and `websocket` are real: the ADR-0004 /
+# ADR-0007 Layer-2 impls in src/lib.rs bridge the portable
+# `wasmos:runtime/http` and `wasmos:runtime/websocket` exports to the
+# uniform Layer-1 `wasmos:host/http` and `wasmos:host/websocket`
+# primitives (both declared under `requires`). When a JS-native CM
+# binding lands, `wasmos:runtime/component-model` moves into `provides`
+# here, in provider-manifest.json, and in the link-section static in
+# lib.rs.
 [package.metadata.wasmos-provider-manifest]
 "$schema" = "wasmos-provider-manifest/v1"
 name = "adapter-js"
 requires = [
     "wasm:mvp",
     "wasmos:host/http",
+    "wasmos:host/websocket",
 ]
 enhanced-by = [
     "component-model",
@@ -41,6 +66,7 @@ provides = [
     "wasmos:runtime/core",
     "wasmos:runtime/info",
     "wasmos:runtime/http",
+    "wasmos:runtime/websocket",
 ]
 priority = 100
 
