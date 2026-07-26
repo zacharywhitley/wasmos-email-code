@@ -36,4 +36,8 @@ world adapter {
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/run@0.2.0;
     export wasmos:runtime/timers@0.2.0;
+    // Buffered HTTP capability per ADR-0003. Stubbed as `unsupported`
+    // — needs a host-side HTTP primitive (see impl HttpGuest for
+    // Component in src/lib.rs).
+    export wasmos:runtime/http@0.2.0;
 }
