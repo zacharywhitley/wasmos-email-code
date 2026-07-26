@@ -248,6 +248,65 @@ pub(crate) fn translate_canon(
             Canon::SubtaskDrop
         }
 
+        // M12d Streams tier A — hoist the seven stream canons out of
+        // `translate_deferred` and into the executable set. Every
+        // stream canon produces a guest-callable core func (wit-
+        // bindgen 0.36+ emits them as core-func imports on the guest
+        // module); push into `core_funcs` so downstream
+        // `Origin::Canon(_)` alias walks recover the correct core-
+        // func ordinal — same latent-bug-avoidance rationale as the
+        // M12b future arms above. See `docs/holdout-1-async-cm-
+        // scoping.md` §M12d for the tier scope + boundaries.
+        CanonicalFunction::StreamNew { ty } => {
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamNew(TypeIdx(*ty))
+        }
+        CanonicalFunction::StreamRead { ty, options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamRead {
+                ty: TypeIdx(*ty),
+                opts,
+            }
+        }
+        CanonicalFunction::StreamWrite { ty, options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamWrite {
+                ty: TypeIdx(*ty),
+                opts,
+            }
+        }
+        CanonicalFunction::StreamCancelRead { ty, async_ } => {
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamCancelRead {
+                ty: TypeIdx(*ty),
+                async_: *async_,
+            }
+        }
+        CanonicalFunction::StreamCancelWrite { ty, async_ } => {
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamCancelWrite {
+                ty: TypeIdx(*ty),
+                async_: *async_,
+            }
+        }
+        CanonicalFunction::StreamDropReadable { ty } => {
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamDropReadable(TypeIdx(*ty))
+        }
+        CanonicalFunction::StreamDropWritable { ty } => {
+            builder.features_used.mark(Feature::Stream);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::StreamDropWritable(TypeIdx(*ty))
+        }
+
         // All remaining Preview 3 opcodes preserve as `Deferred`. We do
         // not reserialize their raw payloads (we did not capture them
         // from wasmparser); `raw` stays empty. If a downstream tool
@@ -347,21 +406,6 @@ fn translate_deferred(
         CanonicalFunction::TaskReturn { .. } => (DeferredCanonKind::TaskReturn, Feature::Async),
         CanonicalFunction::ContextGet { .. } => (DeferredCanonKind::ContextGet, Feature::Async),
         CanonicalFunction::ContextSet { .. } => (DeferredCanonKind::ContextSet, Feature::Async),
-        CanonicalFunction::StreamNew { .. } => (DeferredCanonKind::StreamNew, Feature::Stream),
-        CanonicalFunction::StreamRead { .. } => (DeferredCanonKind::StreamRead, Feature::Stream),
-        CanonicalFunction::StreamWrite { .. } => (DeferredCanonKind::StreamWrite, Feature::Stream),
-        CanonicalFunction::StreamCancelRead { .. } => {
-            (DeferredCanonKind::StreamCancelRead, Feature::Stream)
-        }
-        CanonicalFunction::StreamCancelWrite { .. } => {
-            (DeferredCanonKind::StreamCancelWrite, Feature::Stream)
-        }
-        CanonicalFunction::StreamDropReadable { .. } => {
-            (DeferredCanonKind::StreamDropReadable, Feature::Stream)
-        }
-        CanonicalFunction::StreamDropWritable { .. } => {
-            (DeferredCanonKind::StreamDropWritable, Feature::Stream)
-        }
         CanonicalFunction::FutureNew { .. } => (DeferredCanonKind::FutureNew, Feature::Future),
         CanonicalFunction::FutureRead { .. } => (DeferredCanonKind::FutureRead, Feature::Future),
         CanonicalFunction::FutureWrite { .. } => (DeferredCanonKind::FutureWrite, Feature::Future),
@@ -456,7 +500,15 @@ fn translate_deferred(
         | CanonicalFunction::WaitableJoin
         | CanonicalFunction::TaskCancel
         | CanonicalFunction::SubtaskCancel { .. }
-        | CanonicalFunction::SubtaskDrop => {
+        | CanonicalFunction::SubtaskDrop
+        // M12d streams tier A — executable arms handled by the caller.
+        | CanonicalFunction::StreamNew { .. }
+        | CanonicalFunction::StreamRead { .. }
+        | CanonicalFunction::StreamWrite { .. }
+        | CanonicalFunction::StreamCancelRead { .. }
+        | CanonicalFunction::StreamCancelWrite { .. }
+        | CanonicalFunction::StreamDropReadable { .. }
+        | CanonicalFunction::StreamDropWritable { .. } => {
             debug_assert!(false, "translate_deferred called on executable canon");
             (DeferredCanonKind::BackpressureInc, Feature::Async)
         }

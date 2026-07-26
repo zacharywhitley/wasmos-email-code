@@ -247,6 +247,68 @@ pub enum Canon {
     /// M12e-beta pointer.
     SubtaskDrop,
 
+    // --- M12d Streams tier A (bounded buffered producer-then-consumer) ---
+    //
+    // The seven stream canons carry the type-index payload the runtime
+    // needs to shape a per-op trampoline. `stream.read` / `stream.write`
+    // also carry the [`CanonOpts`] bag from the wire so the runtime can
+    // lift/lower the payload against the caller-supplied memory +
+    // realloc. Tier A treats streams as host-driven ring buffers: the
+    // producer pushes items, drops the writable end, and the consumer
+    // drains. Interleaved reader/writer (real async) requires the
+    // M12e scheduler. See `docs/holdout-1-async-cm-scoping.md` §M12d.
+    /// `canon stream.new $t` — allocate a pending stream of payload
+    /// type `$t`; result is `[i64]` packing `write_handle << 32 |
+    /// read_handle`.
+    StreamNew(TypeIdx),
+    /// `canon stream.read $t $opts` — guest-side pull from a readable
+    /// stream handle. Tier A: the count/status word is returned; the
+    /// guest-memory copy of drained items still traps at invocation
+    /// time (payload lift requires engine + memory access unavailable
+    /// in the callback surface).
+    StreamRead {
+        /// The `stream<T>` type index the caller expects.
+        ty: TypeIdx,
+        /// Bind-time canonical options (memory / realloc / string
+        /// encoding) for the payload copy.
+        opts: CanonOpts,
+    },
+    /// `canon stream.write $t $opts` — guest-side push to a writable
+    /// stream handle. Tier A: same invocation-time constraints as
+    /// [`Self::StreamRead`] on the payload copy.
+    StreamWrite {
+        /// The `stream<T>` type index the caller expects.
+        ty: TypeIdx,
+        /// Bind-time canonical options for the payload copy.
+        opts: CanonOpts,
+    },
+    /// `canon stream.cancel-read $t` — cancel an outstanding read.
+    /// Tier A: no scheduler, so cancel is a state-only no-op that
+    /// returns DONE synchronously.
+    StreamCancelRead {
+        /// The `stream<T>` type index.
+        ty: TypeIdx,
+        /// If `false`, block until cancellation completes rather than
+        /// return `BLOCKED`. Tier A: parameter accepted but ignored.
+        async_: bool,
+    },
+    /// `canon stream.cancel-write $t` — cancel an outstanding write.
+    /// Same Tier A semantics as [`Self::StreamCancelRead`].
+    StreamCancelWrite {
+        /// The `stream<T>` type index.
+        ty: TypeIdx,
+        /// If `false`, block until cancellation completes rather than
+        /// return `BLOCKED`.
+        async_: bool,
+    },
+    /// `canon stream.drop-readable $t` — release the readable end.
+    /// When both ends have dropped, the slot itself is retired.
+    StreamDropReadable(TypeIdx),
+    /// `canon stream.drop-writable $t` — release the writable end.
+    /// When the writer drops with items still buffered, subsequent
+    /// reads drain the buffer then observe the CLOSED status.
+    StreamDropWritable(TypeIdx),
+
     /// Any Preview-3 opcode we recognize structurally but do not
     /// execute in v0.1.
     Deferred(DeferredCanon),

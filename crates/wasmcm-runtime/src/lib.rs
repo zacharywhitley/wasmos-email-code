@@ -1037,19 +1037,21 @@ impl<E: HostEngine> Runtime<E> {
         // they're inert `Arc<Component>` payloads until something
         // instantiates them via a component-instance entry.
         Self::validate_ref_imports(&component, imports)?;
-        // M12a+M12b (2026-07-26): both `Feature::ErrorContext` and
-        // `Feature::Future` are retired from the eager refuse-set —
-        // error-context is executable via the three
+        // M12a+M12b+M12d (2026-07-26): `Feature::ErrorContext`,
+        // `Feature::Future` AND `Feature::Stream` are retired from the
+        // eager refuse-set — error-context is executable via the three
         // `Canon::ErrorContext*` arms of `synthesize_canon_lower_func`
         // (backed by a per-instance `ErrorContextTable` on
-        // `CanonResourceRegistry`), and futures tier A
-        // (resolve-then-read invariant) is executable via the
-        // `Canon::Future*` arms. Async / stream / waitables / threads
-        // remain refused; see `docs/holdout-1-async-cm-scoping.md`
-        // §M12c-e for the remaining sub-milestone plan.
+        // `CanonResourceRegistry`), futures tier A (resolve-then-read
+        // invariant) is executable via the `Canon::Future*` arms, and
+        // streams tier A (bounded buffered producer-then-consumer) is
+        // executable via the `Canon::Stream*` arms (backed by
+        // [`StreamTable`] on the same registry). Async / waitables /
+        // threads remain refused; see
+        // `docs/holdout-1-async-cm-scoping.md` §M12c/e for the
+        // remaining sub-milestone plan.
         for feature in [
             wasmcm_ir::Feature::Async,
-            wasmcm_ir::Feature::Stream,
             wasmcm_ir::Feature::Threads,
             wasmcm_ir::Feature::SharedThreads,
             wasmcm_ir::Feature::Values,
@@ -1101,6 +1103,7 @@ impl<E: HostEngine> Runtime<E> {
                 error_contexts: ErrorContextTable::new(),
                 futures: FutureTable::default(),
                 waitable_sets: WaitableSetTable::default(),
+                streams: StreamTable::default(),
             }));
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -2439,6 +2442,32 @@ impl<E: HostEngine> Runtime<E> {
             Canon::SubtaskDrop => {
                 return self.synthesize_subtask_drop_trampoline();
             }
+            // M12d Streams tier A. See `synthesize_stream_*_trampoline`
+            // inline notes for per-op signature + state-machine
+            // choices. The `{count, status}` bit-packed return word is
+            // computed in-trampoline; see the [`stream_status`] module
+            // for the packing.
+            Canon::StreamNew(ty) => {
+                return self.synthesize_stream_new_trampoline(*ty, resources);
+            }
+            Canon::StreamRead { ty, opts: _ } => {
+                return self.synthesize_stream_read_trampoline(*ty, resources);
+            }
+            Canon::StreamWrite { ty, opts: _ } => {
+                return self.synthesize_stream_write_trampoline(*ty, resources);
+            }
+            Canon::StreamCancelRead { ty, async_: _ } => {
+                return self.synthesize_stream_cancel_read_trampoline(*ty, resources);
+            }
+            Canon::StreamCancelWrite { ty, async_: _ } => {
+                return self.synthesize_stream_cancel_write_trampoline(*ty, resources);
+            }
+            Canon::StreamDropReadable(ty) => {
+                return self.synthesize_stream_drop_readable_trampoline(*ty, resources);
+            }
+            Canon::StreamDropWritable(ty) => {
+                return self.synthesize_stream_drop_writable_trampoline(*ty, resources);
+            }
             _ => {}
         }
         let Canon::Lower { func, opts: _ } = canon else {
@@ -2487,12 +2516,20 @@ impl<E: HostEngine> Runtime<E> {
                          let-else (M12e-alpha)"
                     )
                 }
+                Canon::StreamNew(_)
+                | Canon::StreamRead { .. }
+                | Canon::StreamWrite { .. }
+                | Canon::StreamCancelRead { .. }
+                | Canon::StreamCancelWrite { .. }
+                | Canon::StreamDropReadable(_)
+                | Canon::StreamDropWritable(_) => {
+                    unreachable!("stream-canon arms handled above the let-else (M12d)")
+                }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
-                     async/stream/waitables/threads families are recognised by \
-                     the parser but their runtime dispatch belongs to a later async-CM \
-                     sub-milestone (M12c async-task, M12d streams, M12e \
-                     waitables + scheduler)",
+                     async/waitables/threads families are recognised by the parser \
+                     but their runtime dispatch belongs to a later async-CM \
+                     sub-milestone (M12c async-task, M12e waitables + scheduler)",
                     d.kind, d.feature,
                 ),
                 // Lift is the only remaining executable arm; it produces a
@@ -4090,6 +4127,336 @@ impl<E: HostEngine> Runtime<E> {
             .create_host_func(core_ty, callback)
             .map_err(RuntimeError::Engine)
     }
+    // ---------------------------------------------------------------
+    // M12d — Streams tier A trampolines
+    //
+    // Tier A treats streams as host-driven bounded ring buffers: the
+    // producer (host-side [`RuntimeInstance::stream_write_host`] or a
+    // guest-side canon.stream.write whose payload is trivial) pushes
+    // items; the consumer drains via
+    // [`RuntimeInstance::stream_read_host`] or a guest-side
+    // canon.stream.read. `stream.read` / `stream.write` return a
+    // `{count, status}` bit-packed i32 per the canonical-ABI spec
+    // (`CanonicalABI.md` §Streams). See [`stream_status`] for the
+    // packing and [`docs/holdout-1-async-cm-scoping.md`] §M12d for
+    // tier boundaries.
+    //
+    // Payload-copy limitations mirror futures tier A: the
+    // [`HostFuncCallback`] surface does not thread engine + memory
+    // handles into the closure, so a guest-side `stream.read` /
+    // `stream.write` cannot lift/lower the payload out of / into guest
+    // memory. When a guest invokes these directly the trampoline
+    // returns a status word describing the observation without copying
+    // any payload (CLOSED for read on drained-closed slots, BLOCKED
+    // for write on full buffer) — enough for a guest to make an ABI-
+    // correct progress decision. The host-driven ring-buffer API is
+    // the tier-A payload path.
+    // ---------------------------------------------------------------
+
+    /// `canon stream.new $t` — `[] -> [i64]`.
+    ///
+    /// Allocates a stream slot with an empty ring buffer (default
+    /// capacity, see [`StreamTable::DEFAULT_CAPACITY`]) and returns the
+    /// two packed handles (writable in the high 32 bits, readable in
+    /// the low 32 bits). Matches the wasmtime intrinsic's return
+    /// shape.
+    fn synthesize_stream_new_trampoline(
+        &mut self,
+        target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: alloc::vec![wasmcm_host_api::ValType::I64],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let mut reg = registry.lock();
+                let (read_h, write_h) = reg.streams.allocate(target);
+                let packed: u64 = (u64::from(write_h) << 32) | u64::from(read_h);
+                #[allow(clippy::cast_possible_wrap)]
+                Ok(alloc::vec![Value::I64(packed as i64)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon stream.read $t $opts` — `[i32, i32, i32] -> [i32]`.
+    ///
+    /// Guest passes `[handle: i32, buf_ptr: i32, buf_len: i32]`; the
+    /// trampoline returns a `{count, status}` bit-packed i32 (see
+    /// [`pack_stream_result`] for the layout). Tier A: the trampoline
+    /// cannot lift the payload out of the ring buffer into guest
+    /// memory (no engine access from the callback), so it only
+    /// resolves the status word:
+    ///
+    /// - Stale handle → trap (wire error, not an ABI-valid state).
+    /// - Wrong end (writer handle used) → trap.
+    /// - Reader-alive slot with drained buffer AND writer dropped →
+    ///   `{count=0, status=CLOSED}`.
+    /// - Reader-alive slot with drained buffer AND writer alive →
+    ///   `{count=0, status=BLOCKED}` (no scheduler to unblock).
+    /// - Reader-alive slot with items available → trap: the ring has
+    ///   items to drain but the tier-A trampoline cannot copy them
+    ///   into guest memory. Use
+    ///   [`RuntimeInstance::stream_read_host`] from the host to drain
+    ///   in tier A.
+    fn synthesize_stream_read_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![
+                wasmcm_host_api::ValType::I32,
+                wasmcm_host_api::ValType::I32,
+                wasmcm_host_api::ValType::I32,
+            ],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (raw_handle, _buf_ptr, _buf_len) =
+                    read_stream_read_write_args(args)
+                        .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                match reg.streams.observe_read(raw_handle) {
+                    Ok(StreamReadObs::EmptyClosed) => {
+                        Ok(alloc::vec![Value::I32(pack_stream_result(
+                            0,
+                            stream_status::CLOSED,
+                        ))])
+                    }
+                    Ok(StreamReadObs::EmptyOpen) => {
+                        Ok(alloc::vec![Value::I32(pack_stream_result(
+                            0,
+                            stream_status::BLOCKED,
+                        ))])
+                    }
+                    Ok(StreamReadObs::ItemsAvailable(_n)) => Err(
+                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                            "canon stream.read trampoline (M12d tier A): the ring \
+                             buffer has items to drain but the guest-side memory copy \
+                             is not wired — use \
+                             `RuntimeInstance::stream_read_host` from the host to \
+                             observe values in tier A."
+                                .into(),
+                        )),
+                    ),
+                    Err(e) => Err(wasmcm_host_api::Error::Trap(
+                        wasmcm_host_api::TrapCode::Other(alloc::format!(
+                            "canon stream.read trampoline: {e}"
+                        )),
+                    )),
+                }
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon stream.write $t $opts` — `[i32, i32, i32] -> [i32]`.
+    ///
+    /// Guest passes `[handle: i32, src_ptr: i32, src_len: i32]`; the
+    /// trampoline returns a `{count, status}` bit-packed i32. Tier A
+    /// cannot lift the payload out of guest memory into the ring
+    /// buffer (no engine access from the callback), so:
+    ///
+    /// - Stale handle → trap.
+    /// - Wrong end (reader handle used) → trap.
+    /// - Writer-alive slot with a full ring buffer → `{count=0,
+    ///   status=BLOCKED}`.
+    /// - Writer-alive slot with capacity → trap: the ring can accept
+    ///   items but the tier-A trampoline cannot lift them out of
+    ///   guest memory. Use [`RuntimeInstance::stream_write_host`] from
+    ///   the host to push items in tier A.
+    fn synthesize_stream_write_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![
+                wasmcm_host_api::ValType::I32,
+                wasmcm_host_api::ValType::I32,
+                wasmcm_host_api::ValType::I32,
+            ],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (raw_handle, _src_ptr, _src_len) =
+                    read_stream_read_write_args(args)
+                        .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                match reg.streams.observe_write(raw_handle) {
+                    Ok(StreamWriteObs::BufferFull) => {
+                        Ok(alloc::vec![Value::I32(pack_stream_result(
+                            0,
+                            stream_status::BLOCKED,
+                        ))])
+                    }
+                    Ok(StreamWriteObs::Capacity(_n)) => Err(
+                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                            "canon stream.write trampoline (M12d tier A): the ring \
+                             buffer has capacity but the guest-side memory copy is \
+                             not wired — use \
+                             `RuntimeInstance::stream_write_host` from the host to \
+                             push items in tier A."
+                                .into(),
+                        )),
+                    ),
+                    Err(e) => Err(wasmcm_host_api::Error::Trap(
+                        wasmcm_host_api::TrapCode::Other(alloc::format!(
+                            "canon stream.write trampoline: {e}"
+                        )),
+                    )),
+                }
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon stream.cancel-read $t` — `[i32] -> [i32]`.
+    ///
+    /// Tier A: no scheduler, no blocked read to unblock. Returns
+    /// DONE synchronously for any live handle; stale handles trap.
+    fn synthesize_stream_cancel_read_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_stream_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                reg.streams.cancel(raw).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon stream.cancel-read trampoline: {e}"),
+                    ))
+                })?;
+                Ok(alloc::vec![Value::I32(pack_stream_result(
+                    0,
+                    stream_status::COMPLETED,
+                ))])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon stream.cancel-write $t` — `[i32] -> [i32]`. Mirror of
+    /// [`Self::synthesize_stream_cancel_read_trampoline`].
+    fn synthesize_stream_cancel_write_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_stream_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                reg.streams.cancel(raw).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon stream.cancel-write trampoline: {e}"),
+                    ))
+                })?;
+                Ok(alloc::vec![Value::I32(pack_stream_result(
+                    0,
+                    stream_status::COMPLETED,
+                ))])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon stream.drop-readable $t` — `[i32] -> []`.
+    ///
+    /// Releases the readable end. When both ends have dropped, the
+    /// slot itself is retired (see [`StreamTable::drop_end`]).
+    fn synthesize_stream_drop_readable_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_stream_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.streams.drop_end(raw, true).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon stream.drop-readable trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon stream.drop-writable $t` — `[i32] -> []`. Mirror of
+    /// [`Self::synthesize_stream_drop_readable_trampoline`]. When the
+    /// writer drops with items still buffered, subsequent reads drain
+    /// the buffer then observe the CLOSED status.
+    fn synthesize_stream_drop_writable_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_stream_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.streams.drop_end(raw, false).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon stream.drop-writable trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
 
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
     /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
@@ -4761,6 +5128,19 @@ fn read_waitable_set_handle_arg(args: &[Value]) -> Result<u32, String> {
     }
 }
 
+/// M12d: extract the single `[handle: i32]` arg from a stream-canon
+/// trampoline. Returns the raw u32 the stream table decodes (low bit
+/// selects readable vs writable end — see [`StreamTable::unpack`]).
+fn read_stream_handle_arg(args: &[Value]) -> Result<u32, String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h)] => Ok(*h as u32),
+        _ => Err(alloc::format!(
+            "canon-stream trampoline: expected one i32 handle arg, got {args:?}"
+        )),
+    }
+}
+
 /// M12e-alpha: extract `[set: i32, address: i32]` args for
 /// `waitable-set.poll` / `waitable-set.wait`. The address is where
 /// the beta scheduler will write the 8-byte event payload — alpha
@@ -4775,6 +5155,23 @@ fn read_waitable_set_mem_args(args: &[Value]) -> Result<(u32, u32), String> {
     }
 }
 
+/// M12d: extract `[handle: i32, ptr: i32, len: i32]` args from a
+/// stream.read / stream.write trampoline. The ptr + len are captured
+/// for the documented tier-A behaviour (payload lift/lower against
+/// guest memory is deferred); they do not participate in the
+/// state-machine transition today.
+fn read_stream_read_write_args(args: &[Value]) -> Result<(u32, u32, u32), String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h), Value::I32(p), Value::I32(l)] => {
+            Ok((*h as u32, *p as u32, *l as u32))
+        }
+        _ => Err(alloc::format!(
+            "canon-stream trampoline: expected [handle:i32, ptr:i32, len:i32], got {args:?}"
+        )),
+    }
+}
+
 /// M12e-alpha: extract `[waitable: i32, set: i32]` args for
 /// `waitable.join`.
 fn read_waitable_join_args(args: &[Value]) -> Result<(u32, u32), String> {
@@ -4785,6 +5182,48 @@ fn read_waitable_join_args(args: &[Value]) -> Result<(u32, u32), String> {
             "canon waitable.join trampoline: expected [waitable:i32, set:i32], got {args:?}"
         )),
     }
+}
+
+/// M12d: pack a `(count, status)` pair into the CM canonical-ABI
+/// `{count, status}` bit-packed i32 word (`CanonicalABI.md`
+/// §Streams). Layout: low 4 bits carry the status enum; high 28 bits
+/// carry the item count. Chosen to match wasmtime's stream-return
+/// packing so the wire behaviour is spec-adjacent even though tier A
+/// only ever emits COMPLETED / CLOSED / BLOCKED. The 28-bit ceiling
+/// (~268M items per op) is far above the tier-A default ring
+/// capacity; a widened tier that reports > 2^28 items would need to
+/// segment the return.
+#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+pub(crate) fn pack_stream_result(count: u32, status: u8) -> i32 {
+    let masked_status = u32::from(status) & 0x0F;
+    // Cap count at 28 bits to defend the packing invariant.
+    let clamped_count = count.min((1u32 << 28) - 1);
+    ((clamped_count << 4) | masked_status) as i32
+}
+
+/// Canonical-ABI status word returned by stream.read / stream.write /
+/// stream.cancel-* per CM `CanonicalABI.md` §Streams. Tier A only
+/// ever emits COMPLETED (cancel), CLOSED (drained-and-writer-dropped
+/// read), and BLOCKED (writer-alive-empty-buffer read OR
+/// buffer-full write).
+#[allow(dead_code)]
+pub(crate) mod stream_status {
+    /// The op completed synchronously — items were transferred (or the
+    /// cancellation observed). Tier-A cancel arms return this.
+    pub(crate) const COMPLETED: u8 = 0;
+    /// The far end has dropped and the buffer is fully drained — no
+    /// further items will arrive. A tier-A guest-side stream.read on
+    /// a drained-and-writer-dropped slot returns this.
+    pub(crate) const CLOSED: u8 = 1;
+    /// The op could not complete synchronously and would block — the
+    /// buffer is empty (for a read) or full (for a write). Tier A
+    /// emits this on the guest-side trampoline when there is no
+    /// payload to observe and the far end is still alive; the CM spec
+    /// has the scheduler unblock this, tier A has no scheduler.
+    pub(crate) const BLOCKED: u8 = 2;
+    /// The op was cancelled. Reserved for tier B (real cancellation
+    /// paths); tier A cancel arms return COMPLETED.
+    pub(crate) const CANCELLED: u8 = 3;
 }
 
 /// Which core-Wasm value type a Component-Model scalar arm flattens to
@@ -6081,6 +6520,420 @@ pub(crate) mod waitable_event {
     pub(crate) const FUTURE_READ: i32 = 3;
 }
 
+/// M12d — Streams tier A "bounded buffered producer-then-consumer"
+/// state.
+///
+/// One [`StreamTable`] entry per `stream.new` allocation. Both ends
+/// (readable + writable) share the same slot; the slot carries a
+/// bounded ring-buffer of [`ComponentValue`] items plus the two
+/// alive-bits. When the writer drops with items still buffered, the
+/// reader drains them and then sees CLOSED; when the reader drops
+/// first the writer's subsequent writes still succeed (the payload is
+/// silently discarded at drain) — tier A elides back-pressure into
+/// the buffer capacity check.
+///
+/// # Tier-A boundaries
+///
+/// - **No scheduler.** `stream.read` on an empty-but-writer-alive
+///   slot returns `{count=0, status=BLOCKED}` from the guest side
+///   (no scheduler to wake the read); the host-driven
+///   [`RuntimeInstance::stream_read_host`] takes what is there
+///   without blocking.
+/// - **Bounded ring buffer.** [`StreamTable::DEFAULT_CAPACITY`]
+///   items; `stream.write` with a full buffer returns `{count=0,
+///   status=BLOCKED}` from the guest side.
+/// - **Payload representation.** Items are buffered verbatim as
+///   [`ComponentValue`]s; the guest-side memory copy (payload lift
+///   for `stream.write` and payload lower for `stream.read`) is a
+///   follow-up along the same axis as M12c wiring for futures. The
+///   host-driven ring-buffer API is the tier-A payload path.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct StreamHandle(u32);
+
+impl StreamHandle {
+    /// Package the raw u32 the guest sees on the wire.
+    #[must_use]
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+    /// Unwrap to the wire-level u32.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+/// A single stream-table entry. Both readable and writable ends refer
+/// to the same slot; the two `alive` bits fall to zero when the last
+/// end drops, at which point the slot itself is released.
+#[derive(Debug)]
+pub(crate) struct StreamSlot {
+    /// The `stream<T>` type index the slot was minted against. Kept
+    /// so per-op canons could sanity-check the caller-supplied ty
+    /// matches — reserved for a tier-B invariant check; tier A does
+    /// not enforce it.
+    #[allow(dead_code)]
+    pub(crate) ty: TypeIdx,
+    /// Bounded ring buffer of items. FIFO semantics; producer pushes
+    /// at the back, consumer pops from the front. Capacity is set at
+    /// allocation and enforced by [`StreamTable::push`].
+    pub(crate) buffer: alloc::collections::VecDeque<ComponentValue>,
+    /// Ring-buffer capacity. Enforced on every push so the producer
+    /// sees a clean BLOCKED status word rather than a silent grow.
+    pub(crate) capacity: usize,
+    /// Whether the readable end has not yet been dropped.
+    pub(crate) reader_alive: bool,
+    /// Whether the writable end has not yet been dropped.
+    pub(crate) writer_alive: bool,
+}
+
+/// Handle-tabled streams for a single [`CanonResourceRegistry`].
+///
+/// Both ends of a stream share one slot ordinal — the readable
+/// handle is `slot << 1`, the writable handle is `(slot << 1) | 1`.
+/// Same packing as [`FutureTable`] — a downstream tool that pipes
+/// futures + streams through the same wire can share a decoder.
+#[derive(Debug, Default)]
+pub struct StreamTable {
+    /// Sparse slot array; entries go `None` when both ends have
+    /// dropped. Grow-only in tier A (no free-list); slot indices stay
+    /// stable so any handle whose slot is `None` returns
+    /// `StaleHandle`.
+    pub(crate) slots: Vec<Option<StreamSlot>>,
+}
+
+/// Tier-A error family for streams. Kept private to the runtime —
+/// the public surface converts these into [`RuntimeError::Unsupported`]
+/// or a `HostFuncCallback` trap with a diagnostic-rich message.
+#[derive(Debug, Clone)]
+pub(crate) enum StreamError {
+    /// The handle names a slot that no longer exists (both ends
+    /// dropped, or was never allocated).
+    StaleHandle { raw: u32 },
+    /// A `stream.write` (host-side or guest-side) landed on a slot
+    /// whose writable end was already dropped.
+    WriterDropped,
+    /// A `stream.read` landed on a slot whose readable end was
+    /// already dropped.
+    ReaderDropped,
+    /// A drop op ran on a slot whose corresponding end was never
+    /// allocated or was already dropped.
+    EndAlreadyDropped {
+        /// True for the readable end, false for writable.
+        readable: bool,
+    },
+    /// A guest-side handle used against the wrong end (writer handle
+    /// used for read, or reader handle used for write).
+    WrongEnd {
+        /// True if a reader handle was used where a writer was
+        /// expected.
+        expected_writer: bool,
+    },
+}
+
+impl core::fmt::Display for StreamError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::StaleHandle { raw } => {
+                write!(f, "stream handle 0x{raw:x} refers to a released slot")
+            }
+            Self::WriterDropped => f.write_str(
+                "stream.write on a slot whose writable end has already been \
+                 dropped — the far end has closed the stream",
+            ),
+            Self::ReaderDropped => f.write_str(
+                "stream.read on a slot whose readable end has already been \
+                 dropped — this handle can no longer observe items",
+            ),
+            Self::EndAlreadyDropped { readable } => {
+                let s = if *readable { "readable" } else { "writable" };
+                write!(f, "stream.drop-{s} on a slot whose {s} end was already dropped")
+            }
+            Self::WrongEnd { expected_writer } => {
+                if *expected_writer {
+                    f.write_str("stream op expected a writable handle but got a readable one")
+                } else {
+                    f.write_str("stream op expected a readable handle but got a writable one")
+                }
+            }
+        }
+    }
+}
+
+/// Result of a tier-A guest-side `stream.read` observation. See
+/// [`StreamTable::observe_read`].
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum StreamReadObs {
+    /// Buffer is drained and the writable end has been dropped —
+    /// the trampoline returns `{count=0, status=CLOSED}`.
+    EmptyClosed,
+    /// Buffer is drained but the writable end is alive — the
+    /// trampoline returns `{count=0, status=BLOCKED}` (no scheduler
+    /// to unblock in tier A).
+    EmptyOpen,
+    /// Buffer has `n` items available; the tier-A trampoline traps
+    /// because it cannot lift the payload into guest memory. Use the
+    /// host-driven drain API to observe items in tier A.
+    ItemsAvailable(usize),
+}
+
+/// Result of a tier-A guest-side `stream.write` observation. See
+/// [`StreamTable::observe_write`].
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(crate) enum StreamWriteObs {
+    /// Ring buffer is full — the trampoline returns `{count=0,
+    /// status=BLOCKED}`.
+    BufferFull,
+    /// Ring buffer has capacity for `n` more items; the tier-A
+    /// trampoline traps because it cannot lift the payload out of
+    /// guest memory. Use the host-driven push API in tier A.
+    Capacity(usize),
+}
+
+impl StreamTable {
+    /// Default ring-buffer capacity per stream slot. Configurable at
+    /// allocate-time via [`Self::allocate_with_capacity`] for callers
+    /// that want a different bound; the default matches the "small
+    /// bounded producer-then-consumer" scope in the M12d scoping
+    /// doc — small enough that back-pressure is observable in tests,
+    /// large enough that a typical http-streaming chunk (a few dozen
+    /// items) fits without a re-drain.
+    pub const DEFAULT_CAPACITY: usize = 256;
+
+    /// Pack a `(slot, is_writer)` pair into the wire-level u32 handle.
+    /// Layout mirrors [`FutureTable::pack`]: low bit distinguishes
+    /// readable (0) from writable (1); slot index occupies the high
+    /// 31 bits.
+    #[must_use]
+    pub fn pack(slot: usize, is_writer: bool) -> u32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let base = (slot as u32) << 1;
+        if is_writer {
+            base | 1
+        } else {
+            base
+        }
+    }
+
+    /// Reverse of [`Self::pack`].
+    #[must_use]
+    pub fn unpack(raw: u32) -> (usize, bool) {
+        ((raw >> 1) as usize, (raw & 1) == 1)
+    }
+
+    /// Allocate a fresh stream of type `ty` with the default capacity
+    /// and return the packed `(readable, writable)` handle pair.
+    pub(crate) fn allocate(&mut self, ty: TypeIdx) -> (u32, u32) {
+        self.allocate_with_capacity(ty, Self::DEFAULT_CAPACITY)
+    }
+
+    /// Allocate a fresh stream with an explicit ring-buffer capacity.
+    pub(crate) fn allocate_with_capacity(
+        &mut self,
+        ty: TypeIdx,
+        capacity: usize,
+    ) -> (u32, u32) {
+        let slot = self.slots.len();
+        self.slots.push(Some(StreamSlot {
+            ty,
+            buffer: alloc::collections::VecDeque::with_capacity(capacity),
+            capacity,
+            reader_alive: true,
+            writer_alive: true,
+        }));
+        (Self::pack(slot, false), Self::pack(slot, true))
+    }
+
+    /// Host-driven push: append items into the ring buffer up to the
+    /// slot's capacity. Returns the number of items accepted; short
+    /// counts mean the buffer filled mid-push.
+    ///
+    /// A writer-side handle is required; a reader-side handle returns
+    /// `WrongEnd { expected_writer: true }`. A dropped writer returns
+    /// `WriterDropped`; a stale slot returns `StaleHandle`.
+    pub(crate) fn push(
+        &mut self,
+        raw: u32,
+        items: impl IntoIterator<Item = ComponentValue>,
+    ) -> Result<usize, StreamError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(StreamError::StaleHandle { raw })?;
+        if !is_writer {
+            return Err(StreamError::WrongEnd { expected_writer: true });
+        }
+        if !slot.writer_alive {
+            return Err(StreamError::WriterDropped);
+        }
+        let mut accepted = 0usize;
+        for item in items {
+            if slot.buffer.len() >= slot.capacity {
+                break;
+            }
+            slot.buffer.push_back(item);
+            accepted += 1;
+        }
+        Ok(accepted)
+    }
+
+    /// Host-driven drain: pop up to `max` items off the front of the
+    /// ring buffer. Returns the drained items in FIFO order.
+    ///
+    /// A reader-side handle is required; a writer-side handle returns
+    /// `WrongEnd { expected_writer: false }`. A dropped reader returns
+    /// `ReaderDropped`; a stale slot returns `StaleHandle`.
+    pub(crate) fn pop(
+        &mut self,
+        raw: u32,
+        max: usize,
+    ) -> Result<Vec<ComponentValue>, StreamError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(StreamError::StaleHandle { raw })?;
+        if is_writer {
+            return Err(StreamError::WrongEnd { expected_writer: false });
+        }
+        if !slot.reader_alive {
+            return Err(StreamError::ReaderDropped);
+        }
+        let take = slot.buffer.len().min(max);
+        let mut out = Vec::with_capacity(take);
+        for _ in 0..take {
+            if let Some(v) = slot.buffer.pop_front() {
+                out.push(v);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Guest-side `stream.read` observation: report the tier-A
+    /// status without lifting any payload out of the ring buffer.
+    /// See [`StreamReadObs`] for the arms.
+    pub(crate) fn observe_read(&mut self, raw: u32) -> Result<StreamReadObs, StreamError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(StreamError::StaleHandle { raw })?;
+        if is_writer {
+            return Err(StreamError::WrongEnd { expected_writer: false });
+        }
+        if !slot.reader_alive {
+            return Err(StreamError::ReaderDropped);
+        }
+        if slot.buffer.is_empty() {
+            if slot.writer_alive {
+                Ok(StreamReadObs::EmptyOpen)
+            } else {
+                Ok(StreamReadObs::EmptyClosed)
+            }
+        } else {
+            Ok(StreamReadObs::ItemsAvailable(slot.buffer.len()))
+        }
+    }
+
+    /// Guest-side `stream.write` observation: report the tier-A
+    /// status without lifting any payload out of guest memory. See
+    /// [`StreamWriteObs`] for the arms.
+    pub(crate) fn observe_write(&mut self, raw: u32) -> Result<StreamWriteObs, StreamError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(StreamError::StaleHandle { raw })?;
+        if !is_writer {
+            return Err(StreamError::WrongEnd { expected_writer: true });
+        }
+        if !slot.writer_alive {
+            return Err(StreamError::WriterDropped);
+        }
+        let free = slot.capacity.saturating_sub(slot.buffer.len());
+        if free == 0 {
+            Ok(StreamWriteObs::BufferFull)
+        } else {
+            Ok(StreamWriteObs::Capacity(free))
+        }
+    }
+
+    /// Drop one end of a stream slot. When both ends have dropped,
+    /// the slot's entry is retired to `None` (its ordinal is NOT
+    /// reused in tier A — grow-only table).
+    pub(crate) fn drop_end(&mut self, raw: u32, readable: bool) -> Result<(), StreamError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let end_matches = if readable { !is_writer } else { is_writer };
+        if !end_matches {
+            return Err(StreamError::EndAlreadyDropped { readable });
+        }
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(StreamError::StaleHandle { raw })?;
+        if readable {
+            if !slot.reader_alive {
+                return Err(StreamError::EndAlreadyDropped { readable: true });
+            }
+            slot.reader_alive = false;
+        } else {
+            if !slot.writer_alive {
+                return Err(StreamError::EndAlreadyDropped { readable: false });
+            }
+            slot.writer_alive = false;
+        }
+        if !slot.reader_alive && !slot.writer_alive {
+            // Both ends dropped — release the slot. Ordinal stays
+            // allocated (tier A: grow-only) so any leaked handle
+            // trips `StaleHandle` cleanly rather than aliasing a
+            // future re-mint.
+            self.slots[slot_idx] = None;
+        }
+        Ok(())
+    }
+
+    /// Best-effort cancellation. Tier A has no scheduler — cancel is
+    /// a state-only no-op that returns COMPLETED synchronously.
+    #[allow(clippy::unused_self)]
+    pub(crate) fn cancel(&self, raw: u32) -> Result<(), StreamError> {
+        let (slot_idx, _) = Self::unpack(raw);
+        // Only fail on a truly stale handle. Everything else — end
+        // dropped, buffer full, buffer empty — becomes a no-op success
+        // on the CM COMPLETED status word.
+        self.slots
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .ok_or(StreamError::StaleHandle { raw })
+            .map(|_| ())
+    }
+
+    /// Number of currently live slots (both-ends dropped are
+    /// excluded). Exposed for tests + host introspection.
+    #[must_use]
+    pub fn live_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Number of items currently buffered for the given handle's
+    /// slot. Convenience for tests + observability; returns 0 for a
+    /// stale handle rather than an error because the caller's typical
+    /// use is "how much can I still drain".
+    #[must_use]
+    pub fn buffered_count(&self, raw: u32) -> usize {
+        let (slot_idx, _) = Self::unpack(raw);
+        self.slots
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .map_or(0, |s| s.buffer.len())
+    }
+}
+
 /// Shared resource-table registry for a single [`RuntimeInstance`].
 ///
 /// Owning [`RuntimeInstance`] holds an
@@ -6154,6 +7007,12 @@ pub(crate) struct CanonResourceRegistry {
     /// `docs/m12e-scheduler-design.md` for the fiber-engine
     /// recommendation.
     pub(crate) waitable_sets: WaitableSetTable,
+    /// M12d tier A: per-instance handle table for `stream<T>` slots.
+    /// Same packing shape as [`FutureTable`] — the low bit of the
+    /// wire handle distinguishes readable from writable end. See
+    /// [`StreamTable`] for the bounded-ring-buffer producer-then-
+    /// consumer invariant + tier-A boundaries.
+    pub(crate) streams: StreamTable,
 }
 
 impl CanonResourceRegistry {
@@ -6960,6 +7819,153 @@ impl RuntimeInstance {
         reg.waitable_sets
             .joined_count(set.as_u32())
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_joined_count: {e}")))
+    }
+
+    // ---------------------------------------------------------------
+    // M12d — Streams tier A: public host API
+    //
+    // Tier A's payload path is host-driven: the host mints a pair of
+    // handles via [`Self::stream_new_pair`] (default capacity) or
+    // [`Self::stream_new_pair_with_capacity`], pushes items via
+    // [`Self::stream_write_host`], drops the writable end via
+    // [`Self::stream_drop_writer`] to signal end-of-stream, and drains
+    // via [`Self::stream_read_host`] until the reader observes the
+    // CLOSED status. Guest-side trampolines can observe status words
+    // (CLOSED / BLOCKED) but tier A cannot lift/lower payload into
+    // guest memory — see the per-op trampoline notes.
+    // ---------------------------------------------------------------
+
+    /// Allocate a fresh `stream<T>` slot with the default ring-
+    /// buffer capacity and return the packed `(readable, writable)`
+    /// [`StreamHandle`] pair.
+    #[must_use]
+    pub fn stream_new_pair(&mut self, ty: TypeIdx) -> (StreamHandle, StreamHandle) {
+        let mut reg = self.resources.lock();
+        let (r, w) = reg.streams.allocate(ty);
+        (StreamHandle::new(r), StreamHandle::new(w))
+    }
+
+    /// Same as [`Self::stream_new_pair`] but with an explicit ring-
+    /// buffer capacity — tests use this to make back-pressure
+    /// observable at small item counts.
+    #[must_use]
+    pub fn stream_new_pair_with_capacity(
+        &mut self,
+        ty: TypeIdx,
+        capacity: usize,
+    ) -> (StreamHandle, StreamHandle) {
+        let mut reg = self.resources.lock();
+        let (r, w) = reg.streams.allocate_with_capacity(ty, capacity);
+        (StreamHandle::new(r), StreamHandle::new(w))
+    }
+
+    /// Host-driven push into the ring buffer. Returns the number of
+    /// items actually accepted — a short count means the buffer
+    /// filled mid-push and the caller has back-pressure information
+    /// equivalent to the `{count, status}` word.
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | WrongEnd)`.
+    /// - Writer already dropped → `Unsupported(WriterDropped)`.
+    pub fn stream_write_host(
+        &mut self,
+        writer: StreamHandle,
+        items: impl IntoIterator<Item = ComponentValue>,
+    ) -> Result<usize, RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.streams
+            .push(writer.as_u32(), items)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_write_host: {e}")))
+    }
+
+    /// Host-driven drain from the ring buffer. Pops up to `max`
+    /// items off the front (FIFO). Returns an empty vec when the
+    /// buffer is drained; callers who want to distinguish "empty and
+    /// writer-alive" from "empty and closed" consult
+    /// [`Self::stream_is_closed`] after a short drain.
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | WrongEnd)`.
+    /// - Reader already dropped → `Unsupported(ReaderDropped)`.
+    pub fn stream_read_host(
+        &mut self,
+        reader: StreamHandle,
+        max: usize,
+    ) -> Result<Vec<ComponentValue>, RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.streams
+            .pop(reader.as_u32(), max)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_read_host: {e}")))
+    }
+
+    /// Release the readable end of a stream slot. When both ends
+    /// have dropped the slot itself is retired (grow-only table —
+    /// the ordinal stays allocated).
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
+    pub fn stream_drop_reader(
+        &mut self,
+        reader: StreamHandle,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.streams
+            .drop_end(reader.as_u32(), true)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_reader: {e}")))
+    }
+
+    /// Release the writable end of a stream slot. Symmetric to
+    /// [`Self::stream_drop_reader`]; a subsequent
+    /// [`Self::stream_read_host`] drains what remains and then a
+    /// [`Self::stream_is_closed`] check on the reader returns `true`.
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
+    pub fn stream_drop_writer(
+        &mut self,
+        writer: StreamHandle,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.streams
+            .drop_end(writer.as_u32(), false)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_writer: {e}")))
+    }
+
+    /// Whether the reader on `reader` will see CLOSED on the next
+    /// guest-side `stream.read` — i.e. the buffer is empty AND the
+    /// writable end has dropped. `false` for a stale handle so
+    /// callers who want a strict "is-alive" check should combine
+    /// with [`Self::stream_live_count`].
+    #[must_use]
+    pub fn stream_is_closed(&self, reader: StreamHandle) -> bool {
+        let reg = self.resources.lock();
+        let (slot_idx, _) = StreamTable::unpack(reader.as_u32());
+        reg.streams
+            .slots
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .is_some_and(|s| !s.writer_alive && s.buffer.is_empty())
+    }
+
+    /// Number of items currently buffered for the given handle's
+    /// slot — the exact count a `stream.read` would drain if the
+    /// tier-A guest-memory copy were wired.
+    #[must_use]
+    pub fn stream_buffered_count(&self, handle: StreamHandle) -> usize {
+        let reg = self.resources.lock();
+        reg.streams.buffered_count(handle.as_u32())
+    }
+
+    /// Number of currently-live stream slots (a slot is "live" until
+    /// both ends have dropped). Exposed for tests + observability.
+    #[must_use]
+    pub fn stream_live_count(&self) -> usize {
+        let reg = self.resources.lock();
+        reg.streams.live_count()
     }
 
     /// Drop an owning handle in the resource table backing the
@@ -8691,6 +9697,10 @@ fn resolve_instance_ordinal_to_nested_idx(
 fn feature_label(f: wasmcm_ir::Feature) -> &'static str {
     match f {
         wasmcm_ir::Feature::Async => "async component-model features at M4",
+        // Kept for symmetry / future callers even though `Feature::Stream`
+        // is no longer in the eager refuse-set at instantiate time as
+        // of M12d (2026-07-26). Streams tier A dispatches through the
+        // `Canon::Stream*` arms of `synthesize_canon_lower_func`.
         wasmcm_ir::Feature::Stream => "component-model streams at M4",
         wasmcm_ir::Feature::Future => "component-model futures at M4",
         wasmcm_ir::Feature::ErrorContext => "component-model error-context at M4",
@@ -8705,6 +9715,80 @@ fn feature_label(f: wasmcm_ir::Feature) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m12d_pack_stream_result_layout_low4_status_high28_count() {
+        // Status in low 4 bits — COMPLETED (0), CLOSED (1), BLOCKED
+        // (2), CANCELLED (3).  Zero-count clean.
+        assert_eq!(pack_stream_result(0, stream_status::COMPLETED), 0);
+        assert_eq!(pack_stream_result(0, stream_status::CLOSED), 1);
+        assert_eq!(pack_stream_result(0, stream_status::BLOCKED), 2);
+        assert_eq!(pack_stream_result(0, stream_status::CANCELLED), 3);
+        // Count is bit-shifted 4 up.  count=1 lands at bit 4.
+        assert_eq!(pack_stream_result(1, stream_status::COMPLETED), 1 << 4);
+        // {count=42, status=CLOSED} → (42<<4) | 1.
+        #[allow(clippy::cast_possible_wrap)]
+        let expected = ((42u32 << 4) | 1) as i32;
+        assert_eq!(pack_stream_result(42, stream_status::CLOSED), expected);
+        // Status field masks to 4 bits so a caller passing 0xFF only
+        // sets the low nibble.
+        assert_eq!(pack_stream_result(0, 0xFF), 0x0F);
+    }
+
+    #[test]
+    fn m12d_pack_stream_result_clamps_count_at_28_bits() {
+        // 28-bit ceiling: values above 2^28-1 saturate rather than
+        // wrap into the status nibble.  Guards the invariant that a
+        // count-shift never corrupts the status word.
+        let max_count = (1u32 << 28) - 1;
+        let w = pack_stream_result(max_count, stream_status::COMPLETED);
+        #[allow(clippy::cast_possible_wrap)]
+        let expected_max = (max_count << 4) as i32;
+        assert_eq!(w, expected_max);
+        // Above ceiling — same output, does not spill into status.
+        let over = pack_stream_result(u32::MAX, stream_status::COMPLETED);
+        assert_eq!(over, w);
+        // Status stays clean even at max count.
+        let w = pack_stream_result(max_count, stream_status::CLOSED);
+        assert_eq!(w & 0x0F, 1);
+        #[allow(clippy::cast_sign_loss)]
+        let count_out = (w as u32) >> 4;
+        assert_eq!(count_out, max_count);
+    }
+
+    #[test]
+    fn m12d_stream_table_pack_unpack_round_trip() {
+        for slot in [0usize, 1, 42, 1_000_000] {
+            for is_writer in [false, true] {
+                let raw = StreamTable::pack(slot, is_writer);
+                let (s2, w2) = StreamTable::unpack(raw);
+                assert_eq!(s2, slot);
+                assert_eq!(w2, is_writer);
+            }
+        }
+    }
+
+    #[test]
+    fn m12d_stream_table_observe_read_emptyclosed_after_writer_drop() {
+        let mut t = StreamTable::default();
+        let (r, w) = t.allocate(TypeIdx(0));
+        // Empty + writer alive → EmptyOpen.
+        assert_eq!(t.observe_read(r).unwrap(), StreamReadObs::EmptyOpen);
+        t.drop_end(w, false).unwrap();
+        // Empty + writer dropped → EmptyClosed.
+        assert_eq!(t.observe_read(r).unwrap(), StreamReadObs::EmptyClosed);
+    }
+
+    #[test]
+    fn m12d_stream_table_observe_write_bufferfull_at_capacity() {
+        let mut t = StreamTable::default();
+        let (_r, w) = t.allocate_with_capacity(TypeIdx(0), 2);
+        // Free = 2.
+        assert_eq!(t.observe_write(w).unwrap(), StreamWriteObs::Capacity(2));
+        t.push(w, [ComponentValue::U8(1), ComponentValue::U8(2)]).unwrap();
+        // Full.
+        assert_eq!(t.observe_write(w).unwrap(), StreamWriteObs::BufferFull);
+    }
 
     #[test]
     fn feature_label_covers_every_deferred_arm() {
