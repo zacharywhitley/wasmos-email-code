@@ -74,6 +74,7 @@ use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::host::wasmtime as hw;
+use bindings::wasmos::host::http as host_http;
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
 };
@@ -665,17 +666,82 @@ impl TimersGuest for Component {
     }
 }
 
-// wasmos:runtime/http stub. adapter-wasmtime imports host:wasmtime/*
-// (a low-level Wasmtime primitive surface — engine/store/component,
-// not HTTP). A real HTTP impl needs either a new host:wasmtime/http
-// WIT primitive OR routing through wasmos:host/http (as
-// adapter-wasm-cm does). Until one lands, honestly return
-// `unsupported` per ADR-0003.
+// wasmos:runtime/http — buffered HTTP capability per ADR-0003.
+//
+// Delegates to the ADR-0004 Layer-1 `wasmos:host/http` primitive that
+// every wasm-cm host (including wasmtime, via wasmos-runtime's
+// reqwest-blocking Host impl) provides natively. Same delegation shape
+// adapter-wasm-cm uses — the Layer-2 impl is a thin bindings-only
+// translation:
+//
+//  * enforce the ADR-0003 §MVP 16 MiB body cap on both directions,
+//  * substitute the 30s default timeout when the caller passes 0,
+//  * pass the request through to `host_http::fetch`.
+//
+// The error types on both sides alias back to
+// `tegmentum:common/errors::error` in wit-bindgen, so `?` propagates
+// with no arm-mapping. Bytes-for-bytes headers/body — no reshaping.
+//
+// Chose `wasmos:host/http` (option a in the follow-on note) over a new
+// `host:wasmtime/http` primitive so this adapter's HTTP surface stays
+// interchangeable with adapter-wasm-cm's: any host that satisfies
+// `wasmos:host/http` (per ADR-0004) satisfies adapter-wasmtime's
+// HTTP import, and there is no wasmtime-specific HTTP behaviour worth
+// growing a bespoke `host:wasmtime/http` primitive for.
+
+/// Default end-to-end HTTP timeout when the caller passes 0. Matches
+/// the ADR-0003 §MVP ceiling and adapter-wasm-cm's default.
+const DEFAULT_HTTP_TIMEOUT_NANOS: u64 = 30_000_000_000;
+
+/// Body-size ceiling for both request and response in the buffered
+/// MVP. Streaming lifts this in the follow-up capability sibling
+/// (ADR-0003 §Streaming, not wired on adapter-wasmtime yet).
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 impl HttpGuest for Component {
-    fn fetch(_req: HttpRequest) -> Result<HttpResponse, Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/http: adapter-wasmtime stub — needs a host-side HTTP primitive (follow-up)".into(),
+    fn fetch(req: HttpRequest) -> Result<HttpResponse, Error> {
+        if req.body.len() > MAX_BODY_BYTES {
+            return Err(Error {
+                category: ErrorCategory::InvalidArgument,
+                message: format!(
+                    "request body exceeds {} MiB cap (was {} bytes)",
+                    MAX_BODY_BYTES / (1024 * 1024),
+                    req.body.len()
+                ),
+            });
+        }
+
+        let timeout_ns = if req.timeout_ns == 0 {
+            DEFAULT_HTTP_TIMEOUT_NANOS
+        } else {
+            req.timeout_ns
+        };
+
+        let host_req = host_http::Request {
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+            timeout_ns,
+        };
+
+        let host_resp = host_http::fetch(&host_req)?;
+
+        if host_resp.body.len() > MAX_BODY_BYTES {
+            return Err(Error {
+                category: ErrorCategory::ResourceExhausted,
+                message: format!(
+                    "response body exceeds {} MiB cap (was {} bytes)",
+                    MAX_BODY_BYTES / (1024 * 1024),
+                    host_resp.body.len()
+                ),
+            });
+        }
+
+        Ok(HttpResponse {
+            status: host_resp.status,
+            headers: host_resp.headers,
+            body: host_resp.body,
         })
     }
 }

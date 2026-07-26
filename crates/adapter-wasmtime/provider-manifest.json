@@ -1,7 +1,10 @@
 {
   "$schema": "wasmos-provider-manifest/v1",
   "name": "adapter-wasmtime",
-  "requires": ["wasm:mvp"],
+  "requires": [
+    "wasm:mvp",
+    "wasmos:host/http"
+  ],
   "enhanced-by": [
     "wasm:simd",
     "wasm:gc",
@@ -15,7 +18,8 @@
   "provides": [
     "wasmos:runtime/core",
     "wasmos:runtime/component-model",
-    "wasmos:runtime/info"
+    "wasmos:runtime/info",
+    "wasmos:runtime/http"
   ],
   "priority": 100
 }

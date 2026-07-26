@@ -21,7 +21,15 @@ crate-type = ["cdylib"]
 [package.metadata.wasmos-provider-manifest]
 "$schema" = "wasmos-provider-manifest/v1"
 name = "adapter-wasmtime"
-requires = ["wasm:mvp"]
+# `wasmos:host/http` is the ADR-0004 Layer-1 primitive backing the
+# `wasmos:runtime/http` capability advertised in `provides` below.
+# Every wasm-cm host (wasmtime today, WAMR, JVM, JS runtimes...)
+# provides it natively; adapter-wasmtime's Layer-2 impl delegates
+# through it — same shape adapter-wasm-cm uses.
+requires = [
+    "wasm:mvp",
+    "wasmos:host/http",
+]
 enhanced-by = [
     "wasm:simd",
     "wasm:gc",
@@ -36,6 +44,7 @@ provides = [
     "wasmos:runtime/core",
     "wasmos:runtime/component-model",
     "wasmos:runtime/info",
+    "wasmos:runtime/http",
 ]
 priority = 100
 
@@ -52,4 +61,5 @@ path = "wit"
 "host:control-plane" = { path = "../../wit/deps/control-plane" }
 "host:grants" = { path = "../../wit/deps/grants" }
 "wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"wasmos:host" = { path = "../../wit/deps/wasmos-host" }
 "tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }

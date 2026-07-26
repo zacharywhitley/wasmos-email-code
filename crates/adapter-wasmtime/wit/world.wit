@@ -25,6 +25,15 @@ world adapter {
     import host:wasmtime/instance@0.10.0;
     import host:wasmtime/component@0.10.0;
 
+    // ADR-0004 Layer-1 uniform host primitive. The wasmtime host
+    // provides this natively (see wasmos-runtime's Host impl for
+    // wasmos:host/http); adapter-wasmtime's `HttpGuest` (Layer 2)
+    // delegates to it verbatim — same shape adapter-wasm-cm uses.
+    // Keeps HTTP capability logic in the wasm-cm portable surface
+    // rather than growing a wasmtime-specific `host:wasmtime/http`
+    // primitive that would drift from every other host.
+    import wasmos:host/http@0.1.0;
+
     // === Exposed to portable control planes ===
     //
     // core is exported to satisfy component-model's `use core.{runtime}`.
@@ -36,8 +45,7 @@ world adapter {
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/run@0.2.0;
     export wasmos:runtime/timers@0.2.0;
-    // Buffered HTTP capability per ADR-0003. Stubbed as `unsupported`
-    // — needs a host-side HTTP primitive (see impl HttpGuest for
-    // Component in src/lib.rs).
+    // Buffered HTTP capability per ADR-0003. Wired through the
+    // Layer-1 `wasmos:host/http` primitive imported above.
     export wasmos:runtime/http@0.2.0;
 }
