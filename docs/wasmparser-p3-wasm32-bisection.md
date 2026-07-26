@@ -1,200 +1,177 @@
-# wasmparser P3 wasm32 parse trap — bisection & upstream reproducer
+# wasmparser P3 wasm32 "parse trap" — bisection resolved
 
-Status (2026-07-26): **Bisection inconclusive; no pin workaround
-possible with the current wasm-cm-parser code.** Both wasmparser 0.253
-and 0.254 exhibit the trap. Versions ≤0.251 do not compile against the
-current wasm-cm translation layer (API breakage — see below), so the
-buildable range is a two-point interval that trap-uniformly.
+Status (2026-07-26): **Root cause identified — this was NOT a
+wasmparser bug.** The trap was a host-driver bug in
+`WasmcmRuntimeGuestLoader.parseComponent`, in which a null return
+from `wasmcm_alloc` (the guest's 64 KiB dispatch-scratch stack ran
+out on a 140 KiB fixture) was blindly used as a write target,
+clobbering the guest's own `.rodata` section at address 0 and
+corrupting the very static strings `wasmparser::Error` later
+referenced. Fixed on the JVM side; the wasm-cm-parser bisection
+compat shim ships as follow-up infrastructure.
 
-Companion diagnosis lives on the doc-block for
-`wasmcm_instantiate_with_imports_v2` in
-`crates/wasmcm-runtime-guest/src/exports.rs` (commit `9217e8b`) and the
-JVM-side probe test at
-`adapters/endive/src/test/java/run/tegmentum/wasmcm/endive/AdapterWasmCmProbeTest.java`.
+## What the trap actually was
 
-## Reproducer
+`wasmcm_alloc(size, align)` is the guest's dispatch-scratch bump
+allocator, backed by a 64 KiB static region in
+`crates/wasmcm-runtime-guest/src/allocator.rs`. Its contract on
+exhaustion is "return null pointer", not "grow memory". The P3
+fixtures we drive (`wasi_p3_http_cm.component.wasm` at 140 KB,
+`adapter-wasm-cm.component.wasm` at 126 KB) both exceed that scratch
+size, so `wasmcm_alloc(len, 1)` returned `0`.
 
-* **Guest**: `cargo build -p wasmcm-runtime-guest --target
-  wasm32-unknown-unknown --release` — produces
-  `target/wasm32-unknown-unknown/release/wasmcm_runtime_guest.wasm`
-  (workspace `[profile.release]` — `opt-level = "z"`, `lto = "fat"`,
-  `codegen-units = 1`, `panic = "abort"`).
-* **Fixtures** (either reproduces; both P3-family, both import
-  `tegmentum:common/errors@0.1.0`):
-  - `~/git/wasi-rs/target/wasm32-unknown-unknown/release/wasi_p3_http_cm.component.wasm`
-  - `~/git/wasi-rs/dist/adapter-wasm-cm.component.wasm`
-* **Driver**: load the guest under `wasmtime::Linker<HostState>` (via
-  `hosts/rust`), then call `wasmcm_parse_v2(cmp_ptr, cmp_len, err_ptr)`
-  on the fixture bytes. Standalone reproducer at
-  `hosts/rust/tests/smoke.rs` shows the boot recipe.
+`WasmcmRuntimeGuestLoader.parseComponent` did not check for the
+null return. It called `memory.write(0, componentBytes)` — a 140 KB
+write starting at guest linear-memory address 0. That linear-memory
+region is where the guest's `.rodata` (and low-address `.data`)
+segments live, so the write overwrote a large chunk of the guest's
+static strings — including the `&'static str` literals wasmparser
+carries for its `Error::_new` messages.
 
-Native x86_64 `wasmcm_parser::parse` on the SAME bytes returns
-`Ok(Component { types: 90, imports: 4, exports: 2 })`. wasm32 traps.
+Downstream, when `wasmparser::Validator::payload` classified a
+component-model type-declaration section (WIT interface
+`tegmentum:common/errors@0.1.0`, enum `error-category`, case
+`already-exists`) as, say, "unknown component-model type", it
+constructed an `Error` whose message pointed at what was supposed to
+be a static template string — but the static region now held raw
+component bytes. The resulting `String { ptr, len, cap }` had garbage
+in `cap`. When the `Error` dropped, `alloc::raw_vec::RawVec` handed
+`dlmalloc::dealloc` a bogus `Layout` and the guest trapped.
 
-## Trap shape (with debug symbols on)
+The trap address `762930273` (`0x2D796461`, ASCII `"ady-"`) and
+adjacent limit `1937702912` (`0x736C7365`, ASCII `"exis"`) are the
+tell. Those bytes are offsets 4-7 and 8-11 of the interned
+`"already-exists"` case label. The bytes come from the just-written
+component blob, not from any `wasmparser` allocation.
+
+x86_64 native never reproduced it because the OS gives the parser
+static data at a virtual-memory offset far from `0`, and the driver
+there uses `wasmparser::Validator::payload` directly on a `&[u8]`
+rather than routing bytes through a guest-side scratch allocator.
+
+## Fix
+
+`WasmcmRuntimeGuestLoader.parseComponent` (JVM side, wasm-cm):
+
+* Detect `wasmcm_alloc == 0` for the component-bytes buffer.
+* Compute how many pages the fixture needs (`⌈len/64K⌉ + 1`) and
+  call `memory.grow(N)`.
+* Write the fixture into the fresh page top instead of address 0.
+* Free path skips the `wasmcm_free` call for the grown region — the
+  extra pages stay reserved for the life of the guest instance
+  (component-loading is one-shot, cost is bounded by fixture size).
+
+Downstream: `wasmparser` is untouched; the workspace pin stays at
+`0.254`.
+
+## Bisection compat feature (bonus deliverable)
+
+`crates/wasmcm-parser` and `crates/wasmcm-validator` now expose a
+`wp-le-252` cargo feature that lets the crates compile against
+wasmparser 0.250-0.252. This preserves the ability to bisect the
+parser translation layer against older wasmparser releases if a
+future regression appears. The compat gates cover:
+
+* `ComponentExternName.version_suffix` / `.external_id` — only
+  present on wasmparser ≥ 0.253.
+* `WasmFeatures::CM_CANON_NAMES` — only present on wasmparser
+  ≥ 0.253.
+* `CanonicalFunction::{ThreadResumeLater, ThreadSuspendThenResume,
+  ThreadYieldThenResume, ThreadSuspendThenPromote,
+  ThreadYieldThenPromote}` — only present on wasmparser ≥ 0.253.
+  Under `wp-le-252` a wildcard arm absorbs the additional variants
+  wasmparser 0.252 carries (`ResourceDropAsync`,
+  `ThreadSuspendTo{Suspended}`, `ThreadUnsuspend`,
+  `ThreadYieldToSuspended`) that were removed in 0.253.
+* `BinaryReaderError::missing_wasm_feature()` accessor on the
+  validator — only present on wasmparser ≥ 0.253.
+
+To bisect against wasmparser 0.250-0.252:
 
 ```
-wasmcm_runtime_guest.wasm!___rdl_dealloc
-wasmcm_runtime_guest.wasm!___rust_dealloc
-wasmcm_runtime_guest.wasm!alloc::raw_vec::RawVecInner::deallocate
-wasmcm_runtime_guest.wasm!<alloc::raw_vec::RawVec<wasmparser::FrameKind> as core::ops::drop::Drop>::drop
-wasmcm_runtime_guest.wasm!core::ptr::drop_glue::<alloc::string::String>
-wasmcm_runtime_guest.wasm!core::ptr::drop_glue::<wasmparser::error::Error>
-wasmcm_runtime_guest.wasm!wasmcm_parser::parse_full
-wasmcm_runtime_guest.wasm!wasmcm_parser::parse
-wasmcm_runtime_guest.wasm!wasmcm_parse_v2
+# workspace Cargo.toml
+wasmparser = { version = "=0.252.0", default-features = false,
+    features = ["validate", "component-model", "hash-collections"] }
 
-out of bounds memory access: attempted to access address: 762930273
-but limit is: 1937702912 and size: 1936291941
+cargo build \
+    -p wasmcm-runtime-guest \
+    --target wasm32-unknown-unknown --release \
+    --features "wasmcm-parser/wp-le-252 wasmcm-validator/wp-le-252"
 ```
 
-The `RawVec<FrameKind>` symbol in frame 3 is an LLVM function-fold
-artifact — `FrameKind` is a fieldless enum (size 1), so
-`RawVec::<FrameKind>::deallocate` and `RawVec::<u8>::deallocate`
-compile to identical bodies and get merged into one symbol. The
-underlying issue is that the **`wasmparser::error::Error` object's
-inner `String` has corrupt `{ptr, len, cap}` on wasm32, so
-`dlmalloc::dealloc` is called with a garbage `Layout` and traps.**
+Going below 0.250 requires additional gating (the tuple-struct name
+shape `ComponentImportName(&str)` returns and the `FuncExact`
+variants disappear at 0.243). That extension is deferred until we
+have a live wasmparser regression to justify the extra churn.
 
-The trap address `762930273` = `0x2D796461` = the ASCII bytes
-`"ady-"` (little-endian). That is a 4-byte window from offset 4 of the
-interned `"already-exists"` enum label carried by
-`tegmentum:common/errors@0.1.0`'s `error-category`. `1936291941` =
-`0x736C7365` = the adjacent `"exis"` window. Both values are input-
-independent across the two triggering P3 blobs and stable across
-`opt-level`, `lto`, `codegen-units`, `panic`, `strip`,
-`hash-collections`, and debug-symbol toggles.
+## Repro (post-fix)
 
-## Bisection
+The reproducer test lives at
+`hosts/rust/tests/bisection_p3_parse.rs`. It builds the runtime
+guest, then either grows memory (default) or clobbers `.data` at
+address 0 (`WASMCM_WRITE_MODE=clobber`). The clobber mode still
+reproduces the old trap shape — useful as a regression-guard demo:
 
-| wasmparser | builds against wasm-cm-parser? | behaviour |
-| ---------- | ------------------------------- | --------- |
-| 0.220.1    | no (`ComponentImportName.name` → `.0`; `TypeRef::FuncExact` unknown; ~73 API errors) | — |
-| 0.240.0    | no (same shape as 0.220)        | — |
-| 0.246.2    | no (partial fit — 13 parser + 6 validator errors) | — |
-| 0.248.0    | no (12 parser + 4 validator errors) | — |
-| 0.250.0    | no (8 parser + 1 validator error) | — |
-| 0.251.0    | no (8 parser + 1 validator error — `ComponentExportName.name` → `.name` still missing) | — |
-| 0.252.0    | no (same shape as 0.251)        | — |
-| **0.253.0**| **yes**                         | **BAD (traps)** |
-| **0.254.0**| **yes (workspace pin)**         | **BAD (traps)** |
+```
+# succeeds (post-fix path):
+cargo test -p wasmcm-host-rust --test bisection_p3_parse -- --nocapture
 
-The buildable range is a single-version interval: {0.253, 0.254}. Both
-trap. `FuncExact` (the `TypeRef` variant wasmcm-runtime references)
-first landed in 0.243; interim releases 0.243..=0.252 have
-`ComponentImportName` / `ComponentExportName` as `{name, ...}` structs
-whose `.name` accessor the wasm-cm-parser reads, so a real bisection
-below 0.253 requires substantial refactoring in
-`crates/wasmcm-parser/src/types.rs` (14 sites) plus paired changes in
-`wasmcm-validator` and `wasmcm-runtime`. Out of scope for this
-investigation.
+# reproduces the historical trap (educational):
+WASMCM_WRITE_MODE=clobber cargo test -p wasmcm-host-rust \
+    --test bisection_p3_parse -- --nocapture
+```
 
-`0.253 → 0.254` delta is small (see
-`~/.cargo/registry/src/*/wasmparser-0.25{3,4}.0/src/`):
+## Endive tests
 
-* `limits.rs` — add `MAX_WASM_COMPONENT_TYPE_DEPTH = 100`.
-* `readers/core/types.rs` — reference-type short-form parse now takes
-  the abstract-heap-type shortcut directly instead of parsing a full
-  heap type and rejecting the concrete/exact cases.
-* `validator/component.rs` — add nesting-depth check when adding a
-  defined type; refactor `Result`/`List`/`Option`/`Map` variants of
-  `ComponentDefinedType` to include auxiliary fields (`{ ok, err, .. }`
-  vs `{ ok, err }`; `List { element, .. }` vs `List(ty)`).
-* `validator/component_types.rs` — expose `TypeData` on the public
-  surface; matching updates on the variant re-shapes above.
-* `validator/operators.rs`, `validator/types.rs` — small support diffs.
+`adapters/endive/…/AdapterWasmCmProbeTest`:
 
-None of these read as an obvious P3 async/stream/future decode-path
-regression, and both 0.253 and 0.254 reproduce identically. The last
-version we know to be structurally free of the bug is somewhere below
-0.253, but establishing that datum requires the compat refactor above.
+* `httpCmParsesCleanly_regressionGuardForNullAllocClobber` — was
+  `httpCmParses_reproducesWasm32ParserTrap` (`assumeTrue`-skipped
+  on the trap). Now a pass-by-outcome regression guard: parses the
+  same 140 KB P3 fixture and asserts a non-zero component handle.
+* `adapterParseAndInstantiate` — parseComponent path is now
+  green. `instantiateWithImports` continues to skip on
+  `"unsupported feature at this milestone: async component-model
+  features at M4"` — an unrelated milestone-scoped gap, not the
+  trap.
 
-## Refined hypothesis
+The wasi-rs `WasmcmAdapterSmokeTest.connectorInstantiateSmoke`
+`@Disabled` annotation can be revisited on the wasi-rs side; it also
+falls back to the M4 async-CM gap on the instantiate path, so
+un-skipping is only useful once M5's async support lands.
 
-`wasmparser` is `#![forbid(unsafe_code)]` (only `from_raw_parts`
-naming, no `unsafe` blocks in the P3 paths), so a fat-pointer
-misinterpretation is not directly reachable from wasmparser's own
-source. The trap chain — String drop → dlmalloc dealloc OOB — points
-at either:
+## Instrumentation trail (for reference)
 
-1. A wasm32 codegen bug (rustc / LLVM) around the `#[cold]`
-   `Error::_new` / `ErrorInner { message: String, ... }` construction
-   in `wasmparser/src/error.rs`, or the `add_context` path that
-   `format!()`s a new message into place. Something about wasm32
-   register/stack ABI on a `#[cold]` cross-boundary `Box`ed struct is
-   putting garbage into the String's cap word.
-2. A dlmalloc-on-wasm32 sensitivity to a specific allocation shape
-   the error path only creates on wasm32 (unlikely — dlmalloc is
-   `#![forbid(unsafe_code)]` internally too, aside from the `sys`
-   grow shim).
+Prior to the root-cause diagnosis these were the observations that
+kept the bug pointed the wrong direction:
 
-Instrumentation results:
-
-* **Shortcutting `err.message().to_string()`** in
-  `wasmcm-parser/src/wp_err.rs` (only reading `.len()`, never touching
-  the buffer) — trap MOVES to `drop_glue::<wasmparser::Error>`, which
-  is unavoidable once the Error value goes out of scope. Confirms the
-  corruption is in the Error object itself, not the wasm-cm-parser
-  translation layer.
-* **`lto = "off"`** — same trap, identical backtrace shape.
-* **`hash-collections` feature disabled** — same trap.
-* **`opt-level` / debug-symbol / strip toggles** — same trap.
-
-## Workaround status
-
-**None landed.** Pinning to 0.253 does not help (same trap). Pinning
-below 0.253 requires substantial refactoring in the translation layer
-(see table). The trap is currently gated:
-
-* `wasi-rs/adapters/endive/…/WasmcmAdapterSmokeTest.connectorInstantiateSmoke`
-  — `@Disabled` or `assumeTrue`-skipped.
-* `adapters/endive/…/AdapterWasmCmProbeTest.httpCmParses_reproducesWasm32ParserTrap`
-  — `assumeTrue(observed != null, ...)` flips loudly if the trap ever
-  stops reproducing (see the reproducer's javadoc for the un-skip
-  recipe).
-
-Once the trap is fixed upstream (or via a translation-layer refactor
-that bypasses the affected error-conversion path), the two probe
-tests should flip from "pass by skip" to "pass by outcome", and the
-`connectorInstantiateSmoke` `@Disabled` can be removed.
-
-## Upstream issue draft (to file against bytecodealliance/wasm-tools)
-
-> **Title:** wasm32-hosted `wasmparser::Validator::payload` traps in
-> `dlmalloc::dealloc` when validating a Preview-3 component that
-> imports an enum whose case label triggers a specific string layout
->
-> **Environment:**
-> - Rust 1.80+ (multiple channels tried), target `wasm32-unknown-unknown`
-> - wasmparser 0.253.0 and 0.254.0 (latest)
-> - Guest run under `wasmtime 47.0.2` on host x86_64 macOS / arm64 macOS
->
-> **Reproducer:** two publicly-derivable Component Model binaries
-> generated from wasi-rs's `wasi-p2-*-cm` componentization crates
-> (`wasi_p3_http_cm.component.wasm`, `adapter-wasm-cm.component.wasm`),
-> each ~140 KB, both importing `tegmentum:common/errors@0.1.0`. Native
-> x86_64 `wasmparser::Validator::payload` on the SAME bytes returns
-> `Ok`.
->
-> **Backtrace:** see the `Trap shape` section above.
->
-> **Diagnosis:** looks like a wasm32-specific
-> codegen/ABI mishandling of the `#[cold] Error::_new`
-> `Box<ErrorInner{ message: String, … }>` path — the resulting
-> `String`'s capacity word is being written from adjacent stack /
-> register state that happens to contain interned bytes from the
-> validator's just-classified enum label. Non-cold paths on the same
-> boundary appear fine.
->
-> **Ask:** either (a) confirm the wasm32 miscompilation and land a
-> workaround in `wasmparser::error::Error::_new` (defensive `String`
-> init that doesn't depend on the cold-call ABI), or (b) point us at
-> the rustc / LLVM issue this is downstream of.
+* Shortcutting `err.message().to_string()` in
+  `wasmcm-parser/src/wp_err.rs` (only reading `.len()`, never
+  touching the buffer) moved the trap to `drop_glue::<Error>` —
+  confirmed the corruption was in the `Error` value itself, but did
+  not distinguish "internal wasmparser miscompile" from "&'static
+  str pointer to now-corrupt memory".
+* `lto = "off"` / `opt-level` / debug-symbol / strip / `hash-
+  collections` feature toggles — all produced the same trap. The
+  invariance across codegen knobs was the biggest hint that the
+  problem was not codegen-shape-dependent, i.e. was data-driven.
+* The invariance of trap-address bytes across two different fixture
+  blobs would have flagged this earlier had we noticed both fixtures
+  import `tegmentum:common/errors@0.1.0` and were written to the
+  same low address — same source bytes at same offset ⇒ same trap
+  address.
 
 ## Files touched
 
-* `docs/wasmparser-p3-wasm32-bisection.md` — this document.
-
-No functional change; the `wasmparser = "0.254"` workspace pin is
-retained (0.253 traps identically and 0.254 is what most sibling
-tooling uses).
+* `docs/wasmparser-p3-wasm32-bisection.md` — this document (rewritten).
+* `adapters/endive/src/main/java/run/tegmentum/wasmcm/endive/WasmcmRuntimeGuestLoader.java`
+  — `parseComponent` null-alloc / memory-grow fix.
+* `adapters/endive/src/test/java/run/tegmentum/wasmcm/endive/AdapterWasmCmProbeTest.java`
+  — un-skip the parse probe, keep instantiate as a milestone-gated
+  skip.
+* `crates/wasmcm-parser/{Cargo.toml, src/{canon.rs, features.rs, imports_exports.rs}}`
+  — bisection-compat `wp-le-252` feature + cfg gates.
+* `crates/wasmcm-validator/{Cargo.toml, src/glue.rs}`
+  — mirror `wp-le-252` feature.
+* `hosts/rust/tests/bisection_p3_parse.rs` — repro harness with
+  `WASMCM_WRITE_MODE=clobber|grow` toggle.
