@@ -1,0 +1,270 @@
+package host:inspect@0.1.0;
+
+/// Operator-facing introspection surface for a running WasmOS system.
+///
+/// Phase 10 of the WasmOS bootstrap subsystem (ADR-0006 §23-§24, §31
+/// Phase 10). Every returned value is a snapshot — this interface is
+/// deliberately read-only; nothing here starts, stops, resolves, or
+/// mutates state. Growth here is fine.
+///
+/// The Rust host-side dual of this interface lives in `crates/wasmos-inspect`.
+/// The types below deliberately mirror `wasmos-graph` + `wasmos-capability`
+/// so an operator sees exactly what the bootstrap resolver saw. A few
+/// Rust idioms don't map 1:1 to WIT (see the "shape notes" comments):
+///
+///   * `ProviderTrust` (a `u32` bitset) is exposed as a `trust-properties`
+///     record with a bool per property. Booleans read more naturally in
+///     JSON dumps and align with WIT's lack of a first-class bitset.
+///   * `BTreeMap<String, String>` is exposed as `list<tuple<string, string>>`
+///     ordered by key insertion. Stable order is preserved by the
+///     conversion.
+///   * `Option<T>` becomes `option<T>` as expected.
+///
+/// The `system` interface below matches the ADR-0006 §23 shape and adds
+/// three fields the §24 operator UX examples need: `provider-provenance`,
+/// `trust-properties`, and the `divergence` list on `system-graph` (per
+/// §13 resolved-vs-running).
+interface system {
+    // ----- shared identifier types -----
+
+    /// Stable capability id (e.g. `component-model`, `crypto.sign`).
+    /// Alias exists so operator tooling can keep the two vocabularies
+    /// separate even when both are strings under the hood.
+    type capability-id = string;
+
+    /// Stable provider id (e.g. `wasmos:wasmcm@0.4.0`,
+    /// `wasmtime-native-cm`).
+    type provider-id = string;
+
+    /// Stable node id in the running graph.
+    type node-id = string;
+
+    // ----- provenance + trust -----
+
+    /// Where a provider came from — the "how did this end up in my
+    /// system" answer that operator UX needs. Mirrors
+    /// `wasmos-capability::ProviderProvenance`.
+    variant provider-provenance {
+        host-native,
+        runtime-native,
+        hardware-backed,
+        host-interface,
+        provisioned,
+        wasmos-service,
+        synthesized,
+        software-fallback,
+    }
+
+    /// A provider's declared trust properties.
+    ///
+    /// Shape note: `wasmos-capability::ProviderTrust` is a `u32` bitset
+    /// under the hood. WIT has no first-class bitset, and exposing raw
+    /// bits would leak the internal bit layout. A record of bools is the
+    /// closest idiom and gives operator UX something legible in JSON.
+    /// New properties append fields; the bit layout stays private.
+    record trust-properties {
+        hardware-backed: bool,
+        extractable-key: bool,
+        non-extractable-key: bool,
+        attestable: bool,
+        persistent: bool,
+        ephemeral: bool,
+        software-backed: bool,
+    }
+
+    // ----- requirement class + strictness -----
+
+    /// Requirement class the resolver used when picking this provider.
+    /// Mirrors `wasmos-capability::RequirementClass`.
+    variant requirement-class {
+        required,
+        preferred,
+        optional,
+        forbidden,
+    }
+
+    // ----- capability + provider records -----
+
+    /// A capability the running system either needs or offers.
+    /// Mirrors `wasmos-capability::Capability`.
+    record capability {
+        id: capability-id,
+        version: option<string>,
+        summary: option<string>,
+        tags: list<string>,
+    }
+
+    /// A registered provider — a specific implementation of a capability.
+    /// Mirrors `wasmos-capability::Provider` (the subset relevant to
+    /// operator introspection; `configuration` is exposed as a stable
+    /// list of `(key, value)` pairs).
+    record provider {
+        id: provider-id,
+        capability: capability-id,
+        provenance: provider-provenance,
+        trust: trust-properties,
+        requires: list<capability-id>,
+        optional-requires: list<capability-id>,
+        provides: list<capability-id>,
+        version: option<string>,
+        configuration: list<tuple<string, string>>,
+    }
+
+    // ----- machine graph -----
+
+    /// One core-wasm (or adjacent) feature axis on the underlying
+    /// machine. Mirrors `wasmos-machine::WasmFeature`; `other` carries
+    /// vendor / forward-compat names verbatim.
+    variant wasm-feature {
+        core-wasm,
+        bulk-memory,
+        multi-value,
+        reference-types,
+        simd,
+        threads,
+        memory64,
+        gc,
+        exceptions,
+        tail-calls,
+        native-component-model,
+        other(string),
+    }
+
+    /// The machine WasmOS actually landed on (design §8).
+    /// Mirrors `wasmos-machine::MachineGraph`.
+    record machine-graph {
+        runtime-name: string,
+        runtime-version: option<string>,
+        features-present: list<wasm-feature>,
+        features-absent: list<wasm-feature>,
+        host-features: list<string>,
+        native-interfaces: list<string>,
+        constraints: list<string>,
+        component-model-native: bool,
+    }
+
+    // ----- resolution explanation -----
+
+    /// A single rejected provider candidate with the reason it lost.
+    record rejected-candidate {
+        provider: provider-id,
+        reason: string,
+    }
+
+    /// Structured explanation of how the resolver landed on a specific
+    /// provider (design §14). Captured at pick time, not recovered after
+    /// the fact.
+    record resolution-explanation {
+        capability: capability-id,
+        requested-class: requirement-class,
+        selected-provider: option<provider-id>,
+        reason: string,
+        rejected-candidates: list<rejected-candidate>,
+    }
+
+    // ----- system graph nodes + edges -----
+
+    /// Lifecycle state of a running node. Mirrors
+    /// `wasmos-graph::NodeState`.
+    variant node-state {
+        healthy,
+        degraded,
+        failed,
+        replaced,
+        absent,
+    }
+
+    /// One bound (capability, provider) row in the system graph.
+    ///
+    /// The `system-graph` view unifies "what the resolver decided" and
+    /// "what is running" under one record shape so operator tooling
+    /// (`wasmos inspect`, `wasmos explain`) doesn't need three parallel
+    /// walkers. `state` is `absent` for `desired-graph` / `resolved-graph`
+    /// snapshots (nothing is running yet) and reflects the real running
+    /// state for `running-graph`. `explanation` is present on
+    /// `resolved-graph` and `running-graph` nodes; absent on pure
+    /// `desired-graph` requirements that never made it to resolution.
+    record system-node {
+        id: node-id,
+        capability: capability-id,
+        provider: option<provider-id>,
+        provenance: option<provider-provenance>,
+        trust: option<trust-properties>,
+        state: node-state,
+        selection-reason: option<string>,
+        explanation: option<resolution-explanation>,
+        configuration: list<tuple<string, string>>,
+    }
+
+    /// Categorical divergence kind — mirrors
+    /// `wasmos-graph::DivergenceKind`.
+    variant divergence-kind {
+        missing,
+        unexpected,
+        provider-mismatch,
+        unhealthy,
+    }
+
+    /// One mismatch between the resolved graph and the running graph
+    /// (design §13).
+    record divergence {
+        capability: capability-id,
+        kind: divergence-kind,
+        detail: string,
+    }
+
+    /// A snapshot of one graph view — desired, resolved, or running.
+    ///
+    /// `divergence` is populated on the `running-graph` view (comparing
+    /// running vs. resolved) and empty otherwise. On the `desired-graph`
+    /// view `nodes` carries one entry per operator-declared requirement;
+    /// on `resolved-graph` / `running-graph` it carries one per bound
+    /// capability.
+    record system-graph {
+        nodes: list<system-node>,
+        divergence: list<divergence>,
+    }
+
+    // ----- surface -----
+    //
+    // Function names below are prefixed `get-` because WIT does not
+    // allow a function to share its name with a type in the same
+    // interface, and the `machine-graph` / `system-graph` type names
+    // are the ones operator UX code reads. The Rust host-side dual in
+    // `crates/wasmos-inspect` exposes the same functions without the
+    // `get-` prefix (`machine_graph`, `desired_graph`, ...) because
+    // Rust has no such name collision.
+
+    /// The machine WasmOS started on (§8).
+    get-machine-graph: func() -> machine-graph;
+
+    /// What the operator/config asked for (§13.1).
+    get-desired-graph: func() -> system-graph;
+
+    /// What the resolver decided (§12).
+    get-resolved-graph: func() -> system-graph;
+
+    /// What is currently instantiated, with any divergence-from-resolved
+    /// mismatches attached (§13, §13.4).
+    get-running-graph: func() -> system-graph;
+
+    /// Every capability that has at least one registered provider,
+    /// insertion-order.
+    capabilities: func() -> list<capability>;
+
+    /// Every registered provider, insertion-order across capabilities.
+    providers: func() -> list<provider>;
+
+    /// The provider currently bound for a capability, if any.
+    provider-for: func(capability: capability-id) -> option<provider>;
+
+    /// Structured explanation for a running-graph node. Returns `none`
+    /// if the id is unknown or if the underlying capability has no
+    /// corresponding resolved node (Phase 9 territory — a truly
+    /// divergent running node).
+    explain: func(node: node-id) -> option<resolution-explanation>;
+}
+
+world host-inspect {
+    export system;
+}
