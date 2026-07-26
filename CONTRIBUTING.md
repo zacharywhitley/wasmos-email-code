@@ -97,7 +97,16 @@ edit-loss episode had a fully self-contained cause.)
 
 - `scripts/verify-staged.sh` — one-line wrapper around
   `git diff --cached --stat` plus a foreign-path warning. Run
-  before every commit when siblings may be active.
+  before every commit when siblings may be active. Also runs a
+  WIT reserved-keyword lint when any `.wit` file is staged,
+  catching bare-identifier bugs like the `%from` regression in
+  commit `c4f5872`.
+- `make check-wit` — fast local WIT-parse guard. Runs
+  `cargo check -p wasmos-runtime` (no Docker needed) which forces
+  every `bindgen!` in the root crate to parse the full `wit/deps/**`
+  tree. Complements `verify-staged.sh`'s identifier lint: the lint
+  is fast + syntactic; `check-wit` is slower + semantic. Run
+  whichever fits the commit — for a pure-WIT change, run both.
 
 ## Commit style
 
