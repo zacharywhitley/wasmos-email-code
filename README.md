@@ -2,7 +2,7 @@
 
 Run [**ZeroFS**](https://github.com/Barre/ZeroFS) — a log-structured filesystem
 that makes S3 your primary storage — as a **WebAssembly component**
-(`wasm32-wasip2`) under **wasmtime 46**, exporting the standard **`wasi:filesystem`**
+(`wasm32-wasip2`) under **wasmtime 47.0.2**, exporting the standard **`wasi:filesystem`**
 interface. Any wasip2 program that does ordinary file I/O — including a real Rust
 **`std::fs`** program — can be composed onto it, and its bytes land in **real S3**,
 durably, across process restarts.
@@ -32,7 +32,7 @@ durably, across process restarts.
 | Capability | State |
 |---|---|
 | ZeroFS fs-core compiled to `wasm32-wasip2` | ✅ (incl. a wasm-patched slatedb) |
-| Runs as a component under wasmtime 46 | ✅ |
+| Runs as a component under wasmtime 47.0.2 | ✅ |
 | Exports **`wasi:filesystem`** (+ `wasi:io` streams) | ✅ open/read/write/stat/readdir/sync/… |
 | A real Rust **`std::fs`** program backed by ZeroFS | ✅ via `wac` (see `stdfs-consumer/`) |
 | Backed by **real S3** (async object-store import) | ✅ verified against MinIO |
@@ -41,7 +41,7 @@ durably, across process restarts.
 
 ## Repo layout
 
-- **`host/`** — the embedded wasmtime 46.0.1 host. Implements the `object-store`
+- **`host/`** — the embedded wasmtime 47.0.2 host. Implements the `object-store`
   import as an **`async` host function** backed by the native `object_store`
   crate, and drives the component. Binaries: `host` (the demo), `bench`
   (object-store serialization benchmark), `stdfs_runner` (runs the `std::fs`
@@ -71,7 +71,7 @@ The `guest` crate path-depends on two forks (their `wasm` branches), expected at
 
 - Rust with the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`)
 - [`cargo-component`](https://github.com/bytecodealliance/cargo-component) 0.21
-- `wasmtime` 46.0.1 and `wasm-tools`
+- `wasmtime` 47.0.2 and `wasm-tools`
 - [`wac`](https://github.com/bytecodealliance/wac) (for the `std::fs` / s3-adapter compositions)
 - Docker + `aws` CLI (only for the real-S3 test against MinIO)
 

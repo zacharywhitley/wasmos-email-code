@@ -12,10 +12,10 @@ publish = false
 # conflict that blocks `wac` composition for an fs+http guest like v86.
 
 [dependencies]
-wasmtime = "=46.0.1"
-wasmtime-wasi = "=46.0.1"
-wasmtime-wasi-io = "=46.0.1"
-wasmtime-wasi-http = "=46.0.1"
+wasmtime = "=47.0.2"
+wasmtime-wasi = "=47.0.2"
+wasmtime-wasi-io = "=47.0.2"
+wasmtime-wasi-http = "=47.0.2"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
 anyhow = "1"
 # Native object store backing ZeroFS: in-memory by default, real S3 when
