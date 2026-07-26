@@ -56,6 +56,31 @@ impl<'a> S3Client<'a> {
             sign_headers.push((k.clone(), v.clone()));
         }
 
+        // Anonymous S3 access: empty access-key + empty secret-key means
+        // skip SigV4 entirely and emit no Authorization header. Real AWS
+        // S3 returns HTTP 400 for anonymous requests carrying an
+        // Authorization signed with empty keys; public buckets accept an
+        // unsigned request with just Host. See lib.rs::signed_request for
+        // the mirror of this branch used by the exported WIT interface.
+        // wasi:http reserves the Host header (DEFAULT_FORBIDDEN_HEADERS,
+        // see 9fc2c80); the wire-side Host is set by
+        // OutgoingRequest::set_authority, so strip our own "host" entry
+        // before building the outgoing header list.
+        if self.config.access_key.is_empty() && self.config.secret_key.is_empty() {
+            let headers: Vec<(String, String)> = sign_headers
+                .into_iter()
+                .filter(|(k, _)| !k.eq_ignore_ascii_case("host"))
+                .collect();
+            return self.make_http_request(
+                method,
+                &scheme,
+                &authority,
+                &path_and_query,
+                &headers,
+                body,
+            );
+        }
+
         // Create credentials
         let credentials = Credentials {
             access_key_id: self.config.access_key.clone(),

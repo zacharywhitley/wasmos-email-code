@@ -208,6 +208,30 @@ fn signed_request(
         sign_headers.push((k.clone(), v.clone()));
     }
 
+    // Anonymous S3 access: empty access-key-id + empty secret-access-key
+    // is the widely-used convention (matches aws-sdk-rust
+    // `Credentials::new("", "", ...)` and object_store
+    // `.with_skip_signature(true)`). Real AWS S3 returns HTTP 400 for
+    // an anonymous request that carries an `Authorization` header
+    // signed with empty keys, so we must skip signing entirely and
+    // emit no `Authorization`, no `x-amz-date`, and no
+    // `x-amz-content-sha256`. Public buckets (e.g. noaa-goes16) accept
+    // an unsigned GET/HEAD with just Host.
+    //
+    // Same host-header-strip note as below applies: wasi:http reserves
+    // the Host header (see wasmtime-wasi-http's
+    // DEFAULT_FORBIDDEN_HEADERS); the wire-side Host is set by
+    // `OutgoingRequest::set_authority` in `make_request`.
+    let is_anonymous =
+        credentials.access_key_id.is_empty() && credentials.secret_access_key.is_empty();
+    if is_anonymous {
+        let headers: Vec<(String, String)> = sign_headers
+            .into_iter()
+            .filter(|(k, _)| !k.eq_ignore_ascii_case("host"))
+            .collect();
+        return make_request(method, &scheme, &authority, &path_and_query, &headers, body);
+    }
+
     let sigv4_creds = SigV4Credentials {
         access_key_id: credentials.access_key_id.clone(),
         secret_access_key: credentials.secret_access_key.clone(),
