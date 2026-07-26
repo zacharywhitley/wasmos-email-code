@@ -18,3 +18,9 @@ path = "src/bin/resolve.rs"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+# Phase 5 SystemResolver — pulls the capability model, machine
+# snapshot, and shared graph vocabulary. The classic Layer-3 `resolve`
+# entry above uses none of these; they are strictly for `system.rs`.
+wasmos-capability = { path = "../wasmos-capability" }
+wasmos-graph = { path = "../wasmos-graph" }
+wasmos-machine = { path = "../wasmos-machine" }

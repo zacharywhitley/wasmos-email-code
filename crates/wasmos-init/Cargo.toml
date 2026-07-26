@@ -14,7 +14,20 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
 wasmos-capability = { path = "../wasmos-capability" }
+# Phase 6 graph vocabulary — `no_std` + `alloc`, safe to depend on
+# unconditionally. `run_bootstrap` returns a `ResolvedGraph` on both
+# host and wasm32 targets so downstream code has a uniform shape.
+wasmos-graph = { path = "../wasmos-graph" }
 wasmos-machine = { path = "../wasmos-machine" }
+
+# Phase 5 resolver — pulls `std`, so keep it off the wasm32 build. On
+# wasm32 `run_bootstrap` returns an empty `ResolvedGraph` (the wasm32
+# `init` export has no providers registered anyway, and the resolver
+# isn't `no_std`). Host builds — the code path exercised by every
+# `cargo test`, and the one `wasmos-control-plane-ref` integration
+# suite drives end-to-end — pull the resolver and use it in full.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wasmos-resolver = { path = "../resolver" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

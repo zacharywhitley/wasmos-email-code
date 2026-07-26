@@ -3344,7 +3344,9 @@ version = "0.1.0"
 dependencies = [
  "wasmos-bootstrap-log",
  "wasmos-capability",
+ "wasmos-graph",
  "wasmos-machine",
+ "wasmos-resolver",
 ]
 
 [[package]]
@@ -3378,6 +3380,9 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "wasmos-capability",
+ "wasmos-graph",
+ "wasmos-machine",
 ]
 
 [[package]]

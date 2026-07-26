@@ -42,7 +42,15 @@ use core::fmt;
 
 use wasmos_bootstrap_log::BootstrapLog;
 use wasmos_capability::{CapabilityId, ProviderRegistry, Requirement};
+use wasmos_graph::ResolvedGraph;
 use wasmos_machine::{MachineGraph, ProbeSource};
+
+// Phase 5 resolver — host-only (see Cargo.toml target-cfg). On wasm32
+// `run_bootstrap` skips the resolver step and returns an empty
+// `ResolvedGraph` because there is no host-side `ProviderRegistry` to
+// resolve against inside the guest module.
+#[cfg(not(target_arch = "wasm32"))]
+use wasmos_resolver::system::{ResolveInitError, ResolveInitErrorCause, SystemResolver};
 
 // wasm32 cdylib needs a panic handler + a global allocator. On host
 // targets Rust's std handler + allocator apply automatically. On
@@ -454,37 +462,64 @@ fn config_decode_err(msg: impl Into<String>) -> InitError {
 // Bootstrap driver — the state machine walker
 // ---------------------------------------------------------------------
 
-/// Outcome of a successful `run_bootstrap`. Phase 5+ will add graphs
-/// and additional artifacts; Phase 1 just returns the machine snapshot
-/// and the bootstrap log.
+/// Outcome of a successful `run_bootstrap`.
+///
+/// Phase 5 wires the boot-time resolver into the flow, so
+/// [`BootResult::resolved`] now carries the [`ResolvedGraph`] the
+/// resolver produced from `InitConfig::desired_system` +
+/// [`BootResult::machine`] + the caller-supplied [`ProviderRegistry`].
+/// The graph carries any `Preferred` warnings and `Optional` /
+/// `Forbidden` skips on `resolved.warnings` / `resolved.skipped`;
+/// callers that want to surface these to the operator project them
+/// through Phase 6's `render_graph`.
+///
+/// On wasm32 targets the resolver crate (which is `std`-only) is not
+/// linked and `resolved` is always [`ResolvedGraph::new`] — the wasm32
+/// `init` export has no registered providers to resolve against.
 #[derive(Debug)]
 pub struct BootResult {
     /// Final state (should be `Running` on success).
     pub state: InitState,
     /// Machine snapshot from `FeatureCreature`.
     pub machine: MachineGraph,
-    /// Provider registry (Phase 4 shape; Phase 5+ populates it).
+    /// Provider registry passed in by the caller, echoed back so
+    /// downstream Phase 9 handoff has one shared handle.
     pub providers: ProviderRegistry,
+    /// Resolver output — bound nodes plus non-fatal warnings/skips.
+    /// Empty on wasm32 (see the type-level docs).
+    pub resolved: ResolvedGraph,
     /// Bootstrap event log — hand to the normal logger post-boot.
     pub log: BootstrapLog,
 }
 
-/// Drive the bootstrap state machine end-to-end for a given config and
-/// probe source. This is the host-facing entry point wrapped by the
-/// core-Wasm `init` export below.
+/// Drive the bootstrap state machine end-to-end for a given config,
+/// probe source, and provider registry. This is the host-facing entry
+/// point wrapped by the core-Wasm `init` export below.
 ///
-/// Phase 1 exercises every state transition but only performs
-/// meaningful work in `Probing`. Phases 5-9 fill in the rest.
+/// The `providers` handle is threaded verbatim into the returned
+/// [`BootResult::providers`]; the resolver borrows it, and the caller
+/// (Phase 9 control-plane handoff) then consumes both graphs against
+/// the same registry so `resolved.provider_for(cap) == registry lookup`
+/// invariantly.
 ///
 /// # Errors
 ///
-/// Returns [`InitError`] on the first failed transition. On success
-/// the returned [`BootResult`] has `state = Running`.
+/// Returns [`InitError`] on the first failed transition. Resolver
+/// failures land as `InitState::Planning` /
+/// `InitErrorCause::UnsatisfiedRequirement` (missing candidate) or
+/// `InitState::Validating` / `InitErrorCause::PolicyForbidden` (policy
+/// denial), preserving `subsystem` / `requirement` / `provider` from
+/// the underlying [`ResolveInitError`].
+///
+/// On success the returned [`BootResult`] has `state = Running` and
+/// carries the [`ResolvedGraph`] on `resolved` (empty on wasm32 — see
+/// [`BootResult`] docs).
 #[allow(clippy::needless_pass_by_value)]
 pub fn run_bootstrap<S: ProbeSource>(
     config: InitConfig,
     probe: &S,
     runtime_label: &str,
+    providers: ProviderRegistry,
 ) -> Result<BootResult, InitError> {
     let mut log = BootstrapLog::new();
     log.info("boot", "WasmOS bootstrap entered");
@@ -501,29 +536,15 @@ pub fn run_bootstrap<S: ProbeSource>(
             .with_subsystem("feature-creature")
         })?;
 
-    // PLANNING (Phase 5 will populate)
+    // PLANNING — resolver picks providers for `desired_system`.
     log.info("boot", "state → PLANNING");
-    let providers = ProviderRegistry::new();
-    // Sanity check: at least one `Required` requirement without a
-    // matching capability means we would fail resolution. Phase 1 has
-    // no providers registered so this is a diagnostic-only check.
-    for req in &config.desired_system {
-        if req.class == wasmos_capability::RequirementClass::Required
-            && !providers.has_provider_for(&req.capability)
-        {
-            log.warn(
-                "plan",
-                alloc::format!(
-                    "required capability {} has no provider (Phase 5 will resolve)",
-                    req.capability
-                ),
-            );
-        }
-    }
+    let resolved = resolve_desired_system(&config, &machine, &providers, &mut log)?;
 
-    // VALIDATING
+    // VALIDATING — Phase 7 will run the security-policy pass here.
+    // Resolver-side policy denials already surfaced as `PolicyForbidden`
+    // errors above; anything reaching this point passed the current
+    // policy hook set.
     log.info("boot", "state → VALIDATING");
-    // Phase 5 will run the resolver here.
 
     // FOUNDATION
     log.info("boot", "state → FOUNDATION");
@@ -545,8 +566,119 @@ pub fn run_bootstrap<S: ProbeSource>(
         state: InitState::Running,
         machine,
         providers,
+        resolved,
         log,
     })
+}
+
+// ---------------------------------------------------------------------
+// Resolver bridge (host-only)
+// ---------------------------------------------------------------------
+
+/// Invoke [`SystemResolver::resolve`] on host targets, returning the
+/// resulting [`ResolvedGraph`] and appending diagnostic entries to the
+/// bootstrap log for every warning + skip the resolver recorded. The
+/// resolver's `ResolveInitError` is faithfully mapped onto [`InitError`]
+/// so the wasmos-init state-machine phase / cause invariants hold.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_desired_system(
+    config: &InitConfig,
+    machine: &MachineGraph,
+    providers: &ProviderRegistry,
+    log: &mut BootstrapLog,
+) -> Result<ResolvedGraph, InitError> {
+    let resolver = SystemResolver::new(machine, providers);
+    let graph = resolver
+        .resolve(&config.desired_system)
+        .map_err(map_resolver_error)?;
+
+    // Fold non-fatal resolver diagnostics into the bootstrap log so
+    // operator UX sees them alongside phase transitions. The graph
+    // itself still carries the structured records for tooling that
+    // wants them typed.
+    for w in &graph.warnings {
+        log.warn(
+            "plan",
+            alloc::format!(
+                "preferred `{}` unsatisfied: {}",
+                w.capability, w.message
+            ),
+        );
+    }
+    for s in &graph.skipped {
+        log.info(
+            "plan",
+            alloc::format!(
+                "skipped `{}` ({:?}): {}",
+                s.capability, s.class, s.reason
+            ),
+        );
+    }
+    for n in &graph.nodes {
+        log.info(
+            "plan",
+            alloc::format!(
+                "resolved `{}` → `{}` ({})",
+                n.capability, n.provider.id, n.provenance
+            ),
+        );
+    }
+    Ok(graph)
+}
+
+/// On wasm32 the resolver crate is not linked (it pulls `std`). The
+/// wasm32 `init` export runs with an empty [`ProviderRegistry`], so
+/// there is nothing to resolve — an empty [`ResolvedGraph`] is returned
+/// and any `Required` requirement is surfaced as a bootstrap-log
+/// warning (matching the pre-Phase-5 behavior on this target).
+#[cfg(target_arch = "wasm32")]
+fn resolve_desired_system(
+    config: &InitConfig,
+    _machine: &MachineGraph,
+    providers: &ProviderRegistry,
+    log: &mut BootstrapLog,
+) -> Result<ResolvedGraph, InitError> {
+    for req in &config.desired_system {
+        if req.class == wasmos_capability::RequirementClass::Required
+            && !providers.has_provider_for(&req.capability)
+        {
+            log.warn(
+                "plan",
+                alloc::format!(
+                    "required capability {} has no provider (resolver absent on wasm32)",
+                    req.capability
+                ),
+            );
+        }
+    }
+    Ok(ResolvedGraph::new())
+}
+
+/// Map a resolver [`ResolveInitError`] onto the wasmos-init [`InitError`]
+/// shape. The resolver's `ResolvePhase` / `ResolveInitErrorCause` are
+/// promoted to the top-level `InitState` / `InitErrorCause` slots and
+/// the `subsystem` / `requirement` / `provider` context is preserved.
+#[cfg(not(target_arch = "wasm32"))]
+fn map_resolver_error(err: ResolveInitError) -> InitError {
+    let (phase, cause) = match err.cause {
+        ResolveInitErrorCause::UnsatisfiedRequirement => {
+            (InitState::Planning, InitErrorCause::UnsatisfiedRequirement)
+        }
+        ResolveInitErrorCause::PolicyForbidden => {
+            (InitState::Validating, InitErrorCause::PolicyForbidden)
+        }
+    };
+    let mut mapped = InitError::new(phase, cause, err.explanation);
+    if let Some(s) = err.subsystem {
+        mapped = mapped.with_subsystem(s);
+    }
+    if let Some(r) = err.requirement {
+        mapped = mapped.with_requirement(r);
+    }
+    if let Some(p) = err.provider {
+        mapped = mapped.with_provider(p);
+    }
+    mapped
 }
 
 // ---------------------------------------------------------------------
@@ -588,7 +720,10 @@ pub extern "C" fn init(config_ptr: u32, config_len: u32) -> u32 {
         Err(e) => return e.status_code(),
     };
 
-    match run_bootstrap(cfg, &probe, "unknown") {
+    // wasm32 has no registered providers — the resolver step is a
+    // no-op on this target (see `resolve_desired_system`).
+    let providers = ProviderRegistry::new();
+    match run_bootstrap(cfg, &probe, "unknown", providers) {
         Ok(_) => 0,
         Err(e) => e.status_code(),
     }
@@ -601,7 +736,18 @@ pub extern "C" fn init(config_ptr: u32, config_len: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wasmos_capability::{
+        Provider, ProviderId, ProviderProvenance, RequirementClass,
+    };
     use wasmos_machine::{BootstrapCapabilities, StaticProbeSource, WasmFeature};
+
+    fn cap(id: &str) -> CapabilityId {
+        CapabilityId::new(id).unwrap()
+    }
+
+    fn pid(id: &str) -> ProviderId {
+        ProviderId::new(id).unwrap()
+    }
 
     fn encode_config(fields: &[(u32, &[u8])]) -> Vec<u8> {
         let mut buf = Vec::new();
@@ -668,7 +814,11 @@ mod tests {
     }
 
     #[test]
-    fn run_bootstrap_reaches_running() {
+    fn run_bootstrap_reaches_running_when_resolver_binds_every_required() {
+        // Post-Phase-5: passing an empty ProviderRegistry against a
+        // Required requirement is now a resolver failure. Seed a
+        // matching provider so this scenario continues to exercise the
+        // "clean happy path" test invariant it originally checked.
         let mut caps = BootstrapCapabilities::empty();
         caps.core_wasm_features.push(WasmFeature::CoreWasm);
         caps.core_wasm_features.push(WasmFeature::Simd);
@@ -680,17 +830,107 @@ mod tests {
         ]))
         .unwrap();
 
-        let result = run_bootstrap(cfg, &probe, "wasmtime-test").unwrap();
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("wasmtime-native-cm"),
+            cap("component-model"),
+            ProviderProvenance::RuntimeNative,
+        ));
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers).unwrap();
         assert_eq!(result.state, InitState::Running);
         assert!(result.machine.has_feature(&WasmFeature::Simd));
-        // Phase 1 has no providers registered, so the required
-        // component-model capability produces a warning (not an
-        // error) — Phase 5's resolver upgrades this to a failure.
+        // Resolver folded the required binding into the resolved graph
+        // and logged it via the planning stanza.
+        assert_eq!(result.resolved.nodes.len(), 1);
+        assert_eq!(result.resolved.nodes[0].capability.as_str(), "component-model");
+        assert_eq!(
+            result.resolved.nodes[0].provider.id.as_str(),
+            "wasmtime-native-cm"
+        );
+        assert!(result.resolved.warnings.is_empty());
         let messages: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
         assert!(messages.contains(&"WasmOS bootstrap entered"));
         assert!(messages.contains(&"state → RUNNING"));
         assert!(messages.contains(&"system running"));
-        assert!(messages.iter().any(|m| m.contains("required capability")));
+        assert!(messages
+            .iter()
+            .any(|m| m.contains("resolved `component-model`")));
+    }
+
+    #[test]
+    fn run_bootstrap_maps_resolver_failure_to_unsatisfied_requirement() {
+        // A Required capability with no registered provider is the
+        // canonical resolver failure — the boot must land at
+        // `InitState::Planning` with `InitErrorCause::UnsatisfiedRequirement`
+        // rather than downgrading to Running.
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
+
+        let err = run_bootstrap(cfg, &probe, "wasmtime-test", ProviderRegistry::new())
+            .expect_err("required cap with no provider must fail resolution");
+        assert_eq!(err.phase, InitState::Planning);
+        assert_eq!(err.cause, InitErrorCause::UnsatisfiedRequirement);
+        assert_eq!(err.requirement.as_deref(), Some("component-model"));
+        assert_eq!(err.subsystem.as_deref(), Some("component-model"));
+        assert_eq!(err.status_code(), InitErrorCause::UnsatisfiedRequirement.status_code());
+    }
+
+    #[test]
+    fn run_bootstrap_threads_preferred_and_optional_diagnostics_through() {
+        // Preferred + Optional never fail the boot — they land on the
+        // returned graph as warnings / skips so operator UX can
+        // surface them.
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        // component-model: Required and satisfied.
+        // telemetry:       Preferred, no provider → warning.
+        // scratch-cache:   Optional, no provider → skipped.
+        let cfg = decode_config(&encode_config(&[
+            (0x0200, b"component-model"),
+            (0x0201, b"telemetry"),
+            (0x0202, b"scratch-cache"),
+        ]))
+        .unwrap();
+
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("wasmtime-native-cm"),
+            cap("component-model"),
+            ProviderProvenance::RuntimeNative,
+        ));
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers).unwrap();
+        assert_eq!(result.state, InitState::Running);
+
+        assert_eq!(result.resolved.nodes.len(), 1);
+        assert_eq!(result.resolved.nodes[0].capability.as_str(), "component-model");
+
+        // Preferred cap surfaces on `warnings`.
+        assert_eq!(result.resolved.warnings.len(), 1);
+        let w = &result.resolved.warnings[0];
+        assert_eq!(w.capability.as_str(), "telemetry");
+        assert_eq!(w.class, RequirementClass::Preferred);
+
+        // Optional cap surfaces on `skipped`.
+        assert_eq!(result.resolved.skipped.len(), 1);
+        let s = &result.resolved.skipped[0];
+        assert_eq!(s.capability.as_str(), "scratch-cache");
+        assert_eq!(s.class, RequirementClass::Optional);
+
+        // The bootstrap log echoes both non-fatal diagnostics.
+        let messages: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
+        assert!(messages
+            .iter()
+            .any(|m| m.contains("preferred `telemetry`")));
+        assert!(messages
+            .iter()
+            .any(|m| m.contains("skipped `scratch-cache`")));
     }
 
     #[test]

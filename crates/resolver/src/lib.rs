@@ -55,6 +55,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+/// Phase 5 boot-time resolver (ADR-0006 §31). Lives beside the
+/// classic Layer-3 `resolve` entry and is consumed by
+/// `wasmos-init::run_bootstrap` — see `system::SystemResolver`.
+pub mod system;
+
 // ---------------------------------------------------------------------
 // Input types — serde-derived JSON projections of the ADR schemas.
 // All external JSON is kebab-case; Rust field names stay snake_case.

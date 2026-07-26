@@ -27,8 +27,8 @@ use wasmos_control_plane_ref::{
     DEFAULT_REQUIRED_CAPABILITIES,
 };
 use wasmos_graph::{
-    DesiredGraph, DivergenceKind, GraphSet, NodeId, NodeState, ResolutionExplanation,
-    ResolvedGraph, ResolvedNode, RunningGraph, SystemEdgeKind, SystemNode, SystemNodeKind,
+    DesiredGraph, DivergenceKind, GraphSet, NodeId, NodeState, RunningGraph, SystemEdgeKind,
+    SystemNode, SystemNodeKind,
 };
 use wasmos_handoff::{
     perform_handoff_populating, HandoffContext, StubGraphs, StubOrchestrator,
@@ -90,58 +90,33 @@ fn seed_registry() -> ProviderRegistry {
     reg
 }
 
-/// Build a resolved graph mirroring `seed_registry` — one bound node
-/// per default required capability, first-hit provider, minimal
-/// explanation.
-fn resolved_graph_matching_seed() -> ResolvedGraph {
-    let mut g = ResolvedGraph::new();
-    for c in DEFAULT_REQUIRED_CAPABILITIES {
-        let provider = Provider::new(
-            pid(&format!("prov-{c}")),
-            cap(c),
-            ProviderProvenance::HostNative,
-        );
-        let explanation = ResolutionExplanation::new(
-            cap(c),
-            RequirementClass::Required,
-            Some(pid(&format!("prov-{c}"))),
-            format!("test pick prov-{c} for {c}"),
-            Vec::new(),
-        );
-        g.nodes.push(ResolvedNode {
-            capability: cap(c),
-            provider: provider.clone(),
-            selection_reason: explanation.reason.clone(),
-            provenance: provider.provenance,
-            trust_properties: provider.trust,
-            explanation,
-        });
-    }
-    g
-}
-
-/// Boot wasmos-init and assemble a GraphSet + registry pair suitable
-/// for handoff. Phase 5 isn't wired end-to-end into `run_bootstrap`
-/// yet, so we synthesize the resolver output that a real Phase 5 pass
-/// would produce for `stub_init_config`.
+/// Boot wasmos-init end-to-end and assemble a GraphSet + registry
+/// pair suitable for handoff. Phase 5 is wired into `run_bootstrap`
+/// now, so the resolved graph comes straight off the boot result —
+/// no hand-synthesized mirror needed.
 fn boot_and_build_graphs() -> (GraphSet, ProviderRegistry, BootstrapLog) {
     let mut caps = BootstrapCapabilities::empty();
     caps.core_wasm_features.push(WasmFeature::CoreWasm);
     caps.core_wasm_features.push(WasmFeature::Simd);
     let probe = StaticProbeSource::new(caps);
-    let boot = run_bootstrap(stub_init_config(), &probe, "wasmtime-test")
-        .expect("bootstrap should reach RUNNING");
+    let boot = run_bootstrap(
+        stub_init_config(),
+        &probe,
+        "wasmtime-test",
+        seed_registry(),
+    )
+    .expect("bootstrap should reach RUNNING");
     assert_eq!(boot.state, InitState::Running);
+    assert_eq!(boot.resolved.nodes.len(), DEFAULT_REQUIRED_CAPABILITIES.len());
 
     let desired = DesiredGraph::from_init(stub_init_config().desired_system, &[]);
-    let resolved = resolved_graph_matching_seed();
     let graphs = GraphSet::new(
         desired,
         boot.machine,
-        resolved,
+        boot.resolved,
         RunningGraph::new(),
     );
-    (graphs, seed_registry(), boot.log)
+    (graphs, boot.providers, boot.log)
 }
 
 fn make_ctx(
