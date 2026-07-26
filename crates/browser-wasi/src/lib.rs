@@ -137,6 +137,56 @@
 // the manual impl below still sees the workspace lints.
 #![allow(missing_docs, unsafe_op_in_unsafe_fn, clippy::all, clippy::pedantic)]
 
+/// Busy-wait until `now_fn()` reads at least `deadline_ns`. Backs the
+/// `PollableKind::Deadline` arm of `Pollable::block()` (see
+/// `mod component` below). Hoisted out of the wasm-gated component
+/// module so it is host-testable — the loop is pure Rust that never
+/// touches a WIT import; the closure argument supplies the clock so
+/// tests can inject a mock and prove the exit condition holds.
+///
+/// # Contract
+///
+/// * Returns immediately when `deadline_ns == 0`, when `now_fn() >=
+///   deadline_ns` on the first read, or when the deadline is already
+///   in the past. This matches `browser:time/monotonic.sleep-until`'s
+///   "past deadline resolves immediately" semantics and the
+///   `wasi:io/poll.pollable.block` contract of "wait until ready" —
+///   an already-ready pollable is a no-op.
+/// * Otherwise spins, re-reading `now_fn()` after each
+///   `std::hint::spin_loop()` yield. Guaranteed to terminate as long
+///   as `now_fn()` is non-decreasing and reaches `deadline_ns` —
+///   which both `browser_monotonic::now` and every reasonable mock
+///   satisfy.
+///
+/// # Why busy-wait instead of async
+///
+/// The `wasi:clocks/monotonic-clock` async story would call
+/// `browser:time/monotonic.sleep-until` through the CM canonical async
+/// lowering (`[async-lower]sleep-until`) and suspend on
+/// `$root::[waitable-set-wait]`. Both are currently trap-only stubs in
+/// the wasmbrowsers / wasmworkers hosts because a cooperative
+/// scheduler over the browser event loop needs JSPI + a wit-bindgen JS
+/// async-import wire-up. Until that lands, the sync-only bridge
+/// honours the block contract by burning CPU for the requested
+/// duration. See `docs/phase-4-scoping.md` for the async plan.
+pub fn spin_until_deadline<F: FnMut() -> u64>(deadline_ns: u64, mut now_fn: F) {
+    // First read handles the past-deadline / zero-deadline fast path
+    // without paying the branch cost inside the loop body.
+    if now_fn() >= deadline_ns {
+        return;
+    }
+    loop {
+        // Hint the CPU that we're spinning — lets the scheduler yield
+        // pipeline resources on SMT cores. No effect on the wasm
+        // event-loop stall (that's inherent to the sync bridge) but
+        // reduces power draw on native runs of the same code.
+        core::hint::spin_loop();
+        if now_fn() >= deadline_ns {
+            return;
+        }
+    }
+}
+
 // The full component lives under a wasm-target cfg gate so `cargo
 // check` on the host still succeeds without needing wit-bindgen
 // codegen. Every symbol below only exists on wasm32 — that's exactly
@@ -309,11 +359,23 @@ mod component {
     //   Deadline(u64)
     //     Returned by wasi:clocks/monotonic-clock.subscribe-instant and
     //     subscribe-duration. `ready()` compares browser_monotonic::now
-    //     against the stored monotonic-ns deadline. `block()` bridges to
-    //     browser:time.sleep-until (async import) via
-    //     wit_bindgen::block_on — the CM async runtime yields the
-    //     current task until the JS host wakes it. Past-deadline calls
-    //     resolve immediately (matches browser:time.sleep-until doc).
+    //     against the stored monotonic-ns deadline. `block()` busy-
+    //     waits on browser:time/monotonic.now until the deadline is
+    //     reached (see `spin_until_deadline` below for the tight
+    //     loop). Past-deadline calls resolve immediately.
+    //
+    //     Why not `wit_bindgen::block_on(sleep_until.await)`? The
+    //     canonical-async path (`[async-lower]sleep-until` + the
+    //     `$root::[waitable-*]` intrinsics) requires a cooperative
+    //     scheduler in the host that isn't wired yet in wasmbrowsers
+    //     (or in wasmworkers). Until JSPI + the wit-bindgen JS async
+    //     lowering land, block() honours its "wait until ready"
+    //     contract synchronously — busy-wait blocks the JS event loop
+    //     for the requested duration, but that's the price of a
+    //     sync-only bridge (and matches the "sync-only Phase 1" ethos
+    //     the module-level docstring calls out). Guests that can't
+    //     tolerate an event-loop stall should use `ready()` +
+    //     `subscribe-*` in a poll loop the loader schedules instead.
     //
     //   HttpFuture(Rc<RefCell<PendingResponse>>)
     //     Returned by wasi:http/future-incoming-response.subscribe.
@@ -373,25 +435,17 @@ mod component {
             match &self.kind {
                 PollableKind::Ready => {}
                 PollableKind::Deadline(when) => {
-                    // Fast-path if the deadline is already in the past —
-                    // matches the browser:time.sleep-until "past deadline
-                    // resolves immediately" doc.
-                    if browser_monotonic::now() >= *when {
-                        return;
-                    }
-                    // Bridge into the async `sleep-until` import. wit-bindgen
-                    // 0.60 emits it as an `async fn` — `wit_bindgen::block_on`
-                    // runs a task loop that suspends via the CM canonical
-                    // waitable-set.wait builtin, so this genuinely
-                    // yields control back to the JS host until the timer
-                    // fires. Errors (browser scheduling-failed) are
-                    // dropped on the floor — wasi:io/poll's block() has
-                    // no error return, and a timer failing to schedule
-                    // collapses into "ready without waiting".
-                    let deadline = *when;
-                    let _ = wit_bindgen::block_on(async move {
-                        browser::time::monotonic::sleep_until(deadline).await
-                    });
+                    // Sync busy-wait until the monotonic clock hits the
+                    // recorded deadline. See the Pollable module
+                    // docstring above for why block() sits synchronous
+                    // here instead of bridging to `sleep_until` via
+                    // `wit_bindgen::block_on` (short version: the CM
+                    // canonical-async intrinsics aren't wired in either
+                    // wasmbrowsers or wasmworkers yet). The fast-path
+                    // is handled inside the helper — `spin_until_deadline`
+                    // returns immediately when the deadline is already
+                    // in the past.
+                    super::spin_until_deadline(*when, browser_monotonic::now);
                 }
                 PollableKind::HttpFuture(_) => {
                     // Dispatch happens lazily inside `future.get()`; the

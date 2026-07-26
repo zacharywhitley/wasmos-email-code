@@ -22,4 +22,8 @@ wit-bindgen = { version = "0.60", features = ["async-spawn"] }
 wit-bindgen-rt = { version = "0.44.0", features = ["bitflags", "async"] }
 
 [lib]
-crate-type = ["cdylib"]
+# `rlib` is added alongside `cdylib` so integration tests under
+# `tests/` can `use browser_wasi::…` symbols. The cdylib artefact
+# still drives `just build` (and the wasm-tools componentizer that
+# follows); rlib is a zero-runtime-cost host-side companion.
+crate-type = ["cdylib", "rlib"]
