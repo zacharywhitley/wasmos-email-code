@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-wasi-provider"
+version = "0.1.0"
+edition = "2021"
+description = "Task 77 (ADR-0006 §'Missing services' -> wasi-preview2). Constructs wasmos-capability::Provider values for each WASI 0.2 subsystem (filesystem, clocks, random, sockets, io) across three provenance lanes: wasi-rs's componentized wrappers (WasmosService), wasmtime-wasi's built-in ctx (HostNative), and jco-shim / Cloudflare Workers native (HostInterface). Pure factory functions — no boot-path wiring; the resolver picks between them via its normal capability-selection machinery, hinted by the runtime the embedder is on."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../wasmos-capability" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose deliberately uses WasmOS / WasmCM / WASI / jco as
+# brand nouns rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
