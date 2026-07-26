@@ -25,8 +25,23 @@
 //! Any other value: the nested's add returned it — inspect the JS
 //! side (imports weren't wired, marshalling regression, ...).
 
+// Everything below only exists on the wasm target — the crate is a
+// cdylib whose sole output is the wasm32 component. On native hosts
+// (macOS / Linux workspace builds) `bindings.rs` doesn't exist because
+// `cargo component build` isn't part of `cargo build --workspace`, and
+// the `include_bytes!` path to the nested guest's compiled artifact
+// only lands on disk after the wasm-side build. Gating the whole
+// surface produces an empty native cdylib. Mirrors the pattern in
+// crates/adapter-{wasmtime,js,wamr}.
+#[cfg(target_family = "wasm")]
+mod component {
+
 #[allow(warnings)]
-mod bindings;
+mod bindings {
+    // include! is relative to this source file (lib.rs), so it picks up
+    // src/bindings.rs even though we're nested inside `mod component`.
+    include!("bindings.rs");
+}
 
 use bindings::wasmos::runtime::component_model::{Component as RuntimeComponent, Instance, Runtime};
 use bindings::wasmos::runtime::types::{Capability, ResourceLimits, Value};
@@ -79,3 +94,5 @@ impl bindings::Guest for Component {
 }
 
 bindings::export!(Component with_types_in bindings);
+
+} // mod component

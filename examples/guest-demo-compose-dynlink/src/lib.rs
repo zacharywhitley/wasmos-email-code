@@ -11,8 +11,21 @@
 //! this guest would work identically on any adapter that satisfies
 //! `compose:dynlink/linker`, regardless of what runtime is underneath.
 
+// Everything below only exists on the wasm target — the crate is a
+// cdylib whose sole output is the wasm32 component. On native hosts
+// (macOS / Linux workspace builds) `bindings.rs` doesn't exist because
+// `cargo component build` isn't part of `cargo build --workspace`.
+// Gating the whole surface produces an empty native cdylib. Mirrors
+// the pattern in crates/adapter-{wasmtime,js,wamr}.
+#[cfg(target_family = "wasm")]
+mod component {
+
 #[allow(warnings)]
-mod bindings;
+mod bindings {
+    // include! is relative to this source file (lib.rs), so it picks up
+    // src/bindings.rs even though we're nested inside `mod component`.
+    include!("bindings.rs");
+}
 
 use bindings::compose::dynlink::linker;
 
@@ -40,3 +53,5 @@ impl bindings::Guest for Component {
 }
 
 bindings::export!(Component with_types_in bindings);
+
+} // mod component
