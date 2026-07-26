@@ -168,25 +168,29 @@ fn m12e_alpha_multiple_sets_are_independent() {
 }
 
 #[test]
-fn m12e_alpha_feature_async_still_refused_at_instantiate_time() {
-    // Alpha does NOT retire `Feature::Async` from the eager
-    // refuse-set — a guest whose core module names `waitable-set.wait`
-    // as a core-func import expects `wait` to block, not trap. If
-    // async were relaxed at the feature check, an async-flavoured
-    // component would degrade rather than refuse. This test locks
-    // that invariant: a component with `features_used.async_ = true`
-    // must still error at instantiate time.
-    let mut c = Component::empty(0);
-    c.features_used.async_ = true;
-    let mut rt = Runtime::new(MockEngine::new());
-    let err = rt.instantiate(Arc::new(c)).expect_err("Async must refuse");
-    match err {
-        RuntimeError::Unsupported(msg) => {
-            assert!(
-                msg.to_lowercase().contains("async"),
-                "refusal must name the feature, got: {msg}",
-            );
-        }
-        other => panic!("expected Unsupported, got {other:?}"),
+fn m12e_alpha_thread_features_still_refused_at_instantiate_time() {
+    // After M12c landed alongside M12e-alpha, `Feature::Async` is
+    // retired from the eager refuse-set — the per-op trampolines for
+    // `waitable-set.wait` / `task.cancel` / `subtask.{cancel,drop}`
+    // provide the precise per-op diagnostic instead of blanket-
+    // refusing every async-flavoured component (see the M12c commit
+    // rationale in `docs/holdout-1-async-cm-scoping.md` §M12c).
+    // `Feature::Threads` / `Feature::SharedThreads` remain the
+    // scheduler-gated hold-outs — this test locks that invariant so
+    // the M12c relaxation cannot silently drop the threads gate too.
+    for feature in [
+        wasmcm_ir::Feature::Threads,
+        wasmcm_ir::Feature::SharedThreads,
+    ] {
+        let mut c = Component::empty(0);
+        c.features_used.mark(feature);
+        let mut rt = Runtime::new(MockEngine::new());
+        let err = rt
+            .instantiate(Arc::new(c))
+            .expect_err("thread features must still refuse post-M12c");
+        assert!(
+            matches!(err, RuntimeError::Unsupported(_)),
+            "expected Unsupported for {feature:?}, got {err:?}",
+        );
     }
 }

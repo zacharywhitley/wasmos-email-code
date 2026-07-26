@@ -116,7 +116,10 @@ pub(crate) fn translate_core_type(ct: &WpCoreType<'_>) -> CoreType {
 
 /// Translate a `PrimitiveValType` into [`PrimValType`], marking
 /// `error-context` as a deferred feature reference.
-fn translate_prim(ty: PrimitiveValType, features: &mut wasmcm_ir::FeatureSet) -> PrimValType {
+pub(crate) fn translate_prim(
+    ty: PrimitiveValType,
+    features: &mut wasmcm_ir::FeatureSet,
+) -> PrimValType {
     match ty {
         PrimitiveValType::Bool => PrimValType::Bool,
         PrimitiveValType::S8 => PrimValType::S8,
@@ -138,7 +141,7 @@ fn translate_prim(ty: PrimitiveValType, features: &mut wasmcm_ir::FeatureSet) ->
     }
 }
 
-fn translate_valtype(
+pub(crate) fn translate_valtype(
     vt: ComponentValType,
     features: &mut wasmcm_ir::FeatureSet,
 ) -> wasmcm_ir::ValType {

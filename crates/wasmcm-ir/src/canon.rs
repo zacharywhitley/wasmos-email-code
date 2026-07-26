@@ -11,6 +11,7 @@ use alloc::boxed::Box;
 
 use crate::deferred::Feature;
 use crate::index::{CoreFuncIdx, CoreMemIdx, FuncIdx, TypeIdx};
+use crate::types::ValType;
 
 /// The string encoding option for `canon lift` / `canon lower`.
 ///
@@ -309,9 +310,78 @@ pub enum Canon {
     /// reads drain the buffer then observe the CLOSED status.
     StreamDropWritable(TypeIdx),
 
+    // --- M12c Async-task minimal ---
+    //
+    // Five concrete arms for the async-task family (🔀) — task.return,
+    // context.{get,set}, backpressure.{inc,dec}.  All five are backed
+    // by a per-`RuntimeInstance` `TaskState` (see
+    // `wasmcm_runtime::TaskState`); no scheduler / no fibers / no
+    // waitables.  Unlocks `opts.async_ = true` + `opts.always_task_return
+    // = true` for the same-task-synchronous lift shape wit-bindgen 0.36+
+    // emits for `async func () -> T` where the body is host-side sync.
+    //
+    // Sibling opcodes (`task.cancel`, `subtask.{cancel,drop}`,
+    // `backpressure.set` legacy) stay in `Canon::Deferred` — subtask
+    // machinery gates on Waitables (M12e); the legacy backpressure.set
+    // was removed from the spec (🔀✕).
+    //
+    // See `docs/holdout-1-async-cm-scoping.md` §M12c for the sub-
+    // milestone scope + boundaries.
+    /// `canon task.return $result $opts` — return a value from an
+    /// async task.  The value is captured into the per-instance
+    /// [`crate::Component`]-scoped `TaskState.return_value`; the outer
+    /// `call_export` host-side caller pulls it via
+    /// `RuntimeInstance::take_task_return`.
+    TaskReturn {
+        /// The result type, if any.  `None` means the task returns
+        /// unit; the flat-arg count is 0.
+        result: Option<ValType>,
+        /// Bind-time canonical options.  Tier A memory-free lift only
+        /// — `memory`/`realloc` are accepted at bind time but
+        /// aggregate results transiting guest memory refuse at
+        /// trampoline-synthesis time (parallel Holdout 3 boundary).
+        opts: CanonOpts,
+    },
+    /// `canon context.get $ty $slot` — read a task-local context slot.
+    /// The wire's `ty` is always core `i32` or `i64`; the runtime
+    /// widens both to a `u64` slot and truncates on read.
+    ContextGet {
+        /// The slot's core-wasm value type.  Wire-limited to I32/I64;
+        /// other cores surface as `Unsupported` at synthesis time.
+        ty: ContextValType,
+        /// Slot index within the per-task context storage.
+        slot: u32,
+    },
+    /// `canon context.set $ty $slot` — write a task-local context slot.
+    ContextSet {
+        /// The slot's core-wasm value type.
+        ty: ContextValType,
+        /// Slot index.
+        slot: u32,
+    },
+    /// `canon backpressure.inc` — increment the per-instance
+    /// backpressure counter.  Single-task M12c: the counter is
+    /// observed via host getter but no scheduler consults it.
+    BackpressureInc,
+    /// `canon backpressure.dec` — decrement the per-instance
+    /// backpressure counter.
+    BackpressureDec,
+
     /// Any Preview-3 opcode we recognize structurally but do not
     /// execute in v0.1.
     Deferred(DeferredCanon),
+}
+
+/// Core-wasm value type for a `context.get` / `context.set` canon
+/// operation.  The wire only permits `i32` (with `i64` gated on the
+/// component-model 64-bit feature); every other core value type is
+/// refused at parse / synthesis time.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub enum ContextValType {
+    /// `i32`.
+    I32,
+    /// `i64`.
+    I64,
 }
 
 /// A deferred canonical operation, preserved verbatim.

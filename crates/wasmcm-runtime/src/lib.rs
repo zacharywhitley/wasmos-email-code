@@ -1037,21 +1037,27 @@ impl<E: HostEngine> Runtime<E> {
         // they're inert `Arc<Component>` payloads until something
         // instantiates them via a component-instance entry.
         Self::validate_ref_imports(&component, imports)?;
-        // M12a+M12b+M12d (2026-07-26): `Feature::ErrorContext`,
-        // `Feature::Future` AND `Feature::Stream` are retired from the
-        // eager refuse-set — error-context is executable via the three
-        // `Canon::ErrorContext*` arms of `synthesize_canon_lower_func`
-        // (backed by a per-instance `ErrorContextTable` on
-        // `CanonResourceRegistry`), futures tier A (resolve-then-read
-        // invariant) is executable via the `Canon::Future*` arms, and
-        // streams tier A (bounded buffered producer-then-consumer) is
-        // executable via the `Canon::Stream*` arms (backed by
-        // [`StreamTable`] on the same registry). Async / waitables /
-        // threads remain refused; see
-        // `docs/holdout-1-async-cm-scoping.md` §M12c/e for the
-        // remaining sub-milestone plan.
+        // M12a+M12b+M12c+M12d+M12e-alpha (2026-07-26): four features
+        // are retired from the eager refuse-set —
+        // `Feature::ErrorContext` (executable via `Canon::ErrorContext*`
+        // arms, backed by a per-instance `ErrorContextTable`),
+        // `Feature::Future` (tier A resolve-then-read via
+        // `Canon::Future*`), `Feature::Stream` (tier A bounded buffered
+        // producer-then-consumer via `Canon::Stream*` arms backed by
+        // [`StreamTable`]), and `Feature::Async` (async-task minimal via
+        // `Canon::TaskReturn` / `Canon::Context*` / `Canon::Backpressure*`
+        // arms, plus M12e-alpha's diagnostic-only trampolines for
+        // waitables / task.cancel / subtask.* that trap at invocation
+        // time with an M12e-beta scheduler pointer). Only threads /
+        // shared-threads / legacy values / map-type / fixed-length list
+        // remain refused here; ANY canon that still surfaces as
+        // `Canon::Deferred(_)` at synthesis time trips the per-canon-
+        // lower diagnostic — narrow refusal at the exact op rather than
+        // blanket at the feature level. See
+        // `docs/holdout-1-async-cm-scoping.md` §M12d-e and
+        // `docs/m12e-scheduler-design.md` for what still gates on the
+        // scheduler.
         for feature in [
-            wasmcm_ir::Feature::Async,
             wasmcm_ir::Feature::Threads,
             wasmcm_ir::Feature::SharedThreads,
             wasmcm_ir::Feature::Values,
@@ -1104,6 +1110,7 @@ impl<E: HostEngine> Runtime<E> {
                 futures: FutureTable::default(),
                 waitable_sets: WaitableSetTable::default(),
                 streams: StreamTable::default(),
+                async_task: AsyncTaskTable::default(),
             }));
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -2468,6 +2475,28 @@ impl<E: HostEngine> Runtime<E> {
             Canon::StreamDropWritable(ty) => {
                 return self.synthesize_stream_drop_writable_trampoline(*ty, resources);
             }
+            // M12c Async-task minimal.  See per-op synthesis-notes on
+            // `synthesize_task_return_trampoline` / `synthesize_context_*` /
+            // `synthesize_backpressure_*` for the trampoline shapes.
+            Canon::TaskReturn { result, opts: _ } => {
+                return self.synthesize_task_return_trampoline(
+                    component,
+                    result.clone(),
+                    resources,
+                );
+            }
+            Canon::ContextGet { ty, slot } => {
+                return self.synthesize_context_get_trampoline(*ty, *slot, resources);
+            }
+            Canon::ContextSet { ty, slot } => {
+                return self.synthesize_context_set_trampoline(*ty, *slot, resources);
+            }
+            Canon::BackpressureInc => {
+                return self.synthesize_backpressure_inc_trampoline(resources);
+            }
+            Canon::BackpressureDec => {
+                return self.synthesize_backpressure_dec_trampoline(resources);
+            }
             _ => {}
         }
         let Canon::Lower { func, opts: _ } = canon else {
@@ -2524,6 +2553,15 @@ impl<E: HostEngine> Runtime<E> {
                 | Canon::StreamDropReadable(_)
                 | Canon::StreamDropWritable(_) => {
                     unreachable!("stream-canon arms handled above the let-else (M12d)")
+                }
+                Canon::TaskReturn { .. }
+                | Canon::ContextGet { .. }
+                | Canon::ContextSet { .. }
+                | Canon::BackpressureInc
+                | Canon::BackpressureDec => {
+                    unreachable!(
+                        "async-task-canon arms handled above the let-else (M12c)"
+                    )
                 }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
@@ -3857,7 +3895,6 @@ impl<E: HostEngine> Runtime<E> {
             .create_host_func(core_ty, callback)
             .map_err(RuntimeError::Engine)
     }
-
     // ---------------------------------------------------------------
     // M12e-alpha — Waitable-set trampolines.
     //
@@ -4458,6 +4495,314 @@ impl<E: HostEngine> Runtime<E> {
     }
 
 
+    // ---------------------------------------------------------------
+    // M12c — Async-task minimal trampolines
+    //
+    // Every arm below is backed by the per-instance
+    // [`AsyncTaskTable`] on [`CanonResourceRegistry`] — no scheduler,
+    // no fibers, no waitables.  Single-task mode: the runtime treats
+    // every canon lift as running one implicit task; `task.return`
+    // captures into `AsyncTaskTable::return_value` and the host-facing
+    // `RuntimeInstance::take_task_return` observes it.  See
+    // `docs/holdout-1-async-cm-scoping.md` §M12c.
+    // ---------------------------------------------------------------
+
+    /// `canon task.return $result $opts` — capture the guest's async
+    /// task-return value into the per-instance `TaskState`.
+    ///
+    /// Signature is `[<flat result>] -> []`.  Distinct trampoline
+    /// flavour: the callback has no result on the wasm side — the
+    /// value goes into instance state and the outer caller pulls it
+    /// via `RuntimeInstance::take_task_return`.
+    ///
+    /// M12c minimal scope: `result` is `None` or a memory-free
+    /// aggregate / scalar (parallel to Holdout 3's canon-lower
+    /// aggregate boundary).  `string` / `list<T>` in the result surface
+    /// as `Unsupported` at synthesis time — the trampoline has no
+    /// engine handle to reach guest memory or drive realloc, so the
+    /// same architectural boundary applies.
+    fn synthesize_task_return_trampoline(
+        &mut self,
+        component: &Arc<Component>,
+        result: Option<wasmcm_ir::ValType>,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        // Classify the result type into a param-shape / flat-length
+        // pair.  `None` collapses to zero params — a same-task guest
+        // whose async body returns unit still calls task.return with
+        // no wasm-side operands, matching wit-bindgen's emit.
+        let (result_shape, result_flat_len) = match &result {
+            None => (None, 0usize),
+            Some(vt) => {
+                let shape = val_shape_of(component, None, vt)?;
+                let flat_len = match &shape {
+                    ValShape::Scalar(_) => 1usize,
+                    ValShape::Aggregate { flat, .. } => flat.len(),
+                    ValShape::MemoryMode { .. } => {
+                        // M12c minimal: memory-mode results (string /
+                        // list<T> / aggregates transitively carrying
+                        // them) refuse at synthesis time — same
+                        // architectural boundary as Holdout-3's initial
+                        // canon-lower refusal. The M12c task.return
+                        // trampoline runs from a bare `HostFuncCallback`
+                        // which has no engine handle to lift/lower
+                        // through guest memory.
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "canon task.return trampoline (M12c): memory-mode result \
+                             types (string / list<T> / aggregates with those leaves) \
+                             refuse at synthesis time — the callback surface has no \
+                             engine access to lift the payload from guest memory. See \
+                             docs/holdout-1-async-cm-scoping.md §M12c and the memory-\
+                             mode task-return follow-up."
+                        )));
+                    }
+                };
+                (Some(shape), flat_len)
+            }
+        };
+        let mut params: Vec<wasmcm_host_api::ValType> = Vec::with_capacity(result_flat_len);
+        match &result_shape {
+            None => {}
+            Some(ValShape::Scalar(k)) => {
+                params.push(core_valtype_of(*k));
+            }
+            Some(ValShape::Aggregate { flat, .. }) => {
+                for f in flat {
+                    params.push(*f);
+                }
+            }
+            Some(ValShape::MemoryMode { .. }) => {
+                unreachable!("memory-mode shapes refused above at synthesis time")
+            }
+        }
+        let core_ty = wasmcm_host_api::FuncType {
+            params,
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let component_captured: Arc<Component> = Arc::clone(component);
+        let result_shape_captured = result_shape;
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                // Lift the flat wire into an owned ComponentValue.
+                // Unit collapses to an empty tuple sentinel so the
+                // host-facing take path can distinguish "task returned
+                // unit" from "task never called task.return".
+                let value: ComponentValue = match &result_shape_captured {
+                    None => {
+                        if !args.is_empty() {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline: result type is unit \
+                                 but callback received {n} arg(s)",
+                                n = args.len(),
+                            )));
+                        }
+                        ComponentValue::Tuple(Vec::new())
+                    }
+                    Some(ValShape::Scalar(k)) => {
+                        if args.len() != 1 {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline: scalar result expects 1 \
+                                 arg, got {n}",
+                                n = args.len(),
+                            )));
+                        }
+                        scalar_value_to_component(args[0], *k)
+                            .map_err(wasmcm_host_api::Error::Invalid)?
+                    }
+                    Some(ValShape::Aggregate { vt, flat }) => {
+                        if args.len() != flat.len() {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline: aggregate result expects \
+                                 {want} flat slots, got {got}",
+                                want = flat.len(),
+                                got = args.len(),
+                            )));
+                        }
+                        let mut reg_guard = registry.lock();
+                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            tables: &mut reg.tables,
+                            type_idx_to_id: &reg.type_idx_to_id,
+                            owner: reg.owner,
+                        };
+                        let core_vals = marshal::from_host_values(args).map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline: from_host_values: {e}"
+                            ))
+                        })?;
+                        let mut cursor = 0usize;
+                        let v = marshal::lift_flat_component_value_memfree(
+                            &component_captured,
+                            None,
+                            vt,
+                            &core_vals,
+                            &mut cursor,
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline: lift aggregate: {e}"
+                            ))
+                        })?;
+                        drop(reg_guard);
+                        v
+                    }
+                    Some(ValShape::MemoryMode { .. }) => {
+                        unreachable!(
+                            "memory-mode shapes refused at synthesis time (M12c)"
+                        )
+                    }
+                };
+                let mut reg = registry.lock();
+                reg.async_task.set_return_value(value).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon task.return trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon context.get $ty $slot` — read a task-local context
+    /// slot.  Signature is `[] -> [ty]` where `ty` is I32 or I64.
+    ///
+    /// Reads always succeed: an unset slot reads back as zero,
+    /// matching the CanonicalABI spec's "context slots start
+    /// zero-initialised" contract.
+    fn synthesize_context_get_trampoline(
+        &mut self,
+        ty: wasmcm_ir::ContextValType,
+        slot: u32,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let host_ty = context_valtype_to_host(ty);
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: alloc::vec![host_ty],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let reg = registry.lock();
+                let raw = reg.async_task.get_context(slot);
+                let out = match ty {
+                    wasmcm_ir::ContextValType::I32 => {
+                        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+                        Value::I32(raw as u32 as i32)
+                    }
+                    wasmcm_ir::ContextValType::I64 => {
+                        #[allow(clippy::cast_possible_wrap)]
+                        Value::I64(raw as i64)
+                    }
+                };
+                Ok(alloc::vec![out])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon context.set $ty $slot` — write a task-local context
+    /// slot.  Signature is `[ty] -> []`.
+    fn synthesize_context_set_trampoline(
+        &mut self,
+        ty: wasmcm_ir::ContextValType,
+        slot: u32,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let host_ty = context_valtype_to_host(ty);
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![host_ty],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                if args.len() != 1 {
+                    return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "canon context.set trampoline: expected 1 arg, got {n}",
+                        n = args.len(),
+                    )));
+                }
+                let raw: u64 = match (args[0], ty) {
+                    #[allow(clippy::cast_sign_loss)]
+                    (Value::I32(v), wasmcm_ir::ContextValType::I32) => u64::from(v as u32),
+                    #[allow(clippy::cast_sign_loss)]
+                    (Value::I64(v), wasmcm_ir::ContextValType::I64) => v as u64,
+                    (other, want) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "canon context.set trampoline: expected {want:?} arg, \
+                             got {other:?}"
+                        )));
+                    }
+                };
+                let mut reg = registry.lock();
+                reg.async_task.set_context(slot, raw);
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon backpressure.inc` — bump the per-instance backpressure
+    /// counter.  Signature `[] -> []`.  Guest-observable but no
+    /// scheduler consults it in M12c single-task mode.
+    fn synthesize_backpressure_inc_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let mut reg = registry.lock();
+                reg.async_task.backpressure_inc();
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon backpressure.dec` — decrement the per-instance
+    /// backpressure counter.  Symmetric to
+    /// [`Self::synthesize_backpressure_inc_trampoline`].  Decrement
+    /// below zero saturates at zero and does NOT trap — the CM
+    /// spec's backpressure counter is unsigned, and single-task mode
+    /// treats an over-decrement as a benign bookkeeping race.
+    fn synthesize_backpressure_dec_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let mut reg = registry.lock();
+                reg.async_task.backpressure_dec();
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
     /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
     /// accepted at M4; any other alias flavour surfaces as
@@ -4550,19 +4895,23 @@ impl<E: HostEngine> Runtime<E> {
         func_ty: &FuncType,
         component_for_layout: &Component,
     ) -> Result<ResolvedCanonOpts, RuntimeError> {
-        if opts.async_ {
-            return Err(RuntimeError::Unsupported(
-                "canon-opt async is deferred".into(),
-            ));
-        }
+        // M12c (2026-07-26): relax `opts.async_` and
+        // `opts.always_task_return` for the same-task synchronous case.
+        // Both bits are accepted at bind time — the lift/lower still
+        // takes the standard scalar/aggregate marshalling path; if the
+        // guest body invokes `task.return`, the value ends up in
+        // `TaskState.return_value` (see
+        // `Runtime::synthesize_task_return_trampoline`) and the host-
+        // facing caller pulls it via
+        // `RuntimeInstance::take_task_return`.  `opts.callback` still
+        // refuses: the callback opt is where the M12e scheduler would
+        // resume a waiting task, so accepting it here without a
+        // scheduler would silently misbehave.
         if opts.callback.is_some() {
             return Err(RuntimeError::Unsupported(
-                "canon-opt callback is deferred (belongs to async)".into(),
-            ));
-        }
-        if opts.always_task_return {
-            return Err(RuntimeError::Unsupported(
-                "canon-opt always-task-return is deferred (belongs to async)".into(),
+                "canon-opt callback is deferred to M12e (scheduler-backed \
+                 async resumption)"
+                    .into(),
             ));
         }
 
@@ -5242,6 +5591,18 @@ const fn core_valtype_of(k: ScalarKind) -> wasmcm_host_api::ValType {
         ScalarKind::S64 | ScalarKind::U64 => wasmcm_host_api::ValType::I64,
         ScalarKind::F32 => wasmcm_host_api::ValType::F32,
         ScalarKind::F64 => wasmcm_host_api::ValType::F64,
+    }
+}
+
+/// M12c: map a [`wasmcm_ir::ContextValType`] to the corresponding
+/// host-api core [`wasmcm_host_api::ValType`].  The wire only admits
+/// I32 / I64 for `context.get` / `context.set`.
+const fn context_valtype_to_host(
+    ty: wasmcm_ir::ContextValType,
+) -> wasmcm_host_api::ValType {
+    match ty {
+        wasmcm_ir::ContextValType::I32 => wasmcm_host_api::ValType::I32,
+        wasmcm_ir::ContextValType::I64 => wasmcm_host_api::ValType::I64,
     }
 }
 
@@ -7013,6 +7374,13 @@ pub(crate) struct CanonResourceRegistry {
     /// [`StreamTable`] for the bounded-ring-buffer producer-then-
     /// consumer invariant + tier-A boundaries.
     pub(crate) streams: StreamTable,
+    /// M12c: per-instance async-task state — backpressure counter,
+    /// task-local context slots, and the return-value cell that
+    /// `task.return` captures into.  Single-task mode: one implicit
+    /// task per instance, no scheduler.  See [`AsyncTaskTable`] for
+    /// the state-machine invariants and the "single-task correctness
+    /// rationale" notes.
+    pub(crate) async_task: AsyncTaskTable,
 }
 
 impl CanonResourceRegistry {
@@ -7233,6 +7601,148 @@ impl ErrorContextTable {
     /// "not observed by the caller" for accounting purposes.
     pub(crate) fn live_count(&self) -> usize {
         self.slots.iter().filter(|s| s.is_some()).count()
+    }
+}
+
+/// M12c: per-instance async-task state.
+///
+/// Backs the five concrete async-task canon arms — `task.return`,
+/// `context.{get,set}`, `backpressure.{inc,dec}`.  Single-task mode:
+/// the runtime treats every canon lift as running one implicit task;
+/// there is no scheduler, no fiber engine, no waitables.  A future
+/// scheduler-aware tier (M12e) will replace this with a per-`TaskId`
+/// shape whose observation surface is identical for host callers who
+/// stay in the single-task subset.
+///
+/// # Single-task correctness rationale
+///
+/// - `task.return` captures into `return_value`.  There is at most
+///   one implicit task in flight per instance, so the "who does the
+///   returned value belong to?" ambiguity that a real scheduler
+///   would have to resolve does not arise.  A double-call to
+///   `task.return` within one guest lift is a wire error (the guest
+///   would have called `task.return` twice on the same task) —
+///   surface as `TaskReturnAlreadySet` so the diagnostic is
+///   attributable.
+/// - `context.{get,set}` operate on a per-instance `Vec<Option<u64>>`
+///   rather than per-task storage.  In single-task mode the two
+///   collapse; every context-slot read/write comes from the one
+///   implicit task, and the observation surface (host takes state,
+///   host sets state) is identical.  A per-task tier will thread
+///   `context` inside a `TaskId`-keyed map without changing the
+///   canon-op semantics.
+/// - `backpressure.{inc,dec}` maintain an unsigned counter.  No
+///   scheduler consults it — the guest can still record hints, and
+///   the host-facing `RuntimeInstance::backpressure_count` observes
+///   them for a smart embedder.  A tier-B scheduler will consult
+///   the same counter before scheduling new work.
+#[derive(Debug, Default)]
+pub(crate) struct AsyncTaskTable {
+    /// Backpressure counter.  Unsigned; `dec` saturates at zero.
+    backpressure: u32,
+    /// Per-task context slots.  Grow-on-write; index equals the slot
+    /// ordinal from the canon-op.  `None` reads back as zero (matches
+    /// the CM spec's "context slots start zero-initialised" contract).
+    /// M12c single-task mode: one array per instance.
+    context: Vec<Option<u64>>,
+    /// The value captured by the current task's `task.return`.  `None`
+    /// if no `task.return` has fired since the last
+    /// `Self::clear_return_value` (which the outer host caller invokes
+    /// via `RuntimeInstance::take_task_return`).
+    return_value: Option<ComponentValue>,
+    /// Whether the current task has been marked complete via
+    /// `task.return`.  Guest-observable through
+    /// `RuntimeInstance::task_return_completed`.
+    completed: bool,
+}
+
+/// M12c: dedicated error family for the async-task table, symmetric
+/// with [`FutureError`].  Rendered through the same
+/// `RuntimeError::Unsupported` diagnostic surface.
+#[derive(Debug, Clone)]
+pub(crate) enum AsyncTaskError {
+    /// A second `task.return` fired within the same lift without an
+    /// intervening host take.  Single-task mode: at most one
+    /// captured value per task lifetime.
+    TaskReturnAlreadySet,
+}
+
+impl core::fmt::Display for AsyncTaskError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TaskReturnAlreadySet => f.write_str(
+                "task.return fired twice on the same implicit task without a \
+                 host-side take — M12c single-task mode captures one value \
+                 per task lifetime",
+            ),
+        }
+    }
+}
+
+impl AsyncTaskTable {
+    /// Read a context slot's raw `u64` payload.  Unset slots read
+    /// back as zero to match the CM spec's zero-init contract; the
+    /// caller narrows to i32 or i64 per the canon op's declared type.
+    pub(crate) fn get_context(&self, slot: u32) -> u64 {
+        self.context
+            .get(slot as usize)
+            .and_then(|s| *s)
+            .unwrap_or(0)
+    }
+
+    /// Write a context slot.  Grows `context` on demand.
+    pub(crate) fn set_context(&mut self, slot: u32, value: u64) {
+        let idx = slot as usize;
+        if idx >= self.context.len() {
+            self.context.resize(idx + 1, None);
+        }
+        self.context[idx] = Some(value);
+    }
+
+    /// Bump the backpressure counter.  Saturating on `u32::MAX`.
+    pub(crate) fn backpressure_inc(&mut self) {
+        self.backpressure = self.backpressure.saturating_add(1);
+    }
+
+    /// Decrement the backpressure counter.  Saturating at zero — a
+    /// spurious over-decrement is a benign bookkeeping race in
+    /// single-task mode (see the struct-level rationale).
+    pub(crate) fn backpressure_dec(&mut self) {
+        self.backpressure = self.backpressure.saturating_sub(1);
+    }
+
+    /// Current backpressure counter.
+    pub(crate) const fn backpressure_count(&self) -> u32 {
+        self.backpressure
+    }
+
+    /// Capture a `task.return` value.  Fails cleanly on a second
+    /// call within the same task lifetime — that would either drop
+    /// the earlier value silently or clobber it; both are wrong.
+    pub(crate) fn set_return_value(
+        &mut self,
+        value: ComponentValue,
+    ) -> Result<(), AsyncTaskError> {
+        if self.completed {
+            return Err(AsyncTaskError::TaskReturnAlreadySet);
+        }
+        self.return_value = Some(value);
+        self.completed = true;
+        Ok(())
+    }
+
+    /// Consume the captured `task.return` value.  Returns `None` if
+    /// no `task.return` has fired since the last take (or the
+    /// instance is fresh).  Clears the `completed` flag so the next
+    /// task can capture cleanly.
+    pub(crate) fn take_return_value(&mut self) -> Option<ComponentValue> {
+        self.completed = false;
+        self.return_value.take()
+    }
+
+    /// Whether the current implicit task has fired `task.return`.
+    pub(crate) const fn task_return_completed(&self) -> bool {
+        self.completed
     }
 }
 
@@ -7966,6 +8476,78 @@ impl RuntimeInstance {
     pub fn stream_live_count(&self) -> usize {
         let reg = self.resources.lock();
         reg.streams.live_count()
+    }
+
+    // ---------------------------------------------------------------
+    // M12c — Async-task minimal: public host API
+    //
+    // Mirrors the five concrete async-task canon arms at the host
+    // boundary.  `task.return` is one-way — the guest-side trampoline
+    // captures the value into `AsyncTaskTable.return_value`; the host
+    // observes it via [`Self::take_task_return`].  `context.{get,set}`
+    // and `backpressure.{inc,dec}` are direct read/write access to
+    // the same fields the guest-side trampolines mutate, so a host
+    // that wants to pre-seed context slots (or observe backpressure
+    // hints) sees the identical state.
+    //
+    // Single-task mode: no scheduler, no TaskId space; one implicit
+    // task per instance.  A tier-B rework will thread per-TaskId
+    // shape without changing this surface for callers who stay in
+    // the single-task subset.
+    // ---------------------------------------------------------------
+
+    /// Read the current backpressure counter.  Guest-observable via
+    /// `canon backpressure.inc` / `canon backpressure.dec`; the host
+    /// consults it to gate its own scheduling decisions (a smart
+    /// embedder can throttle callers when the counter climbs).
+    #[must_use]
+    pub fn backpressure_count(&self) -> u32 {
+        let reg = self.resources.lock();
+        reg.async_task.backpressure_count()
+    }
+
+    /// Read a task-local context slot's raw `u64` payload.  Unset
+    /// slots read back as zero (CM spec's zero-init contract).
+    /// Callers that store an i32 should narrow the return via the
+    /// low 32 bits; i64 fits directly.
+    #[must_use]
+    pub fn context_get(&self, slot: u32) -> u64 {
+        let reg = self.resources.lock();
+        reg.async_task.get_context(slot)
+    }
+
+    /// Write a task-local context slot.  Grows the per-instance
+    /// context array on demand.  Callers storing an i32 should
+    /// widen with `u64::from(u32)`.
+    pub fn context_set(&mut self, slot: u32, value: u64) {
+        let mut reg = self.resources.lock();
+        reg.async_task.set_context(slot, value);
+    }
+
+    /// Consume the value captured by the most recent `task.return`
+    /// this instance saw, clearing the "completed" flag so the next
+    /// task can capture cleanly.  Returns `None` if no
+    /// `task.return` has fired since the last take.
+    ///
+    /// This is the M12c host-side counterpart to the guest-side
+    /// `canon task.return` trampoline.  A host that instantiates a
+    /// component whose lift declares `opts.always_task_return = true`
+    /// invokes the lift as usual (via [`Self::call_export`]) and
+    /// then reaches for the captured value here — the wasm-side
+    /// return of a `task.return`-flavoured lift is always empty.
+    #[must_use]
+    pub fn take_task_return(&mut self) -> Option<ComponentValue> {
+        let mut reg = self.resources.lock();
+        reg.async_task.take_return_value()
+    }
+
+    /// Whether the current implicit task has fired `task.return` and
+    /// its value is still queued (not yet observed by
+    /// [`Self::take_task_return`]).
+    #[must_use]
+    pub fn task_return_completed(&self) -> bool {
+        let reg = self.resources.lock();
+        reg.async_task.task_return_completed()
     }
 
     /// Drop an owning handle in the resource table backing the
@@ -10244,5 +10826,96 @@ mod tests {
         assert_eq!(waitable_event::SUBTASK_RETURNED, 1);
         assert_eq!(waitable_event::STREAM_READ, 2);
         assert_eq!(waitable_event::FUTURE_READ, 3);
+    }
+
+    // -----------------------------------------------------------------
+    // M12c — Async-task minimal internal state-machine tests
+    //
+    // Same rationale as the M12b block above: exercise
+    // [`AsyncTaskTable`] directly so the single-task invariants
+    // (task.return single-capture, context zero-init, backpressure
+    // saturating arithmetic) pin without scaffolding a full
+    // `RuntimeInstance`.  The public `RuntimeInstance::*` methods are
+    // lock+delegate wrappers over the state machine below.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn m12c_context_slot_unset_reads_back_zero() {
+        let t = AsyncTaskTable::default();
+        assert_eq!(t.get_context(0), 0);
+        assert_eq!(t.get_context(42), 0);
+        assert_eq!(t.get_context(u32::MAX), 0);
+    }
+
+    #[test]
+    fn m12c_context_slot_set_then_get_round_trips_for_both_widths() {
+        let mut t = AsyncTaskTable::default();
+        // i32-shaped: high bits zero.
+        t.set_context(0, u64::from(0xDEAD_BEEFu32));
+        assert_eq!(t.get_context(0), u64::from(0xDEAD_BEEFu32));
+        // i64-shaped: full width.
+        t.set_context(1, 0x0123_4567_89AB_CDEFu64);
+        assert_eq!(t.get_context(1), 0x0123_4567_89AB_CDEFu64);
+        // A gap in slot ordinals reads back zero.
+        assert_eq!(t.get_context(2), 0);
+    }
+
+    #[test]
+    fn m12c_context_slot_overwrite_replaces_the_prior_value() {
+        let mut t = AsyncTaskTable::default();
+        t.set_context(3, 100);
+        t.set_context(3, 200);
+        assert_eq!(t.get_context(3), 200);
+    }
+
+    #[test]
+    fn m12c_backpressure_inc_dec_saturate_at_the_bounds() {
+        let mut t = AsyncTaskTable::default();
+        assert_eq!(t.backpressure_count(), 0);
+        // Decrement at zero is a benign no-op — CM counter is
+        // unsigned; over-decrement in single-task mode is a race.
+        t.backpressure_dec();
+        assert_eq!(t.backpressure_count(), 0);
+        t.backpressure_inc();
+        t.backpressure_inc();
+        t.backpressure_inc();
+        assert_eq!(t.backpressure_count(), 3);
+        t.backpressure_dec();
+        assert_eq!(t.backpressure_count(), 2);
+    }
+
+    #[test]
+    fn m12c_task_return_captures_and_take_clears() {
+        let mut t = AsyncTaskTable::default();
+        assert!(!t.task_return_completed());
+        assert!(t.take_return_value().is_none());
+        t.set_return_value(ComponentValue::U32(0x1234)).expect("first capture ok");
+        assert!(t.task_return_completed());
+        let out = t.take_return_value().expect("take after capture ok");
+        assert!(matches!(out, ComponentValue::U32(0x1234)));
+        assert!(!t.task_return_completed(), "take must clear the completed flag");
+        assert!(t.take_return_value().is_none(), "second take yields None");
+    }
+
+    #[test]
+    fn m12c_double_task_return_traps_before_take() {
+        let mut t = AsyncTaskTable::default();
+        t.set_return_value(ComponentValue::Bool(true)).unwrap();
+        let err = t
+            .set_return_value(ComponentValue::Bool(false))
+            .expect_err("second capture before take must fail");
+        assert!(matches!(err, AsyncTaskError::TaskReturnAlreadySet));
+        // The captured value survives the failed second capture.
+        let out = t.take_return_value().unwrap();
+        assert!(matches!(out, ComponentValue::Bool(true)));
+    }
+
+    #[test]
+    fn m12c_take_then_capture_succeeds_for_next_task() {
+        let mut t = AsyncTaskTable::default();
+        t.set_return_value(ComponentValue::S64(-1)).unwrap();
+        assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-1)));
+        t.set_return_value(ComponentValue::S64(-2)).expect("post-take capture ok");
+        assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-2)));
     }
 }

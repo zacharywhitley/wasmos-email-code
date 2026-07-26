@@ -113,15 +113,26 @@ final class AdapterWasmCmProbeTest {
             assertNotEquals(0L, instanceHandle, "adapter should instantiate cleanly");
         } catch (RuntimeException e) {
             String msg = e.getMessage() == null ? "" : e.getMessage();
-            // The P3 adapter uses async component-model features
-            // (streams, futures, async funcs) that the M4 runtime does
-            // not yet implement. Surface that as a skip — this test
-            // gates the parse path, and the instantiate work is
-            // tracked separately in the milestone plan.
+            // The P3 adapter uses async / stream / thread component-
+            // model features whose runtime dispatch lands
+            // incrementally per the M12a-e sub-milestones described in
+            // `docs/holdout-1-async-cm-scoping.md`.  M12a (error-
+            // context), M12b (futures tier A), and M12c (async-task
+            // minimal — task.return + context.{get,set} +
+            // backpressure.{inc,dec}) are executable; M12d (streams
+            // tier A), M12e (waitables + scheduler), and M12f
+            // (threads) are still refused at instantiate.  Surface
+            // any of those refusal messages as a skip so this test
+            // stays a parse-then-instantiate progress gauge without
+            // gating on the whole async-CM arc.
             assumeTrue(
-                    !msg.contains("async component-model features"),
-                    "instantiateWithImports skipped: async CM features not yet implemented "
-                            + "at this milestone: " + msg);
+                    !msg.contains("async component-model features")
+                        && !msg.contains("component-model streams")
+                        && !msg.contains("component-model threads")
+                        && !msg.contains("component-model shared-everything threads")
+                        && !msg.contains("scheduler-backed async resumption"),
+                    "instantiateWithImports skipped: deferred CM features not yet "
+                            + "implemented at this milestone: " + msg);
             fail("instantiateWithImports trap: " + e);
         }
     }

@@ -234,10 +234,19 @@ mod ir_helpers {
     /// no other artefacts. Proves the deferred-feature gate rejects
     /// on ledger content alone, without needing an entire async
     /// canon to be constructed.
+    ///
+    /// M12c (2026-07-26): `Feature::Async` is no longer refused eagerly
+    /// (the M12c task-return / context / backpressure canon arms are
+    /// executable).  Post-M12c+M12d both `Feature::Async` and
+    /// `Feature::Stream` are also executable, so this helper marks
+    /// `Feature::Threads` — the shared-nothing threading feature is
+    /// still scheduler-gated and gates on M12f, preserving the
+    /// ledger-only refusal contract without depending on a feature bit
+    /// that has since been relaxed.
     #[must_use]
     pub fn with_async_feature() -> Component {
         let mut c = Component::empty(0);
-        c.features_used.mark(Feature::Async);
+        c.features_used.mark(Feature::Threads);
         c
     }
 
@@ -282,10 +291,16 @@ fn instantiate_rejects_deferred_features() {
     let component = ir_helpers::with_async_feature();
     let err = rt
         .instantiate(std::sync::Arc::new(component))
-        .expect_err("async-feature instantiate must fail");
+        .expect_err("deferred-feature instantiate must fail");
     match err {
         RuntimeError::Unsupported(msg) => {
-            assert!(msg.contains("async"), "diagnostic should mention async: {msg}");
+            // Post-M12c+M12d: bit is now `Feature::Threads` (both async
+            // and stream have been relaxed); all deferred-feature
+            // refusals share the same diagnostic surface.
+            assert!(
+                msg.contains("thread") || msg.contains("Thread"),
+                "diagnostic should mention thread: {msg}"
+            );
             assert!(
                 msg.contains("M3") || msg.contains("M4"),
                 "diagnostic should anchor on a milestone: {msg}"

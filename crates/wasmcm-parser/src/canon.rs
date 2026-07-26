@@ -8,14 +8,15 @@
 use alloc::boxed::Box;
 
 use wasmcm_ir::{
-    Canon, CanonOpts, CoreFuncIdx, CoreMemIdx, DeferredCanon, DeferredCanonKind, Feature, FuncIdx,
-    StringEncoding, TypeIdx,
+    Canon, CanonOpts, ContextValType, CoreFuncIdx, CoreMemIdx, DeferredCanon, DeferredCanonKind,
+    Feature, FuncIdx, StringEncoding, TypeIdx,
 };
 use wasmcm_loc::Location;
-use wasmparser::{CanonicalFunction, CanonicalOption};
+use wasmparser::{CanonicalFunction, CanonicalOption, ValType as CoreWpValType};
 
 use crate::decoder::ComponentBuilder;
 use crate::helpers::u32_index;
+use crate::types::translate_valtype;
 use crate::ParseResult;
 
 /// Translate a canonical function entry into [`Canon`], updating the
@@ -307,6 +308,57 @@ pub(crate) fn translate_canon(
             Canon::StreamDropWritable(TypeIdx(*ty))
         }
 
+        // --- M12c Async-task minimal ---
+        //
+        // Promote task.return + context.{get,set} + backpressure.{inc,dec}
+        // to concrete arms.  All five install a core-func in
+        // `builder.core_funcs` so downstream `Origin::Canon(_)` alias
+        // walks recover the correct core-func ordinal (same discipline
+        // as M12a / M12b — not pushing here would slide every canon-
+        // core-func ordinal past the first async-task canon by one).
+        // The `Feature::Async` bit is still marked so introspectors
+        // enumerate what the component touches; the runtime's eager
+        // refuse-set no longer trips on it.  See
+        // `docs/holdout-1-async-cm-scoping.md` §M12c.
+        CanonicalFunction::TaskReturn { result, options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            let result_ty = result.map(|t| translate_valtype(t, &mut builder.features_used));
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::TaskReturn {
+                result: result_ty,
+                opts,
+            }
+        }
+        CanonicalFunction::ContextGet { ty, slot } => {
+            let ctx_ty = translate_context_valtype(*ty, loc)?;
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::ContextGet {
+                ty: ctx_ty,
+                slot: *slot,
+            }
+        }
+        CanonicalFunction::ContextSet { ty, slot } => {
+            let ctx_ty = translate_context_valtype(*ty, loc)?;
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::ContextSet {
+                ty: ctx_ty,
+                slot: *slot,
+            }
+        }
+        CanonicalFunction::BackpressureInc => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::BackpressureInc
+        }
+        CanonicalFunction::BackpressureDec => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::BackpressureDec
+        }
+
         // All remaining Preview 3 opcodes preserve as `Deferred`. We do
         // not reserialize their raw payloads (we did not capture them
         // from wasmparser); `raw` stays empty. If a downstream tool
@@ -401,11 +453,6 @@ fn translate_deferred(
     features: &mut wasmcm_ir::FeatureSet,
 ) -> DeferredCanon {
     let (kind, feature) = match cf {
-        CanonicalFunction::BackpressureInc => (DeferredCanonKind::BackpressureInc, Feature::Async),
-        CanonicalFunction::BackpressureDec => (DeferredCanonKind::BackpressureDec, Feature::Async),
-        CanonicalFunction::TaskReturn { .. } => (DeferredCanonKind::TaskReturn, Feature::Async),
-        CanonicalFunction::ContextGet { .. } => (DeferredCanonKind::ContextGet, Feature::Async),
-        CanonicalFunction::ContextSet { .. } => (DeferredCanonKind::ContextSet, Feature::Async),
         CanonicalFunction::FutureNew { .. } => (DeferredCanonKind::FutureNew, Feature::Future),
         CanonicalFunction::FutureRead { .. } => (DeferredCanonKind::FutureRead, Feature::Future),
         CanonicalFunction::FutureWrite { .. } => (DeferredCanonKind::FutureWrite, Feature::Future),
@@ -508,7 +555,13 @@ fn translate_deferred(
         | CanonicalFunction::StreamCancelRead { .. }
         | CanonicalFunction::StreamCancelWrite { .. }
         | CanonicalFunction::StreamDropReadable { .. }
-        | CanonicalFunction::StreamDropWritable { .. } => {
+        | CanonicalFunction::StreamDropWritable { .. }
+        // M12c-promoted arms:
+        | CanonicalFunction::TaskReturn { .. }
+        | CanonicalFunction::ContextGet { .. }
+        | CanonicalFunction::ContextSet { .. }
+        | CanonicalFunction::BackpressureInc
+        | CanonicalFunction::BackpressureDec => {
             debug_assert!(false, "translate_deferred called on executable canon");
             (DeferredCanonKind::BackpressureInc, Feature::Async)
         }
@@ -526,6 +579,28 @@ fn translate_deferred(
         kind,
         feature,
         raw: Box::from([]),
+    }
+}
+
+/// Translate the core-wasm `ValType` immediate on a `context.get` /
+/// `context.set` canon into a [`ContextValType`].  The wire only
+/// admits `i32` / `i64` per the CanonicalABI validator; other core
+/// value types produce a [`crate::ParseError::Unsupported`] rather
+/// than being silently coerced.
+fn translate_context_valtype(
+    ty: CoreWpValType,
+    loc: &Location,
+) -> ParseResult<ContextValType> {
+    match ty {
+        CoreWpValType::I32 => Ok(ContextValType::I32),
+        CoreWpValType::I64 => Ok(ContextValType::I64),
+        other => Err(crate::ParseError {
+            kind: crate::ParseErrorKind::Other(alloc::format!(
+                "context.get/set canon: only i32 / i64 slots are legal per the \
+                 canonical-ABI validator, got {other:?}"
+            )),
+            loc: loc.clone(),
+        }),
     }
 }
 

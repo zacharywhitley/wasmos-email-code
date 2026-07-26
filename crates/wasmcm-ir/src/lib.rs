@@ -54,7 +54,9 @@ pub mod string_table;
 pub mod types;
 
 pub use crate::alias::{Alias, OuterSortTag, SortTag};
-pub use crate::canon::{Canon, CanonOpts, DeferredCanon, DeferredCanonKind, StringEncoding};
+pub use crate::canon::{
+    Canon, CanonOpts, ContextValType, DeferredCanon, DeferredCanonKind, StringEncoding,
+};
 pub use crate::deferred::{Feature, FeatureSet};
 pub use crate::eq::{resource_eq, structural_eq, EqUniverse, TypeUniverse};
 pub use crate::imports::{Export, ExternAttribute, ExternName, ExternType, Import, SortIdx};
