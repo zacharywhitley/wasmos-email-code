@@ -258,12 +258,11 @@ impl Default for Pkcs11Presence {
 /// one out; algorithm/kid land on the row's `configuration` bag under
 /// [`config_keys::PKCS11_ALGORITHM`] / [`config_keys::PKCS11_KID`].
 ///
-/// TODO(Phase-7.3.next): fortunecookie needs to expose a probe API on
-/// `fc-signer-pkcs11` (or a sibling `fc-signer-pkcs11-probe` crate) that
-/// walks the token's public `CKO_PUBLIC_KEY` / `CKO_CERTIFICATE` objects
-/// and returns a `Vec<{pkcs11_uri, algorithm, kid}>` — at that point
-/// this struct becomes the canonical wasmos-side shape and the
-/// `fc-pkcs11` aggregate row goes away.
+/// Phase-7.3.next landed the sibling enumeration path — a probe with
+/// an object walker (see [`Pkcs11Walker`]) hands the driver a
+/// [`Pkcs11Details::objects`] list covering every `CKO_PUBLIC_KEY` /
+/// `CKO_CERTIFICATE` on the token. [`Pkcs11Key`] stays the canonical
+/// signer-row shape; [`Pkcs11Object`] is the inspection-only sibling.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pkcs11Key {
     /// The RFC 7512 URI naming the key on the token, verbatim from
@@ -295,12 +294,17 @@ pub struct Pkcs11Key {
 ///   enumerated. Empty when only presence-of-fetcher is known — the
 ///   discovery driver falls back to the aggregate `fc-pkcs11` row in
 ///   that case (see [`pkcs11_providers_from`]).
+/// * `objects` — every non-secret `CKO_PUBLIC_KEY` / `CKO_CERTIFICATE`
+///   the [`Pkcs11Walker`] enumerated. Inspection-only — public keys and
+///   certificates never carry sensitive material — so this field feeds
+///   operator UX and count-stamps on the emitted rows rather than
+///   creating new signer rows. See [`Pkcs11Details::walk_with`] for
+///   the population entry point.
 ///
-/// TODO(Phase-7.2.next): fortunecookie's `Pkcs11Signer` currently only
-/// exposes `pkcs11_uri()` (a full URI blob). A structured
-/// `Pkcs11Signer::module_url()` / `Pkcs11Signer::slot_index()` pair
-/// (parsed from the URI once, on construction) would let the embedder
-/// skip its own path-attribute parser when filling this struct.
+/// Phase-7.2.next landed structured accessors that read `module_url`
+/// and `slot_index` back out of a resolved provider's configuration
+/// bag without callers having to remember the string keys — see the
+/// [`pkcs11_meta`] module.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Pkcs11Details {
     /// Whether the fetcher pair is available at all.
@@ -312,6 +316,11 @@ pub struct Pkcs11Details {
     /// Per-key enumeration (Phase-7.3). Empty is legitimate — falls
     /// back to the aggregate row.
     pub keys: Vec<Pkcs11Key>,
+    /// Every public-key / certificate object the walker enumerated
+    /// (Phase-7.3.next). Inspection-only — the discovery driver stamps
+    /// per-class counts onto the emitted rows and diagnostic renderers
+    /// walk the list; no `Provider` row is created from an entry here.
+    pub objects: Vec<Pkcs11Object>,
 }
 
 impl Pkcs11Details {
@@ -323,6 +332,7 @@ impl Pkcs11Details {
             module_url: None,
             slot_index: None,
             keys: Vec::new(),
+            objects: Vec::new(),
         }
     }
 
@@ -345,6 +355,227 @@ impl Pkcs11Details {
     pub fn with_key(mut self, key: Pkcs11Key) -> Self {
         self.keys.push(key);
         self
+    }
+
+    /// Push one inspection-only object (chainable).
+    #[must_use]
+    pub fn with_object(mut self, object: Pkcs11Object) -> Self {
+        self.objects.push(object);
+        self
+    }
+
+    /// Push a batch of inspection-only objects (chainable).
+    #[must_use]
+    pub fn with_objects<I>(mut self, objects: I) -> Self
+    where
+        I: IntoIterator<Item = Pkcs11Object>,
+    {
+        self.objects.extend(objects);
+        self
+    }
+
+    /// Drive a [`Pkcs11Walker`] and stash the walk output on `objects`
+    /// (chainable). The walker is the injection point real backends
+    /// (fortunecookie's PKCS#11 fetcher pair driving `cryptoki`, etc.)
+    /// plug into; wasmos-security itself does not link a PKCS#11 crate
+    /// — the walker trait is how a real backend's enumeration flows
+    /// into the presence-enum shape.
+    ///
+    /// Existing `objects` are preserved; the walker's output is
+    /// appended. Callers that want the walker output to be
+    /// authoritative should build a fresh [`Pkcs11Details`] via
+    /// [`Pkcs11Details::just`] first.
+    #[must_use]
+    pub fn walk_with<W: Pkcs11Walker + ?Sized>(mut self, walker: &W) -> Self {
+        self.objects.extend(walker.walk());
+        self
+    }
+
+    /// Count of enumerated objects of a given class. Convenience for
+    /// diagnostics / stamping onto the aggregate row's configuration
+    /// bag under [`config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY`] and
+    /// [`config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE`].
+    #[must_use]
+    pub fn object_count(&self, class: Pkcs11ObjectClass) -> usize {
+        self.objects.iter().filter(|o| o.class == class).count()
+    }
+}
+
+// ---------------------------------------------------------------------
+// Phase-7.3.next — PKCS#11 object enumeration.
+// ---------------------------------------------------------------------
+
+/// Which non-secret PKCS#11 object class an enumerated entry belongs
+/// to. Only the two classes real operators inspect at boot are
+/// modelled: `CKO_PUBLIC_KEY` (asymmetric public halves) and
+/// `CKO_CERTIFICATE` (X.509 / attribute certificates issued for the
+/// token). Private keys are deliberately excluded — walking them
+/// through this crate would violate the presence-enum rule that key
+/// material never crosses the wasmos-security boundary.
+///
+/// Kept `#[non_exhaustive]` so a follow-on can add `SecretKey` /
+/// `DataObject` without a breaking API change if operator UX ever
+/// needs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Pkcs11ObjectClass {
+    /// `CKO_PUBLIC_KEY` — the public half of an asymmetric key pair.
+    PublicKey,
+    /// `CKO_CERTIFICATE` — a certificate object issued for the token.
+    Certificate,
+}
+
+impl Pkcs11ObjectClass {
+    /// Stable snake-case tag used when stamping the class onto the
+    /// object's summary row or a diagnostic renderer. Matches the
+    /// suffix on [`config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY`] /
+    /// [`config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE`].
+    #[must_use]
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::PublicKey => "public-key",
+            Self::Certificate => "certificate",
+        }
+    }
+}
+
+/// One inspection-only PKCS#11 object the walker enumerated.
+///
+/// Populated by a [`Pkcs11Walker`] and stashed on
+/// [`Pkcs11Details::objects`]. Every field except `class` is optional
+/// because different PKCS#11 modules populate different attribute
+/// combinations — a soft-token might only expose `CKA_LABEL`, a smart
+/// card only `CKA_ID`, an OpenSC-formatted certificate both plus a
+/// derivable URI.
+///
+/// Deliberately does **not** carry any sensitive material — no private
+/// exponents, no `CKA_VALUE` bytes for secret-key objects, no PIN. The
+/// walker's contract is that only `CKO_PUBLIC_KEY` and
+/// `CKO_CERTIFICATE` objects are surfaced, and even for those only the
+/// public identifying attributes appear here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pkcs11Object {
+    /// Which PKCS#11 object class the entry represents.
+    pub class: Pkcs11ObjectClass,
+    /// `CKA_LABEL` — printable label the token or its issuer set.
+    pub label: Option<String>,
+    /// `CKA_ID` — opaque identifier bytes. `None` when the module
+    /// didn't expose one; empty `Vec` when the attribute was present
+    /// but zero-length (surprisingly common on smart cards).
+    pub id: Option<Vec<u8>>,
+    /// RFC 7512 URI naming the object on the token, when the walker
+    /// was able to construct one from `module=` / `slot-id=` /
+    /// `object=` / `id=` attributes. `None` when the walker only had
+    /// enough info to identify the object class.
+    pub pkcs11_uri: Option<String>,
+}
+
+impl Default for Pkcs11ObjectClass {
+    /// Chosen so `Pkcs11Object::default()` doesn't lie about what the
+    /// object is — public keys are the more common enumeration target
+    /// on a token that has both classes represented, and calling code
+    /// that constructs a default value is almost always in a test path
+    /// building a public-key row.
+    fn default() -> Self {
+        Self::PublicKey
+    }
+}
+
+impl Pkcs11Object {
+    /// Minimal constructor — chainable setters below fill in the
+    /// optional identifying attributes.
+    #[must_use]
+    pub const fn new(class: Pkcs11ObjectClass) -> Self {
+        Self {
+            class,
+            label: None,
+            id: None,
+            pkcs11_uri: None,
+        }
+    }
+
+    /// Attach `CKA_LABEL` (chainable).
+    #[must_use]
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Attach `CKA_ID` (chainable).
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<Vec<u8>>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    /// Attach a constructed RFC 7512 URI (chainable).
+    #[must_use]
+    pub fn with_uri(mut self, uri: impl Into<String>) -> Self {
+        self.pkcs11_uri = Some(uri.into());
+        self
+    }
+}
+
+/// How a real PKCS#11 backend surfaces the token's `CKO_PUBLIC_KEY` /
+/// `CKO_CERTIFICATE` inventory to wasmos-security.
+///
+/// The trait deliberately returns an already-materialised
+/// `Vec<Pkcs11Object>` rather than an iterator, so implementations can
+/// be built out of eager cryptoki `find_objects` scans without needing
+/// to plumb a token session's lifetime through the wasmos-security API.
+/// The walk happens at probe-construction time (existing Phase-7 shape),
+/// not on-demand — [`Pkcs11Details`] is a snapshot; the resolver never
+/// re-walks the token.
+///
+/// wasmos-security itself does **not** link a PKCS#11 crate — see the
+/// crate docs for the layering rule that keeps that dep off the boot
+/// path. Real backends (a fortunecookie embedder-shim driving
+/// `cryptoki`, a test harness enumerating a soft-token fixture) plug
+/// in from their side. The always-available [`StaticPkcs11Walker`] is
+/// a tiny wrapper over a pre-collected `Vec` used by tests and by
+/// probes whose enumeration path is off in a separate call.
+pub trait Pkcs11Walker {
+    /// Enumerate every public-key / certificate object on the token,
+    /// in the walker's native order. Ordering must be stable across
+    /// calls on the same walker instance so [`Pkcs11Details`] stays
+    /// deterministic.
+    fn walk(&self) -> Vec<Pkcs11Object>;
+}
+
+/// Walker backed by a pre-collected `Vec<Pkcs11Object>`.
+///
+/// Ships in the main library rather than behind a `test-mock` feature
+/// because it has no dependencies — a probe whose enumeration path
+/// ran off in a wasmtime embedder-shim callback returns a
+/// `Vec<Pkcs11Object>` and hands wasmos-security a
+/// [`StaticPkcs11Walker`] wrapping it. The same shape drives tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StaticPkcs11Walker {
+    /// The pre-collected object list handed back verbatim from
+    /// [`Pkcs11Walker::walk`].
+    pub objects: Vec<Pkcs11Object>,
+}
+
+impl StaticPkcs11Walker {
+    /// New walker wrapping the given `Vec`.
+    #[must_use]
+    pub const fn new(objects: Vec<Pkcs11Object>) -> Self {
+        Self { objects }
+    }
+
+    /// Push one object (chainable — convenient for test-fixture
+    /// construction that mirrors the [`Pkcs11Details::with_object`]
+    /// style).
+    #[must_use]
+    pub fn with(mut self, object: Pkcs11Object) -> Self {
+        self.objects.push(object);
+        self
+    }
+}
+
+impl Pkcs11Walker for StaticPkcs11Walker {
+    fn walk(&self) -> Vec<Pkcs11Object> {
+        self.objects.clone()
     }
 }
 
@@ -371,8 +602,119 @@ pub mod config_keys {
     pub const PKCS11_ALGORITHM: &str = "algorithm";
     /// Symbolic COSE `kid` (per-key rows only).
     pub const PKCS11_KID: &str = "kid";
+    /// Number of `CKO_PUBLIC_KEY` objects the walker enumerated on the
+    /// token (Phase-7.3.next). Stamped as a decimal string on the
+    /// aggregate + per-key rows so operators can see the token inventory
+    /// without re-walking.
+    pub const PKCS11_OBJECT_COUNT_PUBLIC_KEY: &str = "object-count-public-key";
+    /// Number of `CKO_CERTIFICATE` objects the walker enumerated on the
+    /// token (Phase-7.3.next). Same stamping rule as
+    /// [`PKCS11_OBJECT_COUNT_PUBLIC_KEY`].
+    pub const PKCS11_OBJECT_COUNT_CERTIFICATE: &str = "object-count-certificate";
     /// Software-signer algorithm list stamp.
     pub const SW_ALGORITHMS: &str = "algorithms";
+}
+
+/// Typed accessors for the PKCS#11 configuration keys the discovery
+/// driver stamps onto emitted [`Provider`] rows (Phase-7.2.next).
+///
+/// Callers that resolved a `crypto.sign` provider and want to know
+/// which shared library / slot / URI / algorithm / kid it names can
+/// call these free functions instead of reaching into
+/// [`Provider::configuration`] with the raw string keys from
+/// [`config_keys`]. The functions are total: any provider is a legal
+/// argument; non-PKCS#11 rows return `None` for every field, matching
+/// the presence-enum-absent path exactly.
+///
+/// * [`module_url`] / [`slot_index`] read the module-wide keys the
+///   Phase-7.2 concrete flow stamps on every PKCS#11 row (aggregate
+///   and per-key).
+/// * [`uri`] / [`algorithm`] / [`kid`] read the per-key keys the
+///   Phase-7.3 per-key row path stamps.
+///
+/// [`slot_index`] returns `None` when the value fails to parse as a
+/// `u32` — the presence-enum contract is that the config bag is opaque
+/// pass-through, so a malformed value is reported as absent rather
+/// than as a panic.
+pub mod pkcs11_meta {
+    use super::config_keys;
+    use wasmos_capability::Provider;
+
+    /// Path / URL to the PKCS#11 shared library the token is loaded
+    /// through, or `None` when the row is not a PKCS#11 row or the
+    /// stamp was not populated.
+    #[must_use]
+    pub fn module_url(provider: &Provider) -> Option<&str> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_MODULE_URL)
+            .map(alloc::string::String::as_str)
+    }
+
+    /// Decimal slot id (parsed as `u32`). `None` when the row is not
+    /// PKCS#11, when the stamp was not populated, or when the stamp
+    /// exists but fails `u32::from_str` — malformed configuration is
+    /// reported as absence rather than panicking.
+    #[must_use]
+    pub fn slot_index(provider: &Provider) -> Option<u32> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_SLOT_INDEX)
+            .and_then(|s| s.parse::<u32>().ok())
+    }
+
+    /// RFC 7512 URI naming one token-resident key. Set on per-key
+    /// rows only; `None` on aggregate rows.
+    #[must_use]
+    pub fn uri(provider: &Provider) -> Option<&str> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_URI)
+            .map(alloc::string::String::as_str)
+    }
+
+    /// Symbolic COSE algorithm tag (`"EdDSA"`, `"ES256"`, …). Set on
+    /// per-key rows when the probe knew it; `None` otherwise.
+    #[must_use]
+    pub fn algorithm(provider: &Provider) -> Option<&str> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_ALGORITHM)
+            .map(alloc::string::String::as_str)
+    }
+
+    /// Symbolic COSE `kid` header. Set on per-key rows when the probe
+    /// knew it; `None` otherwise.
+    #[must_use]
+    pub fn kid(provider: &Provider) -> Option<&str> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_KID)
+            .map(alloc::string::String::as_str)
+    }
+
+    /// Count of `CKO_PUBLIC_KEY` objects the walker enumerated
+    /// (Phase-7.3.next). `None` on non-PKCS#11 rows and on rows built
+    /// from a details record whose `objects` list was empty (no walker
+    /// ran). Malformed decimal reports as absence, matching
+    /// [`slot_index`].
+    #[must_use]
+    pub fn object_count_public_key(provider: &Provider) -> Option<u32> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY)
+            .and_then(|s| s.parse::<u32>().ok())
+    }
+
+    /// Count of `CKO_CERTIFICATE` objects the walker enumerated. Same
+    /// contract as [`object_count_public_key`].
+    #[must_use]
+    pub fn object_count_certificate(provider: &Provider) -> Option<u32> {
+        provider
+            .configuration
+            .get(config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE)
+            .and_then(|s| s.parse::<u32>().ok())
+    }
 }
 
 /// Host-supplied inspection over what security backends are available.
@@ -711,6 +1053,12 @@ pub fn pkcs11_providers_from(details: &Pkcs11Details) -> Vec<Provider> {
         return pkcs11_aggregate_rows(details);
     }
 
+    // Precomputed object-class counts. `None` when the probe did not
+    // run a walker; a real walker that returned zero of a class stamps
+    // "0" — the distinction between "walker ran, none present" and
+    // "walker did not run" is preserved.
+    let (pub_ct, cert_ct) = pkcs11_object_counts(details);
+
     let mut out = Vec::with_capacity(details.keys.len());
     for (n, key) in details.keys.iter().enumerate() {
         // Per-key provider id — bounded by the enumerated index rather
@@ -753,9 +1101,37 @@ pub fn pkcs11_providers_from(details: &Pkcs11Details) -> Vec<Provider> {
                 format!("{slot}"),
             );
         }
+        if let Some(c) = pub_ct {
+            sign = sign.with_configuration(
+                config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY,
+                format!("{c}"),
+            );
+        }
+        if let Some(c) = cert_ct {
+            sign = sign.with_configuration(
+                config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE,
+                format!("{c}"),
+            );
+        }
         out.push(sign);
     }
     out
+}
+
+/// Return the (public-key, certificate) object counts to stamp onto an
+/// emitted PKCS#11 row, or `(None, None)` when the probe did not run a
+/// walker. A walker that ran but returned zero of a class stamps `"0"`
+/// — the "walker ran, none present" vs "walker did not run"
+/// distinction is preserved so operator UX can tell them apart.
+fn pkcs11_object_counts(details: &Pkcs11Details) -> (Option<usize>, Option<usize>) {
+    if details.objects.is_empty() {
+        (None, None)
+    } else {
+        (
+            Some(details.object_count(Pkcs11ObjectClass::PublicKey)),
+            Some(details.object_count(Pkcs11ObjectClass::Certificate)),
+        )
+    }
 }
 
 /// Aggregate `fc-pkcs11` rows — the pre-Phase-7.3 shape. Kept as a
@@ -769,6 +1145,7 @@ fn pkcs11_aggregate_rows(details: &Pkcs11Details) -> Vec<Provider> {
 
     let module_url = details.module_url.clone();
     let slot_index = details.slot_index;
+    let (pub_ct, cert_ct) = pkcs11_object_counts(details);
 
     // fortunecookie's PKCS#11 pair covers signing, verifying, and key
     // storage — the fetcher pattern deliberately does not surface
@@ -786,6 +1163,18 @@ fn pkcs11_aggregate_rows(details: &Pkcs11Details) -> Vec<Provider> {
             p = p.with_configuration(
                 config_keys::PKCS11_SLOT_INDEX,
                 format!("{slot}"),
+            );
+        }
+        if let Some(c) = pub_ct {
+            p = p.with_configuration(
+                config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY,
+                format!("{c}"),
+            );
+        }
+        if let Some(c) = cert_ct {
+            p = p.with_configuration(
+                config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE,
+                format!("{c}"),
             );
         }
         for e in extras {
@@ -969,6 +1358,41 @@ pub fn render_discovery(rows: &[Provider]) -> String {
             r.provenance,
             r.trust.bits()
         );
+    }
+    s
+}
+
+/// Render the enumerated PKCS#11 object inventory as a human-readable
+/// summary (Phase-7.3.next). Sibling of [`render_discovery`] — not
+/// stable, not machine-parseable, feeds `wasmos-bootstrap-log`
+/// consumption and operator UX only.
+///
+/// Order matches the walker's — no sorting, since deterministic
+/// walkers already emit in a stable order and re-sorting here would
+/// destroy that signal for operators inspecting a real token.
+#[must_use]
+pub fn render_pkcs11_objects(objects: &[Pkcs11Object]) -> String {
+    use core::fmt::Write as _;
+    let mut s = String::new();
+    let _ = writeln!(s, "wasmos-security pkcs11 objects: {}", objects.len());
+    for o in objects {
+        let label = o.label.as_deref().unwrap_or("<unlabeled>");
+        let uri = o.pkcs11_uri.as_deref().unwrap_or("<no-uri>");
+        // Render CKA_ID as lowercase hex when present — that's the
+        // conventional operator-UX form (RFC 7512 percent-encoding is
+        // for URIs, not diagnostics).
+        let mut id_str = String::new();
+        if let Some(bytes) = o.id.as_ref() {
+            id_str.push_str(" id=");
+            if bytes.is_empty() {
+                id_str.push_str("<empty>");
+            } else {
+                for b in bytes {
+                    let _ = write!(id_str, "{b:02x}");
+                }
+            }
+        }
+        let _ = writeln!(s, "  [{}] {label}{id_str} uri={uri}", o.class.tag());
     }
     s
 }
@@ -1472,5 +1896,283 @@ mod tests {
                 "render_discovery missing row {needle} in:\n{rendered}"
             );
         }
+    }
+
+    // -----------------------------------------------------------------
+    // Phase-7.2.next — typed accessors over Provider::configuration.
+    // -----------------------------------------------------------------
+    #[test]
+    fn pkcs11_meta_reads_module_url_and_slot_from_aggregate_row() {
+        // A resolver caller has one of the aggregate rows in hand and
+        // wants module URL + slot back without knowing the string
+        // keys. The accessors satisfy that read path.
+        let details = Pkcs11Details::just(Pkcs11Presence::Available)
+            .with_module_url("file:///usr/lib/pkcs11/opensc-pkcs11.so")
+            .with_slot_index(42);
+        let rows = pkcs11_providers_from(&details);
+        for r in &rows {
+            assert_eq!(
+                pkcs11_meta::module_url(r),
+                Some("file:///usr/lib/pkcs11/opensc-pkcs11.so"),
+            );
+            assert_eq!(pkcs11_meta::slot_index(r), Some(42));
+            // Aggregate rows don't carry per-key stamps.
+            assert_eq!(pkcs11_meta::uri(r), None);
+            assert_eq!(pkcs11_meta::algorithm(r), None);
+            assert_eq!(pkcs11_meta::kid(r), None);
+        }
+    }
+
+    #[test]
+    fn pkcs11_meta_reads_uri_algorithm_kid_from_per_key_row() {
+        let details = Pkcs11Details::just(Pkcs11Presence::Available)
+            .with_module_url("file:///opt/hsm/mod.so")
+            .with_slot_index(1)
+            .with_key(Pkcs11Key {
+                pkcs11_uri: String::from(
+                    "pkcs11:token=Prod;object=signer;type=private",
+                ),
+                algorithm: Some(String::from("EdDSA")),
+                kid: Some(String::from("kid-xyz")),
+            });
+        let rows = pkcs11_providers_from(&details);
+        assert_eq!(rows.len(), 1);
+        let r = &rows[0];
+        assert_eq!(pkcs11_meta::module_url(r), Some("file:///opt/hsm/mod.so"));
+        assert_eq!(pkcs11_meta::slot_index(r), Some(1));
+        assert_eq!(
+            pkcs11_meta::uri(r),
+            Some("pkcs11:token=Prod;object=signer;type=private"),
+        );
+        assert_eq!(pkcs11_meta::algorithm(r), Some("EdDSA"));
+        assert_eq!(pkcs11_meta::kid(r), Some("kid-xyz"));
+    }
+
+    #[test]
+    fn pkcs11_meta_returns_none_on_non_pkcs11_rows() {
+        // Presence-enum-absent path: the accessors are total and must
+        // report absence rather than panic when handed rows from other
+        // subsystems.
+        let sw = software_providers();
+        for r in &sw {
+            assert_eq!(pkcs11_meta::module_url(r), None);
+            assert_eq!(pkcs11_meta::slot_index(r), None);
+            assert_eq!(pkcs11_meta::uri(r), None);
+            assert_eq!(pkcs11_meta::algorithm(r), None);
+            assert_eq!(pkcs11_meta::kid(r), None);
+            assert_eq!(pkcs11_meta::object_count_public_key(r), None);
+            assert_eq!(pkcs11_meta::object_count_certificate(r), None);
+        }
+
+        let audit = audit_log_provider();
+        assert_eq!(pkcs11_meta::module_url(&audit), None);
+        assert_eq!(pkcs11_meta::slot_index(&audit), None);
+    }
+
+    #[test]
+    fn pkcs11_meta_slot_index_reports_none_on_malformed_config() {
+        // The presence-enum contract says the config bag is opaque
+        // pass-through — a malformed value must not blow up the
+        // resolver caller; it reports as absence instead.
+        let details = Pkcs11Details::just(Pkcs11Presence::Available);
+        let rows = pkcs11_providers_from(&details);
+        let mut broken = rows.into_iter().next().unwrap();
+        broken
+            .configuration
+            .insert(String::from(config_keys::PKCS11_SLOT_INDEX), String::from("not-a-number"));
+        assert_eq!(pkcs11_meta::slot_index(&broken), None);
+    }
+
+    #[test]
+    fn pkcs11_meta_module_url_absent_when_probe_left_it_off() {
+        // Probe reported presence but did not fill in a module URL —
+        // the accessor reports None rather than an empty string.
+        let details = Pkcs11Details::just(Pkcs11Presence::Available);
+        let rows = pkcs11_providers_from(&details);
+        for r in &rows {
+            assert_eq!(pkcs11_meta::module_url(r), None);
+            assert_eq!(pkcs11_meta::slot_index(r), None);
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // Phase-7.3.next — PKCS#11 object walk.
+    // -----------------------------------------------------------------
+    #[test]
+    fn static_walker_returns_pre_collected_objects() {
+        let walker = StaticPkcs11Walker::default()
+            .with(
+                Pkcs11Object::new(Pkcs11ObjectClass::PublicKey)
+                    .with_label("signer-a")
+                    .with_id(alloc::vec![0x01, 0xab]),
+            )
+            .with(
+                Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_label("cert-a"),
+            );
+        let out = walker.walk();
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].class, Pkcs11ObjectClass::PublicKey);
+        assert_eq!(out[0].label.as_deref(), Some("signer-a"));
+        assert_eq!(out[0].id.as_deref(), Some(&[0x01u8, 0xab][..]));
+        assert_eq!(out[1].class, Pkcs11ObjectClass::Certificate);
+    }
+
+    #[test]
+    fn walk_with_populates_objects_field() {
+        let walker = StaticPkcs11Walker::new(alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey).with_label("pub-1"),
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_label("cert-1"),
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey).with_label("pub-2"),
+        ]);
+        let details = Pkcs11Details::just(Pkcs11Presence::Available).walk_with(&walker);
+        assert_eq!(details.objects.len(), 3);
+        assert_eq!(details.object_count(Pkcs11ObjectClass::PublicKey), 2);
+        assert_eq!(details.object_count(Pkcs11ObjectClass::Certificate), 1);
+    }
+
+    #[test]
+    fn aggregate_rows_stamp_object_counts_when_walker_ran() {
+        let walker = StaticPkcs11Walker::new(alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate),
+        ]);
+        let details = Pkcs11Details::just(Pkcs11Presence::Available)
+            .with_module_url("file:///opt/hsm/mod.so")
+            .with_slot_index(0)
+            .walk_with(&walker);
+        let rows = pkcs11_providers_from(&details);
+        assert_eq!(rows.len(), 3, "aggregate branch — no per-key rows");
+        for r in &rows {
+            assert_eq!(pkcs11_meta::object_count_public_key(r), Some(2));
+            assert_eq!(pkcs11_meta::object_count_certificate(r), Some(1));
+        }
+    }
+
+    #[test]
+    fn per_key_rows_stamp_object_counts_when_walker_ran() {
+        let walker = StaticPkcs11Walker::new(alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate),
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate),
+        ]);
+        let details = Pkcs11Details::just(Pkcs11Presence::Available)
+            .with_key(Pkcs11Key {
+                pkcs11_uri: String::from("pkcs11:object=signer"),
+                algorithm: None,
+                kid: None,
+            })
+            .walk_with(&walker);
+        let rows = pkcs11_providers_from(&details);
+        assert_eq!(rows.len(), 1, "per-key branch — one row per key");
+        for r in &rows {
+            assert_eq!(pkcs11_meta::object_count_public_key(r), Some(1));
+            assert_eq!(pkcs11_meta::object_count_certificate(r), Some(2));
+        }
+    }
+
+    #[test]
+    fn rows_omit_object_count_when_walker_did_not_run() {
+        // Distinct from "walker ran, returned zero of a class": if no
+        // walker ran, no count stamp appears at all so operators can
+        // tell the two apart.
+        let details = Pkcs11Details::just(Pkcs11Presence::Available);
+        let rows = pkcs11_providers_from(&details);
+        for r in &rows {
+            assert_eq!(pkcs11_meta::object_count_public_key(r), None);
+            assert_eq!(pkcs11_meta::object_count_certificate(r), None);
+            assert!(
+                !r.configuration
+                    .contains_key(config_keys::PKCS11_OBJECT_COUNT_PUBLIC_KEY),
+                "no-walker path must not stamp public-key count",
+            );
+            assert!(
+                !r.configuration
+                    .contains_key(config_keys::PKCS11_OBJECT_COUNT_CERTIFICATE),
+                "no-walker path must not stamp certificate count",
+            );
+        }
+    }
+
+    #[test]
+    fn walker_that_returned_zero_of_a_class_stamps_zero() {
+        // "Walker ran, none present" is a legitimate operator-UX
+        // signal — the config bag stamps `"0"` for the missing class
+        // so operators know the walk did happen.
+        let walker = StaticPkcs11Walker::new(alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
+        ]);
+        let details = Pkcs11Details::just(Pkcs11Presence::Available).walk_with(&walker);
+        let rows = pkcs11_providers_from(&details);
+        for r in &rows {
+            assert_eq!(pkcs11_meta::object_count_public_key(r), Some(1));
+            assert_eq!(pkcs11_meta::object_count_certificate(r), Some(0));
+        }
+    }
+
+    #[test]
+    fn render_pkcs11_objects_covers_every_entry() {
+        let objects = alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey)
+                .with_label("signer-a")
+                .with_id(alloc::vec![0xde, 0xad, 0xbe, 0xef])
+                .with_uri("pkcs11:object=signer-a"),
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_label("cert-b"),
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
+        ];
+        let rendered = render_pkcs11_objects(&objects);
+        assert!(rendered.contains("pkcs11 objects: 3"));
+        assert!(rendered.contains("[public-key] signer-a"));
+        assert!(
+            rendered.contains("id=deadbeef"),
+            "CKA_ID must render lowercase hex; got:\n{rendered}"
+        );
+        assert!(rendered.contains("uri=pkcs11:object=signer-a"));
+        assert!(rendered.contains("[certificate] cert-b"));
+        assert!(
+            rendered.contains("<unlabeled>"),
+            "missing-label sentinel; got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("<no-uri>"),
+            "missing-uri sentinel; got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn render_pkcs11_objects_empty_id_bytes_show_as_empty_sentinel() {
+        let objects = alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate).with_id(alloc::vec![]),
+        ];
+        let rendered = render_pkcs11_objects(&objects);
+        assert!(
+            rendered.contains("id=<empty>"),
+            "zero-length CKA_ID must render as <empty>, got:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn discover_carries_walker_output_end_to_end() {
+        // End-to-end: probe supplies enriched details with a walker
+        // result; the discovery driver produces rows carrying the
+        // stamped counts, and pkcs11_meta reads them back.
+        let walker = StaticPkcs11Walker::new(alloc::vec![
+            Pkcs11Object::new(Pkcs11ObjectClass::PublicKey),
+            Pkcs11Object::new(Pkcs11ObjectClass::Certificate),
+        ]);
+        let details = Pkcs11Details::just(Pkcs11Presence::Available)
+            .with_module_url("file:///opt/hsm/mod.so")
+            .with_slot_index(9)
+            .walk_with(&walker);
+        let probe = StaticProbe::none().with_pkcs11_details(details);
+        let rows = discover_security_providers(&probe);
+        let pk = rows
+            .iter()
+            .find(|r| r.id.as_str() == "fc-pkcs11" && r.capability == cid(caps::SIGN))
+            .expect("aggregate pkcs11 sign row");
+        assert_eq!(pkcs11_meta::module_url(pk), Some("file:///opt/hsm/mod.so"));
+        assert_eq!(pkcs11_meta::slot_index(pk), Some(9));
+        assert_eq!(pkcs11_meta::object_count_public_key(pk), Some(1));
+        assert_eq!(pkcs11_meta::object_count_certificate(pk), Some(1));
     }
 }
