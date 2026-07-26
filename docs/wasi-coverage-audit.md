@@ -230,17 +230,40 @@ Unmapped from the browser side (not required by any wasi:*):
   `write-via-stream(offset)`, `append-via-stream`, `set-times`,
   `metadata-hash`. Keep the u32 fd shape for the bare-core adapter;
   add a parallel `descriptor` resource for CM consumers per
-  `docs/wit-conventions.md`. **Partially shipped 2026-07-25 in
-  `browser:filesystem@0.2.0`:** directory iteration landed as
-  `fs-readdir-open` / `fs-readdir-next` / `fs-readdir-close` +
-  `record fs-dirent` (three-call iterator mirroring the
-  `wasip2:host/primitives` shape). browser-wasi now maps
-  `wasi:filesystem/types.descriptor.read-directory` and
-  `directory-entry-stream.read-directory-entry` onto real host calls
-  — the `unsupported` stub is retired for readdir specifically. The
-  other members of the growth list (`open-at`, `create-directory-at`,
-  positional streams, `set-times`, `metadata-hash`, …) are still
-  outstanding.
+  `docs/wit-conventions.md`. **Directory iteration shipped
+  2026-07-25 in `browser:filesystem@0.2.0`:** `fs-readdir-open` /
+  `fs-readdir-next` / `fs-readdir-close` + `record fs-dirent`
+  (three-call iterator mirroring the `wasip2:host/primitives` shape).
+  **The remainder of the growth list shipped 2026-07-25 in
+  `browser:filesystem@0.2.1`:**
+  - `fs-mkdir-at`, `fs-unlink-at`, `fs-rmdir-at`, `fs-rename-at` —
+    directory mutation split three ways (mkdir + unlink + rmdir)
+    instead of one flag-based `remove-entry(recursive?)` to preserve
+    POSIX semantics without forcing hosts to stat before deciding.
+    Rename is cross-preopen at the wire; OPFS-backed hosts land on
+    `FileSystemHandle.move()` where available and copy+delete
+    fallback elsewhere (documented as non-atomic).
+  - `fs-pread`, `fs-pwrite` — positional read/write with an explicit
+    offset argument; the fd's current offset is not advanced.
+    Maps to `FileSystemSyncAccessHandle.{read,write}(buffer, {at})`.
+  - `fs-set-times`, `fs-set-times-at` — bool-gated
+    (mtime-set, mtime-ns, atime-set, atime-ns) instead of a
+    `no-change / now / timestamp` variant to keep the wire cheap;
+    the "now" semantics live at the wasi:filesystem bridge above
+    (resolves `browser:time/wall.now` and passes the ns value).
+    OPFS has no atime/mtime mutation surface — hosts return
+    `permission-denied` on the web; server-shaped hosts bounce to
+    `utimes(2)`.
+  - `metadata-hash` / `metadata-hash-at` are synthesised in the
+    browser-wasi bridge from `stat` output (kind + size + mtime-ns +
+    preopen-anchored path) rather than a dedicated primitive — OPFS
+    exposes no stable dev/inode, and the WASI spec explicitly leaves
+    the hash function's stability implementation-defined.
+
+  `open-at` for directory descriptors (not just files) is the last
+  outstanding item — nested `read-directory` iteration and per-dir
+  `stat-at` both need it. Deferred until a caller actually walks past
+  the preopen level.
 - **`browser:subtle-crypto@0.1.0`** — hashing, signing, HKDF.
   Referenced in `crypto.wit` docstring as future work. Not required
   for MVP.
@@ -274,7 +297,10 @@ recommendations.
 
 **Phase 3 — filesystem-serious guests.** Expand `browser:filesystem`
 to the full p3 descriptor surface (or fork into `browser:opfs`).
-*(not started)*
+*(largely landed 2026-07-25 in `browser:filesystem@0.2.0` +
+`@0.2.1` — see §3.2. Residual: `open-at` for directory descriptors
+so nested walks work; `append-via-stream` if a caller ever needs
+O_APPEND semantics.)*
 
 **Phase 4 — cross-cutting.** WebSocket namespace; SubtleCrypto
 package; `is-tty` helper on `browser:stdio`. *(not started)*

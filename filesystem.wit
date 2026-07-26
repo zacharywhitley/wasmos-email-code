@@ -1,4 +1,4 @@
-package browser:filesystem@0.2.0;
+package browser:filesystem@0.2.1;
 
 /// Filesystem access, opaque-handle style.
 ///
@@ -118,6 +118,85 @@ interface files {
     fs-readdir-open: func(fd: u32) -> result<u32, fs-error>;
     fs-readdir-next: func(iter: u32) -> result<option<fs-dirent>, fs-error>;
     fs-readdir-close: func(iter: u32) -> result<_, fs-error>;
+
+    /// Directory mutation — mkdir / rmdir / unlink. `dir` is a
+    /// preopen index (same slot space as `open`'s `dir`); `path` is
+    /// resolved relative to it host-side. Split three-way instead of
+    /// a single `remove-entry(recursive?)` toggle so callers can
+    /// preserve POSIX semantics — WASI's `unlink-file-at` MUST fail
+    /// on directories and `remove-directory-at` MUST fail on
+    /// non-empty directories; a single flag-based primitive would
+    /// force the JS shim to stat before deciding.
+    ///
+    /// OPFS backing:
+    ///   `fs-mkdir-at`  → `FileSystemDirectoryHandle.getDirectoryHandle(name, {create: true})`
+    ///   `fs-unlink-at` → `FileSystemDirectoryHandle.removeEntry(name)` after stat proves file
+    ///   `fs-rmdir-at`  → `removeEntry(name, {recursive: false})`; hosts MUST NOT recurse
+    ///
+    /// Added in 0.2.1.
+    fs-mkdir-at: func(dir: u32, path: string) -> result<_, fs-error>;
+    fs-unlink-at: func(dir: u32, path: string) -> result<_, fs-error>;
+    fs-rmdir-at: func(dir: u32, path: string) -> result<_, fs-error>;
+
+    /// Move / rename. `from-dir` and `to-dir` are preopen indices;
+    /// the host resolves both paths under their respective roots.
+    /// Cross-preopen renames are permitted at the wire; hosts MAY
+    /// refuse with `permission-denied` if the two roots are on
+    /// different backing filesystems (OPFS is a single storage
+    /// bucket, so cross-preopen renames succeed there).
+    ///
+    /// OPFS backing: `FileSystemHandle.move(newParent, newName)` on
+    /// browsers that ship it (Chromium 122+, Safari 18); older hosts
+    /// fall back to copy-then-delete, which is *not* atomic — a
+    /// crash mid-rename can leave both source and target present.
+    /// Hosts SHOULD document that fallback in their user-facing docs.
+    ///
+    /// Added in 0.2.1.
+    fs-rename-at: func(from-dir: u32, from-path: string,
+                       to-dir: u32, to-path: string) -> result<_, fs-error>;
+
+    /// Positional read / write. Do NOT advance the fd's current
+    /// offset (unlike `read` / `write`, which are current-offset
+    /// affairs). Match WASI's `descriptor.read(len, offset)` and
+    /// `descriptor.write(buf, offset)` shape — the caller supplies
+    /// the offset per call, freeing the bridge from having to track
+    /// stream cursors on the browser side.
+    ///
+    /// OPFS backing:
+    ///   `fs-pread`  → `FileSystemSyncAccessHandle.read(buffer, {at: offset})`
+    ///   `fs-pwrite` → `FileSystemSyncAccessHandle.write(buffer, {at: offset})`
+    /// (both require the file to have been opened as a sync access
+    /// handle — which is the OPFS default in dedicated workers).
+    ///
+    /// Added in 0.2.1.
+    fs-pread: func(fd: u32, offset: u64, max-len: u32) -> result<list<u8>, fs-error>;
+    fs-pwrite: func(fd: u32, offset: u64, bytes: list<u8>) -> result<u32, fs-error>;
+
+    /// Set access and/or modification times. The `*-set` booleans
+    /// gate whether each timestamp is written; the `*-ns` field is
+    /// the wall-clock nanoseconds-since-epoch value the host stamps
+    /// on. Callers wanting "now" semantics resolve current time
+    /// bridge-side and pass it here.
+    ///
+    /// OPFS backing: **no native support** — the File System Access
+    /// API does not expose atime/mtime mutation. Hosts SHOULD return
+    /// `fs-error::permission-denied` (matching the WASI-side
+    /// `error-code::permission-denied` the bridge will surface).
+    /// Server-shaped hosts (Deno, Node) bounce to `utimes(2)`.
+    ///
+    /// The bool+ns encoding (not a variant with `no-change`/`now`
+    /// arms) keeps the ABI wire-cheap; the semantic richness lives at
+    /// the wasi:filesystem bridge above.
+    ///
+    /// Added in 0.2.1.
+    fs-set-times: func(fd: u32,
+                       mtime-set: bool, mtime-ns: u64,
+                       atime-set: bool, atime-ns: u64)
+                       -> result<_, fs-error>;
+    fs-set-times-at: func(dir: u32, path: string,
+                          mtime-set: bool, mtime-ns: u64,
+                          atime-set: bool, atime-ns: u64)
+                          -> result<_, fs-error>;
 }
 
 world filesystem-host {
