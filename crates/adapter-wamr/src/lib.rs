@@ -62,9 +62,20 @@ use bindings::exports::wasmos::runtime::http::{
 // wasmos:runtime/http impl is a bindings-only field copy — same
 // shape as adapter-wasm-cm's Layer-2 delegation.
 use bindings::wasmos::host::http as host_http;
+// wasmos:host/websocket — Layer-1 uniform WebSocket primitive per
+// ADR-0007. host-wamr provides the native side with sync
+// `tungstenite` inside `tokio::task::spawn_blocking`; adapter-wamr's
+// wasmos:runtime/websocket impl is a bindings-only field copy that
+// preserves frame variants (text/binary) verbatim — same shape as
+// adapter-wasm-cm's Layer-2 delegation.
+use bindings::wasmos::host::websocket as host_ws;
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
+use bindings::exports::wasmos::runtime::websocket::{
+    Connection as ExportedWsConnection, Frame as ExportedWsFrame,
+    Guest as WebsocketGuest, GuestConnection as WsGuestConnection,
+};
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
 };
@@ -364,6 +375,14 @@ const FEATURES: &[&str] = &[
     // omits `wasmos:host/http` will fail linking, not silently
     // succeed — matching adapter-wasm-cm's contract.
     "http",
+    // Frame-buffered WebSocket (ADR-0007 Layer-2) via
+    // `wasmos:host/websocket`. host-wamr implements the primitive
+    // with sync `tungstenite` inside `spawn_blocking`; the adapter's
+    // Layer-2 impl is a real, bindings-only field copy that preserves
+    // frame variants and error taxonomy verbatim. Embedders wiring
+    // adapter-wamr against a host that omits `wasmos:host/websocket`
+    // will fail linking, not silently succeed.
+    "websocket",
 ];
 
 impl InfoGuest for Component {
@@ -486,6 +505,76 @@ impl HttpGuest for Component {
             body: host_resp.body,
         })
     }
+}
+
+// -----------------------------------------------------------------------------
+// wasmos:runtime/websocket — bindings-only Layer-2 translation over
+// `wasmos:host/websocket` per ADR-0007. Mirrors adapter-wasm-cm's
+// WebsocketGuest impl (Layer-2 canonical) and adapter-wamr's own
+// http impl (Layer-3 perf-native adapter over the SAME Layer-1
+// primitive per ADR-0004).
+//
+// Frame semantics (text/binary) are preserved verbatim across the
+// wasmos:runtime/websocket <-> wasmos:host/websocket boundary. The
+// Error type on both sides ultimately aliases to
+// `tegmentum::common::errors::Error`, so no arm-mapping is needed —
+// wit-bindgen aliases both to a single Rust type.
+//
+// No body-size / handshake-timeout constants here (unlike http): the
+// v1 Layer-3 WIT dropped `timeout-ns` from `open` (hosts apply a
+// default handshake timeout; callers layer their own via
+// `wasmos:runtime/timers`), and frame semantics rely on the underlying
+// tungstenite implementation's per-frame limits at the Layer-1 side.
+// -----------------------------------------------------------------------------
+
+/// Guest-facing `wasmos:runtime/websocket.connection` resource. Wraps
+/// the Layer-1 `wasmos:host/websocket::Connection` handle. Dropping
+/// this resource drops the inner handle, which closes the underlying
+/// socket via host-wamr's [resource-drop]connection hook.
+pub struct WebsocketConnectionRes {
+    inner: host_ws::Connection,
+}
+
+fn ws_frame_export_to_host(f: ExportedWsFrame) -> host_ws::Frame {
+    match f {
+        ExportedWsFrame::Text(s) => host_ws::Frame::Text(s),
+        ExportedWsFrame::Binary(b) => host_ws::Frame::Binary(b),
+    }
+}
+
+fn ws_frame_host_to_export(f: host_ws::Frame) -> ExportedWsFrame {
+    match f {
+        host_ws::Frame::Text(s) => ExportedWsFrame::Text(s),
+        host_ws::Frame::Binary(b) => ExportedWsFrame::Binary(b),
+    }
+}
+
+impl WsGuestConnection for WebsocketConnectionRes {
+    fn open(
+        url: String,
+        subprotocols: Option<Vec<String>>,
+        headers: Option<Vec<(String, Vec<u8>)>>,
+    ) -> Result<ExportedWsConnection, Error> {
+        let inner =
+            host_ws::Connection::open(&url, subprotocols.as_deref(), headers.as_deref())?;
+        Ok(ExportedWsConnection::new(WebsocketConnectionRes { inner }))
+    }
+
+    fn send(&self, f: ExportedWsFrame) -> Result<(), Error> {
+        self.inner.send(&ws_frame_export_to_host(f))
+    }
+
+    fn recv(&self) -> Result<ExportedWsFrame, Error> {
+        self.inner.recv().map(ws_frame_host_to_export)
+    }
+
+    fn close(&self, code: Option<u16>, reason: Option<String>) -> Result<(), Error> {
+        self.inner.close(code, reason.as_deref())
+    }
+}
+
+impl WebsocketGuest for Component {
+    type Connection = WebsocketConnectionRes;
 }
 
 bindings::export!(Component with_types_in bindings);
