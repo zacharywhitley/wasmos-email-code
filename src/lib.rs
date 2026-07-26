@@ -184,6 +184,38 @@ pub type HostArrayRef = wasmtime::OwnedRooted<wasmtime::ArrayRef>;
 pub type HostExternRef = wasmtime::OwnedRooted<wasmtime::ExternRef>;
 pub type HostAnyRef = wasmtime::OwnedRooted<wasmtime::AnyRef>;
 
+/// Concrete storage backing the `wasmos:host/websocket/connection`
+/// resource per ADR-0007 §Layer-1. Wraps a sync `tungstenite::WebSocket`
+/// behind an `Arc<Mutex>` so each op can be moved into
+/// `tokio::task::spawn_blocking` and mutate the socket without stalling
+/// the async host method.
+pub struct HostWebsocketConnection {
+    inner: std::sync::Arc<
+        std::sync::Mutex<
+            tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+        >,
+    >,
+}
+
+impl HostWebsocketConnection {
+    fn new(
+        ws: tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    ) -> Self {
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(ws)),
+        }
+    }
+    fn arc(
+        &self,
+    ) -> std::sync::Arc<
+        std::sync::Mutex<
+            tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+        >,
+    > {
+        self.inner.clone()
+    }
+}
+
 wasmtime::component::bindgen!({
     path: "wit",
     world: "runtime-host",
@@ -210,6 +242,7 @@ wasmtime::component::bindgen!({
         "wasmos:host/timers@0.1.0": async,
         "wasmos:host/http@0.1.0": async,
         "wasmos:host/http-streaming@0.1.0": async,
+        "wasmos:host/websocket@0.1.0": async,
     },
     with: {
         "host:wasmtime/engine.engine": HostEngine,
@@ -237,6 +270,9 @@ wasmtime::component::bindgen!({
         "host:wasmtime/gc-heap.array-type": HostArrayType,
         "host:wasmtime/gc-heap.array-ref-pre": HostArrayRefPre,
         "host:wasmtime/gc-heap.array-ref": HostArrayRef,
+        // ADR-0007 Layer-1 — WebSocket resource backed by a sync
+        // `tungstenite::WebSocket` behind an Arc<Mutex>.
+        "wasmos:host/websocket.connection": HostWebsocketConnection,
     },
 });
 
@@ -278,6 +314,9 @@ pub mod actor {
             "host:wasmtime/gc-heap.array-type": super::HostArrayType,
             "host:wasmtime/gc-heap.array-ref-pre": super::HostArrayRefPre,
             "host:wasmtime/gc-heap.array-ref": super::HostArrayRef,
+            // ADR-0007 Layer-1 — WebSocket resource, same substitution
+            // as the outer runtime-host bindgen.
+            "wasmos:host/websocket.connection": super::HostWebsocketConnection,
         },
         imports: {
             "host:wasmtime/refs": async,
@@ -334,6 +373,9 @@ pub mod frontend {
             "host:wasmtime/gc-heap.array-type": super::HostArrayType,
             "host:wasmtime/gc-heap.array-ref-pre": super::HostArrayRefPre,
             "host:wasmtime/gc-heap.array-ref": super::HostArrayRef,
+            // ADR-0007 Layer-1 — WebSocket resource, same substitution
+            // as the outer runtime-host bindgen.
+            "wasmos:host/websocket.connection": super::HostWebsocketConnection,
         },
         imports: {
             "host:wasmtime/refs": async,
@@ -719,6 +761,10 @@ pub fn add_to_linker<T: Send + 'static>(
     // there.
     caps::host_timers(linker, getter)?;
     caps::host_http(linker, getter)?;
+    // ADR-0007 — WebSocket Layer-1. `tungstenite::connect` inside
+    // `spawn_blocking` matches the reqwest-blocking pattern used for
+    // wasmos:host/http; no async runtime is required.
+    caps::host_websocket(linker, getter)?;
     Ok(())
 }
 
@@ -975,6 +1021,22 @@ pub mod caps {
         g: fn(&mut T) -> &mut HostState,
     ) -> wasmtime::Result<()> {
         super::wasmos::host::http::add_to_linker::<T, HostData>(l, g)
+    }
+
+    /// ADR-0007 Layer-1 — `wasmos:host/websocket`. Uniform WebSocket
+    /// client primitive backed by sync `tungstenite::connect` /
+    /// `.read()` / `.send()` / `.close()` inside
+    /// `tokio::task::spawn_blocking`, mirroring the reqwest-blocking
+    /// pattern used for `wasmos:host/http`. Handles a single
+    /// `connection` resource per open socket, tracked via a per-
+    /// connection `Arc<Mutex>` on the WebSocket. Registered in the
+    /// bootstrap `add_to_linker` set so adapter-wasm-cm's
+    /// `WebsocketGuest` impl always finds the import.
+    pub fn host_websocket<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::wasmos::host::websocket::add_to_linker::<T, HostData>(l, g)
     }
 
     /// **NOT a `host:wasmtime` interface** — this registers upstream
@@ -1881,6 +1943,353 @@ impl wasmos::host::http::Host for GuestStoreState {
         req: HttpRequest,
     ) -> std::result::Result<HttpResponse, WasmosError> {
         http_fetch(req).await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// wasmos:host/websocket — Layer-1 uniform WebSocket primitive
+// (ADR-0007).
+//
+// Same "sync-inside-spawn_blocking" pattern as wasmos:host/http: the
+// synchronous `tungstenite` crate drives handshake / send / recv, all
+// wrapped in `tokio::task::spawn_blocking` so the async host method
+// doesn't stall a tokio worker for the duration of the round-trip.
+//
+// The `connection` resource stores an `Arc<std::sync::Mutex<...>>`
+// around the tungstenite socket so each op can clone the Arc, ship it
+// to `spawn_blocking`, lock the mutex, and mutate the socket without
+// borrowing from the ResourceTable across an await point.
+//
+// Both `Host` and `HostConnection` are implemented for HostState and
+// for GuestStoreState so nested components can use WebSocket too.
+// ---------------------------------------------------------------------------
+
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+use wasmos::host::websocket::{Frame as HostWsFrame, HostConnection as HostWsConnection};
+
+type WsSocket = WebSocket<MaybeTlsStream<std::net::TcpStream>>;
+type WsSocketArc = std::sync::Arc<std::sync::Mutex<WsSocket>>;
+
+/// Classify a `tungstenite::Error` into the shared wasmos error
+/// taxonomy. Handshake / URL / header errors are `invalid-argument`;
+/// clean close and transport failure both land as `io` with a
+/// distinguishing message prefix (the `tegmentum:common/errors`
+/// taxonomy has no dedicated `closed` variant; adding one is a
+/// wider-scope refactor). Callers that need to distinguish clean
+/// close from transport failure inspect the message text for the
+/// `websocket closed` prefix.
+fn ws_classify_err(e: tungstenite::Error) -> WasmosError {
+    use tungstenite::Error as TE;
+    let (category, prefix) = match &e {
+        TE::ConnectionClosed | TE::AlreadyClosed => (WasmosErrCat::Io, "websocket closed"),
+        TE::Url(_) | TE::HttpFormat(_) | TE::Http(_) => {
+            (WasmosErrCat::InvalidArgument, "websocket handshake")
+        }
+        TE::Protocol(_) => (WasmosErrCat::InvalidArgument, "websocket protocol"),
+        TE::Utf8(_) => (WasmosErrCat::InvalidArgument, "websocket utf8"),
+        _ => (WasmosErrCat::Io, "websocket io"),
+    };
+    WasmosError {
+        category,
+        message: format!("{prefix}: {e}"),
+    }
+}
+
+async fn ws_open(
+    url: String,
+    subprotocols: Option<Vec<String>>,
+    headers: Option<Vec<(String, Vec<u8>)>>,
+) -> std::result::Result<HostWebsocketConnection, WasmosError> {
+    let outcome = tokio::task::spawn_blocking(
+        move || -> std::result::Result<HostWebsocketConnection, WasmosError> {
+            use tungstenite::client::IntoClientRequest;
+            let mut req = url.as_str().into_client_request().map_err(ws_classify_err)?;
+            // Subprotocols surface as a comma-separated
+            // `Sec-WebSocket-Protocol` header per RFC 6455 §4.1.
+            if let Some(protos) = subprotocols {
+                if !protos.is_empty() {
+                    let joined = protos.join(", ");
+                    let val =
+                        tungstenite::http::HeaderValue::from_str(&joined).map_err(|e| {
+                            WasmosError {
+                                category: WasmosErrCat::InvalidArgument,
+                                message: format!("invalid subprotocol list {joined:?}: {e}"),
+                            }
+                        })?;
+                    req.headers_mut().insert("sec-websocket-protocol", val);
+                }
+            }
+            if let Some(hs) = headers {
+                for (name, value) in hs {
+                    let hname = tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+                        .map_err(|e| WasmosError {
+                            category: WasmosErrCat::InvalidArgument,
+                            message: format!("invalid header name {name:?}: {e}"),
+                        })?;
+                    let hval = tungstenite::http::HeaderValue::from_bytes(&value).map_err(|e| {
+                        WasmosError {
+                            category: WasmosErrCat::InvalidArgument,
+                            message: format!("invalid header value for {name:?}: {e}"),
+                        }
+                    })?;
+                    req.headers_mut().insert(hname, hval);
+                }
+            }
+            let (socket, _resp) = tungstenite::connect(req).map_err(ws_classify_err)?;
+            Ok(HostWebsocketConnection::new(socket))
+        },
+    )
+    .await;
+    match outcome {
+        Ok(inner) => inner,
+        Err(join_err) => Err(WasmosError {
+            category: WasmosErrCat::Internal,
+            message: format!("websocket open task panicked or was cancelled: {join_err}"),
+        }),
+    }
+}
+
+async fn ws_send(arc: WsSocketArc, frame: HostWsFrame) -> std::result::Result<(), WasmosError> {
+    let outcome = tokio::task::spawn_blocking(move || -> std::result::Result<(), WasmosError> {
+        let mut guard = arc.lock().map_err(|_| WasmosError {
+            category: WasmosErrCat::Internal,
+            message: "websocket mutex poisoned".to_string(),
+        })?;
+        let msg = match frame {
+            HostWsFrame::Text(s) => Message::text(s),
+            HostWsFrame::Binary(b) => Message::binary(b),
+        };
+        guard.send(msg).map_err(ws_classify_err)
+    })
+    .await;
+    match outcome {
+        Ok(inner) => inner,
+        Err(join_err) => Err(WasmosError {
+            category: WasmosErrCat::Internal,
+            message: format!("websocket send task panicked or was cancelled: {join_err}"),
+        }),
+    }
+}
+
+async fn ws_recv(arc: WsSocketArc) -> std::result::Result<HostWsFrame, WasmosError> {
+    let outcome =
+        tokio::task::spawn_blocking(move || -> std::result::Result<HostWsFrame, WasmosError> {
+            let mut guard = arc.lock().map_err(|_| WasmosError {
+                category: WasmosErrCat::Internal,
+                message: "websocket mutex poisoned".to_string(),
+            })?;
+            // Skip over ping / pong / close-echo control frames so the
+            // caller only sees data frames. Tungstenite auto-responds
+            // to pings; we surface close as an error with category
+            // `closed` for parity with browser + JS backends.
+            loop {
+                let msg = guard.read().map_err(ws_classify_err)?;
+                match msg {
+                    Message::Text(s) => return Ok(HostWsFrame::Text(s.to_string())),
+                    Message::Binary(b) => return Ok(HostWsFrame::Binary(b.to_vec())),
+                    Message::Close(_) => {
+                        return Err(WasmosError {
+                            category: WasmosErrCat::Io,
+                            message: "websocket closed: peer sent close frame".to_string(),
+                        });
+                    }
+                    // Control frames (Ping / Pong / Frame) are handled
+                    // internally by tungstenite; if any leak through
+                    // (Pong echo, protocol Frame variant) we just loop.
+                    _ => continue,
+                }
+            }
+        })
+        .await;
+    match outcome {
+        Ok(inner) => inner,
+        Err(join_err) => Err(WasmosError {
+            category: WasmosErrCat::Internal,
+            message: format!("websocket recv task panicked or was cancelled: {join_err}"),
+        }),
+    }
+}
+
+async fn ws_close(
+    arc: WsSocketArc,
+    code: Option<u16>,
+    reason: Option<String>,
+) -> std::result::Result<(), WasmosError> {
+    let outcome = tokio::task::spawn_blocking(move || -> std::result::Result<(), WasmosError> {
+        let mut guard = arc.lock().map_err(|_| WasmosError {
+            category: WasmosErrCat::Internal,
+            message: "websocket mutex poisoned".to_string(),
+        })?;
+        let close_frame = match (code, reason) {
+            (None, None) => None,
+            (code, reason) => Some(tungstenite::protocol::CloseFrame {
+                code: tungstenite::protocol::frame::coding::CloseCode::from(
+                    code.unwrap_or(1000),
+                ),
+                reason: reason.unwrap_or_default().into(),
+            }),
+        };
+        // `close` queues the close frame; a subsequent `read` will
+        // observe the peer's close ack (or a hard error if the peer
+        // never acks). Both are surfaceable via the recv path.
+        match guard.close(close_frame) {
+            Ok(()) => Ok(()),
+            // Tungstenite returns AlreadyClosed if the peer initiated
+            // close first — treat as a no-op success on this side.
+            Err(tungstenite::Error::AlreadyClosed | tungstenite::Error::ConnectionClosed) => Ok(()),
+            Err(e) => Err(ws_classify_err(e)),
+        }
+    })
+    .await;
+    match outcome {
+        Ok(inner) => inner,
+        Err(join_err) => Err(WasmosError {
+            category: WasmosErrCat::Internal,
+            message: format!("websocket close task panicked or was cancelled: {join_err}"),
+        }),
+    }
+}
+
+// Interface-level Host trait — no top-level functions on
+// `wasmos:host/websocket`, everything lives on the resource.
+impl wasmos::host::websocket::Host for HostState {}
+impl wasmos::host::websocket::Host for GuestStoreState {}
+
+impl HostWsConnection for HostState {
+    async fn open(
+        &mut self,
+        url: String,
+        subprotocols: Option<Vec<String>>,
+        headers: Option<Vec<(String, Vec<u8>)>>,
+    ) -> std::result::Result<Resource<HostWebsocketConnection>, WasmosError> {
+        let conn = ws_open(url, subprotocols, headers).await?;
+        self.table.push(conn).map_err(|e| WasmosError {
+            category: WasmosErrCat::Internal,
+            message: format!("websocket resource table push: {e}"),
+        })
+    }
+
+    async fn send(
+        &mut self,
+        self_: Resource<HostWebsocketConnection>,
+        frame: HostWsFrame,
+    ) -> std::result::Result<(), WasmosError> {
+        let arc = {
+            let conn = self.table.get(&self_).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("websocket handle: {e}"),
+            })?;
+            conn.arc()
+        };
+        ws_send(arc, frame).await
+    }
+
+    async fn recv(
+        &mut self,
+        self_: Resource<HostWebsocketConnection>,
+    ) -> std::result::Result<HostWsFrame, WasmosError> {
+        let arc = {
+            let conn = self.table.get(&self_).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("websocket handle: {e}"),
+            })?;
+            conn.arc()
+        };
+        ws_recv(arc).await
+    }
+
+    async fn close(
+        &mut self,
+        self_: Resource<HostWebsocketConnection>,
+        code: Option<u16>,
+        reason: Option<String>,
+    ) -> std::result::Result<(), WasmosError> {
+        let arc = {
+            let conn = self.table.get(&self_).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("websocket handle: {e}"),
+            })?;
+            conn.arc()
+        };
+        ws_close(arc, code, reason).await
+    }
+
+    async fn drop(
+        &mut self,
+        rep: Resource<HostWebsocketConnection>,
+    ) -> wasmtime::Result<()> {
+        self.table.delete(rep).map(|_| ()).map_err(wt_err)
+    }
+}
+
+// GuestStoreState mirrors HostState — nested components loaded through
+// the inner store (see the linker set up in `HostComponentLinker::new`)
+// need to reach the same WebSocket primitive.
+impl HostWsConnection for GuestStoreState {
+    async fn open(
+        &mut self,
+        url: String,
+        subprotocols: Option<Vec<String>>,
+        headers: Option<Vec<(String, Vec<u8>)>>,
+    ) -> std::result::Result<Resource<HostWebsocketConnection>, WasmosError> {
+        let conn = ws_open(url, subprotocols, headers).await?;
+        self.wasi_p2_table.push(conn).map_err(|e| WasmosError {
+            category: WasmosErrCat::Internal,
+            message: format!("websocket resource table push: {e}"),
+        })
+    }
+
+    async fn send(
+        &mut self,
+        self_: Resource<HostWebsocketConnection>,
+        frame: HostWsFrame,
+    ) -> std::result::Result<(), WasmosError> {
+        let arc = {
+            let conn = self.wasi_p2_table.get(&self_).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("websocket handle: {e}"),
+            })?;
+            conn.arc()
+        };
+        ws_send(arc, frame).await
+    }
+
+    async fn recv(
+        &mut self,
+        self_: Resource<HostWebsocketConnection>,
+    ) -> std::result::Result<HostWsFrame, WasmosError> {
+        let arc = {
+            let conn = self.wasi_p2_table.get(&self_).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("websocket handle: {e}"),
+            })?;
+            conn.arc()
+        };
+        ws_recv(arc).await
+    }
+
+    async fn close(
+        &mut self,
+        self_: Resource<HostWebsocketConnection>,
+        code: Option<u16>,
+        reason: Option<String>,
+    ) -> std::result::Result<(), WasmosError> {
+        let arc = {
+            let conn = self.wasi_p2_table.get(&self_).map_err(|e| WasmosError {
+                category: WasmosErrCat::InvalidArgument,
+                message: format!("websocket handle: {e}"),
+            })?;
+            conn.arc()
+        };
+        ws_close(arc, code, reason).await
+    }
+
+    async fn drop(
+        &mut self,
+        rep: Resource<HostWebsocketConnection>,
+    ) -> wasmtime::Result<()> {
+        self.wasi_p2_table.delete(rep).map(|_| ()).map_err(wt_err)
     }
 }
 
@@ -3384,6 +3793,10 @@ impl w::component::HostComponentLinker for HostState {
             |s| s,
         );
         let _ = crate::wasmos::host::http::add_to_linker::<GuestStoreState, GuestData>(
+            &mut linker,
+            |s| s,
+        );
+        let _ = crate::wasmos::host::websocket::add_to_linker::<GuestStoreState, GuestData>(
             &mut linker,
             |s| s,
         );

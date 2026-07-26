@@ -93,6 +93,14 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 futures-core = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 bytes = "1"
+# wasmos:host/websocket backs the resource `connection` per ADR-0007
+# §Layer-1. `tungstenite` (sync) is used from `tokio::task::spawn_blocking`
+# so the async host handler doesn't stall the outer tokio worker for the
+# duration of the handshake / send / recv. Same pattern as reqwest
+# blocking + spawn_blocking for wasmos:host/http. No TLS feature on by
+# default — plain `ws://` works out of the box; hosts that need `wss://`
+# can enable `tungstenite/rustls-tls-webpki-roots` downstream.
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
@@ -105,6 +113,10 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 tokio-stream = "0.1"
+# Async WebSocket echo server used by `tests/e2e_sandwich_websocket.rs`
+# to exercise the wasmos:host/websocket Layer-1 primitive end-to-end
+# against a real ws:// endpoint on 127.0.0.1.
+tokio-tungstenite = "0.29"
 
 [profile.release]
 opt-level = 3

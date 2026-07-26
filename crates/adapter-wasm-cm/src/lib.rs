@@ -69,12 +69,17 @@ mod component {
     };
     use exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
     use exports::wasmos::runtime::timers::Guest as TimersGuest;
+    use exports::wasmos::runtime::websocket::{
+        Connection as ExportedConnection, Frame as ExportedFrame,
+        Guest as WebsocketGuest, GuestConnection,
+    };
     use tegmentum::common::errors::ErrorCategory;
     use wasmcm::host::component_runtime as cr;
     use wasmcm::host::core_engine as ce;
     use wasmos::host::http as host_http;
     use wasmos::host::http_streaming as host_streaming;
     use wasmos::host::timers as host_timers;
+    use wasmos::host::websocket as host_ws;
     use wasmos::runtime::core::Runtime as PortableRuntime;
     use wit_bindgen::rt::async_support::StreamResult;
     use wit_bindgen::{spawn_local, StreamReader};
@@ -409,6 +414,68 @@ mod component {
                 body: resp_body_r,
             })
         }
+    }
+
+    // --------------------------------------------------------------------
+    // ADR-0007 Layer-2 — WebSocket capability semantics.
+    //
+    // Frame semantics are preserved verbatim (text/binary) across the
+    // wasmos:runtime/websocket <-> wasmos:host/websocket boundary. This
+    // adapter holds the guest-facing `connection` resource and forwards
+    // every method to the Layer-1 primitive's `connection` resource,
+    // stored inline on the wrapper. Error carriers on both sides share
+    // the tegmentum:common `error` record so no per-arm mapping is
+    // needed — wit-bindgen aliases both types to a single Rust type.
+    // --------------------------------------------------------------------
+
+    /// Guest-facing `connection` resource. Owns a Layer-1
+    /// `wasmos:host/websocket::Connection` — the sync-shaped native
+    /// primitive host implementation lives behind that handle. Drop
+    /// order flows naturally: dropping the adapter's resource drops
+    /// the host's, which closes the socket.
+    pub(super) struct WebsocketConnectionRes {
+        inner: host_ws::Connection,
+    }
+
+    fn frame_export_to_host(f: ExportedFrame) -> host_ws::Frame {
+        match f {
+            ExportedFrame::Text(s) => host_ws::Frame::Text(s),
+            ExportedFrame::Binary(b) => host_ws::Frame::Binary(b),
+        }
+    }
+
+    fn frame_host_to_export(f: host_ws::Frame) -> ExportedFrame {
+        match f {
+            host_ws::Frame::Text(s) => ExportedFrame::Text(s),
+            host_ws::Frame::Binary(b) => ExportedFrame::Binary(b),
+        }
+    }
+
+    impl GuestConnection for WebsocketConnectionRes {
+        fn open(
+            url: String,
+            subprotocols: Option<Vec<String>>,
+            headers: Option<Vec<(String, Vec<u8>)>>,
+        ) -> Result<ExportedConnection, Error> {
+            let inner = host_ws::Connection::open(&url, subprotocols.as_deref(), headers.as_deref())?;
+            Ok(ExportedConnection::new(WebsocketConnectionRes { inner }))
+        }
+
+        fn send(&self, f: ExportedFrame) -> Result<(), Error> {
+            self.inner.send(&frame_export_to_host(f))
+        }
+
+        fn recv(&self) -> Result<ExportedFrame, Error> {
+            self.inner.recv().map(frame_host_to_export)
+        }
+
+        fn close(&self, code: Option<u16>, reason: Option<String>) -> Result<(), Error> {
+            self.inner.close(code, reason.as_deref())
+        }
+    }
+
+    impl WebsocketGuest for Adapter {
+        type Connection = WebsocketConnectionRes;
     }
 
     export!(Adapter);

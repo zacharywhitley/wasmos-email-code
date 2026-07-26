@@ -24,6 +24,10 @@ world adapter {
     // without an async streaming HTTP client return
     // `error-category::unsupported` from `fetch`.
     import wasmos:host/http-streaming@0.1.0;
+    // ADR-0007 — Layer-1 WebSocket primitive backing
+    // adapter-wasm-cm's Layer-2 `WebsocketGuest` impl. Hosts without
+    // a real WebSocket surface return `error-category::unsupported`.
+    import wasmos:host/websocket@0.1.0;
 
     // === Provided to the portable control plane above us ===
     export wasmos:runtime/component-model@0.2.0;
@@ -34,4 +38,7 @@ world adapter {
     // bodies + eager headers. Wired through the Layer-1 primitive
     // imported above.
     export wasmos:runtime/http-streaming@0.2.0;
+    // ADR-0007 — WebSocket capability, frame-buffered v1. Wired
+    // through the `wasmos:host/websocket` Layer-1 primitive.
+    export wasmos:runtime/websocket@0.2.0;
 }
