@@ -22,11 +22,52 @@ three-layer sandwich, how it composes with `adapter-wasm-cm` and the
 | `wasi:random/random` | Fully implemented | `browser:crypto/random` |
 | `wasi:clocks/wall-clock` | Fully implemented | `browser:time/wall` |
 | `wasi:clocks/monotonic-clock` `now` / `resolution` | Fully implemented | `browser:time/monotonic` |
-| `wasi:clocks/monotonic-clock` `subscribe-instant` / `subscribe-duration` | Traps with `unimplemented!()` | Blocked-pending browser-wit async sleep primitive (audit blocker #1) |
 | `wasi:cli/environment` | Fully implemented | `browser:process/{args, env}` |
 | `wasi:cli/exit` | Fully implemented (both `exit` and `exit-with-code`) | `browser:process/exit` |
 | `wasi:cli/stdin` + `wasi:cli/stdout` + `wasi:cli/stderr` | Fully implemented | `browser:stdio/{stdin, stdout, stderr}` |
 | `wasi:io/streams` + `wasi:io/poll` + `wasi:io/error` | Fully implemented (sync-shaped, always-ready pollables) | Locally owned resources |
+
+**Phase 2 (HTTP + real timer pollables) — landed:**
+
+| WASI surface | Status | Backed by |
+|---|---|---|
+| `wasi:http/types` client-side (`fields`, `outgoing-request`, `outgoing-body`, `request-options`, `future-incoming-response`, `incoming-response`, `incoming-body`, `future-trailers`) | Fully implemented (buffered `list<u8>` bodies, 16 MiB cap) | `browser:fetch/fetch@0.2.0` |
+| `wasi:http/types` server-side (`incoming-request`, `outgoing-response`, `response-outparam`) | Trap-stubbed | Browsers can't serve HTTP; resource types are never constructed on the wire since `incoming-handler` is not exported |
+| `wasi:http/outgoing-handler` | Fully implemented | `browser:fetch.send` |
+| `wasi:http/incoming-handler` | **Not exported** (deliberate non-goal) | Browsers have no listening-socket surface |
+| `wasi:clocks/monotonic-clock` `subscribe-instant` / `subscribe-duration` | Fully implemented (graduated from Phase-1 traps) | Deadline pollables backed by `browser:time.sleep-until` via `wit_bindgen::block_on` |
+
+Notes on the Phase-2 surface:
+
+- Bodies are buffered end-to-end for the MVP; the OutgoingBody /
+  IncomingBody streams read from and write to internal `Vec<u8>`
+  buffers. Streaming — including Chrome-duplex request bodies via
+  `browser:fetch.request-body-stream` — is a Phase 2.1 follow-up gated
+  on wit-bindgen 0.60's `stream<u8>` import plumbing landing for
+  `browser:fetch` (the mirror of the pattern `adapter-wasm-cm` uses on
+  the native lane for `wasmos:host/http-streaming`).
+- `request-options` timeouts are accepted at the surface but currently
+  ignored: `browser:fetch` has no transport-timeout knobs today.
+  Threading them requires either an AbortController-shaped browser-wit
+  growth or a caller-side race against a
+  `wasi:clocks/monotonic-clock.subscribe-duration` pollable — both
+  scoped outside Phase 2.
+- Error mapping (`browser:fetch/fetch-error` →
+  `wasi:http/error-code`): the ten-arm `fetch-error` variant projects
+  onto distinct error-code buckets (`dns(host)` →
+  `DNS-error(payload)`, `tls` → `TLS-protocol-error`, `timeout` →
+  `connection-timeout`, `body-too-large(cap)` →
+  `HTTP-request-body-size(cap)`, `invalid-url` →
+  `HTTP-request-URI-invalid`, `aborted` /
+  `unsupported(what)` / `network(msg)` → `internal-error(Some(msg))`
+  so no diagnostic string is lost across the boundary).
+- Pollable tracker: the single `wasi:io/poll.pollable` resource is
+  now an enum (`Ready` / `Deadline(u64)` /
+  `HttpFuture(Rc<RefCell<PendingResponse>>)`). `ready()` inspects the
+  variant (sync `browser_monotonic::now()` for `Deadline`; shared cell
+  for `HttpFuture`); `block()` on a `Deadline` drives
+  `browser:time.sleep-until` via `wit_bindgen::block_on`, which suspends
+  the current CM task via the canonical `waitable-set.wait` builtin.
 
 **Phase 3 (filesystem) — landed:**
 
@@ -63,8 +104,8 @@ audit doc `docs/wasi-coverage-audit.md` §3.4 "Phase 3".
 | `types.filesystem-error-code(io-error)` | Returns `None` — browser IO errors carry no filesystem correlation |
 | `preopens.get-directories` | Real — enumerates `browser:filesystem/preopens.count` + `.name` |
 
-**Later phases** — `wasi:http` (Phase 2, sibling agent), the rest of
-the `browser-wit` migration surface (Phase 4). Sockets are a
+**Later phases** — Phase 2.1 (streaming HTTP bodies) and Phase 4 (the
+remainder of the `browser-wit` migration surface). Sockets are a
 deliberate non-goal (browsers can't open raw TCP; see ADR-0005
 §Non-goals).
 
@@ -87,12 +128,16 @@ browser-wasi/
             └── deps/
                 ├── browser-crypto/
                 ├── browser-time/
+                ├── browser-fetch/
+                ├── browser-filesystem/
                 ├── browser-process/
                 ├── browser-stdio/
                 ├── tegmentum-common/
                 ├── wasi-random/
                 ├── wasi-clocks/
                 ├── wasi-cli/
+                ├── wasi-filesystem/
+                ├── wasi-http/
                 └── wasi-io/
 ```
 
