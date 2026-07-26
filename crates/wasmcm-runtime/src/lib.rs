@@ -1035,18 +1035,19 @@ impl<E: HostEngine> Runtime<E> {
         // they're inert `Arc<Component>` payloads until something
         // instantiates them via a component-instance entry.
         Self::validate_ref_imports(&component, imports)?;
-        // M12a (2026-07-26): `Feature::ErrorContext` retired from the
-        // eager refuse-set — error-context is now executable via the
-        // three `Canon::ErrorContext*` arms of
-        // `synthesize_canon_lower_func`, backed by a per-instance
-        // `ErrorContextTable` on `CanonResourceRegistry`.  Async /
-        // stream / future / waitables / threads remain refused; see
-        // `docs/holdout-1-async-cm-scoping.md` §M12b-e for the
-        // sub-milestone plan.
+        // M12a+M12b (2026-07-26): both `Feature::ErrorContext` and
+        // `Feature::Future` are retired from the eager refuse-set —
+        // error-context is executable via the three
+        // `Canon::ErrorContext*` arms of `synthesize_canon_lower_func`
+        // (backed by a per-instance `ErrorContextTable` on
+        // `CanonResourceRegistry`), and futures tier A
+        // (resolve-then-read invariant) is executable via the
+        // `Canon::Future*` arms. Async / stream / waitables / threads
+        // remain refused; see `docs/holdout-1-async-cm-scoping.md`
+        // §M12c-e for the remaining sub-milestone plan.
         for feature in [
             wasmcm_ir::Feature::Async,
             wasmcm_ir::Feature::Stream,
-            wasmcm_ir::Feature::Future,
             wasmcm_ir::Feature::Threads,
             wasmcm_ir::Feature::SharedThreads,
             wasmcm_ir::Feature::Values,
@@ -1096,6 +1097,7 @@ impl<E: HostEngine> Runtime<E> {
                 type_idx_to_id: initial_type_idx_to_id,
                 owner,
                 error_contexts: ErrorContextTable::new(),
+                futures: FutureTable::default(),
             }));
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -2376,6 +2378,30 @@ impl<E: HostEngine> Runtime<E> {
             Canon::ErrorContextDrop => {
                 return self.synthesize_error_context_drop_trampoline(resources);
             }
+            // M12b Futures tier A (resolve-then-read). See
+            // `synthesize_future_*_trampoline` inline notes for the
+            // per-op signature + state-machine choices.
+            Canon::FutureNew(ty) => {
+                return self.synthesize_future_new_trampoline(*ty, resources);
+            }
+            Canon::FutureRead { ty, opts: _ } => {
+                return self.synthesize_future_read_trampoline(*ty, resources);
+            }
+            Canon::FutureWrite { ty, opts: _ } => {
+                return self.synthesize_future_write_trampoline(*ty, resources);
+            }
+            Canon::FutureCancelRead { ty, async_: _ } => {
+                return self.synthesize_future_cancel_read_trampoline(*ty, resources);
+            }
+            Canon::FutureCancelWrite { ty, async_: _ } => {
+                return self.synthesize_future_cancel_write_trampoline(*ty, resources);
+            }
+            Canon::FutureDropReadable(ty) => {
+                return self.synthesize_future_drop_readable_trampoline(*ty, resources);
+            }
+            Canon::FutureDropWritable(ty) => {
+                return self.synthesize_future_drop_writable_trampoline(*ty, resources);
+            }
             _ => {}
         }
         let Canon::Lower { func, opts: _ } = canon else {
@@ -2385,8 +2411,9 @@ impl<E: HostEngine> Runtime<E> {
             // resource canon (handled above via
             // `synthesize_resource_{new,drop,rep}_trampoline`), an
             // error-context canon (handled by
-            // `synthesize_error_context_*_trampoline` — M12a), or a
-            // deferred canon (async / stream / future / waitables /
+            // `synthesize_error_context_*_trampoline` — M12a), a future
+            // canon (handled via `synthesize_future_*_trampoline` —
+            // M12b), or a deferred canon (async / stream / waitables /
             // threads — the remaining async-CM sub-milestones).
             let detail = match canon {
                 Canon::ResourceNew(_)
@@ -2401,11 +2428,20 @@ impl<E: HostEngine> Runtime<E> {
                         "error-context-canon arms handled above the let-else (M12a)"
                     )
                 }
+                Canon::FutureNew(_)
+                | Canon::FutureRead { .. }
+                | Canon::FutureWrite { .. }
+                | Canon::FutureCancelRead { .. }
+                | Canon::FutureCancelWrite { .. }
+                | Canon::FutureDropReadable(_)
+                | Canon::FutureDropWritable(_) => {
+                    unreachable!("future-canon arms handled above the let-else (M12b)")
+                }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
-                     async/stream/future/waitables/threads families are recognised by \
+                     async/stream/waitables/threads families are recognised by \
                      the parser but their runtime dispatch belongs to a later async-CM \
-                     sub-milestone (M12b futures, M12c async-task, M12d streams, M12e \
+                     sub-milestone (M12c async-task, M12d streams, M12e \
                      waitables + scheduler)",
                     d.kind, d.feature,
                 ),
@@ -2993,6 +3029,270 @@ impl<E: HostEngine> Runtime<E> {
             .map_err(RuntimeError::Engine)
     }
 
+    // ---------------------------------------------------------------
+    // M12b — Futures tier A trampolines
+    //
+    // Every future canon that reaches a guest module as a core-func
+    // import has a fixed core-Wasm signature dictated by the CM
+    // canonabi. Tier A implements the state-machine transitions —
+    // handle allocation, single-shot write, pending-traps read, drop
+    // reference-counting — but does NOT plumb the payload copy
+    // through guest memory. `future.read` / `future.write` from the
+    // guest side of the wire trap when the caller passes a non-null
+    // memory address: the resolve-then-read invariant path a same-
+    // task synchronous guest uses is host-driven through
+    // [`RuntimeInstance::future_resolve`] +
+    // [`RuntimeInstance::future_take_ready`], both of which the tier
+    // A trampolines already satisfy through the shared
+    // [`FutureTable`]. See
+    // `docs/holdout-1-async-cm-scoping.md` §M12b.
+    // ---------------------------------------------------------------
+
+    /// `canon future.new $t` — `[] -> [i64]`.
+    ///
+    /// Allocates a pending slot and returns the two packed handles
+    /// (writable in the high 32 bits, readable in the low 32 bits).
+    /// This matches the same u64 wire result wasmtime uses at
+    /// [`wasmtime_environ::component`] for the corresponding
+    /// intrinsic.
+    fn synthesize_future_new_trampoline(
+        &mut self,
+        target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: alloc::vec![wasmcm_host_api::ValType::I64],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let mut reg = registry.lock();
+                let (read_h, write_h) = reg.futures.allocate(target);
+                let packed: u64 =
+                    (u64::from(write_h) << 32) | u64::from(read_h);
+                #[allow(clippy::cast_possible_wrap)]
+                Ok(alloc::vec![Value::I64(packed as i64)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon future.read $t $opts` — `[i32, i32] -> [i32]`.
+    ///
+    /// Tier A: only exercised by the host-driven resolve-then-read
+    /// invariant. A guest-side call always traps — either because
+    /// the slot is still Pending (the invariant is violated) or
+    /// because the payload-into-memory copy would need engine +
+    /// memory access we don't thread into `HostFuncCallback`. Cases:
+    ///
+    /// - Stale handle → trap.
+    /// - Wrong end (writer handle used) → trap.
+    /// - Pending payload → trap with `ReadPending` diagnostic.
+    /// - Ready payload → trap with a documented "Tier-A: use
+    ///   `RuntimeInstance::future_take_ready`" pointer (the value is
+    ///   consumed on this call so a subsequent host-side take fails;
+    ///   this is fine because the host would never mix the two).
+    fn synthesize_future_read_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (raw_handle, _addr) = read_future_read_write_args(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                match reg.futures.read(raw_handle) {
+                    Ok(_value) => Err(wasmcm_host_api::Error::Trap(
+                        wasmcm_host_api::TrapCode::Other(
+                            "canon future.read trampoline (M12b tier A): the slot was \
+                             Ready but the guest-side memory copy is not wired — the \
+                             payload has been consumed. Use \
+                             `RuntimeInstance::future_take_ready` from the host to \
+                             observe values in tier A."
+                                .into(),
+                        ),
+                    )),
+                    Err(e) => Err(wasmcm_host_api::Error::Trap(
+                        wasmcm_host_api::TrapCode::Other(alloc::format!(
+                            "canon future.read trampoline: {e}"
+                        )),
+                    )),
+                }
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon future.write $t $opts` — `[i32, i32] -> [i32]`.
+    ///
+    /// Tier A: guest-side write cannot lift the payload out of guest
+    /// memory (no memory access from `HostFuncCallback`); it traps.
+    /// The [`FutureTable::write`] path exercised by
+    /// [`RuntimeInstance::future_resolve`] is the tier-A resolve
+    /// mechanism. Once M12c wires memory into the trampoline this
+    /// arm can start copying.
+    fn synthesize_future_write_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        _resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                Err(wasmcm_host_api::Error::Trap(
+                    wasmcm_host_api::TrapCode::Other(
+                        "canon future.write trampoline (M12b tier A): guest-side write \
+                         requires lifting the payload out of guest memory, which is not \
+                         wired at tier A. Use `RuntimeInstance::future_resolve` from \
+                         the host to install a Ready payload."
+                            .into(),
+                    ),
+                ))
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon future.cancel-read $t` — `[i32] -> [i32]`.
+    ///
+    /// Tier A: no scheduler, no blocked read to unblock. Returns
+    /// DONE synchronously for any live handle; stale handles trap.
+    fn synthesize_future_cancel_read_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_future_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                reg.futures.cancel(raw).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon future.cancel-read trampoline: {e}"),
+                    ))
+                })?;
+                Ok(alloc::vec![Value::I32(future_status::DONE)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon future.cancel-write $t` — `[i32] -> [i32]`. Mirror of
+    /// [`Self::synthesize_future_cancel_read_trampoline`].
+    fn synthesize_future_cancel_write_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_future_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                reg.futures.cancel(raw).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon future.cancel-write trampoline: {e}"),
+                    ))
+                })?;
+                Ok(alloc::vec![Value::I32(future_status::DONE)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon future.drop-readable $t` — `[i32] -> []`.
+    ///
+    /// Releases the readable end. When both ends have dropped, the
+    /// slot itself is retired (see [`FutureTable::drop_end`]).
+    fn synthesize_future_drop_readable_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_future_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.futures.drop_end(raw, true).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon future.drop-readable trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon future.drop-writable $t` — `[i32] -> []`. Mirror of
+    /// [`Self::synthesize_future_drop_readable_trampoline`].
+    fn synthesize_future_drop_writable_trampoline(
+        &mut self,
+        _target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = read_future_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.futures.drop_end(raw, false).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon future.drop-writable trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
     /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
     /// accepted at M4; any other alias flavour surfaces as
@@ -3362,6 +3662,20 @@ fn read_handle_u32_arg(args: &[Value]) -> Result<u32, String> {
     }
 }
 
+/// M12b: extract the single `[handle: i32]` arg from a future-canon
+/// trampoline. Returns the raw u32 the future table decodes (the
+/// low bit selects readable vs writable end — see
+/// [`FutureTable::unpack`]).
+fn read_future_handle_arg(args: &[Value]) -> Result<u32, String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h)] => Ok(*h as u32),
+        _ => Err(alloc::format!(
+            "canon-future trampoline: expected one i32 handle arg, got {args:?}"
+        )),
+    }
+}
+
 /// Extract a `[ptr: i32, len: i32]` pair from a canon trampoline's
 /// callback arg vector.  Used by the M12a error-context `new` /
 /// `debug-message` trampolines whose signatures pack a (ptr, len) or
@@ -3372,6 +3686,20 @@ fn read_ptr_len_args(args: &[Value]) -> Result<(u32, u32), String> {
         [Value::I32(a), Value::I32(b)] => Ok((*a as u32, *b as u32)),
         _ => Err(alloc::format!(
             "canon error-context trampoline: expected two i32 args, got {args:?}"
+        )),
+    }
+}
+
+/// M12b: extract `[handle: i32, address: i32]` args from a
+/// future.read / future.write trampoline. The address is captured
+/// for a documented tier-A trap; it does not participate in the
+/// state-machine transition.
+fn read_future_read_write_args(args: &[Value]) -> Result<(u32, u32), String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h), Value::I32(a)] => Ok((*h as u32, *a as u32)),
+        _ => Err(alloc::format!(
+            "canon-future trampoline: expected [handle:i32, address:i32], got {args:?}"
         )),
     }
 }
@@ -4048,6 +4376,324 @@ pub struct PendingPostReturn {
     pub flat_result_values: Vec<Value>,
 }
 
+/// M12b — Futures tier A "resolve-then-read" state.
+///
+/// One [`FutureTable`] entry per `future.new` allocation. Both ends
+/// (readable + writable) share the same slot; the state machine tracks
+/// which halves are still live and whether the payload has been
+/// resolved.
+///
+/// # Tier-A boundaries
+///
+/// - **No scheduler.** `future.read` on a `Pending` slot traps rather
+///   than yielding to another task. This is the "resolve-then-read
+///   invariant" — the writer is expected to have already resolved the
+///   slot before the reader consumes it (which is precisely the shape
+///   a same-task synchronous guest's task-return-via-future collapses
+///   to).
+/// - **Single-shot.** A second `future.write` on the same slot traps
+///   (`AlreadyResolved`). Cancel-{read,write} are state-only no-ops
+///   returning DONE synchronously.
+/// - **Payload representation.** Ready slots buffer a [`ComponentValue`]
+///   verbatim; the guest-side memory copy from that value is a
+///   follow-up (a fuller CM canon-abi lift/lower path is what M12c /
+///   M12d wire up). Tier-A guest-invocation of `future.read` /
+///   `future.write` with a non-null memory address therefore returns
+///   a trap-shaped status; the [`RuntimeInstance::future_resolve`] +
+///   [`RuntimeInstance::future_take_ready`] host-side API is the
+///   documented path a caller uses to exercise the resolve-then-read
+///   round-trip until then.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct FutureHandle(u32);
+
+impl FutureHandle {
+    /// Package the raw u32 the guest sees on the wire.
+    #[must_use]
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+    /// Unwrap to the wire-level u32.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+/// Payload state of a single [`FutureTable`] slot.
+#[derive(Debug, Clone)]
+pub(crate) enum FuturePayload {
+    /// No `future.write` has landed yet; a guest `future.read` traps.
+    Pending,
+    /// A `future.write` (guest-side or host-side via
+    /// [`RuntimeInstance::future_resolve`]) has stashed this value;
+    /// the next `future.read` consumes it and transitions to
+    /// [`Self::Consumed`].
+    Ready(ComponentValue),
+    /// A prior read observed the value; further reads trap
+    /// (single-shot semantics — futures are consumed on read).
+    Consumed,
+}
+
+/// A single future-table entry. Both readable and writable ends
+/// refer to the same slot; the two `alive` bits fall to zero when
+/// the last end drops, at which point the slot itself is released.
+#[derive(Debug, Clone)]
+pub(crate) struct FutureSlot {
+    /// The `future<T>` type index the slot was minted against. Kept
+    /// so per-op canons could sanity-check the caller-supplied ty
+    /// matches — reserved for a tier-B invariant check; tier A does
+    /// not enforce it.
+    #[allow(dead_code)]
+    pub(crate) ty: TypeIdx,
+    /// Payload state.
+    pub(crate) payload: FuturePayload,
+    /// Whether the readable end has not yet been dropped.
+    pub(crate) reader_alive: bool,
+    /// Whether the writable end has not yet been dropped.
+    pub(crate) writer_alive: bool,
+}
+
+/// Handle-tabled futures for a single [`CanonResourceRegistry`].
+///
+/// Both ends of a future share one slot ordinal — the readable
+/// handle is `slot << 1`, the writable handle is `(slot << 1) | 1`.
+/// Packing the "which end" bit into the wire handle keeps a single
+/// flat u32 space for both sides and lets the drop / cancel canons
+/// dispatch on the low bit without a per-op lookup table.
+#[derive(Debug, Default)]
+pub struct FutureTable {
+    /// Sparse slot array; entries go `None` when both ends have
+    /// dropped. Grow-only in tier A (no free-list); slot indices stay
+    /// stable so any handle whose slot is `None` returns
+    /// `StaleHandle`.
+    pub(crate) slots: Vec<Option<FutureSlot>>,
+}
+
+/// Tier-A error family for futures. Kept private to the runtime —
+/// the public surface converts these into [`RuntimeError::Unsupported`]
+/// or a `HostFuncCallback` trap with a diagnostic-rich message.
+#[derive(Debug, Clone)]
+pub(crate) enum FutureError {
+    /// The handle names a slot that no longer exists (both ends
+    /// dropped, or was never allocated).
+    StaleHandle { raw: u32 },
+    /// A `future.write` landed on a slot whose payload is already
+    /// resolved. Tier A: futures are single-shot.
+    AlreadyResolved,
+    /// A `future.read` landed on a `Pending` slot. Tier A: no
+    /// scheduler — this is the "resolve-then-read invariant" being
+    /// violated. Traps with this error.
+    ReadPending,
+    /// A `future.read` observed a slot whose payload was already
+    /// consumed by a prior read.
+    AlreadyConsumed,
+    /// A drop / read / write op ran on a slot whose corresponding
+    /// end was never allocated or was already dropped.
+    EndAlreadyDropped {
+        /// True for the readable end, false for writable.
+        readable: bool,
+    },
+}
+
+impl core::fmt::Display for FutureError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::StaleHandle { raw } => {
+                write!(f, "future handle 0x{raw:x} refers to a released slot")
+            }
+            Self::AlreadyResolved => f.write_str(
+                "future.write on a slot whose payload is already Ready — \
+                 tier A is single-shot",
+            ),
+            Self::ReadPending => f.write_str(
+                "future.read on a Pending slot — tier A requires the \
+                 resolve-then-read invariant (writer must land the value \
+                 before the reader observes it); no scheduler is wired at \
+                 M12b to unblock",
+            ),
+            Self::AlreadyConsumed => f.write_str(
+                "future.read on a slot whose payload was already \
+                 Consumed — futures are single-shot; a second read is \
+                 undefined in the CM spec",
+            ),
+            Self::EndAlreadyDropped { readable } => {
+                let s = if *readable { "readable" } else { "writable" };
+                write!(f, "future.drop-{s} on a slot whose {s} end was already dropped")
+            }
+        }
+    }
+}
+
+impl FutureTable {
+    /// Pack a `(slot, is_writer)` pair into the wire-level u32 handle.
+    /// Low bit distinguishes readable (0) from writable (1); slot
+    /// index occupies the high 31 bits. Reserved bit budget matches
+    /// the tier-A single-instance ceiling — long-lived hosts that
+    /// need > 2G futures will need a different packing.
+    #[must_use]
+    pub fn pack(slot: usize, is_writer: bool) -> u32 {
+        #[allow(clippy::cast_possible_truncation)]
+        let base = (slot as u32) << 1;
+        if is_writer {
+            base | 1
+        } else {
+            base
+        }
+    }
+
+    /// Reverse of [`Self::pack`].
+    #[must_use]
+    pub fn unpack(raw: u32) -> (usize, bool) {
+        ((raw >> 1) as usize, (raw & 1) == 1)
+    }
+
+    /// Allocate a pending future of type `ty` and return the packed
+    /// `(readable, writable)` handle pair.
+    pub(crate) fn allocate(&mut self, ty: TypeIdx) -> (u32, u32) {
+        let slot = self.slots.len();
+        self.slots.push(Some(FutureSlot {
+            ty,
+            payload: FuturePayload::Pending,
+            reader_alive: true,
+            writer_alive: true,
+        }));
+        (Self::pack(slot, false), Self::pack(slot, true))
+    }
+
+    /// Land a `future.write`. Enforces single-shot semantics —
+    /// second-write on a Ready or Consumed slot traps.
+    pub(crate) fn write(&mut self, raw: u32, value: ComponentValue) -> Result<(), FutureError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(FutureError::StaleHandle { raw })?;
+        if !is_writer {
+            // A reader-side handle used to write is a wire error —
+            // treat as EndAlreadyDropped on the writable side so the
+            // diagnostic points at the mistake.
+            return Err(FutureError::EndAlreadyDropped { readable: false });
+        }
+        if !slot.writer_alive {
+            return Err(FutureError::EndAlreadyDropped { readable: false });
+        }
+        match slot.payload {
+            FuturePayload::Pending => {
+                slot.payload = FuturePayload::Ready(value);
+                Ok(())
+            }
+            FuturePayload::Ready(_) | FuturePayload::Consumed => {
+                Err(FutureError::AlreadyResolved)
+            }
+        }
+    }
+
+    /// Land a `future.read` — Tier A: only Ready slots may be
+    /// consumed. Pending traps.
+    pub(crate) fn read(&mut self, raw: u32) -> Result<ComponentValue, FutureError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(FutureError::StaleHandle { raw })?;
+        if is_writer {
+            return Err(FutureError::EndAlreadyDropped { readable: true });
+        }
+        if !slot.reader_alive {
+            return Err(FutureError::EndAlreadyDropped { readable: true });
+        }
+        // `mem::replace` to swap in Consumed while extracting the
+        // value — avoids a clone on the hot path.
+        let taken = core::mem::replace(&mut slot.payload, FuturePayload::Consumed);
+        match taken {
+            FuturePayload::Ready(v) => Ok(v),
+            FuturePayload::Pending => {
+                // restore Pending — we didn't actually consume.
+                slot.payload = FuturePayload::Pending;
+                Err(FutureError::ReadPending)
+            }
+            FuturePayload::Consumed => Err(FutureError::AlreadyConsumed),
+        }
+    }
+
+    /// Drop one end of a future slot. When both ends have dropped,
+    /// the slot's entry is retired to `None` (its ordinal is NOT
+    /// reused in tier A — grow-only table).
+    pub(crate) fn drop_end(&mut self, raw: u32, readable: bool) -> Result<(), FutureError> {
+        let (slot_idx, is_writer) = Self::unpack(raw);
+        let end_matches = if readable { !is_writer } else { is_writer };
+        if !end_matches {
+            return Err(FutureError::EndAlreadyDropped { readable });
+        }
+        let slot = self
+            .slots
+            .get_mut(slot_idx)
+            .and_then(Option::as_mut)
+            .ok_or(FutureError::StaleHandle { raw })?;
+        if readable {
+            if !slot.reader_alive {
+                return Err(FutureError::EndAlreadyDropped { readable: true });
+            }
+            slot.reader_alive = false;
+        } else {
+            if !slot.writer_alive {
+                return Err(FutureError::EndAlreadyDropped { readable: false });
+            }
+            slot.writer_alive = false;
+        }
+        if !slot.reader_alive && !slot.writer_alive {
+            // Both ends dropped — release the slot. Ordinal stays
+            // allocated (tier A: grow-only) so any leaked handle
+            // trips `StaleHandle` cleanly rather than aliasing a
+            // future re-mint.
+            self.slots[slot_idx] = None;
+        }
+        Ok(())
+    }
+
+    /// Best-effort cancellation. Tier A has no scheduler — cancel is
+    /// a state-only no-op that returns DONE synchronously. Kept as a
+    /// method so future tiers can widen the semantics without moving
+    /// the trampoline.
+    #[allow(clippy::unused_self)]
+    pub(crate) fn cancel(&self, raw: u32) -> Result<(), FutureError> {
+        let (slot_idx, _) = Self::unpack(raw);
+        // Only fail on a truly stale handle. Everything else — end
+        // dropped, payload already resolved, payload never resolved —
+        // becomes a no-op success on the CM DONE status word.
+        self.slots
+            .get(slot_idx)
+            .and_then(Option::as_ref)
+            .ok_or(FutureError::StaleHandle { raw })
+            .map(|_| ())
+    }
+
+    /// Number of currently live slots (both-ends dropped are
+    /// excluded). Exposed for tests + host introspection.
+    #[must_use]
+    pub fn live_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+}
+
+/// Canonical-ABI status word returned by future.read / future.write /
+/// future.cancel-* per CM `CanonicalABI.md` §Async Return Values.
+/// Tier A only ever returns DONE (0) or BLOCKED (1); the tier-B
+/// ordinals (STARTED / RETURNED-with-count) come with the scheduler.
+#[allow(dead_code)]
+pub(crate) mod future_status {
+    /// The op completed synchronously — this is what tier-A cancel
+    /// arms return.
+    pub(crate) const DONE: i32 = 0;
+    /// The op could not complete synchronously and was queued. Tier
+    /// A traps rather than emitting BLOCKED because there is no
+    /// scheduler to unblock; kept as a constant for the tier-B
+    /// wiring.
+    pub(crate) const BLOCKED: i32 = 1;
+}
+
 /// Shared resource-table registry for a single [`RuntimeInstance`].
 ///
 /// Owning [`RuntimeInstance`] holds an
@@ -4105,6 +4751,15 @@ pub(crate) struct CanonResourceRegistry {
     /// `result<own<T>, error-context>`).  See
     /// [`ErrorContextTable`] for the ops.
     pub(crate) error_contexts: ErrorContextTable,
+    /// M12b tier A: per-instance handle table for `future<T>` slots.
+    /// Both readable and writable ends dip into the same slot; the
+    /// low bit of the packed wire handle distinguishes them. See
+    /// [`FutureTable`] for the resolve-then-read invariant + tier-A
+    /// boundaries. Sits alongside `tables` because both are (a)
+    /// per-instance, (b) mutated from the outer `&mut self` and the
+    /// synthesised `HostFuncCallback` trampolines, and (c) discarded
+    /// together at instance drop.
+    pub(crate) futures: FutureTable,
 }
 
 impl CanonResourceRegistry {
@@ -4665,6 +5320,117 @@ impl RuntimeInstance {
     pub fn error_context_live_count(&self) -> usize {
         let reg = self.resources.lock();
         reg.error_contexts.live_count()
+    }
+
+    // ---------------------------------------------------------------
+    // M12b — Futures tier A: public host API
+    //
+    // The resolve-then-read invariant is the tier-A entry point: the
+    // host mints a pair of handles via [`Self::future_new_pair`],
+    // resolves the payload via [`Self::future_resolve`], then the
+    // guest reads (or, in tier A where guest-side reads trap on the
+    // memory copy, the host takes via [`Self::future_take_ready`]).
+    // [`Self::future_drop_reader`] / [`Self::future_drop_writer`]
+    // release the ends. [`Self::future_live_count`] introspects the
+    // handle table for tests + observability.
+    // ---------------------------------------------------------------
+
+    /// Allocate a fresh `future<T>` slot and return the packed
+    /// `(readable, writable)` [`FutureHandle`] pair. `ty` is
+    /// captured verbatim on the slot; tier A does not validate that
+    /// it names a resolved `future<_>` type — the trampoline arms
+    /// treat the ty as opaque metadata.
+    #[must_use]
+    pub fn future_new_pair(&mut self, ty: TypeIdx) -> (FutureHandle, FutureHandle) {
+        let mut reg = self.resources.lock();
+        let (r, w) = reg.futures.allocate(ty);
+        (FutureHandle::new(r), FutureHandle::new(w))
+    }
+
+    /// Land a `future.write` from the host side: install `value` on
+    /// the slot referenced by `writer`. Tier A is single-shot; a
+    /// second call on the same slot returns
+    /// [`RuntimeError::Unsupported`] with an
+    /// [`FutureError::AlreadyResolved`] diagnostic.
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
+    /// - Already-resolved slot → `Unsupported(AlreadyResolved)`.
+    pub fn future_resolve(
+        &mut self,
+        writer: FutureHandle,
+        value: ComponentValue,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.futures
+            .write(writer.as_u32(), value)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_resolve: {e}")))
+    }
+
+    /// Land a `future.read` from the host side: consume the slot's
+    /// resolved value. Tier A "resolve-then-read invariant" — a
+    /// slot that has not been resolved traps with
+    /// [`FutureError::ReadPending`].
+    ///
+    /// Consumes the payload — a second call on the same slot
+    /// returns `Unsupported(AlreadyConsumed)`.
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
+    /// - Pending slot → `Unsupported(ReadPending)`.
+    /// - Already-consumed slot → `Unsupported(AlreadyConsumed)`.
+    pub fn future_take_ready(
+        &mut self,
+        reader: FutureHandle,
+    ) -> Result<ComponentValue, RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.futures
+            .read(reader.as_u32())
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_take_ready: {e}")))
+    }
+
+    /// Release the readable end of a future slot. When both ends
+    /// have dropped, the slot itself is retired (grow-only table —
+    /// the ordinal stays allocated so a leaked handle trips
+    /// `StaleHandle` cleanly rather than aliasing).
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
+    pub fn future_drop_reader(
+        &mut self,
+        reader: FutureHandle,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.futures
+            .drop_end(reader.as_u32(), true)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_drop_reader: {e}")))
+    }
+
+    /// Release the writable end of a future slot. Symmetric to
+    /// [`Self::future_drop_reader`].
+    ///
+    /// # Errors
+    ///
+    /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
+    pub fn future_drop_writer(
+        &mut self,
+        writer: FutureHandle,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.futures
+            .drop_end(writer.as_u32(), false)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_drop_writer: {e}")))
+    }
+
+    /// Number of currently-live future slots (a slot is "live" until
+    /// both ends have dropped). Exposed for tests + observability.
+    #[must_use]
+    pub fn future_live_count(&self) -> usize {
+        let reg = self.resources.lock();
+        reg.futures.live_count()
     }
 
     /// Drop an owning handle in the resource table backing the
@@ -6541,5 +7307,173 @@ mod tests {
             wasmcm_canonical::MAX_FLAT_PARAMS,
             "sanity: 16 flat slots equals the cap"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // M12b — Futures tier A internal state-machine tests
+    //
+    // These tests exercise [`FutureTable`] directly so the tier-A
+    // invariants (resolve-then-read, single-shot write, both-ends-
+    // dropped-releases-slot, cancel-is-a-no-op) can be pinned without
+    // scaffolding a full `RuntimeInstance` (which requires a synthetic
+    // component + engine and dominates the test cost). The public
+    // `RuntimeInstance::future_*` API is a lock+delegate wrapper; the
+    // state machine below IS the behaviour it exposes.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn m12b_pack_unpack_round_trips_across_the_slot_range() {
+        for slot in [0usize, 1, 2, 42, 0x7FFF_FFFE] {
+            for is_writer in [false, true] {
+                let raw = FutureTable::pack(slot, is_writer);
+                let (s, w) = FutureTable::unpack(raw);
+                assert_eq!(s, slot);
+                assert_eq!(w, is_writer);
+            }
+        }
+    }
+
+    #[test]
+    fn m12b_allocate_returns_distinct_reader_and_writer_handles() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(7));
+        // Reader has low bit clear; writer has low bit set. Slot
+        // index is the same for both.
+        assert_eq!(r & 1, 0);
+        assert_eq!(w & 1, 1);
+        assert_eq!(r >> 1, w >> 1);
+        assert_eq!(t.live_count(), 1);
+    }
+
+    #[test]
+    fn m12b_resolve_then_read_round_trip_returns_the_value() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(0));
+        t.write(w, ComponentValue::U32(42)).expect("first write is single-shot ok");
+        let out = t.read(r).expect("resolved slot reads clean");
+        assert!(matches!(out, ComponentValue::U32(42)));
+    }
+
+    #[test]
+    fn m12b_read_on_pending_traps_with_read_pending_and_leaves_slot_intact() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(0));
+        let err = t.read(r).expect_err("pending read must fail");
+        assert!(matches!(err, FutureError::ReadPending));
+        // The failed read must not have consumed the slot — a
+        // subsequent write + read still succeeds.
+        t.write(w, ComponentValue::S64(-1)).expect("post-failed-read write ok");
+        let out = t.read(r).expect("post-resolve read ok");
+        assert!(matches!(out, ComponentValue::S64(-1)));
+    }
+
+    #[test]
+    fn m12b_double_write_traps_with_already_resolved() {
+        let mut t = FutureTable::default();
+        let (_r, w) = t.allocate(TypeIdx(0));
+        t.write(w, ComponentValue::Bool(true)).expect("first write ok");
+        let err = t.write(w, ComponentValue::Bool(false)).expect_err("second write must fail");
+        assert!(matches!(err, FutureError::AlreadyResolved));
+    }
+
+    #[test]
+    fn m12b_double_read_after_consume_traps_with_already_consumed() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(0));
+        t.write(w, ComponentValue::U8(9)).unwrap();
+        let _ = t.read(r).unwrap();
+        let err = t.read(r).expect_err("second read must fail");
+        assert!(matches!(err, FutureError::AlreadyConsumed));
+    }
+
+    #[test]
+    fn m12b_drop_both_ends_retires_slot_and_stale_handle_fires_on_reuse() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(3));
+        assert_eq!(t.live_count(), 1);
+        t.drop_end(r, true).expect("drop reader ok");
+        // Slot still live — writable end has not dropped.
+        assert_eq!(t.live_count(), 1);
+        t.drop_end(w, false).expect("drop writer ok");
+        // Both ends gone — slot retired.
+        assert_eq!(t.live_count(), 0);
+        // The ordinal is grow-only; the read raw still names the
+        // now-`None` slot, which trips `StaleHandle`.
+        let err = t.read(r).expect_err("post-retire read must fail");
+        assert!(matches!(err, FutureError::StaleHandle { .. }));
+    }
+
+    #[test]
+    fn m12b_double_drop_of_the_same_end_traps_end_already_dropped() {
+        let mut t = FutureTable::default();
+        let (r, _w) = t.allocate(TypeIdx(0));
+        t.drop_end(r, true).expect("first drop ok");
+        let err = t.drop_end(r, true).expect_err("second drop must fail");
+        assert!(matches!(
+            err,
+            FutureError::EndAlreadyDropped { readable: true } | FutureError::StaleHandle { .. }
+        ));
+    }
+
+    #[test]
+    fn m12b_wrong_end_used_for_write_fails() {
+        let mut t = FutureTable::default();
+        let (r, _w) = t.allocate(TypeIdx(0));
+        // Writing on the *reader* handle must fail — the low bit is
+        // clear so the table refuses.
+        let err = t.write(r, ComponentValue::U32(1)).expect_err("reader-side write must fail");
+        assert!(matches!(
+            err,
+            FutureError::EndAlreadyDropped { readable: false }
+        ));
+    }
+
+    #[test]
+    fn m12b_wrong_end_used_for_read_fails() {
+        let mut t = FutureTable::default();
+        let (_r, w) = t.allocate(TypeIdx(0));
+        // Reading on the *writer* handle must fail.
+        let err = t.read(w).expect_err("writer-side read must fail");
+        assert!(matches!(
+            err,
+            FutureError::EndAlreadyDropped { readable: true }
+        ));
+    }
+
+    #[test]
+    fn m12b_cancel_is_a_no_op_on_any_live_slot() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(0));
+        // Pending: cancel succeeds without changing state.
+        t.cancel(r).expect("cancel on pending reader ok");
+        t.cancel(w).expect("cancel on pending writer ok");
+        // Resolved: cancel still succeeds.
+        t.write(w, ComponentValue::F32(1.5)).unwrap();
+        t.cancel(r).expect("cancel on resolved reader ok");
+        // Consumed: cancel still succeeds.
+        let _ = t.read(r).unwrap();
+        t.cancel(r).expect("cancel on consumed reader ok");
+    }
+
+    #[test]
+    fn m12b_cancel_on_stale_slot_traps_stale_handle() {
+        let mut t = FutureTable::default();
+        let (r, w) = t.allocate(TypeIdx(0));
+        t.drop_end(r, true).unwrap();
+        t.drop_end(w, false).unwrap();
+        let err = t.cancel(r).expect_err("cancel on retired slot must fail");
+        assert!(matches!(err, FutureError::StaleHandle { .. }));
+    }
+
+    #[test]
+    fn m12b_stale_handle_before_any_allocation_trips_stale_handle() {
+        let mut t = FutureTable::default();
+        // Reader handle for a slot that was never allocated.
+        let raw = FutureTable::pack(99, false);
+        assert!(matches!(t.read(raw), Err(FutureError::StaleHandle { .. })));
+        assert!(matches!(
+            t.write(FutureTable::pack(99, true), ComponentValue::U32(0)),
+            Err(FutureError::StaleHandle { .. }),
+        ));
     }
 }

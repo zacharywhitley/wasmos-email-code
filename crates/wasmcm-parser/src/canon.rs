@@ -117,6 +117,73 @@ pub(crate) fn translate_canon(
             builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ErrorContextDrop
         }
+
+        // M12b Futures tier A (resolve-then-read invariant) — futures
+        // become executable ahead of streams / async-tasks / waitables.
+        // The `Feature::Future` bit is still marked so components can
+        // enumerate what they touch, but the runtime dispatches these
+        // canons via `synthesize_canon_lower_func` rather than refusing
+        // them at feature-check time. See `docs/holdout-1-async-cm-
+        // scoping.md` §M12b for tier A's scope + boundaries.
+        //
+        // Every future canon produces a guest-callable core func —
+        // push into `core_funcs` so downstream `Origin::Canon(_)`
+        // alias walks recover the correct core-func ordinal. Not
+        // pushing here was a latent bug: for a component with a
+        // future canon interleaved with resource canons, every
+        // resource-canon core-func ordinal past the first future
+        // canon would slide by one. Refusal at the feature check
+        // masked it; the executable path exposes it.
+        CanonicalFunction::FutureNew { ty } => {
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureNew(TypeIdx(*ty))
+        }
+        CanonicalFunction::FutureRead { ty, options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureRead {
+                ty: TypeIdx(*ty),
+                opts,
+            }
+        }
+        CanonicalFunction::FutureWrite { ty, options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureWrite {
+                ty: TypeIdx(*ty),
+                opts,
+            }
+        }
+        CanonicalFunction::FutureCancelRead { ty, async_ } => {
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureCancelRead {
+                ty: TypeIdx(*ty),
+                async_: *async_,
+            }
+        }
+        CanonicalFunction::FutureCancelWrite { ty, async_ } => {
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureCancelWrite {
+                ty: TypeIdx(*ty),
+                async_: *async_,
+            }
+        }
+        CanonicalFunction::FutureDropReadable { ty } => {
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureDropReadable(TypeIdx(*ty))
+        }
+        CanonicalFunction::FutureDropWritable { ty } => {
+            builder.features_used.mark(Feature::Future);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::FutureDropWritable(TypeIdx(*ty))
+        }
+
         // All remaining Preview 3 opcodes preserve as `Deferred`. We do
         // not reserialize their raw payloads (we did not capture them
         // from wasmparser); `raw` stays empty. If a downstream tool

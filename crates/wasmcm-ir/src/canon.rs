@@ -125,6 +125,61 @@ pub enum Canon {
     /// `[handle: i32]`.  No options; no result.
     ErrorContextDrop,
 
+    // --- M12b Futures tier A (resolve-then-read invariant) ---
+    //
+    // These seven arms carry the type-index payload the async-CM
+    // milestone needs to shape a per-op trampoline. `future.read` /
+    // `future.write` also carry the [`CanonOpts`] bag from the wire so
+    // the runtime can lift/lower the payload against the caller-
+    // supplied memory + realloc (Tier A only accepts default opts —
+    // richer opts surface at trampoline-invoke time as
+    // `Unsupported`). See `docs/holdout-1-async-cm-scoping.md` §M12b.
+    /// `canon future.new $t` — allocate a pending future of payload
+    /// type `$t`; result is `[i64]` packing `write_handle << 32 |
+    /// read_handle`.
+    FutureNew(TypeIdx),
+    /// `canon future.read $t $opts` — guest-side read from a readable
+    /// future handle. Tier A: only resolved (Ready) futures may be
+    /// observed; pending futures trap.
+    FutureRead {
+        /// The `future<T>` type index the caller expects.
+        ty: TypeIdx,
+        /// Bind-time canonical options (memory / realloc / string
+        /// encoding) for the payload copy.
+        opts: CanonOpts,
+    },
+    /// `canon future.write $t $opts` — guest-side write to a writable
+    /// future handle. Tier A: single-shot; a second write traps.
+    FutureWrite {
+        /// The `future<T>` type index the caller expects.
+        ty: TypeIdx,
+        /// Bind-time canonical options for the payload copy.
+        opts: CanonOpts,
+    },
+    /// `canon future.cancel-read $t` — cancel an outstanding read.
+    /// Tier A: no scheduler, so cancel is a state-only no-op that
+    /// returns DONE synchronously.
+    FutureCancelRead {
+        /// The `future<T>` type index.
+        ty: TypeIdx,
+        /// If `false`, block until cancellation completes rather than
+        /// return `BLOCKED`. Tier A: parameter accepted but ignored.
+        async_: bool,
+    },
+    /// `canon future.cancel-write $t` — cancel an outstanding write.
+    /// Same Tier A semantics as [`Self::FutureCancelRead`].
+    FutureCancelWrite {
+        /// The `future<T>` type index.
+        ty: TypeIdx,
+        /// If `false`, block until cancellation completes rather than
+        /// return `BLOCKED`.
+        async_: bool,
+    },
+    /// `canon future.drop-readable $t` — release the readable end.
+    FutureDropReadable(TypeIdx),
+    /// `canon future.drop-writable $t` — release the writable end.
+    FutureDropWritable(TypeIdx),
+
     /// Any Preview-3 opcode we recognize structurally but do not
     /// execute in v0.1.
     Deferred(DeferredCanon),
