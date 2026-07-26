@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-cm-provider"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 8 of the wasmos-init bootstrap (ADR-0006 §19-§20). Constructs wasmos-capability::Provider values for the `component-model` capability: a synthesized WasmCM runtime-guest provider and a runtime-native pass-through provider (ADR-011 in wasm-cm). Purely factory functions — no boot-path wiring; the resolver picks between them via its normal capability-selection machinery."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../wasmos-capability" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose deliberately uses WasmOS / WasmCM / WebAssembly as
+# brand nouns rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
