@@ -66,7 +66,8 @@ use wasmos_capability::{
 };
 use wasmos_graph::{
     Divergence, DivergenceKind, GraphSet, NodeId, NodeState, ResolutionExplanation,
-    ResolvedGraph, ResolvedNode, RunningGraph, RunningNode,
+    ResolvedGraph, ResolvedNode, RunningGraph, RunningNode, SystemEdge, SystemEdgeKind,
+    SystemNode, SystemNodeKind,
 };
 use wasmos_machine::{MachineGraph, WasmFeature};
 
@@ -591,11 +592,176 @@ impl From<&Divergence> for WitDivergence {
     }
 }
 
+/// Mirror of `host:inspect/system.graph-node-kind`.
+///
+/// Mirrors `wasmos_graph::SystemNodeKind`. Every variant maps 1:1 with
+/// no lossy carrying — new variants must land on both sides together
+/// (the compile-time proof at the bottom of this file catches drift).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WitGraphNodeKind {
+    /// A machine-graph axis (feature, host interface, constraint).
+    MachineAxis,
+    /// A declared capability.
+    Capability,
+    /// A registered provider.
+    Provider,
+    /// A running node from the [`RunningGraph`].
+    RunningInstance,
+    /// A component loaded dynamically post-handoff.
+    Component,
+    /// The successor node after a component was replaced.
+    ReplacedInstance,
+}
+
+impl From<SystemNodeKind> for WitGraphNodeKind {
+    fn from(k: SystemNodeKind) -> Self {
+        match k {
+            SystemNodeKind::MachineAxis => Self::MachineAxis,
+            SystemNodeKind::Capability => Self::Capability,
+            SystemNodeKind::Provider => Self::Provider,
+            SystemNodeKind::RunningInstance => Self::RunningInstance,
+            SystemNodeKind::Component => Self::Component,
+            SystemNodeKind::ReplacedInstance => Self::ReplacedInstance,
+        }
+    }
+}
+
+impl WitGraphNodeKind {
+    /// Rendered form matching the WIT variant casing.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MachineAxis => "machine-axis",
+            Self::Capability => "capability",
+            Self::Provider => "provider",
+            Self::RunningInstance => "running-instance",
+            Self::Component => "component",
+            Self::ReplacedInstance => "replaced-instance",
+        }
+    }
+}
+
+/// Mirror of `host:inspect/system.graph-node`.
+///
+/// The Phase-6.10 arbitrary-system-graph companion node — projected from
+/// `wasmos_graph::SystemNode`. The `attributes` list preserves the
+/// populator's insertion order verbatim so operator UX reads what the
+/// recorder wrote (a `Vec<(String, String)>` on the Rust side, which is
+/// already deterministic; no sort applied).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitGraphNode {
+    /// Stable node id (same shape as `WitSystemNode::id`).
+    pub id: String,
+    /// Categorical kind.
+    pub kind: WitGraphNodeKind,
+    /// Free-form label supplied by the recorder.
+    pub label: String,
+    /// Attribute bag in insertion order.
+    pub attributes: Vec<(String, String)>,
+}
+
+impl From<&SystemNode> for WitGraphNode {
+    fn from(n: &SystemNode) -> Self {
+        Self {
+            id: n.id.as_str().to_string(),
+            kind: n.kind.into(),
+            label: n.label.clone(),
+            attributes: n.attributes.clone(),
+        }
+    }
+}
+
+/// Mirror of `host:inspect/system.graph-edge-kind`.
+///
+/// Mirrors `wasmos_graph::SystemEdgeKind`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WitGraphEdgeKind {
+    /// `from` provides `to` — provider → capability.
+    Provides,
+    /// `from` requires `to` — provider → capability dependency.
+    Requires,
+    /// `from` instantiates `to` — parent-component → child-component.
+    Instantiates,
+    /// `from` diverges from `to` — post-handoff running node → the
+    /// resolver's original binding.
+    DivergesFrom,
+    /// `from` replaces `to` — successor → predecessor after a
+    /// component swap.
+    Replaces,
+    /// `from` granted a capability at `to` — granter → grantee. The
+    /// capability id is stashed on `attributes["capability"]`.
+    CapabilityGrant,
+}
+
+impl From<SystemEdgeKind> for WitGraphEdgeKind {
+    fn from(k: SystemEdgeKind) -> Self {
+        match k {
+            SystemEdgeKind::Provides => Self::Provides,
+            SystemEdgeKind::Requires => Self::Requires,
+            SystemEdgeKind::Instantiates => Self::Instantiates,
+            SystemEdgeKind::DivergesFrom => Self::DivergesFrom,
+            SystemEdgeKind::Replaces => Self::Replaces,
+            SystemEdgeKind::CapabilityGrant => Self::CapabilityGrant,
+        }
+    }
+}
+
+impl WitGraphEdgeKind {
+    /// Rendered form matching the WIT variant casing.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provides => "provides",
+            Self::Requires => "requires",
+            Self::Instantiates => "instantiates",
+            Self::DivergesFrom => "diverges-from",
+            Self::Replaces => "replaces",
+            Self::CapabilityGrant => "capability-grant",
+        }
+    }
+}
+
+/// Mirror of `host:inspect/system.graph-edge`.
+///
+/// Direction is source (`from`) → target (`to`). For a `Replaces` edge
+/// that means successor → predecessor per the Phase-6.10
+/// `record_component_replaced` semantics; for a `CapabilityGrant` edge
+/// that means granter → grantee.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WitGraphEdge {
+    /// Source node id.
+    pub from: String,
+    /// Target node id.
+    pub to: String,
+    /// Categorical kind.
+    pub kind: WitGraphEdgeKind,
+    /// Free-form label supplied by the recorder.
+    pub label: String,
+    /// Attribute bag in insertion order.
+    pub attributes: Vec<(String, String)>,
+}
+
+impl From<&SystemEdge> for WitGraphEdge {
+    fn from(e: &SystemEdge) -> Self {
+        Self {
+            from: e.from.as_str().to_string(),
+            to: e.to.as_str().to_string(),
+            kind: e.kind.into(),
+            label: e.label.clone(),
+            attributes: e.attributes.clone(),
+        }
+    }
+}
+
 /// Mirror of `host:inspect/system.system-graph`.
 ///
 /// One record shape carries the three graph views (desired, resolved,
 /// running). Constructors below pick the right node population and
-/// divergence set for each.
+/// divergence set for each. `system_nodes` and `system_edges` are the
+/// Phase-6.10 arbitrary-system-graph companion — populated on the
+/// `running-graph` view from the `record_component_*` /
+/// `record_capability_grant` populators; empty on `desired-graph` /
+/// `resolved-graph` because those populators only run post-handoff.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WitSystemGraph {
     /// One entry per requirement (desired) or per bound capability
@@ -603,6 +769,15 @@ pub struct WitSystemGraph {
     pub nodes: Vec<WitSystemNode>,
     /// Only populated on the running view — see `Inspect::running_graph`.
     pub divergence: Vec<WitDivergence>,
+    /// Arbitrary-graph nodes recorded by the Phase-6.10 populators
+    /// (`record_component_loaded`, `record_component_replaced`,
+    /// `record_component_failed`). Empty on `desired` / `resolved`.
+    pub system_nodes: Vec<WitGraphNode>,
+    /// Arbitrary-graph edges recorded by the Phase-6.10 populators
+    /// (`record_component_replaced` for `Replaces` edges,
+    /// `record_capability_grant` for `CapabilityGrant` edges). Empty on
+    /// `desired` / `resolved`.
+    pub system_edges: Vec<WitGraphEdge>,
 }
 
 // =====================================================================
@@ -677,6 +852,8 @@ impl<'a> Inspect<'a> {
         WitSystemGraph {
             nodes,
             divergence: Vec::new(),
+            system_nodes: Vec::new(),
+            system_edges: Vec::new(),
         }
     }
 
@@ -686,14 +863,18 @@ impl<'a> Inspect<'a> {
         WitSystemGraph {
             nodes: resolved_nodes(&self.graphs.resolved),
             divergence: Vec::new(),
+            system_nodes: Vec::new(),
+            system_edges: Vec::new(),
         }
     }
 
     /// WIT: `get-running-graph: func() -> system-graph`.
     ///
-    /// This is the only view that populates `divergence` — the whole
+    /// This is the only view that populates `divergence` and the
+    /// Phase-6.10 companion `system_nodes` / `system_edges` — the whole
     /// point of naming resolved vs. running separately is so operator
-    /// UX can flag the mismatches (design §13).
+    /// UX can flag the mismatches (design §13) and see the dynamic
+    /// component/grant graph the populators recorded post-handoff.
     #[must_use]
     pub fn running_graph(&self) -> WitSystemGraph {
         let nodes = running_nodes(&self.graphs.running, &self.graphs.resolved);
@@ -703,7 +884,26 @@ impl<'a> Inspect<'a> {
             .iter()
             .map(WitDivergence::from)
             .collect();
-        WitSystemGraph { nodes, divergence }
+        let system_nodes = self
+            .graphs
+            .running
+            .system_nodes()
+            .iter()
+            .map(WitGraphNode::from)
+            .collect();
+        let system_edges = self
+            .graphs
+            .running
+            .system_edges()
+            .iter()
+            .map(WitGraphEdge::from)
+            .collect();
+        WitSystemGraph {
+            nodes,
+            divergence,
+            system_nodes,
+            system_edges,
+        }
     }
 
     /// WIT: `capabilities: func() -> list<capability>`.
@@ -846,6 +1046,10 @@ const _: fn() = || {
     let _: fn(RequirementClass) -> WitRequirementClass = Into::into;
     let _: fn(NodeState) -> WitNodeState = Into::into;
     let _: fn(DivergenceKind) -> WitDivergenceKind = Into::into;
+    let _: fn(&SystemNode) -> WitGraphNode = |n| n.into();
+    let _: fn(&SystemEdge) -> WitGraphEdge = |e| e.into();
+    let _: fn(SystemNodeKind) -> WitGraphNodeKind = Into::into;
+    let _: fn(SystemEdgeKind) -> WitGraphEdgeKind = Into::into;
 };
 
 // Silence "used only by tests" hints on the small helpers the tests

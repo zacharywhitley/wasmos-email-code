@@ -213,6 +213,73 @@ interface system {
         detail: string,
     }
 
+    // ----- arbitrary system graph (Phase-6.10 companion) -----
+    //
+    // The types below mirror `wasmos-graph::SystemNode` /
+    // `SystemNodeKind` / `SystemEdge` / `SystemEdgeKind` — the design
+    // §12 "arbitrary system graph" that the Phase-6.10 populators
+    // (`record_component_loaded`, `record_component_replaced`,
+    // `record_component_failed`, `record_capability_grant`) write into
+    // alongside the capability-oriented `system-node` rows above.
+    //
+    // Naming note: the Rust types are called `SystemNode` / `SystemEdge`,
+    // but WIT already uses `system-node` for the resolver-row shape
+    // (bound capability + provider). The types below are the "arbitrary
+    // graph node/edge" flavour and are named `graph-node` / `graph-edge`
+    // in WIT to avoid the collision. They surface on the running-graph
+    // view via the new `system-nodes` / `system-edges` fields on
+    // `system-graph`.
+    //
+    // The `attributes` bag is a `list<tuple<string, string>>` (mirroring
+    // `Vec<(String, String)>` on the Rust side) in insertion order — the
+    // populators write deterministic ordering; the projection preserves
+    // it verbatim so operator UX reads what the recorder wrote.
+
+    /// Categorical shape of a [`graph-node`]. Mirrors
+    /// `wasmos-graph::SystemNodeKind`.
+    variant graph-node-kind {
+        machine-axis,
+        capability,
+        provider,
+        running-instance,
+        component,
+        replaced-instance,
+    }
+
+    /// One entry in the arbitrary system graph (Phase-6.10 companion).
+    /// Mirrors `wasmos-graph::SystemNode`.
+    record graph-node {
+        id: node-id,
+        kind: graph-node-kind,
+        label: string,
+        attributes: list<tuple<string, string>>,
+    }
+
+    /// Categorical shape of a [`graph-edge`]. Mirrors
+    /// `wasmos-graph::SystemEdgeKind`. `replaces` is emitted by
+    /// `record-component-replaced` with `from = successor`, `to =
+    /// predecessor`. `capability-grant` is emitted by
+    /// `record-capability-grant` with the capability id stashed on
+    /// `attributes["capability"]`.
+    variant graph-edge-kind {
+        provides,
+        requires,
+        instantiates,
+        diverges-from,
+        replaces,
+        capability-grant,
+    }
+
+    /// One directed edge in the arbitrary system graph. Mirrors
+    /// `wasmos-graph::SystemEdge`.
+    record graph-edge {
+        from: node-id,
+        to: node-id,
+        kind: graph-edge-kind,
+        label: string,
+        attributes: list<tuple<string, string>>,
+    }
+
     /// A snapshot of one graph view — desired, resolved, or running.
     ///
     /// `divergence` is populated on the `running-graph` view (comparing
@@ -220,9 +287,17 @@ interface system {
     /// view `nodes` carries one entry per operator-declared requirement;
     /// on `resolved-graph` / `running-graph` it carries one per bound
     /// capability.
+    ///
+    /// `system-nodes` and `system-edges` are the Phase-6.10 arbitrary
+    /// system graph companion — populated on the `running-graph` view
+    /// from the `record-component-*` / `record-capability-grant` writes;
+    /// empty on the `desired-graph` / `resolved-graph` views because the
+    /// populators only run post-handoff.
     record system-graph {
         nodes: list<system-node>,
         divergence: list<divergence>,
+        system-nodes: list<graph-node>,
+        system-edges: list<graph-edge>,
     }
 
     // ----- surface -----
