@@ -11,8 +11,8 @@
   `docs/adr/0007-websocket-capability.md` (per-backend vs capability-WIT tradeoff, mirrored here),
   `crates/wasmos-runtime-provider/src/lib.rs` (Phase 11 `RuntimeProvider` this ADR extends with a new mode)
 - **Related repos:**
-  `Barre/zerofs-wasm` (source of the log-structured S3 filesystem component this ADR adopts),
-  `Barre/ZeroFS` (upstream — the fs-core the wasm build wraps),
+  `tegmentum/zerofs-wasm` (the log-structured S3 filesystem WebAssembly component — tegmentum-owned, no upstream fork question),
+  `Barre/ZeroFS` (the underlying fs-core Rust library that the wasm build wraps — genuinely upstream, not tegmentum-owned),
   `tegmentum/browser-wasi` (the OPFS-backed sibling wasi:filesystem provider on the browser lane),
   `tegmentum/wasi-rs` (portable Rust wasi-p2 implementations composed on top of Layer-2 providers like this one)
 - **Related memory:** `wasmos-portability-pillar` (Pillar 2 — implementation in wasm, native only at edges; this ADR takes the strict form of that)
@@ -99,7 +99,7 @@ Specifics:
 
   | Path | This ADR | Rationale |
   |---|---|---|
-  | 1. Adopt into tegmentum org (fork/mirror) | Deferred | Not blocking. Fork only if upstream stalls or we need out-of-band patches. Adds maintenance surface for no immediate integration benefit. |
+  | 1. Adopt into tegmentum org (fork/mirror) | **Already true** | zerofs-wasm is `tegmentum/zerofs-wasm` — no upstream fork question. Only `Barre/ZeroFS` (the underlying fs-core Rust library) is genuinely upstream. Version bumps to the wasm wrapper happen directly in-org. |
   | 2. Compose-as-backing via `wac plug` + provisioning helper | **Chosen (this ADR)** | Minimum viable. Uses the surface zerofs-wasm already exports. Zero new WIT. Zero changes to zerofs-wasm. Sits cleanly in the Phase 11 `RuntimeProvider` abstraction. |
   | 3. Mint `object-store` as a `wasmos:runtime` capability | Deferred (follow-up ADR if a caller surfaces) | Would parallel HTTP / timers / websocket. Justified only if guests want raw object-store access **without** the ZeroFS filesystem layer above it. No such caller today. Do not speculate. |
   | 4. All of the above | Not chosen | Rolls in Path 3's speculation cost and Path 1's fork-maintenance cost without a concrete need. Path 2 is a strict prefix of Path 4; picking Path 2 leaves Paths 1 and 3 landable later. |
@@ -206,21 +206,20 @@ Sequenced so each landing is independently useful.
    the recipe for reproducing `dist/zerofs-wasm.component.wasm`. The
    artefact itself does **not** land yet — see Phase 2 for the
    wasmtime version blocker.
-2. **Phase 2 — resolve the wasmtime version skew.** zerofs-wasm's
-   embedded host pins `wasmtime = "=46.0.1"`; wasmos-runtime pins
-   `wasmtime = "47.0.2"`. Two options, decided during this phase:
-   - **(a) Upstream PR to zerofs-wasm** bumping to wasmtime 47.
-     Preferred: keeps a single canonical build and keeps us out of
-     the fork-maintenance business (Path 1 stays deferred).
-   - **(b) tegmentum fork** on branch `wasmtime-47` if upstream
-     doesn't take the bump. This is the trigger that flips Path 1
-     from "deferred" to "adopted." Do not fork pre-emptively.
-   Note that this is only about the **host** side of zerofs-wasm.
-   The component itself (`guest/`) is `wasm32-wasip2` and portable
-   across wasmtime minor versions; only the embedded host that
-   satisfies its `object-store` import is version-pinned. wasmos
-   supplies its own host — the risk in the skew is that the
-   component's WIT-bindgen ABI has to match what wasmtime 47 expects.
+2. **Phase 2 — resolve the wasmtime version skew.** **Done
+   (2026-07-26).** `tegmentum/zerofs-wasm` bumped from
+   `wasmtime = "=46.0.1"` to `wasmtime = "=47.0.2"` in `host/` and
+   `v86-fs-host/`; both native crates build clean and both demos
+   (`host` in-memory and `stdfs_runner` composed-with-wac) re-verified.
+   No wasmtime 47 API migration was required — the only non-clean
+   note is a pre-existing `Config::async_support` deprecation warning
+   (still a no-op call, safe to remove in a follow-up cleanup). Since
+   zerofs-wasm is already tegmentum-owned (see Context §Related repos
+   and the Path 1 row in the alternatives table), this was an in-org
+   bump — the earlier (a)/(b) upstream-vs-fork decision no longer
+   applies. Note that this Phase only touched the **host** side; the
+   component itself (`guest/`) is `wasm32-wasip2` and portable across
+   wasmtime minor versions.
 3. **Phase 3 — vendor the artefact.** `dist/zerofs-wasm.component.wasm`
    + `dist/zerofs-wasm.slots.json` land, produced by the Phase-2
    recipe (upstream or fork). Slot manifest follows the same pattern
@@ -271,9 +270,10 @@ Positive:
 Negative / open:
 
 - **Wasmtime version skew (`46.0.1` upstream vs `47.0.2` wasmos).**
-  The tracked blocker. Two paths in §Rollout Phase 2. Not a blocker
-  for this ADR shipping; a blocker for `dist/zerofs-wasm.component.wasm`
-  landing.
+  **Resolved 2026-07-26.** `tegmentum/zerofs-wasm` now pins
+  `wasmtime = "=47.0.2"` in both native host crates; §Rollout Phase 2
+  closed with no API migration needed. Phase 3 (vendoring
+  `dist/zerofs-wasm.component.wasm`) is no longer blocked on this axis.
 - **Serialized object-store ops** (documented in zerofs-wasm README
   §Key design decisions). One in-flight object-store op per fiber,
   even though slatedb wants concurrency. Cost of a synchronous-from-
