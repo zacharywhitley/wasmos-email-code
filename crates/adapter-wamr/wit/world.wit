@@ -45,6 +45,19 @@ world adapter {
     import host:wamr/wasi@0.1.0;
     import host:wamr/aot@0.1.0;
 
+    // === Layer-1 uniform host primitive (ADR-0004) ===
+    //
+    // adapter-wamr imports the SAME `wasmos:host/http` primitive that
+    // adapter-wasm-cm consumes. host-wamr already implements it (see
+    // `impl wasmos::host::http::Host for HostState` in
+    // crates/host-wamr/src/lib.rs), so `wasmos:runtime/http` on WAMR
+    // is a byte-for-byte field copy over `wasmos:host/http::fetch`.
+    // No `host:wamr/http` primitive is defined or needed — per
+    // ADR-0004, per-adapter HTTP primitive namespaces are the wrong
+    // shape; Layer-3 perf-native adapters consume the uniform
+    // `wasmos:host/*` primitives.
+    import wasmos:host/http@0.1.0;
+
     // === Exposed to portable control planes ===
     //
     // core is exported to satisfy component-model's `use core.{runtime}`.
@@ -56,8 +69,7 @@ world adapter {
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/run@0.2.0;
     export wasmos:runtime/timers@0.2.0;
-    // Buffered HTTP capability per ADR-0003. Stubbed as `unsupported`
-    // — WAMR has no HTTP primitive today (see impl HttpGuest for
-    // Component in src/lib.rs).
+    // Buffered HTTP capability per ADR-0003. Real impl — delegates to
+    // wasmos:host/http via host-wamr's reqwest::blocking primitive.
     export wasmos:runtime/http@0.2.0;
 }

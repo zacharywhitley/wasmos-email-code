@@ -56,6 +56,12 @@ use bindings::exports::wasmos::runtime::core::{
 use bindings::exports::wasmos::runtime::http::{
     Guest as HttpGuest, Request as HttpRequest, Response as HttpResponse,
 };
+// wasmos:host/http — Layer-1 uniform host primitive per ADR-0004.
+// host-wamr already provides it (impl wasmos::host::http::Host for
+// HostState in crates/host-wamr/src/lib.rs), so adapter-wamr's
+// wasmos:runtime/http impl is a bindings-only field copy — same
+// shape as adapter-wasm-cm's Layer-2 delegation.
+use bindings::wasmos::host::http as host_http;
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
@@ -351,6 +357,13 @@ const FEATURES: &[&str] = &[
     "resource-limits:cycle-budget",
     "wamr:aot",
     "wamr:interp-fast",
+    // Buffered HTTP (ADR-0003 Layer-2) via `wasmos:host/http`. The
+    // WAMR native host (crates/host-wamr) implements the primitive
+    // with reqwest::blocking; the adapter's Layer-2 impl is real and
+    // complete. Embedders wiring adapter-wamr against a host that
+    // omits `wasmos:host/http` will fail linking, not silently
+    // succeed — matching adapter-wasm-cm's contract.
+    "http",
 ];
 
 impl InfoGuest for Component {
@@ -414,15 +427,63 @@ impl TimersGuest for Component {
     }
 }
 
-// wasmos:runtime/http stub. WAMR has no HTTP primitive at any layer
-// today; a real impl would route through a future host:wamr/http
-// binding (mirroring adapter-wasm-cm's Layer-2 pattern). Honestly
-// return `unsupported` per ADR-0003.
+// wasmos:runtime/http — bindings-only translation over
+// wasmos:host/http::fetch. Bodies are buffered on both sides
+// (list<u8> at the WIT layer, not stream — the MVP is buffered per
+// ADR-0003 §Streaming). Enforces the 16 MiB body cap and substitutes
+// the 30s default timeout when the caller passes 0. Mirrors
+// adapter-wasm-cm's Layer-2 impl per ADR-0004 — Layer-3 native
+// adapters consume the SAME uniform `wasmos:host/*` primitives.
+//
+// The Error type on both sides ultimately aliases to
+// `tegmentum::common::errors::Error`, so no arm-mapping is needed.
+const HTTP_DEFAULT_TIMEOUT_NANOS: u64 = 30_000_000_000;
+const HTTP_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 impl HttpGuest for Component {
-    fn fetch(_req: HttpRequest) -> Result<HttpResponse, Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/http: adapter-wamr stub — no host:wamr/http primitive".into(),
+    fn fetch(req: HttpRequest) -> Result<HttpResponse, Error> {
+        if req.body.len() > HTTP_MAX_BODY_BYTES {
+            return Err(Error {
+                category: ErrorCategory::InvalidArgument,
+                message: format!(
+                    "request body exceeds {} MiB cap (was {} bytes)",
+                    HTTP_MAX_BODY_BYTES / (1024 * 1024),
+                    req.body.len()
+                ),
+            });
+        }
+
+        let timeout_ns = if req.timeout_ns == 0 {
+            HTTP_DEFAULT_TIMEOUT_NANOS
+        } else {
+            req.timeout_ns
+        };
+
+        let host_req = host_http::Request {
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+            timeout_ns,
+        };
+
+        let host_resp = host_http::fetch(&host_req)?;
+
+        if host_resp.body.len() > HTTP_MAX_BODY_BYTES {
+            return Err(Error {
+                category: ErrorCategory::ResourceExhausted,
+                message: format!(
+                    "response body exceeds {} MiB cap (was {} bytes)",
+                    HTTP_MAX_BODY_BYTES / (1024 * 1024),
+                    host_resp.body.len()
+                ),
+            });
+        }
+
+        Ok(HttpResponse {
+            status: host_resp.status,
+            headers: host_resp.headers,
+            body: host_resp.body,
         })
     }
 }

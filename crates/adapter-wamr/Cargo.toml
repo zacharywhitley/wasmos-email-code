@@ -18,13 +18,17 @@ crate-type = ["cdylib"]
 # `provider-manifest.json` next to this file is the human-editable
 # ground truth.
 #
-# adapter-wamr's stub bodies return "unsupported" for component-model
-# operations, so it advertises only `core` + `info` — the same as the
-# ADR Layer 4 provider table (docs/adr/0001-*.md).
+# adapter-wamr advertises core + info + component-model + run natively
+# (via host:wamr primitives) and http via delegation to the Layer-1
+# `wasmos:host/http` uniform primitive per ADR-0004 (which host-wamr
+# implements with reqwest::blocking).
 [package.metadata.wasmos-provider-manifest]
 "$schema" = "wasmos-provider-manifest/v1"
 name = "adapter-wamr"
-requires = ["wasm:mvp"]
+requires = [
+    "wasm:mvp",
+    "wasmos:host/http",
+]
 enhanced-by = [
     "wasm:simd",
     "wamr:aot",
@@ -34,6 +38,7 @@ enhanced-by = [
 provides = [
     "wasmos:runtime/core",
     "wasmos:runtime/info",
+    "wasmos:runtime/http",
 ]
 priority = 100
 
@@ -45,5 +50,6 @@ path = "wit"
 
 [package.metadata.component.target.dependencies]
 "wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"wasmos:host" = { path = "wit/deps/wasmos-host" }
 "tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }
 "host:wamr" = { path = "wit/deps/host-wamr" }
