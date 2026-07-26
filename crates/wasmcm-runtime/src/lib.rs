@@ -260,6 +260,42 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
     }
 }
 
+/// Walk `component.types_by_idx` and build the pair of maps that
+/// [`CanonResourceRegistry`] initially wants: one empty [`ResourceTable`]
+/// per component-defined resource type (keyed by [`ResourceId`]), and a
+/// `typeidx-slot -> ResourceId` reverse index.
+///
+/// Split into a free function so both the initial construction (in
+/// `instantiate_with_ref_imports`, ahead of the core-instance loop that
+/// synthesises resource-canon trampolines) and any future re-scan can
+/// share the same walk. Deliberately does NOT resolve dtor
+/// `CoreFuncIdx`s to `FuncHandle`s: dtor bodies live inside core
+/// instances that have not been materialised yet at the first call
+/// site. See the caller-side note in `instantiate_with_ref_imports` for
+/// the resolution timing.
+fn build_resource_id_index(
+    component: &Component,
+    owner: InstanceOwner,
+) -> (BTreeMap<ResourceId, ResourceTable>, BTreeMap<u32, ResourceId>) {
+    let mut tables: BTreeMap<ResourceId, ResourceTable> = BTreeMap::new();
+    let mut type_idx_to_id: BTreeMap<u32, ResourceId> = BTreeMap::new();
+    let type_space_len = component.types_by_idx.len();
+    for i in 0..type_space_len {
+        #[allow(clippy::cast_possible_truncation)]
+        let ty_idx = TypeIdx(i as u32);
+        if let Some(TypeDef::Resource(ResourceType::Defined(dr))) = resolve_type_def(component, ty_idx)
+        {
+            #[allow(clippy::cast_possible_truncation)]
+            let key = i as u32;
+            type_idx_to_id.insert(key, dr.id);
+            tables
+                .entry(dr.id)
+                .or_insert_with(|| ResourceTable::new(dr.rep, owner));
+        }
+    }
+    (tables, type_idx_to_id)
+}
+
 /// [`TypeResolver`] shim that walks a [`Component`]'s type-idx space
 /// via [`resolve_type_def`] and unwraps to [`DefValType`]. Used at
 /// bind time to feed [`wasmcm_adapter_gen::generate_lift_adapter`]
@@ -1021,6 +1057,39 @@ impl<E: HostEngine> Runtime<E> {
             modules.push(handle);
         }
 
+        // M6 → wit-bindgen 0.36+ carryover: mint this instance's owner
+        // and build the shared canon-resource registry BEFORE the
+        // core-instance materialisation loop. The loop can synthesise
+        // trampolines for `Canon::ResourceNew` / `Canon::ResourceDrop`
+        // / `Canon::ResourceRep` core-func imports (wit-bindgen 0.36+
+        // emits these as guest core-func imports rather than routing
+        // through a host driver), and each trampoline captures an
+        // `Arc` clone of the registry. See [`CanonResourceRegistry`]
+        // for the lock-discipline rationale.
+        let owner = self.mint_instance_owner();
+        let (initial_tables, initial_type_idx_to_id) = build_resource_id_index(&component, owner);
+        // Refuse wire-level nonsense: every `Canon::Resource*` entry
+        // must name a component-defined resource type this component
+        // knows about. This check used to run alongside the tables'
+        // construction later in the flow; running it here means the
+        // trampolines synthesised by the core-instance loop can trust
+        // that every `Canon::Resource*` ordinal they touch resolves.
+        for canon in &component.canon {
+            let target = match canon {
+                Canon::ResourceNew(t) | Canon::ResourceDrop(t) | Canon::ResourceRep(t) => *t,
+                _ => continue,
+            };
+            if !initial_type_idx_to_id.contains_key(&target.0) {
+                return Err(RuntimeError::UnknownResourceType { type_idx: target });
+            }
+        }
+        let resources: SharedResourceRegistry =
+            Arc::new(spin::Mutex::new(CanonResourceRegistry {
+                tables: initial_tables,
+                type_idx_to_id: initial_type_idx_to_id,
+                owner,
+            }));
+
         let mut core_instances: Vec<RuntimeCoreInstance> =
             Vec::with_capacity(component.core_instances.len());
         // Track pending canon-lowered core funcs so an
@@ -1157,6 +1226,7 @@ impl<E: HostEngine> Runtime<E> {
                                     &core_instances,
                                     &mut synthesized_canon_lower_cache,
                                     imports,
+                                    &resources,
                                 )?;
                                 inline.funcs.insert(name.into(), handle);
                             }
@@ -1309,31 +1379,17 @@ impl<E: HostEngine> Runtime<E> {
             }
         }
 
-        // M6: mint this instance's [`InstanceOwner`] before building
-        // any resource table. Each table stamps the owner on every
-        // entry (via `new_own`), so the ownership-checked entry
-        // points (`drop_resource`, `begin_borrow`, ...) can reject a
-        // cross-instance access with a clean `WrongOwner` diagnostic.
-        let owner = self.mint_instance_owner();
-
-        // M6: build one resource table per component-defined resource
-        // type, plus a `typeidx -> ResourceId` reverse map that lets
-        // the canon lift/lower path resolve `own<T>`/`borrow<T>` from
-        // the target `TypeIdx` in constant time.
+        // M6: dtor resolution runs AFTER core-instance materialisation
+        // because dtor bodies live inside those core instances. The
+        // owner + shared resource registry itself is already built (see
+        // the block above `core_instances`); here we just collect the
+        // `resource_dtors` map that `drop_resource` consults on the
+        // `&mut self` path.
         //
-        // We walk `types_by_idx` (not `component.types`) so that a
-        // resource re-projected through an export (which introduces a
-        // fresh typeidx slot pointing back at the original definition)
-        // shares the same `ResourceId` and therefore the same table.
-        // See `resolve_type_def` for the general policy.
-        //
-        // While we're walking, we also snapshot each defined
-        // resource's `dtor` CoreFuncIdx (when present) into a
-        // `dtor_core_funcs` map keyed by `ResourceId`; we resolve
-        // those to runtime `FuncHandle`s below now that the
-        // core-instance space is populated.
-        let mut resource_tables: BTreeMap<ResourceId, ResourceTable> = BTreeMap::new();
-        let mut resource_id_by_type_idx: BTreeMap<u32, ResourceId> = BTreeMap::new();
+        // Walk `types_by_idx` (not `component.types`) so a resource re-
+        // projected through an export (introducing a fresh typeidx slot
+        // pointing back at the original definition) shares the same
+        // `ResourceId`. See `resolve_type_def` for the general policy.
         let mut dtor_core_funcs: BTreeMap<ResourceId, CoreFuncIdx> = BTreeMap::new();
         let type_space_len = component.types_by_idx.len();
         for i in 0..type_space_len {
@@ -1342,12 +1398,6 @@ impl<E: HostEngine> Runtime<E> {
             if let Some(TypeDef::Resource(ResourceType::Defined(dr))) =
                 resolve_type_def(&component, ty_idx)
             {
-                #[allow(clippy::cast_possible_truncation)]
-                let key = i as u32;
-                resource_id_by_type_idx.insert(key, dr.id);
-                resource_tables
-                    .entry(dr.id)
-                    .or_insert_with(|| ResourceTable::new(dr.rep, owner));
                 if let Some(dtor_idx) = dr.dtor {
                     // Multiple re-projections of the same resource
                     // definition all name the same `ResourceId`, so
@@ -1367,21 +1417,6 @@ impl<E: HostEngine> Runtime<E> {
         for (rid, dtor_idx) in dtor_core_funcs {
             let handle = self.resolve_core_func(&component, dtor_idx, &core_instances)?;
             resource_dtors.insert(rid, handle);
-        }
-
-        // Validate every `Canon::Resource{New,Drop,Rep}` entry names a
-        // component-defined resource type. At M6 the canon builtins
-        // are executed inside the runtime — the guest never imports
-        // them — so we don't materialise a `FuncHandle` here; we
-        // just reject wire-level nonsense up front.
-        for canon in &component.canon {
-            let target = match canon {
-                Canon::ResourceNew(t) | Canon::ResourceDrop(t) | Canon::ResourceRep(t) => *t,
-                _ => continue,
-            };
-            if !resource_id_by_type_idx.contains_key(&target.0) {
-                return Err(RuntimeError::UnknownResourceType { type_idx: target });
-            }
         }
 
         // M7: remember the import satisfaction rows so a later
@@ -1443,8 +1478,7 @@ impl<E: HostEngine> Runtime<E> {
             post_return_debt: None,
             post_return_invocation_count: 0,
             owner,
-            resource_tables,
-            resource_id_by_type_idx,
+            resources,
             resource_dtors,
             import_satisfactions,
             nested_instances,
@@ -2158,6 +2192,7 @@ impl<E: HostEngine> Runtime<E> {
         core_instances: &[RuntimeCoreInstance],
         cache: &mut BTreeMap<u32, FuncHandle>,
         imports: &BTreeMap<String, RefImportSource<'_>>,
+        resources: &SharedResourceRegistry,
     ) -> Result<FuncHandle, RuntimeError> {
         let core_func_entry = component
             .core_funcs
@@ -2173,7 +2208,8 @@ impl<E: HostEngine> Runtime<E> {
                 if let Some(cached) = cache.get(&canon_ordinal) {
                     return Ok(*cached);
                 }
-                let handle = self.synthesize_canon_lower_func(component, canon_ordinal, imports)?;
+                let handle =
+                    self.synthesize_canon_lower_func(component, canon_ordinal, imports, resources)?;
                 cache.insert(canon_ordinal, handle);
                 Ok(handle)
             }
@@ -2274,42 +2310,62 @@ impl<E: HostEngine> Runtime<E> {
         component: &Component,
         canon_ordinal: u32,
         imports: &BTreeMap<String, RefImportSource<'_>>,
+        resources: &SharedResourceRegistry,
     ) -> Result<FuncHandle, RuntimeError> {
         let canon = component.canon.get(canon_ordinal as usize).ok_or_else(|| {
             RuntimeError::Unsupported(alloc::format!(
                 "canon ordinal #{canon_ordinal} outside the canon space",
             ))
         })?;
+        // wit-bindgen 0.36+ carryover: resource-canon core-func imports
+        // synthesize into `HostFuncCallback`-backed trampolines that
+        // capture the shared `CanonResourceRegistry` and drive it at
+        // guest-call time. Each op has a fixed core-Wasm signature
+        // derived from the resource type's declared rep (I32 in every
+        // known component today) plus a handle slot for drop / rep.
+        //
+        // These arms compose with `Canon::Lower` on the "canon in a
+        // core-func slot" wire — the outer `resolve_core_func_with_synth`
+        // caches the returned handle so an alias chain that references
+        // the same canon ordinal twice only pays synthesis once.
+        match canon {
+            Canon::ResourceNew(target) => {
+                return self.synthesize_resource_new_trampoline(
+                    component,
+                    *target,
+                    resources,
+                );
+            }
+            Canon::ResourceDrop(target) => {
+                return self.synthesize_resource_drop_trampoline(
+                    component,
+                    *target,
+                    resources,
+                );
+            }
+            Canon::ResourceRep(target) => {
+                return self.synthesize_resource_rep_trampoline(
+                    component,
+                    *target,
+                    resources,
+                );
+            }
+            _ => {}
+        }
         let Canon::Lower { func, opts: _ } = canon else {
             // Give callers a specific diagnostic naming *what* kind of
             // canon shows up in the core-func space — the generic "not
             // a canon-lower entry" message hid whether we hit a
-            // resource canon (M6 wired the host-side call surface but
-            // not the guest-side synthesised trampoline that wit-bindgen
-            // 0.36+ imports at instantiate time) or a deferred canon
-            // (async / stream / future family — the whole async-CM arc
-            // is a future milestone). Both surfaces are legitimate
-            // synthesis targets, just not yet materialised here.
+            // resource canon (handled above via
+            // `synthesize_resource_{new,drop,rep}_trampoline`) or a
+            // deferred canon (async / stream / future family — the
+            // whole async-CM arc is a future milestone).
             let detail = match canon {
-                Canon::ResourceNew(t) => alloc::format!(
-                    "Canon::ResourceNew(type_idx={:?}) — canon resource.new is not yet \
-                     synthesised as a callable core-func handle; the M6 resource path \
-                     dispatches from host-driver call sites and does not mint a wit-\
-                     bindgen-imported trampoline",
-                    t.0,
-                ),
-                Canon::ResourceDrop(t) => alloc::format!(
-                    "Canon::ResourceDrop(type_idx={:?}) — canon resource.drop is not \
-                     yet synthesised as a callable core-func handle; see the ResourceNew \
-                     note",
-                    t.0,
-                ),
-                Canon::ResourceRep(t) => alloc::format!(
-                    "Canon::ResourceRep(type_idx={:?}) — canon resource.rep is not yet \
-                     synthesised as a callable core-func handle; see the ResourceNew \
-                     note",
-                    t.0,
-                ),
+                Canon::ResourceNew(_)
+                | Canon::ResourceDrop(_)
+                | Canon::ResourceRep(_) => {
+                    unreachable!("resource-canon arms handled above the let-else")
+                }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
                      async/stream/future/error-context/threads families are recognised \
@@ -2645,6 +2701,127 @@ impl<E: HostEngine> Runtime<E> {
         Ok(handle)
     }
 
+    /// Synthesise a `HostFuncCallback`-backed trampoline for
+    /// `canon resource.new T`.
+    ///
+    /// Guest-visible signature is `[rep: rep_core_ty] -> [handle: i32]`;
+    /// the callback locks the shared registry, mints a fresh owning
+    /// handle stamped with this instance's [`InstanceOwner`], and
+    /// returns the packed handle as an `i32`.
+    ///
+    /// wit-bindgen 0.36+ carryover — before this arm existed, hitting
+    /// a `canon resource.new` in a core-func slot surfaced as an
+    /// `Unsupported` synthesis error even at instantiate time, blocking
+    /// the P3 adapter-component parse-and-instantiate probe.
+    fn synthesize_resource_new_trampoline(
+        &mut self,
+        component: &Component,
+        target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let rep_ty = resource_rep_core_ty(component, target)?;
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![rep_ty],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let rep_u64 = read_rep_arg(args, rep_ty).map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                let handle = reg.new_own(target, rep_u64).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon resource.new trampoline: {e}"
+                    )))
+                })?;
+                #[allow(clippy::cast_possible_wrap)]
+                Ok(alloc::vec![Value::I32(handle.as_u32() as i32)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// Synthesise a `HostFuncCallback`-backed trampoline for
+    /// `canon resource.drop T`.
+    ///
+    /// Guest-visible signature is `[handle: i32] -> []`. The callback
+    /// locks the shared registry and consumes the entry via
+    /// [`CanonResourceRegistry::drop_own`] — which performs the
+    /// ownership + stale-generation + outstanding-borrow checks. If
+    /// the resource type declared a `(dtor F)` at parse time, the drop
+    /// synthesised here still succeeds *without* firing the dtor: dtor
+    /// invocation from inside a `HostFuncCallback` closure would
+    /// require re-entering [`HostEngine::call`] mid-callback, which is
+    /// not universally supported across engine adapters. The dtor
+    /// still fires on the host-driven [`RuntimeInstance::drop_resource`]
+    /// path. This gap is documented on the field docstring of
+    /// [`RuntimeInstance::resource_dtors`] and by
+    /// `CanonResourceRegistry::drop_own`.
+    fn synthesize_resource_drop_trampoline(
+        &mut self,
+        _component: &Component,
+        target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                let _rep = reg.drop_own(target, handle).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon resource.drop trampoline: {e}"
+                    )))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// Synthesise a `HostFuncCallback`-backed trampoline for
+    /// `canon resource.rep T`.
+    ///
+    /// Guest-visible signature is `[handle: i32] -> [rep: rep_core_ty]`.
+    /// Locks the shared registry, reads the entry's `rep_value`, and
+    /// returns it in the appropriate core-Wasm value shape.
+    fn synthesize_resource_rep_trampoline(
+        &mut self,
+        component: &Component,
+        target: TypeIdx,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let rep_ty = resource_rep_core_ty(component, target)?;
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: alloc::vec![rep_ty],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                let rep = reg.rep(target, handle).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon resource.rep trampoline: {e}"
+                    )))
+                })?;
+                Ok(alloc::vec![rep_value_to_core(rep, rep_ty)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
     /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
     /// accepted at M4; any other alias flavour surfaces as
@@ -2909,6 +3086,95 @@ fn component_func_ty_to_core_scalar(
         }
     };
     Ok(wasmcm_host_api::FuncType { params, results })
+}
+
+/// Resolve the core-Wasm value type a resource type's declared `rep`
+/// flattens to. Consumed by the `canon resource.new` / `canon resource.rep`
+/// trampoline synthesis to shape the callback's host-facing arg /
+/// result vectors.
+///
+/// The CM spec's `resourcetype` grammar names the rep as a core valtype
+/// (`i32` in every known component today, but we honour whatever the
+/// component declared). `V128` / `FuncRef` / `ExternRef` reps have no
+/// sensible `Value` mapping and refuse here at synthesis time.
+fn resource_rep_core_ty(
+    component: &Component,
+    target: TypeIdx,
+) -> Result<wasmcm_host_api::ValType, RuntimeError> {
+    let rep = match resolve_type_def(component, target) {
+        Some(TypeDef::Resource(ResourceType::Defined(dr))) => dr.rep,
+        // Imported / abstract resources have no rep the runtime can see;
+        // they should never appear as the target of a `canon
+        // resource.new` (guest can only mint handles it defined). The
+        // validator would catch this, but be defensive.
+        _ => {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "canon-resource trampoline: type_idx={:?} does not resolve to a \
+                 component-defined resource — imported / abstract resources have no \
+                 declared rep and cannot back `canon resource.new`",
+                target.0,
+            )));
+        }
+    };
+    match rep {
+        wasmcm_ir::CoreValType::I32 => Ok(wasmcm_host_api::ValType::I32),
+        wasmcm_ir::CoreValType::I64 => Ok(wasmcm_host_api::ValType::I64),
+        wasmcm_ir::CoreValType::F32 => Ok(wasmcm_host_api::ValType::F32),
+        wasmcm_ir::CoreValType::F64 => Ok(wasmcm_host_api::ValType::F64),
+        other => Err(RuntimeError::Unsupported(alloc::format!(
+            "canon-resource trampoline: type_idx={:?} declares rep {other:?} — only \
+             I32/I64/F32/F64 reps are wired at this milestone",
+            target.0,
+        ))),
+    }
+}
+
+/// Extract the single `rep`-typed [`Value`] arg from a resource-canon
+/// trampoline's callback and normalise it to a `u64` for storage in the
+/// [`ResourceTable`]. F32 / F64 reps are bit-cast to their integer
+/// representation so the table stays type-erased.
+fn read_rep_arg(args: &[Value], rep_ty: wasmcm_host_api::ValType) -> Result<u64, String> {
+    match (args, rep_ty) {
+        #[allow(clippy::cast_sign_loss)]
+        ([Value::I32(x)], wasmcm_host_api::ValType::I32) => Ok(u64::from(*x as u32)),
+        #[allow(clippy::cast_sign_loss)]
+        ([Value::I64(x)], wasmcm_host_api::ValType::I64) => Ok(*x as u64),
+        ([Value::F32(x)], wasmcm_host_api::ValType::F32) => Ok(u64::from(x.to_bits())),
+        ([Value::F64(x)], wasmcm_host_api::ValType::F64) => Ok(x.to_bits()),
+        _ => Err(alloc::format!(
+            "canon-resource trampoline: expected one {rep_ty:?} arg, got {args:?}"
+        )),
+    }
+}
+
+/// Inverse of [`read_rep_arg`]: recover a [`Value`] result from the
+/// `u64` stored in the resource table.
+fn rep_value_to_core(rep: u64, rep_ty: wasmcm_host_api::ValType) -> Value {
+    match rep_ty {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        wasmcm_host_api::ValType::I32 => Value::I32(rep as u32 as i32),
+        #[allow(clippy::cast_possible_wrap)]
+        wasmcm_host_api::ValType::I64 => Value::I64(rep as i64),
+        #[allow(clippy::cast_possible_truncation)]
+        wasmcm_host_api::ValType::F32 => Value::F32(f32::from_bits(rep as u32)),
+        wasmcm_host_api::ValType::F64 => Value::F64(f64::from_bits(rep)),
+        // The other core valtypes are refused up front by
+        // `resource_rep_core_ty`; hitting them here means a synthesis-
+        // time invariant was violated.
+        _ => Value::I32(0),
+    }
+}
+
+/// Extract the single `[handle: i32]` arg from a resource-canon
+/// trampoline's callback and return it as a [`ResourceHandle`].
+fn read_handle_arg(args: &[Value]) -> Result<ResourceHandle, String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h)] => Ok(ResourceHandle::new(*h as u32)),
+        _ => Err(alloc::format!(
+            "canon-resource trampoline: expected one i32 handle arg, got {args:?}"
+        )),
+    }
 }
 
 /// Which core-Wasm value type a Component-Model scalar arm flattens to
@@ -3583,6 +3849,160 @@ pub struct PendingPostReturn {
     pub flat_result_values: Vec<Value>,
 }
 
+/// Shared resource-table registry for a single [`RuntimeInstance`].
+///
+/// Owning [`RuntimeInstance`] holds an
+/// `Arc<spin::Mutex<CanonResourceRegistry>>` so the two access paths
+/// that both need to mutate the tables — the outer `&mut self`
+/// canon-lift / drop-resource / call-export code path AND the
+/// `'static + Send + Sync` [`HostFuncCallback`] closures the
+/// runtime synthesises for `Canon::ResourceNew` / `Canon::ResourceDrop`
+/// / `Canon::ResourceRep` core-func imports — reach the same
+/// physical BTreeMap.
+///
+/// The registry is populated at instantiate time (see
+/// [`Runtime::instantiate_with_ref_imports`]) *before* the core-instance
+/// materialisation loop runs, because that loop can synthesise
+/// resource-canon trampolines and each captures a clone of the Arc.
+///
+/// # Lock discipline
+///
+/// - `RuntimeInstance::call_export_core` locks around the lower phase
+///   of a call, releases the lock before invoking
+///   [`HostEngine::call`], and re-locks for the lift phase. Holding
+///   the spin-lock across `engine.call` would deadlock the first time
+///   the guest invoked a resource-canon trampoline while the outer
+///   marshalling still held the lock.
+/// - The per-op public methods on [`RuntimeInstance`] (`drop_resource`,
+///   `resource_new`, `resource_rep`, `begin_borrow`, `end_borrow`,
+///   `transfer_own_to`) lock, delegate to the corresponding inherent
+///   method on this struct, and release.
+/// - The trampoline closures synthesised by
+///   [`RuntimeInstance::synthesize_canon_lower_func`] lock only for the
+///   duration of their table op — they never re-enter the engine (dtor
+///   invocation from inside a callback is not wired at this
+///   milestone; see the ResourceDrop synthesis-time note).
+#[derive(Debug)]
+pub(crate) struct CanonResourceRegistry {
+    /// One table per component-defined resource type, keyed by the
+    /// definition-time [`ResourceId`]. Re-projected resource typeidx
+    /// slots share the same table via [`Self::type_idx_to_id`].
+    pub(crate) tables: BTreeMap<ResourceId, ResourceTable>,
+    /// Reverse index: `typeidx` slot ordinal -> [`ResourceId`]. Built
+    /// once at instantiate time and consulted on every `own<T>` /
+    /// `borrow<T>` lift, lower, or canon-resource op.
+    pub(crate) type_idx_to_id: BTreeMap<u32, ResourceId>,
+    /// Identity of the owning [`RuntimeInstance`]. Stamped on every
+    /// handle minted through this registry so cross-instance drops
+    /// surface as [`ResourceError::WrongOwner`].
+    pub(crate) owner: InstanceOwner,
+}
+
+impl CanonResourceRegistry {
+    /// Resolve a component-level [`TypeIdx`] to the [`ResourceId`] of
+    /// the resource type it names.
+    fn resource_id(&self, type_idx: TypeIdx) -> Result<ResourceId, RuntimeError> {
+        self.type_idx_to_id
+            .get(&type_idx.0)
+            .copied()
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })
+    }
+
+    /// Number of currently-live handles in the resource table backing
+    /// `type_idx`.
+    fn live_count(&self, type_idx: TypeIdx) -> Result<usize, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        Ok(self.tables.get(&id).map_or(0, ResourceTable::live_count))
+    }
+
+    /// Mint a fresh owning handle stamped with this registry's
+    /// [`InstanceOwner`]. Feeds the canon `resource.new T` trampoline
+    /// and the M6 lift path.
+    fn new_own(
+        &mut self,
+        type_idx: TypeIdx,
+        rep_value: u64,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.new_own(rep_value)?)
+    }
+
+    /// Read a handle's `rep_value` without consuming it. Feeds the
+    /// canon `resource.rep T` trampoline.
+    fn rep(
+        &self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .tables
+            .get(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.rep(handle)?)
+    }
+
+    /// Ownership-checked drop.
+    ///
+    /// The dtor invocation is deliberately NOT wired here — canon-
+    /// resource trampolines invoke this from inside a
+    /// [`HostFuncCallback`] closure that has no engine handle, so a
+    /// dtor call would need re-entry into
+    /// [`HostEngine::call`] mid-callback. The trampoline path returns
+    /// the rep value the caller can hand off to whatever dtor plumbing
+    /// the outer runtime provides; the outer `&mut self` path
+    /// ([`RuntimeInstance::drop_resource`]) still fires the dtor
+    /// before delegating to this inner method.
+    fn drop_own(
+        &mut self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        let caller = self.owner;
+        Ok(table.drop_own_by(handle, caller)?)
+    }
+
+    /// Ownership-checked borrow start.
+    fn begin_borrow(
+        &mut self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.begin_lend(handle, self.owner)?)
+    }
+
+    /// Borrow-lease release.
+    fn end_borrow(
+        &mut self,
+        type_idx: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<(), RuntimeError> {
+        let id = self.resource_id(type_idx)?;
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
+        Ok(table.end_lend(handle)?)
+    }
+}
+
+/// Shorthand for the `Arc<Mutex<...>>` shape the trampolines capture.
+pub(crate) type SharedResourceRegistry = Arc<spin::Mutex<CanonResourceRegistry>>;
+
 /// Per-component runtime state produced by [`Runtime::instantiate`].
 #[derive(Debug)]
 pub struct RuntimeInstance {
@@ -3615,22 +4035,21 @@ pub struct RuntimeInstance {
     /// guest side.
     post_return_invocation_count: usize,
     /// M6 identity of this instance in the parent [`Runtime`]'s
-    /// space. Stamped on every entry in [`Self::resource_tables`] at
-    /// mint time, so any ownership-checked access
+    /// space. Stamped on every entry in [`Self::resources`] at mint
+    /// time, so any ownership-checked access
     /// ([`Self::drop_resource`], [`Self::begin_borrow`],
     /// [`Self::transfer_own_to`]) can reject a cross-instance action
     /// with a clean [`ResourceError::WrongOwner`].
+    ///
+    /// Kept as a plain field alongside the shared registry (which also
+    /// caches the owner internally) so the cross-instance transfer
+    /// path can read both sides' identities without acquiring either
+    /// mutex.
     owner: InstanceOwner,
-    /// M6 resource tables — one per component-defined resource type,
-    /// keyed by the definition-time [`ResourceId`]. A re-projected
-    /// resource typeidx maps back through
-    /// [`Self::resource_id_by_type_idx`] so aliases share the table
-    /// their underlying definition owns.
-    pub(crate) resource_tables: BTreeMap<ResourceId, ResourceTable>,
-    /// Reverse index: `typeidx` slot ordinal -> [`ResourceId`]. Built
-    /// once at instantiate time and consulted on every `own<T>` /
-    /// `borrow<T>` lift or lower.
-    pub(crate) resource_id_by_type_idx: BTreeMap<u32, ResourceId>,
+    /// Shared resource-table registry. See [`CanonResourceRegistry`]
+    /// for the lock discipline and the reason the two access paths
+    /// share one `Arc`.
+    pub(crate) resources: SharedResourceRegistry,
     /// M6 destructor cache: for every defined resource whose
     /// `(resource (rep i32) (dtor F))` declares a destructor, we
     /// stash the resolved [`FuncHandle`] once at instantiate time.
@@ -3858,11 +4277,8 @@ impl RuntimeInstance {
     /// [`RuntimeError::UnknownResourceType`] if `type_idx` does not
     /// name a component-defined resource type.
     pub fn resource_live_count(&self, type_idx: TypeIdx) -> Result<usize, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
-        Ok(self
-            .resource_tables
-            .get(&id)
-            .map_or(0, ResourceTable::live_count))
+        let reg = self.resources.lock();
+        reg.live_count(type_idx)
     }
 
     /// Drop an owning handle in the resource table backing the
@@ -3908,15 +4324,16 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
         // Ownership + liveness + borrow-scope gate first so a
         // wrong-owner, stale, or borrow-locked access never reaches
         // the dtor path — the dtor's side-effects must not fire on
         // a rejected drop.
         let caller = self.owner;
         let (rep, dtor) = {
-            let table = self
-                .resource_tables
+            let mut reg = self.resources.lock();
+            let id = reg.resource_id(type_idx)?;
+            let table = reg
+                .tables
                 .get_mut(&id)
                 .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
             let entry_owner = table.owning_instance_of(handle)?;
@@ -3944,15 +4361,16 @@ impl RuntimeInstance {
             // Dtor takes the rep as a single i32 arg per the CM spec
             // (`resourcetype = valtype core:funcidx?` — the funcidx
             // must have signature `[rep] -> []` at validate time).
+            // Fire the dtor with the shared-registry lock RELEASED so
+            // a dtor body that itself invokes a resource-canon
+            // trampoline (which locks the same registry) doesn't
+            // deadlock.
             #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
             let arg = Value::I32((rep as u32) as i32);
             let _ = engine.call(dtor_handle, &[arg])?;
         }
-        let table = self
-            .resource_tables
-            .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
-        Ok(table.drop_own_by(handle, caller)?)
+        let mut reg = self.resources.lock();
+        reg.drop_own(type_idx, handle)
     }
 
     /// M6 cross-component: begin a borrow lease on a handle this
@@ -3977,13 +4395,8 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
-        let caller = self.owner;
-        let table = self
-            .resource_tables
-            .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
-        Ok(table.begin_lend(handle, caller)?)
+        let mut reg = self.resources.lock();
+        reg.begin_borrow(type_idx, handle)
     }
 
     /// M6 cross-component: release a borrow lease taken out via
@@ -4001,12 +4414,8 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<(), RuntimeError> {
-        let id = self.resource_id(type_idx)?;
-        let table = self
-            .resource_tables
-            .get_mut(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
-        Ok(table.end_lend(handle)?)
+        let mut reg = self.resources.lock();
+        reg.end_borrow(type_idx, handle)
     }
 
     /// M6 cross-component: transfer an `own<T>` handle from this
@@ -4047,36 +4456,35 @@ impl RuntimeInstance {
         other_type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<ResourceHandle, RuntimeError> {
-        let src_id = self.resource_id(type_idx)?;
-        let dst_id = other.resource_id(other_type_idx)?;
-        if src_id != dst_id {
-            return Err(RuntimeError::UnknownResourceType {
-                type_idx: other_type_idx,
-            });
-        }
-        let caller = self.owner;
         // Consume the source handle via the ownership-checked drop.
         // This also refuses on outstanding borrows — a transferred
         // handle cannot leave live borrows behind on the sender.
-        let rep = {
-            let table = self
-                .resource_tables
-                .get_mut(&src_id)
-                .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
-            table.drop_own_by(handle, caller)?
+        let (rep, src_id) = {
+            let mut src_reg = self.resources.lock();
+            let src_id = src_reg.resource_id(type_idx)?;
+            let rep = src_reg.drop_own(type_idx, handle)?;
+            (rep, src_id)
         };
-        // Mint a fresh handle in the destination table. The new
-        // handle carries `other`'s owner (per `ResourceTable::new_own`)
-        // so a subsequent drop by `self` would fail WrongOwner even
-        // if the caller kept a reference-typed copy.
-        let dst_table =
-            other
-                .resource_tables
-                .get_mut(&dst_id)
-                .ok_or(RuntimeError::UnknownResourceType {
+        // Cross-instance identity check must run against the
+        // destination's registry to catch the case where `other`
+        // knows the same `TypeIdx` under a different `ResourceId`
+        // (or does not know it at all).
+        let dst_handle = {
+            let mut dst_reg = other.resources.lock();
+            let dst_id = dst_reg.resource_id(other_type_idx)?;
+            if src_id != dst_id {
+                return Err(RuntimeError::UnknownResourceType {
                     type_idx: other_type_idx,
-                })?;
-        Ok(dst_table.new_own(rep)?)
+                });
+            }
+            // Mint a fresh handle in the destination table. The new
+            // handle carries `other`'s owner (per
+            // `ResourceTable::new_own`) so a subsequent drop by
+            // `self` would fail WrongOwner even if the caller kept
+            // a reference-typed copy.
+            dst_reg.new_own(other_type_idx, rep)?
+        };
+        Ok(dst_handle)
     }
 
     /// Look up the rep value the handle currently maps to in the
@@ -4092,22 +4500,8 @@ impl RuntimeInstance {
         type_idx: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(type_idx)?;
-        let table = self
-            .resource_tables
-            .get(&id)
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
-        Ok(table.rep(handle)?)
-    }
-
-    /// Resolve a component-level `TypeIdx` to the ResourceId of the
-    /// resource type it names. Consulted by both the public
-    /// resource-* helpers and the canon-lift/lower path in `marshal`.
-    fn resource_id(&self, type_idx: TypeIdx) -> Result<ResourceId, RuntimeError> {
-        self.resource_id_by_type_idx
-            .get(&type_idx.0)
-            .copied()
-            .ok_or(RuntimeError::UnknownResourceType { type_idx })
+        let reg = self.resources.lock();
+        reg.rep(type_idx, handle)
     }
 
     /// Call a scalar-signatured component-model export by name.
@@ -4569,85 +4963,95 @@ impl RuntimeInstance {
         let (params_size, params_align) = params_tuple_layout(&component, &func_ty)?;
         let params_mode = flat_or_memory_params(&params_flat_types, params_size, params_align);
 
-        // M6: build the resource context. Splitting the `&mut self`
-        // borrow via direct field access lets us hand
-        // `&mut self.resource_tables` to the marshaller while keeping
-        // `&self.resource_id_by_type_idx` alive on the same call.
-        // The owner ordinal is this instance's identity — canon-lift
-        // of an `own<T>` result mints its handle stamped with this
-        // owner, so a subsequent cross-instance drop surfaces cleanly
-        // as `WrongOwner`.
-        let mut resources = marshal::ResourceCtx {
-            tables: &mut self.resource_tables,
-            type_idx_to_id: &self.resource_id_by_type_idx,
-            owner: self.owner,
-        };
-
-        let host_args: Vec<Value> = match params_mode {
-            ParamMode::Flat => {
-                // M10 R3 (ADR-007) fast path — use the precompiled
-                // marshal plan when available. Byte-identical result
-                // to the interpreter path below; the win is a shorter
-                // per-call code path (no recursive `flatten_vt`, no
-                // per-label String allocation, no `CoreValue -> Value`
-                // intermediate Vec).
-                if let Some(plan) = marshal_plan.as_ref() {
-                    plan::lower_via_plan(plan, args, &mut resources)?
-                } else {
-                    let mut flat: Vec<CoreValue> = Vec::new();
+        // M6: acquire the shared resource-table registry for the lower
+        // phase. Held inside a scoped block so the mutex guard drops
+        // BEFORE `engine.call` runs — that's essential because guest
+        // code may invoke a resource-canon trampoline synthesised by
+        // `synthesize_canon_lower_func`, and each trampoline locks the
+        // same registry. Holding the guard across `engine.call` would
+        // deadlock the spin-lock on the first such invocation.
+        let host_args: Vec<Value> = {
+            let mut reg_guard = self.resources.lock();
+            // `spin::MutexGuard` returns `&mut T` only via `DerefMut`;
+            // Rust does not split-borrow through auto-deref, so
+            // explicitly reborrow into a local `&mut CanonResourceRegistry`
+            // before slicing off the individual fields.
+            let reg: &mut CanonResourceRegistry = &mut reg_guard;
+            let mut resources = marshal::ResourceCtx {
+                tables: &mut reg.tables,
+                type_idx_to_id: &reg.type_idx_to_id,
+                owner: reg.owner,
+            };
+            match params_mode {
+                ParamMode::Flat => {
+                    // M10 R3 (ADR-007) fast path — use the precompiled
+                    // marshal plan when available. Byte-identical result
+                    // to the interpreter path below; the win is a shorter
+                    // per-call code path (no recursive `flatten_vt`, no
+                    // per-label String allocation, no `CoreValue -> Value`
+                    // intermediate Vec).
+                    if let Some(plan) = marshal_plan.as_ref() {
+                        plan::lower_via_plan(plan, args, &mut resources)?
+                    } else {
+                        let mut flat: Vec<CoreValue> = Vec::new();
+                        for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
+                            let mut sub = marshal::lower_flat_value(
+                                &component,
+                                vt,
+                                val,
+                                engine,
+                                opts.memory,
+                                opts.realloc,
+                                opts.string_encoding,
+                                &mut resources,
+                            )?;
+                            flat.append(&mut sub);
+                        }
+                        marshal::to_host_values(flat)
+                    }
+                }
+                ParamMode::Memory { size, align } => {
+                    let memory = opts.memory.ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "params spill to memory but no (memory) canon opt was declared".into(),
+                        )
+                    })?;
+                    let realloc = opts.realloc.ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "params spill to memory but no (realloc) canon opt was declared"
+                                .into(),
+                        )
+                    })?;
+                    let base = marshal::call_realloc(engine, realloc, align, size)?;
+                    let mut cursor = base;
                     for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
-                        let mut sub = marshal::lower_flat_value(
+                        let fa = marshal_align(&component, vt)?;
+                        let fs = marshal_size(&component, vt)?;
+                        cursor = wasmcm_canonical::align_up(cursor, fa);
+                        marshal::store_value_at(
                             &component,
                             vt,
                             val,
                             engine,
-                            opts.memory,
-                            opts.realloc,
+                            memory,
+                            cursor,
+                            realloc,
                             opts.string_encoding,
                             &mut resources,
                         )?;
-                        flat.append(&mut sub);
+                        cursor = cursor.saturating_add(fs);
                     }
-                    marshal::to_host_values(flat)
+                    #[allow(clippy::cast_possible_wrap)]
+                    let ptr_arg = Value::I32(base as i32);
+                    alloc::vec![ptr_arg]
                 }
-            }
-            ParamMode::Memory { size, align } => {
-                let memory = opts.memory.ok_or_else(|| {
-                    RuntimeError::Unsupported(
-                        "params spill to memory but no (memory) canon opt was declared".into(),
-                    )
-                })?;
-                let realloc = opts.realloc.ok_or_else(|| {
-                    RuntimeError::Unsupported(
-                        "params spill to memory but no (realloc) canon opt was declared".into(),
-                    )
-                })?;
-                let base = marshal::call_realloc(engine, realloc, align, size)?;
-                let mut cursor = base;
-                for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
-                    let fa = marshal_align(&component, vt)?;
-                    let fs = marshal_size(&component, vt)?;
-                    cursor = wasmcm_canonical::align_up(cursor, fa);
-                    marshal::store_value_at(
-                        &component,
-                        vt,
-                        val,
-                        engine,
-                        memory,
-                        cursor,
-                        realloc,
-                        opts.string_encoding,
-                        &mut resources,
-                    )?;
-                    cursor = cursor.saturating_add(fs);
-                }
-                #[allow(clippy::cast_possible_wrap)]
-                let ptr_arg = Value::I32(base as i32);
-                alloc::vec![ptr_arg]
             }
         };
 
         // ---- Call ----
+        //
+        // The registry lock is released above; guest-side canon-resource
+        // trampolines can freely lock it during this call.
         let host_results = engine.call(core_func, &host_args)?;
 
         // ---- Results ----
@@ -4665,93 +5069,101 @@ impl RuntimeInstance {
         };
         let results_mode = flat_or_memory_results(&result_flat_types, results_size, results_align);
 
-        let out: Vec<ComponentValue> = match (&result_ty, results_mode) {
-            (None, _) => {
-                if !host_results.is_empty() {
-                    return Err(RuntimeError::Unsupported(alloc::format!(
-                        "export '{name}' returned {n} core values but its component signature \
-                         has no result",
-                        n = host_results.len(),
-                    )));
-                }
-                Vec::new()
-            }
-            (Some(vt), ParamMode::Flat) => {
-                // M10 R3 fast path (mirror of the lower side above).
-                // The plan's lift emits positional field labels;
-                // `plan::apply_result_labels` patches the declared
-                // labels back in from the func type so the caller-
-                // facing ComponentValue is bit-identical to the
-                // interpreter path.
-                if let Some(plan) = marshal_plan.as_ref() {
-                    // R3: the plan pre-encoded declared field labels
-                    // into the EnterRecord op, so the lifted value
-                    // already carries the same labels the interpreter
-                    // would produce; no post-lift walk needed.
-                    let _ = vt;
-                    if let Some(lifted) = plan::lift_via_plan(plan, &host_results, &mut resources)?
-                    {
-                        alloc::vec![lifted]
-                    } else {
-                        alloc::vec![]
+        // Re-acquire the registry for the lift phase, dropped again at
+        // the end of the block for the same reason as the lower phase.
+        let out: Vec<ComponentValue> = {
+            let mut reg_guard = self.resources.lock();
+            // `spin::MutexGuard` returns `&mut T` only via `DerefMut`;
+            // Rust does not split-borrow through auto-deref, so
+            // explicitly reborrow into a local `&mut CanonResourceRegistry`
+            // before slicing off the individual fields.
+            let reg: &mut CanonResourceRegistry = &mut reg_guard;
+            let mut resources = marshal::ResourceCtx {
+                tables: &mut reg.tables,
+                type_idx_to_id: &reg.type_idx_to_id,
+                owner: reg.owner,
+            };
+            match (&result_ty, results_mode) {
+                (None, _) => {
+                    if !host_results.is_empty() {
+                        return Err(RuntimeError::Unsupported(alloc::format!(
+                            "export '{name}' returned {n} core values but its component \
+                             signature has no result",
+                            n = host_results.len(),
+                        )));
                     }
-                } else {
-                    let core_vals = marshal::from_host_values(&host_results)?;
-                    let mut cursor = 0usize;
-                    let lifted = marshal::lift_flat_value(
+                    Vec::new()
+                }
+                (Some(vt), ParamMode::Flat) => {
+                    // M10 R3 fast path (mirror of the lower side above).
+                    // The plan's lift emits positional field labels;
+                    // `plan::apply_result_labels` patches the declared
+                    // labels back in from the func type so the caller-
+                    // facing ComponentValue is bit-identical to the
+                    // interpreter path.
+                    if let Some(plan) = marshal_plan.as_ref() {
+                        // R3: the plan pre-encoded declared field labels
+                        // into the EnterRecord op, so the lifted value
+                        // already carries the same labels the interpreter
+                        // would produce; no post-lift walk needed.
+                        let _ = vt;
+                        if let Some(lifted) =
+                            plan::lift_via_plan(plan, &host_results, &mut resources)?
+                        {
+                            alloc::vec![lifted]
+                        } else {
+                            alloc::vec![]
+                        }
+                    } else {
+                        let core_vals = marshal::from_host_values(&host_results)?;
+                        let mut cursor = 0usize;
+                        let lifted = marshal::lift_flat_value(
+                            &component,
+                            vt,
+                            &core_vals,
+                            &mut cursor,
+                            engine,
+                            opts.memory,
+                            opts.string_encoding,
+                            &mut resources,
+                        )?;
+                        alloc::vec![lifted]
+                    }
+                }
+                (Some(vt), ParamMode::Memory { .. }) => {
+                    let memory = opts.memory.ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "result spills to memory but no (memory) canon opt was declared"
+                                .into(),
+                        )
+                    })?;
+                    let ptr = match host_results.as_slice() {
+                        [Value::I32(p)] => {
+                            #[allow(clippy::cast_sign_loss)]
+                            {
+                                *p as u32
+                            }
+                        }
+                        other => {
+                            return Err(RuntimeError::Unsupported(alloc::format!(
+                                "memory-mode result expects one i32 pointer, got {n} core values",
+                                n = other.len()
+                            )));
+                        }
+                    };
+                    let lifted = marshal::load_value_at(
                         &component,
                         vt,
-                        &core_vals,
-                        &mut cursor,
                         engine,
-                        opts.memory,
+                        memory,
+                        ptr,
                         opts.string_encoding,
                         &mut resources,
                     )?;
                     alloc::vec![lifted]
                 }
             }
-            (Some(vt), ParamMode::Memory { .. }) => {
-                let memory = opts.memory.ok_or_else(|| {
-                    RuntimeError::Unsupported(
-                        "result spills to memory but no (memory) canon opt was declared".into(),
-                    )
-                })?;
-                let ptr = match host_results.as_slice() {
-                    [Value::I32(p)] => {
-                        #[allow(clippy::cast_sign_loss)]
-                        {
-                            *p as u32
-                        }
-                    }
-                    other => {
-                        return Err(RuntimeError::Unsupported(alloc::format!(
-                            "memory-mode result expects one i32 pointer, got {n} core values",
-                            n = other.len()
-                        )));
-                    }
-                };
-                let lifted = marshal::load_value_at(
-                    &component,
-                    vt,
-                    engine,
-                    memory,
-                    ptr,
-                    opts.string_encoding,
-                    &mut resources,
-                )?;
-                alloc::vec![lifted]
-            }
         };
-
-        // Drop the resource context by explicit shadowing so the tail
-        // of `call_export_core` can freely take
-        // `&mut self.post_return_invocation_count` again.
-        // `ResourceCtx` is a plain struct of references and does not
-        // implement `Drop`, so a bare `drop(resources)` would be a
-        // no-op; we rebind to `()` to end the field borrows at the
-        // source level.
-        let _ = resources;
 
         // ---- M5 post-return (delegated to caller) ----
         //

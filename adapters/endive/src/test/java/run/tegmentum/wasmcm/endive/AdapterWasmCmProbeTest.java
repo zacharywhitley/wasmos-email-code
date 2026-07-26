@@ -83,9 +83,12 @@ final class AdapterWasmCmProbeTest {
         long componentHandle = loader.parseComponent(bytes);
         assertNotEquals(0L, componentHandle, "parseComponent should succeed");
 
-        // Register the 9 imports declared by the adapter. Each is a
+        // Register the imports declared by the adapter. Each is a
         // stub HostCallback — the point of this test is to reach the
-        // instantiate path, not to invoke it.
+        // instantiate path, not to invoke it. The list must stay in
+        // sync with `adapter-wasm-cm.slots.json`; a stale list surfaces
+        // as `component-level import '...' was not satisfied by the
+        // caller` at instantiate time.
         String[] names = {
                 "tegmentum:common/errors@0.1.0",
                 "wasmos:runtime/types@0.2.0",
@@ -96,8 +99,9 @@ final class AdapterWasmCmProbeTest {
                 "wasmos:host/http@0.1.0",
                 "wasmos:host/timers@0.1.0",
                 "wasmos:host/http-streaming@0.1.0",
+                "wasmos:host/websocket@0.1.0",
         };
-        int[] numFuncs = { 0, 0, 0, 0, 0, 4, 1, 2, 1 };
+        int[] numFuncs = { 0, 0, 0, 0, 0, 4, 1, 2, 1, 1 };
         Map<String, Long> imports = new LinkedHashMap<>();
         for (int i = 0; i < names.length; i++) {
             long h = loader.registerHostProvider(names[i], numFuncs[i]);

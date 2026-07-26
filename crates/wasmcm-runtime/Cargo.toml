@@ -20,6 +20,11 @@ wasmcm-ir = { workspace = true }
 wasmcm-canonical = { workspace = true }
 wasmcm-host-api = { workspace = true }
 wasmcm-resources = { workspace = true }
+# `spin::Mutex` — no_std `Send + Sync` interior mutability behind
+# `Arc<...>` for the resource-canon trampolines synthesised in
+# `synthesize_canon_lower_func`. See the workspace dep comment in the
+# root Cargo.toml for the design rationale.
+spin = { workspace = true }
 # M10 R1: wire the generated-adapter path. Path dep (not surfaced as a
 # workspace dep) because the wiring is internal to the runtime — no
 # other crate needs to name `wasmcm-adapter-gen` yet.

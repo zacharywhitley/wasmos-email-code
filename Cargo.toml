@@ -36,6 +36,14 @@ authors = ["Tegmentum"]
 wasmparser = { version = "0.254", default-features = false, features = ["validate", "component-model", "hash-collections"] }
 thiserror = "2"
 miette = { version = "7", features = ["fancy"] }
+# `spin` supplies a `no_std`-friendly `Mutex<T>` (default: TicketMutex over
+# AtomicU64) that gives us `Send + Sync` interior mutability without pulling
+# in `std`. Runtime holds an `Arc<Mutex<CanonResourceRegistry>>` so the
+# `'static + Send + Sync`-bound HostFuncCallback closures synthesised by
+# `RuntimeInstance::synthesize_canon_lower_func` for
+# `Canon::ResourceNew/Drop/Rep` can reach the resource tables that
+# `RuntimeInstance` also owns.
+spin = { version = "0.9", default-features = false, features = ["mutex", "spin_mutex"] }
 
 wasmcm-loc       = { path = "crates/wasmcm-loc",       version = "0.0.1" }
 wasmcm-ir        = { path = "crates/wasmcm-ir",        version = "0.0.1" }
