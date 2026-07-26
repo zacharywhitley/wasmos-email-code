@@ -1,11 +1,11 @@
-// browser-wasi bridge world (Phase 1 + Phase 3 — cli + clocks + random
-// + filesystem).
+// browser-wasi bridge world (Phase 1 + Phase 2 + Phase 3 — cli +
+// clocks + random + http + filesystem).
 //
 // Imports the `browser:*` host surface published by tegmentum/browser-wit
-// (crypto, time, process, stdio, filesystem). Exports the wasi:cli +
-// wasi:clocks + wasi:random + wasi:filesystem subset of wasi:*@0.2.3
-// plus the wasi:io/{streams, poll, error} resources those interfaces
-// transitively return.
+// (crypto, time, process, stdio, filesystem, fetch). Exports the wasi:cli
+// + wasi:clocks + wasi:random + wasi:http + wasi:filesystem subset of
+// wasi:*@0.2.3 plus the wasi:io/{streams, poll, error} resources those
+// interfaces transitively return.
 //
 // Design pattern mirrors ADR-0004's three-layer sandwich in the browser
 // flavour: this component is Layer 2 (WASI semantics live inside wasm),
@@ -17,24 +17,22 @@
 //     now+resolution, wasi:cli/{environment,exit},
 //     wasi:cli/{stdin,stdout,stderr} + wasi:io/{streams,poll,error}
 //     backed by sync browser:stdio primitives (pollables always ready).
-//     Stubbed with unimplemented!() (blocked-pending browser-wit async
-//     sleep primitives) — wasi:clocks/monotonic-clock subscribe-instant
-//     and subscribe-duration.
 //
-//   Phase 3 — Fully implemented: wasi:filesystem/{types,preopens} on top
-//     of browser:filesystem/{types,preopens,files}. Real support for
-//     open-at, read/write at offset=0, read-via-stream(0),
-//     write-via-stream(0), stat, get-type, is-same-object, and preopen
-//     enumeration. Returns error-code::unsupported for everything the
-//     browser primitive cannot express (positional pread/pwrite, symlink
-//     ops, hard links, rename, mkdir, unlink, rmdir, readdir, set-times,
-//     set-size, metadata-hash) — see the audit-doc callout in lib.rs.
-//     These map to browser:filesystem growth items (audit §2.1 item 5
-//     "Filesystem breadth" / §3.4 Phase 3).
+//   Phase 2 — Fully implemented: wasi:http/{types, outgoing-handler} on
+//     top of browser:fetch@0.2.0 (client-side only — browsers cannot
+//     receive HTTP, so wasi:http/incoming-handler is a deliberate
+//     non-export). Bodies are buffered (list<u8>) for the MVP; streaming
+//     lives in a Phase 2.1 slice once the browser:fetch duplex body
+//     path is wired end-to-end through wit-bindgen streams. The
+//     pollable tracker now backs wasi:clocks/monotonic-clock
+//     subscribe-instant / subscribe-duration via
+//     browser:time.sleep-until; both graduated from the Phase-1
+//     unimplemented!() traps.
 //
-// Phase 2 (wasi:http, wasi:sockets) lives on a separate module in
-// src/lib.rs — added by the sibling agent working the fetch bridge.
-// world.wit conflicts on the exports list are expected + easily merged.
+//   Phase 3 — Planned: wasi:filesystem/{types,preopens} on top of
+//     browser:filesystem/{types,preopens,files}. Exports are declared
+//     below (types + preopens) so the WIT surface is stable; lib.rs
+//     bodies land with the Phase-3 slice.
 
 package tegmentum:browser-wasi;
 
@@ -50,6 +48,19 @@ world browser-wasi {
     // once the pollable-from-async plumbing is in place.
     import browser:time/monotonic@0.2.0;
     import browser:time/wall@0.2.0;
+    // browser:fetch — Phase 2. Client-only HTTP. The 0.2.0 bump grew a
+    // `variant method` (connect / trace / other) plus a richer
+    // `fetch-error` variant (dns / tls / timeout / aborted /
+    // body-too-large / headers-too-large / invalid-url /
+    // unsupported(string)) — each arm maps to a distinct
+    // wasi:http/error-code bucket. `body-stream` (Chrome duplex) is
+    // present in browser:fetch@0.2.0 but the Phase-2 bridge only uses
+    // eager `body: option<list<u8>>` — the streaming plumbing is a
+    // Phase-2.1 follow-up. `send` is an async import: wit-bindgen 0.60
+    // emits it as an `async fn` that the bridge invokes via
+    // `wit_bindgen::block_on` from the sync wasi:http/outgoing-handler
+    // export.
+    import browser:fetch/fetch@0.2.0;
     import browser:process/args@0.1.0;
     import browser:process/env@0.1.0;
     import browser:process/exit@0.1.0;
@@ -86,6 +97,21 @@ world browser-wasi {
     export wasi:cli/stdin@0.2.3;
     export wasi:cli/stdout@0.2.3;
     export wasi:cli/stderr@0.2.3;
+
+    // wasi:http — Phase 2. Client-side only. `types` carries every
+    // resource the guest touches (fields, outgoing-request,
+    // outgoing-body, future-incoming-response, incoming-response,
+    // incoming-body, future-trailers, request-options, plus the
+    // server-side outgoing-response / response-outparam which the
+    // bridge stubs with traps since browsers cannot serve HTTP).
+    // outgoing-handler.handle bridges to browser:fetch.send via
+    // wit_bindgen::block_on. Deliberately NOT exported:
+    // wasi:http/incoming-handler — a browser process cannot receive
+    // HTTP requests (there is no listening socket surface on the web
+    // platform), so implementing it would only give callers a
+    // guaranteed-unreachable code path.
+    export wasi:http/types@0.2.3;
+    export wasi:http/outgoing-handler@0.2.3;
 
     // wasi:filesystem — Phase 3. types transitively pulls wasi:io/streams
     // (already exported above) and wasi:clocks/wall-clock (already

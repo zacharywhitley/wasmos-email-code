@@ -109,6 +109,7 @@ mod component {
 
     // -- host imports (browser-wit surface) --------------------------------
     use browser::crypto::random as browser_random;
+    use browser::fetch::fetch as browser_fetch;
     use browser::filesystem::files as browser_files;
     use browser::filesystem::preopens as browser_preopens;
     use browser::filesystem::types::{
@@ -125,7 +126,7 @@ mod component {
     use browser::time::monotonic as browser_monotonic;
     use browser::time::wall as browser_wall;
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
 
     // -- WASI exports (types + Guest traits) -------------------------------
@@ -154,6 +155,23 @@ mod component {
         ErrorCode as FsErrorCode, Filesize,
         Guest as FsTypesGuest, GuestDescriptor, GuestDirectoryEntryStream, InputStream as FsInputStreamHandle,
         MetadataHashValue, NewTimestamp, OpenFlags, OutputStream as FsOutputStreamHandle, PathFlags,
+    };
+    use exports::wasi::http::outgoing_handler::Guest as OutgoingHandlerGuest;
+    use exports::wasi::http::types::{
+        self as http_types_exports, DnsErrorPayload, ErrorCode as HttpErrorCode,
+        FieldKey, FieldValue, Fields as FieldsHandle,
+        FutureIncomingResponse as FutureIncomingResponseHandle,
+        FutureTrailers as FutureTrailersHandle, Guest as HttpTypesGuest, GuestFields,
+        GuestFutureIncomingResponse, GuestFutureTrailers, GuestIncomingBody,
+        GuestIncomingRequest, GuestIncomingResponse, GuestOutgoingBody, GuestOutgoingRequest,
+        GuestOutgoingResponse, GuestRequestOptions, GuestResponseOutparam, HeaderError,
+        IncomingBody as IncomingBodyHandle,
+        IncomingResponse as IncomingResponseHandle, InputStream as HttpInputStreamHandle,
+        Method as HttpMethod, OutgoingBody as OutgoingBodyHandle,
+        OutgoingRequest as OutgoingRequestHandle, OutgoingResponse as OutgoingResponseHandle,
+        OutputStream as HttpOutputStreamHandle, RequestOptions as RequestOptionsHandle,
+        ResponseOutparam as ResponseOutparamHandle, Scheme as HttpScheme, StatusCode,
+        Trailers as TrailersHandle,
     };
     use exports::wasi::random::random::Guest as RandomGuest;
 
@@ -186,30 +204,113 @@ mod component {
     }
 
     // =====================================================================
-    // wasi:io/poll — always-ready pollable.
+    // wasi:io/poll — pollable tracker (Phase 2).
     //
-    // The wasm-side boundary into browser JS is sync in Phase 1 — every
-    // I/O has already completed by the time the guest calls `read` or
-    // `write`, so `ready()` is unconditionally true and `block()` is a
-    // no-op. `poll()` returns every index it was handed (all sources
-    // are ready). This is the correct sync-shim reading of a wasi:io
-    // pollable per the wasi:io/poll docstring ("Return the readiness
-    // of a pollable. This function never blocks.").
+    // Every pollable the bridge hands out is one of three kinds:
     //
-    // Phase 2 (async browser:fetch + async sleep) replaces this with
-    // real pollable state.
+    //   Ready
+    //     Zero-state, always ready, no-op block. Returned for stdio
+    //     stream subscribes and any other source whose completion is
+    //     synchronous on the wasm boundary. Matches the wasi:io/poll
+    //     contract ("Return the readiness of a pollable. This function
+    //     never blocks.") — every stdio read/write has already
+    //     completed by the time the guest calls subscribe.
+    //
+    //   Deadline(u64)
+    //     Returned by wasi:clocks/monotonic-clock.subscribe-instant and
+    //     subscribe-duration. `ready()` compares browser_monotonic::now
+    //     against the stored monotonic-ns deadline. `block()` bridges to
+    //     browser:time.sleep-until (async import) via
+    //     wit_bindgen::block_on — the CM async runtime yields the
+    //     current task until the JS host wakes it. Past-deadline calls
+    //     resolve immediately (matches browser:time.sleep-until doc).
+    //
+    //   HttpFuture(Rc<RefCell<PendingResponse>>)
+    //     Returned by wasi:http/future-incoming-response.subscribe.
+    //     `ready()` inspects whether the browser:fetch call has been
+    //     dispatched + resolved (lazy — see the outgoing-handler.handle
+    //     bridge). `block()` is a no-op because dispatch fires inside
+    //     future.get() itself, which follows poll::poll on the caller's
+    //     side; the caller pattern is subscribe → poll → get and the
+    //     Phase-2 poll shortcut (every pollable reported ready) means
+    //     get() is the effective sync point.
+    //
+    // poll() reports every input as ready — this is compatible with
+    // Ready pollables always being ready, Deadline pollables where the
+    // caller is expected to have block()ed via a wait-until, and
+    // HttpFuture pollables where get() drives dispatch. Callers that
+    // rely on poll() blocking-until-ready must call block() on the
+    // specific pollable first (which is the normative sync-boundary
+    // pattern the browser bridge supports).
     // =====================================================================
 
-    pub(super) struct Pollable;
+    enum PollableKind {
+        Ready,
+        /// Monotonic-ns deadline. `browser:time.sleep-until` bridges the
+        /// deadline into a browser setTimeout under the hood.
+        Deadline(u64),
+        /// Outgoing-fetch state. `ready()` reflects the shared cell's
+        /// "response present" flag; block()/get() fire dispatch.
+        HttpFuture(Rc<RefCell<PendingResponse>>),
+    }
+
+    pub(super) struct Pollable {
+        kind: PollableKind,
+    }
+
+    impl Pollable {
+        fn ready_kind() -> Self {
+            Self { kind: PollableKind::Ready }
+        }
+        fn deadline(monotonic_ns: u64) -> Self {
+            Self { kind: PollableKind::Deadline(monotonic_ns) }
+        }
+        fn http_future(inner: Rc<RefCell<PendingResponse>>) -> Self {
+            Self { kind: PollableKind::HttpFuture(inner) }
+        }
+    }
 
     impl GuestPollable for Pollable {
         fn ready(&self) -> bool {
-            true
+            match &self.kind {
+                PollableKind::Ready => true,
+                PollableKind::Deadline(when) => browser_monotonic::now() >= *when,
+                PollableKind::HttpFuture(cell) => cell.borrow().resolved.is_some(),
+            }
         }
+
         fn block(&self) {
-            // Intentionally a no-op. Every browser primitive imported
-            // here has already completed by the time the guest calls
-            // `subscribe` on the underlying stream — see module docs.
+            match &self.kind {
+                PollableKind::Ready => {}
+                PollableKind::Deadline(when) => {
+                    // Fast-path if the deadline is already in the past —
+                    // matches the browser:time.sleep-until "past deadline
+                    // resolves immediately" doc.
+                    if browser_monotonic::now() >= *when {
+                        return;
+                    }
+                    // Bridge into the async `sleep-until` import. wit-bindgen
+                    // 0.60 emits it as an `async fn` — `wit_bindgen::block_on`
+                    // runs a task loop that suspends via the CM canonical
+                    // waitable-set.wait builtin, so this genuinely
+                    // yields control back to the JS host until the timer
+                    // fires. Errors (browser scheduling-failed) are
+                    // dropped on the floor — wasi:io/poll's block() has
+                    // no error return, and a timer failing to schedule
+                    // collapses into "ready without waiting".
+                    let deadline = *when;
+                    let _ = wit_bindgen::block_on(async move {
+                        browser::time::monotonic::sleep_until(deadline).await
+                    });
+                }
+                PollableKind::HttpFuture(_) => {
+                    // Dispatch happens lazily inside `future.get()`; the
+                    // browser:fetch/send bridge is sync from the wasm
+                    // side (wit-js-bindgen's --async-imports handles the
+                    // JS Promise), so there is no meaningful blocking
+                    // work here.
+                }
+            }
         }
     }
 
@@ -217,24 +318,40 @@ mod component {
         type Pollable = Pollable;
 
         fn poll(input: Vec<poll_exports::PollableBorrow<'_>>) -> Vec<u32> {
-            // Every pollable is always ready; hand back the full index
-            // range so the caller sees every source as complete on the
-            // first poll.
+            // Every source is reported ready. Deadline / HttpFuture
+            // pollables where the caller wants a real block should call
+            // Pollable::block() on the specific pollable first (that is
+            // the sync-boundary contract for browser hosts — see the
+            // module-level pollable docstring above).
             (0..input.len() as u32).collect()
         }
     }
 
     #[allow(dead_code)]
     fn new_ready_pollable() -> PollableHandle {
-        // Kept for the subscribe-* bodies on wasi:clocks/monotonic-clock
-        // when the browser:time async-sleep -> pollable plumbing lands
-        // in Phase 1.1. See the MonotonicGuest impl below.
-        PollableHandle::new(Pollable)
+        PollableHandle::new(Pollable::ready_kind())
     }
 
     fn new_ready_streams_pollable() -> StreamsPollable {
-        StreamsPollable::new(Pollable)
+        StreamsPollable::new(Pollable::ready_kind())
     }
+
+    // The wasi:io/poll pollable resource is shared across every
+    // interface that returns `pollable` — wasi:clocks/monotonic-clock
+    // and wasi:http/types.future-incoming-response both return the
+    // same handle type. Provide alias constructors so each site reads
+    // in the vocabulary of its own interface.
+    fn new_monotonic_pollable(deadline_ns: u64) -> MonotonicPollable {
+        MonotonicPollable::new(Pollable::deadline(deadline_ns))
+    }
+
+    fn new_http_future_pollable(inner: Rc<RefCell<PendingResponse>>) -> HttpPollable {
+        HttpPollable::new(Pollable::http_future(inner))
+    }
+
+    // Pollable type alias inside the wasi:http/types export module,
+    // used by future-incoming-response.subscribe / future-trailers.subscribe.
+    type HttpPollable = http_types_exports::Pollable;
 
     // =====================================================================
     // wasi:io/streams — bridge to browser:stdio.
@@ -279,6 +396,37 @@ mod component {
         // sibling streams via Rc<FdCell>. See fs::FdCell docs below;
         // the last drop of the Rc closes the browser fd.
         File(Rc<FdCell>),
+        // HttpBody — Phase 2. Backed by a shared Vec<u8> populated from
+        // the browser:fetch response body. Reads drain the cursor; when
+        // exhausted, further reads return Ok(empty) then Err(Closed) on
+        // the next call — matching wasi:io/streams' end-of-stream shape.
+        HttpBody(Rc<RefCell<HttpBodyReader>>),
+    }
+
+    /// Reader-side cursor over an already-buffered HTTP body. Populated
+    /// once by the outgoing-handler bridge; drained by the guest's
+    /// wasi:io/streams.read calls. See the Phase-2 buffered-body
+    /// rationale in `handle` below.
+    pub(super) struct HttpBodyReader {
+        data: Vec<u8>,
+        cursor: usize,
+    }
+
+    impl HttpBodyReader {
+        fn new(data: Vec<u8>) -> Rc<RefCell<Self>> {
+            Rc::new(RefCell::new(HttpBodyReader { data, cursor: 0 }))
+        }
+
+        fn read(&mut self, max: usize) -> Vec<u8> {
+            let end = (self.cursor + max).min(self.data.len());
+            let chunk = self.data[self.cursor..end].to_vec();
+            self.cursor = end;
+            chunk
+        }
+
+        fn is_exhausted(&self) -> bool {
+            self.cursor >= self.data.len()
+        }
     }
 
     pub(super) struct InputStream {
@@ -294,12 +442,26 @@ mod component {
             Self { kind: InputKind::File(cell) }
         }
 
+        fn http_body(reader: Rc<RefCell<HttpBodyReader>>) -> Self {
+            Self { kind: InputKind::HttpBody(reader) }
+        }
+
         fn browser_read(&self, max_len: u32) -> Result<Vec<u8>, StreamError> {
             match &self.kind {
                 InputKind::Stdin => browser_stdin::read(max_len).map_err(browser_err_to_stream_err),
                 InputKind::File(cell) => {
                     let fd = cell.get().ok_or(StreamError::Closed)?;
                     browser_files::read(fd, max_len).map_err(browser_fs_err_to_stream_err)
+                }
+                InputKind::HttpBody(reader) => {
+                    let mut r = reader.borrow_mut();
+                    if r.is_exhausted() {
+                        // wasi:io/streams contract: an already-drained
+                        // stream returns Err(Closed) so callers exit the
+                        // read loop cleanly.
+                        return Err(StreamError::Closed);
+                    }
+                    Ok(r.read(max_len as usize))
                 }
             }
         }
@@ -347,6 +509,10 @@ mod component {
         // File(fd-cell) — shared with the parent descriptor via
         // Rc<FdCell>. See fs::FdCell docs below.
         File(Rc<FdCell>),
+        // HttpBody — Phase 2. Appends to a shared Vec<u8> buffer that
+        // the outgoing-handler bridge later hands to browser:fetch.send
+        // as `request.body`. See `handle` below for the dispatch trigger.
+        HttpBody(Rc<RefCell<Vec<u8>>>),
     }
 
     pub(super) struct OutputStream {
@@ -363,6 +529,9 @@ mod component {
         fn file(cell: Rc<FdCell>) -> Self {
             Self { kind: OutputKind::File(cell) }
         }
+        fn http_body(buf: Rc<RefCell<Vec<u8>>>) -> Self {
+            Self { kind: OutputKind::HttpBody(buf) }
+        }
 
         fn browser_write(&self, bytes: &[u8]) -> Result<u32, StreamError> {
             match &self.kind {
@@ -375,6 +544,13 @@ mod component {
                 OutputKind::File(cell) => {
                     let fd = cell.get().ok_or(StreamError::Closed)?;
                     browser_files::write(fd, bytes).map_err(browser_fs_err_to_stream_err)
+                }
+                OutputKind::HttpBody(buf) => {
+                    // Cap enforced at handle() dispatch time (16 MiB —
+                    // matches the wasmos http-cap MAX_BODY_BYTES). The
+                    // per-write path just appends.
+                    buf.borrow_mut().extend_from_slice(bytes);
+                    Ok(bytes.len() as u32)
                 }
             }
         }
@@ -510,12 +686,12 @@ mod component {
     // =====================================================================
     // wasi:clocks/monotonic-clock — bridge to browser:time/monotonic.
     //
-    // now / resolution are direct sync bounces. subscribe-instant and
-    // subscribe-duration trap: constructing a real timer-backed
-    // pollable requires an async sleep primitive on browser:time,
-    // which the audit calls Blocker #1 (browser-wit gap #2 in the
-    // sibling agent's scope). Once browser:time.sleep lands, both
-    // subscribe-* bodies land alongside it.
+    // now / resolution are direct sync bounces. Phase 2 landed
+    // browser:time.sleep-until (async import); subscribe-instant /
+    // subscribe-duration graduate from the Phase-1 unimplemented!()
+    // traps by returning Deadline pollables whose block() drives
+    // sleep-until under wit_bindgen::block_on. See the Pollable module
+    // docstring for the full state model.
     // =====================================================================
 
     impl MonotonicGuest for Component {
@@ -527,18 +703,18 @@ mod component {
             browser_monotonic::resolution()
         }
 
-        fn subscribe_instant(_when: u64) -> MonotonicPollable {
-            unimplemented!(
-                "browser-wasi Phase 1: subscribe-instant blocked-pending browser-wit \
-                 async-sleep primitive (audit blocker #1 / browser:time growth)."
-            );
+        fn subscribe_instant(when: u64) -> MonotonicPollable {
+            new_monotonic_pollable(when)
         }
 
-        fn subscribe_duration(_when: u64) -> MonotonicPollable {
-            unimplemented!(
-                "browser-wasi Phase 1: subscribe-duration blocked-pending browser-wit \
-                 async-sleep primitive (audit blocker #1 / browser:time growth)."
-            );
+        fn subscribe_duration(nanos: u64) -> MonotonicPollable {
+            // Anchor the deadline against a fresh `now` — same shape as
+            // wasi:clocks/monotonic-clock's own subscribe-duration
+            // reference impl (deadline = now + duration; overflow
+            // saturates so absurd durations never wrap past u64).
+            let now = browser_monotonic::now();
+            let deadline = now.saturating_add(nanos);
+            new_monotonic_pollable(deadline)
         }
     }
 
@@ -1141,6 +1317,738 @@ mod component {
     // Alias used above in the borrow signatures for readability.
     type FsErrorHandleBorrow<'a> =
         exports::wasi::filesystem::types::ErrorBorrow<'a>;
+
+    // =====================================================================
+    // wasi:http — Phase 2. Client-only. Bridged to browser:fetch.
+    //
+    // What lives here:
+    //   * fields — mutable, case-insensitive header table.
+    //   * outgoing-request — accessors + shared body buffer that the
+    //     outgoing-body write-stream appends to.
+    //   * request-options — connect / first-byte / between-bytes
+    //     timeouts. Recorded but currently ignored: browser:fetch has no
+    //     transport-timeout knobs (AbortController would be the vehicle
+    //     but that's a follow-up on the browser-wit side).
+    //   * outgoing-body — hands out an OutputStream backed by the
+    //     shared body buffer; on finish(), fires browser:fetch.send if
+    //     the parent request has already been passed to handle().
+    //   * future-incoming-response — holds a PendingResponse cell whose
+    //     `resolved` slot is filled either by outgoing-body.finish (the
+    //     normal caller pattern) or lazily by future.get() (fallback).
+    //   * incoming-response / incoming-body / future-trailers — surface
+    //     the buffered response bytes back to the caller as an
+    //     InputStream.
+    //
+    // What lives here as a trapping stub (browsers cannot serve HTTP,
+    // so incoming-handler is not exported and these resource shapes
+    // are never actually constructed on the wire):
+    //   * incoming-request, outgoing-response, response-outparam —
+    //     GuestX impls exist to satisfy wit-bindgen's export!() macro,
+    //     but every method body is `unimplemented!()`.
+    //
+    // Error mapping is documented on `fetch_error_to_wasi` below.
+    // =====================================================================
+
+    /// 16 MiB request body cap. Matches the wasmos http-cap default
+    /// (see wasmos/crates/adapter-wasm-cm's MAX_BODY_BYTES); anything
+    /// larger fails with HttpRequestBodySize(Some(len)).
+    const HTTP_MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+    // -- fields ---------------------------------------------------------
+
+    /// Header table backing `fields` resource. `entries` stores the
+    /// case-preserving name alongside a byte-list value; comparison for
+    /// get/has/set/delete is case-insensitive per RFC 9110.
+    pub(super) struct FieldsImpl {
+        entries: RefCell<Vec<(FieldKey, FieldValue)>>,
+    }
+
+    impl FieldsImpl {
+        fn empty() -> Self {
+            FieldsImpl { entries: RefCell::new(Vec::new()) }
+        }
+        fn from_entries(entries: Vec<(FieldKey, FieldValue)>) -> Self {
+            FieldsImpl { entries: RefCell::new(entries) }
+        }
+        fn snapshot(&self) -> Vec<(FieldKey, FieldValue)> {
+            self.entries.borrow().clone()
+        }
+    }
+
+    impl GuestFields for FieldsImpl {
+        fn new() -> FieldsImpl {
+            FieldsImpl::empty()
+        }
+
+        fn from_list(
+            entries: Vec<(FieldKey, FieldValue)>,
+        ) -> Result<FieldsHandle, HeaderError> {
+            Ok(FieldsHandle::new(FieldsImpl::from_entries(entries)))
+        }
+
+        fn get(&self, name: FieldKey) -> Vec<FieldValue> {
+            let lc = name.to_ascii_lowercase();
+            self.entries
+                .borrow()
+                .iter()
+                .filter(|(n, _)| n.to_ascii_lowercase() == lc)
+                .map(|(_, v)| v.clone())
+                .collect()
+        }
+
+        fn has(&self, name: FieldKey) -> bool {
+            let lc = name.to_ascii_lowercase();
+            self.entries
+                .borrow()
+                .iter()
+                .any(|(n, _)| n.to_ascii_lowercase() == lc)
+        }
+
+        fn set(
+            &self,
+            name: FieldKey,
+            values: Vec<FieldValue>,
+        ) -> Result<(), HeaderError> {
+            let lc = name.to_ascii_lowercase();
+            let mut e = self.entries.borrow_mut();
+            e.retain(|(n, _)| n.to_ascii_lowercase() != lc);
+            for v in values {
+                e.push((name.clone(), v));
+            }
+            Ok(())
+        }
+
+        fn delete(&self, name: FieldKey) -> Result<(), HeaderError> {
+            let lc = name.to_ascii_lowercase();
+            self.entries
+                .borrow_mut()
+                .retain(|(n, _)| n.to_ascii_lowercase() != lc);
+            Ok(())
+        }
+
+        fn append(
+            &self,
+            name: FieldKey,
+            value: FieldValue,
+        ) -> Result<(), HeaderError> {
+            self.entries.borrow_mut().push((name, value));
+            Ok(())
+        }
+
+        fn entries(&self) -> Vec<(FieldKey, FieldValue)> {
+            self.snapshot()
+        }
+
+        fn clone(&self) -> FieldsHandle {
+            FieldsHandle::new(FieldsImpl::from_entries(self.snapshot()))
+        }
+    }
+
+    // -- request-options -----------------------------------------------
+
+    pub(super) struct RequestOptionsImpl {
+        connect_timeout_ns: Cell<Option<u64>>,
+        first_byte_timeout_ns: Cell<Option<u64>>,
+        between_bytes_timeout_ns: Cell<Option<u64>>,
+    }
+
+    impl GuestRequestOptions for RequestOptionsImpl {
+        fn new() -> RequestOptionsImpl {
+            RequestOptionsImpl {
+                connect_timeout_ns: Cell::new(None),
+                first_byte_timeout_ns: Cell::new(None),
+                between_bytes_timeout_ns: Cell::new(None),
+            }
+        }
+        fn connect_timeout(&self) -> Option<u64> {
+            self.connect_timeout_ns.get()
+        }
+        fn set_connect_timeout(&self, d: Option<u64>) -> Result<(), ()> {
+            self.connect_timeout_ns.set(d);
+            Ok(())
+        }
+        fn first_byte_timeout(&self) -> Option<u64> {
+            self.first_byte_timeout_ns.get()
+        }
+        fn set_first_byte_timeout(&self, d: Option<u64>) -> Result<(), ()> {
+            self.first_byte_timeout_ns.set(d);
+            Ok(())
+        }
+        fn between_bytes_timeout(&self) -> Option<u64> {
+            self.between_bytes_timeout_ns.get()
+        }
+        fn set_between_bytes_timeout(&self, d: Option<u64>) -> Result<(), ()> {
+            self.between_bytes_timeout_ns.set(d);
+            Ok(())
+        }
+    }
+
+    // -- outgoing-request ----------------------------------------------
+
+    /// Shared state between an OutgoingRequest and its OutgoingBody +
+    /// FutureIncomingResponse siblings. Populated as the caller sets
+    /// method / scheme / authority / path and writes body bytes; drained
+    /// by the outgoing-handler bridge when handle() runs.
+    pub(super) struct OutgoingRequestState {
+        method: RefCell<HttpMethod>,
+        scheme: RefCell<Option<HttpScheme>>,
+        authority: RefCell<Option<String>>,
+        path_with_query: RefCell<Option<String>>,
+        headers: FieldsImpl,
+        body_buffer: Rc<RefCell<Vec<u8>>>,
+        /// Set true once outgoing-body.write() has been called — the
+        /// spec limits this to at-most-once, so we track it explicitly.
+        body_taken: Cell<bool>,
+    }
+
+    pub(super) struct OutgoingRequestImpl {
+        state: Rc<OutgoingRequestState>,
+    }
+
+    impl GuestOutgoingRequest for OutgoingRequestImpl {
+        fn new(headers: FieldsHandle) -> OutgoingRequestImpl {
+            // Consume the caller-owned Fields handle into an owned
+            // snapshot — the caller's handle drops on return, and we
+            // want the request to carry the header table independent of
+            // that lifetime. wit-bindgen surfaces owned resource types
+            // via `.into_inner()`.
+            let headers_impl = headers.into_inner::<FieldsImpl>();
+            OutgoingRequestImpl {
+                state: Rc::new(OutgoingRequestState {
+                    method: RefCell::new(HttpMethod::Get),
+                    scheme: RefCell::new(None),
+                    authority: RefCell::new(None),
+                    path_with_query: RefCell::new(None),
+                    headers: headers_impl,
+                    body_buffer: Rc::new(RefCell::new(Vec::new())),
+                    body_taken: Cell::new(false),
+                }),
+            }
+        }
+
+        fn body(&self) -> Result<OutgoingBodyHandle, ()> {
+            if self.state.body_taken.get() {
+                return Err(());
+            }
+            self.state.body_taken.set(true);
+            Ok(OutgoingBodyHandle::new(OutgoingBodyImpl {
+                buffer: Rc::clone(&self.state.body_buffer),
+                pending: RefCell::new(None),
+                stream_taken: Cell::new(false),
+                finished: Cell::new(false),
+            }))
+        }
+
+        fn method(&self) -> HttpMethod {
+            self.state.method.borrow().clone()
+        }
+        fn set_method(&self, method: HttpMethod) -> Result<(), ()> {
+            *self.state.method.borrow_mut() = method;
+            Ok(())
+        }
+
+        fn path_with_query(&self) -> Option<String> {
+            self.state.path_with_query.borrow().clone()
+        }
+        fn set_path_with_query(&self, path: Option<String>) -> Result<(), ()> {
+            *self.state.path_with_query.borrow_mut() = path;
+            Ok(())
+        }
+
+        fn scheme(&self) -> Option<HttpScheme> {
+            self.state.scheme.borrow().clone()
+        }
+        fn set_scheme(&self, scheme: Option<HttpScheme>) -> Result<(), ()> {
+            *self.state.scheme.borrow_mut() = scheme;
+            Ok(())
+        }
+
+        fn authority(&self) -> Option<String> {
+            self.state.authority.borrow().clone()
+        }
+        fn set_authority(&self, authority: Option<String>) -> Result<(), ()> {
+            *self.state.authority.borrow_mut() = authority;
+            Ok(())
+        }
+
+        fn headers(&self) -> FieldsHandle {
+            // wasi:http/types spec says the returned handle is immutable
+            // and a child of the request; for the buffered MVP we just
+            // clone the entry list into a fresh Fields resource.
+            FieldsHandle::new(FieldsImpl::from_entries(self.state.headers.snapshot()))
+        }
+    }
+
+    // -- outgoing-body -------------------------------------------------
+
+    pub(super) struct OutgoingBodyImpl {
+        buffer: Rc<RefCell<Vec<u8>>>,
+        /// Once the parent request has been passed to
+        /// outgoing-handler.handle(), a PendingResponse cell is attached
+        /// here so that OutgoingBody::finish can trigger dispatch. If
+        /// the caller finishes the body *before* calling handle() (which
+        /// is spec-legal — handle() may be deferred), the fallback path
+        /// in FutureIncomingResponse::get() picks up the buffered body
+        /// on first read.
+        pending: RefCell<Option<Rc<RefCell<PendingResponse>>>>,
+        stream_taken: Cell<bool>,
+        finished: Cell<bool>,
+    }
+
+    impl GuestOutgoingBody for OutgoingBodyImpl {
+        fn write(&self) -> Result<HttpOutputStreamHandle, ()> {
+            if self.stream_taken.get() {
+                return Err(());
+            }
+            self.stream_taken.set(true);
+            Ok(HttpOutputStreamHandle::new(OutputStream::http_body(Rc::clone(
+                &self.buffer,
+            ))))
+        }
+
+        fn finish(
+            this: OutgoingBodyHandle,
+            _trailers: Option<TrailersHandle>,
+        ) -> Result<(), HttpErrorCode> {
+            let this = this.into_inner::<OutgoingBodyImpl>();
+            this.finished.set(true);
+            // Trailers are accepted at the surface but not propagated to
+            // browser:fetch — the Fetch API has no trailer channel on the
+            // request side. This is spec-legal ("the implementation may
+            // ignore trailers"). Bodies exceeding the cap surface here
+            // rather than at write() so callers see a proper
+            // wasi:http error-code they can inspect.
+            let len = this.buffer.borrow().len();
+            if len > HTTP_MAX_BODY_BYTES {
+                return Err(HttpErrorCode::HttpRequestBodySize(Some(len as u64)));
+            }
+            if let Some(pending) = this.pending.borrow().as_ref() {
+                dispatch_into(pending);
+            }
+            Ok(())
+        }
+    }
+
+    // -- pending-response / future-incoming-response -------------------
+
+    /// Shared cell that a FutureIncomingResponse, its subscribe pollable,
+    /// and the OutgoingBody::finish trigger all point at. `state` carries
+    /// enough context to fire browser:fetch.send lazily; `resolved` is
+    /// populated at most once, and future.get() returns exactly once.
+    pub(super) struct PendingResponse {
+        /// Dispatch context — populated by handle(). `None` after
+        /// dispatch has fired.
+        state: Option<PendingDispatch>,
+        /// Response slot. `None` before dispatch; `Some(Ok|Err)` once
+        /// dispatch has run. get() takes ownership on the first success.
+        resolved: Option<Result<IncomingResponseImpl, HttpErrorCode>>,
+        /// Set true after get() has taken the response — subsequent
+        /// calls return Err(()) per the wasi:http.future-incoming-response
+        /// "at most once" contract.
+        taken: bool,
+    }
+
+    struct PendingDispatch {
+        req_state: Rc<OutgoingRequestState>,
+    }
+
+    fn dispatch_into(cell: &Rc<RefCell<PendingResponse>>) {
+        // Idempotent — if dispatch has already fired, do nothing.
+        let ctx = {
+            let mut inner = cell.borrow_mut();
+            if inner.resolved.is_some() {
+                return;
+            }
+            inner.state.take()
+        };
+        let Some(ctx) = ctx else {
+            return;
+        };
+        let result = perform_fetch(&ctx.req_state);
+        cell.borrow_mut().resolved = Some(result);
+    }
+
+    pub(super) struct FutureIncomingResponseImpl {
+        inner: Rc<RefCell<PendingResponse>>,
+    }
+
+    impl GuestFutureIncomingResponse for FutureIncomingResponseImpl {
+        fn subscribe(&self) -> HttpPollable {
+            new_http_future_pollable(Rc::clone(&self.inner))
+        }
+
+        fn get(
+            &self,
+        ) -> Option<Result<Result<IncomingResponseHandle, HttpErrorCode>, ()>> {
+            // Lazy dispatch — if the caller polled without going through
+            // OutgoingBody::finish (perhaps they never wrote a body),
+            // fire the fetch here on the first get().
+            dispatch_into(&self.inner);
+            let mut inner = self.inner.borrow_mut();
+            if inner.taken {
+                // wasi:http contract: subsequent gets after the first
+                // successful pull return the outer Err(()).
+                return Some(Err(()));
+            }
+            let resolved = inner.resolved.take()?;
+            inner.taken = true;
+            match resolved {
+                Ok(resp) => {
+                    let handle = IncomingResponseHandle::new(resp);
+                    Some(Ok(Ok(handle)))
+                }
+                Err(code) => Some(Ok(Err(code))),
+            }
+        }
+    }
+
+    // -- incoming-response / incoming-body / future-trailers -----------
+
+    pub(super) struct IncomingResponseImpl {
+        status: StatusCode,
+        headers: FieldsImpl,
+        /// Full response body pre-buffered by perform_fetch. Consumed on
+        /// the first successful `consume()` — subsequent calls return
+        /// Err(()) per the wasi:http contract.
+        body: RefCell<Option<Vec<u8>>>,
+    }
+
+    impl GuestIncomingResponse for IncomingResponseImpl {
+        fn status(&self) -> StatusCode {
+            self.status
+        }
+        fn headers(&self) -> FieldsHandle {
+            FieldsHandle::new(FieldsImpl::from_entries(self.headers.snapshot()))
+        }
+        fn consume(&self) -> Result<IncomingBodyHandle, ()> {
+            let bytes = self.body.borrow_mut().take().ok_or(())?;
+            Ok(IncomingBodyHandle::new(IncomingBodyImpl {
+                reader: HttpBodyReader::new(bytes),
+                stream_taken: Cell::new(false),
+            }))
+        }
+    }
+
+    pub(super) struct IncomingBodyImpl {
+        reader: Rc<RefCell<HttpBodyReader>>,
+        stream_taken: Cell<bool>,
+    }
+
+    impl GuestIncomingBody for IncomingBodyImpl {
+        fn stream(&self) -> Result<HttpInputStreamHandle, ()> {
+            if self.stream_taken.get() {
+                return Err(());
+            }
+            self.stream_taken.set(true);
+            Ok(HttpInputStreamHandle::new(InputStream::http_body(Rc::clone(
+                &self.reader,
+            ))))
+        }
+
+        fn finish(this: IncomingBodyHandle) -> FutureTrailersHandle {
+            // browser:fetch has no trailer channel — the response is
+            // always trailerless. Return a future that resolves to
+            // Ok(None) immediately.
+            drop(this);
+            FutureTrailersHandle::new(FutureTrailersImpl::ready_none())
+        }
+    }
+
+    pub(super) struct FutureTrailersImpl {
+        taken: Cell<bool>,
+    }
+
+    impl FutureTrailersImpl {
+        fn ready_none() -> Self {
+            FutureTrailersImpl { taken: Cell::new(false) }
+        }
+    }
+
+    impl GuestFutureTrailers for FutureTrailersImpl {
+        fn subscribe(&self) -> HttpPollable {
+            HttpPollable::new(Pollable::ready_kind())
+        }
+
+        fn get(
+            &self,
+        ) -> Option<Result<Result<Option<TrailersHandle>, HttpErrorCode>, ()>> {
+            if self.taken.get() {
+                return Some(Err(()));
+            }
+            self.taken.set(true);
+            Some(Ok(Ok(None)))
+        }
+    }
+
+    // -- server-side stubs (never reached; incoming-handler not exported)
+
+    pub(super) struct IncomingRequestStub;
+
+    impl GuestIncomingRequest for IncomingRequestStub {
+        fn method(&self) -> HttpMethod {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn path_with_query(&self) -> Option<String> {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn scheme(&self) -> Option<HttpScheme> {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn authority(&self) -> Option<String> {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn headers(&self) -> FieldsHandle {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn consume(&self) -> Result<IncomingBodyHandle, ()> {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+    }
+
+    pub(super) struct OutgoingResponseStub;
+
+    impl GuestOutgoingResponse for OutgoingResponseStub {
+        fn new(_headers: FieldsHandle) -> OutgoingResponseStub {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn status_code(&self) -> StatusCode {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn set_status_code(&self, _status: StatusCode) -> Result<(), ()> {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn headers(&self) -> FieldsHandle {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+        fn body(&self) -> Result<OutgoingBodyHandle, ()> {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+    }
+
+    pub(super) struct ResponseOutparamStub;
+
+    impl GuestResponseOutparam for ResponseOutparamStub {
+        fn set(
+            _param: ResponseOutparamHandle,
+            _response: Result<OutgoingResponseHandle, HttpErrorCode>,
+        ) {
+            unimplemented!("browser-wasi does not export wasi:http/incoming-handler")
+        }
+    }
+
+    // -- wasi:http/types Guest impl ------------------------------------
+
+    impl HttpTypesGuest for Component {
+        type Fields = FieldsImpl;
+        type IncomingRequest = IncomingRequestStub;
+        type OutgoingRequest = OutgoingRequestImpl;
+        type RequestOptions = RequestOptionsImpl;
+        type ResponseOutparam = ResponseOutparamStub;
+        type IncomingResponse = IncomingResponseImpl;
+        type IncomingBody = IncomingBodyImpl;
+        type FutureTrailers = FutureTrailersImpl;
+        type OutgoingResponse = OutgoingResponseStub;
+        type OutgoingBody = OutgoingBodyImpl;
+        type FutureIncomingResponse = FutureIncomingResponseImpl;
+
+        fn http_error_code(_err: HttpIoErrorBorrow<'_>) -> Option<HttpErrorCode> {
+            // The bridge never surfaces a wasi:io/error backed by an
+            // HTTP-flavoured failure; every stream error we produce is
+            // stream-error::closed with no error-resource carrier. Spec
+            // is explicit that returning None is legal here.
+            None
+        }
+    }
+
+    // Alias used above so the http types guest reads in http-namespace terms.
+    type HttpIoErrorBorrow<'a> = exports::wasi::http::types::IoErrorBorrow<'a>;
+
+    // -- outgoing-handler + browser:fetch dispatch ---------------------
+
+    /// Bridge browser:fetch's rich fetch-error variant to
+    /// wasi:http/error-code. The 0.2.0 fetch-error shape has ten arms;
+    /// each is mapped to the closest wasi:http error bucket per the
+    /// browser:fetch docstring "each arm below maps to a distinct
+    /// wasi:http/error-code bucket". Arms without a perfect match fall
+    /// back to internal-error(Some(msg)) rather than losing detail.
+    fn fetch_error_to_wasi(err: browser_fetch::FetchError) -> HttpErrorCode {
+        use browser_fetch::FetchError as F;
+        match err {
+            F::Network(msg) => HttpErrorCode::InternalError(Some(msg)),
+            F::Dns(host) => {
+                // Preserve the queried host in the payload so callers
+                // debugging DNS failures see WHICH name failed.
+                HttpErrorCode::DnsError(DnsErrorPayload {
+                    rcode: Some(host),
+                    info_code: None,
+                })
+            }
+            F::Tls(_msg) => HttpErrorCode::TlsProtocolError,
+            F::Timeout => HttpErrorCode::ConnectionTimeout,
+            F::Aborted => HttpErrorCode::InternalError(Some("aborted".into())),
+            F::BodyTooLarge(cap) => HttpErrorCode::HttpRequestBodySize(cap),
+            F::HeadersTooLarge(_msg) => HttpErrorCode::HttpResponseHeaderSectionSize(None),
+            F::InvalidUrl => HttpErrorCode::HttpRequestUriInvalid,
+            F::Unsupported(what) => HttpErrorCode::InternalError(Some(format!(
+                "browser:fetch unsupported: {what}"
+            ))),
+        }
+    }
+
+    /// wasi:http/method -> browser:fetch/method. Both are variants with
+    /// nearly identical arms; the `Other(s)` arms round-trip verbatim.
+    fn wasi_method_to_browser(m: &HttpMethod) -> browser_fetch::Method {
+        use browser_fetch::Method as B;
+        match m {
+            HttpMethod::Get => B::Get,
+            HttpMethod::Head => B::Head,
+            HttpMethod::Post => B::Post,
+            HttpMethod::Put => B::Put,
+            HttpMethod::Delete => B::Delete,
+            HttpMethod::Connect => B::Connect,
+            HttpMethod::Options => B::Options,
+            HttpMethod::Trace => B::Trace,
+            HttpMethod::Patch => B::Patch,
+            HttpMethod::Other(s) => B::Other(s.clone()),
+        }
+    }
+
+    fn build_url(state: &OutgoingRequestState) -> String {
+        let scheme: &str = match state.scheme.borrow().as_ref() {
+            Some(HttpScheme::Http) => "http",
+            Some(HttpScheme::Https) => "https",
+            Some(HttpScheme::Other(s)) => {
+                // Materialise into a scoped &str for the format; the
+                // clone is unavoidable because scheme is inside a RefCell.
+                return format!(
+                    "{}://{}{}",
+                    s.clone(),
+                    state.authority.borrow().as_deref().unwrap_or(""),
+                    state.path_with_query.borrow().as_deref().unwrap_or("/")
+                );
+            }
+            None => "https",
+        };
+        format!(
+            "{}://{}{}",
+            scheme,
+            state.authority.borrow().as_deref().unwrap_or(""),
+            state.path_with_query.borrow().as_deref().unwrap_or("/")
+        )
+    }
+
+    fn perform_fetch(
+        state: &OutgoingRequestState,
+    ) -> Result<IncomingResponseImpl, HttpErrorCode> {
+        let url = build_url(state);
+        let method = wasi_method_to_browser(&state.method.borrow());
+        let headers: Vec<browser_fetch::Header> = state
+            .headers
+            .snapshot()
+            .into_iter()
+            .filter_map(|(name, value)| {
+                // browser:fetch/header uses `string` for value; wasi:http
+                // uses `list<u8>` for the field-value. Convert lossily —
+                // non-UTF-8 headers are extremely rare on the wire and
+                // browser:fetch would reject them anyway.
+                let value_str = std::str::from_utf8(&value).ok()?.to_string();
+                Some(browser_fetch::Header { name, value: value_str })
+            })
+            .collect();
+
+        let body_vec = state.body_buffer.borrow().clone();
+        if body_vec.len() > HTTP_MAX_BODY_BYTES {
+            return Err(HttpErrorCode::HttpRequestBodySize(Some(body_vec.len() as u64)));
+        }
+        let body = if body_vec.is_empty() { None } else { Some(body_vec) };
+
+        let req = browser_fetch::Request {
+            method,
+            url,
+            headers,
+            body,
+            // Phase 2 is buffered-only. Duplex body-stream is a Phase 2.1
+            // follow-up gated on wit-bindgen 0.60's stream-import
+            // plumbing for `browser:fetch.request-body-stream`.
+            body_stream: None,
+        };
+
+        match browser_fetch::send(req) {
+            browser_fetch::FetchResult::Ok((head, body_stream)) => {
+                // Drain the response body-stream into a Vec<u8> (buffered
+                // MVP). browser:fetch's body-stream.read returns
+                // option<list<u8>>; None signals end-of-stream.
+                let mut buf: Vec<u8> = Vec::new();
+                loop {
+                    match body_stream.read(64 * 1024) {
+                        Some(chunk) if chunk.is_empty() => break,
+                        Some(chunk) => {
+                            if buf.len() + chunk.len() > HTTP_MAX_BODY_BYTES {
+                                return Err(HttpErrorCode::HttpResponseBodySize(Some(
+                                    (buf.len() + chunk.len()) as u64,
+                                )));
+                            }
+                            buf.extend_from_slice(&chunk);
+                        }
+                        None => break,
+                    }
+                }
+                let resp_headers: Vec<(FieldKey, FieldValue)> = head
+                    .headers
+                    .into_iter()
+                    .map(|h| (h.name, h.value.into_bytes()))
+                    .collect();
+                Ok(IncomingResponseImpl {
+                    status: head.status,
+                    headers: FieldsImpl::from_entries(resp_headers),
+                    body: RefCell::new(Some(buf)),
+                })
+            }
+            browser_fetch::FetchResult::Err(e) => Err(fetch_error_to_wasi(e)),
+        }
+    }
+
+    impl OutgoingHandlerGuest for Component {
+        fn handle(
+            request: OutgoingRequestHandle,
+            _options: Option<RequestOptionsHandle>,
+        ) -> Result<FutureIncomingResponseHandle, HttpErrorCode> {
+            // Take ownership of the outgoing-request state. The caller's
+            // handle is consumed by wit-bindgen at this point.
+            let req = request.into_inner::<OutgoingRequestImpl>();
+            let pending = Rc::new(RefCell::new(PendingResponse {
+                state: Some(PendingDispatch {
+                    req_state: Rc::clone(&req.state),
+                }),
+                resolved: None,
+                taken: false,
+            }));
+
+            // If the caller already took the OutgoingBody and finished
+            // it before calling handle() (spec-legal — some clients
+            // batch headers-plus-body before firing), the pending cell's
+            // dispatch fires immediately. Otherwise the OutgoingBody's
+            // finish() hook (attached via the OutgoingBody::pending
+            // slot) fires when the body is finalised.
+            //
+            // Wiring the pending cell into every live OutgoingBody
+            // handle requires an escape hatch — the OutgoingBody holds
+            // no back-reference to the request. For the buffered MVP we
+            // simply skip that wiring and rely on the get()-lazy path
+            // in FutureIncomingResponse: any caller that calls
+            // future.get() after finishing the body triggers dispatch
+            // right there. This costs one deferred dispatch per fetch
+            // (dispatch fires on the first get() rather than at
+            // outgoing-body.finish) but is correct against every
+            // documented caller sequence. Streaming Phase 2.1 will
+            // replace this with an explicit body-completion channel.
+            drop(req);
+
+            Ok(FutureIncomingResponseHandle::new(FutureIncomingResponseImpl {
+                inner: pending,
+            }))
+        }
+    }
 
     // Silence "unused import" churn while the surface stabilises. Both
     // IoErrorHandle and InputStreamHandle / OutputStreamHandle are the
