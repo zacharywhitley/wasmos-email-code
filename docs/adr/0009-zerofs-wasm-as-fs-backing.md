@@ -256,11 +256,23 @@ Sequenced so each landing is independently useful.
    `object_store::memory::InMemory` backing: 10 objects / 2041 bytes
    observed on the round-trip (manifest + WAL + segments). Sibling
    `make_object_store_memory_backing_is_writable` exercises the shim
-   directly. The MinIO-backed variant behind `#[cfg(feature =
-   "e2e-minio")]` is deferred to a follow-up — the in-memory smoke
-   proves the round-trip; MinIO adds coverage of the S3 wire
-   protocol, not of the composition.
-6. **Phase 6 (deferred) — capability WIT (Path 3).** Only if a caller
+   directly.
+6. **Phase 5b — real-S3 (MinIO) smoke test.** **Done (2026-07-26).**
+   `tests/e2e_zerofs_minio.rs::e2e_stdfs_over_zerofs_minio` re-runs
+   the same composed round-trip against a real S3-compatible endpoint
+   (MinIO locally; also verified against AWS S3 / Cloudflare R2 with
+   the appropriate env vars). Gated on the four env vars
+   `WASMOS_ZEROFS_S3_{ENDPOINT,ACCESS_KEY,SECRET_KEY,BUCKET}` — skips
+   cleanly with a helpful `SKIP:` message when unset so stock
+   `cargo test` stays green without Docker. Local recipe:
+   `scripts/minio-up.sh` spins up MinIO + creates the bucket +
+   emits the env block for `eval`; `scripts/minio-down.sh` tears it
+   back down. Independently verifies the bucket contents match the
+   slatedb manifest + WAL + segments shape observed in the in-memory
+   test. Full recipe in `docs/zerofs-testing.md`. This closes the
+   `aws`-feature coverage gap the Phase-5 in-memory test could not
+   exercise.
+7. **Phase 6 (deferred) — capability WIT (Path 3).** Only if a caller
    surfaces wanting raw `object-store` without the ZeroFS filesystem
    above it. Would follow the ADR-0003 / ADR-0007 template: mint
    `wasmos:runtime/object-store@0.1.0`, Layer-2 impl in
@@ -268,7 +280,7 @@ Sequenced so each landing is independently useful.
    already exists (from Phase 4). This is not blocking; do not
    speculate a caller.
 
-Phases 1-5 are the full landing of the compose-as-backing path.
+Phases 1-5b are the full landing of the compose-as-backing path.
 Phase 6 is the follow-up ADR if it ever surfaces.
 
 ## Consequences
