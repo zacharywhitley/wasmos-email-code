@@ -269,10 +269,184 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
     }
 }
 
+/// The three shapes a component-level type-idx can resolve to when the
+/// resource machinery cares about "which resource identity does this
+/// name?".
+///
+/// [`resolve_resource_slot`] returns one of these when a `TypeIdx` in
+/// `component.types_by_idx` names a resource type — either a locally-
+/// declared one (`Defined`) or an abstract host-imported one
+/// (`Imported`). Any typeidx that does NOT ultimately name a resource
+/// resolves to `None`.
+///
+/// Wall 12: pre-Wall-12 [`build_resource_id_index`] only registered
+/// `Defined` resources through `Origin::Definition` slots — every
+/// aliased projection of an imported resource (e.g. wit-bindgen's
+/// `alias export instance <name>` into an outer `resource.drop T`)
+/// looked "unknown" to the registry and tripped
+/// [`RuntimeError::UnknownResourceType`] at instantiate time. The
+/// adapter-wasm-cm.component.wasm blob is the concrete surface for
+/// that gap — its `Canon::ResourceDrop(TypeIdx(38))` names the
+/// `component` resource imported from `wasmcm:host/component-runtime`.
+#[derive(Debug)]
+enum ResourceSlot<'a> {
+    /// A locally-declared resource with a parser-minted [`ResourceId`]
+    /// and a known `rep` [`wasmcm_ir::CoreValType`].
+    Defined(&'a wasmcm_ir::types::DefinedResource),
+    /// A host-imported (abstract) resource. Identity is keyed by the
+    /// top-level import that carries it plus the export name inside
+    /// that import's instance-type body. Aliases sharing the same key
+    /// resolve to the same synthesized [`ResourceId`] so a single
+    /// [`ResourceTable`] backs them all.
+    ///
+    /// The rep is unknowable at the guest side (host chose it); the
+    /// runtime uses [`wasmcm_ir::CoreValType::I32`] as a placeholder
+    /// because imported resources can only appear in `Canon::Resource
+    /// Drop` (never `.New`/`.Rep` per CM spec), and drop only touches
+    /// slot bookkeeping — the rep is never read out.
+    Imported {
+        /// Top-level import ordinal (into `component.imports`) whose
+        /// instance-type body declares this resource.
+        source_import: u32,
+        /// Export name inside that instance-type body.
+        source_name: wasmcm_ir::StringId,
+    },
+}
+
+/// Resolve a component-level `TypeIdx` through the alias chain to the
+/// resource-slot it names, if any.
+///
+/// Handles the three [`Origin`] shapes that can land at a resource:
+/// - `Origin::Definition(k)` — direct lookup in `component.types`.
+/// - `Origin::Alias(k)` with `Alias::InstanceExport { sort: Type, .. }`
+///   projecting from an *imported* instance whose instance-type body
+///   declares the export as either `Type(SubResource)` (abstract) or
+///   an inline `Type(TypeDef::Resource(_))` body.
+/// - `Origin::Import(k)` when the top-level import is itself a
+///   `TypeBound::SubResource` (bare type import — rarer than the
+///   instance-then-alias pattern).
+///
+/// Everything else (nested-instance projections, outer aliases, etc.)
+/// returns `None` — those shapes can be lifted incrementally as
+/// concrete corpora surface them. Unresolved slots keep flowing into
+/// the same `UnknownResourceType` diagnostic the pre-Wall-12 path
+/// produced, so nothing silently regresses.
+fn resolve_resource_slot(component: &Component, ty: TypeIdx) -> Option<ResourceSlot<'_>> {
+    let resolved = component.types_by_idx.get(ty.0 as usize)?;
+    match resolved.origin {
+        Origin::Definition(k) => match component.types.get(k as usize)? {
+            TypeDef::Resource(ResourceType::Defined(dr)) => Some(ResourceSlot::Defined(dr)),
+            _ => None,
+        },
+        Origin::Alias(k) => {
+            let alias = component.aliases.get(k as usize)?;
+            let (instance_ord, wanted_name) = match alias {
+                Alias::InstanceExport {
+                    sort: SortTag::Type,
+                    instance,
+                    name,
+                } => (*instance, *name),
+                _ => return None,
+            };
+            let inst_entry = component.instances_by_idx.get(instance_ord as usize)?;
+            let import_ordinal = match inst_entry.origin {
+                Origin::Import(k) => k,
+                // Nested-instance / outer projections not yet wired.
+                _ => return None,
+            };
+            let imp = component.imports.get(import_ordinal as usize)?;
+            let inst_ty_idx = match imp.ty {
+                ExternType::Instance(idx) => idx,
+                _ => return None,
+            };
+            // Instance-type bodies at import sites typically use
+            // Origin::Definition; alias-projected instance types are
+            // rarer but supported by chaining resolve_type_def only
+            // for the Definition shape.
+            let inst_body = match resolve_type_def(component, inst_ty_idx)? {
+                TypeDef::Instance(b) => b,
+                _ => return None,
+            };
+            for decl in inst_body.decls.iter() {
+                match decl {
+                    InstanceTypeDecl::Export { name, ty }
+                        if *name == wanted_name =>
+                    {
+                        match ty {
+                            wasmcm_ir::ComponentTypeExtern::Type(
+                                wasmcm_ir::TypeBound::SubResource,
+                            ) => {
+                                return Some(ResourceSlot::Imported {
+                                    source_import: import_ordinal,
+                                    source_name: wanted_name,
+                                });
+                            }
+                            // `type (eq K)` — an alias to a sibling
+                            // typedef inside the same instance body.
+                            // Not chased at this milestone (would need
+                            // a per-instance-body local type-space
+                            // walk); return None so the runtime
+                            // reports UnknownResourceType until we
+                            // wire it. No concrete corpus hits this.
+                            _ => return None,
+                        }
+                    }
+                    // Inline `Type(TypeDef::Resource(_))` declarations
+                    // are indexed positionally into the instance-body
+                    // type space and don't carry an export name in
+                    // this decl, so they can only be reached via a
+                    // subsequent Export decl with `Type(Eq(...))` —
+                    // covered by the (currently deferred) Eq arm
+                    // above.
+                    _ => {}
+                }
+            }
+            None
+        }
+        Origin::Import(k) => {
+            let imp = component.imports.get(k as usize)?;
+            if let ExternType::Type(wasmcm_ir::TypeBound::SubResource) = imp.ty {
+                // Bare `(import "..." (type (sub resource)))` at the
+                // component level — synthesise a per-import identity
+                // (no name, so re-use the empty string id in a way
+                // that stays stable within the component: use the
+                // import ordinal as the discriminator via
+                // source_name = StringId(u32::MAX) sentinel).
+                //
+                // No concrete corpus we've seen uses this shape yet
+                // (imports typically wrap resources in an interface
+                // instance), but the arm keeps the resolver
+                // symmetric with `Origin::Alias`.
+                return Some(ResourceSlot::Imported {
+                    source_import: k,
+                    source_name: wasmcm_ir::StringId(u32::MAX),
+                });
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Walk `component.types_by_idx` and build the pair of maps that
 /// [`CanonResourceRegistry`] initially wants: one empty [`ResourceTable`]
-/// per component-defined resource type (keyed by [`ResourceId`]), and a
-/// `typeidx-slot -> ResourceId` reverse index.
+/// per resource identity the component names (keyed by [`ResourceId`]),
+/// and a `typeidx-slot -> ResourceId` reverse index.
+///
+/// Wall 12: covers three flavours of resource-naming slot uniformly —
+///
+/// - `Origin::Definition -> TypeDef::Resource(Defined)` (M6 baseline)
+/// - `Origin::Alias -> InstanceExport(instance=<imported>, name)`
+///   projecting a `sub resource` export — the shape wit-bindgen 0.36+
+///   emits when the component uses an imported resource type
+/// - `Origin::Import -> Type(SubResource)` (bare type-import; rarer)
+///
+/// For imported resources the identity is synthesised keyed on
+/// `(source_import, source_name)` so multiple aliases projecting the
+/// same host resource share a single [`ResourceTable`]. Synthetic ids
+/// live in the reserved scope `u32::MAX`; the definer-scope space
+/// starts at 0 and monotonically increases via [`ScopeAllocator`], so
+/// the two never collide in practice.
 ///
 /// Split into a free function so both the initial construction (in
 /// `instantiate_with_ref_imports`, ahead of the core-instance loop that
@@ -288,18 +462,45 @@ fn build_resource_id_index(
 ) -> (BTreeMap<ResourceId, ResourceTable>, BTreeMap<u32, ResourceId>) {
     let mut tables: BTreeMap<ResourceId, ResourceTable> = BTreeMap::new();
     let mut type_idx_to_id: BTreeMap<u32, ResourceId> = BTreeMap::new();
+    // Deduplicate synthetic ids for aliased/imported resources so N
+    // aliases to the same underlying import share a single table.
+    let mut imported_to_id: BTreeMap<(u32, u32), ResourceId> = BTreeMap::new();
+    let mut next_synth_slot: u32 = 0;
     let type_space_len = component.types_by_idx.len();
     for i in 0..type_space_len {
         #[allow(clippy::cast_possible_truncation)]
         let ty_idx = TypeIdx(i as u32);
-        if let Some(TypeDef::Resource(ResourceType::Defined(dr))) = resolve_type_def(component, ty_idx)
-        {
-            #[allow(clippy::cast_possible_truncation)]
-            let key = i as u32;
-            type_idx_to_id.insert(key, dr.id);
-            tables
-                .entry(dr.id)
-                .or_insert_with(|| ResourceTable::new(dr.rep, owner));
+        match resolve_resource_slot(component, ty_idx) {
+            Some(ResourceSlot::Defined(dr)) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let key = i as u32;
+                type_idx_to_id.insert(key, dr.id);
+                tables
+                    .entry(dr.id)
+                    .or_insert_with(|| ResourceTable::new(dr.rep, owner));
+            }
+            Some(ResourceSlot::Imported {
+                source_import,
+                source_name,
+            }) => {
+                #[allow(clippy::cast_possible_truncation)]
+                let key = i as u32;
+                let import_key = (source_import, source_name.0);
+                let id = *imported_to_id.entry(import_key).or_insert_with(|| {
+                    let slot = next_synth_slot;
+                    next_synth_slot = next_synth_slot.saturating_add(1);
+                    ResourceId::new(u32::MAX, slot)
+                });
+                type_idx_to_id.insert(key, id);
+                // Placeholder rep — imported resources are host-side
+                // representations the guest never reads via `resource.
+                // rep`; only `resource.drop` touches the table for
+                // slot bookkeeping, and drop is rep-agnostic.
+                tables
+                    .entry(id)
+                    .or_insert_with(|| ResourceTable::new(wasmcm_ir::CoreValType::I32, owner));
+            }
+            None => {}
         }
     }
     (tables, type_idx_to_id)
@@ -1110,18 +1311,38 @@ impl<E: HostEngine> Runtime<E> {
         let owner = self.mint_instance_owner();
         let (initial_tables, initial_type_idx_to_id) = build_resource_id_index(&component, owner);
         // Refuse wire-level nonsense: every `Canon::Resource*` entry
-        // must name a component-defined resource type this component
-        // knows about. This check used to run alongside the tables'
-        // construction later in the flow; running it here means the
-        // trampolines synthesised by the core-instance loop can trust
-        // that every `Canon::Resource*` ordinal they touch resolves.
+        // must name a resource type this component knows about. This
+        // check used to run alongside the tables' construction later
+        // in the flow; running it here means the trampolines
+        // synthesised by the core-instance loop can trust that every
+        // `Canon::Resource*` ordinal they touch resolves.
+        //
+        // Wall 12: `Canon::ResourceDrop` accepts either a *defined* or
+        // an *imported* resource type — the guest may drop a handle
+        // to any resource it holds, including host-imported ones
+        // (wit-bindgen 0.36+ emits `resource.drop T` on aliased
+        // imports). `Canon::ResourceNew` and `Canon::ResourceRep`
+        // stay tighter: the CM spec restricts them to *defined*
+        // resource types (the guest can only mint / peek reps for
+        // resources it owns the identity of).
         for canon in &component.canon {
-            let target = match canon {
-                Canon::ResourceNew(t) | Canon::ResourceDrop(t) | Canon::ResourceRep(t) => *t,
+            let (target, require_defined) = match canon {
+                Canon::ResourceNew(t) | Canon::ResourceRep(t) => (*t, true),
+                Canon::ResourceDrop(t) => (*t, false),
                 _ => continue,
             };
-            if !initial_type_idx_to_id.contains_key(&target.0) {
+            let known = initial_type_idx_to_id.contains_key(&target.0);
+            if !known {
                 return Err(RuntimeError::UnknownResourceType { type_idx: target });
+            }
+            if require_defined {
+                let is_defined = matches!(
+                    resolve_resource_slot(&component, target),
+                    Some(ResourceSlot::Defined(_))
+                );
+                if !is_defined {
+                    return Err(RuntimeError::UnknownResourceType { type_idx: target });
+                }
             }
         }
         let resources: SharedResourceRegistry =
