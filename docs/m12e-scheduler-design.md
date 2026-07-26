@@ -1,9 +1,11 @@
 # M12e — Waitables + scheduler design
 
 **Status:** design doc for the M12e-beta scheduler landing.
-M12e-**alpha** ships the state-only waitable-set primitives alongside this
-doc — see §5. This doc scopes the scheduler options that beta needs
-to pick between and recommends a direction.
+M12e-**alpha** shipped the state-only waitable-set primitives alongside
+this doc — see §5. **M12e-beta.1** landed the corosensei fiber engine
++ suspend/resume of `waitable-set.wait` + scheduler-aware `poll` drain
++ `opts.callback`-shape on-complete hook + cooperative `sched::yield_now`
+— see §7 for what landed and §8 for the deferred beta.2 slice.
 
 **Prerequisites landed:** M12a error-context (`6269c76`),
 M12b futures tier A (`e0e99b4`), holdout-3 aggregate signatures
@@ -262,16 +264,112 @@ them a corrupted control flow.
 
 ---
 
+## 7. M12e-beta.1 — what landed
+
+Landed on the M12e-beta.1 landing (`crates/wasmcm-runtime/src/scheduler.rs`,
+`crates/wasmcm-runtime/tests/m12e_beta_scheduler.rs`):
+
+- **corosensei 0.2 fiber engine** behind `scheduler-fiber` cargo
+  feature — default-on for the crate itself so `cargo test -p
+  wasmcm-runtime` runs the beta suite, off in every workspace
+  dependent (`default-features = false` at the workspace level) so
+  the `wasmcm-runtime-guest` wasm32 build does not pull the
+  compile-error `Unsupported target` corosensei throws when built
+  for `wasm32-unknown-unknown`.
+- **`AsyncScheduler`** — round-robin ready queue over
+  `Coroutine<TaskResume, TaskYield, ()>` fibers.  Fiber-stack
+  allocation is **per-task, `DefaultStack`** (~1MiB mmap'd on Unix
+  with a guard page).  Pooling is a beta.2 optimisation — the
+  two-task-interleave scale beta.1 targets doesn't warrant it.
+- **`sched::` free functions** — `wait_on_set`, `poll_set`,
+  `signal_set`, `yield_now`, `in_fiber`.  All go through a
+  thread-local `Yielder` pointer so the trampoline layer can call
+  them from arbitrary call depths inside a fiber body.
+- **`waitable-set.wait` trampoline** — when the trampoline runs
+  inside a `AsyncScheduler`-managed fiber (checked via
+  `sched::in_fiber()`), it suspends via `sched::wait_on_set(handle)`
+  and resumes with the ordinal of the fired event.  Outside a fiber
+  it keeps the M12e-alpha refuse-to-degrade trap (with the same
+  scheduler-pointer diagnostic).
+- **`waitable-set.poll` trampoline** — scheduler-aware drain of the
+  per-set event queue when inside a fiber; alpha's unconditional NONE
+  outside.
+- **`RuntimeInstance::waitable_set_wait`** — same in-fiber /
+  out-of-fiber split as the trampoline, so a host that invokes the
+  public API from inside a task body gets the suspend, and one that
+  invokes it from the main thread gets the trap.
+- **`AsyncScheduler::spawn_with_callback`** — the `opts.callback =
+  Some(cb)` shape.  Callback fires on the scheduler thread when the
+  task's fiber returns.
+- **8 integration tests** in `m12e_beta_scheduler.rs` covering
+  cooperative yield interleave, wait+signal interleave, externally-
+  driven wake, FIFO drain across multiple events, `RuntimeInstance`
+  public-API suspend inside a fiber, out-of-fiber refuse regression,
+  on-complete callback (no-suspend + park+resume paths).
+- **`Feature::Async` gating** unchanged from M12c retirement —
+  Async passes at instantiate time regardless of the
+  `scheduler-fiber` feature.  Guests that reach a fiber-only op
+  without a scheduler on the stack get the per-op trap with the
+  scheduler-pointer diagnostic, not a blanket instantiate refuse.
+  Rationale: the M12c relaxation was justified by the per-op
+  diagnostic path, which stays intact when scheduler-fiber is off.
+
+Fiber-stack allocation strategy note: `corosensei::DefaultStack`
+uses `libc::mmap` (Unix) / `VirtualAlloc` (Windows) with a guard
+page.  Default size is architecture-dependent (~1MiB on x86_64/Unix).
+Beta.1 allocates one fresh stack per `spawn` and returns it on
+`Coroutine` drop.  The scheduler's `Drop` uses the corosensei
+`unwind` feature to force-unwind any parked fibers cleanly.
+
+## 8. M12e-beta.2 — deferred
+
+- **Wake-side subscription from FutureTable / StreamTable.**  Beta.1
+  requires host code to explicitly call
+  `AsyncScheduler::signal_set_ready` after resolving a future.  Beta.2
+  wires `FutureTable::write` / `StreamTable::push` / subtask
+  completion to broadcast a wake to every set the waitable is joined
+  into — the piece that closes the "signal → observe" gap without a
+  host thread-local.
+- **`opts.callback` on canon lifts.**  Beta.1's on-complete callback
+  is a `AsyncScheduler`-side hook — a host that spawned a task
+  registers a callback there.  Beta.2 needs the CM `opts.callback =
+  Some(cb)` on a canon lift to hook into that same machinery: the
+  synthesised trampoline captures a `Weak<AsyncScheduler>` and, on
+  task completion, invokes the guest-supplied callback function.
+  Requires a `HostFuncCallbackExt`-style widening or a per-instance
+  scheduler binding — nontrivial IR-shape change so it lives in
+  beta.2.
+- **`task.yield` canon.**  Not yet wired at the wasmparser layer —
+  the `CanonicalFunction::TaskYield` variant does not appear in the
+  0.254 API surface the parser sees, only `ThreadYield` which belongs
+  to the threads feature.  Beta.2 or the wasip3 uplift plumbs it in;
+  beta.1's `sched::yield_now` is Rust-side only.
+- **Task cancellation.**  `sched::cancel(task)` would need
+  `Coroutine::force_unwind` with a cancel-token payload the fiber
+  body can catch — designed but not implemented.
+- **Stack pool.**  Recycle stacks across task lifetimes.  Would drop
+  the per-spawn mmap syscall for high-frequency task workloads.
+- **Cross-thread scheduler.**  Beta.1's yielder pointer is per-thread;
+  a multi-threaded scheduler needs work-stealing + per-thread yielder
+  cells, and the `TaskEntry` `!Send` assumption would need to relax.
+- **Endive verification.**  Endive drives the wasm32
+  `wasmcm_runtime_guest` blob, which cannot pull the fiber engine
+  (corosensei is native-only).  The Endive `AdapterWasmCmProbeTest`
+  therefore keeps the same trap behaviour it did in alpha; beta
+  doesn't move the Endive gap.
+
 ## Appendix — mapping to the scoping doc
 
-| Scoping doc feature (§M12e) | Alpha status | Beta status |
-|---|---|---|
-| `waitable-set.new` | Executable | Unchanged |
-| `waitable-set.wait` | Traps with beta pointer | Suspend into scheduler |
-| `waitable-set.poll` | Returns NONE(0) always in alpha (no wakers yet) | Returns Ready event when a joined waitable fires |
-| `waitable-set.drop` | Executable (traps on non-empty) | Unchanged |
-| `waitable.join` | Executable (state-only push) | Also plumbs wake-side subscription |
-| Real subtask concurrency | Refused (no scheduler) | Landed via fiber engine |
-| `opts.callback = Some(_)` on lifts | Refused | Relaxed (callback is the re-enter point) |
-| Fiber engine choice | N/A | corosensei behind `scheduler-fiber` feature |
-| runtime-guest wasm32 async | Refused | Refused (option-A fallback deferred to M13) |
+| Scoping doc feature (§M12e) | Alpha status | Beta.1 status | Beta.2 status |
+|---|---|---|---|
+| `waitable-set.new` | Executable | Unchanged | Unchanged |
+| `waitable-set.wait` | Traps with beta pointer | Suspend into scheduler (in-fiber) / trap (out-of-fiber) | Unchanged |
+| `waitable-set.poll` | Returns NONE(0) always | Drains scheduler event queue in-fiber; NONE out-of-fiber | Also polls the state-table's own wake-side subscription |
+| `waitable-set.drop` | Executable (traps on non-empty) | Unchanged | Detach + drop option |
+| `waitable.join` | Executable (state-only push) | Unchanged (state-only push) | Also plumbs wake-side subscription into FutureTable/StreamTable |
+| Real subtask concurrency | Refused (no scheduler) | Landed via fiber engine (opaque tasks) | Native `Subtask` type on scheduler |
+| `opts.callback = Some(_)` on lifts | Refused | Rust-side `spawn_with_callback` shape | Wired through canon-lift trampoline |
+| Fiber engine choice | N/A | corosensei 0.2 behind `scheduler-fiber` feature | Unchanged |
+| runtime-guest wasm32 async | Refused | Refused (option-A fallback deferred to M13) | Same |
+| `task.yield` canon | Not surfaced by parser | `sched::yield_now` Rust-side only | Parser hookup + trampoline |
+| Task cancellation | N/A | N/A | Fiber force-unwind + cancel-token |

@@ -29,6 +29,26 @@ spin = { workspace = true }
 # workspace dep) because the wiring is internal to the runtime — no
 # other crate needs to name `wasmcm-adapter-gen` yet.
 wasmcm-adapter-gen = { path = "../wasmcm-adapter-gen", version = "0.0.1" }
+# M12e-beta.1: native fiber engine for the `waitable-set.wait` /
+# opts.callback / task.yield scheduler.  Gated on `scheduler-fiber`
+# so `wasm32-unknown-unknown` runtime-guest builds — which have no
+# native stack-switch primitive to call into — keep the alpha
+# trapping `waitable-set.wait` behaviour without pulling the crate
+# into their build graph.  Design rationale in
+# `docs/m12e-scheduler-design.md` §3 (Option A).
+corosensei = { version = "0.2", default-features = false, features = ["default-stack"], optional = true }
+
+[features]
+# M12e-beta.1: opt-in fiber-backed scheduler. Off by default so a
+# vanilla `cargo build -p wasmcm-runtime` on `wasm32-unknown-unknown`
+# (runtime-guest) does not try to pull corosensei — the crate has no
+# wasm32-unknown-unknown backend.  Native embedders enable this via
+# `--features scheduler-fiber`.  When the feature is off, the
+# waitable-set.wait / opts.callback / task.yield primitives keep the
+# M12e-alpha trapping behaviour with a diagnostic pointing at the
+# feature flag.
+default = ["scheduler-fiber"]
+scheduler-fiber = ["dep:corosensei"]
 
 [dev-dependencies]
 # Needed only by the M3 exit-criterion integration test — the runtime

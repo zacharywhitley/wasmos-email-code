@@ -16,6 +16,13 @@ wasmcm-canonical = { workspace = true }
 wasmcm-ir        = { workspace = true }
 wasmcm-parser    = { workspace = true }
 wasmcm-validator = { workspace = true }
+# wasmcm-runtime default-features stay OFF here (they're off at the
+# workspace level too — see the note in the root Cargo.toml).  The
+# runtime crate's default set enables `scheduler-fiber` (corosensei)
+# which has no `wasm32-unknown-unknown` backend.  See
+# `docs/m12e-scheduler-design.md` §3 Option A — runtime-guest keeps
+# the M12e-alpha trapping waitable-set.wait behaviour; the fiber
+# engine is a native-embedder-only capability.
 wasmcm-runtime   = { workspace = true }
 wasmcm-resources = { workspace = true }
 # Per-instance introspection exports (`wasmcm_instance_introspect` /

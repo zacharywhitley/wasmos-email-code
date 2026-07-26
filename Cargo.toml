@@ -53,7 +53,15 @@ wasmcm-linker    = { path = "crates/wasmcm-linker",    version = "0.0.1" }
 wasmcm-canonical = { path = "crates/wasmcm-canonical", version = "0.0.1" }
 wasmcm-adapter-gen = { path = "crates/wasmcm-adapter-gen", version = "0.0.1" }
 wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
-wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1" }
+# `default-features = false` at the workspace level so the M12e-beta.1
+# `scheduler-fiber` default does NOT flow to every workspace dependent
+# — corosensei has no `wasm32-unknown-unknown` backend, and Cargo's
+# workspace-wide feature unification would otherwise pull the fiber
+# code into every wasm32 build target.  Native embedders that want
+# the fiber engine opt in per-crate; direct `cargo test -p
+# wasmcm-runtime` still uses the crate's own defaults (which include
+# `scheduler-fiber`), so the beta.1 integration tests run.
+wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1", default-features = false }
 wasmcm-host-api  = { path = "crates/wasmcm-host-api",  version = "0.0.1" }
 wasmcm-tools-core = { path = "crates/wasmcm-tools-core", version = "0.0.1" }
 

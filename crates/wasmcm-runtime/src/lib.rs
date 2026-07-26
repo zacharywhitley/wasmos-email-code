@@ -66,6 +66,15 @@ use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
 mod marshal;
 mod plan;
+// M12e-beta.1: corosensei-backed cooperative scheduler.  Feature-gated
+// so `wasm32-unknown-unknown` runtime-guest builds (which have no
+// native stack-switch primitive) don't try to pull the crate in. See
+// `docs/m12e-scheduler-design.md` §3 Option A.
+#[cfg(feature = "scheduler-fiber")]
+pub mod scheduler;
+
+#[cfg(feature = "scheduler-fiber")]
+pub use scheduler::{sched, AsyncScheduler, SchedulerError, TaskId, TaskOutcome};
 
 /// Failure enum for the runtime.
 ///
@@ -1068,6 +1077,20 @@ impl<E: HostEngine> Runtime<E> {
                 return Err(RuntimeError::Unsupported(feature_label(feature).into()));
             }
         }
+        // M12e-beta.1: when the `scheduler-fiber` feature is OFF the
+        // per-op trampolines for waitable-set.wait / task.cancel /
+        // subtask.{cancel,drop} still trap at invocation time (no
+        // scheduler is on the stack to consult), so a component that
+        // reaches them gets the same clean-refuse UX at first-touch as
+        // in M12e-alpha.  We do NOT flip the eager `Feature::Async`
+        // refuse back on because doing so would silently regress
+        // async-flavoured components that never reach a suspend point
+        // (e.g. an `async` lift whose body only touches `task.return`
+        // — M12c's tests exercise exactly that shape).  Instead the
+        // refuse-set stays narrow and the individual op traps carry
+        // the diagnostic-rich pointer at `scheduler-fiber` when it's
+        // off. See `docs/m12e-scheduler-design.md` §4-6 for the
+        // async-feature-gate discussion.
 
         let mut modules: Vec<ModuleHandle> = Vec::with_capacity(component.core_modules.len());
         for m in &component.core_modules {
@@ -3976,9 +3999,16 @@ impl<E: HostEngine> Runtime<E> {
     }
 
     /// `canon waitable-set.poll $mem` — `[set:i32, addr:i32] -> [i32]`.
-    /// Alpha: always returns [`waitable_event::NONE`] because no
-    /// wake-side is wired. A well-behaved guest treats this as
-    /// "nothing ready, try again later".
+    ///
+    /// M12e-beta.1: if the current thread is inside a fiber managed by
+    /// the [`crate::scheduler::AsyncScheduler`], drain the scheduler's
+    /// per-set event queue instead of the alpha-shape unconditional
+    /// NONE. That drains events enqueued by
+    /// [`crate::AsyncScheduler::signal_set_ready`] (used by host code
+    /// to model a future / stream / subtask completion). Outside a
+    /// fiber the trampoline keeps the alpha behaviour: the set's own
+    /// [`WaitableSetTable::poll`] returns None because no wake-side
+    /// is wired into the table itself.
     fn synthesize_waitable_set_poll_trampoline(
         &mut self,
         resources: &SharedResourceRegistry,
@@ -3992,25 +4022,34 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (set, _addr) = read_waitable_set_mem_args(args)
                     .map_err(wasmcm_host_api::Error::Invalid)?;
-                let reg = registry.lock();
-                match reg.waitable_sets.poll(set) {
-                    Ok(None) => Ok(alloc::vec![Value::I32(waitable_event::NONE)]),
-                    Ok(Some((_ord, _payload))) => {
-                        // Alpha never hits this arm — reserved for beta.
-                        Err(wasmcm_host_api::Error::Trap(
-                            wasmcm_host_api::TrapCode::Other(
-                                "canon waitable-set.poll trampoline: alpha unexpectedly \
-                                 returned a Ready event; beta scheduler is not landed"
-                                    .into(),
-                            ),
+                // Validate the set handle first via the state table.
+                {
+                    let reg = registry.lock();
+                    reg.waitable_sets.poll(set).map_err(|e| {
+                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                            alloc::format!("canon waitable-set.poll trampoline: {e}"),
                         ))
-                    }
-                    Err(e) => Err(wasmcm_host_api::Error::Trap(
-                        wasmcm_host_api::TrapCode::Other(alloc::format!(
-                            "canon waitable-set.poll trampoline: {e}"
-                        )),
-                    )),
+                    })?;
                 }
+                // Scheduler-aware drain when inside a fiber.
+                #[cfg(feature = "scheduler-fiber")]
+                if crate::scheduler::sched::in_fiber() {
+                    match crate::scheduler::sched::poll_set(set) {
+                        Ok(Some((ordinal, _payload))) => {
+                            #[allow(clippy::cast_possible_wrap)]
+                            return Ok(alloc::vec![Value::I32(ordinal as i32)]);
+                        }
+                        Ok(None) => return Ok(alloc::vec![Value::I32(waitable_event::NONE)]),
+                        Err(e) => {
+                            return Err(wasmcm_host_api::Error::Trap(
+                                wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                    "canon waitable-set.poll trampoline (scheduler): {e}"
+                                )),
+                            ))
+                        }
+                    }
+                }
+                Ok(alloc::vec![Value::I32(waitable_event::NONE)])
             },
         );
         self.engine
@@ -4019,8 +4058,15 @@ impl<E: HostEngine> Runtime<E> {
     }
 
     /// `canon waitable-set.wait $mem` — `[set:i32, addr:i32] -> [i32]`.
-    /// Alpha: always traps. See [`WaitableSetError::WaitRequiresScheduler`]
-    /// for the M12e-beta pointer.
+    ///
+    /// M12e-beta.1: when the trampoline runs inside a
+    /// [`crate::scheduler::AsyncScheduler`]-managed fiber, the wait
+    /// suspends the fiber into the scheduler's park queue for `set`
+    /// and resumes with the ordinal of the event that fired. Outside
+    /// a fiber the trampoline keeps the M12e-alpha trap with the
+    /// scheduler-pointer diagnostic — the alpha refuse-to-degrade
+    /// contract still holds for guests that reach `wait` without a
+    /// scheduler on the stack.
     fn synthesize_waitable_set_wait_trampoline(
         &mut self,
         resources: &SharedResourceRegistry,
@@ -4034,18 +4080,43 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (set, _addr) = read_waitable_set_mem_args(args)
                     .map_err(wasmcm_host_api::Error::Invalid)?;
-                let reg = registry.lock();
-                // Validate the set handle first so a wait on a stale
-                // handle surfaces as StaleHandle rather than the
-                // generic WaitRequiresScheduler message.
-                let _ = reg.waitable_sets.wait(set).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::format!("canon waitable-set.wait trampoline: {e}"),
-                    ))
-                })?;
-                // Unreachable — `wait` always errors in alpha.
-                #[allow(unreachable_code)]
-                Ok(alloc::vec![Value::I32(waitable_event::NONE)])
+                // Validate the set handle exists before consulting
+                // the scheduler — a stale-handle wait surfaces the
+                // same crisp diagnostic as it did in alpha.
+                {
+                    let reg = registry.lock();
+                    if !reg.waitable_sets.is_live(set) {
+                        return Err(wasmcm_host_api::Error::Trap(
+                            wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                "canon waitable-set.wait trampoline: \
+                                 waitable-set handle 0x{set:x} refers to a released slot"
+                            )),
+                        ));
+                    }
+                }
+                // Beta.1: scheduler-aware suspend when inside a fiber.
+                #[cfg(feature = "scheduler-fiber")]
+                if crate::scheduler::sched::in_fiber() {
+                    return match crate::scheduler::sched::wait_on_set(set) {
+                        Ok((ordinal, _payload)) => {
+                            #[allow(clippy::cast_possible_wrap)]
+                            Ok(alloc::vec![Value::I32(ordinal as i32)])
+                        }
+                        Err(e) => Err(wasmcm_host_api::Error::Trap(
+                            wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                "canon waitable-set.wait trampoline (scheduler): {e}"
+                            )),
+                        )),
+                    };
+                }
+                // No scheduler on the stack — trap with the alpha
+                // diagnostic that points at the beta feature flag.
+                Err(wasmcm_host_api::Error::Trap(
+                    wasmcm_host_api::TrapCode::Other(alloc::format!(
+                        "canon waitable-set.wait trampoline: {}",
+                        WaitableSetError::WaitRequiresScheduler,
+                    )),
+                ))
             },
         );
         self.engine
@@ -6816,7 +6887,12 @@ impl WaitableSetTable {
         Ok(None)
     }
 
-    /// Wait for a Ready waitable. Alpha traps unconditionally.
+    /// Wait for a Ready waitable. Alpha-shape entry point kept for
+    /// the internal cfg-test unit tests that still assert the
+    /// state-table's stand-alone refuse behaviour. The public
+    /// [`RuntimeInstance::waitable_set_wait`] surface bypasses this
+    /// method in M12e-beta.1 so it can consult the scheduler.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn wait(&self, set_handle: u32) -> Result<(u32, u32), WaitableSetError> {
         self.slots
             .get(set_handle as usize)
@@ -6849,6 +6925,17 @@ impl WaitableSetTable {
     #[must_use]
     pub fn live_count(&self) -> usize {
         self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Whether a given handle names a live slot. Used by
+    /// M12e-beta.1's scheduler-aware `waitable-set.wait` trampoline
+    /// to short-circuit a stale-handle wait with a crisp diagnostic
+    /// before consulting the fiber scheduler.
+    #[must_use]
+    pub(crate) fn is_live(&self, set_handle: u32) -> bool {
+        self.slots
+            .get(set_handle as usize)
+            .is_some_and(Option::is_some)
     }
 
     /// Number of waitables currently joined to `set_handle`. Used
@@ -8277,20 +8364,47 @@ impl RuntimeInstance {
             .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_poll: {e}")))
     }
 
-    /// Blocking wait. Alpha traps with the M12e-beta scheduler
-    /// pointer (see [`WaitableSetError::WaitRequiresScheduler`]).
+    /// Blocking wait.
+    ///
+    /// - **M12e-beta.1 in-fiber**: when called from inside a fiber
+    ///   managed by [`crate::scheduler::AsyncScheduler`] this
+    ///   suspends the fiber into the scheduler's park queue for
+    ///   `set` and resumes with the `(ordinal, payload)` of the
+    ///   event that fired.
+    /// - **Out-of-fiber**: traps with
+    ///   [`WaitableSetError::WaitRequiresScheduler`] — the alpha
+    ///   refuse-to-degrade contract for guests that reach `wait`
+    ///   without a scheduler on the stack.
     ///
     /// # Errors
-    /// - Alpha: always `Unsupported(WaitRequiresScheduler)` for a
-    ///   live set; `Unsupported(StaleHandle)` for a released one.
+    /// - `Unsupported(StaleHandle)` for a released set handle.
+    /// - `Unsupported(WaitRequiresScheduler)` when no scheduler is
+    ///   on the stack.
     pub fn waitable_set_wait(
         &self,
         set: WaitableSetHandle,
     ) -> Result<(u32, u32), RuntimeError> {
-        let reg = self.resources.lock();
-        reg.waitable_sets
-            .wait(set.as_u32())
-            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_wait: {e}")))
+        // Handle validation first so a stale handle surfaces its own
+        // crisp diagnostic regardless of scheduler context.
+        {
+            let reg = self.resources.lock();
+            if !reg.waitable_sets.is_live(set.as_u32()) {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "waitable_set_wait: {}",
+                    WaitableSetError::StaleHandle { raw: set.as_u32() }
+                )));
+            }
+        }
+        #[cfg(feature = "scheduler-fiber")]
+        if crate::scheduler::sched::in_fiber() {
+            return crate::scheduler::sched::wait_on_set(set.as_u32()).map_err(|e| {
+                RuntimeError::Unsupported(alloc::format!("waitable_set_wait: {e}"))
+            });
+        }
+        Err(RuntimeError::Unsupported(alloc::format!(
+            "waitable_set_wait: {}",
+            WaitableSetError::WaitRequiresScheduler
+        )))
     }
 
     /// Drop a waitable set. Alpha refuses non-empty sets.
