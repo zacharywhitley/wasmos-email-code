@@ -272,8 +272,14 @@ interface system {
 
     /// One directed edge in the arbitrary system graph. Mirrors
     /// `wasmos-graph::SystemEdge`.
+    ///
+    /// Field-name note: the source-node field is spelled `%from` because
+    /// `from` is a reserved WIT keyword. The `%`-prefix is the standard
+    /// WIT escape; the interface-level identifier remains `from` (that
+    /// is the name operator tooling reads, and it matches the Rust
+    /// `SystemEdge.from` field in `wasmos-graph`).
     record graph-edge {
-        from: node-id,
+        %from: node-id,
         to: node-id,
         kind: graph-edge-kind,
         label: string,
