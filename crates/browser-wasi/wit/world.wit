@@ -113,6 +113,18 @@ world browser-wasi {
     export wasi:cli/stdin@0.2.3;
     export wasi:cli/stdout@0.2.3;
     export wasi:cli/stderr@0.2.3;
+    // wasi:cli/terminal-* — Phase 4.0 Slice A. Browsers have no TTY,
+    // so every `get-terminal-*` returns `option::none`. The resource
+    // types `terminal-input` / `terminal-output` are declared for
+    // type-checking; no handle is ever constructed. Exports exist so
+    // wasi-libc's `command` world links against the bridge (the
+    // terminal-* imports are unconditional in the command world's
+    // manifest).
+    export wasi:cli/terminal-input@0.2.3;
+    export wasi:cli/terminal-output@0.2.3;
+    export wasi:cli/terminal-stdin@0.2.3;
+    export wasi:cli/terminal-stdout@0.2.3;
+    export wasi:cli/terminal-stderr@0.2.3;
 
     // wasi:http — Phase 2. Client-side only. `types` carries every
     // resource the guest touches (fields, outgoing-request,

@@ -169,6 +169,21 @@ mod component {
     use exports::wasi::cli::stderr::{Guest as StderrGuest, OutputStream as CliStderrStream};
     use exports::wasi::cli::stdin::{Guest as StdinGuest, InputStream as CliStdinStream};
     use exports::wasi::cli::stdout::{Guest as StdoutGuest, OutputStream as CliStdoutStream};
+    use exports::wasi::cli::terminal_input::{
+        Guest as TerminalInputGuest, GuestTerminalInput,
+    };
+    use exports::wasi::cli::terminal_output::{
+        Guest as TerminalOutputGuest, GuestTerminalOutput,
+    };
+    use exports::wasi::cli::terminal_stderr::{
+        Guest as TerminalStderrGuest, TerminalOutput as CliTerminalStderr,
+    };
+    use exports::wasi::cli::terminal_stdin::{
+        Guest as TerminalStdinGuest, TerminalInput as CliTerminalStdin,
+    };
+    use exports::wasi::cli::terminal_stdout::{
+        Guest as TerminalStdoutGuest, TerminalOutput as CliTerminalStdout,
+    };
     use exports::wasi::clocks::monotonic_clock::{
         Guest as MonotonicGuest, Pollable as MonotonicPollable,
     };
@@ -908,6 +923,67 @@ mod component {
     impl StderrGuest for Component {
         fn get_stderr() -> CliStderrStream {
             CliStderrStream::new(OutputStream::stderr())
+        }
+    }
+
+    // =====================================================================
+    // wasi:cli/terminal-* — Phase 4.0 Slice A. Stub-only.
+    //
+    // Browsers have no TTY. The five terminal-* interfaces exist in the
+    // spec so that a `wasi:cli/command` guest can query "am I attached
+    // to a terminal?" and adapt (colored output, ANSI escape codes,
+    // prompting). On the web the answer is uniformly "no" — every
+    // `get-terminal-*` returns `option::none`, and the two resource
+    // types (`terminal-input`, `terminal-output`) are never
+    // constructed on the wire. The unreachable `GuestTerminal*` impls
+    // are only there because wit-bindgen's `export!` macro requires an
+    // impl for every declared resource; each method body traps with a
+    // structured message so any future host that somehow synthesises
+    // a handle is flagged loudly instead of silently doing something
+    // wrong.
+    //
+    // Why stub-export instead of omit: wasi-libc's `command` world
+    // imports the terminal-* interfaces unconditionally, so a guest
+    // built with the default rustc + wasi-libc toolchain fails to link
+    // against browser-wasi without these stubs. Matches how wasmtime
+    // and jco (with `--stub`) handle the same interfaces for headless
+    // hosts. See docs/phase-4-scoping.md §2.1 Slice A for the full
+    // rationale.
+    // =====================================================================
+
+    pub(super) struct TerminalInputStub;
+
+    impl GuestTerminalInput for TerminalInputStub {}
+
+    pub(super) struct TerminalOutputStub;
+
+    impl GuestTerminalOutput for TerminalOutputStub {}
+
+    impl TerminalInputGuest for Component {
+        type TerminalInput = TerminalInputStub;
+    }
+
+    impl TerminalOutputGuest for Component {
+        type TerminalOutput = TerminalOutputStub;
+    }
+
+    impl TerminalStdinGuest for Component {
+        fn get_terminal_stdin() -> Option<CliTerminalStdin> {
+            // Browsers have no TTY on stdin — return None per the spec,
+            // just like a headless CI runner or a piped-in shell process.
+            None
+        }
+    }
+
+    impl TerminalStdoutGuest for Component {
+        fn get_terminal_stdout() -> Option<CliTerminalStdout> {
+            None
+        }
+    }
+
+    impl TerminalStderrGuest for Component {
+        fn get_terminal_stderr() -> Option<CliTerminalStderr> {
+            None
         }
     }
 
