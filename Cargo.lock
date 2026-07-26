@@ -1202,98 +1202,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "guest-demo"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-actor"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-admission"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-compose-consumer"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-compose-dynlink"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-loader"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-loader-browser"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-nested"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-nested-browser-hello"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
 name = "guest-demo-nested-cm"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-nested-cm-u32"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-portable"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-demo-portable-run"
-version = "0.1.0"
-dependencies = [
- "wit-bindgen-rt",
-]
-
-[[package]]
-name = "guest-nested-endpoint-provider"
 version = "0.1.0"
 dependencies = [
  "wit-bindgen-rt",
@@ -3169,6 +3078,85 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-bootstrap-log"
+version = "0.1.0"
+
+[[package]]
+name = "wasmos-capability"
+version = "0.1.0"
+
+[[package]]
+name = "wasmos-cm-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-girder-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-graph"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+ "wasmos-machine",
+]
+
+[[package]]
+name = "wasmos-handoff"
+version = "0.1.0"
+dependencies = [
+ "wasmos-bootstrap-log",
+ "wasmos-capability",
+ "wasmos-machine",
+]
+
+[[package]]
+name = "wasmos-http-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-init"
+version = "0.1.0"
+dependencies = [
+ "wasmos-bootstrap-log",
+ "wasmos-capability",
+ "wasmos-machine",
+]
+
+[[package]]
+name = "wasmos-inspect"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+ "wasmos-graph",
+ "wasmos-handoff",
+ "wasmos-machine",
+]
+
+[[package]]
+name = "wasmos-machine"
+version = "0.1.0"
+dependencies = [
+ "wasmos-bootstrap-log",
+]
+
+[[package]]
+name = "wasmos-observability-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+]
+
+[[package]]
 name = "wasmos-resolver"
 version = "0.1.0"
 dependencies = [
@@ -3201,6 +3189,36 @@ dependencies = [
  "wasmtime 47.0.2",
  "wasmtime-wasi",
  "wat",
+]
+
+[[package]]
+name = "wasmos-runtime-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-bootstrap-log",
+ "wasmos-machine",
+ "wasmtime 47.0.2",
+]
+
+[[package]]
+name = "wasmos-security"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-tvm-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-wasi-provider"
+version = "0.1.0"
+dependencies = [
+ "wasmos-capability",
 ]
 
 [[package]]
