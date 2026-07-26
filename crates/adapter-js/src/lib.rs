@@ -39,19 +39,42 @@
 // The bytes are the byte-for-byte contents of `provider-manifest.json`
 // at the crate root, which is the human-editable ground truth mirrored
 // in Cargo.toml's `[package.metadata.wasmos-provider-manifest]` block.
+//
+// Gated on `target_family = "wasm"` because `link_section` on macOS /
+// ELF hosts wants a segment,section pair; the custom-section semantics
+// only apply on the wasm target. Mirrors the gate in adapter-wasm-cm so
+// `cargo build --workspace` succeeds on native hosts.
+#[cfg(target_family = "wasm")]
 #[used]
 #[unsafe(link_section = "wasmos-provider-manifest")]
 static PROVIDER_MANIFEST: [u8; include_bytes!("../provider-manifest.json").len()] =
     *include_bytes!("../provider-manifest.json");
 
+// Everything below only exists on the wasm target — the crate is a
+// cdylib whose sole output is the wasm32 component. On native hosts
+// (macOS / Linux workspace builds), leaving the crate empty avoids the
+// cdylib link step trying to resolve wasm-only imports like
+// `host:js/*`. Mirrors the gate in adapter-wasm-cm.
+#[cfg(target_family = "wasm")]
+mod component {
+
 #[allow(warnings)]
-mod bindings;
+mod bindings {
+    // include! is relative to this source file (lib.rs), so it picks up
+    // src/bindings.rs even though we're nested inside `mod component`.
+    // Using a `#[path]` attribute here trips on the fact that
+    // `src/component/` isn't a real directory on disk.
+    include!("bindings.rs");
+}
 
 use bindings::exports::wasmos::runtime::component_model::{
     self as export_component_model, Guest as ComponentModelGuest, GuestComponent, GuestInstance,
 };
 use bindings::exports::wasmos::runtime::core::{
     self as export_core, Guest as CoreGuest, GuestCoreInstance, GuestModule, GuestRuntime,
+};
+use bindings::exports::wasmos::runtime::http::{
+    Guest as HttpGuest, Request as HttpRequest, Response as HttpResponse,
 };
 use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
@@ -456,4 +479,20 @@ impl TimersGuest for Component {
     }
 }
 
+// wasmos:runtime/http stub. adapter-js's world imports host:js/http (a
+// buffered fetch primitive backed by the browser Fetch API); a real
+// impl translates through it, mirroring adapter-wasm-cm's Layer-2
+// pattern over `wasmos:host/http`. Until that lands, honestly return
+// `unsupported` so callers fall back per ADR-0003.
+impl HttpGuest for Component {
+    fn fetch(_req: HttpRequest) -> Result<HttpResponse, Error> {
+        Err(Error {
+            category: ErrorCategory::Unsupported,
+            message: "wasmos:runtime/http: adapter-js stub — needs host:js/http bridge".into(),
+        })
+    }
+}
+
 bindings::export!(Component with_types_in bindings);
+
+} // mod component
