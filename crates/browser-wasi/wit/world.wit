@@ -104,6 +104,14 @@ world browser-wasi {
     export wasi:io/streams@0.2.3;
 
     export wasi:random/random@0.2.3;
+    // wasi:random/insecure + insecure-seed — Phase 4.0 Slice B. Bounced
+    // through browser:crypto/random's `get-insecure-*` shortcuts. Wide
+    // guest impact (HashMap DoS resistance, splitmix seeding, non-crypto
+    // RNGs, splitmix seeding for tokio's fastrand, etc.) and zero
+    // browser-wit growth — the primitives already exist per the
+    // browser:crypto docstring.
+    export wasi:random/insecure@0.2.3;
+    export wasi:random/insecure-seed@0.2.3;
 
     export wasi:clocks/monotonic-clock@0.2.3;
     export wasi:clocks/wall-clock@0.2.3;

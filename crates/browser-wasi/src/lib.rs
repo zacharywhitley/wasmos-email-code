@@ -222,6 +222,8 @@ mod component {
         ResponseOutparam as ResponseOutparamHandle, Scheme as HttpScheme, StatusCode,
         Trailers as TrailersHandle,
     };
+    use exports::wasi::random::insecure::Guest as InsecureRandomGuest;
+    use exports::wasi::random::insecure_seed::Guest as InsecureSeedGuest;
     use exports::wasi::random::random::Guest as RandomGuest;
 
     // -- top-level component struct ---------------------------------------
@@ -770,6 +772,48 @@ mod component {
         fn get_random_u64() -> u64 {
             // browser:crypto ships a native u64 convenience — take it.
             browser_random::get_random_u64()
+        }
+    }
+
+    // =====================================================================
+    // wasi:random/insecure + wasi:random/insecure-seed — Phase 4.0
+    // Slice B. Bounced through browser:crypto/random's `get-insecure-*`
+    // shortcuts. The browser primitive aliases them to
+    // `crypto.getRandomValues` per its docstring — the web platform has
+    // no separate insecure entropy source. The wasi split exists to
+    // mirror the POSIX-shaped "cheap non-secure noise" role guests
+    // reach for (HashMap DoS resistance, splitmix seeding, xoshiro
+    // seeds), and the browser host makes it a free-of-charge alias.
+    //
+    // Sizing: `get-insecure-random-bytes` takes u64 on the wasi side
+    // and u32 on the browser side (with a 65_536-byte per-call cap).
+    // Loop the browser call to satisfy larger requests — matches the
+    // secure `get-random-bytes` chunking above.
+    // =====================================================================
+
+    impl InsecureRandomGuest for Component {
+        fn get_insecure_random_bytes(len: u64) -> Vec<u8> {
+            let mut remaining = len;
+            let mut out: Vec<u8> = Vec::with_capacity(len.min(usize::MAX as u64) as usize);
+            while remaining > 0 {
+                let chunk = remaining.min(RANDOM_MAX_CHUNK as u64) as u32;
+                let mut bytes = browser_random::get_insecure_random_bytes(chunk);
+                out.append(&mut bytes);
+                remaining -= chunk as u64;
+            }
+            out
+        }
+
+        fn get_insecure_random_u64() -> u64 {
+            browser_random::get_insecure_random_u64()
+        }
+    }
+
+    impl InsecureSeedGuest for Component {
+        fn insecure_seed() -> (u64, u64) {
+            // browser:crypto returns a `tuple<u64, u64>` shape identical
+            // to wasi's — direct forward, no lift/lower.
+            browser_random::get_insecure_seed()
         }
     }
 
