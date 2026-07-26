@@ -1,0 +1,19 @@
+[package]
+name = "wasmos-observability-provider"
+version = "0.1.0"
+edition = "2021"
+description = "Task 77 (ADR-0006 §'Missing services' -> observability). Constructs wasmos-capability::Provider values for the `observability.metrics`, `observability.tracing`, and `observability.logs` capabilities. Three concrete providers ship: OTLP (HostInterface), Prometheus scrape endpoint (HostNative), and a stderr-fallback logger (WasmosService). Pure factory functions — the resolver picks between them via its normal capability-selection machinery."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../wasmos-capability" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose deliberately uses WasmOS / OpenTelemetry / Prometheus /
+# OTLP as brand nouns rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
