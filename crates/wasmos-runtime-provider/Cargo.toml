@@ -1,0 +1,60 @@
+[package]
+name = "wasmos-runtime-provider"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 11 of the wasmos-init bootstrap subsystem (ADR-0006 §4-§5, §31). RuntimeProvider abstraction for the two runtime modes named in the design: adopt mode (browser, workerd — the embedder takes whatever wasm runtime is already present) and provision mode (wasmtime — the embedder can build a wasmtime::Config, instantiate wasmtime::Engine, and hand it back). Reference implementations for both modes ship in-crate."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+# Phase 11 authorizes wasmtime as the initial provision-mode implementation
+# (ADR-0006 §Rationale, ADR-011 native-CM pass-through). Feature-gated so
+# core-Wasm / wasm32 / minimal host builds do NOT pull the wasmtime crate.
+# When on, `WasmtimeRuntimeProvider` and the `wasmtime` re-export are
+# available and `RuntimeHandle::Wasmtime` carries a real `wasmtime::Engine`.
+wasmtime = ["dep:wasmtime"]
+
+[dependencies]
+wasmos-machine = { path = "../wasmos-machine" }
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+
+[dependencies.wasmtime]
+version = "47.0.2"
+optional = true
+default-features = false
+# `cranelift` covers the JIT path we exercise from `provision`.
+# `runtime` gates the runtime bits themselves.
+# `component-model` is what makes this provider a real answer to
+# ADR-0006's central `component-model` capability question — without it,
+# `Config::wasm_component_model(true)` is a no-op.
+# `gc` unlocks `Config::wasm_reference_types` and `wasm_exceptions`
+# (both `#[cfg(feature = "gc")]` in wasmtime 47's `src/config.rs`).
+# `gc-drc` is one of wasmtime 47's collectors — required whenever `gc`
+# is on, otherwise `Engine::new` fails with "cannot create an engine
+# with GC support when none of the collectors are available". Matches
+# what `~/git/wasm-cm` uses.
+# `threads` unlocks `Config::wasm_threads` (`#[cfg(feature = "threads")]`).
+# Without those, the provider would silently skip any request for
+# `WasmFeature::{ReferenceTypes,Exceptions,Threads}` — the map in
+# `WasmtimeRuntimeProvider::build_config` names every arm the trait
+# supports, so the feature set must be a superset of what that map calls.
+# Kept minimal on purpose: `component-model-bytes`, wasi, cache, etc.
+# stay off — this crate is the pre-boot provisioner, not the runtime.
+features = ["cranelift", "runtime", "component-model", "gc", "gc-drc", "threads"]
+
+[dev-dependencies]
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+# `provision` takes `&self` + `&RuntimeRequirements` and returns an
+# owned handle — callers frequently pass a freshly-built requirements
+# value by reference, and clippy's "needless_pass_by_value" would fire
+# on the mock impl if we ever inline requirements construction. Aligns
+# with wasmos-init.
+needless_pass_by_value = "allow"
