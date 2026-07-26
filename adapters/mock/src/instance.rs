@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackExt};
+use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
 use wasmcm_host_api::handle::{FuncHandle, GlobalHandle, MemoryHandle, TableHandle};
 use wasmcm_host_api::value::{FuncType, ImportKey};
 
@@ -71,6 +71,23 @@ pub enum FuncEntry {
         /// dispatch time.
         callback: HostFuncCallbackExt,
     },
+    /// A callback-backed func synthesized via
+    /// [`wasmcm_host_api::engine::HostEngine::create_host_func_async`]
+    /// — the async cousin of [`Self::HostCallbackExt`]. The engine-
+    /// side dispatch is identical (hand `&dyn HostEngine` + args to
+    /// the closure) but the closure body is contractually the
+    /// trampoline that runs the underlying async host dispatch AND
+    /// fires an `opts.callback` [`FuncHandle`] via `engine.call`
+    /// before returning. Introduced for M12e-beta.3 fully-automatic
+    /// callback invocation.
+    HostCallbackAsync {
+        /// The advertised signature — same typecheck contract as
+        /// [`Self::HostCallback`].
+        ty: FuncType,
+        /// The async closure. Receives a `&dyn HostEngine` at
+        /// dispatch time.
+        callback: HostFuncCallbackAsync,
+    },
 }
 
 impl FuncEntry {
@@ -81,7 +98,8 @@ impl FuncEntry {
             Self::Host { ty, .. }
             | Self::Dispatched { ty, .. }
             | Self::HostCallback { ty, .. }
-            | Self::HostCallbackExt { ty, .. } => ty,
+            | Self::HostCallbackExt { ty, .. }
+            | Self::HostCallbackAsync { ty, .. } => ty,
         }
     }
 }
@@ -106,6 +124,11 @@ impl std::fmt::Debug for FuncEntry {
                 .finish(),
             Self::HostCallbackExt { ty, .. } => f
                 .debug_struct("HostCallbackExt")
+                .field("ty", ty)
+                .field("callback", &"<Arc<Fn>>")
+                .finish(),
+            Self::HostCallbackAsync { ty, .. } => f
+                .debug_struct("HostCallbackAsync")
                 .field("ty", ty)
                 .field("callback", &"<Arc<Fn>>")
                 .finish(),

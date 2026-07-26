@@ -2483,6 +2483,7 @@ impl<E: HostEngine> Runtime<E> {
                     canon_ordinal,
                     imports,
                     resources,
+                    core_instances,
                 )?;
                 cache.insert(canon_ordinal, handle);
                 Ok(handle)
@@ -2585,6 +2586,14 @@ impl<E: HostEngine> Runtime<E> {
         canon_ordinal: u32,
         imports: &BTreeMap<String, RefImportSource<'_>>,
         resources: &SharedResourceRegistry,
+        // M12e-beta.3: consulted only when `Canon::Lower { opts, .. }`
+        // declares `opts.callback = Some(_)`; the referenced
+        // [`CoreFuncIdx`] is resolved against the currently-instantiating
+        // component's core-instance space to obtain the callback's
+        // [`FuncHandle`], captured in the async trampoline synthesized
+        // below. Every other synth path ignores it — pure scalar
+        // canon-lowers never touch `core_instances`.
+        core_instances: &[RuntimeCoreInstance],
     ) -> Result<FuncHandle, RuntimeError> {
         let canon = component.canon.get(canon_ordinal as usize).ok_or_else(|| {
             RuntimeError::Unsupported(alloc::format!(
@@ -2744,7 +2753,7 @@ impl<E: HostEngine> Runtime<E> {
             }
             _ => {}
         }
-        let Canon::Lower { func, opts: _ } = canon else {
+        let Canon::Lower { func, opts } = canon else {
             // Give callers a specific diagnostic naming *what* kind of
             // canon shows up in the core-func space — the generic "not
             // a canon-lower entry" message hid whether we hit a
@@ -2828,6 +2837,19 @@ impl<E: HostEngine> Runtime<E> {
             return Err(RuntimeError::Unsupported(alloc::format!(
                 "canon ordinal #{canon_ordinal} referenced as a core-func origin: {detail}",
             )));
+        };
+        // M12e-beta.3: resolve `opts.callback` (a CoreFuncIdx pointing
+        // into the currently-instantiating component's core-func
+        // space) into a `FuncHandle` we can invoke later. When set,
+        // the mint-helper tail routes the trampoline through
+        // [`HostEngine::create_host_func_async`] so the trampoline
+        // body can fire the callback via `engine.call` after the
+        // underlying host dispatch returns — no host cooperation
+        // required. When unset, the trampoline uses the classic sync
+        // path.
+        let callback_handle: Option<FuncHandle> = match opts.callback {
+            Some(cb_idx) => Some(self.resolve_core_func(component, cb_idx, core_instances)?),
+            None => None,
         };
         // Walk component.funcs[func] to find the underlying alias.
         let f_entry = component.funcs.get(func.0 as usize).ok_or_else(|| {
@@ -2993,6 +3015,7 @@ impl<E: HostEngine> Runtime<E> {
                     num_funcs,
                     resources,
                     memory_ctx.clone(),
+                    callback_handle,
                 )?;
                 return Ok(handle);
             }
@@ -3014,6 +3037,7 @@ impl<E: HostEngine> Runtime<E> {
             num_funcs,
             resources,
             memory_ctx,
+            callback_handle,
         )?;
         Ok(handle)
     }
@@ -3098,6 +3122,7 @@ impl<E: HostEngine> Runtime<E> {
     /// `Arc<dyn HostEngine + Send + Sync + 'static>` (plus late-bound
     /// memory + realloc lookups) through the trampoline capture — a
     /// wider refactor than this holdout scopes.
+    #[allow(clippy::too_many_arguments)]
     fn mint_host_callback_handle_with_local(
         &mut self,
         component: &Arc<Component>,
@@ -3117,6 +3142,13 @@ impl<E: HostEngine> Runtime<E> {
         // the callback through the widened
         // [`wasmcm_host_api::create_host_func_ext`] surface.
         memory_ctx: Option<HostCallbackMemory>,
+        // M12e-beta.3: caller threads through the resolved
+        // `opts.callback` [`FuncHandle`] (if the CM `canon lower`
+        // declared one). When set, the mint tail routes through
+        // [`Self::mint_host_callback_handle_async`] so the trampoline
+        // body fires the callback via `engine.call` on completion of
+        // the underlying host dispatch — no host cooperation needed.
+        callback_handle: Option<FuncHandle>,
     ) -> Result<FuncHandle, RuntimeError> {
         // Wire-time bounds check — the interface's declared func slot
         // count MUST accommodate this index. Fail here rather than at
@@ -3136,6 +3168,44 @@ impl<E: HostEngine> Runtime<E> {
             if local_types.is_empty() { None } else { Some(local_types) };
         let (core_ty, param_shapes, result_shape) =
             component_func_ty_to_core(component, local_types_opt, func_ty)?;
+        // M12e-beta.3 async-callback dispatch: if the canon-lower
+        // declared `opts.callback = Some(F)`, route through the
+        // async-callback path — the trampoline body fires the
+        // resolved callback [`FuncHandle`] via `engine.call` on
+        // completion of the underlying host dispatch. The routing
+        // supersedes the memory-mode / scalar split below because
+        // the async path uses the widened
+        // [`wasmcm_host_api::create_host_func_async`] engine surface
+        // (which passes `&dyn HostEngine` in) and layers callback
+        // firing on top of whichever shape the trampoline body
+        // needs. For the initial landing we only wire the scalar-
+        // signature async trampoline; memory-mode + async is
+        // deferred alongside a broader canon-async body walker.
+        if let Some(cb_handle) = callback_handle {
+            let needs_memory = any_shape_needs_memory(
+                param_shapes.iter().chain(result_shape.iter()),
+            );
+            if needs_memory {
+                return Err(RuntimeError::Unsupported(
+                    "canon-lower with opts.callback = Some(_) contains a memory-mode \
+                     leaf in its signature — the async + memory-mode combination is \
+                     deferred; the async trampoline currently supports only \
+                     signatures that classify to scalar / memfree-aggregate shapes"
+                        .into(),
+                ));
+            }
+            return self.mint_host_callback_handle_async(
+                core_ty,
+                param_shapes,
+                result_shape,
+                dispatch,
+                func_idx_in_interface,
+                resources,
+                component,
+                local_types,
+                cb_handle,
+            );
+        }
         // Holdout-3 memory-mode dispatch: if any param / result
         // classifies to `ValShape::MemoryMode`, the trampoline needs
         // engine + memory + realloc at call time.  Delegate to the
@@ -3617,6 +3687,251 @@ impl<E: HostEngine> Runtime<E> {
         let handle = self
             .engine
             .create_host_func_ext(core_ty, callback)
+            .map_err(RuntimeError::Engine)?;
+        Ok(handle)
+    }
+
+    /// M12e-beta.3 async-callback counterpart of
+    /// [`Self::mint_host_callback_handle_with_local`] — used when
+    /// `Canon::Lower { opts, .. }` declares `opts.callback = Some(F)`.
+    ///
+    /// The synthesised trampoline body:
+    /// 1. Lifts flat args into [`ComponentValue`]s (scalar +
+    ///    memfree-aggregate shapes — memory-mode + async is deferred
+    ///    per the routing check in the caller).
+    /// 2. Fires the underlying host dispatch (whatever the CM async
+    ///    import is logically doing).
+    /// 3. Fires the resolved `opts.callback` [`FuncHandle`] via
+    ///    `engine.call` with the CM-spec-defined
+    ///    `[event: i32, waitable: i32, payload: i32]` arg tuple.
+    ///    Beta.3 uses `(SUBTASK, 0, 0)` — no real subtask table is
+    ///    threaded yet; the tuple keeps the trampoline spec-shape-
+    ///    compatible so a subtask-table landing can drop in without a
+    ///    callback-signature break.
+    /// 4. Lowers the dispatch's return value onto the flat wire — per
+    ///    the spec's "async import returns a subtask handle or void"
+    ///    contract, we currently reflect whatever the classic memfree
+    ///    path would produce (the same code shape); a real subtask-
+    ///    handle return is deferred alongside the beta.4 subtask-table
+    ///    landing.
+    ///
+    /// The trampoline runs synchronously today: it invokes the
+    /// callback FuncHandle right after the host dispatch returns,
+    /// inside the guest's original `engine.call` on the imported
+    /// function. This gives the "auto-fires the callback without host
+    /// cooperation" contract the milestone commits to, even before a
+    /// full fiber scheduler wire lands (see
+    /// `docs/m12e-scheduler-design.md` §Beta.3 for the wire the
+    /// scheduler-fiber variant will follow — same widening, same
+    /// trait method, additional capture of the attached scheduler).
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn mint_host_callback_handle_async(
+        &mut self,
+        core_ty: wasmcm_host_api::FuncType,
+        param_shapes: Vec<ValShape>,
+        result_shape: Option<ValShape>,
+        dispatch: HostCallbackDispatch,
+        func_idx_in_interface: u32,
+        resources: &SharedResourceRegistry,
+        component: &Arc<Component>,
+        local_types: &[Option<TypeDef>],
+        callback_handle: FuncHandle,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let param_flat_lens: Vec<usize> = param_shapes
+            .iter()
+            .map(|s| match s {
+                ValShape::Scalar(_) => 1,
+                ValShape::Aggregate { flat, .. } => flat.len(),
+                ValShape::MemoryMode { flat, .. } => flat.len(),
+            })
+            .collect();
+        let expected_arg_count: usize = param_flat_lens.iter().sum();
+        let result_flat_len: usize = match &result_shape {
+            None => 0,
+            Some(ValShape::Scalar(_)) => 1,
+            Some(ValShape::Aggregate { flat, .. }) => flat.len(),
+            Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
+        };
+        // Capture what the trampoline needs at call time.
+        let dispatch_captured = dispatch;
+        let resources_captured = alloc::sync::Arc::clone(resources);
+        let component_captured: Arc<Component> = Arc::clone(component);
+        let param_shapes_captured = param_shapes;
+        let result_shape_captured = result_shape;
+        let param_flat_lens_captured = param_flat_lens;
+        let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        // CM async-callback three-i32 spec:
+        //   [event: i32, waitable: i32, payload: i32] -> [i32]
+        // Beta.3 uses the SUBTASK event ordinal with placeholder
+        // waitable + payload words. `SUBTASK = 1` per the CM spec's
+        // `event-code` enum; beta.4 will thread real subtask ids +
+        // return-payload pointers once the subtask table lands.
+        const EVENT_SUBTASK: i32 = 1;
+        let callback: wasmcm_host_api::HostFuncCallbackAsync = alloc::sync::Arc::new(
+            move |engine_dyn: &dyn wasmcm_host_api::HostEngine,
+                  args: &[Value]|
+                  -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                if args.len() != expected_arg_count {
+                    return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm canon-lower trampoline (async): expected \
+                         {expected_arg_count} flat args, got {n}",
+                        n = args.len(),
+                    )));
+                }
+                let local_ref: Option<&[Option<TypeDef>]> = if local_types_captured.is_empty() {
+                    None
+                } else {
+                    Some(&local_types_captured)
+                };
+                // Lift each param off the flat wire — mirror of the
+                // memfree scalar/aggregate path in
+                // [`Self::mint_host_callback_handle_with_local`].
+                let cm_args: Vec<ComponentValue> = {
+                    let mut reg_guard = resources_captured.lock();
+                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        tables: &mut reg.tables,
+                        type_idx_to_id: &reg.type_idx_to_id,
+                        owner: reg.owner,
+                    };
+                    let mut out: Vec<ComponentValue> =
+                        Vec::with_capacity(param_shapes_captured.len());
+                    let mut off = 0usize;
+                    for (shape, slot_count) in
+                        param_shapes_captured.iter().zip(param_flat_lens_captured.iter())
+                    {
+                        match shape {
+                            ValShape::Scalar(k) => {
+                                out.push(
+                                    scalar_value_to_component(args[off], *k)
+                                        .map_err(wasmcm_host_api::Error::Invalid)?,
+                                );
+                            }
+                            ValShape::Aggregate { vt, .. } => {
+                                let slice = &args[off..off + *slot_count];
+                                let core_vals = marshal::from_host_values(slice).map_err(
+                                    |e| {
+                                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                                            "wasmcm canon-lower trampoline (async): \
+                                             from_host_values: {e}"
+                                        ))
+                                    },
+                                )?;
+                                let mut cursor = 0usize;
+                                let v = marshal::lift_flat_component_value_memfree(
+                                    &component_captured,
+                                    local_ref,
+                                    vt,
+                                    &core_vals,
+                                    &mut cursor,
+                                    &mut resources_ctx,
+                                )
+                                .map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline (async): lift aggregate: {e}"
+                                    ))
+                                })?;
+                                out.push(v);
+                            }
+                            ValShape::MemoryMode { .. } => {
+                                unreachable!(
+                                    "memory-mode param reached the async trampoline dispatch \
+                                     — should have been refused by the caller's routing check"
+                                );
+                            }
+                        }
+                        off += *slot_count;
+                    }
+                    out
+                };
+                // Fire the underlying host dispatch — this is the
+                // classic canon-lower call the sync path also performs.
+                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(
+                    |e| wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!(
+                            "wasmcm HostCallback dispatch (async, func_idx={func_idx_in_interface}) \
+                             trapped: {e}",
+                        ),
+                    )),
+                )?;
+                // Lower the dispatch's return value back onto the flat
+                // wire — mirror of the memfree path.
+                let out = match (&result_shape_captured, cm_out.len()) {
+                    (None, 0) => Vec::new(),
+                    (Some(ValShape::Scalar(k)), 1) => {
+                        let v = component_value_to_scalar(&cm_out[0], *k)
+                            .map_err(wasmcm_host_api::Error::Invalid)?;
+                        alloc::vec![v]
+                    }
+                    (Some(ValShape::Aggregate { vt, .. }), 1) => {
+                        let mut reg_guard = resources_captured.lock();
+                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            tables: &mut reg.tables,
+                            type_idx_to_id: &reg.type_idx_to_id,
+                            owner: reg.owner,
+                        };
+                        let cvs = marshal::lower_flat_component_value_memfree(
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            &cm_out[0],
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (async): lower aggregate: {e}"
+                            ))
+                        })?;
+                        if cvs.len() != result_flat_len {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (async): lowered aggregate \
+                                 produced {n} flat slots but the interface declares \
+                                 {result_flat_len}",
+                                n = cvs.len(),
+                            )));
+                        }
+                        marshal::to_host_values(cvs)
+                    }
+                    (None, n) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline (async): interface declared no \
+                             result but dispatcher returned {n} values",
+                        )));
+                    }
+                    (Some(_), n) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline (async): interface declared one \
+                             result but dispatcher returned {n} values",
+                        )));
+                    }
+                };
+                // M12e-beta.3 fully-automatic callback firing:
+                // invoke the resolved `opts.callback` FuncHandle via
+                // the engine. Any error surfaces as a trap so the
+                // guest observes the failure. The callback's own
+                // return value is ignored per the CM spec (the guest
+                // consumes it via context/task-state, not via the
+                // async-import's return value).
+                let cb_args = alloc::vec![
+                    Value::I32(EVENT_SUBTASK),
+                    Value::I32(0), // waitable — no subtask table yet
+                    Value::I32(0), // payload — spec's context-word
+                ];
+                let _cb_out = engine_dyn.call(callback_handle, &cb_args).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!(
+                            "wasmcm canon-lower trampoline (async): opts.callback \
+                             invocation failed: {e}"
+                        ),
+                    ))
+                })?;
+                Ok(out)
+            },
+        );
+        let handle = self
+            .engine
+            .create_host_func_async(core_ty, callback)
             .map_err(RuntimeError::Engine)?;
         Ok(handle)
     }

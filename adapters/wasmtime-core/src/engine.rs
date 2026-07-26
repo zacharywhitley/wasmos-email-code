@@ -44,7 +44,7 @@
 use core::cell::RefCell;
 use core::ptr::NonNull;
 
-use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackExt};
+use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
 use wasmcm_host_api::{
     EngineCapabilities, Error, ExternBinding, ExternImport, ExternalType, FuncBinding, FuncHandle,
     FuncType, GlobalHandle, GlobalType, HostEngine, ImportKey, InstanceHandle, MemoryHandle,
@@ -674,6 +674,46 @@ impl HostEngine for WasmtimeCoreEngine {
         drop(store);
         Ok(self.tables.borrow_mut().funcs.insert(func))
     }
+
+    fn create_host_func_async(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackAsync,
+    ) -> Result<FuncHandle, Error> {
+        // Async variant (M12e-beta.3): engine-side dispatch is
+        // identical to `create_host_func_ext` — same trampoline body
+        // (`host_callback_ext_trampoline`) since the widened surface
+        // is byte-identical (`Fn(&dyn HostEngine, &[Value]) -> ...`);
+        // the async-vs-ext distinction lives on the runtime side,
+        // which puts the callback-firing dispatch closure into the
+        // async slot rather than the memory-mode-marshalling one.
+        //
+        // The same safety commentary as `create_host_func_ext`
+        // applies to the captured `tables_ptr` — see there for the
+        // invariants.
+        let mut store = self.store.borrow_mut();
+        let wt_ty = func_type_to_wasmtime(store.engine(), &ty);
+        let ty_owned = ty.clone();
+        let cb_captured: HostFuncCallbackExt = callback;
+        // SAFETY: same as `create_host_func_ext`.
+        let tables_ptr = TablesPtr(NonNull::from(&self.tables));
+        let func = wasmtime::Func::new(
+            &mut *store,
+            wt_ty,
+            move |caller, args, results| {
+                host_callback_ext_trampoline(
+                    caller,
+                    tables_ptr,
+                    &ty_owned,
+                    &cb_captured,
+                    args,
+                    results,
+                )
+            },
+        );
+        drop(store);
+        Ok(self.tables.borrow_mut().funcs.insert(func))
+    }
 }
 
 /// `Send + Sync` wrapper around a raw pointer to the outer engine's
@@ -1073,6 +1113,14 @@ impl HostEngine for WasmtimeCallerEngine<'_, '_> {
         _callback: HostFuncCallbackExt,
     ) -> Result<FuncHandle, Error> {
         Err(Self::unsupported("create_host_func_ext"))
+    }
+
+    fn create_host_func_async(
+        &self,
+        _ty: FuncType,
+        _callback: HostFuncCallbackAsync,
+    ) -> Result<FuncHandle, Error> {
+        Err(Self::unsupported("create_host_func_async"))
     }
 
     // ---- Memory ---------------------------------------------------------

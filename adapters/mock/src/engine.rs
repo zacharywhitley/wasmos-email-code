@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmcm_host_api::capabilities::EngineCapabilities;
-use wasmcm_host_api::engine::{HostEngine, HostFuncCallback, HostFuncCallbackExt};
+use wasmcm_host_api::engine::{HostEngine, HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
 use wasmcm_host_api::error::{Error, TrapCode};
 use wasmcm_host_api::extern_import::{ExternBinding, ExternImport};
 use wasmcm_host_api::handle::{
@@ -769,6 +769,54 @@ impl HostEngine for MockEngine {
                 }
                 out
             }
+            FuncEntry::HostCallbackAsync { ty, callback } => {
+                // Async variant (M12e-beta.3): engine-side dispatch is
+                // identical to `HostCallbackExt` — the closure body is
+                // the one that (a) runs the underlying async host
+                // dispatch and (b) fires the resolved `opts.callback`
+                // FuncHandle via `engine.call` before returning. From
+                // the engine's perspective, all it does is hand
+                // `&self as &dyn HostEngine` in so the closure can
+                // reach `call`.
+                let cb = callback.clone();
+                let engine_ref: &dyn HostEngine = self;
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    cb(engine_ref, args)
+                }));
+                let out = match outcome {
+                    Ok(res) => res?,
+                    Err(payload) => {
+                        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                            (*s).to_string()
+                        } else if let Some(s) = payload.downcast_ref::<String>() {
+                            s.clone()
+                        } else {
+                            "unknown panic".to_string()
+                        };
+                        return Err(Error::Trap(TrapCode::Other(format!(
+                            "mock host-callback (async) panicked: {msg}",
+                        ))));
+                    }
+                };
+                if out.len() != ty.results.len() {
+                    return Err(Error::Invalid(format!(
+                        "mock call: host-callback (async) returned {} results, \
+                         signature declares {}",
+                        out.len(),
+                        ty.results.len(),
+                    )));
+                }
+                for (i, (t, v)) in ty.results.iter().zip(out.iter()).enumerate() {
+                    if v.ty() != *t {
+                        return Err(Error::Invalid(format!(
+                            "mock call: host-callback (async) result {i} has type \
+                             {:?}, expected {t:?}",
+                            v.ty(),
+                        )));
+                    }
+                }
+                out
+            }
         };
         Ok(results)
     }
@@ -1005,6 +1053,27 @@ impl HostEngine for MockEngine {
         let handle = state.funcs.insert(InstanceFunc {
             instance: placeholder_instance,
             entry: FuncEntry::HostCallbackExt { ty, callback },
+        });
+        Ok(handle)
+    }
+
+    fn create_host_func_async(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackAsync,
+    ) -> Result<FuncHandle, Error> {
+        // Async variant (M12e-beta.3): engine-side surface is
+        // identical to `create_host_func_ext`; the closure body is
+        // the one that fires the resolved `opts.callback`
+        // FuncHandle via `engine.call` before returning. The mock
+        // stashes it in the paired `FuncEntry::HostCallbackAsync`
+        // variant; the `call` dispatch arm hands
+        // `&self as &dyn HostEngine` in at fire time.
+        let placeholder_instance: InstanceHandle = wasmcm_host_api::handle::Handle::new(0, 0);
+        let mut state = self.state.lock().unwrap();
+        let handle = state.funcs.insert(InstanceFunc {
+            instance: placeholder_instance,
+            entry: FuncEntry::HostCallbackAsync { ty, callback },
         });
         Ok(handle)
     }

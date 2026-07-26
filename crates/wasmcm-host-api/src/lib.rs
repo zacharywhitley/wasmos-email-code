@@ -54,7 +54,7 @@ pub mod value;
 // Re-exports form the crate's public surface. Everything a downstream
 // runtime or adapter needs is reachable from the crate root.
 pub use capabilities::EngineCapabilities;
-pub use engine::{HostEngine, HostFuncCallback, HostFuncCallbackExt};
+pub use engine::{HostEngine, HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
 pub use error::{Error, TrapCode};
 pub use extern_import::{ExternBinding, ExternImport, FuncBinding};
 pub use handle::{

@@ -76,6 +76,44 @@ pub type HostFuncCallbackExt = Arc<
         + 'static,
 >;
 
+/// Async-callback variant — the "async" cousin of
+/// [`HostFuncCallbackExt`], carrying the exact same per-call surface
+/// (`&dyn HostEngine` + args) but flagged for the trampoline shape
+/// that backs `canon lower` with `opts.callback = Some(_)` (M12e-
+/// beta.3 fully-automatic callback invocation).
+///
+/// The engine-side shape is identical to [`HostFuncCallbackExt`] — a
+/// synthesized func the guest can call — so an adapter that already
+/// implements [`HostEngine::create_host_func_ext`] typically implements
+/// [`HostEngine::create_host_func_async`] by delegating to the same
+/// trampoline body. The naming split is intentional: the runtime
+/// captures a callback-invoking closure that fires the resolved
+/// `opts.callback` [`crate::handle::FuncHandle`] via `engine.call`
+/// after the guest's async import returns, so the widened surface
+/// makes the *intent* explicit at the trait boundary and avoids
+/// conflating memory-mode aggregate marshalling (ext) with async-
+/// callback firing (async).
+///
+/// The closure body:
+/// 1. Runs the underlying host dispatch (whatever the CM import is
+///    logically doing) and captures its return values.
+/// 2. Invokes the resolved `opts.callback`
+///    [`crate::handle::FuncHandle`] via
+///    `engine.call(callback_handle, [event, waitable, payload])` —
+///    the three-i32 signature the CM async-callback spec fixes.
+/// 3. Returns the async-import's own result tuple onto the flat wire
+///    (per the spec: a subtask handle or `void`).
+///
+/// Adapters that participate in the async-callback bridge override
+/// [`HostEngine::create_host_func_async`]; adapters that do not
+/// inherit the default `UnsupportedFeature` return.
+pub type HostFuncCallbackAsync = Arc<
+    dyn Fn(&dyn HostEngine, &[Value]) -> Result<Vec<Value>, Error>
+        + Send
+        + Sync
+        + 'static,
+>;
+
 /// The complete host-facing core-Wasm engine interface.
 ///
 /// Adapters (e.g. `adapters/mock`, `adapters/wasmtime-core`,
@@ -328,6 +366,38 @@ pub trait HostEngine {
     ) -> Result<FuncHandle, Error> {
         Err(Error::UnsupportedFeature(String::from(
             "adapter does not implement create_host_func_ext",
+        )))
+    }
+
+    /// Async-callback variant of [`Self::create_host_func`] — the
+    /// [`FuncHandle`] returned here is the callable an async import
+    /// with `opts.callback = Some(F)` lands as. The closure body
+    /// receives the guest's args + a borrow of the engine, runs the
+    /// underlying host dispatch, and invokes the resolved callback
+    /// [`FuncHandle`] through `engine.call` before returning the
+    /// async-import's own result tuple.
+    ///
+    /// The engine-side surface is identical to
+    /// [`Self::create_host_func_ext`]; adapters typically implement
+    /// this by delegating to the same trampoline machinery. The
+    /// separate trait method exists so the runtime can distinguish
+    /// "memory-mode aggregate" callbacks (ext) from "async completion"
+    /// callbacks (async) at synthesis time and so an adapter that only
+    /// wires one of the two variants surfaces a specific diagnostic
+    /// rather than the generic "create_host_func" one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`] when the adapter has not been
+    /// widened to implement the async surface, or adapter-specific
+    /// failure classes (e.g. store already borrowed).
+    fn create_host_func_async(
+        &self,
+        _ty: FuncType,
+        _callback: HostFuncCallbackAsync,
+    ) -> Result<FuncHandle, Error> {
+        Err(Error::UnsupportedFeature(String::from(
+            "adapter does not implement create_host_func_async",
         )))
     }
 
