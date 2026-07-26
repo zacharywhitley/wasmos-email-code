@@ -1,6 +1,6 @@
 # ADR 0009 — zerofs-wasm as a wac-composable S3 backing for wasi:filesystem
 
-- **Status:** Proposed
+- **Status:** Accepted (Phases 1-5 landed 2026-07-26; Phase 6 deferred)
 - **Date:** 2026-07-26
 - **Supersedes:** —
 - **Superseded by:** —
@@ -220,22 +220,46 @@ Sequenced so each landing is independently useful.
    applies. Note that this Phase only touched the **host** side; the
    component itself (`guest/`) is `wasm32-wasip2` and portable across
    wasmtime minor versions.
-3. **Phase 3 — vendor the artefact.** `dist/zerofs-wasm.component.wasm`
-   + `dist/zerofs-wasm.slots.json` land, produced by the Phase-2
-   recipe (upstream or fork). Slot manifest follows the same pattern
-   `scripts/adapter-wasm-cm-slots.py` establishes for adapter-wasm-cm.
-4. **Phase 4 — Layer-1 shim + `provision_zerofs`.** Add the
-   `object-store` host function to `wasmos-runtime` — thin wrapper
-   over `object_store::ObjectStore` with the same async-import fiber
-   pattern zerofs-wasm's own host uses (see its README §Key design
-   decisions). Land `WasmtimeRuntimeProvider::provision_zerofs`. New
-   dependency: `object_store` (already used by countless Rust
-   ecosystem projects — no unusual footprint).
-5. **Phase 5 — smoke test.** A wasmos example guest that does
-   `std::fs::write("test.txt", "hello")` → verify the bytes land in
-   an `object_store::memory::InMemory` (in-process, no MinIO). Second
-   variant behind `#[cfg(feature = "e2e-minio")]` that runs against a
-   Docker'd MinIO for CI-optional coverage.
+3. **Phase 3 — vendor the artefact.** **Done (2026-07-26).**
+   `dist/zerofs-wasm.component.wasm` (6.4 MB, release build) landed
+   from `tegmentum/zerofs-wasm@714e551` via
+   `cargo component build --release -p guest --target wasm32-wasip2`.
+   The `dist/zerofs-wasm.slots.json` sibling manifest is deferred to a
+   follow-up — the shim registration in Phase 4 doesn't consume slot
+   metadata (unlike adapter-wasm-cm, which does), so shipping it now
+   would be documentation for a downstream tool that does not exist
+   yet. Reproducibility is captured in the file docstring on
+   `tests/e2e_zerofs.rs` §"Fixture rebuild recipe" until the slots
+   manifest lands.
+4. **Phase 4 — Layer-1 shim + `provision_zerofs`.** **Done
+   (2026-07-26).** `src/zerofs.rs` in `wasmos-runtime` implements the
+   `object-store` host function as a ~150 LOC thin async wrapper over
+   `object_store::ObjectStore` (the same crate + mapping zerofs-wasm's
+   own host uses; wasmos owns the copy so we do not pull in
+   zerofs-wasm's wasmtime-46-pinned host crate). Public surface:
+   `ZerofsBackingConfig` (bucket_url / region / endpoint / access_key
+   / secret_key with `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`
+   env-fallback), `make_object_store`, `ZerofsHostState`,
+   `add_object_store_to_linker`, `provision_zerofs`,
+   `build_store_and_linker`. New workspace dep: `object_store = "0.14"`
+   with the `aws` feature (matches zerofs-wasm's host pin). Note: the
+   builder does NOT live on `WasmtimeRuntimeProvider` — Phase 11's
+   provider crate is `#![no_std]` and would balloon its scope. The
+   provisioning helper is a top-level Rust API on `wasmos-runtime`;
+   surfacing a `RuntimeProvider` mode axis for it is a follow-up if
+   any caller wants provider-driven backing selection.
+5. **Phase 5 — smoke test.** **Done (2026-07-26).**
+   `tests/e2e_zerofs.rs::e2e_stdfs_over_zerofs_in_memory` composes
+   `zerofs-wasm.component.wasm` with a Rust `std::fs` command
+   consumer (`stdfs-consumer.wasm` from zerofs-wasm, wac-plugged
+   at fixture-build time) and asserts writes land in an
+   `object_store::memory::InMemory` backing: 10 objects / 2041 bytes
+   observed on the round-trip (manifest + WAL + segments). Sibling
+   `make_object_store_memory_backing_is_writable` exercises the shim
+   directly. The MinIO-backed variant behind `#[cfg(feature =
+   "e2e-minio")]` is deferred to a follow-up — the in-memory smoke
+   proves the round-trip; MinIO adds coverage of the S3 wire
+   protocol, not of the composition.
 6. **Phase 6 (deferred) — capability WIT (Path 3).** Only if a caller
    surfaces wanting raw `object-store` without the ZeroFS filesystem
    above it. Would follow the ADR-0003 / ADR-0007 template: mint

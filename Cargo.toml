@@ -101,6 +101,16 @@ bytes = "1"
 # default — plain `ws://` works out of the box; hosts that need `wss://`
 # can enable `tungstenite/rustls-tls-webpki-roots` downstream.
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# ADR-0009 Phase-3 — the `object-store` Layer-1 shim backing
+# `dist/zerofs-wasm.component.wasm`. `aws` gives us `AmazonS3Builder`,
+# which reaches every S3-compatible endpoint (AWS S3, MinIO, R2, GCS
+# via the S3 API). Version 0.14 matches the pin in `zerofs-wasm/host`
+# so the type shapes across the two hosts stay identical.
+object_store = { version = "0.14", features = ["aws"] }
+# Async streams the object-store shim consumes: `StreamExt::next` when
+# draining `list()` results, `stream::once + .boxed()` for the
+# object-safe `delete_stream` fallback.
+futures = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }

@@ -33,6 +33,16 @@ pub mod http_streaming;
 /// Zero engine dependency — parsing runs entirely on `wasmparser`.
 pub mod boot;
 
+/// ADR-0009 Phase-3 — S3-backed `wasi:filesystem` via the vendored
+/// `dist/zerofs-wasm.component.wasm`. Provides the `object-store`
+/// Layer-1 host shim (thin async wrapper over the native
+/// `object_store` crate) and the [`zerofs::provision_zerofs`]
+/// Layer-3 convenience for wiring a composed guest against an
+/// S3-compatible bucket (AWS S3, MinIO, R2, GCS via S3 API) or an
+/// in-process `InMemory` store for tests. See ADR-0009 for the layer
+/// split and the composition rationale.
+pub mod zerofs;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
