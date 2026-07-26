@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-graph"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 6 of the wasmos-init bootstrap (ADR-0006 §12-§14, §23). The unified graph vocabulary: DesiredGraph (what was asked for), MachineGraph (re-exported — what we landed on), ResolvedGraph (what the resolver decided; moved here from crates/resolver per §31 Phase 6), RunningGraph (what is currently instantiated), and GraphSet (the four together). Resolution explanations are first-class per §14 and captured at pick time. no_std + alloc; no CM coupling."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../wasmos-capability" }
+wasmos-machine = { path = "../wasmos-machine" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# Bootstrap docs use vocabulary names (WasmOS, WasmCM, MachineGraph, etc.)
+# without backticks — brand nouns, not rustdoc-linkable items. The renderer
+# helpers deliberately concatenate with explicit "\n" for legibility.
+doc_markdown = "allow"
+write_with_newline = "allow"
