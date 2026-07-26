@@ -395,7 +395,35 @@ public final class WasmcmRuntimeGuestLoader {
      * (non-zero on success).
      */
     public long parseComponent(byte[] componentBytes) {
+        // wasmcm_alloc routes to the guest's 64 KiB dispatch-scratch
+        // stack. Component blobs frequently exceed that (e.g. P3 HTTP
+        // is ~140 KiB), and prior to 2026-07-26 the loader treated the
+        // null return as "write anyway" — which clobbered the guest's
+        // static .data region at address 0 and manifested downstream as
+        // a *wasm32-only* wasmparser trap in dlmalloc::dealloc (the
+        // corrupt bytes in `wasmparser::Error`'s `String` were literally
+        // slices of the just-written component). See
+        // `docs/wasmparser-p3-wasm32-bisection.md`.
+        //
+        // Detect the null return and grow memory instead — the fresh
+        // page top is a safe placement that leaves .data untouched.
+        boolean grewForFixture = false;
         int bytesPtr = alloc(componentBytes.length, 1);
+        int growPagesFromBase = 0;
+        if (bytesPtr == 0) {
+            int requiredPages = (componentBytes.length + 65535) / 65536 + 1;
+            int currentPages = memory.pages();
+            int growResult = memory.grow(requiredPages);
+            if (growResult < 0) {
+                throw new IllegalStateException(
+                        "wasmcm_alloc returned 0 and memory.grow(+" + requiredPages
+                                + " pages) failed for a " + componentBytes.length
+                                + "-byte component (current=" + currentPages + " pages)");
+            }
+            bytesPtr = currentPages * 65536;
+            growPagesFromBase = requiredPages;
+            grewForFixture = true;
+        }
         try {
             memory.write(bytesPtr, componentBytes);
             int errPtr = alloc(16, 4);
@@ -409,7 +437,14 @@ public final class WasmcmRuntimeGuestLoader {
                 free(errPtr, 16);
             }
         } finally {
-            free(bytesPtr, componentBytes.length);
+            if (!grewForFixture) {
+                free(bytesPtr, componentBytes.length);
+            }
+            // No free path for the grown region — it stays reserved for
+            // the life of the guest instance. Component-loading is
+            // one-shot; the cost is bounded by the fixture size.
+            @SuppressWarnings("unused")
+            int _acknowledgeGrow = growPagesFromBase;
         }
     }
 
