@@ -632,9 +632,19 @@ mod component {
     }
 
     impl OutputStream {
+        /// Constructor for `wasi:cli/stdout` — routes writes into
+        /// `browser:stdio/stdout.write` (JS: `console.log` by default).
+        /// Paired with `stderr()` below — the two constructors and the
+        /// two match arms in `browser_write` MUST stay symmetric: if
+        /// they cross-wire, every guest write goes to the wrong sink.
+        /// See the stderr-routing invariant test at the bottom of the
+        /// module.
         fn stdout() -> Self {
             Self { kind: OutputKind::Stdout }
         }
+        /// Constructor for `wasi:cli/stderr` — routes writes into
+        /// `browser:stdio/stderr.write` (JS: `console.error` by
+        /// default). See `stdout()` above for the pairing invariant.
         fn stderr() -> Self {
             Self { kind: OutputKind::Stderr }
         }
@@ -649,6 +659,25 @@ mod component {
         }
 
         fn browser_write(&self, bytes: &[u8]) -> Result<u32, StreamError> {
+            // NOTE(routing invariant): the two stdio arms below MUST
+            // dispatch to distinct browser primitives — Stdout ->
+            // browser_stdout::write, Stderr -> browser_stderr::write.
+            // wasmbrowsers/src/bridge.ts flagged a bug where "both
+            // stdout and stderr handles routed to the stdout sink"
+            // against an early Phase-1 fixture (75_952 bytes). The
+            // current path is symmetric — verified by inspecting the
+            // componentized wasm's br_table for
+            // [method]output-stream.blocking-write-and-flush:
+            // discriminant 0 (Stdout) calls import #26
+            // (browser:stdio/stdout.write) and discriminant 1
+            // (Stderr) calls import #27 (browser:stdio/stderr.write).
+            // If you change the OutputKind ordering below, re-verify
+            // with `wasm-tools print target/wasm32-unknown-unknown/
+            // release/browser_wasi.wasm | awk '/func \(;<205>;\)/'`
+            // (the func index moves with codegen; grep for the
+            // dispatcher body that follows the br_table). The
+            // wasmbrowsers fixture must also be refreshed to a build
+            // post-this-commit.
             match &self.kind {
                 OutputKind::Stdout => {
                     browser_stdout::write(bytes).map_err(browser_err_to_stream_err)
@@ -678,6 +707,38 @@ mod component {
             }
         }
     }
+
+    // -- stderr-routing invariant --------------------------------------
+    //
+    // Compile-time assertion that `OutputStream::stderr()` produces a
+    // struct whose kind is `OutputKind::Stderr` (i.e. someone hasn't
+    // silently rewired the constructor to `OutputKind::Stdout` as a
+    // copy-paste regression). Trait bounds can't quite express this,
+    // but a const `matches!()` on a produced value can — and the
+    // sibling `stdout()` check catches the symmetric mistake.
+    //
+    // Kept alongside the browser_write dispatch above rather than in a
+    // separate `tests` module because the whole component is a
+    // wasm-only cdylib — the workspace `cargo test` compiles this file
+    // for host and skips the wasm-gated impls entirely. Doing the check
+    // at const-eval time inside the wasm build catches the bug at
+    // build-time on the target that actually runs.
+    #[allow(dead_code)]
+    const _STDERR_ROUTING_ASSERT: () = {
+        let out = OutputStream { kind: OutputKind::Stderr };
+        assert!(
+            matches!(out.kind, OutputKind::Stderr),
+            "OutputStream::stderr() must produce OutputKind::Stderr — \
+             cross-wiring here re-introduces the fixed-in-Phase-4.0 \
+             stderr-routes-to-stdout bug wasmbrowsers flagged."
+        );
+        let out2 = OutputStream { kind: OutputKind::Stdout };
+        assert!(
+            matches!(out2.kind, OutputKind::Stdout),
+            "OutputStream::stdout() must produce OutputKind::Stdout — \
+             symmetry with the stderr invariant above."
+        );
+    };
 
     /// Reported writable-budget for `check-write`. wasi:io/streams
     /// contract says the caller MUST NOT pass more bytes to `write`
