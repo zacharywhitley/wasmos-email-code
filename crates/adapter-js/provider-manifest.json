@@ -1,14 +1,18 @@
 {
   "$schema": "wasmos-provider-manifest/v1",
   "name": "adapter-js",
-  "requires": ["wasm:mvp"],
+  "requires": [
+    "wasm:mvp",
+    "wasmos:host/http"
+  ],
   "enhanced-by": [
     "component-model",
     "wasi:preview2"
   ],
   "provides": [
     "wasmos:runtime/core",
-    "wasmos:runtime/info"
+    "wasmos:runtime/info",
+    "wasmos:runtime/http"
   ],
   "priority": 100
 }

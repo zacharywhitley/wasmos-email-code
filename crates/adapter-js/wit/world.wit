@@ -25,6 +25,18 @@ world adapter {
     // without extra linker plumbing.
     import host:js/workers@0.1.0;
 
+    // ADR-0004 Layer 1 — uniform per-host HTTP primitive. adapter-js's
+    // Layer-2 `HttpGuest` impl translates portable requests into this
+    // sync fetch, same as adapter-wasm-cm. The JS host implementation
+    // lives in @tegmentum/wasmos-host-js (`makeHttpImports` +
+    // `enableHttpForNodeWorker` / `enableHttpForBrowserWorker` /
+    // `enableHttpForJspi`), reusing the same SAB / JSPI transports
+    // built for wasm-cm hosts. Kept as `wasmos:host/http` — not
+    // `host:js/http` — so the JS host doesn't need to expose two
+    // parallel bridge shapes, and so the Layer-2 impl can stay
+    // structurally identical to adapter-wasm-cm's.
+    import wasmos:host/http@0.1.0;
+
     // === Exposed to portable control planes ===
     //
     // Note: core is exported because component-model does
@@ -38,8 +50,10 @@ world adapter {
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/run@0.2.0;
     export wasmos:runtime/timers@0.2.0;
-    // Buffered HTTP capability per ADR-0003. Stubbed as `unsupported`
-    // until a host:js/http bridge lands (see impl HttpGuest for
-    // Component in src/lib.rs).
+    // Buffered HTTP capability per ADR-0003. Layer-2 impl bridges
+    // through `wasmos:host/http` (imported above), same pattern as
+    // adapter-wasm-cm — the JS host owns the sync-to-async edge
+    // (SAB-worker proxy in Node/browser, JSPI on Workers) and this
+    // adapter owns the marshaling + body-cap + timeout defaults.
     export wasmos:runtime/http@0.2.0;
 }

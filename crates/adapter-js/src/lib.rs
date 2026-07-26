@@ -25,6 +25,11 @@
 //! - `instance.invoke(name, args)` → wraps component-func.call.
 //!   Supports primitives (i32/i64/f32/f64), strings, bytes. Non-
 //!   primitive results return `invalid-argument`.
+//! - `http.fetch(req)` → ADR-0004 Layer-2 impl on top of the uniform
+//!   `wasmos:host/http` primitive (same shape as adapter-wasm-cm's
+//!   HttpGuest). Enforces the 16 MiB buffered-body cap and substitutes
+//!   the 30 s default timeout; JS host owns the sync-to-async edge via
+//!   SAB worker-proxy or JSPI (@tegmentum/wasmos-host-js).
 //!
 //! Anything unsupported returns `error-kind::invalid-argument` with
 //! a specific message.
@@ -80,6 +85,7 @@ use bindings::exports::wasmos::runtime::info::{Guest as InfoGuest, RuntimeInfo};
 use bindings::exports::wasmos::runtime::run::Guest as RunGuest;
 use bindings::exports::wasmos::runtime::timers::Guest as TimersGuest;
 use bindings::host::js as hb;
+use bindings::wasmos::host::http as host_http;
 use bindings::exports::wasmos::runtime::types::{
     Capability, Error, ResourceLimits, Value,
 };
@@ -310,6 +316,13 @@ const FEATURES: &[&str] = &[
     // WASI 0.2 baseline — the JS host provides this via
     // @tegmentum/wasi-polyfill/wasip2.
     "wasi:preview2",
+    // Buffered HTTP (ADR-0003 Layer-2) via `wasmos:host/http`. The JS
+    // host is responsible for providing a usable transport (SAB or
+    // JSPI); if none is enabled the underlying `fetch` throws and the
+    // caller receives `error-category::unsupported`. Advertising the
+    // capability is honest here — the adapter's Layer-2 impl is real
+    // and complete; only the host-side transport is opt-in.
+    "http",
     // NOT advertised (with reasons):
     //   - resource-limits:memory
     //       max-memory-bytes flows through Store.setLimits but never
@@ -479,19 +492,81 @@ impl TimersGuest for Component {
     }
 }
 
-// wasmos:runtime/http stub. adapter-js's world imports host:js/http (a
-// buffered fetch primitive backed by the browser Fetch API); a real
-// impl translates through it, mirroring adapter-wasm-cm's Layer-2
-// pattern over `wasmos:host/http`. Until that lands, honestly return
-// `unsupported` so callers fall back per ADR-0003.
+// wasmos:runtime/http — ADR-0004 Layer-2 impl on top of the uniform
+// `wasmos:host/http` primitive. Same shape as adapter-wasm-cm's
+// HttpGuest: enforce the 16 MiB buffered-body cap on both directions,
+// substitute the 30s default timeout when the caller passes 0, then
+// hand the request to the JS host via `host_http::fetch`. The sync
+// wasm→JS boundary is honored by the JS host through either
+// SharedArrayBuffer worker-proxy (Node + cross-origin-isolated
+// browsers) or JSPI (Workers) — see @tegmentum/wasmos-host-js's
+// `enableHttpForNodeWorker` / `enableHttpForBrowserWorker` /
+// `enableHttpForJspi`. In environments without any of those (e.g. the
+// browser main thread, or Workers without JSPI), the JS host throws a
+// message the adapter surfaces as `error-category::unsupported` via
+// the passthrough of the underlying `Error`.
+//
+// Error translation: the WIT chain
+// `wasmos:host/http` -> `wasmos:runtime/types::error` -> `tegmentum:common/errors::error`
+// resolves to the same underlying Rust `Error` record on both sides,
+// so no arm-mapping is needed — the `?` operator hands the host error
+// straight through.
 impl HttpGuest for Component {
-    fn fetch(_req: HttpRequest) -> Result<HttpResponse, Error> {
-        Err(Error {
-            category: ErrorCategory::Unsupported,
-            message: "wasmos:runtime/http: adapter-js stub — needs host:js/http bridge".into(),
+    fn fetch(req: HttpRequest) -> Result<HttpResponse, Error> {
+        if req.body.len() > MAX_BODY_BYTES {
+            return Err(Error {
+                category: ErrorCategory::InvalidArgument,
+                message: format!(
+                    "request body exceeds {} MiB cap (was {} bytes)",
+                    MAX_BODY_BYTES / (1024 * 1024),
+                    req.body.len()
+                ),
+            });
+        }
+
+        let timeout_ns = if req.timeout_ns == 0 {
+            DEFAULT_HTTP_TIMEOUT_NANOS
+        } else {
+            req.timeout_ns
+        };
+
+        let host_req = host_http::Request {
+            method: req.method,
+            url: req.url,
+            headers: req.headers,
+            body: req.body,
+            timeout_ns,
+        };
+
+        let host_resp = host_http::fetch(&host_req)?;
+
+        if host_resp.body.len() > MAX_BODY_BYTES {
+            return Err(Error {
+                category: ErrorCategory::ResourceExhausted,
+                message: format!(
+                    "response body exceeds {} MiB cap (was {} bytes)",
+                    MAX_BODY_BYTES / (1024 * 1024),
+                    host_resp.body.len()
+                ),
+            });
+        }
+
+        Ok(HttpResponse {
+            status: host_resp.status,
+            headers: host_resp.headers,
+            body: host_resp.body,
         })
     }
 }
+
+/// Default end-to-end HTTP timeout applied when the caller passes 0.
+/// Matches adapter-wasm-cm and ADR-0003 §MVP.
+const DEFAULT_HTTP_TIMEOUT_NANOS: u64 = 30_000_000_000;
+
+/// Body-size ceiling on both request and response in the buffered MVP.
+/// Matches adapter-wasm-cm. Streaming lifts this in the follow-up
+/// capability sibling (ADR-0003 §Streaming).
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 
 bindings::export!(Component with_types_in bindings);
 

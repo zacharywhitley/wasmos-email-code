@@ -19,14 +19,20 @@ crate-type = ["cdylib"]
 # ground truth.
 #
 # adapter-js's Phase 1 CM/run bodies return "unsupported", so it
-# advertises only `core` + `info` (ADR Layer 4 provider table). When
-# a JS-native CM binding lands, `wasmos:runtime/component-model` moves
+# advertises `core` + `info` + `http` (ADR Layer 4 provider table).
+# `http` is real: the ADR-0004 Layer-2 impl in src/lib.rs bridges the
+# portable `wasmos:runtime/http` export to the uniform Layer-1
+# `wasmos:host/http` primitive (declared under `requires`). When a
+# JS-native CM binding lands, `wasmos:runtime/component-model` moves
 # into `provides` here, in provider-manifest.json, and in the
 # link-section static in lib.rs.
 [package.metadata.wasmos-provider-manifest]
 "$schema" = "wasmos-provider-manifest/v1"
 name = "adapter-js"
-requires = ["wasm:mvp"]
+requires = [
+    "wasm:mvp",
+    "wasmos:host/http",
+]
 enhanced-by = [
     "component-model",
     "wasi:preview2",
@@ -34,6 +40,7 @@ enhanced-by = [
 provides = [
     "wasmos:runtime/core",
     "wasmos:runtime/info",
+    "wasmos:runtime/http",
 ]
 priority = 100
 
@@ -49,4 +56,5 @@ path = "wit"
 "host:caps" = { path = "../../wit/deps/caps" }
 "host:control-plane" = { path = "../../wit/deps/control-plane" }
 "wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"wasmos:host" = { path = "../../wit/deps/wasmos-host" }
 "tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }
