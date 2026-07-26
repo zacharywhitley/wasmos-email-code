@@ -81,26 +81,31 @@ audit doc `docs/wasi-coverage-audit.md` §3.4 "Phase 3".
 
 | `wasi:filesystem/types.descriptor` method | Status |
 |---|---|
-| `open-at` | Real — bounces to `browser:filesystem/files.open`; nested paths resolve under the ancestor preopen |
-| `read(len, offset=0)` | Real — bounces to `files.read`; EOF is empty vec |
-| `read(len, offset!=0)` | `unsupported` — no pread primitive |
-| `write(buf, offset=0)` | Real — bounces to `files.write`; returns count accepted |
-| `write(buf, offset!=0)` | `unsupported` — no pwrite primitive |
+| `open-at` | Real — bounces to `browser:filesystem/files.open`; nested paths resolve under the ancestor preopen; the caller's path is recorded on the descriptor for `metadata-hash` |
+| `read(len, offset=0)` | Real — bounces to `files.read` (implicit offset) |
+| `read(len, offset!=0)` | Real — bounces to `files.fs-pread` (browser-wit @0.2.1); does not advance the fd's own offset |
+| `write(buf, offset=0)` | Real — bounces to `files.write` (implicit offset) |
+| `write(buf, offset!=0)` | Real — bounces to `files.fs-pwrite` (@0.2.1) |
 | `read-via-stream(0)` / `write-via-stream(0)` | Real — construct a `wasi:io/streams.{input,output}-stream` resource sharing the fd via `Rc<FdCell>`; last drop closes |
-| `read-via-stream(!=0)` / `write-via-stream(!=0)` | `unsupported` — no seek primitive |
+| `read-via-stream(!=0)` / `write-via-stream(!=0)` | Real — positional stream carrying its own `Cell<u64>` cursor driven by `fs-pread` / `fs-pwrite`; does not race the fd's implicit-offset cursor |
 | `append-via-stream` | `unsupported` — no append-mode oflag |
 | `stat` | Real — `size`, `type`, `data-modification-timestamp` populated; `data-access-timestamp` + `status-change-timestamp` are `None` (browser primitive only reports mtime); `link-count` is always 1 |
-| `stat-at` | `unsupported` — no stat-by-path; use `open-at` + `stat` |
+| `stat-at` | `unsupported` — no stat-by-path primitive; use `open-at` + `stat` |
 | `get-type` | Real — via `files.stat.kind` |
 | `get-flags` | Real — replays the caller's flags recorded on open |
 | `is-same-object` | Real — Rc pointer equality on fd cell + preopen root |
 | `sync` / `sync-data` | No-op success (spec-legal — WASI describes both as best-effort hints) |
 | `advise` | No-op success (spec-legal) |
-| `create-directory-at`, `remove-directory-at`, `unlink-file-at`, `rename-at` | `unsupported` — no mkdir/rmdir/unlink/rename primitives |
+| `create-directory-at` | Real — bounces to `files.fs-mkdir-at` (@0.2.1) |
+| `unlink-file-at` | Real — bounces to `files.fs-unlink-at` (@0.2.1) |
+| `remove-directory-at` | Real — bounces to `files.fs-rmdir-at` (@0.2.1) |
+| `rename-at` | Real — bounces to `files.fs-rename-at` (@0.2.1); cross-preopen supported at the wire, OPFS-backed hosts may fall back to non-atomic copy+delete on older browsers lacking `FileSystemHandle.move()` |
 | `read-directory` (+ `directory-entry-stream`) | Real (preopens only) — bounces to `browser:filesystem/files.fs-readdir-{open,next,close}` (added in browser-wit @0.2.0); the returned resource holds the iterator handle and closes it on drop. Nested-directory iteration is gated on browser-wit growing a directory-open primitive |
 | `symlink-at`, `readlink-at`, `link-at` | `unsupported` — OPFS is symlink- and hardlink-free |
-| `set-times`, `set-times-at`, `set-size` | `unsupported` — no times/size mutation primitives |
-| `metadata-hash`, `metadata-hash-at` | `unsupported` — no primitive |
+| `set-times` / `set-times-at` | Real — lower the `new-timestamp` variant (`no-change` / `now` / `timestamp(dt)`) to the `(bool, u64)` pair `files.fs-set-times{,-at}` accepts; `now` resolves via `browser:time/wall.now` bridge-side. **OPFS-backed hosts return `permission-denied`** — the File System Access API has no atime/mtime mutation surface. Server-shaped hosts (Deno, Node) bounce to `utimes(2)` |
+| `set-size` | `unsupported` — no size-mutation primitive |
+| `metadata-hash` | Real — synthesised from `stat` output (preopen-root + recorded path + kind + size + mtime, folded through a deterministic 128-bit FNV-1a-shaped mixer). No stable dev/inode in OPFS; two opens of the same path under the same preopen hash equal within a run |
+| `metadata-hash-at` | Real — open+stat+close+hash. Files work; directory targets bubble up whatever `open()` returns (no directory-open oflag) |
 | `types.filesystem-error-code(io-error)` | Returns `None` — browser IO errors carry no filesystem correlation |
 | `preopens.get-directories` | Real — enumerates `browser:filesystem/preopens.count` + `.name` |
 

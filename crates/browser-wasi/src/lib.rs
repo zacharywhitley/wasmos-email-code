@@ -38,29 +38,34 @@
 //!
 //! # Phase 3 — wasi:filesystem on top of browser:filesystem
 //!
-//! `browser:filesystem` (browser-wit @0.2.0) is a deliberately narrow
-//! OPFS-shaped surface — opaque `u32` descriptors, sync byte-level
-//! read/write at an implicit current offset, host-side path resolution
-//! under preopens, a five-arm `fs-error`, and (as of 0.2.0) a
-//! three-call `fs-readdir-{open,next,close}` iterator. The browser-wit
-//! audit (`docs/wasi-coverage-audit.md` §2.1 item 5 "Filesystem
-//! breadth" + §3.4 "Phase 3") flags the rest of the surface as
-//! under-specified against `wasi:filesystem`; each remaining `Err(Unsu-
-//! pported)` below is anchored to a specific browser-wit growth item.
+//! `browser:filesystem` (browser-wit @0.2.1) is an OPFS-shaped surface
+//! — opaque `u32` descriptors, sync byte-level read/write at both
+//! implicit and explicit offsets, host-side path resolution under
+//! preopens, a five-arm `fs-error`, a three-call
+//! `fs-readdir-{open,next,close}` iterator (0.2.0), plus mkdir /
+//! unlink / rmdir / rename, positional `fs-pread` / `fs-pwrite`, and
+//! `fs-set-times{,-at}` (0.2.1). The browser-wit audit
+//! (`docs/wasi-coverage-audit.md` §2.1 item 5 "Filesystem breadth" +
+//! §3.4 "Phase 3") flagged the pre-0.2 surface as under-specified
+//! against `wasi:filesystem`; almost every remaining `Err(Unsu-
+//! pported)` below is now down to a primitive OPFS itself does not
+//! offer.
 //!
 //! What lands here as real behaviour:
 //!
 //! - `preopens.get-directories` — enumerates the browser preopen list.
 //! - `descriptor.open-at` — bounces to `browser:filesystem/files.open`.
-//! - `descriptor.read` at offset 0, `descriptor.write` at offset 0.
-//! - `descriptor.read-via-stream(0)` / `write-via-stream(0)` — return a
-//!   fresh `wasi:io/streams.{input,output}-stream` resource whose
-//!   backing fd is ref-counted with the descriptor via `Rc<FdCell>`.
-//!   The stream and the descriptor share the fd; the last drop closes.
-//!   (The p3-style `stream<u8>` + `spawn_local` pump used by
-//!   `adapter-wasm-cm/src/lib.rs::HttpStreamingGuest` is a p3 feature —
-//!   wasi:filesystem@0.2 returns a resource handle, not a CM stream, so
-//!   no async pump is needed.)
+//! - `descriptor.read` / `write` at offset 0 (implicit-offset) and at
+//!   any offset (positional via `browser_files::fs_pread` /
+//!   `fs_pwrite` from 0.2.1).
+//! - `descriptor.read-via-stream(offset)` /
+//!   `descriptor.write-via-stream(offset)` — return a fresh
+//!   `wasi:io/streams.{input,output}-stream` resource whose backing fd
+//!   is ref-counted with the descriptor via `Rc<FdCell>`. Zero-offset
+//!   streams use the implicit-offset path (`browser_files::read` /
+//!   `write`) so sequential streams share the fd's cursor; non-zero
+//!   streams carry a per-stream `Cell<u64>` cursor and drive pread /
+//!   pwrite. Either way, the last drop of the Rc closes.
 //! - `descriptor.stat`, `get-type`, `get-flags`, `is-same-object`.
 //! - `descriptor.sync` / `sync-data` — no-op success (spec-legal: WASI
 //!   describes both as best-effort hints).
@@ -74,28 +79,48 @@
 //!   the guest walks away mid-iteration. Only preopen descriptors can
 //!   be iterated today — nested-directory iteration is gated on an
 //!   `open-at`-for-directories primitive growth in browser-wit.
+//! - `descriptor.{create-directory-at, unlink-file-at,
+//!   remove-directory-at, rename-at}` — bounce to
+//!   `browser_files::{fs_mkdir_at, fs_unlink_at, fs_rmdir_at,
+//!   fs_rename_at}`. Cross-preopen `rename-at` walks the borrowed
+//!   destination descriptor's root and passes it as the `to-dir`
+//!   argument.
+//! - `descriptor.set-times` / `set-times-at` — lower the wasi
+//!   `NewTimestamp` variant (`no-change` / `now` / `timestamp(dt)`) to
+//!   the bool+ns pair the browser primitive accepts; `now` resolves
+//!   via `browser:time/wall.now` bridge-side. OPFS itself has no
+//!   atime/mtime mutation surface, so hosts on the web return
+//!   `permission-denied` (which the bridge surfaces verbatim); server-
+//!   shaped hosts (Deno, Node) bounce to `utimes(2)`.
+//! - `descriptor.metadata-hash` — synthesised from stat output
+//!   (preopen-root + recorded path + kind + size + mtime, folded
+//!   through a deterministic 128-bit FNV-1a-style mixer). WASI's
+//!   metadata-hash spec explicitly leaves the hash function
+//!   implementation-defined; OPFS has no stable dev/inode so this is
+//!   the strongest identity signal available. Two opens of the same
+//!   path under the same preopen hash equal within a single run.
+//! - `descriptor.metadata-hash-at(path)` — opens the target with
+//!   READ, stats, closes, then hashes with the caller's path. Works
+//!   on files; targets that resolve to directories bubble up whatever
+//!   `open()` returns (the current `oflags` set has no directory-open
+//!   bit).
 //!
 //! What returns `error-code::unsupported` — every case gated on a
-//! browser-wit primitive that does not exist today:
+//! browser-wit primitive that does not exist today (or a POSIX feature
+//! OPFS cannot represent):
 //!
-//! - Positional pread/pwrite (any non-zero offset on read/write and on
-//!   read-via-stream/write-via-stream) — no seek primitive.
 //! - `append-via-stream` — no append-mode open in browser:filesystem.
-//! - `create-directory-at`, `remove-directory-at`, `unlink-file-at`,
-//!   `rename-at` — no mkdir/unlink/rename primitives.
 //! - `symlink-at`, `readlink-at`, `link-at` — no symlink/hardlink
 //!   support in browsers (OPFS is symlink-free by construction).
-//! - `set-times`, `set-times-at`, `set-size` — no times/size mutation.
-//! - `metadata-hash`, `metadata-hash-at`, `stat-at` — no `stat` by
-//!   path, only by descriptor.
+//! - `set-size` — no size mutation primitive.
+//! - `stat-at` — no `stat` by path (bridge-level metadata-hash-at works
+//!   around this via open + stat + close; `stat-at` would need a
+//!   proper primitive to return a full DescriptorStat).
 //!
 //! Every unsupported body returns `error-code::unsupported` (not
 //! `unimplemented!()` — the traps are reserved for genuinely
 //! non-representable bugs, whereas these are legitimate host gaps the
-//! guest can catch and recover from). Growing `browser:filesystem` is
-//! tracked in the browser-wit audit as a Phase-3 growth arc; once the
-//! primitives land, each body here lifts from `Err(Unsupported)` into a
-//! real bounce.
+//! guest can catch and recover from).
 
 // wit-bindgen 0.60's generated tree references raw `unsafe extern`
 // symbols, uses under_score-heavy naming clippy pedantic dislikes,
@@ -403,8 +428,19 @@ mod component {
         Stdin,
         // File(fd-cell) — shared with the parent descriptor and any
         // sibling streams via Rc<FdCell>. See fs::FdCell docs below;
-        // the last drop of the Rc closes the browser fd.
+        // the last drop of the Rc closes the browser fd. Reads use the
+        // implicit-offset `browser_files::read`, so sequential reads
+        // through this stream advance the fd's current offset (and
+        // race with any sibling stream that also holds the Rc).
         File(Rc<FdCell>),
+        // FileAt(fd-cell, cursor) — positional stream returned by
+        // `read-via-stream(offset)` with a non-zero offset. Reads use
+        // `browser_files::fs_pread(fd, cursor, len)` (added in
+        // browser-wit @0.2.1) and advance the per-stream cursor
+        // instead of the fd's implicit offset, so a positional stream
+        // does not interfere with a sibling implicit-offset stream
+        // over the same fd.
+        FileAt(Rc<FdCell>, Cell<u64>),
         // HttpBody — Phase 2. Backed by a shared Vec<u8> populated from
         // the browser:fetch response body. Reads drain the cursor; when
         // exhausted, further reads return Ok(empty) then Err(Closed) on
@@ -451,6 +487,10 @@ mod component {
             Self { kind: InputKind::File(cell) }
         }
 
+        fn file_at(cell: Rc<FdCell>, offset: u64) -> Self {
+            Self { kind: InputKind::FileAt(cell, Cell::new(offset)) }
+        }
+
         fn http_body(reader: Rc<RefCell<HttpBodyReader>>) -> Self {
             Self { kind: InputKind::HttpBody(reader) }
         }
@@ -461,6 +501,14 @@ mod component {
                 InputKind::File(cell) => {
                     let fd = cell.get().ok_or(StreamError::Closed)?;
                     browser_files::read(fd, max_len).map_err(browser_fs_err_to_stream_err)
+                }
+                InputKind::FileAt(cell, cursor) => {
+                    let fd = cell.get().ok_or(StreamError::Closed)?;
+                    let at = cursor.get();
+                    let bytes = browser_files::fs_pread(fd, at, max_len)
+                        .map_err(browser_fs_err_to_stream_err)?;
+                    cursor.set(at.saturating_add(bytes.len() as u64));
+                    Ok(bytes)
                 }
                 InputKind::HttpBody(reader) => {
                     let mut r = reader.borrow_mut();
@@ -516,8 +564,15 @@ mod component {
         Stdout,
         Stderr,
         // File(fd-cell) — shared with the parent descriptor via
-        // Rc<FdCell>. See fs::FdCell docs below.
+        // Rc<FdCell>. See fs::FdCell docs below. Writes use the
+        // implicit-offset `browser_files::write`.
         File(Rc<FdCell>),
+        // FileAt(fd-cell, cursor) — positional stream returned by
+        // `write-via-stream(offset)` with a non-zero offset. Writes
+        // use `browser_files::fs_pwrite(fd, cursor, bytes)` (added in
+        // browser-wit @0.2.1) and advance the per-stream cursor
+        // rather than the fd's implicit offset.
+        FileAt(Rc<FdCell>, Cell<u64>),
         // HttpBody — Phase 2. Appends to a shared Vec<u8> buffer that
         // the outgoing-handler bridge later hands to browser:fetch.send
         // as `request.body`. See `handle` below for the dispatch trigger.
@@ -538,6 +593,9 @@ mod component {
         fn file(cell: Rc<FdCell>) -> Self {
             Self { kind: OutputKind::File(cell) }
         }
+        fn file_at(cell: Rc<FdCell>, offset: u64) -> Self {
+            Self { kind: OutputKind::FileAt(cell, Cell::new(offset)) }
+        }
         fn http_body(buf: Rc<RefCell<Vec<u8>>>) -> Self {
             Self { kind: OutputKind::HttpBody(buf) }
         }
@@ -553,6 +611,14 @@ mod component {
                 OutputKind::File(cell) => {
                     let fd = cell.get().ok_or(StreamError::Closed)?;
                     browser_files::write(fd, bytes).map_err(browser_fs_err_to_stream_err)
+                }
+                OutputKind::FileAt(cell, cursor) => {
+                    let fd = cell.get().ok_or(StreamError::Closed)?;
+                    let at = cursor.get();
+                    let n = browser_files::fs_pwrite(fd, at, bytes)
+                        .map_err(browser_fs_err_to_stream_err)?;
+                    cursor.set(at.saturating_add(n as u64));
+                    Ok(n)
                 }
                 OutputKind::HttpBody(buf) => {
                     // Cap enforced at handle() dispatch time (16 MiB —
@@ -958,7 +1024,16 @@ mod component {
     /// any streams derived via read-via-stream / write-via-stream).
     enum DescKind {
         Preopen { index: u32 },
-        File { fd: Rc<FdCell>, root: u32 },
+        File {
+            fd: Rc<FdCell>,
+            root: u32,
+            /// Path recorded at open time, resolved relative to `root`.
+            /// Feeds `metadata-hash` (see `metadata_hash_from_stat`) so
+            /// two opens of the same path under the same preopen hash
+            /// equal within a single run — the strongest identity
+            /// signal available without a stable dev/inode on OPFS.
+            path: String,
+        },
     }
 
     pub(super) struct DescriptorImpl {
@@ -980,8 +1055,8 @@ mod component {
             }
         }
 
-        fn file(fd: Rc<FdCell>, root: u32, flags: DescriptorFlags) -> Self {
-            Self { kind: DescKind::File { fd, root }, flags }
+        fn file(fd: Rc<FdCell>, root: u32, path: String, flags: DescriptorFlags) -> Self {
+            Self { kind: DescKind::File { fd, root, path }, flags }
         }
 
         /// Preopen index this descriptor is anchored under. For a
@@ -992,6 +1067,82 @@ mod component {
             match &self.kind {
                 DescKind::Preopen { index } => *index,
                 DescKind::File { root, .. } => *root,
+            }
+        }
+    }
+
+    /// Deterministic 128-bit hash for `metadata-hash` / `metadata-hash-at`.
+    ///
+    /// Inputs: preopen-root index, path recorded at open time, kind
+    /// tag, size, mtime-ns. Two `lower` / `upper` accumulators are
+    /// driven by two different FNV-1a-shaped mixing functions so the
+    /// two u64 halves are independent, not simple splits of one hash.
+    ///
+    /// The WASI metadata-hash spec explicitly leaves the hash function
+    /// implementation-defined: "the hash need not be cryptographic;
+    /// callers depending on stability across implementations should
+    /// hash the metadata themselves." What we guarantee here is
+    /// within-run stability — two hashes of the same
+    /// (root, path, stat) triple return the same value in a single
+    /// browser session. Across sessions the hash is still deterministic
+    /// because the constants are fixed, but the underlying stat inputs
+    /// (mtime) may change if the file is touched.
+    fn metadata_hash_from_stat(
+        root: u32,
+        path: &str,
+        s: &BrowserFileStat,
+    ) -> MetadataHashValue {
+        let kind_tag: u8 = match s.kind {
+            BrowserKind::RegularFile => 1,
+            BrowserKind::Directory => 2,
+            BrowserKind::Symlink => 3,
+            BrowserKind::Other => 4,
+        };
+        let mut lower: u64 = 0xcbf29ce484222325;
+        let mut upper: u64 = 0x9e3779b97f4a7c15;
+        let feed = |lower: &mut u64, upper: &mut u64, byte: u8| {
+            *lower ^= byte as u64;
+            *lower = lower.wrapping_mul(0x100000001b3);
+            *upper = upper.wrapping_add(byte as u64);
+            *upper = upper.wrapping_mul(0xbf58476d1ce4e5b9);
+            *upper ^= *upper >> 27;
+        };
+        for &b in root.to_le_bytes().iter() {
+            feed(&mut lower, &mut upper, b);
+        }
+        for &b in path.as_bytes() {
+            feed(&mut lower, &mut upper, b);
+        }
+        feed(&mut lower, &mut upper, kind_tag);
+        for &b in s.size_bytes.to_le_bytes().iter() {
+            feed(&mut lower, &mut upper, b);
+        }
+        for &b in s.mtime_ns.to_le_bytes().iter() {
+            feed(&mut lower, &mut upper, b);
+        }
+        MetadataHashValue { lower, upper }
+    }
+
+    /// Lower `wasi:filesystem/types.new-timestamp` to the (set?, ns)
+    /// pair `browser:filesystem` accepts. `now` resolves via
+    /// `browser:time/wall.now` so callers using "record it as of
+    /// right now" semantics see the wall-clock the host would have
+    /// stamped anyway.
+    fn lower_new_timestamp(ts: NewTimestamp) -> (bool, u64) {
+        match ts {
+            NewTimestamp::NoChange => (false, 0),
+            NewTimestamp::Now => {
+                let dt = browser_wall::now();
+                let ns = (dt.seconds.max(0) as u64)
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(dt.nanoseconds as u64);
+                (true, ns)
+            }
+            NewTimestamp::Timestamp(dt) => {
+                let ns = dt.seconds
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(dt.nanoseconds as u64);
+                (true, ns)
             }
         }
     }
@@ -1067,12 +1218,20 @@ mod component {
             &self,
             offset: Filesize,
         ) -> Result<FsInputStreamHandle, FsErrorCode> {
-            if offset != 0 {
-                return Err(FsErrorCode::Unsupported);
-            }
             match &self.kind {
                 DescKind::File { fd, .. } => {
-                    Ok(FsInputStreamHandle::new(InputStream::file(Rc::clone(fd))))
+                    // offset == 0: implicit-offset stream (sequential
+                    // reads through this stream advance the fd's own
+                    // offset). offset != 0: positional stream backed
+                    // by `fs-pread` with a per-stream cursor — does
+                    // not touch the fd's implicit offset, so sibling
+                    // streams from the same descriptor don't race.
+                    let stream = if offset == 0 {
+                        InputStream::file(Rc::clone(fd))
+                    } else {
+                        InputStream::file_at(Rc::clone(fd), offset)
+                    };
+                    Ok(FsInputStreamHandle::new(stream))
                 }
                 DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
             }
@@ -1082,12 +1241,15 @@ mod component {
             &self,
             offset: Filesize,
         ) -> Result<FsOutputStreamHandle, FsErrorCode> {
-            if offset != 0 {
-                return Err(FsErrorCode::Unsupported);
-            }
             match &self.kind {
                 DescKind::File { fd, .. } => {
-                    Ok(FsOutputStreamHandle::new(OutputStream::file(Rc::clone(fd))))
+                    // Same offset==0 vs offset!=0 split as read_via_stream.
+                    let stream = if offset == 0 {
+                        OutputStream::file(Rc::clone(fd))
+                    } else {
+                        OutputStream::file_at(Rc::clone(fd), offset)
+                    };
+                    Ok(FsOutputStreamHandle::new(stream))
                 }
                 DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
             }
@@ -1147,10 +1309,21 @@ mod component {
 
         fn set_times(
             &self,
-            _dat: NewTimestamp,
-            _dmt: NewTimestamp,
+            dat: NewTimestamp,
+            dmt: NewTimestamp,
         ) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+            // Only file descriptors carry a browser fd; preopens have
+            // an index but no descriptor to set times on. Match POSIX
+            // futimens semantics (invalid on directory-kind preopens).
+            let DescKind::File { fd, .. } = &self.kind else {
+                return Err(FsErrorCode::BadDescriptor);
+            };
+            let real = fd.get().ok_or(FsErrorCode::BadDescriptor)?;
+            let (mtime_set, mtime_ns) = lower_new_timestamp(dmt);
+            let (atime_set, atime_ns) = lower_new_timestamp(dat);
+            map_fs(browser_files::fs_set_times(
+                real, mtime_set, mtime_ns, atime_set, atime_ns,
+            ))
         }
 
         fn read(
@@ -1158,17 +1331,19 @@ mod component {
             length: Filesize,
             offset: Filesize,
         ) -> Result<(Vec<u8>, bool), FsErrorCode> {
-            if offset != 0 {
-                // No pread primitive; positional read at non-zero
-                // offset would silently misreport if we lied by
-                // reading at the current offset.
-                return Err(FsErrorCode::Unsupported);
-            }
             match &self.kind {
                 DescKind::File { fd, .. } => {
                     let real = fd.get().ok_or(FsErrorCode::BadDescriptor)?;
                     let cap = length.min(u32::MAX as u64) as u32;
-                    let bytes = map_fs(browser_files::read(real, cap))?;
+                    let bytes = if offset == 0 {
+                        // Implicit-offset path; browser_files::read
+                        // advances the fd's own cursor.
+                        map_fs(browser_files::read(real, cap))?
+                    } else {
+                        // Positional path added in browser-wit @0.2.1
+                        // — does not advance the fd's cursor.
+                        map_fs(browser_files::fs_pread(real, offset, cap))?
+                    };
                     let eof = bytes.is_empty();
                     Ok((bytes, eof))
                 }
@@ -1181,13 +1356,14 @@ mod component {
             buffer: Vec<u8>,
             offset: Filesize,
         ) -> Result<Filesize, FsErrorCode> {
-            if offset != 0 {
-                return Err(FsErrorCode::Unsupported);
-            }
             match &self.kind {
                 DescKind::File { fd, .. } => {
                     let real = fd.get().ok_or(FsErrorCode::BadDescriptor)?;
-                    let accepted = map_fs(browser_files::write(real, &buffer))?;
+                    let accepted = if offset == 0 {
+                        map_fs(browser_files::write(real, &buffer))?
+                    } else {
+                        map_fs(browser_files::fs_pwrite(real, offset, &buffer))?
+                    };
                     Ok(Filesize::from(accepted))
                 }
                 DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
@@ -1210,8 +1386,8 @@ mod component {
             Ok(DirectoryEntryStream::new(DirectoryEntryStreamImpl::new(iter)))
         }
 
-        fn create_directory_at(&self, _path: String) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+        fn create_directory_at(&self, path: String) -> Result<(), FsErrorCode> {
+            map_fs(browser_files::fs_mkdir_at(self.root(), &path))
         }
 
         fn stat(&self) -> Result<DescriptorStat, FsErrorCode> {
@@ -1247,6 +1423,10 @@ mod component {
             }
         }
 
+        // metadata_hash / metadata_hash_at / set_times_at implementations
+        // live after the remaining WASI methods further down; keeping the
+        // wit-bindgen trait order preserved here.
+
         fn stat_at(
             &self,
             _path_flags: PathFlags,
@@ -1259,11 +1439,23 @@ mod component {
         fn set_times_at(
             &self,
             _path_flags: PathFlags,
-            _path: String,
-            _dat: NewTimestamp,
-            _dmt: NewTimestamp,
+            path: String,
+            dat: NewTimestamp,
+            dmt: NewTimestamp,
         ) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+            // path-flags::symlink-follow is ignored — OPFS is symlink
+            // free by construction and server-shaped hosts backing this
+            // primitive follow the same shape.
+            let (mtime_set, mtime_ns) = lower_new_timestamp(dmt);
+            let (atime_set, atime_ns) = lower_new_timestamp(dat);
+            map_fs(browser_files::fs_set_times_at(
+                self.root(),
+                &path,
+                mtime_set,
+                mtime_ns,
+                atime_set,
+                atime_ns,
+            ))
         }
 
         fn link_at(
@@ -1290,28 +1482,43 @@ mod component {
             // the same OPFS root the descriptor was originally opened
             // against. path-flags::symlink-follow is ignored — OPFS
             // has no symlinks.
+            //
+            // The caller's `path` is recorded on the descriptor so
+            // `metadata-hash` can hash it (see the module docstring's
+            // "no stable dev/inode" caveat).
             let root = self.root();
             let mask = lower_oflags(open_flags, flags);
             let real = map_fs(browser_files::open(root, &path, mask))?;
             let cell = FdCell::new(real);
-            Ok(FsDescriptor::new(DescriptorImpl::file(cell, root, flags)))
+            Ok(FsDescriptor::new(DescriptorImpl::file(cell, root, path, flags)))
         }
 
         fn readlink_at(&self, _path: String) -> Result<String, FsErrorCode> {
             Err(FsErrorCode::Unsupported)
         }
 
-        fn remove_directory_at(&self, _path: String) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+        fn remove_directory_at(&self, path: String) -> Result<(), FsErrorCode> {
+            map_fs(browser_files::fs_rmdir_at(self.root(), &path))
         }
 
         fn rename_at(
             &self,
-            _old_path: String,
-            _new_desc: FsDescriptorBorrow<'_>,
-            _new_path: String,
+            old_path: String,
+            new_desc: FsDescriptorBorrow<'_>,
+            new_path: String,
         ) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+            // Cross-preopen rename is legal at the wire — take the
+            // destination descriptor's root as `to-dir`. Hosts may
+            // still return `permission-denied` if the two preopens
+            // sit on different backing filesystems (OPFS-backed hosts
+            // succeed; server hosts with mixed mounts may not).
+            let to_desc = new_desc.get::<DescriptorImpl>();
+            map_fs(browser_files::fs_rename_at(
+                self.root(),
+                &old_path,
+                to_desc.root(),
+                &new_path,
+            ))
         }
 
         fn symlink_at(
@@ -1322,8 +1529,8 @@ mod component {
             Err(FsErrorCode::Unsupported)
         }
 
-        fn unlink_file_at(&self, _path: String) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+        fn unlink_file_at(&self, path: String) -> Result<(), FsErrorCode> {
+            map_fs(browser_files::fs_unlink_at(self.root(), &path))
         }
 
         fn is_same_object(&self, other: FsDescriptorBorrow<'_>) -> bool {
@@ -1338,23 +1545,58 @@ mod component {
             match (&self.kind, &other.kind) {
                 (DescKind::Preopen { index: a }, DescKind::Preopen { index: b }) => a == b,
                 (
-                    DescKind::File { fd: fa, root: ra },
-                    DescKind::File { fd: fb, root: rb },
+                    DescKind::File { fd: fa, root: ra, .. },
+                    DescKind::File { fd: fb, root: rb, .. },
                 ) => Rc::ptr_eq(fa, fb) && ra == rb,
                 _ => false,
             }
         }
 
         fn metadata_hash(&self) -> Result<MetadataHashValue, FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+            match &self.kind {
+                DescKind::Preopen { index } => {
+                    // A preopen has no `stat` primitive on the browser
+                    // side (only fds have stat). Fabricate a stat-shaped
+                    // input from what we know: kind=Directory, size=0,
+                    // mtime=0. Two `metadata-hash` calls on the same
+                    // preopen return the same value; different preopens
+                    // hash differently because `root` feeds the mixer.
+                    let s = BrowserFileStat {
+                        kind: BrowserKind::Directory,
+                        size_bytes: 0,
+                        mtime_ns: 0,
+                    };
+                    Ok(metadata_hash_from_stat(*index, "", &s))
+                }
+                DescKind::File { fd, root, path } => {
+                    let real = fd.get().ok_or(FsErrorCode::BadDescriptor)?;
+                    let s = map_fs(browser_files::stat(real))?;
+                    Ok(metadata_hash_from_stat(*root, path, &s))
+                }
+            }
         }
 
         fn metadata_hash_at(
             &self,
             _path_flags: PathFlags,
-            _path: String,
+            path: String,
         ) -> Result<MetadataHashValue, FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+            // No `stat-at` primitive in browser:filesystem; simulate
+            // via open+stat+close. Works for files; directory targets
+            // bubble up whatever `open()` returns (the current oflags
+            // set has no directory-open bit). path-flags::symlink-
+            // follow is ignored (OPFS symlink-free).
+            let root = self.root();
+            let fd = map_fs(browser_files::open(
+                root,
+                &path,
+                BrowserOflags::READ,
+            ))?;
+            let stat_result = browser_files::stat(fd);
+            // Close regardless of stat outcome so we never leak the fd.
+            let _ = browser_files::close(fd);
+            let s = map_fs(stat_result)?;
+            Ok(metadata_hash_from_stat(root, &path, &s))
         }
     }
 
