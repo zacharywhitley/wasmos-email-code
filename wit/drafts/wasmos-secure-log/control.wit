@@ -69,7 +69,7 @@ interface types {
     // materializes this as a `secure-log-stream-row` in the underlying
     // store; the tier drives Phase 5 AEAD derivation.
     record stream-policy {
-        stream:      stream-id,
+        %stream:      stream-id,
         tier:        tier,
         description: option<string>,
     }
@@ -137,7 +137,7 @@ interface control {
     // Soft-delete a stream. Existing entries remain readable and
     // verifiable; new appends are rejected upstream by the
     // wasmos-audit provider.
-    deprecate-stream: func(stream: stream-id) -> result<_, control-error>;
+    deprecate-stream: func(%stream: stream-id) -> result<_, control-error>;
 
     // ---- Evidentiary read -------------------------------------------
 
@@ -150,13 +150,13 @@ interface control {
 
     // Read a contiguous slice of entries from one stream.
     read-range: func(
-        stream:     stream-id,
+        %stream:     stream-id,
         from-seqno: u64,
         to-seqno:   u64,
     ) -> result<list<entry-fields>, control-error>;
 
     // Highest seqno in a stream, or `none` if empty.
-    stream-head: func(stream: stream-id) -> result<option<u64>, control-error>;
+    stream-head: func(%stream: stream-id) -> result<option<u64>, control-error>;
 
     // ---- Segments ---------------------------------------------------
 
@@ -164,11 +164,11 @@ interface control {
     // sealing everything appended since the last close. Ops-triggered
     // (e.g. graceful shutdown, retention boundary). Automatic rotation
     // policies would call this on a timer.
-    close-segment: func(stream: stream-id)
+    close-segment: func(%stream: stream-id)
         -> result<segment-info, control-error>;
 
     // List every sealed segment for a stream, oldest first.
-    list-segments: func(stream: stream-id)
+    list-segments: func(%stream: stream-id)
         -> result<list<segment-info>, control-error>;
 
     // Read one sealed segment by id.
@@ -180,7 +180,7 @@ interface control {
     // verify every link. Errors as `integrity-violation` on the first
     // broken link.
     verify-chain: func(
-        stream:     stream-id,
+        %stream:     stream-id,
         from-seqno: u64,
         to-seqno:   u64,
     ) -> result<_, control-error>;
@@ -214,7 +214,7 @@ interface control {
 
     // Verify a stream's whole signed-checkpoint chain from genesis to
     // head. Returns the count of signed segments walked.
-    verify-checkpoint-chain: func(stream: stream-id)
+    verify-checkpoint-chain: func(%stream: stream-id)
         -> result<u32, control-error>;
 }
 
