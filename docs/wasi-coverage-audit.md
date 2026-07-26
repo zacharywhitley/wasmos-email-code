@@ -230,7 +230,17 @@ Unmapped from the browser side (not required by any wasi:*):
   `write-via-stream(offset)`, `append-via-stream`, `set-times`,
   `metadata-hash`. Keep the u32 fd shape for the bare-core adapter;
   add a parallel `descriptor` resource for CM consumers per
-  `docs/wit-conventions.md`.
+  `docs/wit-conventions.md`. **Partially shipped 2026-07-25 in
+  `browser:filesystem@0.2.0`:** directory iteration landed as
+  `fs-readdir-open` / `fs-readdir-next` / `fs-readdir-close` +
+  `record fs-dirent` (three-call iterator mirroring the
+  `wasip2:host/primitives` shape). browser-wasi now maps
+  `wasi:filesystem/types.descriptor.read-directory` and
+  `directory-entry-stream.read-directory-entry` onto real host calls
+  — the `unsupported` stub is retired for readdir specifically. The
+  other members of the growth list (`open-at`, `create-directory-at`,
+  positional streams, `set-times`, `metadata-hash`, …) are still
+  outstanding.
 - **`browser:subtle-crypto@0.1.0`** — hashing, signing, HKDF.
   Referenced in `crypto.wit` docstring as future work. Not required
   for MVP.

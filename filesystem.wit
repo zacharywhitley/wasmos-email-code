@@ -1,4 +1,4 @@
-package browser:filesystem@0.1.0;
+package browser:filesystem@0.2.0;
 
 /// Filesystem access, opaque-handle style.
 ///
@@ -43,6 +43,19 @@ interface types {
         mtime-ns: u64,
     }
 
+    /// One entry produced by the `files.fs-readdir-*` iterator. The
+    /// name is the leaf component (never a full path); `.` / `..` are
+    /// host-filtered before this record ever crosses the boundary. The
+    /// four `kind` arms are the same taxonomy as `file-stat.kind` —
+    /// OPFS surfaces only `regular-file` / `directory`, but the record
+    /// is spec'd against all four so server-shaped hosts (Deno, Node)
+    /// can report `symlink` / `other` (fifo, device) without a wire
+    /// change. Added in 0.2.0.
+    record fs-dirent {
+        name: string,
+        kind: kind,
+    }
+
     /// Called `oflags` to match WASI naming and avoid the reserved
     /// `flags` keyword suffix that a name like `open-flags` would trip.
     flags oflags {
@@ -62,7 +75,7 @@ interface preopens {
 }
 
 interface files {
-    use types.{fs-error, file-stat, oflags};
+    use types.{fs-error, file-stat, fs-dirent, oflags};
     /// Open a file at `path` under preopen-id `dir` with the given
     /// flags. Returns an opaque descriptor id.
     open: func(dir: u32, path: string, mode: oflags) -> result<u32, fs-error>;
@@ -74,6 +87,37 @@ interface files {
     write: func(fd: u32, bytes: list<u8>) -> result<u32, fs-error>;
     close: func(fd: u32) -> result<_, fs-error>;
     stat: func(fd: u32) -> result<file-stat, fs-error>;
+
+    /// Directory iteration — three-call pattern that mirrors the
+    /// `fs-readdir-{open,next,close}` shape in
+    /// `wasip2:host/primitives` so a `wasi:filesystem` bridge can
+    /// consume it without a resource-plumbing detour. The iterator id
+    /// lives in the same u32 slot family as file descriptors: any id
+    /// returned by `fs-readdir-open` MUST NOT collide with a live fd
+    /// returned by `open`.
+    ///
+    /// The `fd` argument to `fs-readdir-open` accepts either a preopen
+    /// index (`[0, preopens.count())`) or a directory descriptor
+    /// previously returned by `open` — the two id spaces are
+    /// deliberately conflated at the wire (see the analogous note in
+    /// `wasi-rs/wit/host-primitives.wit`). browser-wit's current
+    /// `oflags` set has no directory-open primitive, so in practice
+    /// callers always pass a preopen index today; sub-directory
+    /// iteration lands once `open-at`-style directory opens grow the
+    /// filesystem surface further.
+    ///
+    /// `fs-readdir-next` returns `some(entry)` for each entry and
+    /// `none` at end-of-stream. `.` / `..` MUST be filtered by the
+    /// host (OPFS never surfaces them; server-shaped hosts filter in
+    /// the readdir shim).
+    ///
+    /// `fs-readdir-close` releases the iterator. Callers MUST call it
+    /// to avoid leaking host-side directory handles even on the OPFS
+    /// backend that has no explicit close() — the browser-wit bridge
+    /// owns the JS iterator object and drops it here. Added in 0.2.0.
+    fs-readdir-open: func(fd: u32) -> result<u32, fs-error>;
+    fs-readdir-next: func(iter: u32) -> result<option<fs-dirent>, fs-error>;
+    fs-readdir-close: func(iter: u32) -> result<_, fs-error>;
 }
 
 world filesystem-host {
