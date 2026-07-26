@@ -97,7 +97,7 @@ audit doc `docs/wasi-coverage-audit.md` §3.4 "Phase 3".
 | `sync` / `sync-data` | No-op success (spec-legal — WASI describes both as best-effort hints) |
 | `advise` | No-op success (spec-legal) |
 | `create-directory-at`, `remove-directory-at`, `unlink-file-at`, `rename-at` | `unsupported` — no mkdir/rmdir/unlink/rename primitives |
-| `read-directory` (+ `directory-entry-stream`) | `unsupported` — no readdir primitive; **flagged as browser-wit growth blocker for filesystem-serious guests** |
+| `read-directory` (+ `directory-entry-stream`) | Real (preopens only) — bounces to `browser:filesystem/files.fs-readdir-{open,next,close}` (added in browser-wit @0.2.0); the returned resource holds the iterator handle and closes it on drop. Nested-directory iteration is gated on browser-wit growing a directory-open primitive |
 | `symlink-at`, `readlink-at`, `link-at` | `unsupported` — OPFS is symlink- and hardlink-free |
 | `set-times`, `set-times-at`, `set-size` | `unsupported` — no times/size mutation primitives |
 | `metadata-hash`, `metadata-hash-at` | `unsupported` — no primitive |

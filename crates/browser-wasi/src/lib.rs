@@ -38,13 +38,15 @@
 //!
 //! # Phase 3 — wasi:filesystem on top of browser:filesystem
 //!
-//! `browser:filesystem` (browser-wit @0.1.0) is a deliberately narrow
+//! `browser:filesystem` (browser-wit @0.2.0) is a deliberately narrow
 //! OPFS-shaped surface — opaque `u32` descriptors, sync byte-level
 //! read/write at an implicit current offset, host-side path resolution
-//! under preopens, and a five-arm `fs-error`. The browser-wit audit
-//! (`docs/wasi-coverage-audit.md` §2.1 item 5 "Filesystem breadth" +
-//! §3.4 "Phase 3") already flags this as under-specified against the
-//! full `wasi:filesystem` surface.
+//! under preopens, a five-arm `fs-error`, and (as of 0.2.0) a
+//! three-call `fs-readdir-{open,next,close}` iterator. The browser-wit
+//! audit (`docs/wasi-coverage-audit.md` §2.1 item 5 "Filesystem
+//! breadth" + §3.4 "Phase 3") flags the rest of the surface as
+//! under-specified against `wasi:filesystem`; each remaining `Err(Unsu-
+//! pported)` below is anchored to a specific browser-wit growth item.
 //!
 //! What lands here as real behaviour:
 //!
@@ -63,6 +65,15 @@
 //! - `descriptor.sync` / `sync-data` — no-op success (spec-legal: WASI
 //!   describes both as best-effort hints).
 //! - `descriptor.advise` — no-op success (also spec-legal).
+//! - `descriptor.read-directory` — opens the browser-side iterator via
+//!   `browser:filesystem/files.fs-readdir-open(preopen_idx)` and wraps
+//!   the returned handle in the `directory-entry-stream` resource
+//!   below. Each `directory-entry-stream.read-directory-entry` call
+//!   bumps the iterator via `fs-readdir-next`; resource drop calls
+//!   `fs-readdir-close` so the JS iterator handle is released even if
+//!   the guest walks away mid-iteration. Only preopen descriptors can
+//!   be iterated today — nested-directory iteration is gated on an
+//!   `open-at`-for-directories primitive growth in browser-wit.
 //!
 //! What returns `error-code::unsupported` — every case gated on a
 //! browser-wit primitive that does not exist today:
@@ -72,8 +83,6 @@
 //! - `append-via-stream` — no append-mode open in browser:filesystem.
 //! - `create-directory-at`, `remove-directory-at`, `unlink-file-at`,
 //!   `rename-at` — no mkdir/unlink/rename primitives.
-//! - `read-directory` (and the directory-entry-stream resource) — no
-//!   readdir primitive.
 //! - `symlink-at`, `readlink-at`, `link-at` — no symlink/hardlink
 //!   support in browsers (OPFS is symlink-free by construction).
 //! - `set-times`, `set-times-at`, `set-size` — no times/size mutation.
@@ -113,8 +122,8 @@ mod component {
     use browser::filesystem::files as browser_files;
     use browser::filesystem::preopens as browser_preopens;
     use browser::filesystem::types::{
-        FileStat as BrowserFileStat, FsError as BrowserFsError, Kind as BrowserKind,
-        Oflags as BrowserOflags,
+        FileStat as BrowserFileStat, FsDirent as BrowserDirent, FsError as BrowserFsError,
+        Kind as BrowserKind, Oflags as BrowserOflags,
     };
     use browser::process::args as browser_args;
     use browser::process::env as browser_env;
@@ -987,15 +996,53 @@ mod component {
         }
     }
 
-    /// Directory-entry-stream resource — required by the export
-    /// interface but browser:filesystem has no readdir primitive, so
-    /// read-directory itself returns `unsupported` and this resource
-    /// is never actually constructed. Defined so the world compiles.
-    pub(super) struct DirectoryEntryStreamImpl;
+    /// Directory-entry-stream resource — thin wrapper over a
+    /// browser-side `fs-readdir` iterator handle. Constructed by
+    /// `DescriptorImpl::read_directory` for preopen descriptors; each
+    /// `read-directory-entry` call bumps the iterator via
+    /// `browser_files::fs_readdir_next`. The iterator handle is
+    /// released on resource drop (`fs_readdir_close`) so hosts don't
+    /// leak the JS-side `FileSystemDirectoryHandle.values()` iterator
+    /// object even if the guest walks away mid-scan.
+    ///
+    /// `iter` is wrapped in `Cell<Option<u32>>` so an explicit close-
+    /// on-drop can null it out and skip a double-close (POSIX-style
+    /// idempotency, matching the `FdCell` pattern used elsewhere).
+    pub(super) struct DirectoryEntryStreamImpl {
+        iter: Cell<Option<u32>>,
+    }
+
+    impl DirectoryEntryStreamImpl {
+        fn new(iter: u32) -> Self {
+            Self { iter: Cell::new(Some(iter)) }
+        }
+    }
+
+    impl Drop for DirectoryEntryStreamImpl {
+        fn drop(&mut self) {
+            if let Some(iter) = self.iter.take() {
+                // Best-effort close; the guest has already dropped the
+                // resource, so surfacing an error has nowhere to go.
+                // Matches FdCell::drop.
+                let _ = browser_files::fs_readdir_close(iter);
+            }
+        }
+    }
 
     impl GuestDirectoryEntryStream for DirectoryEntryStreamImpl {
         fn read_directory_entry(&self) -> Result<Option<DirectoryEntry>, FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+            let Some(iter) = self.iter.get() else {
+                // Resource is in the mid-drop no-man's-land, or was
+                // somehow already invalidated. wasi:filesystem has no
+                // "iterator closed" arm; the closest legal signal is
+                // BadDescriptor for a stale handle.
+                return Err(FsErrorCode::BadDescriptor);
+            };
+            let entry = map_fs(browser_files::fs_readdir_next(iter))?;
+            Ok(entry.map(|d: BrowserDirent| DirectoryEntry {
+                type_: browser_kind_to_wasi(d.kind),
+                name: d.name,
+            }))
         }
     }
 
@@ -1148,10 +1195,19 @@ mod component {
         }
 
         fn read_directory(&self) -> Result<DirectoryEntryStream, FsErrorCode> {
-            // No readdir primitive on browser:filesystem. Audit-doc
-            // gap: browser-wit needs a growth item exposing OPFS
-            // FileSystemDirectoryHandle iteration for this to land.
-            Err(FsErrorCode::Unsupported)
+            // Only preopen descriptors can be iterated today: the
+            // browser-wit `oflags` set (read/write/create/truncate)
+            // opens files, not directories, so a File-kind descriptor
+            // cannot represent a directory in the first place. Bail
+            // with NotDirectory rather than crashing the iterator when
+            // the JS shim rejects a file fd; matches POSIX ENOTDIR.
+            let iter = match &self.kind {
+                DescKind::Preopen { index } => {
+                    map_fs(browser_files::fs_readdir_open(*index))?
+                }
+                DescKind::File { .. } => return Err(FsErrorCode::NotDirectory),
+            };
+            Ok(DirectoryEntryStream::new(DirectoryEntryStreamImpl::new(iter)))
         }
 
         fn create_directory_at(&self, _path: String) -> Result<(), FsErrorCode> {

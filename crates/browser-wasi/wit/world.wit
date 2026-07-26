@@ -73,9 +73,15 @@ world browser-wasi {
     // under preopens). All three interfaces from the filesystem-host
     // world are imported: `types` for shared enums / records, `preopens`
     // for the count + name accessors, `files` for the actual I/O.
-    import browser:filesystem/types@0.1.0;
-    import browser:filesystem/preopens@0.1.0;
-    import browser:filesystem/files@0.1.0;
+    //
+    // Bumped to @0.2.0 for the additive `fs-readdir-{open,next,close}`
+    // trio + `record fs-dirent` in `files`/`types`. wasi:filesystem's
+    // `descriptor.read-directory` and `directory-entry-stream.read-
+    // directory-entry` now bounce through these primitives instead of
+    // returning `unsupported` — the last big Phase-3 dark corner.
+    import browser:filesystem/types@0.2.0;
+    import browser:filesystem/preopens@0.2.0;
+    import browser:filesystem/files@0.2.0;
 
     // -- wasi:* exports ---------------------------------------------------
     // wasi:io is exported because wasi:cli/stdio returns wasi:io/streams
