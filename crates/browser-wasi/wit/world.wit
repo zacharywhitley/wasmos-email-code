@@ -1,27 +1,40 @@
-// browser-wasi bridge world (Phase 1 — cli + clocks + random).
+// browser-wasi bridge world (Phase 1 + Phase 3 — cli + clocks + random
+// + filesystem).
 //
 // Imports the `browser:*` host surface published by tegmentum/browser-wit
-// (crypto, time, process, stdio). Exports the wasi:cli + wasi:clocks +
-// wasi:random subset of wasi:*@0.2.3 plus the wasi:io/{streams, poll,
-// error} resources those interfaces transitively return.
+// (crypto, time, process, stdio, filesystem). Exports the wasi:cli +
+// wasi:clocks + wasi:random + wasi:filesystem subset of wasi:*@0.2.3
+// plus the wasi:io/{streams, poll, error} resources those interfaces
+// transitively return.
 //
 // Design pattern mirrors ADR-0004's three-layer sandwich in the browser
 // flavour: this component is Layer 2 (WASI semantics live inside wasm),
 // browser-wit occupies the Layer-1 slot that wasmos:host/* occupies on
 // native hosts.
 //
-// Phase 1 scope (this file):
-//   Fully implemented — wasi:random, wasi:clocks/{monotonic,wall}
+// Scope by phase:
+//   Phase 1 — Fully implemented: wasi:random, wasi:clocks/{monotonic,wall}
 //     now+resolution, wasi:cli/{environment,exit},
 //     wasi:cli/{stdin,stdout,stderr} + wasi:io/{streams,poll,error}
 //     backed by sync browser:stdio primitives (pollables always ready).
-//   Stubbed with unimplemented!() (blocked-pending browser-wit async
-//   sleep primitives) — wasi:clocks/monotonic-clock subscribe-instant
+//     Stubbed with unimplemented!() (blocked-pending browser-wit async
+//     sleep primitives) — wasi:clocks/monotonic-clock subscribe-instant
 //     and subscribe-duration.
 //
-// Phase 2 (wasi:http, wasi:sockets) and Phase 3 (wasi:filesystem) live
-// on separate worlds and land under crates/browser-wasi-* siblings as
-// browser-wit grows the matching Layer-1 surfaces.
+//   Phase 3 — Fully implemented: wasi:filesystem/{types,preopens} on top
+//     of browser:filesystem/{types,preopens,files}. Real support for
+//     open-at, read/write at offset=0, read-via-stream(0),
+//     write-via-stream(0), stat, get-type, is-same-object, and preopen
+//     enumeration. Returns error-code::unsupported for everything the
+//     browser primitive cannot express (positional pread/pwrite, symlink
+//     ops, hard links, rename, mkdir, unlink, rmdir, readdir, set-times,
+//     set-size, metadata-hash) — see the audit-doc callout in lib.rs.
+//     These map to browser:filesystem growth items (audit §2.1 item 5
+//     "Filesystem breadth" / §3.4 Phase 3).
+//
+// Phase 2 (wasi:http, wasi:sockets) lives on a separate module in
+// src/lib.rs — added by the sibling agent working the fetch bridge.
+// world.wit conflicts on the exports list are expected + easily merged.
 
 package tegmentum:browser-wasi;
 
@@ -44,6 +57,14 @@ world browser-wasi {
     import browser:stdio/stdin@0.1.0;
     import browser:stdio/stdout@0.1.0;
     import browser:stdio/stderr@0.1.0;
+    // browser:filesystem — Phase 3. Narrow OPFS-shaped surface (opaque
+    // u32 descriptors, byte-level read/write, host-side path resolution
+    // under preopens). All three interfaces from the filesystem-host
+    // world are imported: `types` for shared enums / records, `preopens`
+    // for the count + name accessors, `files` for the actual I/O.
+    import browser:filesystem/types@0.1.0;
+    import browser:filesystem/preopens@0.1.0;
+    import browser:filesystem/files@0.1.0;
 
     // -- wasi:* exports ---------------------------------------------------
     // wasi:io is exported because wasi:cli/stdio returns wasi:io/streams
@@ -65,4 +86,10 @@ world browser-wasi {
     export wasi:cli/stdin@0.2.3;
     export wasi:cli/stdout@0.2.3;
     export wasi:cli/stderr@0.2.3;
+
+    // wasi:filesystem — Phase 3. types transitively pulls wasi:io/streams
+    // (already exported above) and wasi:clocks/wall-clock (already
+    // exported above) for descriptor-stat timestamps.
+    export wasi:filesystem/types@0.2.3;
+    export wasi:filesystem/preopens@0.2.3;
 }
