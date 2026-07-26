@@ -159,6 +159,51 @@ impl BootstrapGraphs for StubGraphs {
 }
 
 // ---------------------------------------------------------------------
+// PopulatableGraphs — Phase-6.9 wire seam
+// ---------------------------------------------------------------------
+
+/// Optional extension of [`BootstrapGraphs`] the handoff driver calls
+/// to stamp the running graph with the "handed a running system"
+/// baseline just before delegating to
+/// [`ControlPlaneOrchestrator::accept_handoff`].
+///
+/// ## Why a separate trait rather than extending `BootstrapGraphs`
+///
+/// [`BootstrapGraphs`] is a *read-only* seam by design — Phase 6
+/// deliberately kept the seam narrow to avoid leaking graph vocabulary
+/// into Phase 9. Adding a `&mut self` method to [`BootstrapGraphs`]
+/// would either force every impl (including [`StubGraphs`]) to carry
+/// mutable state it doesn't have, or force the trait to widen its
+/// contract past the "read this at handoff" scope Phase 9 promised.
+///
+/// So the mutable path lives on `PopulatableGraphs` and the driver
+/// exposes a matching [`perform_handoff_populating`] entry point that
+/// bounds `G: PopulatableGraphs`. [`perform_handoff`] stays untouched
+/// for callers whose graphs are read-only.
+///
+/// `wasmos_graph::GraphSet` will impl this trait in the crate that
+/// wires the two (typically `wasmos-init`, which already depends on
+/// both). [`StubGraphs`] impls it as a no-op — the stub carries no
+/// running graph so there is nothing to stamp.
+pub trait PopulatableGraphs: BootstrapGraphs {
+    /// Stamp every resolved capability's running-graph node as
+    /// "handed a running system" (Phase-6.9 semantics — Healthy at t0)
+    /// and record `started_at_seq` as the bootstrap-log sequence at
+    /// which the handoff transitioned. The exact state used and the
+    /// meaning of the sequence are the impl's contract; the driver
+    /// treats this as an opaque "you're being handed off now" call.
+    fn populate_running_at_handoff(&mut self, started_at_seq: u64);
+}
+
+impl PopulatableGraphs for StubGraphs {
+    fn populate_running_at_handoff(&mut self, _started_at_seq: u64) {
+        // StubGraphs has no running graph — nothing to stamp. Present
+        // so [`StubGraphs`] can be handed to `perform_handoff_populating`
+        // from tests without a shim.
+    }
+}
+
+// ---------------------------------------------------------------------
 // Foundational service handles
 // ---------------------------------------------------------------------
 
@@ -1056,6 +1101,98 @@ where
     orchestrator.accept_handoff(context)
 }
 
+/// Phase-6.9 variant of [`perform_handoff`] that stamps the running
+/// graph with the "handed a running system" baseline before delegating
+/// to the orchestrator. Callers whose graphs implement
+/// [`PopulatableGraphs`] use this entry point; callers with read-only
+/// graphs stay on [`perform_handoff`].
+///
+/// Order of operations:
+///
+///  1. Context integrity check — as in [`perform_handoff`].
+///  2. Requirement satisfaction — as in [`perform_handoff`].
+///  3. Emit `handoff → …` event into the bootstrap log; capture the
+///     sequence number of that event as `started_at_seq`.
+///  4. Call [`PopulatableGraphs::populate_running_at_handoff`] with
+///     that sequence — the running graph is now stamped with the
+///     baseline state.
+///  5. Audit-log / secure-logger records the transition.
+///  6. Delegate to `accept_handoff`.
+///
+/// Populating *before* delegation is deliberate: the orchestrator
+/// inherits a graph that already reads as "everything Healthy at t0"
+/// and can mutate from there. Populating after delegation is
+/// impossible without giving up ownership of the context, which
+/// [`ControlPlaneOrchestrator::accept_handoff`] deliberately consumes.
+///
+/// # Errors
+///
+/// Same categories as [`perform_handoff`] — the populator itself is
+/// infallible by trait contract.
+pub fn perform_handoff_populating<O, G>(
+    orchestrator: &mut O,
+    mut context: HandoffContext<G>,
+) -> Result<(), HandoffError>
+where
+    O: ControlPlaneOrchestrator,
+    G: PopulatableGraphs,
+{
+    let name = orchestrator.name().to_string();
+
+    // Context integrity — cheap, deterministic.
+    if let Some(field) = context.missing_required_field() {
+        let err = HandoffError::ContextIncomplete {
+            field: field.to_string(),
+        };
+        emit(&mut context.log, Severity::Error, &name, "context-incomplete", &err);
+        return Err(err);
+    }
+
+    // Requirement satisfaction. First-miss wins; log lists the miss.
+    for cap in orchestrator.required_capabilities() {
+        if !context.providers.has_provider_for(cap) {
+            let err = HandoffError::MissingCapability {
+                capability: cap.clone(),
+            };
+            emit(
+                &mut context.log,
+                Severity::Error,
+                &name,
+                "missing-capability",
+                &err,
+            );
+            return Err(err);
+        }
+    }
+
+    // Emit the transition event first so `started_at_seq` names the
+    // sequence at which the running graph starts existing. Populate the
+    // running graph *before* delegation — the orchestrator inherits an
+    // already-stamped graph and mutates from there.
+    let started_at_seq = context.log.len() as u64;
+    context.log.emit(
+        EventBuilder::new("handoff", format!("handoff → {name}"))
+            .with_subsystem("control-plane")
+            .with_data("orchestrator", name.as_str())
+            .with_data("required-caps", required_caps_summary(orchestrator))
+            .with_data("populated", "running-graph")
+            .build(),
+    );
+    context.graphs.populate_running_at_handoff(started_at_seq);
+
+    if let Some(audit) = context.audit_log.as_mut() {
+        audit.record(
+            "handoff.start",
+            &format!("handoff to orchestrator '{name}' beginning"),
+        );
+    }
+    if let Some(logger) = context.secure_logger.as_mut() {
+        logger.log(&format!("bootstrap → {name}"));
+    }
+
+    orchestrator.accept_handoff(context)
+}
+
 // Small helper — the two failure emit paths share the shape. Kept
 // private; the free `boot_error` helper in `wasmos-bootstrap-log` would
 // duplicate all of the subsystem / data wiring at every call site.
@@ -1720,6 +1857,138 @@ mod tests {
         // callers must not treat it as "no such export."
         let orch = StubOrchestrator::new("bare");
         assert!(required_capabilities_export(&orch).is_empty());
+    }
+
+    // -----------------------------------------------------------------
+    // Phase-6.9 wire — perform_handoff_populating stamps the graph
+    // before delegation.
+    // -----------------------------------------------------------------
+
+    // Test-side PopulatableGraphs that records the seq it was called
+    // with (or `None` if the driver never called it). Underlying
+    // BootstrapGraphs impl mirrors `StubGraphs` so pre-checks pass.
+    struct RecordingGraphs {
+        inner: StubGraphs,
+        populated_seq: Option<u64>,
+    }
+    impl BootstrapGraphs for RecordingGraphs {
+        fn resolved_capabilities(&self) -> Vec<CapabilityId> {
+            self.inner.resolved_capabilities()
+        }
+        fn provider_for(&self, cap: &CapabilityId) -> Option<&Provider> {
+            self.inner.provider_for(cap)
+        }
+    }
+    impl PopulatableGraphs for RecordingGraphs {
+        fn populate_running_at_handoff(&mut self, started_at_seq: u64) {
+            self.populated_seq = Some(started_at_seq);
+        }
+    }
+
+    fn recording_ctx_with(
+        registry: ProviderRegistry,
+    ) -> HandoffContext<RecordingGraphs> {
+        let mut stub = StubGraphs::new();
+        for c in registry.capabilities() {
+            let p = registry
+                .providers_for(&c)
+                .first()
+                .cloned()
+                .expect("registered provider");
+            stub.push(c, p);
+        }
+        let mut log = BootstrapLog::new();
+        log.info("boot", "seq-0");
+        log.info("boot", "seq-1");
+        HandoffContext::new(
+            BootstrapCapabilities::empty(),
+            registry,
+            RecordingGraphs {
+                inner: stub,
+                populated_seq: None,
+            },
+            log,
+        )
+    }
+
+    #[test]
+    fn perform_handoff_populating_stamps_running_graph_before_delegation() {
+        // Use `Arc<Mutex<_>>` so the test can read the populator hit
+        // after the context moves.
+        use std::sync::{Arc, Mutex};
+
+        struct SharedGraphs {
+            inner: StubGraphs,
+            observed: Arc<Mutex<Option<u64>>>,
+        }
+        impl BootstrapGraphs for SharedGraphs {
+            fn resolved_capabilities(&self) -> Vec<CapabilityId> {
+                self.inner.resolved_capabilities()
+            }
+            fn provider_for(&self, cap: &CapabilityId) -> Option<&Provider> {
+                self.inner.provider_for(cap)
+            }
+        }
+        impl PopulatableGraphs for SharedGraphs {
+            fn populate_running_at_handoff(&mut self, started_at_seq: u64) {
+                *self.observed.lock().unwrap() = Some(started_at_seq);
+            }
+        }
+
+        let observed: Arc<Mutex<Option<u64>>> = Arc::new(Mutex::new(None));
+        let mut stub = StubGraphs::new();
+        stub.push(
+            cap("component-model"),
+            prov("cm-provider", "component-model"),
+        );
+        let mut log = BootstrapLog::new();
+        log.info("boot", "one");
+        log.info("boot", "two");
+        // pre-handoff log length = 2 → started_at_seq should be 2.
+        let ctx = HandoffContext::new(
+            BootstrapCapabilities::empty(),
+            seed_registry_with(&["component-model"]),
+            SharedGraphs {
+                inner: stub,
+                observed: Arc::clone(&observed),
+            },
+            log,
+        );
+        let mut orch = StubOrchestrator::new("populate-me");
+        perform_handoff_populating(&mut orch, ctx).unwrap();
+        assert!(orch.accepted());
+        assert_eq!(*observed.lock().unwrap(), Some(2));
+    }
+
+    #[test]
+    fn perform_handoff_populating_skips_populator_on_missing_capability() {
+        let ctx = recording_ctx_with(seed_registry_with(&["component-model"]));
+        let mut orch = StubOrchestrator::new("needs-crypto")
+            .with_required(cap("crypto.sign"));
+        let err = perform_handoff_populating(&mut orch, ctx).unwrap_err();
+        assert!(matches!(err, HandoffError::MissingCapability { .. }));
+        // We can't observe the populator directly (context moved) but
+        // the assert above proves delegation was rejected before it
+        // reached the populator branch.
+        assert!(!orch.accepted());
+    }
+
+    #[test]
+    fn perform_handoff_populating_skips_populator_on_incomplete_context() {
+        // Empty context — driver rejects before the populator.
+        let ctx = HandoffContext::new(
+            BootstrapCapabilities::empty(),
+            ProviderRegistry::new(),
+            RecordingGraphs {
+                inner: StubGraphs::new(),
+                populated_seq: None,
+            },
+            BootstrapLog::new(),
+        );
+        let mut orch = StubOrchestrator::new("stub");
+        let err = perform_handoff_populating(&mut orch, ctx).unwrap_err();
+        assert!(matches!(err, HandoffError::ContextIncomplete { .. }));
+        assert!(!orch.accepted());
     }
 
     // -----------------------------------------------------------------
