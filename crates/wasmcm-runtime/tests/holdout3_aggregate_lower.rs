@@ -85,6 +85,7 @@ fn aggregate_record_param_scalar_return_roundtrips() {
             provider_id: HostProviderId(1),
             num_funcs: 1,
             dispatch,
+        memory: None,
         },
     );
 
@@ -147,6 +148,7 @@ fn aggregate_result_return_roundtrips_ok_arm() {
             provider_id: HostProviderId(1),
             num_funcs: 1,
             dispatch,
+        memory: None,
         },
     );
     let inst = rt
@@ -195,6 +197,7 @@ fn string_param_still_refused_with_memory_mode_diagnostic() {
             provider_id: HostProviderId(1),
             num_funcs: 1,
             dispatch,
+        memory: None,
         },
     );
     let err = rt

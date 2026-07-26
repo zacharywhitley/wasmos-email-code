@@ -1000,10 +1000,12 @@ impl<E: HostEngine> Runtime<E> {
                         provider_id,
                         num_funcs,
                         dispatch,
+                        memory,
                     } => RefImportSource::HostCallback {
                         provider_id: *provider_id,
                         num_funcs: *num_funcs,
                         dispatch: alloc::sync::Arc::clone(dispatch),
+                        memory: memory.clone(),
                     },
                 };
                 (k.clone(), src)
@@ -1098,6 +1100,7 @@ impl<E: HostEngine> Runtime<E> {
                 owner,
                 error_contexts: ErrorContextTable::new(),
                 futures: FutureTable::default(),
+                waitable_sets: WaitableSetTable::default(),
             }));
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -1446,10 +1449,12 @@ impl<E: HostEngine> Runtime<E> {
                     provider_id,
                     num_funcs,
                     dispatch,
+                    memory,
                 }) => ImportSource::HostCallback {
                     provider_id: *provider_id,
                     num_funcs: *num_funcs,
                     dispatch: alloc::sync::Arc::clone(dispatch),
+                    memory: memory.clone(),
                 },
                 Some(RefImportSource::Type(type_idx)) => ImportSource::Type(*type_idx),
                 Some(RefImportSource::Func { handle, .. }) => ImportSource::Func(*handle),
@@ -2406,6 +2411,34 @@ impl<E: HostEngine> Runtime<E> {
             Canon::FutureDropWritable(ty) => {
                 return self.synthesize_future_drop_writable_trampoline(*ty, resources);
             }
+            // M12e-alpha waitable-set arms + adjacent async-task
+            // diagnostic-only arms. See `synthesize_waitable_*` and
+            // `synthesize_(task|subtask)_*` for the per-op tier
+            // boundaries + M12e-beta pointers.
+            Canon::WaitableSetNew => {
+                return self.synthesize_waitable_set_new_trampoline(resources);
+            }
+            Canon::WaitableJoin => {
+                return self.synthesize_waitable_join_trampoline(resources);
+            }
+            Canon::WaitableSetPoll { cancellable: _, memory: _ } => {
+                return self.synthesize_waitable_set_poll_trampoline(resources);
+            }
+            Canon::WaitableSetWait { cancellable: _, memory: _ } => {
+                return self.synthesize_waitable_set_wait_trampoline(resources);
+            }
+            Canon::WaitableSetDrop => {
+                return self.synthesize_waitable_set_drop_trampoline(resources);
+            }
+            Canon::TaskCancel => {
+                return self.synthesize_task_cancel_trampoline();
+            }
+            Canon::SubtaskCancel { async_: _ } => {
+                return self.synthesize_subtask_cancel_trampoline();
+            }
+            Canon::SubtaskDrop => {
+                return self.synthesize_subtask_drop_trampoline();
+            }
             _ => {}
         }
         let Canon::Lower { func, opts: _ } = canon else {
@@ -2440,6 +2473,19 @@ impl<E: HostEngine> Runtime<E> {
                 | Canon::FutureDropReadable(_)
                 | Canon::FutureDropWritable(_) => {
                     unreachable!("future-canon arms handled above the let-else (M12b)")
+                }
+                Canon::WaitableSetNew
+                | Canon::WaitableSetWait { .. }
+                | Canon::WaitableSetPoll { .. }
+                | Canon::WaitableSetDrop
+                | Canon::WaitableJoin
+                | Canon::TaskCancel
+                | Canon::SubtaskCancel { .. }
+                | Canon::SubtaskDrop => {
+                    unreachable!(
+                        "waitable / task.cancel / subtask.* arms handled above the \
+                         let-else (M12e-alpha)"
+                    )
                 }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
@@ -2548,12 +2594,17 @@ impl<E: HostEngine> Runtime<E> {
         // outer-canon-lower site since func-typed imports on the
         // canon-lower's outer are declared instance-typed by the
         // shim-component pattern — is kept for symmetry.
-        let (dispatch, num_funcs) = match imports.get(&import_name) {
+        let (dispatch, num_funcs, memory_ctx) = match imports.get(&import_name) {
             Some(RefImportSource::HostCallback {
                 dispatch,
                 num_funcs,
+                memory,
                 ..
-            }) => (alloc::sync::Arc::clone(dispatch), *num_funcs),
+            }) => (
+                alloc::sync::Arc::clone(dispatch),
+                *num_funcs,
+                memory.clone(),
+            ),
             Some(RefImportSource::Instance(shim_inst)) => {
                 // Wall 11: cross-component invocation through a
                 // projected shim's exports. Look up the shim's export
@@ -2621,6 +2672,7 @@ impl<E: HostEngine> Runtime<E> {
                     0,
                     num_funcs,
                     resources,
+                    memory_ctx.clone(),
                 )?;
                 return Ok(handle);
             }
@@ -2641,6 +2693,7 @@ impl<E: HostEngine> Runtime<E> {
             func_idx_in_interface,
             num_funcs,
             resources,
+            memory_ctx,
         )?;
         Ok(handle)
     }
@@ -2734,6 +2787,16 @@ impl<E: HostEngine> Runtime<E> {
         func_idx_in_interface: u32,
         num_funcs: u32,
         resources: &SharedResourceRegistry,
+        // Holdout-3 memory-mode follow-up: caller threads through an
+        // optional `HostCallbackMemory` so a memory-mode trampoline
+        // (`string` / `list<T>` in the flat signature) can reach
+        // guest memory + cabi_realloc at dispatch time.  Consumed
+        // below: if any param / result classifies to
+        // `ValShape::MemoryMode` we delegate to
+        // [`Self::mint_host_callback_handle_memfull`], which routes
+        // the callback through the widened
+        // [`wasmcm_host_api::create_host_func_ext`] surface.
+        memory_ctx: Option<HostCallbackMemory>,
     ) -> Result<FuncHandle, RuntimeError> {
         // Wire-time bounds check — the interface's declared func slot
         // count MUST accommodate this index. Fail here rather than at
@@ -2753,11 +2816,49 @@ impl<E: HostEngine> Runtime<E> {
             if local_types.is_empty() { None } else { Some(local_types) };
         let (core_ty, param_shapes, result_shape) =
             component_func_ty_to_core(component, local_types_opt, func_ty)?;
+        // Holdout-3 memory-mode dispatch: if any param / result
+        // classifies to `ValShape::MemoryMode`, the trampoline needs
+        // engine + memory + realloc at call time.  Delegate to the
+        // ext-callback path when a `HostCallbackMemory` is available,
+        // otherwise refuse cleanly with a diagnostic pointing at the
+        // missing field on the `ImportedInstance::HostCallback` slot.
+        let needs_memory = any_shape_needs_memory(
+            param_shapes.iter().chain(result_shape.iter()),
+        );
+        if needs_memory {
+            let Some(mem_ctx) = memory_ctx else {
+                let offender = param_shapes
+                    .iter()
+                    .chain(result_shape.iter())
+                    .find(|s| matches!(s, ValShape::MemoryMode { .. }))
+                    .expect("needs_memory implies at least one memory-mode shape");
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "canon-lower trampoline signature contains a memory-mode leaf \
+                     ({offender:?}) but the satisfying `ImportedInstance::HostCallback` \
+                     slot did not supply a `HostCallbackMemory` context — populate the \
+                     `memory` field with `Some(HostCallbackMemory {{ engine, memory, \
+                     realloc, string_encoding }})` to enable the memory-mode trampoline \
+                     path (holdout-3 memory-mode follow-up)"
+                )));
+            };
+            return self.mint_host_callback_handle_memfull(
+                component,
+                core_ty,
+                param_shapes,
+                result_shape,
+                dispatch,
+                func_idx_in_interface,
+                resources,
+                local_types,
+                mem_ctx,
+            );
+        }
         let param_flat_lens: Vec<usize> = param_shapes
             .iter()
             .map(|s| match s {
                 ValShape::Scalar(_) => 1,
                 ValShape::Aggregate { flat, .. } => flat.len(),
+                ValShape::MemoryMode { flat, .. } => flat.len(),
             })
             .collect();
         let expected_arg_count: usize = param_flat_lens.iter().sum();
@@ -2765,6 +2866,7 @@ impl<E: HostEngine> Runtime<E> {
             None => 0,
             Some(ValShape::Scalar(_)) => 1,
             Some(ValShape::Aggregate { flat, .. }) => flat.len(),
+            Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
         };
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
@@ -2846,6 +2948,25 @@ impl<E: HostEngine> Runtime<E> {
                                 })?;
                                 out.push(v);
                             }
+                            ValShape::MemoryMode { .. } => {
+                                // Unreachable — the top of
+                                // `mint_host_callback_handle_with_local`
+                                // detects memory-mode shapes and
+                                // dispatches to
+                                // `mint_host_callback_handle_memfull`
+                                // (widened ext-callback surface)
+                                // before this memfree closure is
+                                // built.  Kept as an explicit arm
+                                // rather than a wildcard so any
+                                // future ValShape variant added
+                                // downstream trips the match-exhaust
+                                // check here first.
+                                unreachable!(
+                                    "memory-mode param reached the memfree \
+                                     trampoline dispatch — should have been \
+                                     routed to mint_host_callback_handle_memfull"
+                                );
+                            }
                         }
                         off += *slot_count;
                     }
@@ -2920,6 +3041,262 @@ impl<E: HostEngine> Runtime<E> {
         let handle = self
             .engine
             .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)?;
+        Ok(handle)
+    }
+
+    /// Widened counterpart to
+    /// [`Self::mint_host_callback_handle_with_local`] — used when the
+    /// signature classifies at least one param / result to
+    /// [`ValShape::MemoryMode`] (`string`, `list<T>`, or nested
+    /// aggregate).  Threads engine + memory + realloc through the
+    /// widened [`HostFuncCallbackExt`] surface so the closure body
+    /// can dereference `(ptr, len)` pairs against guest memory + drive
+    /// `cabi_realloc` for outbound lowers.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn mint_host_callback_handle_memfull(
+        &mut self,
+        component: &Arc<Component>,
+        core_ty: wasmcm_host_api::FuncType,
+        param_shapes: Vec<ValShape>,
+        result_shape: Option<ValShape>,
+        dispatch: HostCallbackDispatch,
+        func_idx_in_interface: u32,
+        resources: &SharedResourceRegistry,
+        local_types: &[Option<TypeDef>],
+        mem_ctx: HostCallbackMemory,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let param_flat_lens: Vec<usize> = param_shapes
+            .iter()
+            .map(|s| match s {
+                ValShape::Scalar(_) => 1,
+                ValShape::Aggregate { flat, .. } => flat.len(),
+                ValShape::MemoryMode { flat, .. } => flat.len(),
+            })
+            .collect();
+        let expected_arg_count: usize = param_flat_lens.iter().sum();
+        let result_flat_len: usize = match &result_shape {
+            None => 0,
+            Some(ValShape::Scalar(_)) => 1,
+            Some(ValShape::Aggregate { flat, .. }) => flat.len(),
+            Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
+        };
+        // Capture what the trampoline needs at call time.
+        let dispatch_captured = dispatch;
+        let resources_captured = alloc::sync::Arc::clone(resources);
+        let component_captured: Arc<Component> = Arc::clone(component);
+        let param_shapes_captured = param_shapes;
+        let result_shape_captured = result_shape;
+        let param_flat_lens_captured = param_flat_lens;
+        let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        // Memory-mode context — the engine handle stays as an
+        // `Arc<dyn HostEngine>` alongside the memory + realloc
+        // handles.  The callback body reaches for it via the widened
+        // ext surface's `&dyn HostEngine` argument (which is expected
+        // to be the same engine — the caller wired it up); we retain
+        // the `Arc` capture so aggregates that need `call_realloc`
+        // can pass a `&dyn HostEngine` down without unsafe.
+        let mem_ctx_captured = mem_ctx;
+        let callback: wasmcm_host_api::HostFuncCallbackExt = alloc::sync::Arc::new(
+            move |engine_dyn: &dyn wasmcm_host_api::HostEngine,
+                  args: &[Value]|
+                  -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                if args.len() != expected_arg_count {
+                    return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm canon-lower trampoline (memfull): expected \
+                         {expected_arg_count} flat args, got {n}",
+                        n = args.len(),
+                    )));
+                }
+                let memory = mem_ctx_captured.memory;
+                let realloc = mem_ctx_captured.realloc;
+                let encoding = mem_ctx_captured.string_encoding;
+                let local_ref: Option<&[Option<TypeDef>]> = if local_types_captured.is_empty() {
+                    None
+                } else {
+                    Some(&local_types_captured)
+                };
+                let cm_args: Vec<ComponentValue> = {
+                    let mut reg_guard = resources_captured.lock();
+                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        tables: &mut reg.tables,
+                        type_idx_to_id: &reg.type_idx_to_id,
+                        owner: reg.owner,
+                    };
+                    let mut out: Vec<ComponentValue> =
+                        Vec::with_capacity(param_shapes_captured.len());
+                    let mut off = 0usize;
+                    for (shape, slot_count) in
+                        param_shapes_captured.iter().zip(param_flat_lens_captured.iter())
+                    {
+                        match shape {
+                            ValShape::Scalar(k) => {
+                                out.push(
+                                    scalar_value_to_component(args[off], *k)
+                                        .map_err(wasmcm_host_api::Error::Invalid)?,
+                                );
+                            }
+                            ValShape::Aggregate { vt, .. } => {
+                                let slice = &args[off..off + *slot_count];
+                                let core_vals = marshal::from_host_values(slice).map_err(
+                                    |e| {
+                                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                                            "wasmcm canon-lower trampoline: \
+                                             from_host_values: {e}"
+                                        ))
+                                    },
+                                )?;
+                                let mut cursor = 0usize;
+                                let v = marshal::lift_flat_component_value_memfree(
+                                    &component_captured,
+                                    local_ref,
+                                    vt,
+                                    &core_vals,
+                                    &mut cursor,
+                                    &mut resources_ctx,
+                                )
+                                .map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: lift aggregate \
+                                         (memfree): {e}"
+                                    ))
+                                })?;
+                                out.push(v);
+                            }
+                            ValShape::MemoryMode { vt, .. } => {
+                                let slice = &args[off..off + *slot_count];
+                                let core_vals = marshal::from_host_values(slice).map_err(
+                                    |e| {
+                                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                                            "wasmcm canon-lower trampoline: \
+                                             from_host_values (memfull): {e}"
+                                        ))
+                                    },
+                                )?;
+                                let mut cursor = 0usize;
+                                let v = marshal::lift_flat_component_value_memfull(
+                                    engine_dyn,
+                                    memory,
+                                    encoding,
+                                    &component_captured,
+                                    local_ref,
+                                    vt,
+                                    &core_vals,
+                                    &mut cursor,
+                                    &mut resources_ctx,
+                                )
+                                .map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: lift aggregate \
+                                         (memfull): {e}"
+                                    ))
+                                })?;
+                                out.push(v);
+                            }
+                        }
+                        off += *slot_count;
+                    }
+                    out
+                };
+                let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(
+                    |e| wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!(
+                            "wasmcm HostCallback dispatch (memfull, func_idx={func_idx_in_interface}) \
+                             trapped: {e}",
+                        ),
+                    )),
+                )?;
+                let out = match (&result_shape_captured, cm_out.len()) {
+                    (None, 0) => Vec::new(),
+                    (Some(ValShape::Scalar(k)), 1) => {
+                        let v = component_value_to_scalar(&cm_out[0], *k)
+                            .map_err(wasmcm_host_api::Error::Invalid)?;
+                        alloc::vec![v]
+                    }
+                    (Some(ValShape::Aggregate { vt, .. }), 1) => {
+                        let mut reg_guard = resources_captured.lock();
+                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            tables: &mut reg.tables,
+                            type_idx_to_id: &reg.type_idx_to_id,
+                            owner: reg.owner,
+                        };
+                        let cvs = marshal::lower_flat_component_value_memfree(
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            &cm_out[0],
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: lower aggregate \
+                                 (memfree): {e}"
+                            ))
+                        })?;
+                        if cvs.len() != result_flat_len {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: lowered aggregate produced \
+                                 {n} flat slots but the interface declares {result_flat_len}",
+                                n = cvs.len(),
+                            )));
+                        }
+                        marshal::to_host_values(cvs)
+                    }
+                    (Some(ValShape::MemoryMode { vt, .. }), 1) => {
+                        let mut reg_guard = resources_captured.lock();
+                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            tables: &mut reg.tables,
+                            type_idx_to_id: &reg.type_idx_to_id,
+                            owner: reg.owner,
+                        };
+                        let cvs = marshal::lower_flat_component_value_memfull(
+                            engine_dyn,
+                            memory,
+                            realloc,
+                            encoding,
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            &cm_out[0],
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: lower aggregate \
+                                 (memfull): {e}"
+                            ))
+                        })?;
+                        if cvs.len() != result_flat_len {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: lowered memfull produced \
+                                 {n} flat slots but the interface declares {result_flat_len}",
+                                n = cvs.len(),
+                            )));
+                        }
+                        marshal::to_host_values(cvs)
+                    }
+                    (None, n) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline (memfull): interface declared no \
+                             result but dispatcher returned {n} values",
+                        )));
+                    }
+                    (Some(_), n) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline (memfull): interface declared one \
+                             result but dispatcher returned {n} values",
+                        )));
+                    }
+                };
+                Ok(out)
+            },
+        );
+        let handle = self
+            .engine
+            .create_host_func_ext(core_ty, callback)
             .map_err(RuntimeError::Engine)?;
         Ok(handle)
     }
@@ -3444,6 +3821,276 @@ impl<E: HostEngine> Runtime<E> {
             .map_err(RuntimeError::Engine)
     }
 
+    // ---------------------------------------------------------------
+    // M12e-alpha — Waitable-set trampolines.
+    //
+    // Five canon arms, each backed by an `Arc<spin::Mutex<
+    // CanonResourceRegistry>>` clone captured by the closure. Same
+    // lock discipline as the M12b future trampolines: acquire, touch
+    // the table, release — never re-enter `engine.call`.
+    //
+    // Signatures (per `CanonicalABI.md` §Waitables and wasmparser
+    // 0.254 opcode payloads):
+    //
+    // | Op                    | Params                    | Result |
+    // |-----------------------|---------------------------|--------|
+    // | waitable-set.new      | []                        | [i32]  |
+    // | waitable.join         | [waitable:i32, set:i32]   | []     |
+    // | waitable-set.poll     | [set:i32, mem_addr:i32]   | [i32]  |
+    // | waitable-set.wait     | [set:i32, mem_addr:i32]   | [i32]  |
+    // | waitable-set.drop     | [set:i32]                 | []     |
+    //
+    // The `mem_addr` param on poll/wait is where the beta scheduler
+    // will write the 8-byte event payload (ordinal + value) — alpha
+    // ignores it because `poll` never reports a Ready event and
+    // `wait` traps before writing.
+    // ---------------------------------------------------------------
+
+    /// `canon waitable-set.new` — `[] -> [i32]`. Allocate a fresh
+    /// waitable set; return its handle.
+    fn synthesize_waitable_set_new_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let mut reg = registry.lock();
+                let handle = reg.waitable_sets.allocate();
+                #[allow(clippy::cast_possible_wrap)]
+                Ok(alloc::vec![Value::I32(handle as i32)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon waitable.join` — `[waitable:i32, set:i32] -> []`.
+    /// State-only push in alpha. Beta will grow this to also plumb
+    /// the wake-side subscription so a Ready event on the waitable
+    /// wakes the set.
+    fn synthesize_waitable_join_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (waitable, set) = read_waitable_join_args(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.waitable_sets.join(set, waitable).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon waitable.join trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon waitable-set.poll $mem` — `[set:i32, addr:i32] -> [i32]`.
+    /// Alpha: always returns [`waitable_event::NONE`] because no
+    /// wake-side is wired. A well-behaved guest treats this as
+    /// "nothing ready, try again later".
+    fn synthesize_waitable_set_poll_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (set, _addr) = read_waitable_set_mem_args(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                match reg.waitable_sets.poll(set) {
+                    Ok(None) => Ok(alloc::vec![Value::I32(waitable_event::NONE)]),
+                    Ok(Some((_ord, _payload))) => {
+                        // Alpha never hits this arm — reserved for beta.
+                        Err(wasmcm_host_api::Error::Trap(
+                            wasmcm_host_api::TrapCode::Other(
+                                "canon waitable-set.poll trampoline: alpha unexpectedly \
+                                 returned a Ready event; beta scheduler is not landed"
+                                    .into(),
+                            ),
+                        ))
+                    }
+                    Err(e) => Err(wasmcm_host_api::Error::Trap(
+                        wasmcm_host_api::TrapCode::Other(alloc::format!(
+                            "canon waitable-set.poll trampoline: {e}"
+                        )),
+                    )),
+                }
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon waitable-set.wait $mem` — `[set:i32, addr:i32] -> [i32]`.
+    /// Alpha: always traps. See [`WaitableSetError::WaitRequiresScheduler`]
+    /// for the M12e-beta pointer.
+    fn synthesize_waitable_set_wait_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (set, _addr) = read_waitable_set_mem_args(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                // Validate the set handle first so a wait on a stale
+                // handle surfaces as StaleHandle rather than the
+                // generic WaitRequiresScheduler message.
+                let _ = reg.waitable_sets.wait(set).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon waitable-set.wait trampoline: {e}"),
+                    ))
+                })?;
+                // Unreachable — `wait` always errors in alpha.
+                #[allow(unreachable_code)]
+                Ok(alloc::vec![Value::I32(waitable_event::NONE)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon waitable-set.drop` — `[i32] -> []`. Release the set;
+    /// alpha refuses non-empty sets.
+    fn synthesize_waitable_set_drop_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let handle = read_waitable_set_handle_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.waitable_sets.drop_set(handle).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon waitable-set.drop trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    // ---------------------------------------------------------------
+    // M12e-alpha — adjacent async-task diagnostic-only trampolines.
+    //
+    // `task.cancel`, `subtask.cancel`, `subtask.drop` are meaningless
+    // without a scheduler; alpha promotes them out of `Canon::Deferred`
+    // so the trampoline layer can surface a specific "you reached the
+    // M12e async family; beta is not landed" diagnostic that names the
+    // exact op, rather than the generic "deferred canon" message from
+    // `synthesize_canon_lower_func`'s Deferred arm.
+    // ---------------------------------------------------------------
+
+    /// `canon task.cancel` — `[] -> []`. Alpha: trap with M12e-beta
+    /// pointer.
+    fn synthesize_task_cancel_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: Vec::new(),
+            results: Vec::new(),
+        };
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                Err(wasmcm_host_api::Error::Trap(
+                    wasmcm_host_api::TrapCode::Other(
+                        "canon task.cancel trampoline (M12e-alpha): task cancellation \
+                         requires the cooperative scheduler that M12e-beta lands \
+                         (see `docs/m12e-scheduler-design.md`). Alpha exposes the \
+                         op as a specific diagnostic instead of the generic \
+                         `Canon::Deferred` refusal."
+                            .into(),
+                    ),
+                ))
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon subtask.cancel` — `[i32] -> [i32]`. Alpha: trap.
+    fn synthesize_subtask_cancel_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                Err(wasmcm_host_api::Error::Trap(
+                    wasmcm_host_api::TrapCode::Other(
+                        "canon subtask.cancel trampoline (M12e-alpha): subtask \
+                         cancellation requires the scheduler M12e-beta lands. \
+                         Alpha has no subtask table — beta introduces it."
+                            .into(),
+                    ),
+                ))
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// `canon subtask.drop` — `[i32] -> []`. Alpha: trap.
+    fn synthesize_subtask_drop_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let callback: HostFuncCallback = Arc::new(
+            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                Err(wasmcm_host_api::Error::Trap(
+                    wasmcm_host_api::TrapCode::Other(
+                        "canon subtask.drop trampoline (M12e-alpha): subtask handles \
+                         are minted by the scheduler M12e-beta lands. Alpha refuses \
+                         (no subtask table exists to look up the handle against)."
+                            .into(),
+                    ),
+                ))
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
     /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
     /// accepted at M4; any other alias flavour surfaces as
@@ -3726,6 +4373,22 @@ enum ValShape {
         vt: ValType,
         flat: Vec<wasmcm_host_api::ValType>,
     },
+    /// A memory-mode leaf or aggregate — `string`, `list<T>`, or any
+    /// aggregate whose transitive flat form includes one of those
+    /// leaves.  The trampoline can only lift / lower this shape when
+    /// the [`ImportedInstance::HostCallback`] slot supplies a
+    /// [`HostCallbackMemory`] context; otherwise synthesis refuses
+    /// with a diagnostic that names the offending leaf.
+    ///
+    /// Holdout-3 memory-mode follow-up: introduced alongside
+    /// [`HostFuncCallbackExt`] to close the string / list gap left by
+    /// the initial holdout-3 landing.  See
+    /// [`Runtime::mint_host_callback_handle_with_local`] for the
+    /// synthesis-time dispatch.
+    MemoryMode {
+        vt: ValType,
+        flat: Vec<wasmcm_host_api::ValType>,
+    },
 }
 
 /// Classify a component `ValType` for the canon-lower trampoline.
@@ -3765,13 +4428,109 @@ fn val_shape_of(
             flat: core_flat,
         });
     }
-    Err(RuntimeError::Unsupported(alloc::format!(
-        "canon-lower trampoline: value type {vt:?} transitively contains \
-         `string` / `list<T>` / other memory-mode leaf — the trampoline's \
-         `HostFuncCallback` surface has no engine handle to read guest \
-         memory or drive realloc, so these shapes still refuse at \
-         synthesis time (holdout-3 memory-mode follow-up)"
-    )))
+    // Holdout-3 memory-mode follow-up: `string` / `list<T>` (and any
+    // aggregate transitively containing them) also have a bounded
+    // flat form (`string` = `[i32,i32]`, `list<T>` = `[i32,i32]`,
+    // records / tuples / etc. concatenate their field flats).  The
+    // trampoline can lift / lower this shape as long as the caller
+    // supplies a [`HostCallbackMemory`] context.  Refuse
+    // `error-context` here — it's tracked on a separate wire
+    // (M12a) and does not benefit from the string/list widening.
+    if contains_error_context(component, local_types, vt)? {
+        return Err(RuntimeError::Unsupported(alloc::format!(
+            "canon-lower trampoline: value type {vt:?} contains \
+             `error-context`, which is deferred to M12a"
+        )));
+    }
+    // Attempt to compute the flat form; if it succeeds the trampoline
+    // can dispatch it through the memory-mode walker.  If
+    // `flatten_vt_local` refuses (e.g. an inner Own / Borrow whose
+    // target ordinal is not resolvable), surface a clean diagnostic.
+    let flat_types = marshal::flatten_vt_local(component, local_types, vt)?;
+    let core_flat = flat_types
+        .into_iter()
+        .map(core_flat_to_host_valtype)
+        .collect::<Vec<_>>();
+    Ok(ValShape::MemoryMode {
+        vt: vt.clone(),
+        flat: core_flat,
+    })
+}
+
+/// Does the value type transitively contain `error-context`?
+/// [`val_shape_of`] refuses those at synthesis time because the
+/// canonical wire for `error-context` involves the runtime's
+/// component-scoped context table, which the memory-mode walkers
+/// do not touch (see M12a for the separate follow-up).
+fn contains_error_context(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+) -> Result<bool, RuntimeError> {
+    match vt {
+        ValType::Prim(PrimValType::ErrorContext) => Ok(true),
+        ValType::Prim(_) => Ok(false),
+        ValType::Ref(idx) => {
+            let td = marshal::resolve_local_or_outer_public(component, local_types, *idx)?;
+            match td {
+                TypeDef::Defined(dvt) => contains_error_context_def(component, local_types, dvt),
+                _ => Ok(false),
+            }
+        }
+    }
+}
+
+fn contains_error_context_def(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    dvt: &DefValType,
+) -> Result<bool, RuntimeError> {
+    match dvt {
+        DefValType::Prim(PrimValType::ErrorContext) => Ok(true),
+        DefValType::Prim(_) => Ok(false),
+        DefValType::Record(fields) => {
+            for f in fields {
+                if contains_error_context(component, local_types, &f.ty)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        DefValType::Tuple(elements) => {
+            for e in elements {
+                if contains_error_context(component, local_types, e)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        DefValType::Variant(cases) => {
+            for c in cases {
+                if let Some(p) = &c.ty {
+                    if contains_error_context(component, local_types, p)? {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        }
+        DefValType::Option(inner) => contains_error_context(component, local_types, inner),
+        DefValType::Result { ok, err } => {
+            if let Some(v) = ok {
+                if contains_error_context(component, local_types, v)? {
+                    return Ok(true);
+                }
+            }
+            if let Some(v) = err {
+                if contains_error_context(component, local_types, v)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
+        DefValType::List(inner) => contains_error_context(component, local_types, inner),
+        _ => Ok(false),
+    }
 }
 
 const fn core_flat_to_host_valtype(
@@ -3808,7 +4567,9 @@ fn component_func_ty_to_core(
         let shape = val_shape_of(component, local_types, vt)?;
         match &shape {
             ValShape::Scalar(k) => params_flat.push(core_valtype_of(*k)),
-            ValShape::Aggregate { flat, .. } => params_flat.extend_from_slice(flat),
+            ValShape::Aggregate { flat, .. } | ValShape::MemoryMode { flat, .. } => {
+                params_flat.extend_from_slice(flat);
+            }
         }
         param_shapes.push(shape);
     }
@@ -3818,7 +4579,9 @@ fn component_func_ty_to_core(
             let shape = val_shape_of(component, local_types, vt)?;
             let flat: Vec<wasmcm_host_api::ValType> = match &shape {
                 ValShape::Scalar(k) => alloc::vec![core_valtype_of(*k)],
-                ValShape::Aggregate { flat, .. } => flat.clone(),
+                ValShape::Aggregate { flat, .. } | ValShape::MemoryMode { flat, .. } => {
+                    flat.clone()
+                }
             };
             (flat, Some(shape))
         }
@@ -3831,6 +4594,14 @@ fn component_func_ty_to_core(
         param_shapes,
         result_shape,
     ))
+}
+
+/// Does any [`ValShape`] in this iterator require guest memory
+/// access?  Used at trampoline synthesis time to decide between the
+/// classic [`HostFuncCallback`] path and the widened
+/// [`HostFuncCallbackExt`] path that carries a `&dyn HostEngine`.
+fn any_shape_needs_memory<'a>(shapes: impl IntoIterator<Item = &'a ValShape>) -> bool {
+    shapes.into_iter().any(|s| matches!(s, ValShape::MemoryMode { .. }))
 }
 
 /// Resolve the core-Wasm value type a resource type's declared `rep`
@@ -3974,6 +4745,44 @@ fn read_future_read_write_args(args: &[Value]) -> Result<(u32, u32), String> {
         [Value::I32(h), Value::I32(a)] => Ok((*h as u32, *a as u32)),
         _ => Err(alloc::format!(
             "canon-future trampoline: expected [handle:i32, address:i32], got {args:?}"
+        )),
+    }
+}
+
+/// M12e-alpha: extract a single `[set_handle: i32]` arg for
+/// `waitable-set.drop`.
+fn read_waitable_set_handle_arg(args: &[Value]) -> Result<u32, String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h)] => Ok(*h as u32),
+        _ => Err(alloc::format!(
+            "canon waitable-set trampoline: expected one i32 handle arg, got {args:?}"
+        )),
+    }
+}
+
+/// M12e-alpha: extract `[set: i32, address: i32]` args for
+/// `waitable-set.poll` / `waitable-set.wait`. The address is where
+/// the beta scheduler will write the 8-byte event payload — alpha
+/// ignores it (poll always emits NONE, wait traps before writing).
+fn read_waitable_set_mem_args(args: &[Value]) -> Result<(u32, u32), String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(s), Value::I32(a)] => Ok((*s as u32, *a as u32)),
+        _ => Err(alloc::format!(
+            "canon waitable-set trampoline: expected [set:i32, address:i32], got {args:?}"
+        )),
+    }
+}
+
+/// M12e-alpha: extract `[waitable: i32, set: i32]` args for
+/// `waitable.join`.
+fn read_waitable_join_args(args: &[Value]) -> Result<(u32, u32), String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(w), Value::I32(s)] => Ok((*w as u32, *s as u32)),
+        _ => Err(alloc::format!(
+            "canon waitable.join trampoline: expected [waitable:i32, set:i32], got {args:?}"
         )),
     }
 }
@@ -4353,7 +5162,51 @@ pub enum ImportedInstance<'a> {
         /// The dispatcher itself. See [`HostCallbackDispatch`] for the
         /// per-call contract.
         dispatch: HostCallbackDispatch,
+        /// Optional memory-mode context — required by canon-lower
+        /// signatures that transitively contain `string` / `list<T>`
+        /// (holdout-3 memory-mode follow-up). See
+        /// [`HostCallbackMemory`] for what the trampoline needs; when
+        /// absent, memory-mode signatures still refuse at synthesis
+        /// time with a diagnostic that names the offending leaf.
+        memory: Option<HostCallbackMemory>,
     },
+}
+
+/// Late-bound memory + realloc handles a
+/// [`ImportedInstance::HostCallback`] can supply to unlock memory-mode
+/// aggregate signatures for its canon-lower trampoline. Introduced by
+/// holdout-3's memory-mode follow-up.
+///
+/// The caller (whichever host owns the import satisfier) is
+/// responsible for constructing these against whatever memory /
+/// allocator it wants the trampoline to lift / lower against.  In the
+/// typical wasmos host shape, the caller has already stood up an
+/// engine and stashed a memory + realloc handle inside it; the
+/// widened [`wasmcm_host_api::HostFuncCallbackExt`] surface hands the
+/// trampoline `&dyn HostEngine` at dispatch time so the closure can
+/// read / write against `memory` and drive `realloc` through the
+/// engine itself — no separate engine handle is threaded here.
+///
+/// Purely optional: a `HostCallback` slot that satisfies a scalar-
+/// only or memory-free-aggregate interface can leave the `memory`
+/// field on the outer variant set to `None`; the trampoline never
+/// reaches for `memory` / `realloc` in that case.
+#[derive(Clone, Copy)]
+pub struct HostCallbackMemory {
+    /// Memory handle the trampoline reads args from / writes
+    /// results into. In the typical shape, this is the memory the
+    /// GUEST exports (`(memory)` canon opt) — the trampoline is
+    /// invoked from inside `engine.call` on a guest core function,
+    /// and the args on the flat wire encode `(ptr, len)` pairs into
+    /// that memory.
+    pub memory: wasmcm_host_api::MemoryHandle,
+    /// `cabi_realloc` (or an equivalent allocator wrapper) the
+    /// trampoline invokes to obtain destination pointers when
+    /// lowering a memory-mode result back onto the wire.
+    pub realloc: wasmcm_host_api::FuncHandle,
+    /// String encoding the trampoline uses for `string` leaves —
+    /// mirrors the `string-encoding` canon opt on the interface.
+    pub string_encoding: StringEncoding,
 }
 
 /// Opaque provider id used to correlate a [`ImportedInstance::HostCallback`]
@@ -4399,6 +5252,9 @@ enum RefImportSource<'a> {
         provider_id: HostProviderId,
         num_funcs: u32,
         dispatch: HostCallbackDispatch,
+        /// Optional memory-mode context (holdout-3 memory-mode
+        /// follow-up). See [`HostCallbackMemory`] for the fields.
+        memory: Option<HostCallbackMemory>,
     },
     /// Wall 6: satisfy a type-typed import from a `TypeIdx` in the
     /// enclosing (outer) component's type space. Produced only by
@@ -4468,6 +5324,9 @@ pub(crate) enum ImportSource {
         provider_id: HostProviderId,
         num_funcs: u32,
         dispatch: HostCallbackDispatch,
+        /// Optional memory-mode context (holdout-3 memory-mode
+        /// follow-up).
+        memory: Option<HostCallbackMemory>,
     },
     /// Wall 7a: satisfied from a component-level type ordinal passed
     /// as a nested-component `Instantiate` arg. The stored `TypeIdx`
@@ -4981,6 +5840,247 @@ pub(crate) mod future_status {
     pub(crate) const BLOCKED: i32 = 1;
 }
 
+// --------------------------------------------------------------------
+// M12e-alpha — Waitable-set primitives.
+//
+// A `WaitableSet` is a bag of `waitable` handles (futures / streams /
+// subtasks). The guest calls `waitable.join` to add a handle, then
+// `waitable-set.poll` or `.wait` to observe when any child becomes
+// Ready. Tier A (this alpha) implements the state-only shape:
+// allocate, join, drop, poll (always NONE); `wait` traps with an
+// M12e-beta scheduler pointer. See `docs/m12e-scheduler-design.md`.
+//
+// Handle representation: waitable-set handles are opaque u32 slot
+// indices in a grow-only table. The alpha does not recycle slots so
+// a leaked handle trips `StaleHandle` cleanly.
+//
+// The joined `waitable` handles the alpha stores are opaque —
+// interpretation belongs to the future/stream/subtask table the
+// handle refers to. A beta scheduler will need typed waitables
+// (kind + slot) so wake events can route back; alpha's opaque store
+// is upward-compatible (adding a `WaitableKind` field is a bag-tag
+// widening, not a shape change).
+// --------------------------------------------------------------------
+
+/// A packed handle referring to a [`WaitableSetTable`] slot.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub struct WaitableSetHandle(u32);
+
+impl WaitableSetHandle {
+    /// Package the raw u32 the guest sees on the wire.
+    #[must_use]
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
+    }
+    /// Unwrap to the wire-level u32.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
+}
+
+/// One waitable-set slot: an ordered bag of joined waitable handles.
+///
+/// Order is insertion-order; the beta scheduler is free to walk in
+/// any order it likes so long as the observed event ordinal is
+/// stable within a `poll` / `wait` call.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct WaitableSetSlot {
+    /// The joined waitables. `u32` because the CM canonical ABI
+    /// wire form for waitable handles is a bare u32 — the specific
+    /// kind (future readable/writable, stream, subtask) is
+    /// determined by which handle table the u32 refers to. Alpha
+    /// does not track the kind because `poll` always returns NONE
+    /// and `wait` traps before observing; beta will need to.
+    pub(crate) waitables: Vec<u32>,
+}
+
+/// Handle-tabled waitable sets for a single [`CanonResourceRegistry`].
+///
+/// Grow-only in alpha — a dropped set stays as `None` in the slots
+/// vector so a leaked set handle trips `StaleHandle` cleanly rather
+/// than aliasing a re-mint. Beta may add slot recycling once the
+/// wake-side subscription graph is in place.
+#[derive(Debug, Default)]
+pub struct WaitableSetTable {
+    /// Sparse slot array. Entries go `None` on `drop`; ordinals
+    /// stay stable.
+    pub(crate) slots: Vec<Option<WaitableSetSlot>>,
+}
+
+/// Error family for the waitable-set primitives. Kept private —
+/// public surface converts to `RuntimeError::Unsupported` or a
+/// `HostFuncCallback` trap with a diagnostic-rich message.
+#[derive(Debug, Clone)]
+pub(crate) enum WaitableSetError {
+    /// The set handle names a slot that no longer exists (dropped
+    /// or was never allocated).
+    StaleHandle { raw: u32 },
+    /// A `waitable-set.drop` landed on a set whose join list was
+    /// non-empty. Alpha refuses; beta may detach + drop.
+    DropNonEmpty { raw: u32, len: usize },
+    /// A `waitable-set.wait` landed on a set — trap in alpha
+    /// because there is no scheduler to suspend into.
+    WaitRequiresScheduler,
+    /// A `waitable.join` targeted a set that could not accept it —
+    /// alpha only fires this on a stale set handle (dedup / kind
+    /// checks are beta-only).
+    JoinOnStaleSet { raw: u32 },
+}
+
+impl core::fmt::Display for WaitableSetError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::StaleHandle { raw } => {
+                write!(f, "waitable-set handle 0x{raw:x} refers to a released slot")
+            }
+            Self::DropNonEmpty { raw, len } => write!(
+                f,
+                "waitable-set.drop on handle 0x{raw:x} with {len} still-joined waitables — \
+                 alpha refuses (spec-strict); a beta scheduler may detach + drop",
+            ),
+            Self::WaitRequiresScheduler => f.write_str(
+                "waitable-set.wait requires a cooperative scheduler that suspends \
+                 the calling task until a joined waitable is Ready. M12e-alpha \
+                 landed the state-only primitives (see \
+                 `docs/m12e-scheduler-design.md` §5) but not the fiber engine — \
+                 beta's `scheduler-fiber` cargo feature (recommendation: \
+                 corosensei) unblocks this trampoline. `Feature::Async` stays \
+                 refused at the eager check for exactly this reason: relaxing it \
+                 today would degrade a functional call into a trap rather than a \
+                 clean refusal.",
+            ),
+            Self::JoinOnStaleSet { raw } => write!(
+                f,
+                "waitable.join on stale waitable-set handle 0x{raw:x}",
+            ),
+        }
+    }
+}
+
+impl WaitableSetTable {
+    /// Allocate a fresh empty set and return its handle.
+    ///
+    /// # Panics
+    /// If the slot ordinal overflows `u32` (only reachable on hosts
+    /// that leak 2^32 sets, which is a diagnostic-worth condition).
+    pub(crate) fn allocate(&mut self) -> u32 {
+        let idx = self.slots.len();
+        assert!(
+            u32::try_from(idx).is_ok(),
+            "waitable-set handle space exhausted (u32 overflow)",
+        );
+        self.slots.push(Some(WaitableSetSlot::default()));
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            idx as u32
+        }
+    }
+
+    /// Push a waitable handle onto the set at `set_handle`.
+    /// State-only in alpha; beta wires the wake-side subscription.
+    pub(crate) fn join(
+        &mut self,
+        set_handle: u32,
+        waitable: u32,
+    ) -> Result<(), WaitableSetError> {
+        let slot = self
+            .slots
+            .get_mut(set_handle as usize)
+            .and_then(Option::as_mut)
+            .ok_or(WaitableSetError::JoinOnStaleSet { raw: set_handle })?;
+        slot.waitables.push(waitable);
+        Ok(())
+    }
+
+    /// Non-blocking check. Alpha returns `None` unconditionally
+    /// (no wake-side hookup means no Ready events surface here); beta
+    /// walks the joined waitables and returns the first Ready
+    /// `(ordinal, payload)` pair — or `None` if the set is genuinely
+    /// idle.
+    ///
+    /// Kept as a method returning `Option` so beta can widen without
+    /// moving the trampoline.
+    pub(crate) fn poll(
+        &self,
+        set_handle: u32,
+    ) -> Result<Option<(u32, u32)>, WaitableSetError> {
+        self.slots
+            .get(set_handle as usize)
+            .and_then(Option::as_ref)
+            .ok_or(WaitableSetError::StaleHandle { raw: set_handle })?;
+        // Alpha: no wake-side hookup, so nothing is ever Ready via
+        // the set. Returning `Ok(None)` lets the trampoline emit
+        // NONE(0) on the CM status word — a spec-strict outcome
+        // that a well-behaved guest treats as "try again later".
+        Ok(None)
+    }
+
+    /// Wait for a Ready waitable. Alpha traps unconditionally.
+    pub(crate) fn wait(&self, set_handle: u32) -> Result<(u32, u32), WaitableSetError> {
+        self.slots
+            .get(set_handle as usize)
+            .and_then(Option::as_ref)
+            .ok_or(WaitableSetError::StaleHandle { raw: set_handle })?;
+        Err(WaitableSetError::WaitRequiresScheduler)
+    }
+
+    /// Drop a set. Alpha refuses non-empty sets to keep alpha's
+    /// state-machine assertions crisp — a leaked waitable would
+    /// otherwise silently vanish. Beta may relax this.
+    pub(crate) fn drop_set(&mut self, set_handle: u32) -> Result<(), WaitableSetError> {
+        let slot = self
+            .slots
+            .get_mut(set_handle as usize)
+            .and_then(Option::as_mut)
+            .ok_or(WaitableSetError::StaleHandle { raw: set_handle })?;
+        if !slot.waitables.is_empty() {
+            return Err(WaitableSetError::DropNonEmpty {
+                raw: set_handle,
+                len: slot.waitables.len(),
+            });
+        }
+        self.slots[set_handle as usize] = None;
+        Ok(())
+    }
+
+    /// Number of currently-live waitable sets. Used by tests +
+    /// host introspection.
+    #[must_use]
+    pub fn live_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Number of waitables currently joined to `set_handle`. Used
+    /// by tests + host introspection.
+    ///
+    /// # Errors
+    /// [`WaitableSetError::StaleHandle`] on a released slot.
+    pub(crate) fn joined_count(&self, set_handle: u32) -> Result<usize, WaitableSetError> {
+        self.slots
+            .get(set_handle as usize)
+            .and_then(Option::as_ref)
+            .map(|s| s.waitables.len())
+            .ok_or(WaitableSetError::StaleHandle { raw: set_handle })
+    }
+}
+
+/// CM canonical-ABI event-code constants for the waitable-set family
+/// per `CanonicalABI.md` §Async Return Values. Alpha's `poll`
+/// returns NONE unconditionally; the other codes are reserved for
+/// the M12e-beta scheduler landing.
+#[allow(dead_code)]
+pub(crate) mod waitable_event {
+    /// Nothing is Ready in the set. `poll` returns this in alpha.
+    pub(crate) const NONE: i32 = 0;
+    /// A subtask returned. Beta code.
+    pub(crate) const SUBTASK_RETURNED: i32 = 1;
+    /// A stream had a read event. Beta code.
+    pub(crate) const STREAM_READ: i32 = 2;
+    /// A future had a read event. Beta code.
+    pub(crate) const FUTURE_READ: i32 = 3;
+}
+
 /// Shared resource-table registry for a single [`RuntimeInstance`].
 ///
 /// Owning [`RuntimeInstance`] holds an
@@ -5047,6 +6147,13 @@ pub(crate) struct CanonResourceRegistry {
     /// synthesised `HostFuncCallback` trampolines, and (c) discarded
     /// together at instance drop.
     pub(crate) futures: FutureTable,
+    /// M12e-alpha: per-instance handle table for `waitable-set` slots.
+    /// State-only in alpha — `poll` always emits NONE and `wait`
+    /// traps with an M12e-beta scheduler pointer. See
+    /// [`WaitableSetTable`] for the tier boundaries and
+    /// `docs/m12e-scheduler-design.md` for the fiber-engine
+    /// recommendation.
+    pub(crate) waitable_sets: WaitableSetTable,
 }
 
 impl CanonResourceRegistry {
@@ -5742,6 +6849,117 @@ impl RuntimeInstance {
     pub fn future_live_count(&self) -> usize {
         let reg = self.resources.lock();
         reg.futures.live_count()
+    }
+
+    // ---------------------------------------------------------------
+    // M12e-alpha — Waitable-set: public host API.
+    //
+    // Mirrors the M12b futures shape: thin lock+delegate wrappers
+    // over [`WaitableSetTable`]. `waitable_set_wait` returns
+    // `RuntimeError::Unsupported` unconditionally in alpha — the
+    // scheduler M12e-beta lands is the unblock. See
+    // `docs/m12e-scheduler-design.md` for the full alpha/beta split.
+    //
+    // These wrappers exist primarily for tests + observability; a
+    // production embedder that wants to exercise the state-only
+    // primitives from the host side (rather than via a guest core
+    // module's canon imports) uses them directly.
+    // ---------------------------------------------------------------
+
+    /// Allocate a fresh waitable set. Returns its opaque host-side
+    /// handle.
+    #[must_use]
+    pub fn waitable_set_new(&mut self) -> WaitableSetHandle {
+        let mut reg = self.resources.lock();
+        WaitableSetHandle::new(reg.waitable_sets.allocate())
+    }
+
+    /// Push a `waitable` handle onto the set at `set`. Alpha:
+    /// state-only push; the waitable u32 is opaque to alpha (beta
+    /// will need a `WaitableKind` tag so wake events can route).
+    ///
+    /// # Errors
+    /// - Stale set handle → `Unsupported(JoinOnStaleSet)`.
+    pub fn waitable_set_join(
+        &mut self,
+        set: WaitableSetHandle,
+        waitable: u32,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.waitable_sets
+            .join(set.as_u32(), waitable)
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_join: {e}")))
+    }
+
+    /// Non-blocking poll. Alpha returns `Ok(None)` unconditionally
+    /// for a live set (no wake-side wired). Beta returns
+    /// `Ok(Some((ordinal, payload)))` when a joined waitable is
+    /// Ready.
+    ///
+    /// # Errors
+    /// - Stale set handle → `Unsupported(StaleHandle)`.
+    pub fn waitable_set_poll(
+        &self,
+        set: WaitableSetHandle,
+    ) -> Result<Option<(u32, u32)>, RuntimeError> {
+        let reg = self.resources.lock();
+        reg.waitable_sets
+            .poll(set.as_u32())
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_poll: {e}")))
+    }
+
+    /// Blocking wait. Alpha traps with the M12e-beta scheduler
+    /// pointer (see [`WaitableSetError::WaitRequiresScheduler`]).
+    ///
+    /// # Errors
+    /// - Alpha: always `Unsupported(WaitRequiresScheduler)` for a
+    ///   live set; `Unsupported(StaleHandle)` for a released one.
+    pub fn waitable_set_wait(
+        &self,
+        set: WaitableSetHandle,
+    ) -> Result<(u32, u32), RuntimeError> {
+        let reg = self.resources.lock();
+        reg.waitable_sets
+            .wait(set.as_u32())
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_wait: {e}")))
+    }
+
+    /// Drop a waitable set. Alpha refuses non-empty sets.
+    ///
+    /// # Errors
+    /// - Stale set handle → `Unsupported(StaleHandle)`.
+    /// - Non-empty set → `Unsupported(DropNonEmpty)`.
+    pub fn waitable_set_drop(
+        &mut self,
+        set: WaitableSetHandle,
+    ) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.waitable_sets
+            .drop_set(set.as_u32())
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_drop: {e}")))
+    }
+
+    /// Number of currently-live waitable sets on this instance.
+    /// Exposed for tests + observability.
+    #[must_use]
+    pub fn waitable_set_live_count(&self) -> usize {
+        let reg = self.resources.lock();
+        reg.waitable_sets.live_count()
+    }
+
+    /// Number of waitables currently joined to `set`. Exposed for
+    /// tests.
+    ///
+    /// # Errors
+    /// - Stale set handle → `Unsupported(StaleHandle)`.
+    pub fn waitable_set_joined_count(
+        &self,
+        set: WaitableSetHandle,
+    ) -> Result<usize, RuntimeError> {
+        let reg = self.resources.lock();
+        reg.waitable_sets
+            .joined_count(set.as_u32())
+            .map_err(|e| RuntimeError::Unsupported(alloc::format!("waitable_set_joined_count: {e}")))
     }
 
     /// Drop an owning handle in the resource table backing the
@@ -7408,6 +8626,7 @@ fn canon_lift_arg_host_callback<'a>(
         provider_id: HostProviderId(u32::MAX),
         num_funcs: 1,
         dispatch,
+        memory: None,
     })
 }
 
@@ -7426,10 +8645,12 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
             provider_id,
             num_funcs,
             dispatch,
+            memory,
         } => RefImportSource::HostCallback {
             provider_id: *provider_id,
             num_funcs: *num_funcs,
             dispatch: alloc::sync::Arc::clone(dispatch),
+            memory: memory.clone(),
         },
         RefImportSource::Type(idx) => RefImportSource::Type(*idx),
         RefImportSource::Func { handle, func_ty } => RefImportSource::Func {
@@ -7786,5 +9007,158 @@ mod tests {
             t.write(FutureTable::pack(99, true), ComponentValue::U32(0)),
             Err(FutureError::StaleHandle { .. }),
         ));
+    }
+
+    // -----------------------------------------------------------------
+    // M12e-alpha — WaitableSetTable state-machine unit tests.
+    //
+    // These pin the invariants the trampolines rely on. Integration
+    // through the public `RuntimeInstance` API lives in
+    // `tests/m12e_waitables_alpha.rs`.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn m12e_alpha_allocate_returns_distinct_handles_starting_from_zero() {
+        let mut t = WaitableSetTable::default();
+        let h0 = t.allocate();
+        let h1 = t.allocate();
+        let h2 = t.allocate();
+        assert_eq!(h0, 0);
+        assert_eq!(h1, 1);
+        assert_eq!(h2, 2);
+        assert_eq!(t.live_count(), 3);
+    }
+
+    #[test]
+    fn m12e_alpha_join_and_joined_count_track_insertion_order() {
+        let mut t = WaitableSetTable::default();
+        let s = t.allocate();
+        t.join(s, 0xDEAD_BEEF).unwrap();
+        t.join(s, 0xCAFE_F00D).unwrap();
+        t.join(s, 0x1234_5678).unwrap();
+        assert_eq!(t.joined_count(s).unwrap(), 3);
+        // Insertion order preserved.
+        assert_eq!(
+            t.slots[s as usize].as_ref().unwrap().waitables,
+            alloc::vec![0xDEAD_BEEF, 0xCAFE_F00D, 0x1234_5678],
+        );
+    }
+
+    #[test]
+    fn m12e_alpha_join_on_stale_set_trips_join_on_stale_set() {
+        let mut t = WaitableSetTable::default();
+        // No allocation — handle 0 is stale.
+        let err = t.join(0, 42).expect_err("join on stale set must fail");
+        assert!(matches!(err, WaitableSetError::JoinOnStaleSet { raw: 0 }));
+    }
+
+    #[test]
+    fn m12e_alpha_poll_returns_none_unconditionally_for_live_set() {
+        let mut t = WaitableSetTable::default();
+        let s = t.allocate();
+        // Empty set: NONE.
+        assert!(matches!(t.poll(s), Ok(None)));
+        // Non-empty set: still NONE (no wake-side wired in alpha).
+        t.join(s, 0xDEAD_BEEF).unwrap();
+        t.join(s, 0xCAFE_F00D).unwrap();
+        assert!(matches!(t.poll(s), Ok(None)));
+    }
+
+    #[test]
+    fn m12e_alpha_poll_on_stale_set_trips_stale_handle() {
+        let t = WaitableSetTable::default();
+        let err = t.poll(0).expect_err("poll on stale set must fail");
+        assert!(matches!(err, WaitableSetError::StaleHandle { raw: 0 }));
+    }
+
+    #[test]
+    fn m12e_alpha_wait_always_traps_with_wait_requires_scheduler_on_live_set() {
+        let mut t = WaitableSetTable::default();
+        let s = t.allocate();
+        let err = t.wait(s).expect_err("alpha wait must trap");
+        match err {
+            WaitableSetError::WaitRequiresScheduler => {}
+            other => panic!("expected WaitRequiresScheduler, got {other:?}"),
+        }
+        // Non-empty set: same trap.
+        t.join(s, 0xDEAD_BEEF).unwrap();
+        assert!(matches!(t.wait(s), Err(WaitableSetError::WaitRequiresScheduler)));
+    }
+
+    #[test]
+    fn m12e_alpha_wait_on_stale_set_trips_stale_handle_before_scheduler_trap() {
+        let t = WaitableSetTable::default();
+        let err = t.wait(0).expect_err("wait on stale set must fail");
+        assert!(matches!(err, WaitableSetError::StaleHandle { raw: 0 }));
+    }
+
+    #[test]
+    fn m12e_alpha_drop_empty_set_retires_slot_and_stale_handle_fires_on_reuse() {
+        let mut t = WaitableSetTable::default();
+        let s = t.allocate();
+        assert_eq!(t.live_count(), 1);
+        t.drop_set(s).expect("drop empty ok");
+        assert_eq!(t.live_count(), 0);
+        // Second drop trips StaleHandle (grow-only — no ordinal reuse).
+        assert!(matches!(
+            t.drop_set(s),
+            Err(WaitableSetError::StaleHandle { .. }),
+        ));
+    }
+
+    #[test]
+    fn m12e_alpha_drop_non_empty_set_refuses_and_leaves_slot_intact() {
+        let mut t = WaitableSetTable::default();
+        let s = t.allocate();
+        t.join(s, 0xDEAD_BEEF).unwrap();
+        t.join(s, 0xCAFE_F00D).unwrap();
+        let err = t.drop_set(s).expect_err("alpha refuses non-empty drop");
+        match err {
+            WaitableSetError::DropNonEmpty { raw, len } => {
+                assert_eq!(raw, s);
+                assert_eq!(len, 2);
+            }
+            other => panic!("expected DropNonEmpty, got {other:?}"),
+        }
+        // Slot still live.
+        assert_eq!(t.live_count(), 1);
+        assert_eq!(t.joined_count(s).unwrap(), 2);
+    }
+
+    #[test]
+    fn m12e_alpha_multiple_sets_track_independent_state() {
+        let mut t = WaitableSetTable::default();
+        let a = t.allocate();
+        let b = t.allocate();
+        let c = t.allocate();
+        t.join(a, 100).unwrap();
+        t.join(a, 101).unwrap();
+        t.join(b, 200).unwrap();
+        // c: empty.
+        assert_eq!(t.joined_count(a).unwrap(), 2);
+        assert_eq!(t.joined_count(b).unwrap(), 1);
+        assert_eq!(t.joined_count(c).unwrap(), 0);
+        // Drop c: retires; a + b still live.
+        t.drop_set(c).unwrap();
+        assert_eq!(t.live_count(), 2);
+        // Drop the joined ones now (after clearing): the alpha refuses
+        // non-empty drop, so simulating the "guest detached first"
+        // shape requires draining.  We test the refusal path only.
+        assert!(matches!(
+            t.drop_set(a),
+            Err(WaitableSetError::DropNonEmpty { .. }),
+        ));
+    }
+
+    // -----------------------------------------------------------------
+    // M12e-alpha — event-code constant sanity. Pinned so a scheduler
+    // beta cannot silently renumber them.
+    // -----------------------------------------------------------------
+    #[test]
+    fn m12e_alpha_event_codes_match_cm_canonical_abi() {
+        assert_eq!(waitable_event::NONE, 0);
+        assert_eq!(waitable_event::SUBTASK_RETURNED, 1);
+        assert_eq!(waitable_event::STREAM_READ, 2);
+        assert_eq!(waitable_event::FUTURE_READ, 3);
     }
 }

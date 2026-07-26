@@ -25,7 +25,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use wasmcm_host_api::capabilities::EngineCapabilities;
-use wasmcm_host_api::engine::{HostEngine, HostFuncCallback};
+use wasmcm_host_api::engine::{HostEngine, HostFuncCallback, HostFuncCallbackExt};
 use wasmcm_host_api::error::{Error, TrapCode};
 use wasmcm_host_api::extern_import::{ExternBinding, ExternImport};
 use wasmcm_host_api::handle::{
@@ -719,6 +719,56 @@ impl HostEngine for MockEngine {
                 }
                 out
             }
+            FuncEntry::HostCallbackExt { ty, callback } => {
+                // Widened variant: hand `&self as &dyn HostEngine`
+                // into the callback so the closure body can read /
+                // write guest memory and drive `cabi_realloc` — the
+                // machinery memory-mode aggregate signatures need
+                // (holdout-3 memory-mode follow-up). Reentrancy is
+                // safe on the mock: `call` clones the func entry
+                // above under a scoped lock so no state guard is
+                // held while the closure runs; subsequent
+                // `memory_read` / `memory_write` / `call` invocations
+                // acquire and release their own scoped locks.
+                let cb = callback.clone();
+                let engine_ref: &dyn HostEngine = self;
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    cb(engine_ref, args)
+                }));
+                let out = match outcome {
+                    Ok(res) => res?,
+                    Err(payload) => {
+                        let msg = if let Some(s) = payload.downcast_ref::<&str>() {
+                            (*s).to_string()
+                        } else if let Some(s) = payload.downcast_ref::<String>() {
+                            s.clone()
+                        } else {
+                            "unknown panic".to_string()
+                        };
+                        return Err(Error::Trap(TrapCode::Other(format!(
+                            "mock host-callback (ext) panicked: {msg}",
+                        ))));
+                    }
+                };
+                if out.len() != ty.results.len() {
+                    return Err(Error::Invalid(format!(
+                        "mock call: host-callback (ext) returned {} results, \
+                         signature declares {}",
+                        out.len(),
+                        ty.results.len(),
+                    )));
+                }
+                for (i, (t, v)) in ty.results.iter().zip(out.iter()).enumerate() {
+                    if v.ty() != *t {
+                        return Err(Error::Invalid(format!(
+                            "mock call: host-callback (ext) result {i} has type \
+                             {:?}, expected {t:?}",
+                            v.ty(),
+                        )));
+                    }
+                }
+                out
+            }
         };
         Ok(results)
     }
@@ -936,6 +986,25 @@ impl HostEngine for MockEngine {
         let handle = state.funcs.insert(InstanceFunc {
             instance: placeholder_instance,
             entry: FuncEntry::HostCallback { ty, callback },
+        });
+        Ok(handle)
+    }
+
+    fn create_host_func_ext(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        // Same free-standing shape as `create_host_func` — the
+        // widened callback is stashed in the paired
+        // `FuncEntry::HostCallbackExt` variant. The dispatch arm in
+        // `call` above passes `&self as &dyn HostEngine` at fire
+        // time.
+        let placeholder_instance: InstanceHandle = wasmcm_host_api::handle::Handle::new(0, 0);
+        let mut state = self.state.lock().unwrap();
+        let handle = state.funcs.insert(InstanceFunc {
+            instance: placeholder_instance,
+            entry: FuncEntry::HostCallbackExt { ty, callback },
         });
         Ok(handle)
     }

@@ -432,6 +432,7 @@ fn instantiate_with_imports_accepts_host_callback_for_func_import() {
             provider_id: HostProviderId(7),
             num_funcs: 1,
             dispatch: std::sync::Arc::clone(&dispatch),
+        memory: None,
         },
     );
     let outer_instance = rt
@@ -477,6 +478,7 @@ fn instantiate_with_imports_accepts_host_callback_for_instance_import() {
             provider_id: HostProviderId(1),
             num_funcs: 4,
             dispatch,
+        memory: None,
         },
     );
     let outer_instance = rt
@@ -516,6 +518,7 @@ fn host_callback_dispatch_closure_is_invocable() {
             provider_id: HostProviderId(3),
             num_funcs: 1,
             dispatch,
+        memory: None,
         },
     );
     let inst = rt
@@ -573,6 +576,7 @@ fn host_callback_still_rejects_unsupported_extern_types() {
             provider_id: HostProviderId(0),
             num_funcs: 0,
             dispatch,
+        memory: None,
         },
     );
     let err = rt

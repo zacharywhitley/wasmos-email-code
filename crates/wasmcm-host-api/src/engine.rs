@@ -47,6 +47,35 @@ use crate::value::{ExternalType, FuncType, GlobalType, ImportKey, MemoryType, Ta
 pub type HostFuncCallback =
     Arc<dyn Fn(&[Value]) -> Result<Vec<Value>, Error> + Send + Sync + 'static>;
 
+/// Widened callback closure — the "ext" variant that receives a
+/// borrow of the engine at dispatch time so the callback body can
+/// read / write guest memory and invoke helper functions
+/// (`cabi_realloc`, allocator wrappers) needed for memory-mode
+/// aggregate signatures (`string`, `list<T>`, or aggregates
+/// transitively containing them).
+///
+/// Introduced for holdout-3's memory-mode follow-up: the CM canon-
+/// lower trampoline for a signature like
+/// `wasmos:host/http.fetch(request) -> result<response, error>` needs
+/// to lift `record { url: string, ..., body: list<u8> }` off the flat
+/// wire — the URL and body live behind `(ptr, len)` pairs the guest
+/// stashed in its linear memory before calling the imported function.
+/// The narrow [`HostFuncCallback`] surface has no engine handle, so
+/// closures wired through it cannot dereference those pointers; the
+/// widened surface below closes that gap.
+///
+/// Adapters that participate in the memory-mode canon bridge
+/// (currently the mock adapter) override
+/// [`HostEngine::create_host_func_ext`]. Adapters that do not
+/// participate (or that have not yet been ported to the widened
+/// surface) inherit the default `UnsupportedFeature` return.
+pub type HostFuncCallbackExt = Arc<
+    dyn Fn(&dyn HostEngine, &[Value]) -> Result<Vec<Value>, Error>
+        + Send
+        + Sync
+        + 'static,
+>;
+
 /// The complete host-facing core-Wasm engine interface.
 ///
 /// Adapters (e.g. `adapters/mock`, `adapters/wasmtime-core`,
@@ -275,6 +304,30 @@ pub trait HostEngine {
     ) -> Result<FuncHandle, Error> {
         Err(Error::UnsupportedFeature(String::from(
             "adapter does not implement create_host_func",
+        )))
+    }
+
+    /// Widened variant of [`Self::create_host_func`] that yields a
+    /// [`FuncHandle`] whose backing closure receives a borrow of the
+    /// engine at dispatch time. See [`HostFuncCallbackExt`] for the
+    /// full motivation — the summary is that memory-mode aggregate
+    /// signatures (`string`, `list<T>`, or nested aggregates
+    /// containing them) need to reach `memory_read` / `memory_write`
+    /// / `call` (for `cabi_realloc`) from inside the callback, and
+    /// the narrow [`HostFuncCallback`] surface has no engine handle.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::UnsupportedFeature`] when the adapter has not been
+    /// widened to implement the ext surface, or adapter-specific
+    /// failure classes (e.g. store already borrowed).
+    fn create_host_func_ext(
+        &self,
+        _ty: FuncType,
+        _callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        Err(Error::UnsupportedFeature(String::from(
+            "adapter does not implement create_host_func_ext",
         )))
     }
 

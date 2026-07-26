@@ -184,6 +184,70 @@ pub(crate) fn translate_canon(
             Canon::FutureDropWritable(TypeIdx(*ty))
         }
 
+        // --- M12e-alpha Waitables + adjacent async-task canons ---
+        //
+        // These promote out of `Canon::Deferred` into concrete IR
+        // arms so the runtime's `synthesize_canon_lower_func` can
+        // dispatch each with a specific diagnostic (or, for the
+        // state-only ops, a working handle-table op). `Feature::Async`
+        // stays marked on the ledger — the eager refuse-set at
+        // `wasmcm_runtime::Runtime::instantiate_with_ref_imports`
+        // does NOT retire it in alpha because `waitable-set.wait` is
+        // still trapping (see `docs/m12e-scheduler-design.md` §5).
+        //
+        // Every arm is a guest-callable core func; each pushes onto
+        // `builder.core_funcs` so a downstream alias walk recovers
+        // the correct core-func ordinal. Not doing so would let a
+        // resource / future canon interleaved with a waitable canon
+        // slide by one — the exact latent bug the M12b commit fixed
+        // for futures.
+        CanonicalFunction::WaitableSetNew => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::WaitableSetNew
+        }
+        CanonicalFunction::WaitableSetWait { cancellable, memory } => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::WaitableSetWait {
+                cancellable: *cancellable,
+                memory: CoreMemIdx(*memory),
+            }
+        }
+        CanonicalFunction::WaitableSetPoll { cancellable, memory } => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::WaitableSetPoll {
+                cancellable: *cancellable,
+                memory: CoreMemIdx(*memory),
+            }
+        }
+        CanonicalFunction::WaitableSetDrop => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::WaitableSetDrop
+        }
+        CanonicalFunction::WaitableJoin => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::WaitableJoin
+        }
+        CanonicalFunction::TaskCancel => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::TaskCancel
+        }
+        CanonicalFunction::SubtaskCancel { async_ } => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::SubtaskCancel { async_: *async_ }
+        }
+        CanonicalFunction::SubtaskDrop => {
+            builder.features_used.mark(Feature::Async);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::SubtaskDrop
+        }
+
         // All remaining Preview 3 opcodes preserve as `Deferred`. We do
         // not reserialize their raw payloads (we did not capture them
         // from wasmparser); `raw` stays empty. If a downstream tool
@@ -281,13 +345,8 @@ fn translate_deferred(
         CanonicalFunction::BackpressureInc => (DeferredCanonKind::BackpressureInc, Feature::Async),
         CanonicalFunction::BackpressureDec => (DeferredCanonKind::BackpressureDec, Feature::Async),
         CanonicalFunction::TaskReturn { .. } => (DeferredCanonKind::TaskReturn, Feature::Async),
-        CanonicalFunction::TaskCancel => (DeferredCanonKind::TaskCancel, Feature::Async),
         CanonicalFunction::ContextGet { .. } => (DeferredCanonKind::ContextGet, Feature::Async),
         CanonicalFunction::ContextSet { .. } => (DeferredCanonKind::ContextSet, Feature::Async),
-        CanonicalFunction::SubtaskCancel { .. } => {
-            (DeferredCanonKind::SubtaskCancel, Feature::Async)
-        }
-        CanonicalFunction::SubtaskDrop => (DeferredCanonKind::SubtaskDrop, Feature::Async),
         CanonicalFunction::StreamNew { .. } => (DeferredCanonKind::StreamNew, Feature::Stream),
         CanonicalFunction::StreamRead { .. } => (DeferredCanonKind::StreamRead, Feature::Stream),
         CanonicalFunction::StreamWrite { .. } => (DeferredCanonKind::StreamWrite, Feature::Stream),
@@ -318,15 +377,6 @@ fn translate_deferred(
         CanonicalFunction::FutureDropWritable { .. } => {
             (DeferredCanonKind::FutureDropWritable, Feature::Future)
         }
-        CanonicalFunction::WaitableSetNew => (DeferredCanonKind::WaitableSetNew, Feature::Async),
-        CanonicalFunction::WaitableSetWait { .. } => {
-            (DeferredCanonKind::WaitableSetWait, Feature::Async)
-        }
-        CanonicalFunction::WaitableSetPoll { .. } => {
-            (DeferredCanonKind::WaitableSetPoll, Feature::Async)
-        }
-        CanonicalFunction::WaitableSetDrop => (DeferredCanonKind::WaitableSetDrop, Feature::Async),
-        CanonicalFunction::WaitableJoin => (DeferredCanonKind::WaitableJoin, Feature::Async),
         CanonicalFunction::ThreadIndex => (DeferredCanonKind::ThreadIndex, Feature::Threads),
         CanonicalFunction::ThreadNewIndirect { .. } => {
             (DeferredCanonKind::ThreadNewIndirect, Feature::Threads)
@@ -372,6 +422,15 @@ fn translate_deferred(
         // Executable variants — handled by the caller before we get
         // here. We match on them exhaustively so the compiler catches
         // any future wasmparser addition.
+        // Executable arms — handled by the caller before we get
+        // here. Listed exhaustively as a documentation anchor for the
+        // "which canons are executable" set; each arm is
+        // `#[allow(unreachable_patterns)]` because `translate_canon`
+        // consumes them in its outer match. Kept as a debug_assert-
+        // reachable fallback so a future refactor that accidentally
+        // routes an executable canon through `translate_deferred`
+        // fires an assertion rather than silently deferring it.
+        #[allow(unreachable_patterns)]
         CanonicalFunction::Lift { .. }
         | CanonicalFunction::Lower { .. }
         | CanonicalFunction::ResourceNew { .. }
@@ -379,9 +438,27 @@ fn translate_deferred(
         | CanonicalFunction::ResourceRep { .. }
         | CanonicalFunction::ErrorContextNew { .. }
         | CanonicalFunction::ErrorContextDebugMessage { .. }
-        | CanonicalFunction::ErrorContextDrop => {
+        | CanonicalFunction::ErrorContextDrop
+        // M12b futures — executable arms handled by the caller.
+        | CanonicalFunction::FutureNew { .. }
+        | CanonicalFunction::FutureRead { .. }
+        | CanonicalFunction::FutureWrite { .. }
+        | CanonicalFunction::FutureCancelRead { .. }
+        | CanonicalFunction::FutureCancelWrite { .. }
+        | CanonicalFunction::FutureDropReadable { .. }
+        | CanonicalFunction::FutureDropWritable { .. }
+        // M12e-alpha waitables + adjacent task/subtask canons —
+        // executable arms handled by the caller.
+        | CanonicalFunction::WaitableSetNew
+        | CanonicalFunction::WaitableSetWait { .. }
+        | CanonicalFunction::WaitableSetPoll { .. }
+        | CanonicalFunction::WaitableSetDrop
+        | CanonicalFunction::WaitableJoin
+        | CanonicalFunction::TaskCancel
+        | CanonicalFunction::SubtaskCancel { .. }
+        | CanonicalFunction::SubtaskDrop => {
             debug_assert!(false, "translate_deferred called on executable canon");
-            (DeferredCanonKind::TaskCancel, Feature::Async)
+            (DeferredCanonKind::BackpressureInc, Feature::Async)
         }
         // wasmparser <= 0.252 carries a handful of thread/resource-drop
         // canon variants (ResourceDropAsync, ThreadSuspendTo{Suspended},

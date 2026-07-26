@@ -17,7 +17,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use wasmcm_host_api::engine::HostFuncCallback;
+use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackExt};
 use wasmcm_host_api::handle::{FuncHandle, GlobalHandle, MemoryHandle, TableHandle};
 use wasmcm_host_api::value::{FuncType, ImportKey};
 
@@ -56,6 +56,21 @@ pub enum FuncEntry {
         /// The runtime-supplied closure.
         callback: HostFuncCallback,
     },
+    /// A callback-backed func synthesized via
+    /// [`wasmcm_host_api::engine::HostEngine::create_host_func_ext`]
+    /// — the widened variant that receives a `&dyn HostEngine` at
+    /// dispatch time so the closure body can read / write guest
+    /// memory + drive `cabi_realloc` for memory-mode aggregate
+    /// signatures (`string`, `list<T>`, or nested aggregates over
+    /// them). Introduced for holdout-3's memory-mode follow-up.
+    HostCallbackExt {
+        /// The advertised signature — same typecheck contract as
+        /// [`Self::HostCallback`].
+        ty: FuncType,
+        /// The widened closure. Receives a `&dyn HostEngine` at
+        /// dispatch time.
+        callback: HostFuncCallbackExt,
+    },
 }
 
 impl FuncEntry {
@@ -65,7 +80,8 @@ impl FuncEntry {
         match self {
             Self::Host { ty, .. }
             | Self::Dispatched { ty, .. }
-            | Self::HostCallback { ty, .. } => ty,
+            | Self::HostCallback { ty, .. }
+            | Self::HostCallbackExt { ty, .. } => ty,
         }
     }
 }
@@ -85,6 +101,11 @@ impl std::fmt::Debug for FuncEntry {
                 .finish(),
             Self::HostCallback { ty, .. } => f
                 .debug_struct("HostCallback")
+                .field("ty", ty)
+                .field("callback", &"<Arc<Fn>>")
+                .finish(),
+            Self::HostCallbackExt { ty, .. } => f
+                .debug_struct("HostCallbackExt")
                 .field("ty", ty)
                 .field("callback", &"<Arc<Fn>>")
                 .finish(),

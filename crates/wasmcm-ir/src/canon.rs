@@ -180,6 +180,73 @@ pub enum Canon {
     /// `canon future.drop-writable $t` — release the writable end.
     FutureDropWritable(TypeIdx),
 
+    // --- M12e-alpha Waitables (state-only primitives) ---
+    //
+    // Five executable arms for the waitable-set canon family.
+    // `waitable-set.wait` traps at trampoline invoke with a documented
+    // "requires the M12e-beta scheduler" diagnostic; the others are
+    // fully wired against the per-instance `WaitableSetTable`. See
+    // `docs/m12e-scheduler-design.md` for the alpha/beta split.
+    //
+    // Every arm surfaces a core-func in the guest module's import
+    // space, so the parser pushes each onto `builder.core_funcs`
+    // (same shape as the M12b futures arms).
+    /// `canon waitable-set.new` — `[] -> [i32]`. Allocate a new
+    /// waitable set; returns its handle.
+    WaitableSetNew,
+    /// `canon waitable-set.wait $mem` — `[set:i32, addr:i32] -> [i32]`.
+    /// Suspend the calling task until any joined waitable is Ready.
+    /// **M12e-alpha:** traps with a documented M12e-beta pointer.
+    WaitableSetWait {
+        /// If `true`, this callsite may be reentered while waiting.
+        cancellable: bool,
+        /// Which core memory the event payload word is written to.
+        memory: CoreMemIdx,
+    },
+    /// `canon waitable-set.poll $mem` — `[set:i32, addr:i32] -> [i32]`.
+    /// Non-blocking check for a Ready waitable. Alpha: always returns
+    /// NONE (0) — no wakers wired yet.
+    WaitableSetPoll {
+        /// If `true`, this callsite may be reentered while polling.
+        cancellable: bool,
+        /// Which core memory the event payload word would be written
+        /// to on a hit.
+        memory: CoreMemIdx,
+    },
+    /// `canon waitable-set.drop` — `[i32] -> []`. Release the set.
+    /// Alpha: traps if the set is non-empty.
+    WaitableSetDrop,
+    /// `canon waitable.join` — `[waitable:i32, set:i32] -> []`. Push
+    /// a waitable (future / stream / subtask handle) into the set.
+    /// Alpha: state-only push; no wake-side subscription is wired.
+    WaitableJoin,
+
+    // --- M12e-alpha adjacent async-task canons (diagnostic-only) ---
+    //
+    // These four opcodes are meaningless without a scheduler (yield /
+    // cancel presuppose one), so alpha wires them as trampolines that
+    // trap with a specific M12e-beta pointer. Lifting them out of
+    // `Canon::Deferred` turns a generic "deferred canon" diagnostic
+    // into "you reached the M12e async family; beta is not landed"
+    // that names the specific op.
+    //
+    // `TaskReturn { result, opts }` belongs to M12c (async-task
+    // minimal) — we leave it in `Canon::Deferred` for the M12c
+    // agent's pass.
+    /// `canon task.cancel` — `[] -> []`. Alpha: trap with M12e-beta
+    /// pointer.
+    TaskCancel,
+    /// `canon subtask.cancel` — `[i32] -> [i32]`. Alpha: trap with
+    /// M12e-beta pointer.
+    SubtaskCancel {
+        /// If `false`, block until cancellation completes rather than
+        /// return `BLOCKED`.
+        async_: bool,
+    },
+    /// `canon subtask.drop` — `[i32] -> []`. Alpha: trap with
+    /// M12e-beta pointer.
+    SubtaskDrop,
+
     /// Any Preview-3 opcode we recognize structurally but do not
     /// execute in v0.1.
     Deferred(DeferredCanon),

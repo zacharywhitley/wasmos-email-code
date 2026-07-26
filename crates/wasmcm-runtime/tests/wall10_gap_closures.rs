@@ -67,6 +67,7 @@ fn wall_10a_outer_import_flows_through_to_nested_instantiate_arg() {
             provider_id: HostProviderId(7),
             num_funcs: 1,
             dispatch,
+        memory: None,
         },
     );
     let inst = rt
@@ -223,6 +224,7 @@ fn wall_10b_interface_with_type_export_and_typed_result_instantiates() {
             provider_id: HostProviderId(11),
             num_funcs: 1,
             dispatch,
+        memory: None,
         },
     );
     let inst = rt
