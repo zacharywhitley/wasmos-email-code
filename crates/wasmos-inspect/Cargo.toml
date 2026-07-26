@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-inspect"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 10 of the wasmos-init bootstrap (ADR-0006 §23-§24, §31 Phase 10). Operator-facing WIT introspection surface (wit/host-inspect.wit) and its Rust host-side dual: a pure-Rust view over wasmos-graph::GraphSet + wasmos-capability::ProviderRegistry + wasmos-machine::MachineGraph plus render helpers matching the design §24 operator-UX shape. Not itself a component this round — the WIT-shape values are Rust records mirroring the interface. no_std + alloc."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../wasmos-capability" }
+wasmos-machine = { path = "../wasmos-machine" }
+wasmos-graph = { path = "../wasmos-graph" }
+wasmos-handoff = { path = "../wasmos-handoff" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# Doc-comment prose deliberately uses vocabulary names like WasmOS /
+# WasmCM / WIT without backticks — brand nouns, not rustdoc-linkable
+# items. write! + "\n" is intentional in some render paths for
+# concatenation clarity.
+doc_markdown = "allow"
+write_with_newline = "allow"
