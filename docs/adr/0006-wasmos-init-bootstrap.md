@@ -182,6 +182,29 @@ handled by §9's provider model:
 - **`admission`** — the FeatureCreature-based admission gate
   (ADR-0002 already established).
 - **`observability`** — telemetry/metrics; not scoped to Phase 1-4.
+- **`memory.tiered`** — tiered virtual memory substrate provider from
+  `~/git/tvm-wasm/`. Replaces a single monolithic linear memory with a
+  directory of typed regions (heap / arena / blob / page-store),
+  policy-driven (pinnable, spillable, initial tier), handle-accessed
+  (never raw cross-region pointer). Integrates as a
+  `ProviderProvenance::WasmosService` provider satisfying
+  `memory.tiered` capability; policy can require it for workloads that
+  need >4 GB working set or explicit spill lifecycle. Trust properties:
+  `Persistent` for spilled regions, `Ephemeral` for in-core-only.
+- **`execution.actors`** — actor-structured multicore Wasm runtime
+  from `~/git/girder/`. BEAM-influenced supervisor tree over Wasmtime
+  + Tokio. Provides parallelism as many isolated single-threaded
+  instances rather than shared-memory threads. Integrates as a
+  `ProviderProvenance::WasmosService` provider satisfying
+  `execution.actors` capability with sub-capabilities `execution.
+  supervision-tree`, `execution.mailbox`, `execution.epoch-preemption`.
+  Trust properties: `Ephemeral` (per-instance isolation).
+
+Both tvm-wasm and girder land as normal capability providers via
+the same shape Phase 7-8 use for security + component-model providers.
+No special-casing; the resolver picks between actor-runtime and
+wasi-threads based on policy + machine graph, and between tiered-
+memory and monolithic-linear-memory based on workload requirements.
 
 ## Deferred (from §33)
 
