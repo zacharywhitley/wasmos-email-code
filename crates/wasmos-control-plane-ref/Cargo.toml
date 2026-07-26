@@ -1,0 +1,40 @@
+[package]
+name = "wasmos-control-plane-ref"
+version = "0.1.0"
+edition = "2021"
+description = "Reference control-plane orchestrator for the wasmos-init handoff (ADR-0006 §21, §12-§14, §31). Concrete ControlPlaneOrchestrator implementation that exercises the Phase-6.10 RunningGraph write-side populators (record_component_loaded / _replaced / _failed / record_capability_grant) plus a GraphSet-backed PopulatableGraphs bridge so the reference orchestrator plugs straight into perform_handoff_populating. no_std + alloc."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 3 — BootstrapLog concrete type the orchestrator captures off
+# the handoff context and drains post-handoff.
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+# Phase 4 — CapabilityId / Provider / ProviderRegistry types consumed
+# by the orchestrator + its required-capabilities declaration.
+wasmos-capability = { path = "../wasmos-capability" }
+# Phase 6 — GraphSet, RunningGraph populators (record_component_* +
+# record_capability_grant), NodeId / SystemNode / SystemEdge vocabulary.
+wasmos-graph = { path = "../wasmos-graph" }
+# Phase 9 — ControlPlaneOrchestrator trait, HandoffContext / HandoffError,
+# BootstrapGraphs / PopulatableGraphs seams, perform_handoff_populating.
+wasmos-handoff = { path = "../wasmos-handoff" }
+# Phase 2 — BootstrapCapabilities snapshot needed to seed an empty
+# MachineGraph for the pre-attach placeholder GraphSet.
+wasmos-machine = { path = "../wasmos-machine" }
+
+[dev-dependencies]
+# End-to-end scenarios drive wasmos-init → perform_handoff_populating →
+# reference orchestrator → wasmos-inspect projection.
+wasmos-init = { path = "../wasmos-init" }
+wasmos-inspect = { path = "../wasmos-inspect" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# Doc prose uses WasmOS / GraphSet / RunningGraph as brand nouns, not
+# rustdoc-linkable items — same convention as the sibling wasmos-*
+# crates.
+doc_markdown = "allow"
