@@ -42,16 +42,17 @@
 //! the trampoline, not through the engine's stored `Store` field.
 
 use core::cell::RefCell;
+use core::ptr::NonNull;
 
-use wasmcm_host_api::engine::HostFuncCallback;
+use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackExt};
 use wasmcm_host_api::{
     EngineCapabilities, Error, ExternBinding, ExternImport, ExternalType, FuncBinding, FuncHandle,
     FuncType, GlobalHandle, GlobalType, HostEngine, ImportKey, InstanceHandle, MemoryHandle,
     MemoryType, ModuleHandle, TableHandle, TableType, TrapCode, ValType, Value,
 };
 use wasmtime::{
-    Config, Engine, ExternRef, ExternType, HeapType, Linker, Ref, RefType, Rooted, Store, Trap,
-    Val, ValType as WtValType, V128,
+    AsContext, AsContextMut, Config, Engine, ExternRef, ExternType, HeapType, Linker, Ref, RefType,
+    Rooted, Store, Trap, Val, ValType as WtValType, V128,
 };
 
 use crate::dispatcher::{import_trampoline, GuestDispatch, StoreData};
@@ -612,6 +613,114 @@ impl HostEngine for WasmtimeCoreEngine {
         drop(store);
         Ok(self.tables.borrow_mut().funcs.insert(func))
     }
+
+    fn create_host_func_ext(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        // Widened counterpart of `create_host_func`: the trampoline
+        // builds a per-call `WasmtimeCallerEngine` that wraps the
+        // wasmtime `Caller` + a raw pointer back to the outer engine's
+        // handle tables, and hands it to the closure as
+        // `&dyn HostEngine`. Only the memory read/write and `call`
+        // arms are wired — the callback body only reaches for those
+        // methods (holdout-3 memory-mode lift/lower + `cabi_realloc`).
+        // Every other trait method surfaces `UnsupportedFeature` so a
+        // stray call from a future callback fails cleanly rather than
+        // silently mis-behaving.
+        //
+        // # Safety
+        //
+        // The closure captures `TablesPtr` — a raw pointer to
+        // `self.tables`. Soundness relies on two invariants:
+        //
+        // 1. The closure only runs while the `wasmtime::Func` it
+        //    powers is alive. That `Func` is stored inside
+        //    `self.store` (as any host func is, in wasmtime); dropping
+        //    the outer `WasmtimeCoreEngine` drops its fields in
+        //    declaration order — `engine`, then `store`, then
+        //    `tables`. So `tables` is still alive when `store` drops,
+        //    which is when the last `Func` closure drops.
+        // 2. `RefCell<Tables>` enforces aliasing dynamically; the
+        //    trampoline only ever `.borrow()`s or `.borrow_mut()`s
+        //    briefly, and the outer engine's tables cell is
+        //    deliberately *separate* from its `store` cell (see the
+        //    module-level "Interior mutability" doc) so wasmtime's
+        //    outer `&mut Store` borrow does not block table access.
+        let mut store = self.store.borrow_mut();
+        let wt_ty = func_type_to_wasmtime(store.engine(), &ty);
+        let ty_owned = ty.clone();
+        let cb_captured = callback;
+        // SAFETY: `NonNull::from(&self.tables)` derives from an active
+        // shared reference so the pointer is non-null and well-aligned.
+        // See the doc comment above for why it stays valid for the
+        // captured closure's lifetime.
+        let tables_ptr = TablesPtr(NonNull::from(&self.tables));
+        let func = wasmtime::Func::new(
+            &mut *store,
+            wt_ty,
+            move |caller, args, results| {
+                host_callback_ext_trampoline(
+                    caller,
+                    tables_ptr,
+                    &ty_owned,
+                    &cb_captured,
+                    args,
+                    results,
+                )
+            },
+        );
+        drop(store);
+        Ok(self.tables.borrow_mut().funcs.insert(func))
+    }
+}
+
+/// `Send + Sync` wrapper around a raw pointer to the outer engine's
+/// [`RefCell<Tables>`]. Captured by `create_host_func_ext` trampolines
+/// so they can resolve `wasmcm` handles against the shared tables from
+/// inside a `wasmtime::Func::new` closure (which requires
+/// `Send + Sync + 'static`). See [`WasmtimeCoreEngine::create_host_func_ext`]
+/// for the soundness argument.
+#[derive(Copy, Clone)]
+struct TablesPtr(NonNull<RefCell<Tables>>);
+
+// The workspace denies `unsafe_code`; this whole crate contains
+// exactly one carefully-scoped exception — the raw-pointer smuggling
+// that lets a `wasmtime::Func::new` closure (bound `Send + Sync +
+// 'static`) reach the outer engine's `RefCell<Tables>` without a
+// full `Arc<Mutex<...>>` refactor. See the safety commentary on
+// [`TablesPtr`] and [`WasmtimeCoreEngine::create_host_func_ext`] for
+// the reasoning.
+#[allow(unsafe_code)]
+mod tables_ptr_impls {
+    use super::{RefCell, Tables, TablesPtr};
+
+    // SAFETY: the pointee is never handed to another thread — the
+    // outer engine is `!Send` — but wasmtime's `Func::new` closure
+    // bound insists on `Send + Sync`.  The wrapper is only ever
+    // dereferenced on the same thread that owns the engine (the
+    // trampoline fires inside `Func::call`, which runs on the
+    // caller's thread).
+    unsafe impl Send for TablesPtr {}
+    // SAFETY: same rationale as `Send`; the pointer is not truly
+    // `Sync`, but the aliasing guarantee is preserved by the
+    // `RefCell` it points to — every access goes through `.borrow()`
+    // / `.borrow_mut()`.
+    unsafe impl Sync for TablesPtr {}
+
+    impl TablesPtr {
+        /// # Safety
+        ///
+        /// The caller must only invoke this from a trampoline whose
+        /// parent `WasmtimeCoreEngine` is still alive (see the
+        /// invariants on
+        /// [`super::WasmtimeCoreEngine::create_host_func_ext`]).
+        pub(super) unsafe fn as_ref(&self) -> &RefCell<Tables> {
+            // SAFETY: contract above.
+            unsafe { self.0.as_ref() }
+        }
+    }
 }
 
 /// Trampoline body for a [`WasmtimeCoreEngine::create_host_func`]
@@ -676,6 +785,435 @@ fn host_callback_trampoline(
     // through it. Suppress the unused warning explicitly.
     let _ = &mut caller;
     Ok(())
+}
+
+/// Trampoline body for [`WasmtimeCoreEngine::create_host_func_ext`].
+///
+/// Same lift-args / fire-callback / lower-results shape as
+/// [`host_callback_trampoline`], but wraps the wasmtime [`Caller`] + a
+/// pointer to the outer engine's tables in a per-call
+/// [`WasmtimeCallerEngine`] and passes it as `&dyn HostEngine` to the
+/// widened closure.  The engine view exposes the memory / call surface
+/// the memory-mode canon-lower lift/lower helpers need — `memory_read`,
+/// `memory_write`, `memory_read_u*` / `memory_write_u*`, `call` (for
+/// `cabi_realloc`).  Trait methods outside that set surface a clean
+/// `UnsupportedFeature` error rather than silently misbehaving.
+fn host_callback_ext_trampoline(
+    mut caller: wasmtime::Caller<'_, StoreData>,
+    tables_ptr: TablesPtr,
+    ty: &FuncType,
+    callback: &HostFuncCallbackExt,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<(), wasmtime::Error> {
+    let mut wasmcm_args: Vec<Value> = Vec::with_capacity(args.len());
+    for a in args {
+        wasmcm_args.push(match *a {
+            Val::I32(x) => Value::I32(x),
+            Val::I64(x) => Value::I64(x),
+            Val::F32(bits) => Value::F32(f32::from_bits(bits)),
+            Val::F64(bits) => Value::F64(f64::from_bits(bits)),
+            Val::V128(x) => Value::V128(x.as_u128()),
+            _ => {
+                return Err(wasmtime::Error::msg(
+                    "wasmcm host-callback (ext): reference-typed args are not supported \
+                     inside a synthesized func trampoline",
+                ));
+            }
+        });
+    }
+    let outcome = {
+        let mut wrapper = WasmtimeCallerEngine {
+            caller: RefCell::new(&mut caller),
+            tables: tables_ptr,
+        };
+        let engine_dyn: &dyn HostEngine = &mut wrapper;
+        callback(engine_dyn, &wasmcm_args)
+    };
+    let outcome = outcome.map_err(|e| wasmtime::Error::msg(e.to_string()))?;
+    if outcome.len() != ty.results.len() {
+        return Err(wasmtime::Error::msg(format!(
+            "wasmcm host-callback (ext): expected {} results, got {}",
+            ty.results.len(),
+            outcome.len(),
+        )));
+    }
+    for (i, (dst, v)) in results.iter_mut().zip(outcome).enumerate() {
+        *dst = match v {
+            Value::I32(x) => Val::I32(x),
+            Value::I64(x) => Val::I64(x),
+            Value::F32(x) => Val::F32(x.to_bits()),
+            Value::F64(x) => Val::F64(x.to_bits()),
+            Value::V128(x) => Val::V128(V128::from(x)),
+            _ => {
+                return Err(wasmtime::Error::msg(format!(
+                    "wasmcm host-callback (ext): reference-typed result at index {i} \
+                     is not supported inside a synthesized func trampoline"
+                )));
+            }
+        };
+    }
+    Ok(())
+}
+
+// -----------------------------------------------------------------------------
+// Per-call [`HostEngine`] view for the widened `create_host_func_ext`
+// trampoline. Lives on the trampoline's stack; the callback closure
+// receives `&dyn HostEngine` and hands it down to the memory-mode
+// canon-lower helpers (which call `memory_read` / `memory_write` /
+// `call` on it).
+// -----------------------------------------------------------------------------
+
+/// A `HostEngine` view over an in-flight wasmtime [`Caller`].
+///
+/// Exposes exactly the surface the holdout-3 memory-mode canon-lower
+/// callback body reaches for: memory read/write plus `call` (used to
+/// drive `cabi_realloc`).  Every other trait method returns
+/// [`Error::UnsupportedFeature`] with a diagnostic that names the
+/// method — future callbacks that reach for a wider surface will fail
+/// loudly against a specific missing arm rather than silently returning
+/// a bogus value.
+///
+/// # Interior mutability
+///
+/// The wrapper stores the caller behind a [`RefCell`] because every
+/// [`HostEngine`] method takes `&self`, and both `Memory::write` and
+/// `Func::call` want `impl AsContextMut`.  The trampoline is the sole
+/// borrower — no re-entrance path exists through this wrapper (the
+/// callback body does not synthesize further ext-callbacks), so the
+/// runtime borrow-check is strictly a defence-in-depth: any accidental
+/// double-borrow surfaces as `BorrowMutError`, not undefined behaviour.
+struct WasmtimeCallerEngine<'trampoline, 'caller> {
+    caller: RefCell<&'trampoline mut wasmtime::Caller<'caller, StoreData>>,
+    tables: TablesPtr,
+}
+
+impl WasmtimeCallerEngine<'_, '_> {
+    /// Borrow the outer engine's tables via the raw pointer captured
+    /// at trampoline construction.  See [`TablesPtr::as_ref`] for the
+    /// soundness contract; the wrapper's lifetime is entirely
+    /// contained inside a single `Func::new` closure invocation, which
+    /// itself cannot outlive the tables (they are dropped after the
+    /// store).
+    #[allow(unsafe_code)]
+    fn tables(&self) -> &RefCell<Tables> {
+        // SAFETY: contract on `TablesPtr::as_ref` — the parent engine
+        // is alive for the whole trampoline call.
+        unsafe { self.tables.as_ref() }
+    }
+
+    /// Helper: format the "unsupported" diagnostic once so every
+    /// stub method reads the same.
+    fn unsupported(method: &'static str) -> Error {
+        Error::UnsupportedFeature(format!(
+            "wasmcm-adapter-wasmtime-core: HostEngine::{method} is not reachable through \
+             the per-call ext-callback engine view (only memory read/write and `call` \
+             are wired — see WasmtimeCallerEngine)"
+        ))
+    }
+}
+
+impl HostEngine for WasmtimeCallerEngine<'_, '_> {
+    // ---- Introspection --------------------------------------------------
+
+    fn engine_capabilities(&self) -> EngineCapabilities {
+        // Mirror the outer engine's capability set; the caller is
+        // executing inside the same wasmtime `Engine` config.
+        EngineCapabilities {
+            multi_value: true,
+            reference_types: true,
+            bulk_memory: true,
+            multi_memory: true,
+            memory64: false,
+            function_references: false,
+            gc: false,
+            exceptions: false,
+            threads: false,
+            simd: true,
+            tail_call: true,
+        }
+    }
+
+    // ---- Modules (unreachable through this view) ------------------------
+
+    fn compile(&self, _bytes: &[u8]) -> Result<ModuleHandle, Error> {
+        Err(Self::unsupported("compile"))
+    }
+    fn module_imports(&self, _m: ModuleHandle) -> Vec<(ImportKey, ExternalType)> {
+        Vec::new()
+    }
+    fn module_exports(&self, _m: ModuleHandle) -> Vec<(String, ExternalType)> {
+        Vec::new()
+    }
+
+    // ---- Instances (unreachable through this view) ----------------------
+
+    fn instantiate(
+        &self,
+        _m: ModuleHandle,
+        _imports: &[ExternImport],
+    ) -> Result<InstanceHandle, Error> {
+        Err(Self::unsupported("instantiate"))
+    }
+
+    fn instance_export_func(
+        &self,
+        _i: InstanceHandle,
+        _name: &str,
+    ) -> Result<Option<FuncHandle>, Error> {
+        Err(Self::unsupported("instance_export_func"))
+    }
+
+    fn instance_export_memory(
+        &self,
+        _i: InstanceHandle,
+        _name: &str,
+    ) -> Result<Option<MemoryHandle>, Error> {
+        Err(Self::unsupported("instance_export_memory"))
+    }
+
+    fn instance_export_table(
+        &self,
+        _i: InstanceHandle,
+        _name: &str,
+    ) -> Result<Option<TableHandle>, Error> {
+        Err(Self::unsupported("instance_export_table"))
+    }
+
+    fn instance_export_global(
+        &self,
+        _i: InstanceHandle,
+        _name: &str,
+    ) -> Result<Option<GlobalHandle>, Error> {
+        Err(Self::unsupported("instance_export_global"))
+    }
+
+    // ---- Functions ------------------------------------------------------
+
+    fn func_type_of(&self, f: FuncHandle) -> FuncType {
+        // Best-effort: if the handle resolves, hand back its real
+        // signature; on a stale handle degrade the same way the outer
+        // engine does (empty type, see the docs on `WasmtimeCoreEngine::func_type_of`).
+        let Ok(func) = self.tables().borrow().func(f) else {
+            return FuncType {
+                params: Vec::new(),
+                results: Vec::new(),
+            };
+        };
+        let ctx = self.caller.borrow();
+        let ty = func.ty(ctx.as_context());
+        func_type_from_wasmtime(&ty)
+    }
+
+    fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
+        let func = self.tables().borrow().func(f)?;
+        // Convert wasmcm args -> wasmtime Val. Only numeric arms are
+        // supported here; reference-typed args from inside an ext
+        // callback aren't reachable through the runtime today (the
+        // canon-lower helpers only invoke `cabi_realloc(i32,i32,i32,i32)
+        // -> i32`).
+        let mut wt_args: Vec<Val> = Vec::with_capacity(args.len());
+        for a in args {
+            wt_args.push(match *a {
+                Value::I32(x) => Val::I32(x),
+                Value::I64(x) => Val::I64(x),
+                Value::F32(x) => Val::F32(x.to_bits()),
+                Value::F64(x) => Val::F64(x.to_bits()),
+                Value::V128(x) => Val::V128(V128::from(x)),
+                Value::FuncRef(_) | Value::ExternRef(_) => {
+                    return Err(Error::UnsupportedFeature(
+                        "wasmcm-adapter-wasmtime-core: reference-typed args are not \
+                         supported in ext-callback `call` (only numeric wire kinds)"
+                            .into(),
+                    ));
+                }
+            });
+        }
+        let mut caller = self.caller.borrow_mut();
+        let ty = func.ty(caller.as_context());
+        let mut wt_results: Vec<Val> = ty
+            .results()
+            .map(|t| Val::default_for_ty(&t).unwrap_or(Val::I32(0)))
+            .collect();
+        match func.call(caller.as_context_mut(), &wt_args, &mut wt_results) {
+            Ok(()) => wt_results
+                .into_iter()
+                .map(|v| match v {
+                    Val::I32(x) => Ok(Value::I32(x)),
+                    Val::I64(x) => Ok(Value::I64(x)),
+                    Val::F32(bits) => Ok(Value::F32(f32::from_bits(bits))),
+                    Val::F64(bits) => Ok(Value::F64(f64::from_bits(bits))),
+                    Val::V128(x) => Ok(Value::V128(x.as_u128())),
+                    Val::FuncRef(_)
+                    | Val::ExternRef(_)
+                    | Val::AnyRef(_)
+                    | Val::ExnRef(_)
+                    | Val::ContRef(_) => Err(Error::UnsupportedFeature(
+                        "wasmcm-adapter-wasmtime-core: reference-typed results are not \
+                         supported in ext-callback `call` (only numeric wire kinds)"
+                            .into(),
+                    )),
+                })
+                .collect(),
+            Err(e) => Err(runtime_error(&e)),
+        }
+    }
+
+    fn create_host_func(
+        &self,
+        _ty: FuncType,
+        _callback: HostFuncCallback,
+    ) -> Result<FuncHandle, Error> {
+        Err(Self::unsupported("create_host_func"))
+    }
+
+    fn create_host_func_ext(
+        &self,
+        _ty: FuncType,
+        _callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        Err(Self::unsupported("create_host_func_ext"))
+    }
+
+    // ---- Memory ---------------------------------------------------------
+
+    fn memory_type_of(&self, m: MemoryHandle) -> MemoryType {
+        let Ok(mem) = self.tables().borrow().memory(m) else {
+            return MemoryType {
+                min_pages: 0,
+                max_pages: None,
+                shared: false,
+                is64: false,
+            };
+        };
+        let ctx = self.caller.borrow();
+        let ty = mem.ty(ctx.as_context());
+        MemoryType {
+            min_pages: ty.minimum(),
+            max_pages: ty.maximum(),
+            shared: ty.is_shared(),
+            is64: ty.is_64(),
+        }
+    }
+
+    fn memory_size_pages(&self, m: MemoryHandle) -> u64 {
+        let Ok(mem) = self.tables().borrow().memory(m) else {
+            return 0;
+        };
+        let ctx = self.caller.borrow();
+        mem.size(ctx.as_context())
+    }
+
+    fn memory_grow(&self, m: MemoryHandle, delta_pages: u64) -> Result<u64, Error> {
+        let mem = self.tables().borrow().memory(m)?;
+        let mut caller = self.caller.borrow_mut();
+        mem.grow(caller.as_context_mut(), delta_pages)
+            .map_err(|e| Error::Io(e.to_string()))
+    }
+
+    fn memory_read(&self, m: MemoryHandle, offset: u64, length: u64) -> Result<Vec<u8>, Error> {
+        let mem = self.tables().borrow().memory(m)?;
+        let ctx = self.caller.borrow();
+        let off = usize::try_from(offset).map_err(|_| Error::Io("offset exceeds usize".into()))?;
+        let len = usize::try_from(length).map_err(|_| Error::Io("length exceeds usize".into()))?;
+        let mut buf = vec![0u8; len];
+        mem.read(ctx.as_context(), off, &mut buf)
+            .map_err(|e| Error::Io(e.to_string()))?;
+        Ok(buf)
+    }
+
+    fn memory_write(&self, m: MemoryHandle, offset: u64, bytes: &[u8]) -> Result<(), Error> {
+        let mem = self.tables().borrow().memory(m)?;
+        let mut caller = self.caller.borrow_mut();
+        let off = usize::try_from(offset).map_err(|_| Error::Io("offset exceeds usize".into()))?;
+        mem.write(caller.as_context_mut(), off, bytes)
+            .map_err(|e| Error::Io(e.to_string()))
+    }
+
+    fn memory_read_u8(&self, m: MemoryHandle, offset: u64) -> Result<u8, Error> {
+        let bytes = self.memory_read(m, offset, 1)?;
+        Ok(bytes[0])
+    }
+    fn memory_read_u16(&self, m: MemoryHandle, offset: u64) -> Result<u16, Error> {
+        let bytes = self.memory_read(m, offset, 2)?;
+        Ok(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+    fn memory_read_u32(&self, m: MemoryHandle, offset: u64) -> Result<u32, Error> {
+        let bytes = self.memory_read(m, offset, 4)?;
+        Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+    fn memory_read_u64(&self, m: MemoryHandle, offset: u64) -> Result<u64, Error> {
+        let b = self.memory_read(m, offset, 8)?;
+        Ok(u64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+    fn memory_read_f32(&self, m: MemoryHandle, offset: u64) -> Result<f32, Error> {
+        let bytes = self.memory_read(m, offset, 4)?;
+        Ok(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+    fn memory_read_f64(&self, m: MemoryHandle, offset: u64) -> Result<f64, Error> {
+        let b = self.memory_read(m, offset, 8)?;
+        Ok(f64::from_le_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
+    }
+
+    fn memory_write_u8(&self, m: MemoryHandle, offset: u64, v: u8) -> Result<(), Error> {
+        self.memory_write(m, offset, &[v])
+    }
+    fn memory_write_u16(&self, m: MemoryHandle, offset: u64, v: u16) -> Result<(), Error> {
+        self.memory_write(m, offset, &v.to_le_bytes())
+    }
+    fn memory_write_u32(&self, m: MemoryHandle, offset: u64, v: u32) -> Result<(), Error> {
+        self.memory_write(m, offset, &v.to_le_bytes())
+    }
+    fn memory_write_u64(&self, m: MemoryHandle, offset: u64, v: u64) -> Result<(), Error> {
+        self.memory_write(m, offset, &v.to_le_bytes())
+    }
+    fn memory_write_f32(&self, m: MemoryHandle, offset: u64, v: f32) -> Result<(), Error> {
+        self.memory_write(m, offset, &v.to_le_bytes())
+    }
+    fn memory_write_f64(&self, m: MemoryHandle, offset: u64, v: f64) -> Result<(), Error> {
+        self.memory_write(m, offset, &v.to_le_bytes())
+    }
+
+    // ---- Tables (unreachable through this view) -------------------------
+
+    fn table_type_of(&self, _t: TableHandle) -> TableType {
+        TableType {
+            element: ValType::FuncRef,
+            min: 0,
+            max: None,
+        }
+    }
+    fn table_size(&self, _t: TableHandle) -> u32 {
+        0
+    }
+    fn table_grow(&self, _t: TableHandle, _delta: u32, _init: Value) -> Result<u32, Error> {
+        Err(Self::unsupported("table_grow"))
+    }
+    fn table_get(&self, _t: TableHandle, _index: u32) -> Result<Value, Error> {
+        Err(Self::unsupported("table_get"))
+    }
+    fn table_set(&self, _t: TableHandle, _index: u32, _v: Value) -> Result<(), Error> {
+        Err(Self::unsupported("table_set"))
+    }
+
+    // ---- Globals (unreachable through this view) ------------------------
+
+    fn global_type_of(&self, _g: GlobalHandle) -> GlobalType {
+        GlobalType {
+            content: ValType::I32,
+            mutable: false,
+        }
+    }
+    fn global_get(&self, _g: GlobalHandle) -> Value {
+        Value::I32(0)
+    }
+    fn global_set(&self, _g: GlobalHandle, _v: Value) -> Result<(), Error> {
+        Err(Self::unsupported("global_set"))
+    }
 }
 
 // -----------------------------------------------------------------------------

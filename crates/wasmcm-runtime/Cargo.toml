@@ -47,6 +47,7 @@ wasmcm-resources = { workspace = true }
 # Kept feature-minimal (no plotting, no html_reports) so the dep
 # footprint stays small.
 criterion = { version = "0.5", default-features = false, features = ["cargo_bench_support"] }
+wat = "1"
 
 [lints]
 workspace = true
