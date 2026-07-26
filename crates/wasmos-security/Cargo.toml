@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-security"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 7 of the wasmos-init bootstrap (ADR-0006 §17-§18). TPM and PKCS#11 exposed as normal `wasmos_capability::Provider` entries alongside a pure-software fallback, plus the audit-log provider whose `crypto.sign` requirement is satisfied by whichever signer the resolver picks. No special cases: security is capability-shaped, discovered at boot, and stamped with ProviderProvenance + ProviderTrust so operator UX and the audit log can explain how it got there."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 4 types are the entire integration surface — a security
+# provider is a `Provider`, discovered ones land in a `ProviderRegistry`.
+wasmos-capability = { path = "../wasmos-capability" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Same allow-set the sibling wasmos-* crates carry; keeps the family
+# consistent and stops pedantic from flagging brand nouns / by-design
+# module names.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
