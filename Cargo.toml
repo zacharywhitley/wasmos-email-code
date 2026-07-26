@@ -17,6 +17,39 @@ exclude = [
     # anyone without fortunecookie checked out next to wasmos.
     # Run via `cd examples/fc-admission-demo && cargo run`.
     "examples/fc-admission-demo",
+    # TODO(cleanup-workspace): cargo-component guest crates. Every one
+    # of these declares `mod bindings;` where `bindings.rs` is
+    # generated at build time by `cargo component build` (against the
+    # `wasm32-unknown-unknown` target) — a bare
+    # `cargo build --workspace` on native hosts never invokes
+    # cargo-component, `bindings.rs` never lands on disk, and the
+    # workspace build blows up.
+    #
+    # The adapter-* crates fix the same shape by gating everything on
+    # `#[cfg(target_family = "wasm")]` (see commits 4c2142e /
+    # 352aacd / 07a8c77) so native workspace builds emit an empty
+    # cdylib. The same pattern applies here, but for the moment these
+    # are excluded so the workspace is buildable end-to-end without
+    # touching guest sources. Move each entry back once its lib.rs
+    # picks up the cfg gate (or once cargo-component becomes part of
+    # the workspace build invocation).
+    #
+    # Each is still buildable one-off via its own `.cargo/config.toml`
+    # (which pins `target = "wasm32-unknown-unknown"`) plus
+    # `cargo component build -p <crate>` — that path is unaffected.
+    "examples/guest-demo",
+    "examples/guest-demo-actor",
+    "examples/guest-demo-admission",
+    "examples/guest-demo-compose-consumer",
+    "examples/guest-demo-compose-dynlink",
+    "examples/guest-demo-loader",
+    "examples/guest-demo-loader-browser",
+    "examples/guest-demo-nested",
+    "examples/guest-demo-nested-browser-hello",
+    "examples/guest-demo-nested-cm-u32",
+    "examples/guest-demo-portable",
+    "examples/guest-demo-portable-run",
+    "examples/guest-nested-endpoint-provider",
 ]
 
 [package]
