@@ -349,6 +349,15 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
                     provider_id: HostProviderId(provider_handle),
                     num_funcs,
                     dispatch,
+                    // Holdout-3.5 memory-mode work-in-progress: the
+                    // runtime-guest side does not yet supply a
+                    // memory-mode context — guest-embedder shape
+                    // has no memory to project until the memory-
+                    // mode agent wires the WIT side. `None` today
+                    // reproduces pre-memory-mode behaviour. Mirrors
+                    // the sibling call-site in `exports.rs`
+                    // (`wasmcm_instantiate_with_imports_v2`).
+                    memory: None,
                 },
             );
         }
