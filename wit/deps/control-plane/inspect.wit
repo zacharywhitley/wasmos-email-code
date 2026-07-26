@@ -34,6 +34,20 @@ interface inspect {
     /// without WIT churn every time a new counter is added.
     metrics: func() -> string;
 
+    /// Capabilities this control plane declared as required at boot,
+    /// as short capability-id strings (`"component-model"`,
+    /// `"crypto.sign"`, `"wasi.filesystem"`, …).
+    ///
+    /// Enables operator tooling to query the control plane's cap
+    /// requirements pre-handoff — the same list `wasmos-init`'s
+    /// Phase-9 driver checks against the provider registry before
+    /// delegating to `accept-handoff`. Growth in the list is fine,
+    /// order is not stable; consumers dedup and sort themselves.
+    ///
+    /// Fixed for the lifetime of the instance — declared requirements
+    /// are a boot-time property, not a runtime one.
+    required-capabilities: func() -> list<string>;
+
     record guest-summary {
         /// Stable identifier the control plane uses to route messages
         /// to this guest — cell id, extension name, request id,

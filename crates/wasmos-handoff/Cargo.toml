@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-handoff"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 9 of the wasmos-init bootstrap (ADR-0006 §21). Transfers ownership from wasmos-init to a WasmOS control-plane orchestrator once the foundational floor (Component Model, security, audit, bootstrap log) is up. Defines the ControlPlaneOrchestrator trait, HandoffContext, HandoffError, a StubOrchestrator reference impl, and a perform_handoff driver that verifies required capabilities against the provider registry before delegating. Consumes graphs through the BootstrapGraphs trait bound so Phase 6's GraphSet plugs in without a hard dependency."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 3 — the bootstrap log we drain (and record handoff into).
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+# Phase 4 — CapabilityId / Provider / ProviderRegistry types we consume.
+wasmos-capability = { path = "../wasmos-capability" }
+# Phase 2 — BootstrapCapabilities snapshot carried through handoff.
+wasmos-machine = { path = "../wasmos-machine" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
