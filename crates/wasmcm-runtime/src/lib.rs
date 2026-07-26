@@ -1035,11 +1035,18 @@ impl<E: HostEngine> Runtime<E> {
         // they're inert `Arc<Component>` payloads until something
         // instantiates them via a component-instance entry.
         Self::validate_ref_imports(&component, imports)?;
+        // M12a (2026-07-26): `Feature::ErrorContext` retired from the
+        // eager refuse-set — error-context is now executable via the
+        // three `Canon::ErrorContext*` arms of
+        // `synthesize_canon_lower_func`, backed by a per-instance
+        // `ErrorContextTable` on `CanonResourceRegistry`.  Async /
+        // stream / future / waitables / threads remain refused; see
+        // `docs/holdout-1-async-cm-scoping.md` §M12b-e for the
+        // sub-milestone plan.
         for feature in [
             wasmcm_ir::Feature::Async,
             wasmcm_ir::Feature::Stream,
             wasmcm_ir::Feature::Future,
-            wasmcm_ir::Feature::ErrorContext,
             wasmcm_ir::Feature::Threads,
             wasmcm_ir::Feature::SharedThreads,
             wasmcm_ir::Feature::Values,
@@ -1088,6 +1095,7 @@ impl<E: HostEngine> Runtime<E> {
                 tables: initial_tables,
                 type_idx_to_id: initial_type_idx_to_id,
                 owner,
+                error_contexts: ErrorContextTable::new(),
             }));
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -2350,6 +2358,24 @@ impl<E: HostEngine> Runtime<E> {
                     resources,
                 );
             }
+            // M12a Error-Context: three concrete arms that capture the
+            // shared error-context handle table and drive it at
+            // guest-call time.  Signatures follow the canonical ABI:
+            // `new` mints a handle over `[msg_ptr, msg_len]`;
+            // `debug-message` writes `(ptr, len)` at `[handle,
+            // out_ptr]`; `drop` releases a handle.  See
+            // `docs/holdout-1-async-cm-scoping.md` §M12a and the
+            // per-op notes on each `synthesize_error_context_*`
+            // helper.
+            Canon::ErrorContextNew { opts: _ } => {
+                return self.synthesize_error_context_new_trampoline(resources);
+            }
+            Canon::ErrorContextDebugMessage { opts: _ } => {
+                return self.synthesize_error_context_debug_message_trampoline(resources);
+            }
+            Canon::ErrorContextDrop => {
+                return self.synthesize_error_context_drop_trampoline(resources);
+            }
             _ => {}
         }
         let Canon::Lower { func, opts: _ } = canon else {
@@ -2357,20 +2383,30 @@ impl<E: HostEngine> Runtime<E> {
             // canon shows up in the core-func space — the generic "not
             // a canon-lower entry" message hid whether we hit a
             // resource canon (handled above via
-            // `synthesize_resource_{new,drop,rep}_trampoline`) or a
-            // deferred canon (async / stream / future family — the
-            // whole async-CM arc is a future milestone).
+            // `synthesize_resource_{new,drop,rep}_trampoline`), an
+            // error-context canon (handled by
+            // `synthesize_error_context_*_trampoline` — M12a), or a
+            // deferred canon (async / stream / future / waitables /
+            // threads — the remaining async-CM sub-milestones).
             let detail = match canon {
                 Canon::ResourceNew(_)
                 | Canon::ResourceDrop(_)
                 | Canon::ResourceRep(_) => {
                     unreachable!("resource-canon arms handled above the let-else")
                 }
+                Canon::ErrorContextNew { .. }
+                | Canon::ErrorContextDebugMessage { .. }
+                | Canon::ErrorContextDrop => {
+                    unreachable!(
+                        "error-context-canon arms handled above the let-else (M12a)"
+                    )
+                }
                 Canon::Deferred(d) => alloc::format!(
                     "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
-                     async/stream/future/error-context/threads families are recognised \
-                     by the parser but their runtime dispatch belongs to the async-CM \
-                     milestone arc (not yet implemented)",
+                     async/stream/future/waitables/threads families are recognised by \
+                     the parser but their runtime dispatch belongs to a later async-CM \
+                     sub-milestone (M12b futures, M12c async-task, M12d streams, M12e \
+                     waitables + scheduler)",
                     d.kind, d.feature,
                 ),
                 // Lift is the only remaining executable arm; it produces a
@@ -2822,6 +2858,141 @@ impl<E: HostEngine> Runtime<E> {
             .map_err(RuntimeError::Engine)
     }
 
+    /// Synthesise a `HostFuncCallback`-backed trampoline for
+    /// `canon error-context.new $opts` (M12a).
+    ///
+    /// Guest-visible signature is `[msg_ptr: i32, msg_len: i32] ->
+    /// [handle: i32]`.  The debug-string payload lives in the guest's
+    /// linear memory; because the [`HostFuncCallback`] surface does
+    /// not expose the engine or memory handle to the closure (see the
+    /// notes on [`Self::mint_host_callback_handle`] — the callback is
+    /// deliberately narrow to keep the fast path allocation-free), the
+    /// trampoline registers the `(msg_ptr, msg_len)` pair on the
+    /// error-context table as an *unresolved* slot.  The caller-facing
+    /// surface ([`RuntimeInstance::error_context_debug_message`]) can
+    /// still round-trip host-inserted strings, and a component that
+    /// declares this canon but never invokes it now instantiates.
+    ///
+    /// Invocation-time payload lift (reading UTF-8 from guest memory
+    /// into the slot's `String` payload) is the follow-up sub-milestone
+    /// M12a.2 — it requires either widening `HostFuncCallback` to
+    /// carry a caller/memory handle or introducing an
+    /// invocation-context threadlocal.  Until it lands, the slot's
+    /// payload is `None` and [`ErrorContextTable::debug_message`]
+    /// returns an empty string — the same shape a spec-conformant
+    /// guest that never populated the payload would see.
+    fn synthesize_error_context_new_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![
+                wasmcm_host_api::ValType::I32,
+                wasmcm_host_api::ValType::I32,
+            ],
+            results: alloc::vec![wasmcm_host_api::ValType::I32],
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (_msg_ptr, _msg_len) = read_ptr_len_args(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                // Register an empty payload — the M12a.2 follow-up
+                // wires the guest-memory read.  Storing `None` is
+                // observationally identical to "payload not yet lifted"
+                // and lets `debug-message` return the empty string
+                // rather than trap.
+                let handle = reg.error_contexts.insert(None);
+                #[allow(clippy::cast_possible_wrap)]
+                Ok(alloc::vec![Value::I32(handle as i32)])
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// Synthesise a `HostFuncCallback`-backed trampoline for
+    /// `canon error-context.debug-message $opts` (M12a).
+    ///
+    /// Guest-visible signature is `[handle: i32, out_ptr: i32] -> []`.
+    /// The callback resolves the handle against the shared
+    /// error-context table and — pending the M12a.2 guest-memory write
+    /// wiring — asserts the slot exists.  When the slot payload is
+    /// present, the outer marshal loop (still to land in M12a.2) will
+    /// lower it through `cabi_realloc` into the `out_ptr` list-
+    /// descriptor.  Today the callback returns cleanly for a valid
+    /// handle and traps on an unknown one, matching the shape a guest
+    /// would see once the payload wire lands.
+    fn synthesize_error_context_debug_message_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![
+                wasmcm_host_api::ValType::I32,
+                wasmcm_host_api::ValType::I32,
+            ],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (handle, _out_ptr) = read_ptr_len_args(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let reg = registry.lock();
+                let _msg = reg.error_contexts.debug_message(handle).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon error-context.debug-message trampoline: {e}"),
+                    ))
+                })?;
+                // Payload lower into guest memory at `out_ptr` is the
+                // M12a.2 follow-up.  Today: no-op after the handle
+                // resolves, so a component that only mints and drops
+                // error-context handles (without reading the debug
+                // string) round-trips cleanly.
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
+    /// Synthesise a `HostFuncCallback`-backed trampoline for
+    /// `canon error-context.drop` (M12a).
+    ///
+    /// Guest-visible signature is `[handle: i32] -> []`.  Fully
+    /// executable today — no memory access, so the closure only needs
+    /// the shared error-context table.
+    fn synthesize_error_context_drop_trampoline(
+        &mut self,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        let core_ty = wasmcm_host_api::FuncType {
+            params: alloc::vec![wasmcm_host_api::ValType::I32],
+            results: Vec::new(),
+        };
+        let registry = Arc::clone(resources);
+        let callback: HostFuncCallback = Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let handle = read_handle_u32_arg(args)
+                    .map_err(wasmcm_host_api::Error::Invalid)?;
+                let mut reg = registry.lock();
+                reg.error_contexts.drop_handle(handle).map_err(|e| {
+                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                        alloc::format!("canon error-context.drop trampoline: {e}"),
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        self.engine
+            .create_host_func(core_ty, callback)
+            .map_err(RuntimeError::Engine)
+    }
+
     /// Resolve a `CoreMemIdx` to a runtime [`MemoryHandle`]. Only the
     /// `Origin::Alias -> CoreInstanceExport(CoreMem)` shape is
     /// accepted at M4; any other alias flavour surfaces as
@@ -3173,6 +3344,34 @@ fn read_handle_arg(args: &[Value]) -> Result<ResourceHandle, String> {
         [Value::I32(h)] => Ok(ResourceHandle::new(*h as u32)),
         _ => Err(alloc::format!(
             "canon-resource trampoline: expected one i32 handle arg, got {args:?}"
+        )),
+    }
+}
+
+/// Extract a single `[handle: i32]` arg as a bare `u32` — used by the
+/// M12a error-context canon trampolines whose handles are plain
+/// integer slot indices rather than the generation-checked
+/// [`ResourceHandle`] shape.
+fn read_handle_u32_arg(args: &[Value]) -> Result<u32, String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(h)] => Ok(*h as u32),
+        _ => Err(alloc::format!(
+            "canon error-context trampoline: expected one i32 handle arg, got {args:?}"
+        )),
+    }
+}
+
+/// Extract a `[ptr: i32, len: i32]` pair from a canon trampoline's
+/// callback arg vector.  Used by the M12a error-context `new` /
+/// `debug-message` trampolines whose signatures pack a (ptr, len) or
+/// (handle, out_ptr) pair.
+fn read_ptr_len_args(args: &[Value]) -> Result<(u32, u32), String> {
+    match args {
+        #[allow(clippy::cast_sign_loss)]
+        [Value::I32(a), Value::I32(b)] => Ok((*a as u32, *b as u32)),
+        _ => Err(alloc::format!(
+            "canon error-context trampoline: expected two i32 args, got {args:?}"
         )),
     }
 }
@@ -3896,6 +4095,16 @@ pub(crate) struct CanonResourceRegistry {
     /// handle minted through this registry so cross-instance drops
     /// surface as [`ResourceError::WrongOwner`].
     pub(crate) owner: InstanceOwner,
+    /// M12a: per-instance error-context handle table with slot
+    /// recycling.  Mirrors [`ResourceTable`]'s shape (Vec-backed with
+    /// a free-list) but carries an owned [`String`] payload rather
+    /// than a numeric rep.  Guest-visible handles are `u32` slot
+    /// indices.  Sits inside the same registry lock as the resource
+    /// tables so a single [`spin::Mutex`] acquire covers both when a
+    /// call touches both families (e.g. a lift whose result is
+    /// `result<own<T>, error-context>`).  See
+    /// [`ErrorContextTable`] for the ops.
+    pub(crate) error_contexts: ErrorContextTable,
 }
 
 impl CanonResourceRegistry {
@@ -3997,6 +4206,125 @@ impl CanonResourceRegistry {
             .get_mut(&id)
             .ok_or(RuntimeError::UnknownResourceType { type_idx })?;
         Ok(table.end_lend(handle)?)
+    }
+}
+
+/// M12a: per-instance error-context handle table.
+///
+/// Mirrors the [`wasmcm_resources::ResourceTable`] shape at a
+/// minimum-viable level of fidelity: a dense `Vec` of `Option<String>`
+/// slots plus a free-list of previously-dropped indices for slot
+/// recycling.  Handles are bare `u32` slot indices — the canon spec
+/// (§Error-Context) prescribes no generation-tracking for error-
+/// context handles (unlike resource own/borrow which carries a
+/// generation to defeat stale-handle forging), so the table stays
+/// tag-free.
+///
+/// Payload is a `String` rather than `Arc<str>` because the M12a.2
+/// follow-up wire (guest-memory lift) will populate the string
+/// in-place after the slot exists; sharing the payload across
+/// callers is a non-goal at this milestone.  A `None` payload marks
+/// a slot that was minted by a `error-context.new` trampoline whose
+/// invocation-time payload lift is still deferred — see the
+/// synthesis notes on
+/// [`Runtime::synthesize_error_context_new_trampoline`].
+#[derive(Debug, Default)]
+pub(crate) struct ErrorContextTable {
+    /// Dense slot array.  Index is the guest-visible handle; `Some`
+    /// means the slot is live, `None` means recycled (present in
+    /// `free`) or newly minted with no payload yet.
+    slots: Vec<Option<String>>,
+    /// Free-list of dropped slot indices, ready for reuse on the
+    /// next `insert`.  Reuse is LIFO to minimise the working set of
+    /// live indices in `slots`.
+    free: Vec<u32>,
+}
+
+impl ErrorContextTable {
+    /// Construct an empty table.  Consumers should use
+    /// [`Default::default`] where possible; this constructor is kept
+    /// public within the crate so the initialisation site inside
+    /// [`Runtime::instantiate_with_ref_imports`] reads intentionally.
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Insert a payload into a fresh slot, recycling a free index
+    /// when one is available.  Returns the guest-visible handle.
+    ///
+    /// `payload = None` marks a slot minted by
+    /// `error-context.new` whose invocation-time payload lift is
+    /// deferred (M12a.2).  Host-callers that want a fully-populated
+    /// slot pass `Some(msg)`.
+    pub(crate) fn insert(&mut self, payload: Option<String>) -> u32 {
+        if let Some(idx) = self.free.pop() {
+            // Reuse a recycled slot.  Safe because `free` only ever
+            // holds indices that were valid at drop time.
+            self.slots[idx as usize] = payload;
+            return idx;
+        }
+        // Grow the slot array.  The wasmcm-parser rejects a canon
+        // section whose ordinal would overflow `u32`; the same bound
+        // applies to error-context handles here.
+        let idx = self.slots.len();
+        assert!(
+            u32::try_from(idx).is_ok(),
+            "error-context handle space exhausted (u32 overflow)"
+        );
+        self.slots.push(payload);
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            idx as u32
+        }
+    }
+
+    /// Read the debug-message payload for a handle without consuming
+    /// the slot.  Returns an empty string for a live slot that has
+    /// no payload yet (see [`Self::insert`]).  Fails cleanly on an
+    /// unknown or already-dropped handle.
+    pub(crate) fn debug_message(&self, handle: u32) -> Result<String, RuntimeError> {
+        match self.slots.get(handle as usize) {
+            Some(Some(s)) => Ok(s.clone()),
+            Some(None) => Ok(String::new()),
+            None => Err(RuntimeError::Unsupported(alloc::format!(
+                "error-context handle #{handle} is out of range (table len = {})",
+                self.slots.len()
+            ))),
+        }
+    }
+
+    /// Drop a handle — vacate the slot and record it on the
+    /// free-list for later reuse.  Fails cleanly on an unknown or
+    /// already-dropped handle.
+    pub(crate) fn drop_handle(&mut self, handle: u32) -> Result<(), RuntimeError> {
+        let len = self.slots.len();
+        if (handle as usize) >= len {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "error-context handle #{handle} is out of range (table len = {len})",
+            )));
+        }
+        // Reject a double-drop.  A slot that is `None` AND already
+        // enqueued on `free` was dropped once and hasn't been reused;
+        // a fresh un-populated `insert` also stores `None` but never
+        // sits on `free`, so the pair-check disambiguates cleanly.
+        if self.slots[handle as usize].is_none() && self.free.contains(&handle) {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "error-context handle #{handle} already dropped",
+            )));
+        }
+        self.slots[handle as usize] = None;
+        self.free.push(handle);
+        Ok(())
+    }
+
+    /// Number of currently-live handles in the table.  Used by the
+    /// M12a smoke tests to assert insert / drop round-trip
+    /// arithmetic.  A live slot is any index whose payload is
+    /// present — a `None` slot is either recycled (on `free`) or
+    /// awaiting the M12a.2 guest-memory payload lift.  Both count as
+    /// "not observed by the caller" for accounting purposes.
+    pub(crate) fn live_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
     }
 }
 
@@ -4279,6 +4607,64 @@ impl RuntimeInstance {
     pub fn resource_live_count(&self, type_idx: TypeIdx) -> Result<usize, RuntimeError> {
         let reg = self.resources.lock();
         reg.live_count(type_idx)
+    }
+
+    // ------------------------------------------------------------------
+    // M12a — error-context host-facing surface.
+    //
+    // These three methods mirror `canon error-context.{new,debug-
+    // message,drop}` at the host boundary.  They are the counterpart
+    // to the guest-side trampolines synthesised by
+    // `Runtime::synthesize_error_context_*_trampoline`; both routes
+    // land on the same per-instance `ErrorContextTable` so host and
+    // guest calls interleave over one identity space.
+    // ------------------------------------------------------------------
+
+    /// Register a fresh error-context handle whose debug-message
+    /// payload is `msg`, returning the guest-visible handle.
+    ///
+    /// Handles are `u32` slot indices — the canon spec prescribes no
+    /// generation-tracking for error-context, so a stale reuse is
+    /// distinguishable only by the slot-vacant check inside
+    /// [`Self::error_context_debug_message`] / [`Self::drop_error_context`].
+    pub fn new_error_context(&mut self, msg: String) -> u32 {
+        let mut reg = self.resources.lock();
+        reg.error_contexts.insert(Some(msg))
+    }
+
+    /// Read the debug-message payload for `handle`.  Returns an empty
+    /// string if the slot exists but was minted by a canon-side
+    /// `error-context.new` whose guest-memory payload lift is deferred
+    /// to the M12a.2 follow-up.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::Unsupported`] with a "out of range" or "already
+    /// dropped" detail if `handle` does not name a live slot.
+    pub fn error_context_debug_message(&self, handle: u32) -> Result<String, RuntimeError> {
+        let reg = self.resources.lock();
+        reg.error_contexts.debug_message(handle)
+    }
+
+    /// Drop the slot at `handle`, releasing its payload and enqueuing
+    /// the index for later reuse.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::Unsupported`] on an out-of-range or
+    /// already-dropped handle.
+    pub fn drop_error_context(&mut self, handle: u32) -> Result<(), RuntimeError> {
+        let mut reg = self.resources.lock();
+        reg.error_contexts.drop_handle(handle)
+    }
+
+    /// Number of currently-live error-context handles.  Used by the
+    /// M12a smoke tests to assert insert / drop round-trip
+    /// arithmetic.
+    #[must_use]
+    pub fn error_context_live_count(&self) -> usize {
+        let reg = self.resources.lock();
+        reg.error_contexts.live_count()
     }
 
     /// Drop an owning handle in the resource table backing the

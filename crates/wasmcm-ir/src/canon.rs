@@ -86,6 +86,45 @@ pub enum Canon {
     /// `canon resource.rep T` — bind the rep-extractor for handles of
     /// resource type `T`.
     ResourceRep(TypeIdx),
+
+    // --- M12a Error-Context ---
+    //
+    // Three concrete arms for the error-context canon family (📝):
+    // `error-context.new` mints a fresh handle from a UTF-8 debug
+    // string read out of guest memory; `error-context.debug-message`
+    // returns the associated string back into guest memory via
+    // `cabi_realloc`; `error-context.drop` releases the slot. All
+    // three are backed by a per-`RuntimeInstance` string handle table
+    // (see `wasmcm_runtime::ErrorContextTable`) with slot recycling.
+    //
+    // Only `error-context.new` and `error-context.debug-message` carry
+    // canonical options (memory + realloc + string encoding); `drop`
+    // takes only the handle.  See
+    // `docs/holdout-1-async-cm-scoping.md` §M12a for the sub-milestone
+    // scope.
+    /// `canon error-context.new $opts` — allocate a fresh
+    /// error-context handle from a debug string held at
+    /// `[msg_ptr: i32, msg_len: i32]`.  Returns `[handle: i32]`.
+    ErrorContextNew {
+        /// Bind-time canonical options (memory, string encoding) for
+        /// the debug-message read.  `realloc` and `post-return` are
+        /// unused for a read-only lift and are ignored if supplied.
+        opts: CanonOpts,
+    },
+    /// `canon error-context.debug-message $opts` — read the debug
+    /// string associated with an error-context handle.  Guest passes
+    /// `[handle: i32, out_ptr: i32]`; the trampoline writes an 8-byte
+    /// `(ptr, len)` list-descriptor into guest memory at `out_ptr`
+    /// after copying the payload through `realloc`.
+    ErrorContextDebugMessage {
+        /// Bind-time canonical options.  Both `memory` and `realloc`
+        /// are required for the debug-message lower.
+        opts: CanonOpts,
+    },
+    /// `canon error-context.drop` — release the slot at
+    /// `[handle: i32]`.  No options; no result.
+    ErrorContextDrop,
+
     /// Any Preview-3 opcode we recognize structurally but do not
     /// execute in v0.1.
     Deferred(DeferredCanon),

@@ -91,11 +91,37 @@ pub(crate) fn translate_canon(
             builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
             Canon::ResourceRep(TypeIdx(*resource))
         }
-        // All Preview 3 opcodes below preserve as `Deferred`. We do not
-        // reserialize their raw payloads (we did not capture them from
-        // wasmparser); `raw` stays empty. If a downstream tool needs
-        // byte-exact round-trip, wire capture will live in a future
-        // pass — see M2.
+        // M12a Error-Context: promote each of the three opcodes to a
+        // concrete executable arm.  Each installs a core-func in the
+        // enclosing component's core-func space (wit-bindgen 0.36+
+        // emits them as core-func imports on the guest module), so we
+        // push the canon ordinal onto `builder.core_funcs` — mirroring
+        // the resource-canon and lower arms above.  The
+        // `Feature::ErrorContext` bit is still marked so introspectors
+        // see the feature was used.  See
+        // `docs/holdout-1-async-cm-scoping.md` §M12a.
+        CanonicalFunction::ErrorContextNew { options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            builder.features_used.mark(Feature::ErrorContext);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::ErrorContextNew { opts }
+        }
+        CanonicalFunction::ErrorContextDebugMessage { options } => {
+            let opts = translate_opts(options, &mut builder.features_used);
+            builder.features_used.mark(Feature::ErrorContext);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::ErrorContextDebugMessage { opts }
+        }
+        CanonicalFunction::ErrorContextDrop => {
+            builder.features_used.mark(Feature::ErrorContext);
+            builder.core_funcs.push(ResolvedRef::new(Origin::Canon(canon_ordinal)));
+            Canon::ErrorContextDrop
+        }
+        // All remaining Preview 3 opcodes preserve as `Deferred`. We do
+        // not reserialize their raw payloads (we did not capture them
+        // from wasmparser); `raw` stays empty. If a downstream tool
+        // needs byte-exact round-trip, wire capture will live in a
+        // future pass — see M2.
         other => Canon::Deferred(translate_deferred(other, &mut builder.features_used)),
     })
 }
@@ -225,16 +251,6 @@ fn translate_deferred(
         CanonicalFunction::FutureDropWritable { .. } => {
             (DeferredCanonKind::FutureDropWritable, Feature::Future)
         }
-        CanonicalFunction::ErrorContextNew { .. } => {
-            (DeferredCanonKind::ErrorContextNew, Feature::ErrorContext)
-        }
-        CanonicalFunction::ErrorContextDebugMessage { .. } => (
-            DeferredCanonKind::ErrorContextDebugMessage,
-            Feature::ErrorContext,
-        ),
-        CanonicalFunction::ErrorContextDrop => {
-            (DeferredCanonKind::ErrorContextDrop, Feature::ErrorContext)
-        }
         CanonicalFunction::WaitableSetNew => (DeferredCanonKind::WaitableSetNew, Feature::Async),
         CanonicalFunction::WaitableSetWait { .. } => {
             (DeferredCanonKind::WaitableSetWait, Feature::Async)
@@ -293,7 +309,10 @@ fn translate_deferred(
         | CanonicalFunction::Lower { .. }
         | CanonicalFunction::ResourceNew { .. }
         | CanonicalFunction::ResourceDrop { .. }
-        | CanonicalFunction::ResourceRep { .. } => {
+        | CanonicalFunction::ResourceRep { .. }
+        | CanonicalFunction::ErrorContextNew { .. }
+        | CanonicalFunction::ErrorContextDebugMessage { .. }
+        | CanonicalFunction::ErrorContextDrop => {
             debug_assert!(false, "translate_deferred called on executable canon");
             (DeferredCanonKind::TaskCancel, Feature::Async)
         }
