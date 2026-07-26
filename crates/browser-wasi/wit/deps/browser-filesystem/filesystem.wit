@@ -1,4 +1,4 @@
-package browser:filesystem@0.2.1;
+package browser:filesystem@0.2.2;
 
 /// Filesystem access, opaque-handle style.
 ///
@@ -58,11 +58,26 @@ interface types {
 
     /// Called `oflags` to match WASI naming and avoid the reserved
     /// `flags` keyword suffix that a name like `open-flags` would trip.
+    ///
+    /// `append` was added in 0.2.2. Setting it makes `files.open`
+    /// initialise the returned fd's implicit-offset cursor to the
+    /// current end-of-file, so subsequent `files.write` calls (which
+    /// advance the fd's cursor) land at EOF. Concurrent appenders each
+    /// bump their own cursor; OPFS's `FileSystemSyncAccessHandle`
+    /// grants exclusive per-fd access so cross-fd interleaving does
+    /// not race within a single origin. Server-shaped hosts SHOULD
+    /// bounce `append` to POSIX `O_APPEND`. Hosts MUST reject
+    /// `append` combined with `truncate` with
+    /// `fs-error::invalid-argument` — the two flag semantics conflict.
+    /// The bit assignment is stable at position 4 (read=1, write=2,
+    /// create=4, truncate=8, append=16); older callers that pass 0.2.1
+    /// bit patterns (never setting bit 4) see identical behaviour.
     flags oflags {
         read,
         write,
         create,
         truncate,
+        append,
     }
 }
 
@@ -98,13 +113,10 @@ interface files {
     ///
     /// The `fd` argument to `fs-readdir-open` accepts either a preopen
     /// index (`[0, preopens.count())`) or a directory descriptor
-    /// previously returned by `open` — the two id spaces are
-    /// deliberately conflated at the wire (see the analogous note in
-    /// `wasi-rs/wit/host-primitives.wit`). browser-wit's current
-    /// `oflags` set has no directory-open primitive, so in practice
-    /// callers always pass a preopen index today; sub-directory
-    /// iteration lands once `open-at`-style directory opens grow the
-    /// filesystem surface further.
+    /// previously returned by `fs-open-directory-at` (0.2.2) — the
+    /// two id spaces share the same u32 slot family. Hosts MUST
+    /// allocate directory fds above `preopens.count()` so that a
+    /// preopen index and a live dir fd never collide.
     ///
     /// `fs-readdir-next` returns `some(entry)` for each entry and
     /// `none` at end-of-stream. `.` / `..` MUST be filtered by the
@@ -197,6 +209,69 @@ interface files {
                           mtime-set: bool, mtime-ns: u64,
                           atime-set: bool, atime-ns: u64)
                           -> result<_, fs-error>;
+
+    /// Path-based stat under a preopen. Returns the same `file-stat`
+    /// record as fd-anchored `stat`, without requiring the caller to
+    /// open + stat + close. `dir` is a preopen index (same slot space
+    /// as `open`'s `dir`); `path` is resolved relative to it
+    /// host-side. Symlinks — should any OPFS-adjacent future backend
+    /// grow them — are followed by default; the bridge's WASI-side
+    /// `path-flags::symlink-follow` toggle has no effect because
+    /// OPFS itself is symlink-free.
+    ///
+    /// OPFS backing:
+    ///   file target → `FileSystemDirectoryHandle.getFileHandle(name)` + `.getFile()` → `{size, lastModified}`
+    ///   dir  target → `FileSystemDirectoryHandle.getDirectoryHandle(name)` → `{kind: directory, size: 0, mtime: 0}`
+    ///
+    /// Enables the wasi:filesystem `descriptor.stat-at` bridge
+    /// (previously returned `error-code::unsupported`) and lets
+    /// `metadata-hash-at` skip its open+close dance.
+    ///
+    /// Added in 0.2.2.
+    fs-stat-at: func(dir: u32, path: string) -> result<file-stat, fs-error>;
+
+    /// Truncate or extend a regular file. If `size` is smaller than
+    /// the current file size, bytes beyond `size` are discarded. If
+    /// `size` is larger, the file is extended and the added bytes
+    /// read as zeros. Directory descriptors MUST fail with
+    /// `fs-error::invalid-argument`.
+    ///
+    /// OPFS backing:
+    ///   `FileSystemSyncAccessHandle.truncate(size)` (dedicated worker),
+    ///   or a writable-stream write of a `BufferSource` sized to
+    ///   `size` on non-sync-access backends.
+    ///
+    /// Enables the wasi:filesystem `descriptor.set-size` bridge
+    /// (previously returned `error-code::unsupported`).
+    ///
+    /// Added in 0.2.2.
+    fs-set-size: func(fd: u32, size: u64) -> result<_, fs-error>;
+
+    /// Open a nested directory as a new descriptor. `dir` is a
+    /// preopen index OR a directory descriptor previously returned by
+    /// this same primitive (recursive walks); `path` is resolved
+    /// relative to it host-side. Returns an opaque u32 in the same
+    /// slot family as `open`'s file fd — hosts MUST NOT collide the
+    /// returned id with any live file fd or preopen index (see the
+    /// `fs-readdir-open` docstring for the id-space contract).
+    ///
+    /// A directory fd is a legal argument to `fs-readdir-open`,
+    /// `fs-stat-at`, `fs-set-times-at`, `fs-mkdir-at`, `fs-unlink-at`,
+    /// `fs-rmdir-at`, `fs-rename-at` (as either endpoint),
+    /// `fs-open-directory-at` (recursive), and to `close` when the
+    /// caller is done with it. `fs-open-directory-at` MUST NOT be
+    /// used to open files — the file-opening primitive is `open`.
+    ///
+    /// OPFS backing:
+    ///   `FileSystemDirectoryHandle.getDirectoryHandle(name)`
+    ///   (no `{create: true}` — creation is `fs-mkdir-at`).
+    ///
+    /// Enables nested `read-directory` iteration and
+    /// per-nested-dir `stat-at` in the wasi:filesystem bridge,
+    /// closing the last dark corner of the OPFS-shaped surface.
+    ///
+    /// Added in 0.2.2.
+    fs-open-directory-at: func(dir: u32, path: string) -> result<u32, fs-error>;
 }
 
 world filesystem-host {

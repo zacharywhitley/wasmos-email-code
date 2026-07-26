@@ -38,23 +38,27 @@
 //!
 //! # Phase 3 — wasi:filesystem on top of browser:filesystem
 //!
-//! `browser:filesystem` (browser-wit @0.2.1) is an OPFS-shaped surface
+//! `browser:filesystem` (browser-wit @0.2.2) is an OPFS-shaped surface
 //! — opaque `u32` descriptors, sync byte-level read/write at both
 //! implicit and explicit offsets, host-side path resolution under
 //! preopens, a five-arm `fs-error`, a three-call
 //! `fs-readdir-{open,next,close}` iterator (0.2.0), plus mkdir /
 //! unlink / rmdir / rename, positional `fs-pread` / `fs-pwrite`, and
-//! `fs-set-times{,-at}` (0.2.1). The browser-wit audit
+//! `fs-set-times{,-at}` (0.2.1), and finally `fs-stat-at` /
+//! `fs-set-size` / `fs-open-directory-at` + the `oflags::append` bit
+//! (0.2.2). The browser-wit audit
 //! (`docs/wasi-coverage-audit.md` §2.1 item 5 "Filesystem breadth" +
 //! §3.4 "Phase 3") flagged the pre-0.2 surface as under-specified
-//! against `wasi:filesystem`; almost every remaining `Err(Unsu-
-//! pported)` below is now down to a primitive OPFS itself does not
-//! offer.
+//! against `wasi:filesystem`; every remaining `Err(Unsupported)` below
+//! is a POSIX feature OPFS itself does not (and will not) represent.
 //!
 //! What lands here as real behaviour:
 //!
 //! - `preopens.get-directories` — enumerates the browser preopen list.
-//! - `descriptor.open-at` — bounces to `browser:filesystem/files.open`.
+//! - `descriptor.open-at` — bounces to `browser:filesystem/files.open`
+//!   for regular files and to `fs-open-directory-at` (0.2.2) when
+//!   `open-flags::directory` is set, returning a nested-dir descriptor
+//!   ready for `read-directory` iteration.
 //! - `descriptor.read` / `write` at offset 0 (implicit-offset) and at
 //!   any offset (positional via `browser_files::fs_pread` /
 //!   `fs_pwrite` from 0.2.1).
@@ -66,19 +70,26 @@
 //!   `write`) so sequential streams share the fd's cursor; non-zero
 //!   streams carry a per-stream `Cell<u64>` cursor and drive pread /
 //!   pwrite. Either way, the last drop of the Rc closes.
-//! - `descriptor.stat`, `get-type`, `get-flags`, `is-same-object`.
+//! - `descriptor.append-via-stream` — opens a fresh browser fd on the
+//!   descriptor's recorded path with `oflags::append | write`, wraps
+//!   it in an implicit-offset OutputStream. The browser side sets the
+//!   fd's initial cursor to EOF, so subsequent `write` calls append.
+//!   The stream owns its own Rc<FdCell>, so drops close.
+//! - `descriptor.stat`, `stat-at` (via `fs-stat-at`, 0.2.2),
+//!   `get-type`, `get-flags`, `is-same-object`.
+//! - `descriptor.set-size` — bounces to `fs-set-size` (0.2.2).
 //! - `descriptor.sync` / `sync-data` — no-op success (spec-legal: WASI
 //!   describes both as best-effort hints).
 //! - `descriptor.advise` — no-op success (also spec-legal).
 //! - `descriptor.read-directory` — opens the browser-side iterator via
-//!   `browser:filesystem/files.fs-readdir-open(preopen_idx)` and wraps
+//!   `browser:filesystem/files.fs-readdir-open(dir_id)` and wraps
 //!   the returned handle in the `directory-entry-stream` resource
-//!   below. Each `directory-entry-stream.read-directory-entry` call
-//!   bumps the iterator via `fs-readdir-next`; resource drop calls
+//!   below. `dir_id` is either a preopen index (for preopen
+//!   descriptors) or a nested-dir fd (for `open-at`-with-directory
+//!   descriptors). Each `read-directory-entry` call bumps the
+//!   iterator via `fs-readdir-next`; resource drop calls
 //!   `fs-readdir-close` so the JS iterator handle is released even if
-//!   the guest walks away mid-iteration. Only preopen descriptors can
-//!   be iterated today — nested-directory iteration is gated on an
-//!   `open-at`-for-directories primitive growth in browser-wit.
+//!   the guest walks away mid-iteration.
 //! - `descriptor.{create-directory-at, unlink-file-at,
 //!   remove-directory-at, rename-at}` — bounce to
 //!   `browser_files::{fs_mkdir_at, fs_unlink_at, fs_rmdir_at,
@@ -99,23 +110,20 @@
 //!   implementation-defined; OPFS has no stable dev/inode so this is
 //!   the strongest identity signal available. Two opens of the same
 //!   path under the same preopen hash equal within a single run.
-//! - `descriptor.metadata-hash-at(path)` — opens the target with
-//!   READ, stats, closes, then hashes with the caller's path. Works
-//!   on files; targets that resolve to directories bubble up whatever
-//!   `open()` returns (the current `oflags` set has no directory-open
-//!   bit).
+//! - `descriptor.metadata-hash-at(path)` — bounces to `fs-stat-at`
+//!   (0.2.2) then hashes; no more open+close dance.
 //!
-//! What returns `error-code::unsupported` — every case gated on a
-//! browser-wit primitive that does not exist today (or a POSIX feature
-//! OPFS cannot represent):
+//! What returns `error-code::unsupported` — permanent OPFS-imposed
+//! gaps that will NOT be fixable without a symlink/hardlink primitive
+//! in the browser filesystem (not planned by the WICG File System
+//! Access spec or by Chromium/Safari/Firefox implementations):
 //!
-//! - `append-via-stream` — no append-mode open in browser:filesystem.
-//! - `symlink-at`, `readlink-at`, `link-at` — no symlink/hardlink
-//!   support in browsers (OPFS is symlink-free by construction).
-//! - `set-size` — no size mutation primitive.
-//! - `stat-at` — no `stat` by path (bridge-level metadata-hash-at works
-//!   around this via open + stat + close; `stat-at` would need a
-//!   proper primitive to return a full DescriptorStat).
+//! - `symlink-at` — OPFS has no symlink primitive; the DOM
+//!   `FileSystemHandle` hierarchy has no way to represent a symlink
+//!   as anything other than a copy of the target.
+//! - `readlink-at` — no symlinks exist to be read.
+//! - `link-at` — OPFS has no hardlink primitive; every
+//!   `FileSystemFileHandle` has exactly one inode-equivalent.
 //!
 //! Every unsupported body returns `error-code::unsupported` (not
 //! `unimplemented!()` — the traps are reserved for genuinely
@@ -1230,10 +1238,20 @@ mod component {
         out
     }
 
-    /// Descriptor resource — either a preopen (whose "fd" is the
-    /// browser preopen index) or a real open file (whose fd came from
-    /// browser_files::open and lives inside an Rc<FdCell> shared with
-    /// any streams derived via read-via-stream / write-via-stream).
+    /// Descriptor resource — one of three kinds:
+    ///   * Preopen — the "fd" is the browser preopen index. Directory.
+    ///   * File — a real open file whose fd came from
+    ///     `browser_files::open` and lives inside an `Rc<FdCell>`
+    ///     shared with any streams derived via read-via-stream /
+    ///     write-via-stream.
+    ///   * Dir — a nested directory opened via
+    ///     `browser_files::fs_open_directory_at` (browser-wit 0.2.2).
+    ///     Also lives in an `Rc<FdCell>` so it closes on last drop;
+    ///     the u32 inside is a directory fd from the same slot space
+    ///     as file fds, and is a legal argument to
+    ///     `fs_readdir_open`, `fs_stat_at`, `fs_mkdir_at`,
+    ///     `fs_unlink_at`, `fs_rmdir_at`, `fs_rename_at`, and
+    ///     `fs_open_directory_at` (recursive walks).
     enum DescKind {
         Preopen { index: u32 },
         File {
@@ -1244,6 +1262,15 @@ mod component {
             /// two opens of the same path under the same preopen hash
             /// equal within a single run — the strongest identity
             /// signal available without a stable dev/inode on OPFS.
+            path: String,
+        },
+        Dir {
+            fd: Rc<FdCell>,
+            /// Preopen this directory is anchored under (for
+            /// `metadata-hash` and cross-descriptor identity).
+            root: u32,
+            /// Path recorded at open time, relative to the preopen
+            /// root. Feeds `metadata-hash` for directory descriptors.
             path: String,
         },
     }
@@ -1271,14 +1298,26 @@ mod component {
             Self { kind: DescKind::File { fd, root, path }, flags }
         }
 
-        /// Preopen index this descriptor is anchored under. For a
-        /// preopen it's the index itself; for a file it's the preopen
-        /// it was opened via — enabling nested open-at across many
-        /// levels without re-walking to the root.
-        fn root(&self) -> u32 {
+        fn dir(fd: Rc<FdCell>, root: u32, path: String, flags: DescriptorFlags) -> Self {
+            Self { kind: DescKind::Dir { fd, root, path }, flags }
+        }
+
+        /// Anchor id this descriptor resolves paths under. For a
+        /// preopen it's the index itself; for a File it's the preopen
+        /// root the file was opened via; for a Dir it's the
+        /// directory fd itself — `browser_files::fs_open_directory_at`
+        /// / `fs_mkdir_at` / `fs_stat_at` / ... all accept a directory
+        /// fd wherever they accept a preopen index (see the
+        /// browser-wit filesystem.wit `oflags` and `fs-readdir-open`
+        /// docs — the u32 slot space is deliberately shared, with
+        /// hosts allocating dir fds above `preopens.count()` to avoid
+        /// collisions). This means nested `open-at`, `mkdir-at`,
+        /// `stat-at`, etc. all Just Work on Dir descriptors.
+        fn root(&self) -> Result<u32, FsErrorCode> {
             match &self.kind {
-                DescKind::Preopen { index } => *index,
-                DescKind::File { root, .. } => *root,
+                DescKind::Preopen { index } => Ok(*index),
+                DescKind::File { root, .. } => Ok(*root),
+                DescKind::Dir { fd, .. } => fd.get().ok_or(FsErrorCode::BadDescriptor),
             }
         }
     }
@@ -1445,7 +1484,12 @@ mod component {
                     };
                     Ok(FsInputStreamHandle::new(stream))
                 }
-                DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
+                // Directories aren't readable byte-wise; both preopen
+                // and nested-dir descriptors report IsDirectory (matches
+                // POSIX EISDIR from `read(2)` on a directory fd).
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    Err(FsErrorCode::IsDirectory)
+                }
             }
         }
 
@@ -1463,17 +1507,39 @@ mod component {
                     };
                     Ok(FsOutputStreamHandle::new(stream))
                 }
-                DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    Err(FsErrorCode::IsDirectory)
+                }
             }
         }
 
         fn append_via_stream(&self) -> Result<FsOutputStreamHandle, FsErrorCode> {
-            // browser:filesystem has no O_APPEND-shaped open; treat as
-            // unsupported rather than silently pretending. When the
-            // browser primitive grows an append oflag (audit doc §3.2
-            // "browser:opfs / expand browser:filesystem"), route
-            // through here.
-            Err(FsErrorCode::Unsupported)
+            // browser-wit 0.2.2 added `oflags::append`: the browser
+            // side initialises the returned fd's implicit-offset
+            // cursor to end-of-file so implicit-offset writes append.
+            // We open a fresh fd (rather than mutate the parent
+            // descriptor's fd cursor) so the append stream can drop
+            // independently — its own `Rc<FdCell>` releases the
+            // append fd on stream drop, leaving the parent descriptor
+            // intact for further non-append operations.
+            //
+            // The append fd is opened WRITE + APPEND against the same
+            // (root, path) the descriptor was originally opened for;
+            // the browser host resolves the path under the recorded
+            // preopen (or nested dir) anchor.
+            let (fd_cell, root, path) = match &self.kind {
+                DescKind::File { fd, root, path } => (fd, *root, path.as_str()),
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    return Err(FsErrorCode::IsDirectory);
+                }
+            };
+            // Sanity-check the parent fd is still live — matches the
+            // BadDescriptor return for every other File-kind method.
+            let _ = fd_cell.get().ok_or(FsErrorCode::BadDescriptor)?;
+            let mask = BrowserOflags::WRITE | BrowserOflags::APPEND;
+            let append_fd = map_fs(browser_files::open(root, path, mask))?;
+            let cell = FdCell::new(append_fd);
+            Ok(FsOutputStreamHandle::new(OutputStream::file(cell)))
         }
 
         // -- advisory / sync : spec-legal no-ops.
@@ -1506,7 +1572,9 @@ mod component {
 
         fn get_type(&self) -> Result<DescriptorType, FsErrorCode> {
             match &self.kind {
-                DescKind::Preopen { .. } => Ok(DescriptorType::Directory),
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    Ok(DescriptorType::Directory)
+                }
                 DescKind::File { fd, .. } => {
                     let real = fd.get().ok_or(FsErrorCode::BadDescriptor)?;
                     let s = map_fs(browser_files::stat(real))?;
@@ -1515,8 +1583,19 @@ mod component {
             }
         }
 
-        fn set_size(&self, _size: Filesize) -> Result<(), FsErrorCode> {
-            Err(FsErrorCode::Unsupported)
+        fn set_size(&self, size: Filesize) -> Result<(), FsErrorCode> {
+            // fs-set-size (browser-wit 0.2.2) truncates / extends the
+            // file backing `fd`. Directory descriptors — both preopen
+            // and nested-dir — bounce with IsDirectory (matches POSIX
+            // `truncate(2)` EISDIR).
+            let fd_cell = match &self.kind {
+                DescKind::File { fd, .. } => fd,
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    return Err(FsErrorCode::IsDirectory);
+                }
+            };
+            let real = fd_cell.get().ok_or(FsErrorCode::BadDescriptor)?;
+            map_fs(browser_files::fs_set_size(real, size))
         }
 
         fn set_times(
@@ -1559,7 +1638,9 @@ mod component {
                     let eof = bytes.is_empty();
                     Ok((bytes, eof))
                 }
-                DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    Err(FsErrorCode::IsDirectory)
+                }
             }
         }
 
@@ -1578,33 +1659,42 @@ mod component {
                     };
                     Ok(Filesize::from(accepted))
                 }
-                DescKind::Preopen { .. } => Err(FsErrorCode::IsDirectory),
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => {
+                    Err(FsErrorCode::IsDirectory)
+                }
             }
         }
 
         fn read_directory(&self) -> Result<DirectoryEntryStream, FsErrorCode> {
-            // Only preopen descriptors can be iterated today: the
-            // browser-wit `oflags` set (read/write/create/truncate)
-            // opens files, not directories, so a File-kind descriptor
-            // cannot represent a directory in the first place. Bail
-            // with NotDirectory rather than crashing the iterator when
-            // the JS shim rejects a file fd; matches POSIX ENOTDIR.
-            let iter = match &self.kind {
-                DescKind::Preopen { index } => {
-                    map_fs(browser_files::fs_readdir_open(*index))?
+            // Both preopen and nested-dir descriptors can iterate: the
+            // browser-wit `fs-readdir-open` `fd` argument accepts a
+            // preopen index (Preopen kind) or a directory fd from
+            // `fs-open-directory-at` (Dir kind, browser-wit 0.2.2).
+            // File-kind descriptors bail with NotDirectory (POSIX
+            // ENOTDIR — you cannot `readdir` a file).
+            let iter_id = match &self.kind {
+                DescKind::Preopen { index } => *index,
+                DescKind::Dir { fd, .. } => {
+                    fd.get().ok_or(FsErrorCode::BadDescriptor)?
                 }
                 DescKind::File { .. } => return Err(FsErrorCode::NotDirectory),
             };
+            let iter = map_fs(browser_files::fs_readdir_open(iter_id))?;
             Ok(DirectoryEntryStream::new(DirectoryEntryStreamImpl::new(iter)))
         }
 
         fn create_directory_at(&self, path: String) -> Result<(), FsErrorCode> {
-            map_fs(browser_files::fs_mkdir_at(self.root(), &path))
+            map_fs(browser_files::fs_mkdir_at(self.root()?, &path))
         }
 
         fn stat(&self) -> Result<DescriptorStat, FsErrorCode> {
             match &self.kind {
-                DescKind::Preopen { .. } => Ok(DescriptorStat {
+                DescKind::Preopen { .. } | DescKind::Dir { .. } => Ok(DescriptorStat {
+                    // Both are directories; the browser primitive has
+                    // no per-directory stat (OPFS's directory handle
+                    // exposes no size/mtime). Report kind=Directory
+                    // with zero-valued timestamps — spec-legal per the
+                    // "if the option is none" carve-out.
                     type_: DescriptorType::Directory,
                     link_count: 1,
                     size: 0,
@@ -1642,10 +1732,25 @@ mod component {
         fn stat_at(
             &self,
             _path_flags: PathFlags,
-            _path: String,
+            path: String,
         ) -> Result<DescriptorStat, FsErrorCode> {
-            // No stat-by-path primitive; use open-at + stat.
-            Err(FsErrorCode::Unsupported)
+            // browser-wit 0.2.2's fs-stat-at: path-based stat under a
+            // preopen or nested-dir. path-flags::symlink-follow is
+            // ignored — OPFS is symlink-free by construction.
+            let s: BrowserFileStat =
+                map_fs(browser_files::fs_stat_at(self.root()?, &path))?;
+            let mtime = Datetime {
+                seconds: s.mtime_ns / 1_000_000_000,
+                nanoseconds: (s.mtime_ns % 1_000_000_000) as u32,
+            };
+            Ok(DescriptorStat {
+                type_: browser_kind_to_wasi(s.kind),
+                link_count: 1,
+                size: s.size_bytes,
+                data_access_timestamp: None,
+                data_modification_timestamp: Some(mtime),
+                status_change_timestamp: None,
+            })
         }
 
         fn set_times_at(
@@ -1661,7 +1766,7 @@ mod component {
             let (mtime_set, mtime_ns) = lower_new_timestamp(dmt);
             let (atime_set, atime_ns) = lower_new_timestamp(dat);
             map_fs(browser_files::fs_set_times_at(
-                self.root(),
+                self.root()?,
                 &path,
                 mtime_set,
                 mtime_ns,
@@ -1677,7 +1782,10 @@ mod component {
             _new_desc: FsDescriptorBorrow<'_>,
             _new_path: String,
         ) -> Result<(), FsErrorCode> {
-            // OPFS is symlink- and hardlink-free by construction.
+            // PERMANENT UNSUPPORTED — OPFS has no hardlink primitive
+            // and the WICG File System Access spec does not plan one.
+            // See the module docstring's "permanent OPFS-imposed
+            // gaps" list.
             Err(FsErrorCode::Unsupported)
         }
 
@@ -1688,29 +1796,48 @@ mod component {
             open_flags: OpenFlags,
             flags: DescriptorFlags,
         ) -> Result<FsDescriptor, FsErrorCode> {
-            // browser:filesystem/files.open takes the preopen index +
-            // relative path. Nested open-at reuses the root preopen so
-            // the guest's path is resolved by the browser host under
-            // the same OPFS root the descriptor was originally opened
-            // against. path-flags::symlink-follow is ignored — OPFS
-            // has no symlinks.
+            // Two backing primitives:
+            //   * open-flags::DIRECTORY set → route to
+            //     `fs-open-directory-at` (browser-wit 0.2.2), return a
+            //     Dir-kind descriptor whose fd can seed
+            //     `read-directory`, `stat-at`, nested `open-at`, ...
+            //   * else → route to `files.open`, return a File-kind
+            //     descriptor.
             //
-            // The caller's `path` is recorded on the descriptor so
-            // `metadata-hash` can hash it (see the module docstring's
-            // "no stable dev/inode" caveat).
-            let root = self.root();
-            let mask = lower_oflags(open_flags, flags);
-            let real = map_fs(browser_files::open(root, &path, mask))?;
-            let cell = FdCell::new(real);
-            Ok(FsDescriptor::new(DescriptorImpl::file(cell, root, path, flags)))
+            // The path is resolved by the browser host under whatever
+            // anchor `self.root()` returns (preopen index for Preopen,
+            // recorded preopen for File, directory fd for Dir — the
+            // browser side accepts either preopen indices or dir fds
+            // per the 0.2.2 id-space contract).
+            //
+            // The caller's `path` is recorded on both descriptor kinds
+            // so `metadata-hash` can hash it (see the module
+            // docstring's "no stable dev/inode" caveat).
+            //
+            // path-flags::symlink-follow is ignored — OPFS is
+            // symlink-free by construction.
+            let root = self.root()?;
+            if open_flags.contains(OpenFlags::DIRECTORY) {
+                let real =
+                    map_fs(browser_files::fs_open_directory_at(root, &path))?;
+                let cell = FdCell::new(real);
+                Ok(FsDescriptor::new(DescriptorImpl::dir(cell, root, path, flags)))
+            } else {
+                let mask = lower_oflags(open_flags, flags);
+                let real = map_fs(browser_files::open(root, &path, mask))?;
+                let cell = FdCell::new(real);
+                Ok(FsDescriptor::new(DescriptorImpl::file(cell, root, path, flags)))
+            }
         }
 
         fn readlink_at(&self, _path: String) -> Result<String, FsErrorCode> {
+            // PERMANENT UNSUPPORTED — no symlinks exist in OPFS to
+            // read. See link-at for the rationale.
             Err(FsErrorCode::Unsupported)
         }
 
         fn remove_directory_at(&self, path: String) -> Result<(), FsErrorCode> {
-            map_fs(browser_files::fs_rmdir_at(self.root(), &path))
+            map_fs(browser_files::fs_rmdir_at(self.root()?, &path))
         }
 
         fn rename_at(
@@ -1726,9 +1853,9 @@ mod component {
             // succeed; server hosts with mixed mounts may not).
             let to_desc = new_desc.get::<DescriptorImpl>();
             map_fs(browser_files::fs_rename_at(
-                self.root(),
+                self.root()?,
                 &old_path,
-                to_desc.root(),
+                to_desc.root()?,
                 &new_path,
             ))
         }
@@ -1738,27 +1865,34 @@ mod component {
             _old_path: String,
             _new_path: String,
         ) -> Result<(), FsErrorCode> {
+            // PERMANENT UNSUPPORTED — OPFS has no symlink primitive
+            // and the WICG File System Access spec does not plan one.
             Err(FsErrorCode::Unsupported)
         }
 
         fn unlink_file_at(&self, path: String) -> Result<(), FsErrorCode> {
-            map_fs(browser_files::fs_unlink_at(self.root(), &path))
+            map_fs(browser_files::fs_unlink_at(self.root()?, &path))
         }
 
         fn is_same_object(&self, other: FsDescriptorBorrow<'_>) -> bool {
             // browser:filesystem does not expose device/inode
             // identity. Approximate: identical preopen indices are the
             // same object; identical (fd, root) pairs are the same
-            // object; separate open() calls to the same path get
-            // separate fds and read as different. That's spec-legal
-            // per the "may be used instead" carve-out and matches
-            // wasi-p2-filesystem-cm's conservative reading.
+            // object (File vs File and Dir vs Dir); separate open()
+            // calls to the same path get separate fds and read as
+            // different. Spec-legal per the "may be used instead"
+            // carve-out; matches wasi-p2-filesystem-cm's conservative
+            // reading.
             let other = other.get::<DescriptorImpl>();
             match (&self.kind, &other.kind) {
                 (DescKind::Preopen { index: a }, DescKind::Preopen { index: b }) => a == b,
                 (
                     DescKind::File { fd: fa, root: ra, .. },
                     DescKind::File { fd: fb, root: rb, .. },
+                ) => Rc::ptr_eq(fa, fb) && ra == rb,
+                (
+                    DescKind::Dir { fd: fa, root: ra, .. },
+                    DescKind::Dir { fd: fb, root: rb, .. },
                 ) => Rc::ptr_eq(fa, fb) && ra == rb,
                 _ => false,
             }
@@ -1780,6 +1914,20 @@ mod component {
                     };
                     Ok(metadata_hash_from_stat(*index, "", &s))
                 }
+                DescKind::Dir { root, path, .. } => {
+                    // Directories still have no fd-anchored stat (OPFS
+                    // exposes no per-directory metadata). Feed the
+                    // recorded (root, path) so a Dir opened at the
+                    // same path twice hashes identically, and two
+                    // different directories hash differently. Use
+                    // Directory as the kind tag for taxonomy stability.
+                    let s = BrowserFileStat {
+                        kind: BrowserKind::Directory,
+                        size_bytes: 0,
+                        mtime_ns: 0,
+                    };
+                    Ok(metadata_hash_from_stat(*root, path, &s))
+                }
                 DescKind::File { fd, root, path } => {
                     let real = fd.get().ok_or(FsErrorCode::BadDescriptor)?;
                     let s = map_fs(browser_files::stat(real))?;
@@ -1793,21 +1941,13 @@ mod component {
             _path_flags: PathFlags,
             path: String,
         ) -> Result<MetadataHashValue, FsErrorCode> {
-            // No `stat-at` primitive in browser:filesystem; simulate
-            // via open+stat+close. Works for files; directory targets
-            // bubble up whatever `open()` returns (the current oflags
-            // set has no directory-open bit). path-flags::symlink-
-            // follow is ignored (OPFS symlink-free).
-            let root = self.root();
-            let fd = map_fs(browser_files::open(
-                root,
-                &path,
-                BrowserOflags::READ,
-            ))?;
-            let stat_result = browser_files::stat(fd);
-            // Close regardless of stat outcome so we never leak the fd.
-            let _ = browser_files::close(fd);
-            let s = map_fs(stat_result)?;
+            // browser-wit 0.2.2 grew fs-stat-at, so metadata-hash-at
+            // no longer needs the open+stat+close dance. Works for
+            // files AND directories now (fs-stat-at returns kind=directory
+            // for dir targets). path-flags::symlink-follow is ignored
+            // (OPFS symlink-free).
+            let root = self.root()?;
+            let s = map_fs(browser_files::fs_stat_at(root, &path))?;
             Ok(metadata_hash_from_stat(root, &path, &s))
         }
     }

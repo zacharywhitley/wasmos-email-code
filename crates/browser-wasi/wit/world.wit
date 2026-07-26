@@ -89,9 +89,19 @@ world browser-wasi {
     // read-via-stream, write-via-stream}` all bounce through the new
     // primitives instead of returning `unsupported`. `metadata-hash`
     // is synthesised bridge-side from stat output.
-    import browser:filesystem/types@0.2.1;
-    import browser:filesystem/preopens@0.2.1;
-    import browser:filesystem/files@0.2.1;
+    //
+    // Bumped to @0.2.2 for the last four holes in the OPFS-shaped
+    // surface: `fs-stat-at`, `fs-set-size`, `fs-open-directory-at`,
+    // and the new `oflags.append` bit. wasi:filesystem's
+    // `descriptor.{stat-at, set-size, append-via-stream}` all
+    // graduate from `unsupported` and `descriptor.open-at` on a
+    // directory path now returns a real nested-dir descriptor
+    // (backed by `fs-open-directory-at`) whose `read-directory`
+    // iterates via `fs-readdir-open` — closing the audit-doc
+    // "nested dir walk" gap.
+    import browser:filesystem/types@0.2.2;
+    import browser:filesystem/preopens@0.2.2;
+    import browser:filesystem/files@0.2.2;
 
     // -- wasi:* exports ---------------------------------------------------
     // wasi:io is exported because wasi:cli/stdio returns wasi:io/streams
