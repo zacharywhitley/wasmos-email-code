@@ -26,19 +26,35 @@
 //!   callback for the current task; scheduler invokes it when the
 //!   task's fiber returns. Backs the `opts.callback = Some(_)` shape.
 //!
-//! # Non-goals (deferred to beta.2)
+//! # Beta.2 additions
 //!
-//! - Task cancellation. `sched::cancel(task)` would wake the fiber
-//!   with a cancel-token and require unwind support; we punt.
-//! - `wait_on_set` on a set the current task has NOT joined — beta.1
+//! - **Task cancellation** — [`AsyncScheduler::cancel`] marks a task
+//!   cancelled; a parked task wakes with [`TaskResume::Cancelled`],
+//!   and the next `sched::wait_on_set` / `sched::yield_now` /
+//!   `sched::poll_set` call from that fiber returns
+//!   [`SchedulerError::Cancelled`]. The fiber propagates the error
+//!   and returns normally; the scheduler records completion.
+//! - **Cross-task cancellation from a fiber** — [`sched::cancel_task`]
+//!   suspends with [`TaskYield::CancelTask`], asking the scheduler to
+//!   mark another task cancelled without leaving the fiber.
+//! - **`sched::cancel_current`** — marks the calling fiber cancelled
+//!   as a self-directed request; the guest can invoke it via the
+//!   `canon task.cancel` trampoline.
+//! - **Stack pool** — [`AsyncScheduler::new_pooled`] recycles
+//!   `DefaultStack` allocations across task lifetimes; beta.2's
+//!   perf-optimisation twin of the per-spawn `DefaultStack` in
+//!   beta.1.
+//!
+//! # Non-goals (still deferred)
+//!
+//! - `wait_on_set` on a set the current task has NOT joined — beta.2
 //!   allows it, treating "signal on set X" as a broadcast that any
-//!   fiber waiting on X can consume. Beta.2 can tighten to join-set.
+//!   fiber waiting on X can consume.
 //! - Cross-thread scheduler. The scheduler is single-threaded; the
 //!   thread-local yielder pointer is per-scheduler-thread.
-//! - Automatic wiring of futures → set events (so a `future.write`
-//!   would wake every set the future is joined into). Beta.1 requires
-//!   the host to call `scheduler.signal_set_ready` explicitly; beta.2
-//!   plumbs the wake through [`crate::FutureTable::write`] etc.
+//! - `task.yield` canon plumbing — blocked on wasmparser surfacing
+//!   the `TaskYield` opcode alongside `ThreadYield`; the beta.1
+//!   `sched::yield_now` free function stays available Rust-side.
 //!
 //! # Fiber-stack allocation strategy
 //!
@@ -83,6 +99,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 use core::ptr::NonNull;
 
+use corosensei::stack::DefaultStack;
 use corosensei::{Coroutine, CoroutineResult, Yielder};
 
 /// Opaque task identifier minted by [`AsyncScheduler::spawn`].
@@ -117,6 +134,15 @@ pub(crate) enum TaskYield {
         ordinal: u32,
         payload: u32,
     },
+    /// Beta.2: cross-task cancellation from within a fiber. Ask the
+    /// scheduler to mark [`TaskId`] cancelled; the calling task
+    /// resumes with [`TaskResume::Ack`].
+    CancelTask(TaskId),
+    /// Beta.2: self-cancellation from within a fiber. The scheduler
+    /// resumes the caller with [`TaskResume::Cancelled`] on the very
+    /// next suspend the caller performs (this suspend itself resumes
+    /// with `Ack` so the guest can observe the intent).
+    CancelCurrent,
 }
 
 /// What the scheduler hands back on resume.
@@ -131,6 +157,11 @@ pub(crate) enum TaskResume {
     /// Response to `PollSet` — either the head of the event queue or
     /// `None` if the queue was empty at poll time.
     PollResult(Option<(u32, u32)>),
+    /// Beta.2: the task was cancelled while parked (or before its
+    /// next resume). The `sched::` free function that suspended
+    /// converts this into [`SchedulerError::Cancelled`] for the
+    /// fiber body to observe and propagate.
+    Cancelled,
 }
 
 /// Outcome recorded when a task's fiber returns. Used to observe
@@ -142,6 +173,13 @@ pub struct TaskOutcome {
     /// The optional payload the task set via
     /// [`sched::set_task_output`] before returning.
     pub output: Option<u64>,
+    /// Beta.2: whether the task returned because it observed a
+    /// cancellation. `true` iff the fiber's last resume was
+    /// [`TaskResume::Cancelled`] before its `Return`; the on-complete
+    /// callback + host observers see this so a well-behaved caller
+    /// knows the difference between a returned-normally task and a
+    /// cancelled-and-unwound task.
+    pub cancelled: bool,
 }
 
 /// State machine an individual task entry moves through.
@@ -176,6 +214,17 @@ struct TaskEntry {
     /// on-complete callback and observable via
     /// [`AsyncScheduler::task_output`].
     output: Option<u64>,
+    /// Beta.2: cancel flag. Set by [`AsyncScheduler::cancel`] /
+    /// [`TaskYield::CancelTask`] / [`TaskYield::CancelCurrent`]. The
+    /// scheduler consults it at every dispatch — if set, the fiber's
+    /// next resume value is overridden to [`TaskResume::Cancelled`].
+    cancelled: bool,
+    /// Beta.2: outcome flag captured on `Return` so the on-complete
+    /// callback + host observers can distinguish "task returned
+    /// after observing a cancel" from "task ran to completion
+    /// normally". Set when the fiber's most recent resume was
+    /// [`TaskResume::Cancelled`].
+    observed_cancel: bool,
 }
 
 // SAFETY: The parent crate compiles under `#![no_std]` but this
@@ -183,10 +232,21 @@ struct TaskEntry {
 // contains a raw stack pointer that isn't Send in general; we manually
 // mark the TaskEntry Send by asserting that (a) the closures we spawn
 // require `Send + 'static` and (b) we never actually send tasks across
-// threads — the scheduler is single-threaded. The assertion below is
-// scaffolding for a future multi-threaded scheduler; today it exists
-// only so we can hold TaskEntry inside a Vec that a future refactor
-// might move across threads.
+// threads — the scheduler is single-threaded.
+//
+// Beta.2: we manually implement Send for `AsyncScheduler` so callers
+// can wrap it in `Arc<Mutex<AsyncScheduler>>` and share it with
+// out-of-fiber wake sinks (see [`crate::WakeSink`]). Correctness
+// argument: (a) the scheduler holds Coroutine values whose stacks
+// contain no cross-thread state (TaskYield/TaskResume are u32-shaped
+// so all pointer-carrying data lives on the fiber's own stack); (b)
+// spawn's `F: Send + 'static` bound ensures fiber bodies are
+// Send-safe by construction; (c) the scheduler runs one dispatch at
+// a time under the caller's mutex, so it never suspends while shared
+// across threads. A future multi-threaded scheduler would tighten
+// this; today it is a well-scoped single-thread contract.
+#[allow(unsafe_code)]
+unsafe impl Send for AsyncScheduler {}
 
 /// A cooperative scheduler. Owns a bag of tasks each running on its
 /// own native fiber. See module doc for scope.
@@ -205,6 +265,23 @@ pub struct AsyncScheduler {
     /// observe completion via [`Self::poll_completion`] after
     /// `run_until_idle` returns.
     completed: VecDeque<TaskOutcome>,
+    /// Beta.2: currently-dispatching task id. Set by [`Self::dispatch`]
+    /// around every `coro.resume`; consulted by
+    /// [`TaskYield::CancelCurrent`] so the scheduler knows which task
+    /// to mark cancelled. `None` when the scheduler is between
+    /// dispatches.
+    current: Option<TaskId>,
+    /// Beta.2 stack pool. `DefaultStack` allocations are mmap+guard-
+    /// page regions (~1MiB on x86_64 Unix); recycling them across
+    /// task lifetimes drops the per-spawn syscall cost. Bounded to
+    /// [`Self::stack_pool_cap`] entries so a burst of one-shot tasks
+    /// doesn't retain unbounded memory. Off by default (empty pool)
+    /// for backwards compatibility with beta.1 behaviour; enable via
+    /// [`Self::new_pooled`].
+    stack_pool: Vec<DefaultStack>,
+    /// Maximum stacks retained in [`Self::stack_pool`]. Zero disables
+    /// pooling (default).
+    stack_pool_cap: usize,
 }
 
 impl Default for AsyncScheduler {
@@ -233,7 +310,40 @@ impl AsyncScheduler {
             set_events: BTreeMap::new(),
             set_waiters: BTreeMap::new(),
             completed: VecDeque::new(),
+            current: None,
+            stack_pool: Vec::new(),
+            stack_pool_cap: 0,
         }
+    }
+
+    /// Fresh scheduler with a stack pool of the given capacity. When
+    /// a task completes, its `DefaultStack` is returned to the pool
+    /// (up to `cap` retained entries) and reused by the next
+    /// [`Self::spawn`]. Sensible values are small — a pool bounded by
+    /// the workload's peak in-flight-task count is enough to
+    /// amortise the mmap cost across bursty workloads without
+    /// retaining unbounded memory. Beta.2 optimisation; beta.1
+    /// behaviour is preserved by [`Self::new`] (cap=0).
+    #[must_use]
+    pub fn new_pooled(cap: usize) -> Self {
+        Self {
+            tasks: Vec::new(),
+            ready: VecDeque::new(),
+            set_events: BTreeMap::new(),
+            set_waiters: BTreeMap::new(),
+            completed: VecDeque::new(),
+            current: None,
+            stack_pool: Vec::with_capacity(cap),
+            stack_pool_cap: cap,
+        }
+    }
+
+    /// Beta.2: number of stacks currently retained in the pool.
+    /// Exposed for tests to assert pool reuse without needing to
+    /// count coroutine allocations.
+    #[must_use]
+    pub fn stack_pool_len(&self) -> usize {
+        self.stack_pool.len()
     }
 
     /// Spawn a task. The closure runs inside a fresh fiber; it can
@@ -259,7 +369,9 @@ impl AsyncScheduler {
     {
         #[allow(clippy::cast_possible_truncation)]
         let id = TaskId(self.tasks.len() as u32);
-        let coro: Coroutine<TaskResume, TaskYield, ()> = Coroutine::new(
+        let stack = self.stack_pool.pop().unwrap_or_default();
+        let coro: Coroutine<TaskResume, TaskYield, ()> = Coroutine::with_stack(
+            stack,
             move |yielder: &Yielder<TaskResume, TaskYield>, _first: TaskResume| {
                 // Install the yielder pointer for the duration of the
                 // body; sched::* free functions read it out.
@@ -273,9 +385,54 @@ impl AsyncScheduler {
             pending_resume: TaskResume::Start,
             on_complete,
             output: None,
+            cancelled: false,
+            observed_cancel: false,
         });
         self.ready.push_back(id);
         id
+    }
+
+    /// Beta.2: mark `id` cancelled. If the task is currently parked,
+    /// pull it out of the park queue and re-insert it in the ready
+    /// queue with a [`TaskResume::Cancelled`] pending value; the
+    /// next dispatch delivers the cancel to the fiber. If the task
+    /// is already Ready, the flag alone is enough — the next dispatch
+    /// checks it before resuming.
+    ///
+    /// A cancel on a Complete or unknown task is a no-op (returns
+    /// `false`); a cancel on a live task returns `true`.
+    pub fn cancel(&mut self, id: TaskId) -> bool {
+        let Some(entry) = self.tasks.get_mut(id.0 as usize) else {
+            return false;
+        };
+        if matches!(entry.state, TaskState::Complete) {
+            return false;
+        }
+        entry.cancelled = true;
+        // If parked, hoist back onto the ready queue with a Cancelled
+        // resume so the next dispatch delivers it immediately. We
+        // don't try to pull the entry out of the per-set parked-
+        // waiter queue: the dispatch path already skips waiters whose
+        // state has moved off ParkedOnSet.
+        if let TaskState::ParkedOnSet(_) = entry.state {
+            entry.state = TaskState::Ready;
+            entry.pending_resume = TaskResume::Cancelled;
+            self.ready.push_back(id);
+        }
+        true
+    }
+
+    /// Beta.2: whether `id` has been marked cancelled but not yet
+    /// completed. Live tasks that observed the cancel and are still
+    /// running (fiber hasn't returned) also count as `true` — the
+    /// flag stays set for the fiber's remaining execution so a
+    /// cooperative fiber that checks between suspend points sees
+    /// consistent state.
+    #[must_use]
+    pub fn is_cancelled(&self, id: TaskId) -> bool {
+        self.tasks
+            .get(id.0 as usize)
+            .is_some_and(|e| e.cancelled)
     }
 
     /// Externally enqueue an event on a set. Used from host code
@@ -386,12 +543,39 @@ impl AsyncScheduler {
             Some(entry) if entry.coroutine.is_some() => {
                 entry.state = TaskState::Ready;
                 let coro = entry.coroutine.take().unwrap();
-                let input = core::mem::replace(&mut entry.pending_resume, TaskResume::Ack);
+                // Beta.2: cancel takes precedence over any other
+                // pending resume — a cancelled task's next suspend
+                // returns Cancelled to the fiber body regardless of
+                // whatever wake event might have queued.
+                let input = if entry.cancelled {
+                    entry.pending_resume = TaskResume::Ack;
+                    TaskResume::Cancelled
+                } else {
+                    core::mem::replace(&mut entry.pending_resume, TaskResume::Ack)
+                };
                 (coro, input)
             }
             _ => return Err(SchedulerError::UnknownTask(id)),
         };
+        // Beta.2: track which task is dispatching so
+        // TaskYield::CancelCurrent can mark it.
+        let prev_current = self.current;
+        self.current = Some(id);
+        // Beta.2 TLS correctness note: TLS clearing / restoring
+        // around fiber suspend/resume is handled at the suspend
+        // call-site (see [`sched::wait_on_set`] and friends). That
+        // localises the invariant: while a fiber is on the parent
+        // stack (i.e. suspended), TLS is None, so
+        // [`sched::in_fiber`] on the parent correctly returns false.
+        // A fiber that resumes reinstates its yielder pointer before
+        // returning to its own body.
         loop {
+            let was_cancelled = matches!(input, TaskResume::Cancelled);
+            if was_cancelled {
+                if let Some(entry) = self.tasks.get_mut(id.0 as usize) {
+                    entry.observed_cancel = true;
+                }
+            }
             match coro.resume(input) {
                 CoroutineResult::Yield(TaskYield::Yield) => {
                     if let Some(entry) = self.tasks.get_mut(id.0 as usize) {
@@ -399,9 +583,17 @@ impl AsyncScheduler {
                         entry.pending_resume = TaskResume::Ack;
                     }
                     self.ready.push_back(id);
+                    self.current = prev_current;
                     return Ok(());
                 }
                 CoroutineResult::Yield(TaskYield::WaitOnSet(set)) => {
+                    // Cancel takes precedence — a fiber that suspends
+                    // on wait while its cancel flag is set gets an
+                    // immediate Cancelled resume rather than parking.
+                    if self.tasks.get(id.0 as usize).is_some_and(|e| e.cancelled) {
+                        input = TaskResume::Cancelled;
+                        continue;
+                    }
                     if let Some(ev) = self
                         .set_events
                         .get_mut(&set)
@@ -415,9 +607,14 @@ impl AsyncScheduler {
                         entry.state = TaskState::ParkedOnSet(set);
                     }
                     self.set_waiters.entry(set).or_default().push_back(id);
+                    self.current = prev_current;
                     return Ok(());
                 }
                 CoroutineResult::Yield(TaskYield::PollSet(set)) => {
+                    if self.tasks.get(id.0 as usize).is_some_and(|e| e.cancelled) {
+                        input = TaskResume::Cancelled;
+                        continue;
+                    }
                     let ev = self
                         .set_events
                         .get_mut(&set)
@@ -438,14 +635,39 @@ impl AsyncScheduler {
                     input = TaskResume::Ack;
                     continue;
                 }
+                CoroutineResult::Yield(TaskYield::CancelTask(target)) => {
+                    // In-fiber cross-task cancel. If the target is
+                    // parked, hoist to Ready with a Cancelled resume;
+                    // if Ready, just set the flag. See Self::cancel.
+                    let _ = self.cancel(target);
+                    input = TaskResume::Ack;
+                    continue;
+                }
+                CoroutineResult::Yield(TaskYield::CancelCurrent) => {
+                    // Self-cancel. Set the flag; the caller's next
+                    // suspend returns Cancelled.
+                    if let Some(entry) = self.tasks.get_mut(id.0 as usize) {
+                        entry.cancelled = true;
+                    }
+                    input = TaskResume::Ack;
+                    continue;
+                }
                 CoroutineResult::Return(()) => {
-                    // Coroutine returned — drop it (do NOT put it back).
-                    drop(coro);
+                    // Coroutine returned — recycle its stack (bounded
+                    // by stack_pool_cap) before dropping.
+                    let recycled = coro.into_stack();
+                    if self.stack_pool.len() < self.stack_pool_cap {
+                        self.stack_pool.push(recycled);
+                    }
                     let outcome = if let Some(entry) = self.tasks.get_mut(id.0 as usize) {
                         entry.state = TaskState::Complete;
                         let output = entry.output;
                         let cb = entry.on_complete.take();
-                        let outcome = TaskOutcome { id, output };
+                        let outcome = TaskOutcome {
+                            id,
+                            output,
+                            cancelled: entry.observed_cancel,
+                        };
                         if let Some(cb) = cb {
                             cb(outcome.clone());
                         }
@@ -454,6 +676,7 @@ impl AsyncScheduler {
                         return Err(SchedulerError::UnknownTask(id));
                     };
                     self.completed.push_back(outcome);
+                    self.current = prev_current;
                     return Ok(());
                 }
             }
@@ -476,8 +699,7 @@ impl AsyncScheduler {
     }
 }
 
-/// Failure shape returned by scheduler ops. Currently one variant;
-/// beta.2 grows it with cancellation / trap-propagation flavours.
+/// Failure shape returned by scheduler ops.
 #[derive(Debug, Clone)]
 pub enum SchedulerError {
     /// A dispatch loop or public API referenced a task id that isn't
@@ -487,6 +709,15 @@ pub enum SchedulerError {
     /// from outside a scheduler-managed fiber. Carries a diagnostic
     /// pointer.
     NotInFiber(String),
+    /// Beta.2: the task was cancelled while parked (or between
+    /// suspend points). Returned by `sched::wait_on_set`, `poll_set`,
+    /// `yield_now` when the fiber's resume was
+    /// [`TaskResume::Cancelled`]. The fiber body is expected to
+    /// propagate this error — the canonical response is to return,
+    /// letting the scheduler's completion path record the cancel and
+    /// fire the on-complete callback with
+    /// [`TaskOutcome::cancelled`] set.
+    Cancelled,
 }
 
 impl core::fmt::Display for SchedulerError {
@@ -496,6 +727,10 @@ impl core::fmt::Display for SchedulerError {
             Self::NotInFiber(what) => write!(
                 f,
                 "scheduler primitive `{what}` called outside a scheduler-managed fiber",
+            ),
+            Self::Cancelled => f.write_str(
+                "task was cancelled while suspended; fiber body should propagate \
+                 by returning so the scheduler can record the cancel outcome",
             ),
         }
     }
@@ -523,6 +758,7 @@ impl Drop for YielderGuard {
         CURRENT_YIELDER.with(|c| c.set(self.0));
     }
 }
+
 
 fn install_yielder(y: &Yielder<TaskResume, TaskYield>) -> YielderGuard {
     // SAFETY: The pointer is valid for the entire lifetime of the
@@ -566,21 +802,41 @@ std::thread_local! {
 /// Free functions that a fiber body invokes to talk to the scheduler.
 pub mod sched {
     use super::{
-        current_yielder, SchedulerError, TaskResume, TaskYield, Yielder, CURRENT_YIELDER,
+        current_yielder, SchedulerError, TaskId, TaskResume, TaskYield, Yielder, CURRENT_YIELDER,
     };
     use core::cell::Cell;
+
+    /// Beta.2: save-and-clear TLS around a yielder suspend call so
+    /// the parent thread (scheduler) sees `CURRENT_YIELDER == None`
+    /// while the fiber is on its stack. Without this the fiber's
+    /// yielder pointer leaks into the parent's TLS view for the
+    /// duration of the suspend, and calls like [`in_fiber`] on the
+    /// parent return the wrong answer — which the beta.2 wake
+    /// dispatch relies on to route correctly.
+    fn suspend_with_tls_swap(
+        y: &Yielder<TaskResume, TaskYield>,
+        arg: TaskYield,
+    ) -> TaskResume {
+        let saved = CURRENT_YIELDER.with(|c| c.take());
+        let result = y.suspend(arg);
+        CURRENT_YIELDER.with(|c| c.set(saved));
+        result
+    }
 
     /// Suspend the current fiber until an event fires on the named
     /// waitable-set handle. Returns the `(ordinal, payload)` of the
     /// event that woke us.
     ///
     /// # Errors
-    /// [`SchedulerError::NotInFiber`] if called outside a
-    /// scheduler-managed fiber.
+    /// - [`SchedulerError::NotInFiber`] if called outside a
+    ///   scheduler-managed fiber.
+    /// - [`SchedulerError::Cancelled`] if the task was cancelled
+    ///   while parked (beta.2).
     pub fn wait_on_set(set: u32) -> Result<(u32, u32), SchedulerError> {
         let y = current_yielder()?;
-        match y.suspend(TaskYield::WaitOnSet(set)) {
+        match suspend_with_tls_swap(y, TaskYield::WaitOnSet(set)) {
             TaskResume::Event(o, p) => Ok((o, p)),
+            TaskResume::Cancelled => Err(SchedulerError::Cancelled),
             other => panic!("wait_on_set got unexpected resume: {other:?}"),
         }
     }
@@ -589,12 +845,15 @@ pub mod sched {
     /// event if one was queued at poll time, else `None`.
     ///
     /// # Errors
-    /// [`SchedulerError::NotInFiber`] if called outside a
-    /// scheduler-managed fiber.
+    /// - [`SchedulerError::NotInFiber`] if called outside a
+    ///   scheduler-managed fiber.
+    /// - [`SchedulerError::Cancelled`] if the task was cancelled
+    ///   before polling.
     pub fn poll_set(set: u32) -> Result<Option<(u32, u32)>, SchedulerError> {
         let y = current_yielder()?;
-        match y.suspend(TaskYield::PollSet(set)) {
+        match suspend_with_tls_swap(y, TaskYield::PollSet(set)) {
             TaskResume::PollResult(opt) => Ok(opt),
+            TaskResume::Cancelled => Err(SchedulerError::Cancelled),
             other => panic!("poll_set got unexpected resume: {other:?}"),
         }
     }
@@ -603,16 +862,20 @@ pub mod sched {
     /// Wakes any parked waiter; the calling task itself continues.
     ///
     /// # Errors
-    /// [`SchedulerError::NotInFiber`] if called outside a
-    /// scheduler-managed fiber.
+    /// - [`SchedulerError::NotInFiber`] if called outside a
+    ///   scheduler-managed fiber.
     pub fn signal_set(set: u32, ordinal: u32, payload: u32) -> Result<(), SchedulerError> {
         let y = current_yielder()?;
-        match y.suspend(TaskYield::SignalSet {
-            set,
-            ordinal,
-            payload,
-        }) {
+        match suspend_with_tls_swap(
+            y,
+            TaskYield::SignalSet {
+                set,
+                ordinal,
+                payload,
+            },
+        ) {
             TaskResume::Ack => Ok(()),
+            TaskResume::Cancelled => Err(SchedulerError::Cancelled),
             other => panic!("signal_set got unexpected resume: {other:?}"),
         }
     }
@@ -621,13 +884,49 @@ pub mod sched {
     /// tail of the ready queue and dispatches the next ready task.
     ///
     /// # Errors
-    /// [`SchedulerError::NotInFiber`] if called outside a
-    /// scheduler-managed fiber.
+    /// - [`SchedulerError::NotInFiber`] if called outside a
+    ///   scheduler-managed fiber.
+    /// - [`SchedulerError::Cancelled`] if the task was cancelled
+    ///   before its turn came back around.
     pub fn yield_now() -> Result<(), SchedulerError> {
         let y = current_yielder()?;
-        match y.suspend(TaskYield::Yield) {
+        match suspend_with_tls_swap(y, TaskYield::Yield) {
             TaskResume::Ack => Ok(()),
+            TaskResume::Cancelled => Err(SchedulerError::Cancelled),
             other => panic!("yield_now got unexpected resume: {other:?}"),
+        }
+    }
+
+    /// Beta.2: mark another task cancelled from inside a fiber body.
+    /// The target task's next suspend returns
+    /// [`SchedulerError::Cancelled`] to its fiber body; the caller
+    /// itself continues normally.
+    ///
+    /// # Errors
+    /// - [`SchedulerError::NotInFiber`] if called outside a
+    ///   scheduler-managed fiber.
+    pub fn cancel_task(target: TaskId) -> Result<(), SchedulerError> {
+        let y = current_yielder()?;
+        match suspend_with_tls_swap(y, TaskYield::CancelTask(target)) {
+            TaskResume::Ack => Ok(()),
+            TaskResume::Cancelled => Err(SchedulerError::Cancelled),
+            other => panic!("cancel_task got unexpected resume: {other:?}"),
+        }
+    }
+
+    /// Beta.2: mark the *calling* task cancelled. The very next
+    /// suspend point returns [`SchedulerError::Cancelled`]. Used by
+    /// the `canon task.cancel` trampoline.
+    ///
+    /// # Errors
+    /// - [`SchedulerError::NotInFiber`] if called outside a
+    ///   scheduler-managed fiber.
+    pub fn cancel_current() -> Result<(), SchedulerError> {
+        let y = current_yielder()?;
+        match suspend_with_tls_swap(y, TaskYield::CancelCurrent) {
+            TaskResume::Ack => Ok(()),
+            TaskResume::Cancelled => Err(SchedulerError::Cancelled),
+            other => panic!("cancel_current got unexpected resume: {other:?}"),
         }
     }
 
@@ -728,5 +1027,6 @@ mod tests {
         s.run_until_idle().unwrap();
         let out = got.lock().unwrap().clone().unwrap();
         assert!(matches!(out.output, None));
+        assert!(!out.cancelled);
     }
 }

@@ -5,7 +5,13 @@ M12e-**alpha** shipped the state-only waitable-set primitives alongside
 this doc — see §5. **M12e-beta.1** landed the corosensei fiber engine
 + suspend/resume of `waitable-set.wait` + scheduler-aware `poll` drain
 + `opts.callback`-shape on-complete hook + cooperative `sched::yield_now`
-— see §7 for what landed and §8 for the deferred beta.2 slice.
+— see §7. **M12e-beta.2** landed wake-side subscription auto-signalling
+from FutureTable/StreamTable, task cancellation via
+`AsyncScheduler::cancel` + `sched::cancel_task/cancel_current`,
+executable `canon task.cancel` / `canon subtask.cancel` trampolines
+(in-fiber), stack pool (`AsyncScheduler::new_pooled`), `opts.callback`
+bind-time relaxation with resolved-handle accessor, and a TLS
+correctness fix — see §8 for the full landing.
 
 **Prerequisites landed:** M12a error-context (`6269c76`),
 M12b futures tier A (`e0e99b4`), holdout-3 aggregate signatures
@@ -321,41 +327,102 @@ Beta.1 allocates one fresh stack per `spawn` and returns it on
 `Coroutine` drop.  The scheduler's `Drop` uses the corosensei
 `unwind` feature to force-unwind any parked fibers cleanly.
 
-## 8. M12e-beta.2 — deferred
+## 8. M12e-beta.2 — what landed / what's still deferred
 
-- **Wake-side subscription from FutureTable / StreamTable.**  Beta.1
-  requires host code to explicitly call
-  `AsyncScheduler::signal_set_ready` after resolving a future.  Beta.2
-  wires `FutureTable::write` / `StreamTable::push` / subtask
-  completion to broadcast a wake to every set the waitable is joined
-  into — the piece that closes the "signal → observe" gap without a
-  host thread-local.
-- **`opts.callback` on canon lifts.**  Beta.1's on-complete callback
-  is a `AsyncScheduler`-side hook — a host that spawned a task
-  registers a callback there.  Beta.2 needs the CM `opts.callback =
-  Some(cb)` on a canon lift to hook into that same machinery: the
-  synthesised trampoline captures a `Weak<AsyncScheduler>` and, on
-  task completion, invokes the guest-supplied callback function.
-  Requires a `HostFuncCallbackExt`-style widening or a per-instance
-  scheduler binding — nontrivial IR-shape change so it lives in
-  beta.2.
-- **`task.yield` canon.**  Not yet wired at the wasmparser layer —
+Landed on the M12e-beta.2 landing (`crates/wasmcm-runtime/src/scheduler.rs`
++ `crates/wasmcm-runtime/src/lib.rs`,
+`crates/wasmcm-runtime/tests/m12e_beta2_scheduler.rs`, 13 new tests):
+
+- **Wake-side subscription from FutureTable / StreamTable — landed.**
+  [`WaitableSetTable`] gains a reverse index `joined_index:
+  BTreeMap<waitable_handle, Vec<set_handle>>`, updated by
+  [`WaitableSetTable::join`]. [`RuntimeInstance::future_resolve`] /
+  [`RuntimeInstance::stream_write_host`] /
+  [`RuntimeInstance::stream_drop_writer`] look up every subscribing
+  set on state change and fire the wake sink. **Removes the beta.1
+  "host must signal explicitly" caveat** — a well-configured host
+  attaches a wake sink via [`RuntimeInstance::set_wake_sink`] once
+  and future/stream resolution auto-wakes joined sets from that
+  point on.
+- **`opts.callback` on canon lifts — bind-time landed; auto-invoke
+  deferred.** The eager refusal is gone: [`ResolvedCanonOpts`] carries
+  a resolved [`FuncHandle`] for the callback opt, reachable from the
+  host side via [`RuntimeInstance::lift_callback_handle`]. A
+  scheduler-aware embedder wires this to
+  [`AsyncScheduler::spawn_with_callback`]'s on-complete closure via
+  a manual `engine.call` at task completion; fully-automatic
+  invocation from inside the scheduler's completion path needs the
+  callback surface to thread an engine handle through the
+  `Box<dyn FnOnce>` — a `HostFuncCallbackExt` widening that lives
+  in a follow-up.
+- **Task cancellation — landed.** [`AsyncScheduler::cancel`] marks
+  a task cancelled; a parked task wakes with
+  [`TaskResume::Cancelled`], and the next `sched::wait_on_set` /
+  `sched::poll_set` / `sched::yield_now` call from that fiber
+  returns [`SchedulerError::Cancelled`]. [`TaskOutcome::cancelled`]
+  is set on completion so callbacks can distinguish returned-normally
+  from cancelled-and-unwound. `canon task.cancel` /
+  `canon subtask.cancel` trampolines are executable in-fiber (they
+  keep the alpha refuse-with-diagnostic when called from
+  out-of-fiber). New [`sched::cancel_task`] / [`sched::cancel_current`]
+  free functions for the trampoline layer to reach the scheduler
+  from inside a fiber. Beta.2 does **not** maintain a separate
+  subtask handle table — `subtask.cancel(handle)` treats `handle` as
+  the raw scheduler [`TaskId`], which is a tighter contract than the
+  CM spec's abstract subtask namespace but sufficient for the
+  "make the op executable" scope; a full subtask table is a
+  beta.3 / wasip3 uplift.
+- **Stack pool — landed.** [`AsyncScheduler::new_pooled(cap)`]
+  recycles `corosensei::DefaultStack` allocations across task
+  lifetimes; on task completion the stack is returned to the pool
+  (bounded by `cap`) and reused by the next `spawn`. Default
+  [`AsyncScheduler::new`] keeps the beta.1 per-spawn allocation
+  behaviour (cap=0) for backwards compatibility. Drops the per-spawn
+  mmap syscall for high-frequency task workloads.
+- **corosensei `unwind` feature — enabled.** Beta.1 built corosensei
+  without the `unwind` feature; dropping the scheduler with a parked
+  fiber then panicked with "panic in a destructor during cleanup".
+  Beta.2 adds the feature so dropping the scheduler cleanly
+  force-unwinds parked fibers.
+- **TLS correctness — fixed.** Beta.1's `CURRENT_YIELDER` thread-local
+  was set by [`install_yielder`] once on fiber entry and only
+  restored on fiber return — leaving the yielder pointer in TLS
+  during suspend, so [`sched::in_fiber`] on the parent thread
+  returned a false positive. Beta.2 wraps every `yielder.suspend()`
+  in the `sched::` free functions with a save-and-clear-TLS /
+  restore pattern so the parent's view sees `None` while any fiber
+  is parked. Regression test:
+  `m12e_beta2_in_fiber_false_after_fiber_parks`.
+
+### 8.a Still deferred
+
+- **`task.yield` canon.** Not yet wired at the wasmparser layer —
   the `CanonicalFunction::TaskYield` variant does not appear in the
   0.254 API surface the parser sees, only `ThreadYield` which belongs
-  to the threads feature.  Beta.2 or the wasip3 uplift plumbs it in;
-  beta.1's `sched::yield_now` is Rust-side only.
-- **Task cancellation.**  `sched::cancel(task)` would need
-  `Coroutine::force_unwind` with a cancel-token payload the fiber
-  body can catch — designed but not implemented.
-- **Stack pool.**  Recycle stacks across task lifetimes.  Would drop
-  the per-spawn mmap syscall for high-frequency task workloads.
-- **Cross-thread scheduler.**  Beta.1's yielder pointer is per-thread;
+  to the threads feature. Investigation confirmed no workaround
+  exists at 0.254; beta.3 / the wasip3 uplift plumbs it in once
+  wasmparser surfaces the opcode. `sched::yield_now` stays available
+  Rust-side.
+- **Automatic `opts.callback` invocation from the scheduler.** The
+  callback core-func handle is resolved at bind time and reachable
+  from the host; a scheduler-attached embedder can fire it manually
+  from the `spawn_with_callback` on-complete closure. Fully-
+  automatic firing from inside the runtime needs the
+  `HostFuncCallback` surface to widen so the closure can retain a
+  live engine handle — a shape change that touches every trampoline
+  synthesis site.
+- **Full subtask handle table.** Beta.2's `subtask.cancel` maps 1:1
+  to `TaskId`. A proper subtask table (with kind-tagged handles that
+  survive scheduler shutdown / restart) is a follow-up.
+- **Cross-thread scheduler.** Beta.2's yielder pointer is per-thread;
   a multi-threaded scheduler needs work-stealing + per-thread yielder
-  cells, and the `TaskEntry` `!Send` assumption would need to relax.
-- **Endive verification.**  Endive drives the wasm32
+  cells. Beta.2 marks `AsyncScheduler` as `Send` (correct for the
+  single-threaded design under `Mutex`), but true multi-thread
+  dispatch stays out of scope.
+- **Endive verification.** Endive drives the wasm32
   `wasmcm_runtime_guest` blob, which cannot pull the fiber engine
-  (corosensei is native-only).  The Endive `AdapterWasmCmProbeTest`
-  therefore keeps the same trap behaviour it did in alpha; beta
+  (corosensei is native-only). The Endive `AdapterWasmCmProbeTest`
+  therefore keeps the same trap behaviour it did in alpha; beta.2
   doesn't move the Endive gap.
 
 ## Appendix — mapping to the scoping doc
@@ -364,12 +431,14 @@ Beta.1 allocates one fresh stack per `spawn` and returns it on
 |---|---|---|---|
 | `waitable-set.new` | Executable | Unchanged | Unchanged |
 | `waitable-set.wait` | Traps with beta pointer | Suspend into scheduler (in-fiber) / trap (out-of-fiber) | Unchanged |
-| `waitable-set.poll` | Returns NONE(0) always | Drains scheduler event queue in-fiber; NONE out-of-fiber | Also polls the state-table's own wake-side subscription |
-| `waitable-set.drop` | Executable (traps on non-empty) | Unchanged | Detach + drop option |
-| `waitable.join` | Executable (state-only push) | Unchanged (state-only push) | Also plumbs wake-side subscription into FutureTable/StreamTable |
-| Real subtask concurrency | Refused (no scheduler) | Landed via fiber engine (opaque tasks) | Native `Subtask` type on scheduler |
-| `opts.callback = Some(_)` on lifts | Refused | Rust-side `spawn_with_callback` shape | Wired through canon-lift trampoline |
-| Fiber engine choice | N/A | corosensei 0.2 behind `scheduler-fiber` feature | Unchanged |
+| `waitable-set.poll` | Returns NONE(0) always | Drains scheduler event queue in-fiber; NONE out-of-fiber | Also drains wake-side subscription events auto-signalled by future/stream state changes |
+| `waitable-set.drop` | Executable (traps on non-empty) | Unchanged | Unchanged (detach+drop still deferred) |
+| `waitable.join` | Executable (state-only push) | Unchanged (state-only push) | Also updates reverse index → wake-side subscription auto-fires on future/stream state changes |
+| Real subtask concurrency | Refused (no scheduler) | Landed via fiber engine (opaque tasks) | `subtask.cancel` executable via 1:1 TaskId mapping (full subtask table deferred) |
+| `opts.callback = Some(_)` on lifts | Refused | Rust-side `spawn_with_callback` shape | Bind-time relaxed; handle resolved and reachable via `lift_callback_handle` (automatic scheduler-side invocation deferred) |
+| Fiber engine choice | N/A | corosensei 0.2 behind `scheduler-fiber` feature | Same; `unwind` feature added to fix drop-with-parked-fiber panic |
 | runtime-guest wasm32 async | Refused | Refused (option-A fallback deferred to M13) | Same |
-| `task.yield` canon | Not surfaced by parser | `sched::yield_now` Rust-side only | Parser hookup + trampoline |
-| Task cancellation | N/A | N/A | Fiber force-unwind + cancel-token |
+| `task.yield` canon | Not surfaced by parser | `sched::yield_now` Rust-side only | Still deferred (wasmparser 0.254 still doesn't surface it — investigation confirmed no workaround) |
+| Task cancellation | N/A | N/A | `AsyncScheduler::cancel` + `sched::cancel_task` / `cancel_current` + `TaskResume::Cancelled` + `SchedulerError::Cancelled` + `TaskOutcome::cancelled`; `canon task.cancel` / `subtask.cancel` executable in-fiber |
+| Stack pool | N/A | N/A | `AsyncScheduler::new_pooled(cap)` recycles DefaultStack across task lifetimes |
+| TLS correctness for `in_fiber` | N/A | Bug — leaked yielder ptr into parent TLS during suspend | Fixed via save-and-clear pattern at each `sched::*` suspend point |

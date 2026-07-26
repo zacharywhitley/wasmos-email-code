@@ -1534,6 +1534,7 @@ impl<E: HostEngine> Runtime<E> {
             adapter_available_call_count: 0,
             adapter_used_count: 0,
             adapter_bypassed_by_plan_count: 0,
+            wake_sink: None,
         })
     }
 
@@ -4164,8 +4165,14 @@ impl<E: HostEngine> Runtime<E> {
     // `synthesize_canon_lower_func`'s Deferred arm.
     // ---------------------------------------------------------------
 
-    /// `canon task.cancel` — `[] -> []`. Alpha: trap with M12e-beta
-    /// pointer.
+    /// `canon task.cancel` — `[] -> []`.
+    ///
+    /// **M12e-beta.2:** in-fiber → mark the calling fiber cancelled
+    /// via [`crate::scheduler::sched::cancel_current`]; the fiber's
+    /// next suspend point returns [`crate::SchedulerError::Cancelled`],
+    /// which the fiber body propagates by returning. Out-of-fiber
+    /// keeps the alpha trap (task.cancel outside a scheduler is
+    /// meaningless — there is no task to cancel).
     fn synthesize_task_cancel_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: Vec::new(),
@@ -4173,13 +4180,24 @@ impl<E: HostEngine> Runtime<E> {
         };
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                #[cfg(feature = "scheduler-fiber")]
+                if crate::scheduler::sched::in_fiber() {
+                    return match crate::scheduler::sched::cancel_current() {
+                        Ok(()) => Ok(Vec::new()),
+                        Err(e) => Err(wasmcm_host_api::Error::Trap(
+                            wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                "canon task.cancel trampoline (scheduler): {e}"
+                            )),
+                        )),
+                    };
+                }
                 Err(wasmcm_host_api::Error::Trap(
                     wasmcm_host_api::TrapCode::Other(
-                        "canon task.cancel trampoline (M12e-alpha): task cancellation \
-                         requires the cooperative scheduler that M12e-beta lands \
-                         (see `docs/m12e-scheduler-design.md`). Alpha exposes the \
-                         op as a specific diagnostic instead of the generic \
-                         `Canon::Deferred` refusal."
+                        "canon task.cancel trampoline: task cancellation requires \
+                         a cooperative scheduler; the calling code is not running \
+                         inside an `AsyncScheduler`-managed fiber. Spawn the guest \
+                         call via `AsyncScheduler::spawn` for cancellation to be \
+                         meaningful."
                             .into(),
                     ),
                 ))
@@ -4190,19 +4208,53 @@ impl<E: HostEngine> Runtime<E> {
             .map_err(RuntimeError::Engine)
     }
 
-    /// `canon subtask.cancel` — `[i32] -> [i32]`. Alpha: trap.
+    /// `canon subtask.cancel` — `[i32] -> [i32]`.
+    ///
+    /// **M12e-beta.2:** in-fiber → interpret the u32 arg as a
+    /// [`crate::TaskId`] and mark that subtask cancelled via
+    /// [`crate::scheduler::sched::cancel_task`]; returns 0 (DONE)
+    /// on success. Beta.2 does not maintain a separate subtask
+    /// handle table — every u32 the guest sees corresponds 1:1 to a
+    /// scheduler [`crate::TaskId`] the host spawned via
+    /// [`crate::AsyncScheduler::spawn`]. That's tighter than the CM
+    /// spec's abstract subtask-handle namespace but sufficient for
+    /// beta.2's "make the trampoline executable" scope; a full
+    /// subtask handle table lands in a beta.3 (or absorbs into
+    /// wasip3 work). Out-of-fiber keeps the trap.
     fn synthesize_subtask_cancel_trampoline(&mut self) -> Result<FuncHandle, RuntimeError> {
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![wasmcm_host_api::ValType::I32],
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
         let callback: HostFuncCallback = Arc::new(
-            move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let raw = match args.first() {
+                    #[allow(clippy::cast_sign_loss)]
+                    Some(Value::I32(v)) => *v as u32,
+                    _ => {
+                        return Err(wasmcm_host_api::Error::Invalid(
+                            "canon subtask.cancel trampoline: expected [i32] arg".into(),
+                        ));
+                    }
+                };
+                #[cfg(feature = "scheduler-fiber")]
+                if crate::scheduler::sched::in_fiber() {
+                    return match crate::scheduler::sched::cancel_task(
+                        crate::scheduler::TaskId(raw),
+                    ) {
+                        Ok(()) => Ok(alloc::vec![Value::I32(0)]),
+                        Err(e) => Err(wasmcm_host_api::Error::Trap(
+                            wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                "canon subtask.cancel trampoline (scheduler): {e}"
+                            )),
+                        )),
+                    };
+                }
                 Err(wasmcm_host_api::Error::Trap(
                     wasmcm_host_api::TrapCode::Other(
-                        "canon subtask.cancel trampoline (M12e-alpha): subtask \
-                         cancellation requires the scheduler M12e-beta lands. \
-                         Alpha has no subtask table — beta introduces it."
+                        "canon subtask.cancel trampoline: subtask cancellation \
+                         requires a cooperative scheduler; the calling code is not \
+                         running inside an `AsyncScheduler`-managed fiber."
                             .into(),
                     ),
                 ))
@@ -4974,17 +5026,22 @@ impl<E: HostEngine> Runtime<E> {
         // `TaskState.return_value` (see
         // `Runtime::synthesize_task_return_trampoline`) and the host-
         // facing caller pulls it via
-        // `RuntimeInstance::take_task_return`.  `opts.callback` still
-        // refuses: the callback opt is where the M12e scheduler would
-        // resume a waiting task, so accepting it here without a
-        // scheduler would silently misbehave.
-        if opts.callback.is_some() {
-            return Err(RuntimeError::Unsupported(
-                "canon-opt callback is deferred to M12e (scheduler-backed \
-                 async resumption)"
-                    .into(),
-            ));
-        }
+        // `RuntimeInstance::take_task_return`.
+        //
+        // M12e-beta.2 (2026-07-26): also relax `opts.callback`. The
+        // callback opt names a core func the runtime will invoke when
+        // the lifted async task completes; beta.2 resolves the handle
+        // at bind time and exposes it to the host caller via
+        // [`RuntimeInstance::invoke_lift_callback`] so a scheduler-
+        // aware embedder can wire it to `spawn_with_callback`'s
+        // on-complete hook. Fully-automatic invocation from the
+        // scheduler's completion path is deferred to a follow-up
+        // (needs an engine-handle capture the current callback
+        // surface doesn't thread — see the beta.2 docs).
+        let callback = match opts.callback {
+            Some(cb_idx) => Some(self.resolve_core_func(component, cb_idx, core_instances)?),
+            None => None,
+        };
 
         let memory = match opts.memory {
             Some(idx) => Some(self.resolve_core_mem(component, idx, core_instances)?),
@@ -5052,6 +5109,7 @@ impl<E: HostEngine> Runtime<E> {
             realloc,
             post_return,
             string_encoding: opts.string_encoding,
+            callback,
         })
     }
 }
@@ -6242,6 +6300,12 @@ struct ResolvedCanonOpts {
     realloc: Option<FuncHandle>,
     post_return: Option<FuncHandle>,
     string_encoding: StringEncoding,
+    /// M12e-beta.2: resolved `opts.callback` handle. `Some` when the
+    /// canon lift/lower declared `opts.callback = Some(F)`; the host
+    /// invokes it via [`RuntimeInstance::invoke_lift_callback`] on
+    /// task completion. Bind-time resolution ensures a bad callback
+    /// index surfaces here rather than at first invocation.
+    callback: Option<FuncHandle>,
 }
 
 /// Return the `TypeIdx` if `export.ascribed` is a `Func(TypeIdx)`.
@@ -6772,11 +6836,27 @@ pub(crate) struct WaitableSetSlot {
 /// vector so a leaked set handle trips `StaleHandle` cleanly rather
 /// than aliasing a re-mint. Beta may add slot recycling once the
 /// wake-side subscription graph is in place.
+///
+/// **Beta.2 wake-side subscription.** [`Self::join`] also records the
+/// reverse edge in [`Self::joined_index`], so [`Self::sets_for`] can
+/// return every set a given waitable handle is currently joined to.
+/// [`RuntimeInstance::future_resolve`] /
+/// [`RuntimeInstance::stream_write_host`] /
+/// [`RuntimeInstance::stream_drop_writer`] consult the index and fire
+/// the wake sink on every subscribing set — the piece that closes the
+/// "host must signal explicitly" gap from beta.1.
 #[derive(Debug, Default)]
 pub struct WaitableSetTable {
     /// Sparse slot array. Entries go `None` on `drop`; ordinals
     /// stay stable.
     pub(crate) slots: Vec<Option<WaitableSetSlot>>,
+    /// Beta.2 reverse index: waitable handle → sets it's joined to.
+    /// Populated on [`Self::join`]; consulted by the runtime's
+    /// per-op wake dispatch on future/stream state changes.
+    /// Entries stay put on set drop (drop refuses non-empty sets in
+    /// beta.2), but a stale set-handle in the value vec is treated
+    /// as "not currently subscribed" by the wake path.
+    pub(crate) joined_index: BTreeMap<u32, Vec<u32>>,
 }
 
 /// Error family for the waitable-set primitives. Kept private —
@@ -6849,7 +6929,9 @@ impl WaitableSetTable {
     }
 
     /// Push a waitable handle onto the set at `set_handle`.
-    /// State-only in alpha; beta wires the wake-side subscription.
+    /// Beta.2: also records the reverse edge in [`Self::joined_index`]
+    /// so the wake-side dispatch on `future.write` / `stream.push` /
+    /// subtask completion can look up every subscribing set in O(1).
     pub(crate) fn join(
         &mut self,
         set_handle: u32,
@@ -6861,7 +6943,32 @@ impl WaitableSetTable {
             .and_then(Option::as_mut)
             .ok_or(WaitableSetError::JoinOnStaleSet { raw: set_handle })?;
         slot.waitables.push(waitable);
+        // Reverse-index insert — dedupe against the same set to avoid
+        // firing the same wake twice on a duplicate join.
+        let entry = self.joined_index.entry(waitable).or_default();
+        if !entry.contains(&set_handle) {
+            entry.push(set_handle);
+        }
         Ok(())
+    }
+
+    /// Beta.2: every set-handle the given waitable handle is
+    /// currently joined into. Stale set handles (dropped since the
+    /// join) are filtered out. Empty vec if the waitable was never
+    /// joined or every subscribing set has been dropped.
+    #[must_use]
+    pub(crate) fn sets_for(&self, waitable: u32) -> Vec<u32> {
+        let Some(sets) = self.joined_index.get(&waitable) else {
+            return Vec::new();
+        };
+        sets.iter()
+            .copied()
+            .filter(|s| {
+                self.slots
+                    .get(*s as usize)
+                    .is_some_and(Option::is_some)
+            })
+            .collect()
     }
 
     /// Non-blocking check. Alpha returns `None` unconditionally
@@ -7837,7 +7944,6 @@ impl AsyncTaskTable {
 pub(crate) type SharedResourceRegistry = Arc<spin::Mutex<CanonResourceRegistry>>;
 
 /// Per-component runtime state produced by [`Runtime::instantiate`].
-#[derive(Debug)]
 pub struct RuntimeInstance {
     /// The parsed component, held live so the recursive type-walker
     /// in [`crate::marshal`] can chase `TypeIdx` references at call
@@ -7940,6 +8046,43 @@ pub struct RuntimeInstance {
     /// arms, the adapter frame contributes nothing on top of a direct
     /// core-func call, so R3 skips it. See ADR-007 §Consequences.
     adapter_bypassed_by_plan_count: usize,
+    /// M12e-beta.2: wake sink for auto-signalling waitable sets when
+    /// futures / streams / subtasks change state. `None` when no
+    /// scheduler has been attached. The closure is invoked from
+    /// [`Self::future_resolve`] / [`Self::stream_write_host`] /
+    /// [`Self::stream_drop_writer`] for every set the affected
+    /// waitable has been joined into. Callers wire it to
+    /// [`AsyncScheduler::signal_set_ready`] at attach time; see the
+    /// module doc for the wiring pattern.
+    ///
+    /// Uses an `Arc<dyn Fn(...)>` rather than a `Box<dyn FnMut(...)>`
+    /// so the closure can capture an `Arc<Mutex<AsyncScheduler>>` and
+    /// interior-mutably signal without needing `&mut self` on the
+    /// runtime instance.
+    wake_sink: Option<WakeSink>,
+}
+
+/// M12e-beta.2 wake-sink closure type. Fired on every waitable-state
+/// change with `(set_handle, ordinal, payload)`. `ordinal` is one of
+/// the [`waitable_event`] codes (FUTURE_READ / STREAM_READ /
+/// SUBTASK_RETURNED); `payload` is the wire-level waitable handle
+/// (reader end for futures/streams) so the guest's `waitable-set.wait`
+/// resume can name which specific waitable fired.
+pub type WakeSink = Arc<dyn Fn(u32, u32, u32) + Send + Sync + 'static>;
+
+impl core::fmt::Debug for RuntimeInstance {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RuntimeInstance")
+            .field("owner", &self.owner)
+            .field("export_count", &self.exports.len())
+            .field("core_instances", &self.core_instances.len())
+            .field("nested_instances", &self.nested_instances.len())
+            .field("post_return_invocation_count", &self.post_return_invocation_count)
+            .field("adapter_generated_count", &self.adapter_generated_count)
+            .field("adapter_used_count", &self.adapter_used_count)
+            .field("wake_sink_attached", &self.wake_sink.is_some())
+            .finish()
+    }
 }
 
 impl RuntimeInstance {
@@ -8227,6 +8370,14 @@ impl RuntimeInstance {
     /// [`RuntimeError::Unsupported`] with an
     /// [`FutureError::AlreadyResolved`] diagnostic.
     ///
+    /// **M12e-beta.2 wake-side subscription.** On success, every
+    /// waitable-set the reader end of this future is joined to is
+    /// notified via the [`WakeSink`] attached with
+    /// [`Self::set_wake_sink`]. A guest fiber parked on
+    /// `waitable-set.wait` for such a set is auto-woken; the caller
+    /// no longer has to invoke `AsyncScheduler::signal_set_ready`
+    /// separately.
+    ///
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
@@ -8236,10 +8387,89 @@ impl RuntimeInstance {
         writer: FutureHandle,
         value: ComponentValue,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
-        reg.futures
-            .write(writer.as_u32(), value)
-            .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_resolve: {e}")))
+        // Compute the reader-end handle from the writer bits so we can
+        // look up sets subscribed via `waitable.join(reader, set)`.
+        // FutureTable packs low-bit=is_writer; readable = writer & !1.
+        let reader_handle = writer.as_u32() & !1;
+        let subscribed_sets = {
+            let mut reg = self.resources.lock();
+            reg.futures
+                .write(writer.as_u32(), value)
+                .map_err(|e| RuntimeError::Unsupported(alloc::format!("future_resolve: {e}")))?;
+            reg.waitable_sets.sets_for(reader_handle)
+        };
+        self.fire_wake_on_sets(&subscribed_sets, waitable_event::FUTURE_READ as u32, reader_handle);
+        Ok(())
+    }
+
+    /// M12e-beta.2: attach a wake sink to this instance. The closure
+    /// is invoked whenever a future / stream / subtask state change
+    /// should wake a subscribing waitable-set. Callers wire it to
+    /// [`AsyncScheduler::signal_set_ready`] via an
+    /// `Arc<Mutex<AsyncScheduler>>`; see the module doc for the
+    /// canonical setup.
+    ///
+    /// Replaces any previously-attached sink. Pass `None` to detach.
+    pub fn set_wake_sink(&mut self, sink: Option<WakeSink>) {
+        self.wake_sink = sink;
+    }
+
+    /// M12e-beta.2: resolved `opts.callback` handle for the given
+    /// export, if the canon lift bound it. `None` when the export
+    /// doesn't exist, isn't a Local canon lift, or declared no
+    /// callback opt.
+    ///
+    /// Callers that want the CM `opts.callback = Some(cb)` semantics
+    /// invoke the returned handle via [`HostEngine::call`] with the
+    /// CM-spec-defined `[event: i32, waitable: i32, payload: i32]`
+    /// arg tuple after the lift's task completes. A scheduler-aware
+    /// embedder wires this to
+    /// [`AsyncScheduler::spawn_with_callback`]'s on-complete closure
+    /// so the callback fires automatically on task return.
+    ///
+    /// Beta.2 does not automate the invocation from inside the
+    /// runtime — the callback-surface closure has no engine handle,
+    /// so the runtime cannot fire the callback itself. The
+    /// scheduler-attached-embedder pattern (see the beta.2 tests)
+    /// closes this by locking the scheduler mutex from the on-
+    /// complete callback and calling `engine.call` with the handle
+    /// this API returns.
+    #[must_use]
+    pub fn lift_callback_handle(&self, export_name: &str) -> Option<FuncHandle> {
+        let binding = self.exports.get(export_name)?;
+        if let ExportBindingKind::Local(l) = &binding.kind {
+            l.canon_opts.callback
+        } else {
+            None
+        }
+    }
+
+    /// M12e-beta.2 internal: fire the wake sink on every set in
+    /// `sets` (host-side path — out-of-fiber). When called from
+    /// inside a scheduler-managed fiber, use
+    /// [`crate::scheduler::sched::signal_set`] instead so the wake
+    /// suspends into the scheduler naturally.
+    fn fire_wake_on_sets(&self, sets: &[u32], ordinal: u32, payload: u32) {
+        if sets.is_empty() {
+            return;
+        }
+        // Prefer the in-fiber path when the calling stack is inside a
+        // scheduler-managed fiber. This is critical for correctness:
+        // an in-fiber caller cannot lock the scheduler mutex (the
+        // outer `sched.run_until_idle()` is holding it), so the sink
+        // closure would deadlock.
+        #[cfg(feature = "scheduler-fiber")]
+        if crate::scheduler::sched::in_fiber() {
+            for set in sets {
+                let _ = crate::scheduler::sched::signal_set(*set, ordinal, payload);
+            }
+            return;
+        }
+        if let Some(sink) = &self.wake_sink {
+            for set in sets {
+                sink(*set, ordinal, payload);
+            }
+        }
     }
 
     /// Land a `future.read` from the host side: consume the slot's
@@ -8488,6 +8718,11 @@ impl RuntimeInstance {
     /// filled mid-push and the caller has back-pressure information
     /// equivalent to the `{count, status}` word.
     ///
+    /// **M12e-beta.2 wake-side subscription.** On success (accepted > 0),
+    /// every waitable-set the reader end of this stream is joined to
+    /// is notified via the [`WakeSink`] — a guest fiber parked on
+    /// `waitable-set.wait` for such a set auto-wakes.
+    ///
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | WrongEnd)`.
@@ -8497,10 +8732,22 @@ impl RuntimeInstance {
         writer: StreamHandle,
         items: impl IntoIterator<Item = ComponentValue>,
     ) -> Result<usize, RuntimeError> {
-        let mut reg = self.resources.lock();
-        reg.streams
-            .push(writer.as_u32(), items)
-            .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_write_host: {e}")))
+        let reader_handle = writer.as_u32() & !1;
+        let (accepted, subscribed_sets) = {
+            let mut reg = self.resources.lock();
+            let accepted = reg
+                .streams
+                .push(writer.as_u32(), items)
+                .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_write_host: {e}")))?;
+            let sets = if accepted > 0 {
+                reg.waitable_sets.sets_for(reader_handle)
+            } else {
+                Vec::new()
+            };
+            (accepted, sets)
+        };
+        self.fire_wake_on_sets(&subscribed_sets, waitable_event::STREAM_READ as u32, reader_handle);
+        Ok(accepted)
     }
 
     /// Host-driven drain from the ring buffer. Pops up to `max`
@@ -8546,6 +8793,13 @@ impl RuntimeInstance {
     /// [`Self::stream_read_host`] drains what remains and then a
     /// [`Self::stream_is_closed`] check on the reader returns `true`.
     ///
+    /// **M12e-beta.2 wake-side subscription.** Dropping the writer
+    /// is an observable state change for readers (they will next see
+    /// CLOSED once the buffer drains), so this fires the wake sink
+    /// on every subscribing set. Guests parked on
+    /// `waitable-set.wait` for such a set wake so they can observe
+    /// the close.
+    ///
     /// # Errors
     ///
     /// - Stale / wrong-end handle → `Unsupported(StaleHandle | EndAlreadyDropped)`.
@@ -8553,10 +8807,16 @@ impl RuntimeInstance {
         &mut self,
         writer: StreamHandle,
     ) -> Result<(), RuntimeError> {
-        let mut reg = self.resources.lock();
-        reg.streams
-            .drop_end(writer.as_u32(), false)
-            .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_writer: {e}")))
+        let reader_handle = writer.as_u32() & !1;
+        let subscribed_sets = {
+            let mut reg = self.resources.lock();
+            reg.streams
+                .drop_end(writer.as_u32(), false)
+                .map_err(|e| RuntimeError::Unsupported(alloc::format!("stream_drop_writer: {e}")))?;
+            reg.waitable_sets.sets_for(reader_handle)
+        };
+        self.fire_wake_on_sets(&subscribed_sets, waitable_event::STREAM_READ as u32, reader_handle);
+        Ok(())
     }
 
     /// Whether the reader on `reader` will see CLOSED on the next
