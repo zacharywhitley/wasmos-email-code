@@ -13,11 +13,13 @@ import {
   makeHostJsImports,
   makeHttpImports,
   makeTimersImports,
+  makeWebsocketImports,
   makeWorkersStubImports,
   setHttpFetchImpl,
+  setWebsocketConnectionCls,
   unwrapArgs,
   wrapResults
-} from "./chunk-R3WOJU56.js";
+} from "./chunk-BJCXT222.js";
 
 // src/wasi-plumbing.ts
 import {
@@ -121,8 +123,10 @@ export {
   makeHostJsImports,
   makeHttpImports,
   makeTimersImports,
+  makeWebsocketImports,
   makeWorkersStubImports,
   setHttpFetchImpl,
+  setWebsocketConnectionCls,
   unwrapArgs,
   wrapResults
 };

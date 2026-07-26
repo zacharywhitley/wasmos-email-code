@@ -20,14 +20,47 @@ import {
   MIN_BUFFER_BYTES,
   SIGNAL_PENDING,
   SIGNAL_READY,
+  WS_CTRL_ERR_CODE,
+  WS_CTRL_ERR_MSG_LEN,
+  WS_CTRL_RESERVED_A,
+  WS_CTRL_RESERVED_B,
+  WS_CTRL_RESERVED_C,
+  WS_CTRL_RES_1,
+  WS_CTRL_RES_2,
+  WS_CTRL_SIGNAL,
+  WS_CTRL_SLOTS,
+  WS_DATA_OFFSET,
+  WS_DEFAULT_BUFFER_BYTES,
+  WS_ERR_CLOSED,
+  WS_ERR_INVALID_ARG,
+  WS_ERR_NETWORK,
+  WS_ERR_OK,
+  WS_ERR_OTHER,
+  WS_ERR_TIMEOUT,
+  WS_ERR_TOO_LARGE,
+  WS_ERR_UNSUPPORTED,
+  WS_FRAME_BINARY,
+  WS_FRAME_TEXT,
+  WS_MIN_BUFFER_BYTES,
+  WS_SIGNAL_PENDING,
+  WS_SIGNAL_READY,
+  decodeOpenResponse,
+  decodeRecvResponse,
   decodeResponse,
+  decodeVoidResponse,
+  encodeOpenSuccess,
+  encodeRecvSuccess,
   encodeResponseSuccess,
+  encodeVoidSuccess,
   isHttpFetchRequestMessage,
-  writeErrorInto
-} from "./chunk-O4MOUNIT.js";
+  isWsRequestMessage,
+  writeErrorInto,
+  writeWsErrorInto
+} from "./chunk-LAT5ZY6A.js";
 import {
-  setHttpFetchImpl
-} from "./chunk-R3WOJU56.js";
+  setHttpFetchImpl,
+  setWebsocketConnectionCls
+} from "./chunk-BJCXT222.js";
 
 // src/http-node.ts
 import { parentPort, isMainThread } from "worker_threads";
@@ -215,6 +248,410 @@ function wake(sab) {
   Atomics.notify(ctrl, CTRL_SIGNAL, 1);
   void DATA_OFFSET;
 }
+
+// src/websocket-node.ts
+import { parentPort as parentPort2, isMainThread as isMainThread2 } from "worker_threads";
+function enableWebsocketForNodeWorker(options = {}) {
+  if (isMainThread2 || parentPort2 == null) {
+    throw new Error(
+      "wasmos:host/websocket: enableWebsocketForNodeWorker must be called from a Node worker thread; the main thread has no parentPort to proxy WebSocket calls through."
+    );
+  }
+  const port = parentPort2;
+  const bufferBytes = Math.max(
+    WS_MIN_BUFFER_BYTES,
+    options.bufferBytes ?? WS_DEFAULT_BUFFER_BYTES
+  );
+  const openTimeoutMs = options.openTimeoutMs ?? 3e4;
+  const cls = makeWebsocketNodeConnectionCls(port, bufferBytes, openTimeoutMs);
+  setWebsocketConnectionCls(cls);
+}
+function makeWebsocketNodeConnectionCls(port, bufferBytes, openTimeoutMs) {
+  const roundtrip = (msg, waitMs) => {
+    const sab = new SharedArrayBuffer(bufferBytes);
+    const ctrl = new Int32Array(sab, 0, WS_CTRL_SLOTS);
+    Atomics.store(ctrl, WS_CTRL_SIGNAL, WS_SIGNAL_PENDING);
+    port.postMessage({ ...msg, sab });
+    const outcome = waitMs === Infinity ? Atomics.wait(ctrl, WS_CTRL_SIGNAL, WS_SIGNAL_PENDING) : Atomics.wait(ctrl, WS_CTRL_SIGNAL, WS_SIGNAL_PENDING, waitMs);
+    if (outcome === "timed-out") {
+      throw new Error(
+        `wasmos:host/websocket: timed out waiting ${waitMs}ms for parent-side reply. Confirm runWebsocketNodeMainHandler(worker) was installed on the parent.`
+      );
+    }
+    return sab;
+  };
+  class WsConnectionNode {
+    constructor(connId) {
+      this.connId = connId;
+    }
+    connId;
+    static open(url, subprotocols, headers) {
+      const sab = roundtrip(
+        { __wasmosWs: "open", url, subprotocols, headers },
+        openTimeoutMs
+      );
+      const connId = decodeOpenResponse(sab);
+      return new WsConnectionNode(connId);
+    }
+    send(frame) {
+      const sab = roundtrip(
+        { __wasmosWs: "send", connId: this.connId, frame },
+        Infinity
+      );
+      decodeVoidResponse(sab);
+    }
+    recv() {
+      const sab = roundtrip(
+        { __wasmosWs: "recv", connId: this.connId },
+        Infinity
+      );
+      return decodeRecvResponse(sab);
+    }
+    close(code, reason) {
+      const sab = roundtrip(
+        { __wasmosWs: "close", connId: this.connId, code, reason },
+        openTimeoutMs
+      );
+      decodeVoidResponse(sab);
+    }
+  }
+  return WsConnectionNode;
+}
+function runWebsocketNodeMainHandler(worker, options = {}) {
+  const Ctor = options.WebSocket ?? globalThis.WebSocket;
+  if (typeof Ctor !== "function") {
+    throw new Error(
+      "wasmos:host/websocket: runWebsocketNodeMainHandler needs a WebSocket constructor. Node 22+ ships one on globalThis; on older Node pass options.WebSocket (e.g. from the `ws` npm package)."
+    );
+  }
+  const rejectOpen = options.rejectOpen;
+  const conns = /* @__PURE__ */ new Map();
+  let nextId = 1;
+  const handler = (msg) => {
+    if (!isWsRequestMessage(msg)) return;
+    switch (msg.__wasmosWs) {
+      case "open":
+        void serviceOpen(
+          msg.sab,
+          msg.url,
+          msg.subprotocols,
+          msg.headers,
+          Ctor,
+          rejectOpen,
+          conns,
+          () => nextId++
+        );
+        return;
+      case "send":
+        void serviceSend(msg.sab, msg.connId, msg.frame, conns);
+        return;
+      case "recv":
+        serviceRecv(msg.sab, msg.connId, conns);
+        return;
+      case "close":
+        serviceClose(msg.sab, msg.connId, msg.code, msg.reason, conns);
+        return;
+    }
+  };
+  worker.on("message", handler);
+  return () => {
+    worker.off("message", handler);
+    for (const st of conns.values()) {
+      try {
+        st.ws.close(1001, "handler teardown");
+      } catch {
+      }
+    }
+    conns.clear();
+  };
+}
+async function serviceOpen(sab, url, subprotocols, headers, Ctor, rejectOpen, conns, allocId) {
+  try {
+    if (rejectOpen) {
+      const why = rejectOpen(url);
+      if (why !== null && why !== void 0) {
+        writeWsErrorInto(
+          sab,
+          WS_ERR_INVALID_ARG,
+          `wasmos:host/websocket: invalid-argument: ${why}`
+        );
+        wake2(sab);
+        return;
+      }
+    }
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch (e) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_INVALID_ARG,
+        `wasmos:host/websocket: invalid-argument: ${errText2(e)}`
+      );
+      wake2(sab);
+      return;
+    }
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_INVALID_ARG,
+        `wasmos:host/websocket: invalid-argument: url must be ws: or wss:, got ${parsed.protocol}`
+      );
+      wake2(sab);
+      return;
+    }
+    let ctorOpts;
+    if (headers && headers.length > 0) {
+      const hMap = {};
+      const dec = new TextDecoder();
+      for (const [name, value] of headers) {
+        hMap[name] = dec.decode(value);
+      }
+      ctorOpts = { headers: hMap };
+    }
+    let ws;
+    try {
+      ws = new Ctor(
+        url,
+        subprotocols && subprotocols.length > 0 ? [...subprotocols] : void 0,
+        ctorOpts
+      );
+    } catch (e) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_INVALID_ARG,
+        `wasmos:host/websocket: invalid-argument: ${errText2(e)}`
+      );
+      wake2(sab);
+      return;
+    }
+    try {
+      ws.binaryType = "arraybuffer";
+    } catch {
+    }
+    const opened = new Promise((res) => {
+      const onOpen = () => {
+        ws.removeEventListener("open", onOpen);
+        ws.removeEventListener("error", onError);
+        res(null);
+      };
+      const onError = (ev) => {
+        ws.removeEventListener("open", onOpen);
+        ws.removeEventListener("error", onError);
+        res(new Error(extractErrorText(ev, "connect")));
+      };
+      ws.addEventListener("open", onOpen);
+      ws.addEventListener("error", onError);
+    });
+    const err = await opened;
+    if (err) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_NETWORK,
+        `wasmos:host/websocket: network error: ${err.message}`
+      );
+      wake2(sab);
+      return;
+    }
+    const id = allocId();
+    const state = {
+      id,
+      ws,
+      frameQueue: [],
+      pendingRecv: null,
+      terminalError: null
+    };
+    conns.set(id, state);
+    ws.addEventListener("message", (ev) => {
+      const frame = messageEventToFrame(ev);
+      if (state.pendingRecv) {
+        const target = state.pendingRecv;
+        state.pendingRecv = null;
+        encodeRecvSuccess(target, frame);
+        wake2(target);
+      } else {
+        state.frameQueue.push(frame);
+      }
+    });
+    const terminate = (code, msg) => {
+      if (state.terminalError) return;
+      state.terminalError = { code, message: msg };
+      if (state.pendingRecv) {
+        const target = state.pendingRecv;
+        state.pendingRecv = null;
+        writeWsErrorInto(target, code, msg);
+        wake2(target);
+      }
+    };
+    ws.addEventListener("close", (ev) => {
+      const { code: closeCode, reason } = extractCloseInfo(ev);
+      const isClean = closeCode === 1e3 || closeCode === 1005 || closeCode === 0;
+      terminate(
+        isClean ? WS_ERR_CLOSED : WS_ERR_NETWORK,
+        `wasmos:host/websocket: connection closed (code=${closeCode}${reason ? `, reason=${JSON.stringify(reason)}` : ""})`
+      );
+    });
+    ws.addEventListener("error", (ev) => {
+      terminate(
+        WS_ERR_NETWORK,
+        `wasmos:host/websocket: network error: ${extractErrorText(ev, "transport")}`
+      );
+    });
+    encodeOpenSuccess(sab, id);
+    wake2(sab);
+  } catch (e) {
+    writeWsErrorInto(sab, WS_ERR_OTHER, `wasmos:host/websocket: ${errText2(e)}`);
+    wake2(sab);
+  }
+}
+async function serviceSend(sab, connId, frame, conns) {
+  try {
+    const st = conns.get(connId);
+    if (!st) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_INVALID_ARG,
+        `wasmos:host/websocket: invalid-argument: no connection with id ${connId}`
+      );
+      wake2(sab);
+      return;
+    }
+    if (st.terminalError) {
+      writeWsErrorInto(sab, st.terminalError.code, st.terminalError.message);
+      wake2(sab);
+      return;
+    }
+    try {
+      if (frame.tag === "text") {
+        st.ws.send(frame.val);
+      } else {
+        st.ws.send(frame.val);
+      }
+      encodeVoidSuccess(sab);
+    } catch (e) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_NETWORK,
+        `wasmos:host/websocket: network error on send: ${errText2(e)}`
+      );
+    }
+    wake2(sab);
+  } catch (e) {
+    writeWsErrorInto(sab, WS_ERR_OTHER, `wasmos:host/websocket: ${errText2(e)}`);
+    wake2(sab);
+  }
+}
+function serviceRecv(sab, connId, conns) {
+  const st = conns.get(connId);
+  if (!st) {
+    writeWsErrorInto(
+      sab,
+      WS_ERR_INVALID_ARG,
+      `wasmos:host/websocket: invalid-argument: no connection with id ${connId}`
+    );
+    wake2(sab);
+    return;
+  }
+  if (st.frameQueue.length > 0) {
+    const frame = st.frameQueue.shift();
+    encodeRecvSuccess(sab, frame);
+    wake2(sab);
+    return;
+  }
+  if (st.terminalError) {
+    writeWsErrorInto(sab, st.terminalError.code, st.terminalError.message);
+    wake2(sab);
+    return;
+  }
+  if (st.pendingRecv) {
+    writeWsErrorInto(
+      sab,
+      WS_ERR_OTHER,
+      `wasmos:host/websocket: concurrent recv on connection ${connId} (should be impossible)`
+    );
+    wake2(sab);
+    return;
+  }
+  st.pendingRecv = sab;
+}
+function serviceClose(sab, connId, code, reason, conns) {
+  try {
+    const st = conns.get(connId);
+    if (!st) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_INVALID_ARG,
+        `wasmos:host/websocket: invalid-argument: no connection with id ${connId}`
+      );
+      wake2(sab);
+      return;
+    }
+    try {
+      st.ws.close(code, reason);
+      encodeVoidSuccess(sab);
+    } catch (e) {
+      writeWsErrorInto(
+        sab,
+        WS_ERR_NETWORK,
+        `wasmos:host/websocket: network error on close: ${errText2(e)}`
+      );
+    }
+    wake2(sab);
+  } catch (e) {
+    writeWsErrorInto(sab, WS_ERR_OTHER, `wasmos:host/websocket: ${errText2(e)}`);
+    wake2(sab);
+    void WS_ERR_TIMEOUT;
+  }
+}
+function messageEventToFrame(ev) {
+  const data = typeof ev === "object" && ev !== null && "data" in ev ? ev.data : ev;
+  if (typeof data === "string") {
+    return { tag: "text", val: data };
+  }
+  if (data instanceof Uint8Array) {
+    const copy = new Uint8Array(data.length);
+    copy.set(data);
+    return { tag: "binary", val: copy };
+  }
+  if (data instanceof ArrayBuffer) {
+    return { tag: "binary", val: new Uint8Array(data) };
+  }
+  return {
+    tag: "binary",
+    val: new TextEncoder().encode(
+      `wasmos:host/websocket: unsupported message data shape (${typeof data})`
+    )
+  };
+}
+function extractCloseInfo(ev) {
+  if (typeof ev === "object" && ev !== null) {
+    const code = ev.code;
+    const reason = ev.reason;
+    return {
+      code: typeof code === "number" ? code : 1006,
+      reason: typeof reason === "string" ? reason : ""
+    };
+  }
+  return { code: 1006, reason: "" };
+}
+function extractErrorText(ev, fallback) {
+  if (ev instanceof Error) return ev.message;
+  if (typeof ev === "object" && ev !== null) {
+    const e = ev;
+    if (e.error instanceof Error) return e.error.message;
+    if (typeof e.message === "string") return e.message;
+  }
+  return fallback;
+}
+function errText2(e) {
+  if (e instanceof Error) return e.message;
+  return String(e);
+}
+function wake2(sab) {
+  const ctrl = new Int32Array(sab, 0, WS_CTRL_SLOTS);
+  Atomics.store(ctrl, WS_CTRL_SIGNAL, WS_SIGNAL_READY);
+  Atomics.notify(ctrl, WS_CTRL_SIGNAL, 1);
+}
 export {
   CTRL_BODY_LEN,
   CTRL_ERR_CODE,
@@ -237,11 +674,45 @@ export {
   MIN_BUFFER_BYTES,
   SIGNAL_PENDING,
   SIGNAL_READY,
+  WS_CTRL_ERR_CODE,
+  WS_CTRL_ERR_MSG_LEN,
+  WS_CTRL_RESERVED_A,
+  WS_CTRL_RESERVED_B,
+  WS_CTRL_RESERVED_C,
+  WS_CTRL_RES_1,
+  WS_CTRL_RES_2,
+  WS_CTRL_SIGNAL,
+  WS_CTRL_SLOTS,
+  WS_DATA_OFFSET,
+  WS_DEFAULT_BUFFER_BYTES,
+  WS_ERR_CLOSED,
+  WS_ERR_INVALID_ARG,
+  WS_ERR_NETWORK,
+  WS_ERR_OK,
+  WS_ERR_OTHER,
+  WS_ERR_TIMEOUT,
+  WS_ERR_TOO_LARGE,
+  WS_ERR_UNSUPPORTED,
+  WS_FRAME_BINARY,
+  WS_FRAME_TEXT,
+  WS_MIN_BUFFER_BYTES,
+  WS_SIGNAL_PENDING,
+  WS_SIGNAL_READY,
+  decodeOpenResponse,
+  decodeRecvResponse,
   decodeResponse,
+  decodeVoidResponse,
   enableHttpForNodeWorker,
+  enableWebsocketForNodeWorker,
+  encodeOpenSuccess,
+  encodeRecvSuccess,
   encodeResponseSuccess,
+  encodeVoidSuccess,
   isHttpFetchRequestMessage,
+  isWsRequestMessage,
   runHttpNodeMainHandler,
-  writeErrorInto
+  runWebsocketNodeMainHandler,
+  writeErrorInto,
+  writeWsErrorInto
 };
 //# sourceMappingURL=node.js.map

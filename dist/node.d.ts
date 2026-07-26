@@ -1,6 +1,8 @@
 import { Worker } from 'node:worker_threads';
 import { W as WasmosHostHttpRequest } from './http-types-B3ypCV_8.js';
 export { a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
+import { W as WebsocketCtor } from './websocket-protocol-BHmCup1h.js';
+export { a as WS_CTRL_ERR_CODE, b as WS_CTRL_ERR_MSG_LEN, c as WS_CTRL_RESERVED_A, d as WS_CTRL_RESERVED_B, e as WS_CTRL_RESERVED_C, f as WS_CTRL_RES_1, g as WS_CTRL_RES_2, h as WS_CTRL_SIGNAL, i as WS_CTRL_SLOTS, j as WS_DATA_OFFSET, k as WS_DEFAULT_BUFFER_BYTES, l as WS_ERR_CLOSED, m as WS_ERR_INVALID_ARG, n as WS_ERR_NETWORK, o as WS_ERR_OK, p as WS_ERR_OTHER, q as WS_ERR_TIMEOUT, r as WS_ERR_TOO_LARGE, s as WS_ERR_UNSUPPORTED, t as WS_FRAME_BINARY, u as WS_FRAME_TEXT, v as WS_MIN_BUFFER_BYTES, w as WS_SIGNAL_PENDING, x as WS_SIGNAL_READY, y as WebsocketInstance, z as WsCloseRequestMessage, A as WsConnectionCls, B as WsConnectionInstance, C as WsFrame, D as WsOpenRequestMessage, E as WsRecvRequestMessage, F as WsRequestMessage, G as WsSendRequestMessage, H as decodeOpenResponse, I as decodeRecvResponse, J as decodeVoidResponse, K as encodeOpenSuccess, L as encodeRecvSuccess, M as encodeVoidSuccess, N as isWsRequestMessage, O as writeWsErrorInto } from './websocket-protocol-BHmCup1h.js';
 export { C as CTRL_BODY_LEN, a as CTRL_ERR_CODE, b as CTRL_ERR_MSG_LEN, c as CTRL_HEADERS_LEN, d as CTRL_NUM_HEADERS, e as CTRL_RESERVED, f as CTRL_SIGNAL, g as CTRL_SLOTS, h as CTRL_STATUS, D as DATA_OFFSET, i as DEFAULT_BUFFER_BYTES, E as ERR_INVALID_ARG, j as ERR_NETWORK, k as ERR_OK, l as ERR_OTHER, m as ERR_TIMEOUT, n as ERR_TOO_LARGE, o as ERR_UNSUPPORTED, H as HttpFetchRequestMessage, M as MIN_BUFFER_BYTES, S as SIGNAL_PENDING, p as SIGNAL_READY, q as decodeResponse, r as encodeResponseSuccess, s as isHttpFetchRequestMessage, w as writeErrorInto } from './http-protocol-ByuMRH1_.js';
 
 /**
@@ -118,4 +120,117 @@ interface HttpNodeHandlerOptions {
  */
 declare function runHttpNodeMainHandler(worker: Worker, options?: HttpNodeHandlerOptions): () => void;
 
-export { type HttpNodeClientOptions, type HttpNodeHandlerOptions, WasmosHostHttpRequest, enableHttpForNodeWorker, runHttpNodeMainHandler };
+/**
+ * Node worker-threads transport for `wasmos:host/websocket`.
+ *
+ * Sibling to `http-node.ts`. Implements the SAB proxy pattern
+ * described in `websocket-protocol.ts` on Node: the wasm side runs
+ * in a `worker_threads.Worker` (thread A); the parent process
+ * (thread B) owns the real `WebSocket` instance and shuttles frames
+ * back to A via one SAB per wasm-side call.
+ *
+ * ## Contract
+ *
+ * Two setup calls, one on each thread:
+ *
+ *   // Parent (main thread), once per worker:
+ *   import { runWebsocketNodeMainHandler } from '@tegmentum/wasmos-host-js/node'
+ *   const worker = new Worker(scriptPath)
+ *   const stop = runWebsocketNodeMainHandler(worker)
+ *
+ *   // Wasm worker, before instantiating the composed component:
+ *   import { enableWebsocketForNodeWorker } from '@tegmentum/wasmos-host-js/node'
+ *   enableWebsocketForNodeWorker()
+ *   const imports = { ...makeHostJsImports(), ... }
+ *
+ * The client-side connection class exposed to jco is `WsConnection`
+ * (see `host-js.ts`). Its static `open` performs a synchronous
+ * open handshake by allocating a SAB, posting an `open` envelope to
+ * the parent, and `Atomics.wait`-ing for the parent's reply carrying
+ * the assigned connection id. Subsequent `send` / `recv` / `close`
+ * calls on the returned instance use the same SAB pattern keyed by
+ * that connection id.
+ *
+ * ## The bidirectional-buffer challenge
+ *
+ * `WebSocket` is push-driven on the network side but the wasm side
+ * pulls one frame at a time via `recv`. The parent maintains a
+ * per-connection frame queue and a per-connection pending-recv slot:
+ *   - On 'message' from the WebSocket: if a recv SAB is waiting,
+ *     satisfy it directly; otherwise enqueue the frame.
+ *   - On the next `recv` envelope: if the queue is non-empty, dequeue
+ *     and satisfy; otherwise register the SAB as the pending recv.
+ *   - On 'close' / 'error': satisfy any pending recv with the
+ *     terminal error, drain future recvs from a cached error state.
+ *
+ * Because the wasm worker is single-threaded and its per-op
+ * `Atomics.wait` is blocking, there's at most one pending recv per
+ * connection at any given time.
+ *
+ * ## Not covered (yet)
+ *
+ *  - Streaming frames. WIT `frame` is a whole text/binary payload
+ *    today; matches ADR-0007 §Consequences ("frame-buffered MVP").
+ *  - Server-side (accepting upgrades). This client-only capability
+ *    matches the ADR.
+ *  - Cloudflare Workers. No SharedArrayBuffer and no nested workers;
+ *    stays on the JSPI transport (see `./jspi`).
+ */
+
+interface WebsocketNodeClientOptions {
+    /**
+     * SAB size in bytes. Each wasm-side call allocates one. Default
+     * 4 MiB — matches the HTTP transport. Recv frames larger than this
+     * trip WS_ERR_TOO_LARGE.
+     */
+    readonly bufferBytes?: number;
+    /**
+     * Extra millis added to the caller's timeout when computing the
+     * SAB `Atomics.wait` deadline. Guards against a hung parent.
+     * Default 5000. Applied to open (bounded by handshake budget); for
+     * send / recv / close there's no caller-supplied timeout in the
+     * v1 WIT, so we wait forever (Infinity) with the intent that a
+     * misbehaving parent throws the whole worker away.
+     */
+    readonly waitSlackMs?: number;
+    /**
+     * Open-handshake budget in millis. WebSocket has no
+     * caller-supplied timeout in the Layer-1 WIT (open blocks); this
+     * knob caps how long `Atomics.wait` will block for the assign-id
+     * reply so a broken parent doesn't strand the worker forever.
+     * Default 30_000. Set to Infinity to disable.
+     */
+    readonly openTimeoutMs?: number;
+}
+/**
+ * Enable synchronous `wasmos:host/websocket` on this Node worker.
+ * Replaces the built-in "unsupported" stub Connection class with one
+ * that speaks the SAB protocol to the parent. Idempotent — a second
+ * call rebuilds the class with the new options and rewires it.
+ */
+declare function enableWebsocketForNodeWorker(options?: WebsocketNodeClientOptions): void;
+interface WebsocketNodeHandlerOptions {
+    /**
+     * WebSocket constructor. Defaults to `globalThis.WebSocket` — Node
+     * 22+ ships one on globalThis (undici-backed). Tests inject the
+     * `ws` package directly. Callers on older Node MUST pass a
+     * constructor here (typically `import WebSocket from 'ws'`).
+     */
+    readonly WebSocket?: WebsocketCtor;
+    /**
+     * Additional per-open URL/scheme guard. Return `null` to allow;
+     * return a string reason to reject as `error-category::invalid-argument`.
+     * Same shape as HTTP's `rejectRequest`.
+     */
+    readonly rejectOpen?: (url: string) => string | null;
+}
+/**
+ * Install a `'message'` listener on `worker` that services WebSocket
+ * envelopes posted by the wasm side. Non-WebSocket messages are
+ * ignored (so this can share the port with HTTP / test-orchestration
+ * traffic). Returns an unsubscribe function that also closes any
+ * connections still open at teardown time.
+ */
+declare function runWebsocketNodeMainHandler(worker: Worker, options?: WebsocketNodeHandlerOptions): () => void;
+
+export { type HttpNodeClientOptions, type HttpNodeHandlerOptions, WasmosHostHttpRequest, WebsocketCtor, type WebsocketNodeClientOptions, type WebsocketNodeHandlerOptions, enableHttpForNodeWorker, enableWebsocketForNodeWorker, runHttpNodeMainHandler, runWebsocketNodeMainHandler };

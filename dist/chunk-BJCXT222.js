@@ -364,6 +364,7 @@ function makeHostJsImports(options = {}) {
     },
     "wasmos:host/timers": makeTimersImports(),
     "wasmos:host/http": makeHttpImports(options),
+    "wasmos:host/websocket": makeWebsocketImports(options),
     ...makeWorkersStubImports()
   };
 }
@@ -479,6 +480,106 @@ async function defaultJspiFetch(req) {
     if (timeoutHandle !== void 0) clearTimeout(timeoutHandle);
   }
 }
+var UnsupportedWebsocketConnection = class {
+  static open(_url) {
+    throw new Error(
+      "wasmos:host/websocket: sync WebSocket unsupported here \u2014 the wasm\u2192JS boundary is sync but `WebSocket` is async, so bridging requires a SharedArrayBuffer + worker-proxy pipeline. On Node, opt into the real impl from a worker via `enableWebsocketForNodeWorker()` in `@tegmentum/wasmos-host-js/node` (and install `runWebsocketNodeMainHandler(worker)` on the parent). In cross-origin-isolated browsers, opt in via `enableWebsocketForBrowserWorker()` / `runWebsocketBrowserWorker()` in `@tegmentum/wasmos-host-js/browser`. On Cloudflare Workers or any JSPI-capable runtime, use `enableWebsocketForJspi()` in `@tegmentum/wasmos-host-js/jspi`."
+    );
+  }
+};
+var _websocketConnectionCls = UnsupportedWebsocketConnection;
+function setWebsocketConnectionCls(cls) {
+  _websocketConnectionCls = cls ?? UnsupportedWebsocketConnection;
+}
+function makeWebsocketImports(options = {}) {
+  const jspiWs = options.jspiWebsocket;
+  if (jspiWs) {
+    const open = typeof jspiWs === "function" ? jspiWs : defaultJspiWebsocketOpen;
+    return { open, "connection.open": open };
+  }
+  return {
+    get Connection() {
+      return _websocketConnectionCls;
+    },
+    // Also expose an `open` alias — some wit-bindgen shapes emit the
+    // static as a top-level function rather than a class member.
+    open: (url, subprotocols, headers) => _websocketConnectionCls.open(url, subprotocols, headers)
+  };
+}
+async function defaultJspiWebsocketOpen(url, subprotocols) {
+  const Ctor = globalThis.WebSocket;
+  if (typeof Ctor !== "function") {
+    throw new Error(
+      "wasmos:host/websocket: JSPI default open requires globalThis.WebSocket; pass options.WebSocket to `enableWebsocketForJspi()` if the runtime lacks one."
+    );
+  }
+  const ws = new Ctor(
+    url,
+    subprotocols && subprotocols.length > 0 ? [...subprotocols] : void 0
+  );
+  try {
+    ws.binaryType = "arraybuffer";
+  } catch {
+  }
+  await new Promise((res, rej) => {
+    const onOpen = () => {
+      ws.removeEventListener("open", onOpen);
+      ws.removeEventListener("error", onError);
+      res();
+    };
+    const onError = (ev) => {
+      ws.removeEventListener("open", onOpen);
+      ws.removeEventListener("error", onError);
+      rej(
+        new Error(
+          `wasmos:host/websocket: network error: ${ev instanceof Error ? ev.message : String(ev)}`
+        )
+      );
+    };
+    ws.addEventListener("open", onOpen);
+    ws.addEventListener("error", onError);
+  });
+  return {
+    send: async (frame) => {
+      ws.send(frame.val);
+    },
+    recv: () => new Promise((res, rej) => {
+      const onMsg = (ev) => {
+        const data = typeof ev === "object" && ev !== null && "data" in ev ? ev.data : ev;
+        ws.removeEventListener("message", onMsg);
+        ws.removeEventListener("close", onClose);
+        ws.removeEventListener("error", onErr);
+        if (typeof data === "string") res({ tag: "text", val: data });
+        else if (data instanceof Uint8Array) res({ tag: "binary", val: data });
+        else if (data instanceof ArrayBuffer)
+          res({ tag: "binary", val: new Uint8Array(data) });
+        else rej(new Error("wasmos:host/websocket: unsupported message shape"));
+      };
+      const onClose = () => {
+        ws.removeEventListener("message", onMsg);
+        ws.removeEventListener("close", onClose);
+        ws.removeEventListener("error", onErr);
+        rej(new Error("wasmos:host/websocket: connection closed"));
+      };
+      const onErr = (ev) => {
+        ws.removeEventListener("message", onMsg);
+        ws.removeEventListener("close", onClose);
+        ws.removeEventListener("error", onErr);
+        rej(
+          new Error(
+            `wasmos:host/websocket: network error: ${ev instanceof Error ? ev.message : String(ev)}`
+          )
+        );
+      };
+      ws.addEventListener("message", onMsg);
+      ws.addEventListener("close", onClose);
+      ws.addEventListener("error", onErr);
+    }),
+    close: async (code, reason) => {
+      ws.close(code, reason);
+    }
+  };
+}
 
 export {
   ACCEPTED_CAPS,
@@ -498,6 +599,8 @@ export {
   makeHostJsImports,
   makeTimersImports,
   setHttpFetchImpl,
-  makeHttpImports
+  makeHttpImports,
+  setWebsocketConnectionCls,
+  makeWebsocketImports
 };
-//# sourceMappingURL=chunk-R3WOJU56.js.map
+//# sourceMappingURL=chunk-BJCXT222.js.map

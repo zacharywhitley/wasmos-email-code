@@ -161,7 +161,8 @@ consumers only pay for what they use.
 | **Node SAB** | `./node` | wit-js-bindgen `consumer` bindings (sync import shape — matches the default emission) | Wasm runs in a `node:worker_threads.Worker`; parent installs `runHttpNodeMainHandler` |
 | **Browser SAB** | `./browser` | wit-js-bindgen `consumer` bindings (sync import shape) | Cross-origin isolation (COOP: `same-origin` + COEP: `require-corp`); wasm in dedicated Worker; second Worker runs `runHttpBrowserFetchWorker` |
 
-Transport selection guide by target environment:
+Transport selection guide by target environment (identical for
+`wasmos:host/websocket` — see the sibling section below):
 
 | Environment | Recommended | Fallback | Notes |
 |---|---|---|---|
@@ -305,6 +306,68 @@ See `wasmos/docs/http-on-cf-workers.md` for the full end-to-end
 recipe (upstream state, workerd version pins, failure modes). Prior
 guidance to stay on the "unsupported" stub on Workers is superseded
 by this transport.
+
+### `wasmos:host/websocket` — transport options
+
+Same three-transport shape as `wasmos:host/http`. The wasm→JS boundary
+is sync but every real `WebSocket` on JS is push-driven and async,
+so the same JSPI + SAB pattern applies. The extra wrinkle vs HTTP is
+that WebSocket is bidirectional and long-lived — the async-side
+driver keeps a per-connection frame queue so peer frames that arrive
+before the wasm calls `recv` are buffered rather than dropped.
+
+Every transport is opted-in per-runtime via the same subpaths as HTTP:
+
+| Transport | Enable | Handler | Notes |
+|---|---|---|---|
+| **Node SAB** | `enableWebsocketForNodeWorker` on `@tegmentum/wasmos-host-js/node` | `runWebsocketNodeMainHandler(worker)` | Requires wasm-side in `worker_threads.Worker`; parent owns the `WebSocket`. Falls through to `globalThis.WebSocket` on Node 22+; older Node passes `options.WebSocket = require('ws')`. |
+| **Browser SAB** | `enableWebsocketForBrowserWorker` on `@tegmentum/wasmos-host-js/browser` | `runWebsocketBrowserWorker({ port })` in a second dedicated Worker | COOP/COEP required, same as HTTP browser transport. |
+| **JSPI** | `enableWebsocketForJspi` on `@tegmentum/wasmos-host-js/jspi` | (none — single-thread stack switch) | Recommended on Cloudflare Workers, Node 22+, and JSPI-enabled browsers. Async `open`/`send`/`recv`/`close` returning Promises the caller wraps in `WebAssembly.Suspending`. |
+
+Frame-buffered v1 per [ADR-0007][adr-0007]: `frame` is a whole
+text-or-binary payload; there's no streaming variant yet. Server-side
+(accepting incoming upgrades) is a non-goal — this is a client-only
+capability.
+
+[adr-0007]: https://github.com/tegmentum/wasmos/blob/main/docs/adr/0007-websocket-capability.md
+
+**Node SAB usage:**
+
+```ts
+// Parent thread:
+import { runWebsocketNodeMainHandler } from '@tegmentum/wasmos-host-js/node'
+const worker = new Worker('./wasm-worker.mjs')
+const stop = runWebsocketNodeMainHandler(worker)  // uses globalThis.WebSocket
+
+// Wasm worker (worker_threads):
+import { enableWebsocketForNodeWorker } from '@tegmentum/wasmos-host-js/node'
+enableWebsocketForNodeWorker()
+const { Connection } = makeHostJsImports()['wasmos:host/websocket']
+const conn = Connection.open('wss://example.com/chat')
+conn.send({ tag: 'text', val: 'hello' })
+const reply = conn.recv()  // blocks until a frame arrives
+conn.close(1000, 'goodbye')
+```
+
+**JSPI usage** — recommended on Cloudflare Workers:
+
+```ts
+import { enableWebsocketForJspi } from '@tegmentum/wasmos-host-js/jspi'
+const bundle = enableWebsocketForJspi()
+// bundle['wasmos:host/websocket'].open is an async function
+// callers wrap in `new WebAssembly.Suspending(...)` before feeding
+// into the imports bag their wit-js-bindgen consumer bindings expect.
+```
+
+**Bidirectional-buffer note.** WebSocket is push-driven — the peer
+can send frames at any time — but the wasm side pulls one at a time.
+All three transports maintain a per-connection frame queue in the
+async-side driver: buffered frames satisfy the next `recv` immediately;
+`recv` posted with an empty queue parks (SAB `Atomics.wait` for SAB
+transports; unresolved Promise for JSPI) until the next 'message' or
+terminal close/error event arrives. Under JSPI that unresolved Promise
+keeps a wasm stack parked on the JS heap — long-lived idle sockets
+are cheaper on hibernation-aware transports than pure JSPI.
 
 ### Cap gating
 

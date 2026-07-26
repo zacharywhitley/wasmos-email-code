@@ -1,5 +1,7 @@
 import { W as WasmosHostHttpRequest } from './http-types-B3ypCV_8.js';
 export { a as WasmosHostHttpResponse } from './http-types-B3ypCV_8.js';
+import { W as WebsocketCtor } from './websocket-protocol-BHmCup1h.js';
+export { a as WS_CTRL_ERR_CODE, b as WS_CTRL_ERR_MSG_LEN, c as WS_CTRL_RESERVED_A, d as WS_CTRL_RESERVED_B, e as WS_CTRL_RESERVED_C, f as WS_CTRL_RES_1, g as WS_CTRL_RES_2, h as WS_CTRL_SIGNAL, i as WS_CTRL_SLOTS, j as WS_DATA_OFFSET, k as WS_DEFAULT_BUFFER_BYTES, l as WS_ERR_CLOSED, m as WS_ERR_INVALID_ARG, n as WS_ERR_NETWORK, o as WS_ERR_OK, p as WS_ERR_OTHER, q as WS_ERR_TIMEOUT, r as WS_ERR_TOO_LARGE, s as WS_ERR_UNSUPPORTED, t as WS_FRAME_BINARY, u as WS_FRAME_TEXT, v as WS_MIN_BUFFER_BYTES, w as WS_SIGNAL_PENDING, x as WS_SIGNAL_READY, y as WebsocketInstance, z as WsCloseRequestMessage, A as WsConnectionCls, B as WsConnectionInstance, C as WsFrame, D as WsOpenRequestMessage, E as WsRecvRequestMessage, F as WsRequestMessage, G as WsSendRequestMessage, H as decodeOpenResponse, I as decodeRecvResponse, J as decodeVoidResponse, K as encodeOpenSuccess, L as encodeRecvSuccess, M as encodeVoidSuccess, N as isWsRequestMessage, O as writeWsErrorInto } from './websocket-protocol-BHmCup1h.js';
 export { C as CTRL_BODY_LEN, a as CTRL_ERR_CODE, b as CTRL_ERR_MSG_LEN, c as CTRL_HEADERS_LEN, d as CTRL_NUM_HEADERS, e as CTRL_RESERVED, f as CTRL_SIGNAL, g as CTRL_SLOTS, h as CTRL_STATUS, D as DATA_OFFSET, i as DEFAULT_BUFFER_BYTES, E as ERR_INVALID_ARG, j as ERR_NETWORK, k as ERR_OK, l as ERR_OTHER, m as ERR_TIMEOUT, n as ERR_TOO_LARGE, o as ERR_UNSUPPORTED, H as HttpFetchRequestMessage, M as MIN_BUFFER_BYTES, S as SIGNAL_PENDING, p as SIGNAL_READY, q as decodeResponse, r as encodeResponseSuccess, s as isHttpFetchRequestMessage, w as writeErrorInto } from './http-protocol-ByuMRH1_.js';
 
 /**
@@ -164,4 +166,90 @@ interface HttpBrowserFetchWorkerOptions {
  */
 declare function runHttpBrowserFetchWorker(options?: HttpBrowserFetchWorkerOptions): () => void;
 
-export { type HttpBrowserClientOptions, type HttpBrowserFetchWorkerOptions, WasmosHostHttpRequest, enableHttpForBrowserWorker, runHttpBrowserFetchWorker };
+/**
+ * Browser Web-Worker transport for `wasmos:host/websocket`.
+ *
+ * Sibling to `http-browser.ts`. Implements the SAB proxy pattern
+ * described in `websocket-protocol.ts` on browsers: the wasm side
+ * runs in a dedicated Web Worker (Worker A); a second dedicated Web
+ * Worker (Worker B) owns real `WebSocket` instances and shuttles
+ * frames back to A via one SAB per wasm-side call.
+ *
+ * ## Hard prerequisite: cross-origin isolation
+ *
+ * SharedArrayBuffer is only constructable on pages served with
+ * COOP: same-origin + COEP: require-corp. See the http-browser
+ * module docs for the full failure-mode discussion; the WebSocket
+ * transport shares the same prerequisites.
+ *
+ * ## Contract
+ *
+ * Three setup calls — one on the main page, one on each worker.
+ * Structurally identical to the HTTP transport; only the discriminator
+ * changes:
+ *
+ *   // Main page (cross-origin isolated), once:
+ *   const wasm = new Worker('./wasm-worker.js',  { type: 'module' })
+ *   const wsW  = new Worker('./ws-worker.js',    { type: 'module' })
+ *   const chan = new MessageChannel()
+ *   wasm.postMessage({ __wasmosWs: 'init', port: chan.port1 }, [chan.port1])
+ *   wsW.postMessage( { __wasmosWs: 'init', port: chan.port2 }, [chan.port2])
+ *
+ *   // Worker A (wasm worker):
+ *   import { enableWebsocketForBrowserWorker } from '@tegmentum/wasmos-host-js/browser'
+ *   self.addEventListener('message', (ev) => {
+ *     if (ev.data?.__wasmosWs === 'init') {
+ *       enableWebsocketForBrowserWorker({ port: ev.data.port })
+ *     }
+ *   })
+ *
+ *   // Worker B (websocket worker):
+ *   import { runWebsocketBrowserWorker } from '@tegmentum/wasmos-host-js/browser'
+ *   self.addEventListener('message', (ev) => {
+ *     if (ev.data?.__wasmosWs === 'init') {
+ *       runWebsocketBrowserWorker({ port: ev.data.port })
+ *     }
+ *   })
+ *
+ * `runWebsocketBrowserWorker` also accepts no arguments; in that
+ * shape it listens on `self` directly (useful when Worker A owns
+ * Worker B as a nested worker).
+ *
+ * ## The bidirectional-buffer challenge
+ *
+ * Identical shape to the Node backend — see `websocket-node.ts` for
+ * the full discussion. Per-connection frame queue + pending-recv
+ * slot; wasm-side is single-threaded so at most one pending recv
+ * per connection.
+ *
+ * ## Not covered
+ *
+ *  - Main-thread wasm. `Atomics.wait` is spec-forbidden on the
+ *    browser main thread. Wasm MUST live in a Worker.
+ *  - Streaming frames. WIT `frame` is a whole payload today
+ *    (ADR-0007 §Consequences).
+ *  - Cloudflare Workers. Use the JSPI transport (`./jspi`).
+ */
+
+interface WebsocketBrowserClientOptions {
+    /** Where to postMessage WebSocket ops. See http-browser for shape. */
+    readonly port: MessagePort | Worker;
+    /** SAB size in bytes. Default 4 MiB. */
+    readonly bufferBytes?: number;
+    /** Open handshake wait cap in millis. Default 30_000. */
+    readonly openTimeoutMs?: number;
+}
+declare function enableWebsocketForBrowserWorker(options: WebsocketBrowserClientOptions): void;
+interface WebsocketBrowserWorkerOptions {
+    readonly port?: MessagePort;
+    /**
+     * WebSocket constructor. Defaults to `globalThis.WebSocket` — in
+     * browsers that's the DOM WebSocket. Tests inject an alternative.
+     */
+    readonly WebSocket?: WebsocketCtor;
+    /** Same shape as the Node transport's rejectOpen. */
+    readonly rejectOpen?: (url: string) => string | null;
+}
+declare function runWebsocketBrowserWorker(options?: WebsocketBrowserWorkerOptions): () => void;
+
+export { type HttpBrowserClientOptions, type HttpBrowserFetchWorkerOptions, WasmosHostHttpRequest, type WebsocketBrowserClientOptions, type WebsocketBrowserWorkerOptions, WebsocketCtor, enableHttpForBrowserWorker, enableWebsocketForBrowserWorker, runHttpBrowserFetchWorker, runWebsocketBrowserWorker };

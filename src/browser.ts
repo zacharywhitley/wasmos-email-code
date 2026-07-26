@@ -34,7 +34,15 @@ export {
   type HttpBrowserFetchWorkerOptions,
 } from './http-browser.js'
 
+export {
+  enableWebsocketForBrowserWorker,
+  runWebsocketBrowserWorker,
+  type WebsocketBrowserClientOptions,
+  type WebsocketBrowserWorkerOptions,
+} from './websocket-browser.js'
+
 // Re-export the runtime-agnostic protocol so tests and adventurous
 // embedders can build their own transport against the same wire
 // format.
 export * from './http-protocol.js'
+export * from './websocket-protocol.js'

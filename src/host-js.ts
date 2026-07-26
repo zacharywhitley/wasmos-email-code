@@ -394,6 +394,7 @@ export function makeHostJsImports(
     },
     'wasmos:host/timers': makeTimersImports(),
     'wasmos:host/http': makeHttpImports(options),
+    'wasmos:host/websocket': makeWebsocketImports(options),
     ...makeWorkersStubImports(),
   }
 }
@@ -638,6 +639,23 @@ export interface MakeHostJsImportsOptions {
   readonly jspi?:
     | boolean
     | ((req: WasmosHostHttpRequest) => Promise<WasmosHostHttpResponse>)
+  /**
+   * `jspiWebsocket` — analogue of `jspi` for the WebSocket surface.
+   * When set, plug an async `open` function directly into
+   * `wasmos:host/websocket` (the caller wraps it with
+   * `WebAssembly.Suspending`). The SAB-based `_websocketConnectionCls`
+   * slot is bypassed. Setting `true` alone plugs in a minimal default
+   * that wraps `globalThis.WebSocket`; consumers wanting custom
+   * WebSocket ctor / rejectOpen / knobs should use
+   * `enableWebsocketForJspi(opts)` from `@tegmentum/wasmos-host-js/jspi`.
+   */
+  readonly jspiWebsocket?:
+    | boolean
+    | ((
+        url: string,
+        subprotocols?: readonly string[],
+        headers?: ReadonlyArray<readonly [string, Uint8Array]>,
+      ) => Promise<unknown>)
 }
 
 export function makeHttpImports(
@@ -699,5 +717,215 @@ async function defaultJspiFetch(
     }
   } finally {
     if (timeoutHandle !== undefined) clearTimeout(timeoutHandle)
+  }
+}
+
+// -----------------------------------------------------------------------------
+// wasmos:host/websocket — synchronous WebSocket client (Layer 1).
+// -----------------------------------------------------------------------------
+//
+// Layer-1 primitive per ADR-0007. adapter-wasm-cm's Layer-2
+// `WebsocketGuest` calls in here so the capability's frame framing +
+// close-handshake logic lives in wasm; this file only owns the sync
+// JS→WebSocket edge.
+//
+// Same sync-crossing problem as HTTP: `WebSocket` is push-driven and
+// async everywhere it exists on JS. Bridging synchronously in JS needs
+// the same `Atomics.wait` on SharedArrayBuffer trick HTTP uses —
+// implemented in the SAB transports (`./node`, `./browser`) as one
+// SAB per call, with per-connection frame queues in the async-side
+// driver. JSPI transport (`./jspi`) offers an alternative on runtimes
+// with `WebAssembly.Suspending` (workerd, Node 22+, Chrome 128+).
+//
+// Sentinel phrases the adapter classifies as unsupported:
+// `SharedArrayBuffer`, `unsupported`, `websocket`, `cannot block`.
+
+/**
+ * Class shape the WsConnection resource takes on the sync side.
+ * Duck-typed here — the transports' installed implementations satisfy
+ * a superset. Kept as an `unknown`-parameter shape so this module
+ * doesn't have to depend on `websocket-protocol.ts` (which the SAB
+ * transports own).
+ */
+export interface HostWebsocketConnectionCls {
+  open(
+    url: string,
+    subprotocols?: readonly string[],
+    headers?: ReadonlyArray<readonly [string, Uint8Array]>,
+  ): unknown
+}
+
+class UnsupportedWebsocketConnection {
+  static open(_url: string): never {
+    throw new Error(
+      'wasmos:host/websocket: sync WebSocket unsupported here — the wasm→JS boundary is sync ' +
+        'but `WebSocket` is async, so bridging requires a SharedArrayBuffer + ' +
+        'worker-proxy pipeline. On Node, opt into the real impl from a worker ' +
+        "via `enableWebsocketForNodeWorker()` in `@tegmentum/wasmos-host-js/node` " +
+        '(and install `runWebsocketNodeMainHandler(worker)` on the parent). ' +
+        'In cross-origin-isolated browsers, opt in via ' +
+        "`enableWebsocketForBrowserWorker()` / `runWebsocketBrowserWorker()` " +
+        'in `@tegmentum/wasmos-host-js/browser`. On Cloudflare Workers or any ' +
+        'JSPI-capable runtime, use `enableWebsocketForJspi()` in ' +
+        '`@tegmentum/wasmos-host-js/jspi`.',
+    )
+  }
+}
+
+let _websocketConnectionCls: HostWebsocketConnectionCls =
+  UnsupportedWebsocketConnection
+
+/**
+ * Replace the `wasmos:host/websocket` Connection class. Called by
+ * runtime-specific transport modules — `enableWebsocketForNodeWorker()`
+ * in `./node`, `enableWebsocketForBrowserWorker()` in `./browser`.
+ * Callers who bypass those helpers and swap directly are fully
+ * responsible for the sync-return contract.
+ *
+ * Idempotent — the last call wins. Pass `undefined` to reset to the
+ * "unsupported" stub.
+ */
+export function setWebsocketConnectionCls(
+  cls: HostWebsocketConnectionCls | undefined,
+): void {
+  _websocketConnectionCls = cls ?? UnsupportedWebsocketConnection
+}
+
+export function makeWebsocketImports(
+  options: MakeHostJsImportsOptions = {},
+): Record<string, unknown> {
+  const jspiWs = options.jspiWebsocket
+  if (jspiWs) {
+    const open = typeof jspiWs === 'function' ? jspiWs : defaultJspiWebsocketOpen
+    // JSPI shape: adapter-wasm-cm's Layer-2 impl (or the future
+    // wit-js-bindgen consumer bag) expects an async `open` at the
+    // top of the interface bag. Send/recv/close live on the returned
+    // JspiConnection value and are consumed via the resource-return
+    // convention wit-js-bindgen emits — no separate bag entry needed.
+    return { open, 'connection.open': open }
+  }
+  // SAB shape: expose the Connection class jco resolves the
+  // `resource connection` reference against. Wrapped in a getter so
+  // `_websocketConnectionCls` is read fresh on each call rather than
+  // snapshotted at bundle-build time (matches _httpFetchImpl).
+  return {
+    get Connection(): HostWebsocketConnectionCls {
+      return _websocketConnectionCls
+    },
+    // Also expose an `open` alias — some wit-bindgen shapes emit the
+    // static as a top-level function rather than a class member.
+    open: (
+      url: string,
+      subprotocols?: readonly string[],
+      headers?: ReadonlyArray<readonly [string, Uint8Array]>,
+    ) => _websocketConnectionCls.open(url, subprotocols, headers),
+  }
+}
+
+/**
+ * Minimal default JSPI `open` — wraps `globalThis.WebSocket` and
+ * returns a Promise<JspiConnection>. Callers wanting rejectOpen / a
+ * custom ctor should use `enableWebsocketForJspi()` from `./jspi`.
+ */
+async function defaultJspiWebsocketOpen(
+  url: string,
+  subprotocols?: readonly string[],
+): Promise<unknown> {
+  const Ctor = (globalThis as unknown as { WebSocket?: unknown }).WebSocket as
+    | (new (
+        url: string,
+        protocols?: string | readonly string[],
+      ) => unknown)
+    | undefined
+  if (typeof Ctor !== 'function') {
+    throw new Error(
+      'wasmos:host/websocket: JSPI default open requires globalThis.WebSocket; ' +
+        "pass options.WebSocket to `enableWebsocketForJspi()` if the runtime lacks one.",
+    )
+  }
+  const ws = new Ctor(
+    url,
+    subprotocols && subprotocols.length > 0 ? [...subprotocols] : undefined,
+  ) as {
+    binaryType?: string
+    addEventListener: (t: string, f: (ev: unknown) => void) => void
+    removeEventListener: (t: string, f: (ev: unknown) => void) => void
+    send: (d: unknown) => void
+    close: (code?: number, reason?: string) => void
+  }
+  try {
+    ws.binaryType = 'arraybuffer'
+  } catch {
+    /* ignore */
+  }
+  await new Promise<void>((res, rej) => {
+    const onOpen = (): void => {
+      ws.removeEventListener('open', onOpen)
+      ws.removeEventListener('error', onError)
+      res()
+    }
+    const onError = (ev: unknown): void => {
+      ws.removeEventListener('open', onOpen)
+      ws.removeEventListener('error', onError)
+      rej(
+        new Error(
+          `wasmos:host/websocket: network error: ${
+            ev instanceof Error ? ev.message : String(ev)
+          }`,
+        ),
+      )
+    }
+    ws.addEventListener('open', onOpen)
+    ws.addEventListener('error', onError)
+  })
+  // Return a minimal JspiConnection surface — the same shape as
+  // websocket-jspi.ts produces, but without the per-connection state
+  // machine (the default is intentionally bare; users wanting queue
+  // semantics reach for `enableWebsocketForJspi()`).
+  return {
+    send: async (frame: { tag: 'text' | 'binary'; val: string | Uint8Array }) => {
+      ws.send(frame.val as string | Uint8Array)
+    },
+    recv: () =>
+      new Promise((res, rej) => {
+        const onMsg = (ev: unknown): void => {
+          const data =
+            typeof ev === 'object' && ev !== null && 'data' in (ev as object)
+              ? (ev as { data: unknown }).data
+              : ev
+          ws.removeEventListener('message', onMsg)
+          ws.removeEventListener('close', onClose)
+          ws.removeEventListener('error', onErr)
+          if (typeof data === 'string') res({ tag: 'text', val: data })
+          else if (data instanceof Uint8Array) res({ tag: 'binary', val: data })
+          else if (data instanceof ArrayBuffer)
+            res({ tag: 'binary', val: new Uint8Array(data) })
+          else rej(new Error('wasmos:host/websocket: unsupported message shape'))
+        }
+        const onClose = (): void => {
+          ws.removeEventListener('message', onMsg)
+          ws.removeEventListener('close', onClose)
+          ws.removeEventListener('error', onErr)
+          rej(new Error('wasmos:host/websocket: connection closed'))
+        }
+        const onErr = (ev: unknown): void => {
+          ws.removeEventListener('message', onMsg)
+          ws.removeEventListener('close', onClose)
+          ws.removeEventListener('error', onErr)
+          rej(
+            new Error(
+              `wasmos:host/websocket: network error: ${
+                ev instanceof Error ? ev.message : String(ev)
+              }`,
+            ),
+          )
+        }
+        ws.addEventListener('message', onMsg)
+        ws.addEventListener('close', onClose)
+        ws.addEventListener('error', onErr)
+      }),
+    close: async (code?: number, reason?: string) => {
+      ws.close(code, reason)
+    },
   }
 }

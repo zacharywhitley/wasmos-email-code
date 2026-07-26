@@ -45,6 +45,16 @@ export {
   type HttpJspiOptions,
 } from './http-jspi.js'
 
+export {
+  enableWebsocketForJspi,
+  makeJspiWebsocketOpen,
+  makeJspiWebsocketSend,
+  makeJspiWebsocketRecv,
+  makeJspiWebsocketClose,
+  type WebsocketJspiOptions,
+  type JspiConnection,
+} from './websocket-jspi.js'
+
 // Re-export the request/response shape so callers writing a mixed
 // transport (JSPI on Workers, SAB elsewhere) can name the types from
 // a single import.
@@ -52,3 +62,4 @@ export type {
   WasmosHostHttpRequest,
   WasmosHostHttpResponse,
 } from './http-types.js'
+export type { WsFrame } from './websocket-protocol.js'

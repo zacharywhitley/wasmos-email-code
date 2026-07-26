@@ -270,8 +270,41 @@ declare function setHttpFetchImpl(impl: ((req: WasmosHostHttpRequest) => WasmosH
  */
 interface MakeHostJsImportsOptions {
     readonly jspi?: boolean | ((req: WasmosHostHttpRequest) => Promise<WasmosHostHttpResponse>);
+    /**
+     * `jspiWebsocket` — analogue of `jspi` for the WebSocket surface.
+     * When set, plug an async `open` function directly into
+     * `wasmos:host/websocket` (the caller wraps it with
+     * `WebAssembly.Suspending`). The SAB-based `_websocketConnectionCls`
+     * slot is bypassed. Setting `true` alone plugs in a minimal default
+     * that wraps `globalThis.WebSocket`; consumers wanting custom
+     * WebSocket ctor / rejectOpen / knobs should use
+     * `enableWebsocketForJspi(opts)` from `@tegmentum/wasmos-host-js/jspi`.
+     */
+    readonly jspiWebsocket?: boolean | ((url: string, subprotocols?: readonly string[], headers?: ReadonlyArray<readonly [string, Uint8Array]>) => Promise<unknown>);
 }
 declare function makeHttpImports(options?: MakeHostJsImportsOptions): Record<string, unknown>;
+/**
+ * Class shape the WsConnection resource takes on the sync side.
+ * Duck-typed here — the transports' installed implementations satisfy
+ * a superset. Kept as an `unknown`-parameter shape so this module
+ * doesn't have to depend on `websocket-protocol.ts` (which the SAB
+ * transports own).
+ */
+interface HostWebsocketConnectionCls {
+    open(url: string, subprotocols?: readonly string[], headers?: ReadonlyArray<readonly [string, Uint8Array]>): unknown;
+}
+/**
+ * Replace the `wasmos:host/websocket` Connection class. Called by
+ * runtime-specific transport modules — `enableWebsocketForNodeWorker()`
+ * in `./node`, `enableWebsocketForBrowserWorker()` in `./browser`.
+ * Callers who bypass those helpers and swap directly are fully
+ * responsible for the sync-return contract.
+ *
+ * Idempotent — the last call wins. Pass `undefined` to reset to the
+ * "unsupported" stub.
+ */
+declare function setWebsocketConnectionCls(cls: HostWebsocketConnectionCls | undefined): void;
+declare function makeWebsocketImports(options?: MakeHostJsImportsOptions): Record<string, unknown>;
 
 /**
  * Cap-name → import-bundle mapping.
@@ -447,4 +480,4 @@ declare function buildFreshWasi(interfaces: readonly string[], polyfillOrMode?: 
  */
 declare function camelCaseMembers(iface: Record<string, unknown>): Record<string, unknown>;
 
-export { ACCEPTED_CAPS, type CapGrant, type CapName, Component, ComponentFunc, ComponentInstance, ComponentLinker, type ComponentVal, DEFAULT_WASI_INTERFACES, type DeniedCapPrefix, Engine, type HostJsOptions, type MakeHostJsImportsOptions, type PreRegisteredNestedComponent, Store, type StoreLimits, StubKvNamespace, WasmosHostHttpRequest, WasmosHostHttpResponse, buildDefaultPolyfill, buildFreshWasi, buildImportsFromCaps, camelCaseMembers, configureHostJs, isAcceptedCap, makeHostJsImports, makeHttpImports, makeTimersImports, makeWorkersStubImports, setHttpFetchImpl, unwrapArgs, wrapResults };
+export { ACCEPTED_CAPS, type CapGrant, type CapName, Component, ComponentFunc, ComponentInstance, ComponentLinker, type ComponentVal, DEFAULT_WASI_INTERFACES, type DeniedCapPrefix, Engine, type HostJsOptions, type HostWebsocketConnectionCls, type MakeHostJsImportsOptions, type PreRegisteredNestedComponent, Store, type StoreLimits, StubKvNamespace, WasmosHostHttpRequest, WasmosHostHttpResponse, buildDefaultPolyfill, buildFreshWasi, buildImportsFromCaps, camelCaseMembers, configureHostJs, isAcceptedCap, makeHostJsImports, makeHttpImports, makeTimersImports, makeWebsocketImports, makeWorkersStubImports, setHttpFetchImpl, setWebsocketConnectionCls, unwrapArgs, wrapResults };
