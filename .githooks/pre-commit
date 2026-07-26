@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# .githooks/pre-commit
+#
+# Installed by `make install-hooks` (sets git config core.hooksPath
+# .githooks). Runs the two WIT hardenings on any commit that touches
+# a .wit file — the syntactic lint (fast) and the semantic bindgen
+# parse (~15s).
+#
+# Skip either check by prefixing the commit with the corresponding
+# env var:
+#   SKIP_WIT_LINT=1 git commit ...      # skip identifier lint
+#   SKIP_WIT_PARSE=1 git commit ...     # skip cargo check
+#   SKIP_WIT=1 git commit ...           # skip both
+#
+# The full `--no-verify` git escape hatch also works.
+
+set -euo pipefail
+
+# Collect staged .wit paths (NUL-safe).
+wit_staged=()
+while IFS= read -r -d '' path; do
+    case "$path" in
+        *.wit) wit_staged+=("$path") ;;
+    esac
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+
+if [ ${#wit_staged[@]} -eq 0 ]; then
+    exit 0
+fi
+
+repo_root="$(git rev-parse --show-toplevel)"
+
+# Step 1 — syntactic lint.
+if [ "${SKIP_WIT:-}" != "1" ] && [ "${SKIP_WIT_LINT:-}" != "1" ]; then
+    if ! "$repo_root/scripts/wit-lint.sh" "${wit_staged[@]}"; then
+        echo >&2
+        echo "pre-commit: WIT identifier lint failed. Fix the hits above" >&2
+        echo "pre-commit: or set SKIP_WIT_LINT=1 to bypass." >&2
+        exit 1
+    fi
+fi
+
+# Step 2 — semantic bindgen! parse.
+if [ "${SKIP_WIT:-}" != "1" ] && [ "${SKIP_WIT_PARSE:-}" != "1" ]; then
+    echo "pre-commit: running \`cargo check -p wasmos-runtime\` (WIT parse guard)..."
+    if ! (cd "$repo_root" && cargo check -p wasmos-runtime); then
+        echo >&2
+        echo "pre-commit: WIT parse guard failed. \`bindgen!\` could not walk" >&2
+        echo "pre-commit: the wit/deps/** tree. Fix the parse error above" >&2
+        echo "pre-commit: or set SKIP_WIT_PARSE=1 to bypass." >&2
+        exit 1
+    fi
+fi
+
+exit 0

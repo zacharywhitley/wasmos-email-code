@@ -13,7 +13,7 @@ ACT           ?= act
 ACT_EVENT     := .github/act-event.json
 ACT_ARGS      := --eventpath $(ACT_EVENT) --workflows .github/workflows/ci.yml
 
-.PHONY: help ci ci-list ci-fmt ci-check ci-test ci-prefix-scan ci-build-guests ci-triangle ci-clean check-wit
+.PHONY: help ci ci-list ci-fmt ci-check ci-test ci-prefix-scan ci-build-guests ci-triangle ci-clean check-wit install-hooks
 
 help:
 	@printf 'wasmos make targets:\n'
@@ -27,6 +27,7 @@ help:
 	@printf '  make ci-triangle         run the cross-repo e2e-triangle workflow\n'
 	@printf '  make ci-clean            drop act containers and images to force a fresh run\n'
 	@printf '  make check-wit           fast local WIT-parse guard (no Docker required)\n'
+	@printf '  make install-hooks       install .githooks/pre-commit (WIT lint + parse on .wit stages)\n'
 	@printf '\nSee docs/ci-local.md for prerequisites (Docker + nektos/act).\n'
 
 # Full ci workflow — parallels the remote runs on public.
@@ -76,3 +77,14 @@ ci-clean:
 # which lints WIT identifiers but does not invoke the parser.
 check-wit:
 	cargo check -p wasmos-runtime
+
+# Point git at the tracked hooks dir. Opt-in — you run this once
+# per clone. The hook fires on commits that touch any .wit file
+# and runs both the identifier lint (scripts/wit-lint.sh) and the
+# semantic parse guard (`cargo check -p wasmos-runtime`).
+# Bypass with SKIP_WIT_LINT=1, SKIP_WIT_PARSE=1, SKIP_WIT=1, or
+# git's --no-verify. See .githooks/pre-commit for details.
+install-hooks:
+	git config core.hooksPath .githooks
+	@printf 'install-hooks: git core.hooksPath -> .githooks\n'
+	@printf 'install-hooks: bypass with SKIP_WIT=1 or --no-verify.\n'

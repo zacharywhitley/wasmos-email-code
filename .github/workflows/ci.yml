@@ -56,6 +56,38 @@ jobs:
       - name: Run undeclared-prefix scan
         run: node scripts/check-prefixes.mjs
 
+  wit-hygiene:
+    # Belt-and-suspenders for the `%from` regression class (c4f5872):
+    # runs the WIT identifier lint against EVERY .wit in the tree
+    # (not just staged), then forces bindgen! to parse the tree via
+    # `cargo check -p wasmos-runtime`. Same lint the pre-commit path
+    # uses (scripts/wit-lint.sh), same parse guard as `make check-wit`.
+    name: wit-hygiene
+    if: ${{ github.event.repository.private != true }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wit-hygiene
+      - name: WIT identifier lint (all .wit files)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # NUL-safe listing across both WIT roots (top-level `wit/`
+          # and per-crate `crates/*/wit/`) in one pass.
+          mapfile -d '' wit_files < <(find wit crates -name '*.wit' -type f -print0)
+          if [ ${#wit_files[@]} -eq 0 ]; then
+            echo "no .wit files found — skipping"
+            exit 0
+          fi
+          scripts/wit-lint.sh "${wit_files[@]}"
+      - name: WIT parse guard (cargo check -p wasmos-runtime)
+        run: cargo check -p wasmos-runtime
+
   check:
     name: cargo check (default + no-default-features)
     if: ${{ github.event.repository.private != true }}

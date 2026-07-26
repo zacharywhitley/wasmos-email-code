@@ -97,16 +97,28 @@ edit-loss episode had a fully self-contained cause.)
 
 - `scripts/verify-staged.sh` — one-line wrapper around
   `git diff --cached --stat` plus a foreign-path warning. Run
-  before every commit when siblings may be active. Also runs a
-  WIT reserved-keyword lint when any `.wit` file is staged,
-  catching bare-identifier bugs like the `%from` regression in
-  commit `c4f5872`.
+  before every commit when siblings may be active. Delegates to
+  `scripts/wit-lint.sh` when any `.wit` file is staged.
+- `scripts/wit-lint.sh <file.wit> ...` — WIT reserved-keyword
+  identifier lint. Catches bare-identifier bugs (`from: id`,
+  `stream: stream-id`, `resource: option<string>`, etc.) that
+  would break `bindgen!`. Covers line-start fields, mid-line
+  fields, and function params. Shared by verify-staged.sh, the
+  pre-commit hook, and CI.
 - `make check-wit` — fast local WIT-parse guard. Runs
-  `cargo check -p wasmos-runtime` (no Docker needed) which forces
-  every `bindgen!` in the root crate to parse the full `wit/deps/**`
-  tree. Complements `verify-staged.sh`'s identifier lint: the lint
-  is fast + syntactic; `check-wit` is slower + semantic. Run
-  whichever fits the commit — for a pure-WIT change, run both.
+  `cargo check -p wasmos-runtime` (no Docker) forcing every
+  `bindgen!` to parse the full `wit/deps/**` tree. Complements
+  the identifier lint: syntactic vs semantic guard.
+- `make install-hooks` — opt-in per clone. Points git at
+  `.githooks/` so the `pre-commit` hook fires on any commit that
+  touches a `.wit` file, running both the identifier lint and
+  the parse guard. Bypass with `SKIP_WIT=1` (both),
+  `SKIP_WIT_LINT=1` / `SKIP_WIT_PARSE=1` (individual), or the
+  standard `git commit --no-verify`.
+- The `wit-hygiene` CI job runs the same lint against every
+  `.wit` file in the tree (not just staged) and the same parse
+  guard on every PR — belt-and-suspenders for anything that slips
+  past the pre-commit path.
 
 ## Commit style
 
