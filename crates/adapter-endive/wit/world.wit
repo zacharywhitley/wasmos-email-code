@@ -1,0 +1,57 @@
+package adapter:endive;
+
+/// Endive backend adapter — Layer-2 `wasmos:runtime/websocket`
+/// re-export over the Layer-1 uniform `wasmos:host/websocket`
+/// primitive per ADR-0004 (three-layer sandwich) + ADR-0007 §Rollout
+/// step 6 (Endive).
+///
+/// ## What Endive is (context)
+///
+/// Endive is a pure-JVM core-Wasm engine. Per the JVM integration
+/// chain (project-memory `wasmos-jvm-integration-chain.md`):
+///
+///   wasmcm + Endive → gives Endive Component-Model support
+///     → fed into webassembly4j via its `endive4j-provider`
+///       → `webassembly4j-bindgen` generates Java bindings from
+///         wasmos WIT interfaces.
+///
+/// So this crate is NOT a Rust crate that embeds Endive — Endive
+/// lives on the JVM. This crate is a componentized `.wasm` adapter
+/// that an Endive-based host loads. The JVM/webassembly4j side
+/// supplies the Layer-1 `wasmos:host/*` primitives (via
+/// `webassembly4j-bindgen`-generated Java host functions); this
+/// adapter imports those primitives and re-exports the Layer-2
+/// `wasmos:runtime/*` capabilities as a portable wasm component —
+/// exactly the same shape as `adapter-wasm-cm` and the same shape
+/// as `adapter-wamr`'s websocket wiring (commit b66de6c).
+///
+/// ## Scope of this landing
+///
+/// ADR-0007 §Rollout step 6: WebSocket only. The wider
+/// `wasmos:runtime` frontend (core, info, component-model, run,
+/// timers, http) is a follow-up; this landing closes the last
+/// outstanding item from the websocket rollout by giving the
+/// Endive lane its componentized adapter with a real Layer-2
+/// `WebsocketGuest` impl.
+world adapter-endive {
+    // === Layer-1 uniform host primitive (ADR-0004 / ADR-0007) ===
+    //
+    // The JVM host (webassembly4j's `endive4j-provider` via generated
+    // bindings from `webassembly4j-bindgen`) supplies this. Same
+    // primitive shape every other host implements — `wasmos-runtime`
+    // provides it with sync `tungstenite` inside `spawn_blocking` for
+    // the native lane; `host-wamr` provides it the same way; browser
+    // and Workers hosts provide it with `new WebSocket()` shims;
+    // Endive/JVM provides it with `java.net.http.HttpClient
+    // .newWebSocketBuilder()`.
+    import wasmos:host/websocket@0.1.0;
+
+    // === Layer-2 capability re-export ===
+    //
+    // Guest code that imports `wasmos:runtime/websocket@0.2.0` runs
+    // uniformly across every backend; the adapter's body is a
+    // field-forwarding copy over the Layer-1 primitive. Frame
+    // variants (text / binary) and the error taxonomy are preserved
+    // verbatim.
+    export wasmos:runtime/websocket@0.2.0;
+}

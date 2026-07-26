@@ -1,0 +1,89 @@
+[package]
+name = "adapter-endive"
+version = "0.1.0"
+edition = "2024"
+description = "Endive backend adapter — Layer-2 `wasmos:runtime/websocket` re-export over the Layer-1 `wasmos:host/websocket` primitive per ADR-0007 §6 (Endive rollout). Componentized adapter loaded by the JVM host that satisfies `wasmos:host/*` via webassembly4j's endive4j-provider."
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# Dev-deps drive the sandwich test in `tests/websocket_sandwich_endive.rs`.
+# All are gated to test builds and never leak into the produced .wasm
+# component. wasmos-runtime is pulled as a path dep for its
+# `wasmos:host/websocket` Host-trait wiring on wasmtime — the test only
+# needs a working Layer-1 primitive under wasmtime to prove the adapter's
+# Layer-2 field-forward is byte-for-byte, so we reuse the wasmtime-backed
+# Host impl rather than standing up a JVM engine in a Rust test binary
+# (Endive lives in webassembly4j on the JVM; that lane has its own
+# integration tests outside this repo).
+[dev-dependencies]
+wasmos-runtime = { path = "../.." }
+# Must match the wasmtime version wasmos-runtime pulls (47.0.2 at the
+# workspace root, with `component-model-bytes`) so the test and the
+# host-trait linker registration share ONE `wasmtime::Engine` type —
+# otherwise wasmtime's public API resolves to different structs across
+# the two crates and even simple `HostState::new().with_engine(engine)`
+# won't type-check. Same pinning discipline as adapter-wamr's
+# websocket sandwich test (commit b66de6c).
+wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net"] }
+# tokio-tungstenite version matches the wasmos-runtime dev-dep set from
+# the root Cargo.toml (94a10dd); using the same version keeps the
+# tungstenite transport across host + test uniform.
+tokio-tungstenite = "0.29"
+futures-util = "0.3"
+
+[lib]
+# `rlib` is added alongside `cdylib` so `cargo test -p adapter-endive`
+# can link the integration test binaries in `tests/`. On native the
+# crate body is entirely gated by `#[cfg(target_family = "wasm")]`, so
+# the native rlib is an empty artefact — the wasm cdylib output that
+# `cargo component build -p adapter-endive` produces is unchanged.
+crate-type = ["cdylib", "rlib"]
+
+# ADR 0001 (Decided #3) — provider-manifest is static metadata carried by
+# the artefact. For .wasm adapters the canonical carrier is a
+# `wasmos-provider-manifest` custom section on the produced module
+# (see lib.rs `#[link_section]` static). This block mirrors the same
+# bytes for tools that prefer Cargo metadata; the sidecar
+# `provider-manifest.json` next to this file is the human-editable
+# ground truth.
+#
+# adapter-endive currently advertises only the websocket capability.
+# It's a scoped, single-feature adapter — the wasmos:runtime frontend
+# (core / info / component-model / run / timers / http) is not in scope
+# for this landing; ADR-0007 §Rollout step 6 is specifically the
+# websocket wiring for the Endive lane. Other capabilities can be added
+# later, one at a time, by extending `world.wit`, this manifest,
+# `provider-manifest.json`, and `src/lib.rs` together.
+[package.metadata.wasmos-provider-manifest]
+"$schema" = "wasmos-provider-manifest/v1"
+name = "adapter-endive"
+requires = [
+    "wasm:mvp",
+    "wasmos:host/websocket",
+]
+enhanced-by = [
+    "endive:jvm",
+]
+provides = [
+    "wasmos:runtime/websocket",
+]
+priority = 100
+
+[package.metadata.component]
+package = "adapter:endive"
+
+[package.metadata.component.target]
+path = "wit"
+
+# Local `wit/deps/*` mirrors — matches how adapter-wamr staged its
+# `wit/deps/wasmos-host` (commit b66de6c). Keeping the WIT tree
+# self-contained under this crate makes the componentized adapter
+# reproducible without reaching into the workspace-root WITs; the
+# root files remain the source of truth and these mirrors are refreshed
+# byte-for-byte when the root shape changes.
+[package.metadata.component.target.dependencies]
+"wasmos:host" = { path = "wit/deps/wasmos-host" }
+"wasmos:runtime" = { path = "wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "wit/deps/tegmentum-common" }

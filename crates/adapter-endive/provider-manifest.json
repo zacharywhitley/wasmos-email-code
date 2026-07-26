@@ -1,0 +1,15 @@
+{
+  "$schema": "wasmos-provider-manifest/v1",
+  "name": "adapter-endive",
+  "requires": [
+    "wasm:mvp",
+    "wasmos:host/websocket"
+  ],
+  "enhanced-by": [
+    "endive:jvm"
+  ],
+  "provides": [
+    "wasmos:runtime/websocket"
+  ],
+  "priority": 100
+}

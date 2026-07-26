@@ -3,6 +3,18 @@
 version = 4
 
 [[package]]
+name = "adapter-endive"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "tokio",
+ "tokio-tungstenite",
+ "wasmos-runtime",
+ "wasmtime 47.0.2",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "adapter-js"
 version = "0.1.0"
 dependencies = [
