@@ -248,6 +248,10 @@ fn translate_deferred(
         CanonicalFunction::ThreadNewIndirect { .. } => {
             (DeferredCanonKind::ThreadNewIndirect, Feature::Threads)
         }
+        // Thread {Resume,Suspend,Yield}-Later / -ThenPromote / -ThenResume
+        // variants only exist on wasmparser 0.253+. `wp-le-252`
+        // bisection compat gates them out.
+        #[cfg(not(feature = "wp-le-252"))]
         CanonicalFunction::ThreadResumeLater => {
             (DeferredCanonKind::ThreadResumeLater, Feature::Threads)
         }
@@ -255,15 +259,19 @@ fn translate_deferred(
             (DeferredCanonKind::ThreadSuspend, Feature::Threads)
         }
         CanonicalFunction::ThreadYield { .. } => (DeferredCanonKind::ThreadYield, Feature::Threads),
+        #[cfg(not(feature = "wp-le-252"))]
         CanonicalFunction::ThreadSuspendThenResume { .. } => {
             (DeferredCanonKind::ThreadSuspendThenResume, Feature::Threads)
         }
+        #[cfg(not(feature = "wp-le-252"))]
         CanonicalFunction::ThreadYieldThenResume { .. } => {
             (DeferredCanonKind::ThreadYieldThenResume, Feature::Threads)
         }
+        #[cfg(not(feature = "wp-le-252"))]
         CanonicalFunction::ThreadSuspendThenPromote { .. } => {
             (DeferredCanonKind::ThreadSuspendThenPromote, Feature::Threads)
         }
+        #[cfg(not(feature = "wp-le-252"))]
         CanonicalFunction::ThreadYieldThenPromote { .. } => {
             (DeferredCanonKind::ThreadYieldThenPromote, Feature::Threads)
         }
@@ -289,6 +297,14 @@ fn translate_deferred(
             debug_assert!(false, "translate_deferred called on executable canon");
             (DeferredCanonKind::TaskCancel, Feature::Async)
         }
+        // wasmparser <= 0.252 carries a handful of thread/resource-drop
+        // canon variants (ResourceDropAsync, ThreadSuspendTo{Suspended},
+        // ThreadUnsuspend, ThreadYieldToSuspended) that were removed in
+        // 0.253. Under the bisection compat feature we swallow them into
+        // a generic "unsupported deferred canon" bucket so the parser
+        // continues to compile against the older wasmparser API.
+        #[cfg(feature = "wp-le-252")]
+        _ => (DeferredCanonKind::TaskCancel, Feature::Async),
     };
     features.mark(feature);
     DeferredCanon {

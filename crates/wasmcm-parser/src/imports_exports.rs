@@ -30,9 +30,15 @@ fn translate_extern_name(name: ComponentExternName<'_>) -> ExternName {
     if let Some(v) = name.implements {
         attrs.push(ExternAttribute::Implements(Box::from(v)));
     }
+    // 0.253+ split extern-name attributes into named struct fields;
+    // 0.250-0.252 only carried `implements`. The `wp-le-252` bisection
+    // feature drops these so wasm-cm-parser continues to compile against
+    // the older wasmparser. See docs/wasmparser-p3-wasm32-bisection.md.
+    #[cfg(not(feature = "wp-le-252"))]
     if let Some(v) = name.version_suffix {
         attrs.push(ExternAttribute::VersionSuffix(Box::from(v)));
     }
+    #[cfg(not(feature = "wp-le-252"))]
     if let Some(v) = name.external_id {
         attrs.push(ExternAttribute::ExternalId(Box::from(v)));
     }

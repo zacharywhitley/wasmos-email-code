@@ -17,5 +17,12 @@ wasmparser = { workspace = true, features = ["features"] }
 thiserror = { workspace = true }
 wasmcm-loc = { workspace = true }
 
+[features]
+default = []
+# Bisection-only compat: build against wasmparser <= 0.252, which lacks
+# `BinaryReaderError::missing_wasm_feature()` (added in 0.253). See
+# docs/wasmparser-p3-wasm32-bisection.md.
+wp-le-252 = []
+
 [lints]
 workspace = true

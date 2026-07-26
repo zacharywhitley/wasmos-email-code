@@ -657,6 +657,10 @@ const SIG_ALIAS_SCOPE: &str = "scope";
 ///   with placeholder strings / `u32::MAX`. Consumers must not rely on
 ///   those values matching a specific wasmparser wording.
 fn classify(e: &wasmparser::BinaryReaderError) -> ValidationErrorKind {
+    // `missing_wasm_feature()` accessor was introduced in wasmparser
+    // 0.253. Under the `wp-le-252` bisection compat feature we skip the
+    // typed-feature classification and fall through to message parsing.
+    #[cfg(not(feature = "wp-le-252"))]
     if let Some(feat) = e.missing_wasm_feature() {
         if let Some(gate) = map_feature_gate(feat) {
             return ValidationErrorKind::UnsupportedFeature(gate);

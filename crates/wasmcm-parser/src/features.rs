@@ -37,7 +37,11 @@ pub(crate) fn wasm_features() -> wasmparser::WasmFeatures {
     f |= wasmparser::WasmFeatures::CM_VALUES;
     f |= wasmparser::WasmFeatures::CM_MORE_ASYNC_BUILTINS;
     f |= wasmparser::WasmFeatures::CM_IMPLEMENTS;
-    f |= wasmparser::WasmFeatures::CM_CANON_NAMES;
+    // Bisection compat: CM_CANON_NAMES only exists on wasmparser 0.253+.
+    #[cfg(not(feature = "wp-le-252"))]
+    {
+        f |= wasmparser::WasmFeatures::CM_CANON_NAMES;
+    }
     f
 }
 

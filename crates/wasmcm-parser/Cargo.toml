@@ -15,5 +15,16 @@ thiserror = { workspace = true }
 wasmcm-loc = { workspace = true }
 wasmcm-ir = { workspace = true }
 
+[features]
+default = []
+# Bisection-only compat: build against wasmparser <= 0.252, which lacks
+# the P3 additions the current translation layer targets. Enabling this
+# feature drops the version_suffix / external_id name attributes and
+# rejects the P3 thread canon variants + CM_CANON_NAMES flag that only
+# exist on 0.253+. Used to walk the wasmparser bisection past the
+# 0.253 buildable-window floor. See
+# docs/wasmparser-p3-wasm32-bisection.md.
+wp-le-252 = []
+
 [lints]
 workspace = true
