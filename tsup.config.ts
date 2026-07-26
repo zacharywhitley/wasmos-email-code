@@ -19,7 +19,21 @@ export default defineConfig({
   // bundler to pull in on its own; kept as a separate entry because
   // consumers shouldn't be forced to pull the JSPI-specific comments
   // into their bundle when they're on the SAB path.
-  entry: ['src/index.ts', 'src/node.ts', 'src/browser.ts', 'src/jspi.ts'],
+  //
+  // `./workers-ws` subpath entry ships the Cloudflare-Workers-
+  // specialized WebSocket transport — thin wrapper over the JSPI
+  // transport with subrequest counting and a Durable Objects sibling.
+  // Kept separate from `./jspi` because Workers consumers may pair it
+  // with a non-JSPI HTTP path (KV, service bindings) and shouldn't be
+  // forced to pull HTTP-JSPI code they aren't using; also flags the
+  // Workers-specific documentation to bundlers targeting workerd.
+  entry: [
+    'src/index.ts',
+    'src/node.ts',
+    'src/browser.ts',
+    'src/jspi.ts',
+    'src/workers-ws.ts',
+  ],
   format: ['esm'],
   dts: true,
   clean: true,

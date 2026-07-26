@@ -30,6 +30,10 @@
     "./jspi": {
       "types": "./dist/jspi.d.ts",
       "import": "./dist/jspi.js"
+    },
+    "./workers-ws": {
+      "types": "./dist/workers-ws.d.ts",
+      "import": "./dist/workers-ws.js"
     }
   },
   "files": [

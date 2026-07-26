@@ -162,7 +162,10 @@ consumers only pay for what they use.
 | **Browser SAB** | `./browser` | wit-js-bindgen `consumer` bindings (sync import shape) | Cross-origin isolation (COOP: `same-origin` + COEP: `require-corp`); wasm in dedicated Worker; second Worker runs `runHttpBrowserFetchWorker` |
 
 Transport selection guide by target environment (identical for
-`wasmos:host/websocket` — see the sibling section below):
+`wasmos:host/websocket` — see the sibling section below; on Cloudflare
+Workers the WebSocket path additionally offers a Workers-specialized
+`./workers-ws` subpath with subrequest counting and a Durable Objects
+sibling):
 
 | Environment | Recommended | Fallback | Notes |
 |---|---|---|---|
@@ -323,6 +326,7 @@ Every transport is opted-in per-runtime via the same subpaths as HTTP:
 | **Node SAB** | `enableWebsocketForNodeWorker` on `@tegmentum/wasmos-host-js/node` | `runWebsocketNodeMainHandler(worker)` | Requires wasm-side in `worker_threads.Worker`; parent owns the `WebSocket`. Falls through to `globalThis.WebSocket` on Node 22+; older Node passes `options.WebSocket = require('ws')`. |
 | **Browser SAB** | `enableWebsocketForBrowserWorker` on `@tegmentum/wasmos-host-js/browser` | `runWebsocketBrowserWorker({ port })` in a second dedicated Worker | COOP/COEP required, same as HTTP browser transport. |
 | **JSPI** | `enableWebsocketForJspi` on `@tegmentum/wasmos-host-js/jspi` | (none — single-thread stack switch) | Recommended on Cloudflare Workers, Node 22+, and JSPI-enabled browsers. Async `open`/`send`/`recv`/`close` returning Promises the caller wraps in `WebAssembly.Suspending`. |
+| **CF Workers** (JSPI) | `enableWebsocketForJspiWorkers` on `@tegmentum/wasmos-host-js/workers-ws` | (none — single-thread stack switch) | Workers-specialized wrapper over the JSPI transport. Adds an optional `onOutgoingSubrequest` observer (each WebSocket open counts as one subrequest; frames on the connection are free). Sibling `enableWebsocketForDurableObject(state, opts)` for DO contexts. Requires JSPI — present without a compat flag on any reasonably-recent workerd; see `wasmos/docs/http-on-cf-workers.md` §3 for the workerd version pins. |
 
 Frame-buffered v1 per [ADR-0007][adr-0007]: `frame` is a whole
 text-or-binary payload; there's no streaming variant yet. Server-side
@@ -358,6 +362,61 @@ const bundle = enableWebsocketForJspi()
 // callers wrap in `new WebAssembly.Suspending(...)` before feeding
 // into the imports bag their wit-js-bindgen consumer bindings expect.
 ```
+
+**Cloudflare Workers usage** — the Workers-specialized wrapper adds
+subrequest counting and a Durable Objects sibling on top of the JSPI
+transport:
+
+```ts
+import {
+  enableWebsocketForJspiWorkers,
+  enableWebsocketForDurableObject,
+} from '@tegmentum/wasmos-host-js/workers-ws'
+
+// Plain fetch handler:
+export default {
+  async fetch(req: Request, env: unknown, ctx: ExecutionContext) {
+    const bundle = enableWebsocketForJspiWorkers({
+      onOutgoingSubrequest: (url) => {
+        // Observe budget consumption. Each open counts as 1
+        // subrequest (10k default / 10M paid — Feb 2026 lift);
+        // frames on the established connection are free.
+        console.log('ws open:', url)
+      },
+    })
+    // ...instantiate the composed component with `bundle` merged
+    // into your imports bag; wrap the async `open` in
+    // `new WebAssembly.Suspending(...)` at wire-up time.
+  },
+}
+
+// Durable Object handler:
+export class MyChatRoom implements DurableObject {
+  constructor(private state: DurableObjectState) {}
+  async fetch(req: Request) {
+    const bundle = enableWebsocketForDurableObject(this.state, {
+      onOutgoingSubrequest: (url) => console.log('do ws open:', url),
+    })
+    // v1: `state` is stashed on the bundle for future hibernation-
+    // aware paths; behavior today is identical to the plain Workers
+    // variant. Outbound client WebSockets held on a wasm stack
+    // under JSPI cannot survive isolate eviction, so hibernation of
+    // OUTBOUND connections is deferred (see ADR-0007 §Consequences).
+    // Server-side accept via `state.acceptWebSocket()` is a
+    // Non-goal in v1 — this transport is client-only.
+  }
+}
+```
+
+Manual `wrangler dev` recipe (end-to-end validation against real
+workerd JSPI): pin `compatibility_date` ≥ `2025-01-01`, wrangler ≥
+`4.107.0`; the composed component must be transpiled with
+`jco transpile --async-mode jspi --async-imports 'wasmos:host/websocket@0.1.0#open'`
+and the export path wrapped with `--async-exports`. Symptoms of a
+mis-transpiled build ("silent wasm-side hang", "TypeError:
+WebAssembly.Suspending is not a constructor") are catalogued in
+`wasmos/docs/http-on-cf-workers.md` §3.4 — the same failure table
+applies to the WebSocket path.
 
 **Bidirectional-buffer note.** WebSocket is push-driven — the peer
 can send frames at any time — but the wasm side pulls one at a time.
