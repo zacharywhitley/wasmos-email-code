@@ -15,7 +15,7 @@ three-layer sandwich, how it composes with `adapter-wasm-cm` and the
 
 ## Status
 
-**Phase 1 (MVP) — this bootstrap:**
+**Phase 1 (MVP) — landed:**
 
 | WASI surface | Status | Backed by |
 |---|---|---|
@@ -28,10 +28,45 @@ three-layer sandwich, how it composes with `adapter-wasm-cm` and the
 | `wasi:cli/stdin` + `wasi:cli/stdout` + `wasi:cli/stderr` | Fully implemented | `browser:stdio/{stdin, stdout, stderr}` |
 | `wasi:io/streams` + `wasi:io/poll` + `wasi:io/error` | Fully implemented (sync-shaped, always-ready pollables) | Locally owned resources |
 
-**Later phases** — `wasi:http` (Phase 2), `wasi:filesystem` (Phase 3),
-the rest of the `browser-wit` migration surface (Phase 4). Sockets
-are a deliberate non-goal (browsers can't open raw TCP; see
-ADR-0005 §Non-goals).
+**Phase 3 (filesystem) — landed:**
+
+Backed by `browser:filesystem/{types, preopens, files}`. The browser
+primitive is deliberately narrow (opaque `u32` descriptors, byte-level
+read/write at implicit current offset, host-side path resolution under
+preopens); anything WASI adds on top of that surface returns
+`error-code::unsupported` — not `unimplemented!()`, so guests can
+catch and recover. Growing the primitive is tracked in the browser-wit
+audit doc `docs/wasi-coverage-audit.md` §3.4 "Phase 3".
+
+| `wasi:filesystem/types.descriptor` method | Status |
+|---|---|
+| `open-at` | Real — bounces to `browser:filesystem/files.open`; nested paths resolve under the ancestor preopen |
+| `read(len, offset=0)` | Real — bounces to `files.read`; EOF is empty vec |
+| `read(len, offset!=0)` | `unsupported` — no pread primitive |
+| `write(buf, offset=0)` | Real — bounces to `files.write`; returns count accepted |
+| `write(buf, offset!=0)` | `unsupported` — no pwrite primitive |
+| `read-via-stream(0)` / `write-via-stream(0)` | Real — construct a `wasi:io/streams.{input,output}-stream` resource sharing the fd via `Rc<FdCell>`; last drop closes |
+| `read-via-stream(!=0)` / `write-via-stream(!=0)` | `unsupported` — no seek primitive |
+| `append-via-stream` | `unsupported` — no append-mode oflag |
+| `stat` | Real — `size`, `type`, `data-modification-timestamp` populated; `data-access-timestamp` + `status-change-timestamp` are `None` (browser primitive only reports mtime); `link-count` is always 1 |
+| `stat-at` | `unsupported` — no stat-by-path; use `open-at` + `stat` |
+| `get-type` | Real — via `files.stat.kind` |
+| `get-flags` | Real — replays the caller's flags recorded on open |
+| `is-same-object` | Real — Rc pointer equality on fd cell + preopen root |
+| `sync` / `sync-data` | No-op success (spec-legal — WASI describes both as best-effort hints) |
+| `advise` | No-op success (spec-legal) |
+| `create-directory-at`, `remove-directory-at`, `unlink-file-at`, `rename-at` | `unsupported` — no mkdir/rmdir/unlink/rename primitives |
+| `read-directory` (+ `directory-entry-stream`) | `unsupported` — no readdir primitive; **flagged as browser-wit growth blocker for filesystem-serious guests** |
+| `symlink-at`, `readlink-at`, `link-at` | `unsupported` — OPFS is symlink- and hardlink-free |
+| `set-times`, `set-times-at`, `set-size` | `unsupported` — no times/size mutation primitives |
+| `metadata-hash`, `metadata-hash-at` | `unsupported` — no primitive |
+| `types.filesystem-error-code(io-error)` | Returns `None` — browser IO errors carry no filesystem correlation |
+| `preopens.get-directories` | Real — enumerates `browser:filesystem/preopens.count` + `.name` |
+
+**Later phases** — `wasi:http` (Phase 2, sibling agent), the rest of
+the `browser-wit` migration surface (Phase 4). Sockets are a
+deliberate non-goal (browsers can't open raw TCP; see ADR-0005
+§Non-goals).
 
 ## Layout
 
