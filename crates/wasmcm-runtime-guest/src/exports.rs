@@ -942,6 +942,32 @@ pub extern "C" fn wasmcm_register_host_provider(
 /// closure is ever driven. The wall exists so the ABI + wiring is in
 /// place; the deferred runtime pieces close on their own schedule.
 ///
+/// # Upstream parser gap (blocks the JVM `connectorInstantiateSmoke`
+///   test *before* this entry point even runs)
+///
+/// The Java-side reproduction in
+/// `AdapterWasmCmProbeTest.adapterParseAndInstantiate` traps *inside*
+/// [`wasmcm_parse_v2`] — the failure fires during component decode,
+/// not during the canon-lower dispatch this doc-block describes. The
+/// native x86_64 [`wasmcm_parser::parse`] handles the same inputs
+/// cleanly (falling through to `RuntimeError::Unsupported("async …")`
+/// on instantiate), so the divergence is wasm32-only. Observed with
+/// two P3-family fixtures that both import
+/// `tegmentum:common/errors@0.1.0`:
+/// `wasi_p3_http_cm.component.wasm` and
+/// `adapter-wasm-cm.component.wasm`. The trap address + size decode
+/// as 4-byte sliding windows into the interned
+/// `"already-exists"` enum label ("ady-" + "exis" LE); values are
+/// stable across `opt-level` / `lto` / `hash-collections` toggles and
+/// input-independent across those two blobs, which points at a
+/// fat-pointer / struct-layout misinterpretation somewhere in the
+/// wasm32 code path — most likely inside `wasmparser 0.254` or the
+/// wasm-cm-parser translation layer around the P3 constructs
+/// (`async func` / `stream<u8>` / `future<…>`). The `AdapterWasmCmProbeTest`
+/// keeps a diagnostic reproducer next to `WasiClocksProbeTest` so a
+/// future bisection has a starting fixture. Closing this canon-lower
+/// dispatch gap is unreachable until the parser trap is fixed.
+///
 /// # Safety
 ///
 /// See [`wasmcm_instantiate_v2`]. The imports frame range must be a
