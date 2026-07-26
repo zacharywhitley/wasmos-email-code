@@ -2197,7 +2197,7 @@ impl<E: HostEngine> Runtime<E> {
     /// needs the [`HostCallbackDispatch`] the caller wired.
     fn resolve_core_func_with_synth(
         &mut self,
-        component: &Component,
+        component: &Arc<Component>,
         core_func: CoreFuncIdx,
         core_instances: &[RuntimeCoreInstance],
         cache: &mut BTreeMap<u32, FuncHandle>,
@@ -2218,8 +2218,12 @@ impl<E: HostEngine> Runtime<E> {
                 if let Some(cached) = cache.get(&canon_ordinal) {
                     return Ok(*cached);
                 }
-                let handle =
-                    self.synthesize_canon_lower_func(component, canon_ordinal, imports, resources)?;
+                let handle = self.synthesize_canon_lower_func(
+                    component,
+                    canon_ordinal,
+                    imports,
+                    resources,
+                )?;
                 cache.insert(canon_ordinal, handle);
                 Ok(handle)
             }
@@ -2317,7 +2321,7 @@ impl<E: HostEngine> Runtime<E> {
     #[allow(clippy::too_many_lines)]
     fn synthesize_canon_lower_func(
         &mut self,
-        component: &Component,
+        component: &Arc<Component>,
         canon_ordinal: u32,
         imports: &BTreeMap<String, RefImportSource<'_>>,
         resources: &SharedResourceRegistry,
@@ -2604,10 +2608,20 @@ impl<E: HostEngine> Runtime<E> {
             ExternType::Instance(idx) => *idx,
             ExternType::Func(_) => {
                 // Func-typed component-level import: there's only one
-                // func under the name, so func_idx is always 0.
+                // func under the name, so func_idx is always 0.  A
+                // bare-func import has no interface local type space
+                // beyond the outer component's — pass an empty
+                // override so all Refs resolve against `outer`.
                 let func_ty = Self::func_type_of_canon_lower_target(component, *func)?;
-                let handle =
-                    self.mint_host_callback_handle(component, &func_ty, dispatch, 0, num_funcs)?;
+                let handle = self.mint_host_callback_handle_with_local(
+                    component,
+                    &func_ty,
+                    &[],
+                    dispatch,
+                    0,
+                    num_funcs,
+                    resources,
+                )?;
                 return Ok(handle);
             }
             other => {
@@ -2617,14 +2631,16 @@ impl<E: HostEngine> Runtime<E> {
                 )));
             }
         };
-        let (func_idx_in_interface, func_ty) =
+        let (func_idx_in_interface, func_ty, local_types) =
             resolve_interface_func_slot(component, interface_ty_idx, projected_name)?;
-        let handle = self.mint_host_callback_handle(
+        let handle = self.mint_host_callback_handle_with_local(
             component,
             &func_ty,
+            &local_types,
             dispatch,
             func_idx_in_interface,
             num_funcs,
+            resources,
         )?;
         Ok(handle)
     }
@@ -2687,13 +2703,37 @@ impl<E: HostEngine> Runtime<E> {
     /// Shared tail of [`Self::synthesize_canon_lower_func`]: construct
     /// the trampoline closure + register it with the engine to get a
     /// callback-backed [`FuncHandle`].
-    fn mint_host_callback_handle(
+    ///
+    /// Holdout-3 widening: the trampoline now handles aggregate
+    /// signatures whose transitive flat form is memory-free (records
+    /// / tuples / variants / options / results / enums / flags / own
+    /// / borrow over scalar or nested-flat leaves).  Each such shape
+    /// is classified at synthesis time via [`val_shape_of`] and lifted
+    /// / lowered at call time through
+    /// [`crate::marshal::lift_flat_component_value_memfree`] /
+    /// [`crate::marshal::lower_flat_component_value_memfree`], which
+    /// reuse the same canonical helpers as the outer
+    /// [`RuntimeInstance::call_export_core`] path.
+    ///
+    /// Shapes that require guest memory or the target's realloc — any
+    /// signature transitively containing `string` or `list<T>` —
+    /// still refuse at synthesis time.  The
+    /// [`wasmcm_host_api::HostFuncCallback`] surface carries no engine
+    /// handle, so there is no in-callback path to
+    /// `engine.memory_read` / `memory_write` / drive
+    /// `cabi_realloc`.  Closing that gap requires threading an
+    /// `Arc<dyn HostEngine + Send + Sync + 'static>` (plus late-bound
+    /// memory + realloc lookups) through the trampoline capture — a
+    /// wider refactor than this holdout scopes.
+    fn mint_host_callback_handle_with_local(
         &mut self,
-        component: &Component,
+        component: &Arc<Component>,
         func_ty: &wasmcm_ir::FuncType,
+        local_types: &[Option<TypeDef>],
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
         num_funcs: u32,
+        resources: &SharedResourceRegistry,
     ) -> Result<FuncHandle, RuntimeError> {
         // Wire-time bounds check — the interface's declared func slot
         // count MUST accommodate this index. Fail here rather than at
@@ -2706,39 +2746,111 @@ impl<E: HostEngine> Runtime<E> {
             )));
         }
         // Build the wasmcm-host-api core FuncType from the CM func
-        // signature. Aggregate value types that would spill into
-        // memory (string / list / record with heterogeneous flat
-        // fields / etc.) are refused here at synthesis time — the
-        // scalar-only fast path is what the sandwich exercises.
-        let core_ty = component_func_ty_to_core_scalar(component, func_ty)?;
-        // Capture what the trampoline needs at call time. The
-        // ComponentValue <-> Value conversion is discriminant-driven
-        // and total for the scalar arms.
-        let param_kinds: Vec<ScalarKind> = func_ty
-            .params
+        // signature.  Aggregate types transitively containing
+        // `string` / `list<T>` still refuse — see the holdout-3 note
+        // on [`Self::mint_host_callback_handle_with_local`].
+        let local_types_opt: Option<&[Option<TypeDef>]> =
+            if local_types.is_empty() { None } else { Some(local_types) };
+        let (core_ty, param_shapes, result_shape) =
+            component_func_ty_to_core(component, local_types_opt, func_ty)?;
+        let param_flat_lens: Vec<usize> = param_shapes
             .iter()
-            .map(|(_, vt)| scalar_kind_of(component, vt))
-            .collect::<Result<Vec<_>, _>>()?;
-        let result_kind = match &func_ty.result {
-            None => None,
-            Some(vt) => Some(scalar_kind_of(component, vt)?),
+            .map(|s| match s {
+                ValShape::Scalar(_) => 1,
+                ValShape::Aggregate { flat, .. } => flat.len(),
+            })
+            .collect();
+        let expected_arg_count: usize = param_flat_lens.iter().sum();
+        let result_flat_len: usize = match &result_shape {
+            None => 0,
+            Some(ValShape::Scalar(_)) => 1,
+            Some(ValShape::Aggregate { flat, .. }) => flat.len(),
         };
+        // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
+        let resources_captured = alloc::sync::Arc::clone(resources);
+        let component_captured: Arc<Component> = Arc::clone(component);
+        let param_shapes_captured = param_shapes;
+        let result_shape_captured = result_shape;
+        let param_flat_lens_captured = param_flat_lens;
+        // Snapshot the interface-local type-space override so the
+        // trampoline can resolve local Refs at call time.  Cloned into
+        // an owned Vec because the closure is `'static`.
+        let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
         let callback: HostFuncCallback = alloc::sync::Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                if args.len() != param_kinds.len() {
+                if args.len() != expected_arg_count {
                     return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
-                        "wasmcm canon-lower trampoline: expected {} args, got {}",
-                        param_kinds.len(),
-                        args.len(),
+                        "wasmcm canon-lower trampoline: expected {expected_arg_count} flat \
+                         args, got {n}",
+                        n = args.len(),
                     )));
                 }
-                let mut cm_args: Vec<ComponentValue> = Vec::with_capacity(args.len());
-                for (v, k) in args.iter().zip(param_kinds.iter()) {
-                    cm_args.push(scalar_value_to_component(*v, *k).map_err(|msg| {
-                        wasmcm_host_api::Error::Invalid(msg)
-                    })?);
-                }
+                // Lift each param off the flat wire.  Scalars still
+                // ride the historical fast path; aggregates recurse
+                // through the memory-free walker in `marshal`.  The
+                // registry lock is scoped so it drops before the host
+                // dispatcher fires — the dispatcher may in principle
+                // re-enter through another trampoline that also
+                // needs the lock.
+                let cm_args: Vec<ComponentValue> = {
+                    let mut reg_guard = resources_captured.lock();
+                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        tables: &mut reg.tables,
+                        type_idx_to_id: &reg.type_idx_to_id,
+                        owner: reg.owner,
+                    };
+                    let mut out: Vec<ComponentValue> =
+                        Vec::with_capacity(param_shapes_captured.len());
+                    let mut off = 0usize;
+                    for (shape, slot_count) in
+                        param_shapes_captured.iter().zip(param_flat_lens_captured.iter())
+                    {
+                        match shape {
+                            ValShape::Scalar(k) => {
+                                out.push(
+                                    scalar_value_to_component(args[off], *k)
+                                        .map_err(wasmcm_host_api::Error::Invalid)?,
+                                );
+                            }
+                            ValShape::Aggregate { vt, .. } => {
+                                let slice = &args[off..off + *slot_count];
+                                let core_vals = marshal::from_host_values(slice).map_err(
+                                    |e| {
+                                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                                            "wasmcm canon-lower trampoline: \
+                                             from_host_values: {e}"
+                                        ))
+                                    },
+                                )?;
+                                let mut cursor = 0usize;
+                                let local_ref: Option<&[Option<TypeDef>]> =
+                                    if local_types_captured.is_empty() {
+                                        None
+                                    } else {
+                                        Some(&local_types_captured)
+                                    };
+                                let v = marshal::lift_flat_component_value_memfree(
+                                    &component_captured,
+                                    local_ref,
+                                    vt,
+                                    &core_vals,
+                                    &mut cursor,
+                                    &mut resources_ctx,
+                                )
+                                .map_err(|e| {
+                                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                                        "wasmcm canon-lower trampoline: lift aggregate: {e}"
+                                    ))
+                                })?;
+                                out.push(v);
+                            }
+                        }
+                        off += *slot_count;
+                    }
+                    out
+                };
                 let cm_out = (dispatch_captured)(func_idx_in_interface, &cm_args).map_err(
                     |e| wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::format!(
@@ -2746,24 +2858,63 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     )),
                 )?;
-                match (result_kind, cm_out.len()) {
-                    (None, 0) => Ok(Vec::new()),
-                    (Some(k), 1) => {
-                        let v =
-                            component_value_to_scalar(&cm_out[0], k).map_err(|msg| {
-                                wasmcm_host_api::Error::Invalid(msg)
-                            })?;
-                        Ok(alloc::vec![v])
+                // Lower the result back onto the flat wire.
+                let out = match (&result_shape_captured, cm_out.len()) {
+                    (None, 0) => Vec::new(),
+                    (Some(ValShape::Scalar(k)), 1) => {
+                        let v = component_value_to_scalar(&cm_out[0], *k)
+                            .map_err(wasmcm_host_api::Error::Invalid)?;
+                        alloc::vec![v]
                     }
-                    (None, n) => Err(wasmcm_host_api::Error::Invalid(alloc::format!(
-                        "wasmcm canon-lower trampoline: interface declared no result but \
-                         dispatcher returned {n} values",
-                    ))),
-                    (Some(_), n) => Err(wasmcm_host_api::Error::Invalid(alloc::format!(
-                        "wasmcm canon-lower trampoline: interface declared one result but \
-                         dispatcher returned {n} values",
-                    ))),
-                }
+                    (Some(ValShape::Aggregate { vt, .. }), 1) => {
+                        let mut reg_guard = resources_captured.lock();
+                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            tables: &mut reg.tables,
+                            type_idx_to_id: &reg.type_idx_to_id,
+                            owner: reg.owner,
+                        };
+                        let local_ref: Option<&[Option<TypeDef>]> =
+                            if local_types_captured.is_empty() {
+                                None
+                            } else {
+                                Some(&local_types_captured)
+                            };
+                        let cvs = marshal::lower_flat_component_value_memfree(
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            &cm_out[0],
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: lower aggregate: {e}"
+                            ))
+                        })?;
+                        if cvs.len() != result_flat_len {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline: lowered aggregate produced \
+                                 {n} flat slots but the interface declares {result_flat_len}",
+                                n = cvs.len(),
+                            )));
+                        }
+                        marshal::to_host_values(cvs)
+                    }
+                    (None, n) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline: interface declared no result but \
+                             dispatcher returned {n} values",
+                        )));
+                    }
+                    (Some(_), n) => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline: interface declared one result but \
+                             dispatcher returned {n} values",
+                        )));
+                    }
+                };
+                Ok(out)
             },
         );
         let handle = self
@@ -3473,8 +3624,12 @@ impl<E: HostEngine> Runtime<E> {
 
 /// The 12 scalar Component-Model value families the canon-lower
 /// trampoline knows how to lift/lower without spilling to memory.
-/// Every non-scalar signature refuses at synthesis time
-/// (see [`component_func_ty_to_core_scalar`]).
+/// Aggregate signatures — records / tuples / variants / options /
+/// results / enums / flags / own / borrow whose transitive flat form
+/// is memory-free — take the [`ValShape::Aggregate`] path added for
+/// holdout-3; see [`component_func_ty_to_core`] for how the
+/// per-param / result flat sequences merge into the emitted core
+/// [`wasmcm_host_api::FuncType`].
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 enum ScalarKind {
     Bool,
@@ -3536,27 +3691,146 @@ fn scalar_kind_of(component: &Component, vt: &ValType) -> Result<ScalarKind, Run
     }
 }
 
-/// Build the wasmcm-host-api core [`wasmcm_host_api::FuncType`] for a
-/// scalar-only CM func signature. `component_func_ty_to_core_scalar` is
-/// used at synthesis time to declare the shape of the callback-backed
-/// [`FuncHandle`] the engine hands back.
-fn component_func_ty_to_core_scalar(
+/// Holdout-3 widening: the shape a canon-lower parameter or result
+/// takes on the flat wire.
+///
+/// Every arm here is memory-free: the trampoline in
+/// [`Runtime::mint_host_callback_handle`] can lift / lower the value
+/// against the wire without reaching into guest linear memory.
+///
+/// - [`ValShape::Scalar`] — one of the twelve historical prim arms
+///   ([`ScalarKind`]).  Path unchanged; the fast wire from Wall 10
+///   still dominates.
+/// - [`ValShape::Aggregate`] — a record / tuple / variant / option /
+///   result / enum / flags / own / borrow whose transitive flat form
+///   uses only i32 / i64 / f32 / f64 slots.  Lift / lower recurses
+///   through
+///   [`crate::marshal::lift_flat_component_value_memfree`] /
+///   [`crate::marshal::lower_flat_component_value_memfree`].
+///
+/// Aggregate arms whose flat form injects a `(ptr, len)` pair —
+/// `string`, `list<T>`, or any aggregate that transitively contains
+/// them — still refuse at synthesis time.  See
+/// [`Runtime::mint_host_callback_handle`] for why: the closure has no
+/// engine handle, so lifting a string / list would need a wider
+/// architectural refactor.
+#[derive(Clone, Debug)]
+enum ValShape {
+    Scalar(ScalarKind),
+    /// A memory-free aggregate.  The owned `ValType` is captured so
+    /// the call-time walker can drive lift / lower without
+    /// re-consulting the outer canon-lower plumbing; the precomputed
+    /// `flat` sequence is what feeds into the emitted
+    /// [`wasmcm_host_api::FuncType`].
+    Aggregate {
+        vt: ValType,
+        flat: Vec<wasmcm_host_api::ValType>,
+    },
+}
+
+/// Classify a component `ValType` for the canon-lower trampoline.
+/// Scalars still take the [`scalar_kind_of`] fast path; every other
+/// admissible shape rides [`ValShape::Aggregate`] with a precomputed
+/// flat-type sequence so the closure can build the core
+/// [`wasmcm_host_api::FuncType`] without re-flattening at call time.
+///
+/// `local_types` (optional) overrides `ValType::Ref` resolution
+/// against the interface's own type space; see
+/// [`resolve_interface_func_slot`] for where it comes from.
+///
+/// Refuses on any shape whose flat form requires guest memory
+/// (`string`, `list<T>`, or aggregates transitively containing them).
+fn val_shape_of(
     component: &Component,
-    ty: &wasmcm_ir::FuncType,
-) -> Result<wasmcm_host_api::FuncType, RuntimeError> {
-    let mut params = Vec::with_capacity(ty.params.len());
-    for (_, vt) in &ty.params {
-        let k = scalar_kind_of(component, vt)?;
-        params.push(core_valtype_of(k));
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+) -> Result<ValShape, RuntimeError> {
+    // Scalar fast path — every prim leaf continues through
+    // [`scalar_kind_of`], including a `type instant = u64` alias
+    // chase to a Prim leaf.  Failure here means either a `string` /
+    // `error-context` prim (both refused for the same reason as
+    // before) or a non-scalar Ref — the latter falls through to the
+    // memfree-aggregate check.
+    if let Ok(k) = scalar_kind_of(component, vt) {
+        return Ok(ValShape::Scalar(k));
     }
-    let results = match &ty.result {
-        None => Vec::new(),
+    if marshal::is_flat_only_type(component, local_types, vt)? {
+        let flat_types = marshal::flatten_vt_local(component, local_types, vt)?;
+        let core_flat = flat_types
+            .into_iter()
+            .map(core_flat_to_host_valtype)
+            .collect::<Vec<_>>();
+        return Ok(ValShape::Aggregate {
+            vt: vt.clone(),
+            flat: core_flat,
+        });
+    }
+    Err(RuntimeError::Unsupported(alloc::format!(
+        "canon-lower trampoline: value type {vt:?} transitively contains \
+         `string` / `list<T>` / other memory-mode leaf — the trampoline's \
+         `HostFuncCallback` surface has no engine handle to read guest \
+         memory or drive realloc, so these shapes still refuse at \
+         synthesis time (holdout-3 memory-mode follow-up)"
+    )))
+}
+
+const fn core_flat_to_host_valtype(
+    f: wasmcm_canonical::CoreFlatType,
+) -> wasmcm_host_api::ValType {
+    match f {
+        wasmcm_canonical::CoreFlatType::I32 => wasmcm_host_api::ValType::I32,
+        wasmcm_canonical::CoreFlatType::I64 => wasmcm_host_api::ValType::I64,
+        wasmcm_canonical::CoreFlatType::F32 => wasmcm_host_api::ValType::F32,
+        wasmcm_canonical::CoreFlatType::F64 => wasmcm_host_api::ValType::F64,
+    }
+}
+
+/// Build the wasmcm-host-api core [`wasmcm_host_api::FuncType`] for a
+/// canon-lower target's CM func signature, alongside the per-param /
+/// result [`ValShape`] classification the trampoline needs at call
+/// time.
+///
+/// Holdout-3: widened past the scalar-only ceiling.  Params / results
+/// whose transitive flat form is memory-free (records / tuples /
+/// variants / options / results / enums / flags / own / borrow) also
+/// flow through, with each aggregate contributing its full flat
+/// sequence to the emitted [`wasmcm_host_api::FuncType`].  `string` /
+/// `list<T>` / any aggregate holding one still refuse — see
+/// [`val_shape_of`] for the memory-mode gap.
+fn component_func_ty_to_core(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    ty: &wasmcm_ir::FuncType,
+) -> Result<(wasmcm_host_api::FuncType, Vec<ValShape>, Option<ValShape>), RuntimeError> {
+    let mut params_flat = Vec::with_capacity(ty.params.len());
+    let mut param_shapes = Vec::with_capacity(ty.params.len());
+    for (_, vt) in &ty.params {
+        let shape = val_shape_of(component, local_types, vt)?;
+        match &shape {
+            ValShape::Scalar(k) => params_flat.push(core_valtype_of(*k)),
+            ValShape::Aggregate { flat, .. } => params_flat.extend_from_slice(flat),
+        }
+        param_shapes.push(shape);
+    }
+    let (results_flat, result_shape) = match &ty.result {
+        None => (Vec::new(), None),
         Some(vt) => {
-            let k = scalar_kind_of(component, vt)?;
-            alloc::vec![core_valtype_of(k)]
+            let shape = val_shape_of(component, local_types, vt)?;
+            let flat: Vec<wasmcm_host_api::ValType> = match &shape {
+                ValShape::Scalar(k) => alloc::vec![core_valtype_of(*k)],
+                ValShape::Aggregate { flat, .. } => flat.clone(),
+            };
+            (flat, Some(shape))
         }
     };
-    Ok(wasmcm_host_api::FuncType { params, results })
+    Ok((
+        wasmcm_host_api::FuncType {
+            params: params_flat,
+            results: results_flat,
+        },
+        param_shapes,
+        result_shape,
+    ))
 }
 
 /// Resolve the core-Wasm value type a resource type's declared `rep`
@@ -3706,7 +3980,7 @@ fn read_future_read_write_args(args: &[Value]) -> Result<(u32, u32), String> {
 
 /// Which core-Wasm value type a Component-Model scalar arm flattens to
 /// per `CanonicalABI.md` §Flattening. Used both by
-/// [`component_func_ty_to_core_scalar`] and by the trampoline arms.
+/// [`component_func_ty_to_core`] and by the trampoline arms.
 const fn core_valtype_of(k: ScalarKind) -> wasmcm_host_api::ValType {
     match k {
         ScalarKind::Bool
@@ -3805,7 +4079,7 @@ fn resolve_interface_func_slot(
     component: &Component,
     interface_ty_idx: TypeIdx,
     func_name: &str,
-) -> Result<(u32, wasmcm_ir::FuncType), RuntimeError> {
+) -> Result<(u32, wasmcm_ir::FuncType, Vec<Option<TypeDef>>), RuntimeError> {
     let td = resolve_type_def(component, interface_ty_idx).ok_or_else(|| {
         RuntimeError::Unsupported(alloc::format!(
             "canon-lower target interface type-idx {interface_ty_idx:?} does not \
@@ -3925,7 +4199,7 @@ fn resolve_interface_func_slot(
                 // feed into the outer-component scalar-only bridge
                 // (which resolves Refs against `types_by_idx`).
                 let inlined = inline_local_type_refs(&ty, &local_types)?;
-                return Ok((func_slot, inlined));
+                return Ok((func_slot, inlined, local_types));
             }
             func_slot = func_slot.saturating_add(1);
         }
@@ -3970,9 +4244,18 @@ fn inline_local_type_refs(
 }
 
 /// Inline one `ValType`. Chases Refs through the interface's local
-/// type space up to a `Defined(Prim(_))` leaf; leaves other primitives
-/// (or unresolved-Ref shapes) untouched so the caller's own diagnostic
-/// (scalar-only bridge or aggregate walker) can decide what to do.
+/// type space up to a `Defined(Prim(_))` leaf; leaves aggregate Refs
+/// as-is (holdout-3: those get resolved against the LOCAL type space
+/// at trampoline call time via the `local_types` capture on
+/// [`Runtime::mint_host_callback_handle`]).
+///
+/// - Prim: pass through.
+/// - Ref to `Prim(_)`: inline to the Prim (scalar fast path).
+/// - Ref to any other `Defined(_)`: preserve the Ref unchanged. The
+///   downstream trampoline captures the interface's local type space
+///   and consults it first when resolving these Refs at call time.
+/// - Ref to an unresolved / aliased / abstract slot: refuse with the
+///   same diagnostic as before.
 fn inline_local_val_ref(
     vt: &ValType,
     local_types: &[Option<TypeDef>],
@@ -3996,9 +4279,13 @@ fn inline_local_val_ref(
             })?;
             match td {
                 TypeDef::Defined(DefValType::Prim(p)) => Ok(ValType::Prim(*p)),
+                // Holdout-3: aggregate / handle Refs stay as Refs;
+                // the trampoline resolves them at call time against
+                // the captured local type space.
+                TypeDef::Defined(_) => Ok(ValType::Ref(*idx)),
                 other => Err(RuntimeError::Unsupported(alloc::format!(
                     "canon-lower interface func's Ref({idx:?}) inlines to {other:?} \
-                     — the scalar-only bridge only accepts scalar Prim leaves"
+                     — only Prim leaves and defined aggregate bodies flow through"
                 ))),
             }
         }
@@ -5098,6 +5385,30 @@ impl RuntimeInstance {
     #[must_use]
     pub fn export_names(&self) -> Vec<&str> {
         self.exports.keys().map(String::as_str).collect()
+    }
+
+    /// Holdout-3 probe: look up an inline-core-instance func export by
+    /// name and return its [`FuncHandle`], if any.
+    ///
+    /// The runtime's normal invocation path is
+    /// [`Self::call_export`] / [`Self::call_scalar_export`], which
+    /// consume component-level exports.  The canon-lower trampoline
+    /// synthesized in [`Runtime::synthesize_canon_lower_func`] lives
+    /// one level below that — it's a core-func handle bound into the
+    /// bag-of-exports side of a [`RuntimeCoreInstance::Inline`].  For
+    /// tests that want to invoke that handle end-to-end without
+    /// building a full component-level lift on top, this probe walks
+    /// every inline instance and returns the first matching entry.
+    #[must_use]
+    pub fn inline_core_func_handle_for_probe(&self, name: &str) -> Option<FuncHandle> {
+        for ci in &self.core_instances {
+            if let RuntimeCoreInstance::Inline(inline) = ci {
+                if let Some(h) = inline.funcs.get(name) {
+                    return Some(*h);
+                }
+            }
+        }
+        None
     }
 
     /// How many times any export's `post-return` opt has fired on
