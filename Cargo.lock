@@ -3294,6 +3294,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-control-plane-ref"
+version = "0.1.0"
+dependencies = [
+ "wasmos-bootstrap-log",
+ "wasmos-capability",
+ "wasmos-graph",
+ "wasmos-handoff",
+ "wasmos-init",
+ "wasmos-inspect",
+ "wasmos-machine",
+]
+
+[[package]]
 name = "wasmos-girder-provider"
 version = "0.1.0"
 dependencies = [
