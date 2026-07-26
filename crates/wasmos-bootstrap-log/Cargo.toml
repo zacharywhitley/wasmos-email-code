@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-bootstrap-log"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 3 of the wasmos-init bootstrap (ADR-0006 §15). Structured early-boot event buffer, drainable to a normal logger once one is available, with a dmesg-style human view."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

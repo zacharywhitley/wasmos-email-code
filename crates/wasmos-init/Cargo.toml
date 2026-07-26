@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-init"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 1 of the WasmOS bootstrap subsystem (ADR-0006). Core WebAssembly module producing wasmos-init.wasm with a single init(config_ptr, config_len) -> status entry. Coordinates FeatureCreature probing (Phase 2), bootstrap logging (Phase 3), and capability/provider registration (Phase 4). MUST NOT depend on the Component Model — its job is to establish CM support on runtimes without it."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "wasmos_init"
+# rlib for host consumers (tests, downstream tooling); cdylib for the
+# core-Wasm build target that becomes wasmos-init.wasm.
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+wasmos-capability = { path = "../wasmos-capability" }
+wasmos-machine = { path = "../wasmos-machine" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+# run_bootstrap consumes InitConfig so callers can move it in — the
+# state machine takes ownership of the config for the duration of boot.
+needless_pass_by_value = "allow"

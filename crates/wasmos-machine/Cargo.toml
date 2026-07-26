@@ -1,0 +1,22 @@
+[package]
+name = "wasmos-machine"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 2 of the wasmos-init bootstrap (ADR-0006 §7-§8). BootstrapCapabilities + MachineGraph. Wraps feature-creature-shaped probes into a WasmOS-appropriate machine description. Pure Rust + alloc; feature-creature detector.wasm invocation is a host-supplied callback per design §7.3."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# Doc-comment prose deliberately uses vocabulary names like WasmOS /
+# WasmCM / WebAssembly without backticks — they're brand nouns, not
+# rustdoc-linkable items. write! + "\n" is intentional in some render
+# paths for concatenation clarity.
+doc_markdown = "allow"
+write_with_newline = "allow"
