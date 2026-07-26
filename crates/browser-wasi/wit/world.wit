@@ -154,4 +154,24 @@ world browser-wasi {
     // exported above) for descriptor-stat timestamps.
     export wasi:filesystem/types@0.2.3;
     export wasi:filesystem/preopens@0.2.3;
+
+    // wasi:sockets — Phase 4.0 Slice C. Stub-only per ADR-0005 §Rollout
+    // item 5 ("accept-as-unsupported"). Browsers cannot open raw
+    // TCP/UDP sockets (no listening surface, no unbound datagram
+    // socket, no low-level socket options); the Fetch API is the only
+    // network path and it's already surfaced via wasi:http. Every
+    // stubbed function returns the interface's closest "not permitted"
+    // error variant — network::error-code::access-denied for socket
+    // methods, name-unresolvable for ip-name-lookup — and resource
+    // constructors trap. Guests that import sockets defensively
+    // (wasi-libc's `command` world includes them) link cleanly; the
+    // trap only fires if a code path actually reaches for the socket
+    // primitives.
+    export wasi:sockets/network@0.2.3;
+    export wasi:sockets/instance-network@0.2.3;
+    export wasi:sockets/ip-name-lookup@0.2.3;
+    export wasi:sockets/tcp@0.2.3;
+    export wasi:sockets/tcp-create-socket@0.2.3;
+    export wasi:sockets/udp@0.2.3;
+    export wasi:sockets/udp-create-socket@0.2.3;
 }

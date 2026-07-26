@@ -225,6 +225,37 @@ mod component {
     use exports::wasi::random::insecure::Guest as InsecureRandomGuest;
     use exports::wasi::random::insecure_seed::Guest as InsecureSeedGuest;
     use exports::wasi::random::random::Guest as RandomGuest;
+    use exports::wasi::sockets::instance_network::{
+        Guest as InstanceNetworkGuest, Network as InstanceNetworkHandle,
+    };
+    use exports::wasi::sockets::ip_name_lookup::{
+        self as ip_name_lookup_exports, Guest as IpNameLookupGuest,
+        GuestResolveAddressStream, ResolveAddressStream as ResolveAddressStreamHandle,
+    };
+    use exports::wasi::sockets::network::{
+        ErrorCode as SocketsErrorCode, Guest as NetworkGuest, GuestNetwork,
+    };
+    use exports::wasi::sockets::tcp::{
+        self as tcp_exports, Duration as TcpDuration, Guest as TcpGuest, GuestTcpSocket,
+        InputStream as TcpInputStreamHandle, IpAddressFamily as TcpIpAddressFamily,
+        IpSocketAddress as TcpIpSocketAddress, OutputStream as TcpOutputStreamHandle,
+        ShutdownType as TcpShutdownType, TcpSocket as TcpSocketHandle,
+    };
+    use exports::wasi::sockets::tcp_create_socket::{
+        Guest as TcpCreateSocketGuest, IpAddressFamily as TcpCreateSocketFamily,
+        TcpSocket as TcpCreateSocketHandle,
+    };
+    use exports::wasi::sockets::udp::{
+        self as udp_exports, Guest as UdpGuest, GuestIncomingDatagramStream,
+        GuestOutgoingDatagramStream, GuestUdpSocket,
+        IncomingDatagramStream as IncomingDatagramStreamHandle,
+        IpAddressFamily as UdpIpAddressFamily, IpSocketAddress as UdpIpSocketAddress,
+        OutgoingDatagram, OutgoingDatagramStream as OutgoingDatagramStreamHandle,
+    };
+    use exports::wasi::sockets::udp_create_socket::{
+        Guest as UdpCreateSocketGuest, IpAddressFamily as UdpCreateSocketFamily,
+        UdpSocket as UdpCreateSocketHandle,
+    };
 
     // -- top-level component struct ---------------------------------------
 
@@ -2465,6 +2496,322 @@ mod component {
             Ok(FutureIncomingResponseHandle::new(FutureIncomingResponseImpl {
                 inner: pending,
             }))
+        }
+    }
+
+    // =====================================================================
+    // wasi:sockets — Phase 4.0 Slice C. Stub-only.
+    //
+    // Browsers cannot open raw TCP/UDP sockets: there is no listening
+    // socket surface on the web platform, no unbound datagram socket,
+    // no low-level socket options. The Fetch API is the only network
+    // path and it's already surfaced via wasi:http. Per ADR-0005
+    // §Rollout item 5 the bridge exports the seven wasi:sockets
+    // interfaces so guests that import them defensively (wasi-libc's
+    // `command` world does) link cleanly against browser-wasi — but
+    // every function returns the interface's closest "not permitted"
+    // error variant. Actually invoking a socket path traps at the
+    // resource constructor with a clear message pointing at this
+    // limitation.
+    //
+    // Error mapping:
+    //   * Socket methods -> error-code::access-denied. The most
+    //     policy-shaped arm in the wasi:sockets enum; matches how
+    //     wasmtime + jco `--stub` surface the same interfaces to
+    //     browser-shaped hosts. `not-supported` was considered but
+    //     access-denied is what POSIX-style guests actually check
+    //     against ("did the sandbox forbid me?").
+    //   * ip-name-lookup.resolve-next-address ->
+    //     error-code::name-unresolvable. Same shape: the interface
+    //     has no access-denied for name-resolution, so the closest
+    //     resolver-family arm is used.
+    //
+    // No `browser:*` primitives are wired in — sockets never grow a
+    // web-platform-backed impl, so there is nothing to bridge to.
+    // Resource types below are constructed only if a guest defies the
+    // stub-and-trap posture; each `new`/create constructor unconditio-
+    // nally traps.
+    // =====================================================================
+
+    pub(super) struct NetworkStub;
+
+    impl GuestNetwork for NetworkStub {}
+
+    impl NetworkGuest for Component {
+        type Network = NetworkStub;
+    }
+
+    impl InstanceNetworkGuest for Component {
+        fn instance_network() -> InstanceNetworkHandle {
+            // A network handle would let the guest hand it to
+            // tcp/udp-create-socket, both of which reject unconditionally
+            // — surface the same posture up-front rather than pretend a
+            // handle materialised.
+            InstanceNetworkHandle::new(NetworkStub)
+        }
+    }
+
+    // -- tcp -----------------------------------------------------------
+
+    pub(super) struct TcpSocketStub;
+
+    impl GuestTcpSocket for TcpSocketStub {
+        fn start_bind(
+            &self,
+            _network: tcp_exports::NetworkBorrow<'_>,
+            _local_address: TcpIpSocketAddress,
+        ) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn finish_bind(&self) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn start_connect(
+            &self,
+            _network: tcp_exports::NetworkBorrow<'_>,
+            _remote_address: TcpIpSocketAddress,
+        ) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn finish_connect(
+            &self,
+        ) -> Result<(TcpInputStreamHandle, TcpOutputStreamHandle), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn start_listen(&self) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn finish_listen(&self) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn accept(
+            &self,
+        ) -> Result<
+            (TcpSocketHandle, TcpInputStreamHandle, TcpOutputStreamHandle),
+            SocketsErrorCode,
+        > {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn local_address(&self) -> Result<TcpIpSocketAddress, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn remote_address(&self) -> Result<TcpIpSocketAddress, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn is_listening(&self) -> bool {
+            false
+        }
+        fn address_family(&self) -> TcpIpAddressFamily {
+            // No sensible answer — the socket never bound. Report ipv4 as
+            // a placeholder; the field is read-only and guests that got
+            // this far are already off the happy path.
+            TcpIpAddressFamily::Ipv4
+        }
+        fn set_listen_backlog_size(&self, _value: u64) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn keep_alive_enabled(&self) -> Result<bool, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_keep_alive_enabled(&self, _value: bool) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn keep_alive_idle_time(&self) -> Result<TcpDuration, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_keep_alive_idle_time(
+            &self,
+            _value: TcpDuration,
+        ) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn keep_alive_interval(&self) -> Result<TcpDuration, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_keep_alive_interval(
+            &self,
+            _value: TcpDuration,
+        ) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn keep_alive_count(&self) -> Result<u32, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_keep_alive_count(&self, _value: u32) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn hop_limit(&self) -> Result<u8, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_hop_limit(&self, _value: u8) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn receive_buffer_size(&self) -> Result<u64, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_receive_buffer_size(&self, _value: u64) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn send_buffer_size(&self) -> Result<u64, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_send_buffer_size(&self, _value: u64) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn subscribe(&self) -> tcp_exports::Pollable {
+            // Report ready — callers polling a socket they can't actually
+            // use will drop out of their loop; blocking forever would
+            // hang the whole event loop. The subsequent method call will
+            // surface access-denied.
+            tcp_exports::Pollable::new(Pollable::ready_kind())
+        }
+        fn shutdown(
+            &self,
+            _shutdown_type: TcpShutdownType,
+        ) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+    }
+
+    impl TcpGuest for Component {
+        type TcpSocket = TcpSocketStub;
+    }
+
+    impl TcpCreateSocketGuest for Component {
+        fn create_tcp_socket(
+            _address_family: TcpCreateSocketFamily,
+        ) -> Result<TcpCreateSocketHandle, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+    }
+
+    // -- udp -----------------------------------------------------------
+
+    pub(super) struct UdpSocketStub;
+
+    impl GuestUdpSocket for UdpSocketStub {
+        fn start_bind(
+            &self,
+            _network: udp_exports::NetworkBorrow<'_>,
+            _local_address: UdpIpSocketAddress,
+        ) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn finish_bind(&self) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn stream(
+            &self,
+            _remote_address: Option<UdpIpSocketAddress>,
+        ) -> Result<
+            (IncomingDatagramStreamHandle, OutgoingDatagramStreamHandle),
+            SocketsErrorCode,
+        > {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn local_address(&self) -> Result<UdpIpSocketAddress, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn remote_address(&self) -> Result<UdpIpSocketAddress, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn address_family(&self) -> UdpIpAddressFamily {
+            UdpIpAddressFamily::Ipv4
+        }
+        fn unicast_hop_limit(&self) -> Result<u8, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_unicast_hop_limit(&self, _value: u8) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn receive_buffer_size(&self) -> Result<u64, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_receive_buffer_size(&self, _value: u64) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn send_buffer_size(&self) -> Result<u64, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn set_send_buffer_size(&self, _value: u64) -> Result<(), SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn subscribe(&self) -> udp_exports::Pollable {
+            udp_exports::Pollable::new(Pollable::ready_kind())
+        }
+    }
+
+    pub(super) struct IncomingDatagramStreamStub;
+
+    impl GuestIncomingDatagramStream for IncomingDatagramStreamStub {
+        fn receive(
+            &self,
+            _max_results: u64,
+        ) -> Result<Vec<udp_exports::IncomingDatagram>, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn subscribe(&self) -> udp_exports::Pollable {
+            udp_exports::Pollable::new(Pollable::ready_kind())
+        }
+    }
+
+    pub(super) struct OutgoingDatagramStreamStub;
+
+    impl GuestOutgoingDatagramStream for OutgoingDatagramStreamStub {
+        fn check_send(&self) -> Result<u64, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn send(
+            &self,
+            _datagrams: Vec<OutgoingDatagram>,
+        ) -> Result<u64, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+        fn subscribe(&self) -> udp_exports::Pollable {
+            udp_exports::Pollable::new(Pollable::ready_kind())
+        }
+    }
+
+    impl UdpGuest for Component {
+        type UdpSocket = UdpSocketStub;
+        type IncomingDatagramStream = IncomingDatagramStreamStub;
+        type OutgoingDatagramStream = OutgoingDatagramStreamStub;
+    }
+
+    impl UdpCreateSocketGuest for Component {
+        fn create_udp_socket(
+            _address_family: UdpCreateSocketFamily,
+        ) -> Result<UdpCreateSocketHandle, SocketsErrorCode> {
+            Err(SocketsErrorCode::AccessDenied)
+        }
+    }
+
+    // -- ip-name-lookup ------------------------------------------------
+
+    pub(super) struct ResolveAddressStreamStub;
+
+    impl GuestResolveAddressStream for ResolveAddressStreamStub {
+        fn resolve_next_address(
+            &self,
+        ) -> Result<Option<ip_name_lookup_exports::IpAddress>, SocketsErrorCode> {
+            // Closest-match arm: the interface has no access-denied for
+            // resolver flows; name-unresolvable is what a POSIX
+            // getaddrinfo returns when a policy hook blocks the name.
+            Err(SocketsErrorCode::NameUnresolvable)
+        }
+        fn subscribe(&self) -> ip_name_lookup_exports::Pollable {
+            ip_name_lookup_exports::Pollable::new(Pollable::ready_kind())
+        }
+    }
+
+    impl IpNameLookupGuest for Component {
+        type ResolveAddressStream = ResolveAddressStreamStub;
+
+        fn resolve_addresses(
+            _network: ip_name_lookup_exports::NetworkBorrow<'_>,
+            _name: String,
+        ) -> Result<ResolveAddressStreamHandle, SocketsErrorCode> {
+            Err(SocketsErrorCode::NameUnresolvable)
         }
     }
 
