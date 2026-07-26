@@ -116,10 +116,13 @@ pub trait BootstrapGraphs {
     fn resolved_capabilities(&self) -> Vec<CapabilityId>;
 
     /// The provider selected for `cap`, or `None` if the resolver did
-    /// not include it in the resolved set. Borrowed for the lifetime of
-    /// `self` so callers do not need to clone the whole provider row
-    /// just to inspect its id / provenance / trust.
-    fn provider_for(&self, cap: &CapabilityId) -> Option<&Provider>;
+    /// not include it in the resolved set. Returned by value so impls
+    /// whose graphs live behind a `RefCell` / `Rc<RefCell<_>>` guard
+    /// (see `wasmos-control-plane-ref::GraphSetBridge`) can honor the
+    /// call without a lending-iterator dance. `Provider` is small
+    /// (a handful of `Vec` / `BTreeMap` fields), and `provider_for` is
+    /// called at handoff time, not on a hot path — the clone is cheap.
+    fn provider_for(&self, cap: &CapabilityId) -> Option<Provider>;
 }
 
 /// A trivial in-crate implementation of [`BootstrapGraphs`] used by
@@ -153,8 +156,11 @@ impl BootstrapGraphs for StubGraphs {
         self.entries.iter().map(|(c, _)| c.clone()).collect()
     }
 
-    fn provider_for(&self, cap: &CapabilityId) -> Option<&Provider> {
-        self.entries.iter().find(|(c, _)| c == cap).map(|(_, p)| p)
+    fn provider_for(&self, cap: &CapabilityId) -> Option<Provider> {
+        self.entries
+            .iter()
+            .find(|(c, _)| c == cap)
+            .map(|(_, p)| p.clone())
     }
 }
 
@@ -1875,7 +1881,7 @@ mod tests {
         fn resolved_capabilities(&self) -> Vec<CapabilityId> {
             self.inner.resolved_capabilities()
         }
-        fn provider_for(&self, cap: &CapabilityId) -> Option<&Provider> {
+        fn provider_for(&self, cap: &CapabilityId) -> Option<Provider> {
             self.inner.provider_for(cap)
         }
     }
@@ -1925,7 +1931,7 @@ mod tests {
             fn resolved_capabilities(&self) -> Vec<CapabilityId> {
                 self.inner.resolved_capabilities()
             }
-            fn provider_for(&self, cap: &CapabilityId) -> Option<&Provider> {
+            fn provider_for(&self, cap: &CapabilityId) -> Option<Provider> {
                 self.inner.provider_for(cap)
             }
         }
@@ -2002,7 +2008,9 @@ mod tests {
         let resolved = g.resolved_capabilities();
         assert_eq!(resolved.len(), 2);
         assert_eq!(
-            g.provider_for(&cap("component-model")).map(|p| p.id.as_str()),
+            g.provider_for(&cap("component-model"))
+                .as_ref()
+                .map(|p| p.id.as_str()),
             Some("cm"),
         );
         assert!(g.provider_for(&cap("nonexistent")).is_none());

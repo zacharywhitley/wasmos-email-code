@@ -153,21 +153,14 @@ impl BootstrapGraphs for GraphSetBridge {
             .collect()
     }
 
-    // Borrow-lifetime mismatch: `Provider` lives inside the `RefCell`
-    // and would need a `Ref<'_, Provider>` guard to hand out safely.
-    // The trait signature is `-> Option<&Provider>`, which cannot
-    // outlive a `Ref` borrow. Returning `None` for the shared-graphs
-    // shape is the honest read; callers who need a real provider row
-    // consult the [`HandoffContext::providers`] registry directly (which
-    // `perform_handoff_populating` also uses for its requirement check).
-    //
-    // This is the ONE seam-mismatch surfaced by wiring the reference
-    // orchestrator. Fixing it means either widening `BootstrapGraphs`
-    // to a lending-iterator shape or exposing a `Provider`-by-value
-    // read. Both are Phase-9 API changes and out of scope here. See
-    // the crate README + the module doc for the specific gap.
-    fn provider_for(&self, _cap: &CapabilityId) -> Option<&wasmos_capability::Provider> {
-        None
+    fn provider_for(&self, cap: &CapabilityId) -> Option<wasmos_capability::Provider> {
+        self.graphs
+            .borrow()
+            .resolved
+            .nodes
+            .iter()
+            .find(|n| &n.capability == cap)
+            .map(|n| n.provider.clone())
     }
 }
 

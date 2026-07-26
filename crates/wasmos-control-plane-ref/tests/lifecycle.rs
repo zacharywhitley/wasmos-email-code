@@ -558,3 +558,43 @@ fn every_post_handoff_method_refuses_before_accept() {
         .unwrap_err();
     assert_eq!(e.cause, ControlPlaneErrorCause::Internal);
 }
+
+// ---------------------------------------------------------------------
+// GraphSetBridge — BootstrapGraphs::provider_for lending signature
+// ---------------------------------------------------------------------
+
+/// After the Phase-9 signature widening
+/// (`BootstrapGraphs::provider_for -> Option<Provider>`), the bridge
+/// can honor the call by cloning the resolved-node's provider row —
+/// it is no longer forced to return `None` because of the
+/// `Rc<RefCell<_>>` borrow-lifetime mismatch.
+#[test]
+fn bridge_provider_for_returns_resolved_provider_after_widening() {
+    let (graphs, _registry, _log) = boot_and_build_graphs();
+    let mut orch = ReferenceOrchestrator::with_defaults("ops-ctrl");
+    orch.attach_graphs(graphs);
+    let bridge = orch.bridge();
+
+    // Every default required capability was seeded via
+    // `resolved_graph_matching_seed` — each one resolves to a
+    // `prov-{cap}` HostNative provider.
+    for c in DEFAULT_REQUIRED_CAPABILITIES {
+        let got = <GraphSetBridge as wasmos_handoff::BootstrapGraphs>::provider_for(
+            &bridge,
+            &cap(c),
+        );
+        let got = got.unwrap_or_else(|| panic!("bridge should surface provider for {c}"));
+        assert_eq!(got.id.as_str(), &format!("prov-{c}"));
+        assert_eq!(got.capability, cap(c));
+        assert_eq!(got.provenance, ProviderProvenance::HostNative);
+    }
+
+    // Unregistered capability still reads as None.
+    assert!(
+        <GraphSetBridge as wasmos_handoff::BootstrapGraphs>::provider_for(
+            &bridge,
+            &cap("does.not.exist"),
+        )
+        .is_none()
+    );
+}
