@@ -2281,10 +2281,54 @@ impl<E: HostEngine> Runtime<E> {
             ))
         })?;
         let Canon::Lower { func, opts: _ } = canon else {
+            // Give callers a specific diagnostic naming *what* kind of
+            // canon shows up in the core-func space — the generic "not
+            // a canon-lower entry" message hid whether we hit a
+            // resource canon (M6 wired the host-side call surface but
+            // not the guest-side synthesised trampoline that wit-bindgen
+            // 0.36+ imports at instantiate time) or a deferred canon
+            // (async / stream / future family — the whole async-CM arc
+            // is a future milestone). Both surfaces are legitimate
+            // synthesis targets, just not yet materialised here.
+            let detail = match canon {
+                Canon::ResourceNew(t) => alloc::format!(
+                    "Canon::ResourceNew(type_idx={:?}) — canon resource.new is not yet \
+                     synthesised as a callable core-func handle; the M6 resource path \
+                     dispatches from host-driver call sites and does not mint a wit-\
+                     bindgen-imported trampoline",
+                    t.0,
+                ),
+                Canon::ResourceDrop(t) => alloc::format!(
+                    "Canon::ResourceDrop(type_idx={:?}) — canon resource.drop is not \
+                     yet synthesised as a callable core-func handle; see the ResourceNew \
+                     note",
+                    t.0,
+                ),
+                Canon::ResourceRep(t) => alloc::format!(
+                    "Canon::ResourceRep(type_idx={:?}) — canon resource.rep is not yet \
+                     synthesised as a callable core-func handle; see the ResourceNew \
+                     note",
+                    t.0,
+                ),
+                Canon::Deferred(d) => alloc::format!(
+                    "Canon::Deferred(kind={:?}, feature={:?}) — canon opcodes in the \
+                     async/stream/future/error-context/threads families are recognised \
+                     by the parser but their runtime dispatch belongs to the async-CM \
+                     milestone arc (not yet implemented)",
+                    d.kind, d.feature,
+                ),
+                // Lift is the only remaining executable arm; it produces a
+                // component-space func, not a core-space one, so hitting
+                // it here is a real wire error rather than a deferred gap.
+                Canon::Lift { .. } => {
+                    "Canon::Lift referenced as a core-func origin — canon-lift produces \
+                     a component-space func handle, not a core-space one"
+                        .into()
+                }
+                Canon::Lower { .. } => unreachable!("checked by outer let-else"),
+            };
             return Err(RuntimeError::Unsupported(alloc::format!(
-                "canon ordinal #{canon_ordinal} referenced as a core-func origin is not \
-                 a canon-lower entry (only Lower produces a callable core-func \
-                 synthesised from the import surface)"
+                "canon ordinal #{canon_ordinal} referenced as a core-func origin: {detail}",
             )));
         };
         // Walk component.funcs[func] to find the underlying alias.

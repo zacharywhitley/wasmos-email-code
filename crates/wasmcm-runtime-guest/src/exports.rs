@@ -923,50 +923,75 @@ pub extern "C" fn wasmcm_register_host_provider(
 /// Each row of the imports frame is threaded through as an
 /// [`ImportedInstance::HostCallback`] variant on the runtime's
 /// `instantiate_with_imports` map. The closure captures the row's
-/// `provider_handle` and, when the runtime eventually dispatches
-/// through it, marshals the [`ComponentValue`] args into a codec
-/// frame and invokes the [`h::wasmcm_host_call`] extern (Wall 3
-/// resolves that import at bind time to the Java-side
-/// `HostCallbackDispatcher`).
+/// `provider_handle` and, when the runtime dispatches through it,
+/// marshals the [`ComponentValue`] args into a codec frame and
+/// invokes the [`h::wasmcm_host_call`] extern (Wall 3 resolves that
+/// import at bind time to the host-side `HostCallbackDispatcher` —
+/// see `host_callback_dispatch` below for the guest half of the
+/// wire).
 ///
-/// # Deferred dispatch chain
+/// # Landed dispatch chain (2026-07-25 onward)
 ///
 /// The `HostCallback` slot is validated + recorded at bind time
-/// (Wall 2's exit criterion). The runtime's canon-lower ⇒ core-func
-/// chain that would eventually invoke the closure is still gated
-/// behind the [`wasmcm_runtime`] gaps in
-/// `CoreInstance::Instantiate { args: non-empty }` and
-/// `resolve_core_func` on `Origin::Canon`. A provider component that
-/// declares an imported instance interface will therefore reach
-/// `RuntimeError::Unsupported` from those code paths before the
-/// closure is ever driven. The wall exists so the ABI + wiring is in
-/// place; the deferred runtime pieces close on their own schedule.
+/// (Wall 2's exit criterion), and the M4-carryover round wired the
+/// runtime's `CoreInstance::Instantiate { args: non-empty }` +
+/// `resolve_core_func` on `Origin::Canon` paths (see
+/// `crates/wasmcm-runtime/tests/m4_carryover_gaps.rs` and
+/// `docs/milestones/M4-aggregate-canonical-abi.md` §M4-carryover).
+/// The canon-lower → callback dispatch is therefore live for the
+/// scalar `Canon::Lower` shape:
 ///
-/// # Upstream parser gap (blocks the JVM `connectorInstantiateSmoke`
-///   test *before* this entry point even runs)
+/// * The synthesised `FuncHandle` (via `HostEngine::create_host_func`)
+///   trampolines `Value` → `ComponentValue` → user dispatcher →
+///   `ComponentValue` → `Value` in `RuntimeInstance::synthesize_canon_lower_func`.
+/// * The sandwich provider component (`wasi_p2_clocks.component.wasm`)
+///   runs end-to-end through this path in `probe_wasi_p2_clocks.rs`.
 ///
-/// The Java-side reproduction in
-/// `AdapterWasmCmProbeTest.adapterParseAndInstantiate` traps *inside*
-/// [`wasmcm_parse_v2`] — the failure fires during component decode,
-/// not during the canon-lower dispatch this doc-block describes. The
-/// native x86_64 [`wasmcm_parser::parse`] handles the same inputs
-/// cleanly (falling through to `RuntimeError::Unsupported("async …")`
-/// on instantiate), so the divergence is wasm32-only. Observed with
-/// two P3-family fixtures that both import
-/// `tegmentum:common/errors@0.1.0`:
-/// `wasi_p3_http_cm.component.wasm` and
-/// `adapter-wasm-cm.component.wasm`. The trap address + size decode
-/// as 4-byte sliding windows into the interned
-/// `"already-exists"` enum label ("ady-" + "exis" LE); values are
-/// stable across `opt-level` / `lto` / `hash-collections` toggles and
-/// input-independent across those two blobs, which points at a
-/// fat-pointer / struct-layout misinterpretation somewhere in the
-/// wasm32 code path — most likely inside `wasmparser 0.254` or the
-/// wasm-cm-parser translation layer around the P3 constructs
-/// (`async func` / `stream<u8>` / `future<…>`). The `AdapterWasmCmProbeTest`
-/// keeps a diagnostic reproducer next to `WasiClocksProbeTest` so a
-/// future bisection has a starting fixture. Closing this canon-lower
-/// dispatch gap is unreachable until the parser trap is fixed.
+/// # Remaining gaps (block Endive `connectorInstantiateSmoke` on the
+///   P3 adapter fixture)
+///
+/// Diagnosis of `adapter-wasm-cm.component.wasm` (2026-07-26): the
+/// component parses cleanly (post-aa6123a null-alloc fix) but does
+/// not instantiate through `instantiate_with_imports_v2` because it
+/// exercises canon shapes beyond the scalar `Canon::Lower` arm the
+/// M4-carryover landed. Three specific holdouts, each producing a
+/// distinct `RuntimeError::Unsupported` from
+/// `synthesize_canon_lower_func`:
+///
+/// 1. **Async / stream / future canon opcodes** — the runtime's eager
+///    `Feature::Async|Stream|Future` check in
+///    `instantiate_with_ref_imports` short-circuits any component
+///    that used those features. wit-bindgen 0.36's P3 emitter sets
+///    the bits whenever the WIT declares `async func` /
+///    `stream<T>` / `future<T>` even when the *actual runtime path*
+///    for the immediate call would not touch async machinery. The
+///    fix is not a simple check relaxation — the deferred canon
+///    variants (`task-return`, `subtask-*`, `waitable-set-*`,
+///    `stream.{new,read,write,cancel,drop}`, `future.*`) each need
+///    their own core-func trampoline + host-runtime dispatch. This
+///    is the async-CM milestone arc.
+/// 2. **`Canon::ResourceNew` / `ResourceDrop` / `ResourceRep` as
+///    core-func imports** — wit-bindgen 0.36+ emits these canons as
+///    core-func imports on the guest's main module (see canon
+///    ordinal shapes in `dump_features` output). M6 wired the
+///    host-side call surface (`RuntimeInstance::drop_resource` &c.)
+///    but did not wire a synthesised trampoline that the guest core
+///    module can bind against; `synthesize_canon_lower_func` now
+///    returns a clean per-canon-kind diagnostic naming the offending
+///    ordinal.
+/// 3. **Handle- / aggregate-typed canon-lower signatures** — even
+///    for the wired `Canon::Lower` arm, `mint_host_callback_handle`
+///    refuses `own<T>` / `borrow<T>` / string / list / record / etc.
+///    params or results (see `scalar_kind_of`). The P3 adapter's
+///    `wasmos:host/http` fetch signature (record request → record
+///    response) hits this on synthesis.
+///
+/// The three holdouts are independent — closing (1) requires a
+/// dispatcher infrastructure round; closing (2) needs a shared
+/// resource-table registry the synthesised trampoline can reach from
+/// its `'static` callback closure; closing (3) is an extension of
+/// the existing scalar bridge into the memory-mode lift/lower path
+/// that `RuntimeInstance::call_export` already speaks.
 ///
 /// # Safety
 ///
