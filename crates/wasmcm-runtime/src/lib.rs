@@ -269,6 +269,87 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
     }
 }
 
+/// Reference-returning alias-chaser used by
+/// [`crate::marshal::resolve_local_or_outer`]'s outer-fallback path.
+///
+/// [`resolve_type_def`] only follows `Origin::Definition` slots; any
+/// value-position `Ref(TypeIdx(k))` whose `types_by_idx[k]` origin is
+/// `Origin::Alias(_)` — the outer-component alias slots wit-bindgen
+/// emits when a func's params or results transitively `use
+/// pkg:iface.{some-type}` at component-level — fell through to a
+/// "value type references type index N which is outside the outer
+/// component's type space" diagnostic even when the alias chain
+/// resolves to a perfectly-good `TypeDef::Defined` body.
+///
+/// This helper closes that gap for the borrow-returning `&TypeDef`
+/// pathway by walking `Alias::Outer { sort: Type, count: 0, index }`
+/// chains through `types_by_idx` until it reaches an
+/// `Origin::Definition(k)` slot, then hands back `&component.types[k]`
+/// — no clones, so `marshal::resolve_local_or_outer`'s existing
+/// `Result<&'a TypeDef, _>` return type stays.
+///
+/// **Alias::InstanceExport is intentionally NOT handled here.** The
+/// owned-return [`resolve_type_def_through_aliases`] does project
+/// InstanceExport bodies out of imported-instance type-bodies, but
+/// the projected body's inner `Ref(TypeIdx(_))` arms are scoped to
+/// the SOURCE instance body's local type-space, not the outer
+/// component's — handing such a body to the marshal walkers (which
+/// resolve inner Refs against `types_by_idx`) produces cross-scope
+/// mis-resolution (unbounded recursion when a local Ref happens to
+/// numerically collide with an outer alias slot). Closing that
+/// requires either (i) `Cow<'a, TypeDef>` + a recursive Ref-inliner
+/// that rewrites the body's inner Refs against the source instance
+/// body's local space, or (ii) threading a local-types override
+/// down through every marshal walker so inner Refs resolve in the
+/// correct scope — both are wider refactors than a single-rung
+/// smoke-ladder step scopes. Endive's `TaskReturn { result:
+/// Some(Ref(TypeIdx(N))) }` synthesis where TypeIdx(N)'s origin is
+/// `Alias::InstanceExport { sort: Type }` is the concrete surface
+/// waiting on that follow-up.
+///
+/// Depth-bounded at 16 hops for cycle safety, matching
+/// [`resolve_type_def_through_aliases_inner`].
+pub(crate) fn resolve_type_def_alias_ref(
+    component: &Component,
+    ty: TypeIdx,
+) -> Option<&TypeDef> {
+    resolve_type_def_alias_ref_inner(component, ty, 0)
+}
+
+fn resolve_type_def_alias_ref_inner(
+    component: &Component,
+    ty: TypeIdx,
+    depth: u32,
+) -> Option<&TypeDef> {
+    if depth > 16 {
+        return None;
+    }
+    let resolved = component.types_by_idx.get(ty.0 as usize)?;
+    match resolved.origin {
+        Origin::Definition(k) => component.types.get(k as usize),
+        Origin::Alias(k) => {
+            let alias = component.aliases.get(k as usize)?;
+            match alias {
+                Alias::Outer {
+                    sort: wasmcm_ir::OuterSortTag::Type,
+                    count: 0,
+                    index,
+                } => resolve_type_def_alias_ref_inner(
+                    component,
+                    TypeIdx(*index),
+                    depth + 1,
+                ),
+                // Outer count>=1 and InstanceExport are intentionally
+                // not walked here — see the doc-comment on
+                // [`resolve_type_def_alias_ref`] for the cross-scope
+                // Ref-rewriting follow-up.
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Alias-chasing companion to [`resolve_type_def`].
 ///
 /// Where [`resolve_type_def`] bails on any origin other than

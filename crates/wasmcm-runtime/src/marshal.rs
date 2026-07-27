@@ -2345,14 +2345,83 @@ fn resolve_local_or_outer<'a>(
             }
         }
     }
-    crate::resolve_type_def(component, idx).ok_or_else(|| {
-        RuntimeError::Unsupported(format!(
-            "value type references type index {} which is outside the outer \
-             component's type space (and not present in the interface-local \
-             override, if any)",
-            idx.0
-        ))
-    })
+    // Wall 10c: the outer-fallback path used to route only through
+    // [`crate::resolve_type_def`], which returns `Some` only for
+    // `Origin::Definition` slots. Any `Ref(TypeIdx(k))` whose outer
+    // `types_by_idx[k]` origin is `Origin::Alias(_)` — introduced by
+    // wit-bindgen when the enclosing func's params or results
+    // transitively `use pkg:iface.{some-type}` (or its `type X = Y`
+    // sugar) at component-level — landed on that None arm and
+    // surfaced as "value type references type index N which is
+    // outside the outer component's type space" even when the alias
+    // chain resolves cleanly through
+    // [`crate::resolve_type_def_alias_ref`] to a `Definition(k)`
+    // slot in the same outer type space.
+    //
+    // The M12c task.return trampoline synthesis (Endive smoke-ladder
+    // rung, 2026-07-27) is the concrete surface: its `result: Some(
+    // Ref(TypeIdx(42)))` chases into a body containing
+    // `Ref(TypeIdx(20))`, and `types_by_idx[20].origin = Alias(_)`
+    // pointing at another Definition slot one hop away. Fall back
+    // to the alias-chasing borrow variant before erroring out.
+    if let Some(td) = crate::resolve_type_def(component, idx) {
+        return Ok(td);
+    }
+    if let Some(td) = crate::resolve_type_def_alias_ref(component, idx) {
+        return Ok(td);
+    }
+    // Distinguish the two remaining failure modes so downstream
+    // agents get a next-rung diagnostic they can act on rather than
+    // a generic "type-idx out of range":
+    //   1. slot is genuinely OOB (mis-decoded / wire-format gap).
+    //   2. slot's origin is `Alias::InstanceExport { sort: Type }`
+    //      pointing at an imported instance's type-export whose
+    //      body reference-arms are scoped to the source instance
+    //      body's local type space — not the outer component's.
+    //      Resolving those correctly needs either a Cow-returning
+    //      resolver + a recursive `DefValType` Ref-inliner (rewire
+    //      each inner Ref to a leaf primitive or outer TypeIdx),
+    //      or a local-types override threaded through every marshal
+    //      walker. See the doc-comment on
+    //      [`crate::resolve_type_def_alias_ref`] for the design
+    //      note. Endive's `WasmcmAdapterSmokeTest#
+    //      connectorInstantiateSmoke` M12c `task.return` synthesis
+    //      is the concrete surface.
+    let hint = component
+        .types_by_idx
+        .get(idx.0 as usize)
+        .map(|r| match r.origin {
+            wasmcm_ir::Origin::Alias(k) => match component.aliases.get(k as usize) {
+                Some(wasmcm_ir::Alias::InstanceExport {
+                    sort: wasmcm_ir::SortTag::Type,
+                    ..
+                }) => "origin=Alias(InstanceExport{sort:Type}) — next rung: \
+                       instance-export-projected type body needs cross-scope \
+                       Ref inlining or local-types context threading",
+                Some(wasmcm_ir::Alias::Outer {
+                    sort: wasmcm_ir::OuterSortTag::Type,
+                    count,
+                    ..
+                }) if *count >= 1 => {
+                    "origin=Alias(Outer{count>=1}) — nested-component type-\
+                     scope walk not wired"
+                }
+                _ => "origin=Alias(_) — alias flavour not handled by the \
+                      borrow-returning outer resolver",
+            },
+            wasmcm_ir::Origin::Definition(_) => {
+                "origin=Definition — should not fail here; investigate \
+                 resolve_type_def"
+            }
+            _ => "origin=other (Import / Canon / ...) not a value-position type",
+        })
+        .unwrap_or("slot out-of-range");
+    Err(RuntimeError::Unsupported(format!(
+        "value type references type index {} which is outside the outer \
+         component's type space (and not present in the interface-local \
+         override, if any) [{}]",
+        idx.0, hint
+    )))
 }
 
 const fn is_flat_only_prim(p: PrimValType) -> bool {
