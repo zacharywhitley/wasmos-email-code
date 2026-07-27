@@ -362,3 +362,219 @@ test("core-engine: dispatch-frame layout matches spec for (i32) → (i32)", () =
     const buf = encodeDispatchFrame([{ tag: "i32", val: 21 }], [{ tag: "i32" }]);
     assert.deepEqual([...buf], [21, 0, 0, 0]);
 });
+
+// ---------------------------------------------------------------------------
+// probe-and-cache trampoline (signature reflection for imports/exports)
+// ---------------------------------------------------------------------------
+
+// Byte-string encoding helper for names in wasm section payloads.
+function nameBytes(s) {
+    const utf8 = new TextEncoder().encode(s);
+    return [utf8.length, ...utf8];
+}
+
+// (module
+//   (type (func (param i32 i32) (result i32)))
+//   (type (func))
+//   (import "env" "add" (func (type 0)))
+//   (func (type 1) i32.const 1 i32.const 2 call 0 drop)
+//   (start 1))
+// Instantiating this triggers env.add(1, 2) during start.
+function buildImportAddStartModule() {
+    return new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        ...section(1, [
+            0x02,
+            0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f,   // (i32,i32) -> i32
+            0x60, 0x00, 0x00,                     // () -> ()
+        ]),
+        ...section(2, [
+            0x01,
+            ...nameBytes("env"),
+            ...nameBytes("add"),
+            0x00, 0x00,                           // func kind, type 0
+        ]),
+        ...section(3, [0x01, 0x01]),              // 1 func of type 1
+        ...section(8, [0x01]),                    // start func idx 1
+        ...section(10, [
+            0x01,
+            0x09,                                 // body length
+            0x00,                                 // 0 locals
+            0x41, 0x01,                           // i32.const 1
+            0x41, 0x02,                           // i32.const 2
+            0x10, 0x00,                           // call 0
+            0x1a,                                 // drop
+            0x0b,                                 // end
+        ]),
+    ]);
+}
+
+// (module
+//   (type (func (param i64)))
+//   (type (func))
+//   (import "env" "receive_i64" (func (type 0)))
+//   (func (type 1) i64.const 42 call 0)
+//   (start 1))
+function buildImportI64StartModule() {
+    return new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        ...section(1, [
+            0x02,
+            0x60, 0x01, 0x7e, 0x00,               // (i64) -> ()
+            0x60, 0x00, 0x00,                     // () -> ()
+        ]),
+        ...section(2, [
+            0x01,
+            ...nameBytes("env"),
+            ...nameBytes("receive_i64"),
+            0x00, 0x00,
+        ]),
+        ...section(3, [0x01, 0x01]),
+        ...section(8, [0x01]),
+        ...section(10, [
+            0x01,
+            0x06,                                 // body length
+            0x00,                                 // 0 locals
+            0x42, 0x2a,                           // i64.const 42
+            0x10, 0x00,                           // call 0
+            0x0b,                                 // end
+        ]),
+    ]);
+}
+
+// (module
+//   (type (func))
+//   (import "env" "unused" (func (type 0)))
+//   (func (type 0) unreachable)
+//   (start 1))
+// start traps immediately, so probeInstance fails and no import is
+// ever recorded — verifies graceful placeholder fallback.
+function buildTrapStartModule() {
+    return new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        ...section(1, [0x01, 0x60, 0x00, 0x00]),
+        ...section(2, [
+            0x01,
+            ...nameBytes("env"),
+            ...nameBytes("unused"),
+            0x00, 0x00,
+        ]),
+        ...section(3, [0x01, 0x00]),
+        ...section(8, [0x01]),
+        ...section(10, [
+            0x01,
+            0x03,                                 // body length
+            0x00,                                 // 0 locals
+            0x00,                                 // unreachable
+            0x0b,                                 // end
+        ]),
+    ]);
+}
+
+test("probe: import (i32,i32)->i32 recovers arity=2", () => {
+    const { coreEngine } = createCoreEngine();
+    const r = coreEngine.compile(buildImportAddStartModule());
+    assert.equal(r.tag, "ok", `compile failed: ${JSON.stringify(r.val)}`);
+    const imports = coreEngine["module-imports"](r.val);
+    assert.equal(imports.length, 1);
+    const [key, ty] = imports[0];
+    assert.deepEqual(key, { module: "env", name: "add" });
+    assert.equal(ty.tag, "function");
+    // Arity is the load-bearing observation.
+    assert.equal(ty.val.params.length, 2, "expected 2 params from probe");
+    // Both args are integer-valued Numbers → probe reports i32 (lossy
+    // fallback: i32 vs f32 vs integer-valued f64 are indistinguishable).
+    assert.equal(ty.val.params[0].tag, "i32");
+    assert.equal(ty.val.params[1].tag, "i32");
+    // Result arity is not observable at the trampoline call site.
+    assert.deepEqual(ty.val.results, []);
+});
+
+test("probe: BigInt args are distinguished from Number → i64", () => {
+    const { coreEngine } = createCoreEngine();
+    const r = coreEngine.compile(buildImportI64StartModule());
+    assert.equal(r.tag, "ok");
+    const imports = coreEngine["module-imports"](r.val);
+    assert.equal(imports.length, 1);
+    const [key, ty] = imports[0];
+    assert.deepEqual(key, { module: "env", name: "receive_i64" });
+    assert.equal(ty.tag, "function");
+    assert.equal(ty.val.params.length, 1);
+    // BigInt is the one exact recovery — verifies the i64 path.
+    assert.equal(ty.val.params[0].tag, "i64",
+        "i64 wasm import must come through as JS BigInt");
+});
+
+test("probe: export (i32,i32)->i32 recovers signature via .length + probe cache", () => {
+    const { coreEngine } = createCoreEngine();
+    const r = coreEngine.compile(buildAddModule());
+    assert.equal(r.tag, "ok");
+    const exports = coreEngine["module-exports"](r.val);
+    assert.equal(exports.length, 1);
+    const [name, ty] = exports[0];
+    assert.equal(name, "add");
+    assert.equal(ty.tag, "function");
+    // Whether via type-reflection (params=[i32,i32]) or the .length
+    // fallback (arity=2 → 2×i32), the params count must be 2.
+    assert.equal(ty.val.params.length, 2);
+    // The smoke fallback assumes a single i32 result for non-zero-arity
+    // exports; type-reflection would report the same. Either way, one
+    // result value is expected.
+    assert.equal(ty.val.results.length, 1);
+});
+
+test("probe: trap-in-start module falls back to placeholder without crashing", () => {
+    const { coreEngine } = createCoreEngine();
+    const r = coreEngine.compile(buildTrapStartModule());
+    assert.equal(r.tag, "ok");
+    // module-imports must not throw even though probing traps.
+    const imports = coreEngine["module-imports"](r.val);
+    assert.equal(imports.length, 1);
+    const [key, ty] = imports[0];
+    assert.deepEqual(key, { module: "env", name: "unused" });
+    assert.equal(ty.tag, "function");
+    // Import was never called before the trap, so no signature was
+    // observed — the placeholder must show.
+    assert.deepEqual(ty.val.params, []);
+    assert.deepEqual(ty.val.results, []);
+    // Exports side also survives: nothing exported.
+    const exports = coreEngine["module-exports"](r.val);
+    assert.deepEqual(exports, []);
+});
+
+test("probe: results are cached per Module — second call is a no-op", () => {
+    const { coreEngine, _internal } = createCoreEngine();
+    const r = coreEngine.compile(buildImportAddStartModule());
+    assert.equal(r.tag, "ok");
+    const first = _internal.probeModuleSignatures(r.val.module);
+    const second = _internal.probeModuleSignatures(r.val.module);
+    // Same object identity → the cache hit path returned early.
+    assert.strictEqual(first, second, "probe cache must return the same object");
+});
+
+test("probe: inferCoreTypeFromJs classifies observed values", () => {
+    const { _internal } = createCoreEngine();
+    const infer = _internal.inferCoreTypeFromJs;
+    assert.deepEqual(infer(42n), { tag: "i64" });
+    assert.deepEqual(infer(0n), { tag: "i64" });
+    assert.deepEqual(infer(1), { tag: "i32" });
+    assert.deepEqual(infer(-1), { tag: "i32" });
+    // Fractional Number → f64 (lossy: an f32 would arrive as Number too).
+    assert.deepEqual(infer(1.5), { tag: "f64" });
+    // Anything else defers to the type-reflection proposal via the
+    // documented v128 fallback; we keep i32 as a safe placeholder here.
+    assert.deepEqual(infer({}), { tag: "i32" });
+});
+
+test("probe: instance-export-func consults probe cache for funcType", () => {
+    const { coreEngine } = createCoreEngine();
+    const r = coreEngine.compile(buildAddModule());
+    const inst = coreEngine.instantiate(r.val, []);
+    assert.equal(inst.tag, "ok");
+    const fnR = coreEngine["instance-export-func"](inst.val, "add");
+    assert.equal(fnR.tag, "ok");
+    // Prior to the probe wiring this was `{params:[], results:[]}`;
+    // now it must reflect the arity discovered by the export probe.
+    assert.equal(fnR.val.funcType.params.length, 2);
+    assert.equal(fnR.val.funcType.results.length, 1);
+});

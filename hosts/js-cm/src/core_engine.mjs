@@ -41,14 +41,47 @@
 // `external-type` with full FuncType / MemoryType / TableType / GlobalType
 // detail. Baseline JS gives us no way to reflect that.
 //
-// If the `WebAssembly.Function.type()` / `.type()` extensions from the
-// type-reflection proposal are present, we use them; otherwise we return
-// zero-detail placeholder types (FuncType {params:[], results:[]},
-// MemoryType {minPages:0n, ...}, etc.). This is honest and defers to the
-// consumer: the guest CM runtime already has the fully-parsed module so
-// this introspection is used mainly for cross-checking, not correctness.
-// A future opt-in probe (see `probeFunctionSignature` scaffold) can
-// enrich the FuncType without changing this module's public API.
+// We use three enrichment paths, in preference order:
+//
+//   1. `WebAssembly.Function.type()` / `Memory.type()` / etc. from the
+//      type-reflection proposal, when the engine exposes them.
+//   2. A probe-and-cache trampoline (see `probeModuleSignatures`): we
+//      instantiate a fresh copy of the module with recording stub
+//      imports, let the start function (if any) call through, and cache
+//      the observed `(arity, per-arg JS type)` per `(module, name)` on
+//      the Module handle via a WeakMap.
+//   3. Zero-detail placeholder — for imports the guest never calls and
+//      exports we can't reflect on.
+//
+// ### Lossy fallbacks (documented divergences)
+//
+// The probe trampoline only sees JS-level values at call time, which
+// cannot losslessly recover wasm-level types:
+//
+//   a. **i32 vs f32 vs f64 (params & results):** all arrive as JS
+//      `Number`. We report integer-valued Numbers as `i32` and
+//      fractional Numbers as `f64`. A wasm import declared
+//      `(param f32)` that receives `2.0` will be observed as `i32`.
+//      Consumers that need type-exact signatures must supply them
+//      out-of-band (e.g. from the parsed WIT world).
+//
+//   b. **v128 (params & results):** JS engines that do not expose the
+//      type-reflection proposal have no observable v128 shape at the
+//      import trampoline. We default to `i32` in that case and defer
+//      to the proposal when available.
+//
+//   c. **result arity of imports:** the probe stub records `params`
+//      from what wasm passes in, but cannot observe result arity — the
+//      guest reads the JS return value once the stub returns. We
+//      always report `results: []` from the probe. Type-reflection
+//      (path 1) closes this gap for exports; for imports the result
+//      signature stays a placeholder unless a consumer supplies it.
+//
+// i64 is distinguishable because wasm i64 crosses the JS boundary as a
+// BigInt while everything else is a Number, so BigInt-typed args are
+// reported as `i64`. Cache is keyed on the WebAssembly.Module object
+// (WeakMap), so a repeated `module-imports` call on the same handle is
+// free after the first probe.
 //
 // ## func-type-of: cached at instance-export-func
 //
@@ -150,6 +183,169 @@ function reflectGlobalType(global) {
             mutable: !!t.mutable,
         };
     } catch { return null; }
+}
+
+// ---------------------------------------------------------------------------
+// Probe-and-cache trampoline for signature reflection.
+//
+// See module docstring §module-imports/exports for the full rationale.
+// ---------------------------------------------------------------------------
+
+// Per-Module cache. Keyed on the WebAssembly.Module object so it survives
+// as long as the handle does; probe() is a no-op after the first call.
+const probeCache = new WeakMap();
+
+/**
+ * Instantiate `mod` with recording stub imports and observe which
+ * imports the start function invokes. Also enrich each exported
+ * function's signature via type-reflection or a length/smoke fallback.
+ *
+ * Cached on the Module. Best-effort — any failure short-circuits to
+ * placeholder types (module-imports/exports never throw).
+ *
+ * Returns `{ imports, exports }` where each is a Map keyed by the
+ * relevant name to `{ params, results }` (arrays of core-val-type tag
+ * objects, matching the shape of `reflectFunctionType`).
+ */
+function probeModuleSignatures(mod) {
+    const cached = probeCache.get(mod);
+    if (cached) return cached;
+    const cache = { imports: new Map(), exports: new Map() };
+    // Cache *first* so re-entrant lookups during probing don't loop.
+    probeCache.set(mod, cache);
+
+    let importInfos, exportInfos;
+    try {
+        importInfos = WebAssembly.Module.imports(mod);
+        exportInfos = WebAssembly.Module.exports(mod);
+    } catch {
+        return cache;
+    }
+
+    const importObject = {};
+    for (const imp of importInfos) {
+        const ns = importObject[imp.module] ??= {};
+        const key = imp.module + "::" + imp.name;
+        switch (imp.kind) {
+            case "function":
+                ns[imp.name] = makeProbeStub(cache.imports, key);
+                break;
+            case "memory":
+                // We don't know the requested min/max/shared/is64. Try
+                // a permissive default; linkage may still fail and
+                // that's OK — errors are swallowed below.
+                try {
+                    ns[imp.name] = new WebAssembly.Memory({ initial: 0 });
+                } catch { /* ignore */ }
+                break;
+            case "table":
+                try {
+                    ns[imp.name] = new WebAssembly.Table({
+                        initial: 0, element: "anyfunc",
+                    });
+                } catch { /* ignore */ }
+                break;
+            case "global":
+                try {
+                    ns[imp.name] = new WebAssembly.Global(
+                        { value: "i32", mutable: true }, 0,
+                    );
+                } catch { /* ignore */ }
+                break;
+        }
+    }
+
+    let probeInstance = null;
+    try {
+        probeInstance = new WebAssembly.Instance(mod, importObject);
+    } catch {
+        // Linkage error or start-trap. Import stubs may still have
+        // recorded partial info before the failure — keep it.
+    }
+
+    for (const exp of exportInfos) {
+        if (exp.kind !== "function") continue;
+        let entry = null;
+        if (probeInstance) {
+            const fn = probeInstance.exports[exp.name];
+            if (typeof fn === "function") {
+                entry = reflectFunctionType(fn) ?? probeExportBySmoke(fn);
+            }
+        }
+        cache.exports.set(exp.name, entry ?? { params: [], results: [] });
+    }
+
+    return cache;
+}
+
+function makeProbeStub(importsMap, key) {
+    return function probeStub(...args) {
+        // Only record the first observation — later calls may repeat
+        // the same import with different values, but the shape is
+        // fixed by the wasm import signature.
+        if (!importsMap.has(key)) {
+            importsMap.set(key, {
+                params: args.map(inferCoreTypeFromJs),
+                // Result arity is invisible at the trampoline call
+                // site — see docstring §Lossy fallbacks (c).
+                results: [],
+            });
+        }
+        // Return `undefined`; the JS↔wasm boundary coerces it to 0 /
+        // 0n / NaN depending on the wasm return type, which is fine
+        // for a probe run.
+        return undefined;
+    };
+}
+
+/**
+ * Fallback signature probe for exported functions when the
+ * type-reflection proposal is unavailable. Uses
+ * `Function.prototype.length` (WebAssembly exported functions expose
+ * their param arity via `.length`) and, for zero-arity exports, an
+ * optional smoke call to also observe result shape.
+ *
+ * Types are lossy — see module docstring §Lossy fallbacks (a).
+ */
+function probeExportBySmoke(fn) {
+    const arity = Number(fn.length) | 0;
+    const params = new Array(arity).fill(null).map(() => ({ tag: "i32" }));
+    let results = arity === 0 ? [] : [{ tag: "i32" }];
+    if (arity === 0) {
+        try {
+            const r = fn();
+            if (r === undefined) results = [];
+            else if (Array.isArray(r)) results = r.map(inferCoreTypeFromJs);
+            else results = [inferCoreTypeFromJs(r)];
+        } catch (e) {
+            // Some engines throw a "expected N arguments, got 0"
+            // TypeError before running the function. Parse it if
+            // present to recover arity we didn't get from .length.
+            const msg = String(e?.message ?? e);
+            const m = /expected\s+(\d+)\s+arguments?/i.exec(msg);
+            if (m) {
+                const n = +m[1];
+                params.length = 0;
+                for (let i = 0; i < n; i++) params.push({ tag: "i32" });
+            }
+        }
+    }
+    return { params, results };
+}
+
+/**
+ * Map a JS value observed at a probe stub call to a core-val-type
+ * tag. BigInt → i64 is exact; every other case is lossy — see module
+ * docstring §Lossy fallbacks (a).
+ */
+function inferCoreTypeFromJs(v) {
+    if (typeof v === "bigint") return { tag: "i64" };
+    if (typeof v === "number") {
+        return Number.isInteger(v) ? { tag: "i32" } : { tag: "f64" };
+    }
+    // v128 in engines without the type-reflection proposal has no
+    // stable JS shape at the import boundary; default to i32.
+    return { tag: "i32" };
 }
 
 function coreTypeFromString(s) {
@@ -358,8 +554,12 @@ export function createCoreEngine() {
         "module-imports": (moduleWrapper) => {
             const mod = moduleWrapper?.module;
             if (!(mod instanceof WebAssembly.Module)) return [];
+            const probe = probeModuleSignatures(mod);
             return WebAssembly.Module.imports(mod).map((imp) => {
-                const externalType = externalTypeFromKind(imp.kind);
+                const observed = imp.kind === "function"
+                    ? probe.imports.get(imp.module + "::" + imp.name)
+                    : null;
+                const externalType = externalTypeFromKind(imp.kind, observed);
                 return [{ module: imp.module, name: imp.name }, externalType];
             });
         },
@@ -367,8 +567,12 @@ export function createCoreEngine() {
         "module-exports": (moduleWrapper) => {
             const mod = moduleWrapper?.module;
             if (!(mod instanceof WebAssembly.Module)) return [];
+            const probe = probeModuleSignatures(mod);
             return WebAssembly.Module.exports(mod).map((exp) => {
-                return [exp.name, externalTypeFromKind(exp.kind)];
+                const observed = exp.kind === "function"
+                    ? probe.exports.get(exp.name)
+                    : null;
+                return [exp.name, externalTypeFromKind(exp.kind, observed)];
             });
         },
 
@@ -415,10 +619,25 @@ export function createCoreEngine() {
             try {
                 const fn = instanceWrapper?.instance?.exports?.[name];
                 if (typeof fn !== "function") return { tag: "ok", val: undefined };
-                const funcType = reflectFunctionType(fn) ?? { params: [], results: [] };
+                // Prefer type-reflection on the live function handle;
+                // otherwise consult the probe cache for the parent
+                // module (fills in from a prior probe run — never
+                // invokes on the real instance) and fall back to the
+                // zero-detail placeholder.
+                let funcType = reflectFunctionType(fn);
+                if (!funcType) {
+                    const mod = instanceWrapper?.moduleWrapper?.module;
+                    if (mod instanceof WebAssembly.Module) {
+                        funcType = probeModuleSignatures(mod).exports.get(name)
+                            ?? null;
+                    }
+                }
                 return {
                     tag: "ok",
-                    val: { fn, name, instanceWrapper, funcType },
+                    val: {
+                        fn, name, instanceWrapper,
+                        funcType: funcType ?? { params: [], results: [] },
+                    },
                 };
             } catch (e) {
                 return { tag: "err", val: mkErr.io(e?.message ?? e) };
@@ -608,6 +827,9 @@ export function createCoreEngine() {
             capabilities,
             getActiveDispatcher: () => activeDispatcher,
             reflectFunctionType,
+            probeModuleSignatures,
+            probeExportBySmoke,
+            inferCoreTypeFromJs,
         },
     };
 }
@@ -616,11 +838,16 @@ export function createCoreEngine() {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function externalTypeFromKind(kind) {
-    // Placeholders — see module docstring §module-imports/exports.
+function externalTypeFromKind(kind, observed) {
+    // See module docstring §module-imports/exports. `observed` is
+    // `{params, results}` from probeModuleSignatures when available;
+    // otherwise the FuncType degrades to the zero-detail placeholder.
     switch (kind) {
         case "function":
-            return { tag: "function", val: { params: [], results: [] } };
+            return {
+                tag: "function",
+                val: observed ?? { params: [], results: [] },
+            };
         case "memory":
             return {
                 tag: "memory",
