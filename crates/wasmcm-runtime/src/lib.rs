@@ -3021,6 +3021,38 @@ impl<E: HostEngine> Runtime<E> {
             Some(cb_idx) => Some(self.resolve_core_func(component, cb_idx, core_instances)?),
             None => None,
         };
+        // Holdout-3 memory-mode context: derive from the canon-lower's
+        // own canonical opts. `(memory M) (realloc R) string-encoding=E`
+        // is exactly the tuple a memory-mode trampoline needs to lift
+        // args off / lower results back onto the flat wire — mid-call
+        // the guest will have marshalled `string` / `list<T>` payloads
+        // into `M` via `R`, so the trampoline must read + write against
+        // that same pair. Resolving the CoreMemIdx / CoreFuncIdx against
+        // `core_instances` gives us `MemoryHandle` / `FuncHandle` values
+        // captured into the trampoline's `'static` closure.
+        //
+        // Falls back to the caller-supplied `RefImportSource::HostCallback::memory`
+        // field when the canon lower carries no memory / realloc opts —
+        // e.g. a scalar-only shim that was hand-wired against a host
+        // that supplied its own memory context.  In practice, wit-
+        // bindgen-shaped shim components always name their outer core
+        // memory + realloc when the interface's flat signature carries
+        // any memory-mode leaf, so the opts-derived branch is the one
+        // that actually fires for adapter-wasm-cm & friends.
+        let opts_derived_memory: Option<HostCallbackMemory> =
+            match (opts.memory, opts.realloc) {
+                (Some(mem_idx), Some(realloc_idx)) => {
+                    let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
+                    let realloc =
+                        self.resolve_core_func(component, realloc_idx, core_instances)?;
+                    Some(HostCallbackMemory {
+                        memory,
+                        realloc,
+                        string_encoding: opts.string_encoding,
+                    })
+                }
+                _ => None,
+            };
         // Walk component.funcs[func] to find the underlying alias.
         let f_entry = component.funcs.get(func.0 as usize).ok_or_else(|| {
             RuntimeError::Unsupported(alloc::format!(
@@ -3184,7 +3216,7 @@ impl<E: HostEngine> Runtime<E> {
                     0,
                     num_funcs,
                     resources,
-                    memory_ctx.clone(),
+                    opts_derived_memory.or(memory_ctx),
                     callback_handle,
                 )?;
                 return Ok(handle);
@@ -3206,7 +3238,7 @@ impl<E: HostEngine> Runtime<E> {
             func_idx_in_interface,
             num_funcs,
             resources,
-            memory_ctx,
+            opts_derived_memory.or(memory_ctx),
             callback_handle,
         )?;
         Ok(handle)
