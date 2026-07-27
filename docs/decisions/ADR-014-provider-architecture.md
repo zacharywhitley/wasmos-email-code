@@ -228,7 +228,31 @@ Phased per the source proposal:
    a later phase if full trait-object dispatch is demanded. See
    [Phase-1 provider inventory §5.5](../phase-1-provider-inventory.md).
 6. **Phase 6** — Differential test harness across all four provider
-   configs.
+   configs. **Complete (2026-07-27).** Landed as a new
+   [`harness` module](../../tests/differential/src/harness.rs)
+   inside the existing `tests/differential/` workspace member, with
+   the headline sweep in
+   [`tests/differential/tests/e2e.rs`](../../tests/differential/tests/e2e.rs).
+   Runs every checked-in fixture under
+   [`tests/differential/fixtures/`](../../tests/differential/fixtures/)
+   through every provider enabled by feature flag (`wasmtime-core`,
+   `wasmtime-native`, `mock`; `wamr` reserved) and emits a
+   deterministic `DifferentialReport` labelling each provider's
+   outcome at every stage of the trait pipeline (compile →
+   instantiate → get_export → call). `ProviderDriver` is the
+   object-safe adapter that erases `ComponentRuntime`'s associated
+   types so the runner can carry a heterogeneous provider set.
+   Baseline defaults to `wasmtime-native` (falls back to
+   `wasmtime-core`); non-baseline providers are classified `Agrees`
+   / `Expected(reason)` / `Unexpected { stages }` /
+   `Baseline` / `NoBaseline`. Phase-3 stub responses from
+   `wasmtime-core` and `wasmcm-portable` are pre-declared as
+   expected divergences today; the strict "compile+instantiate must
+   succeed on every provider" and "call results match across
+   providers" assertions ride as `#[ignore]`d tests that flip green
+   when the trait bodies grow past their Phase-1 placeholder shapes
+   (`ComponentValue` / `ImportBag`). See
+   [Phase-1 provider inventory §5.6](../phase-1-provider-inventory.md).
 7. **Phase 7** — Reentrancy audit.
 8. **Phase 8** — WasmOS integration (FeatureCreature-driven selection,
    exposed through the WasmOS service graph).

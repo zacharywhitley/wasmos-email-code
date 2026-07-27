@@ -364,6 +364,49 @@ ADR-014 §10.
     wasmtime-native"` — full test matrix passes.
   - `cargo build --workspace --release` — clean.
 
+### 5.6 Differential test harness (Phase 6)
+
+The [`tests/differential/`](../tests/differential/) workspace member
+now carries a provider-differential harness alongside its existing
+parse/validate + M3 execution parity checks. The Phase-6 harness
+runs the same component fixture through every enabled
+`ComponentRuntime` provider and emits a deterministic
+`DifferentialReport` labelling each provider's outcome at every
+stage of the trait pipeline (compile → instantiate → get_export →
+call).
+
+Key files:
+
+- [`tests/differential/src/harness.rs`](../tests/differential/src/harness.rs)
+  — the runner, `Fixture` shape, `ProviderDriver` object-safe
+  adapter, and `DifferentialReport` renderer.
+- [`tests/differential/tests/e2e.rs`](../tests/differential/tests/e2e.rs)
+  — the integration test that assembles the enabled provider set,
+  drives the checked-in fixtures under
+  [`tests/differential/fixtures/`](../tests/differential/fixtures/),
+  and asserts on `describe()` shape + provider distinguishability +
+  divergence classification.
+
+Providers are enabled by feature flag:
+
+- `wasmtime-core` — the Phase-3 Portable-CM provider
+  (`hosts/wasmtime-core`).
+- `wasmtime-native` — the Phase-4 Native-CM provider
+  (`hosts/wasmtime-native`).
+- `mock` — `Runtime<MockEngine>` via
+  [`adapters/mock`](../adapters/mock/).
+- `wamr` — reserved for the ADR-014 redirect of `hosts/wamr-cm/`
+  (still gated on the cmake-compat blocker in §1.2).
+
+Because `compile` / `instantiate` / `get_export` / `call` are still
+Phase-2/-3 stubs on the portable providers, the harness treats
+`StageOutcome::Stub` vs `StageOutcome::Ok` as a pre-declared
+"expected" divergence for the checked-in fixtures. The strict
+"compile+instantiate must succeed on every provider" assertion is
+present as an `#[ignore]`d test that flips green when the trait
+bodies grow past their Phase-1 placeholder shapes
+(`ComponentValue` / `ImportBag`).
+
 ## 6. Work items unblocked by Phase 1
 
 Phase 2+ can proceed against a stable inventory:
