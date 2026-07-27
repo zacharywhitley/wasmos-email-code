@@ -3307,7 +3307,6 @@ impl w::linker::HostLinker for HostState {
         let HostState {
             table: tab,
             linker_table,
-            stores,
             ..
         } = self;
         let t = *tab.get(&table).map_err(err)?;
@@ -3883,7 +3882,7 @@ impl w::component::HostComponentLinker for HostState {
 /// manifest valid across all backends (e.g. a CI cross-target check
 /// parsing the same manifest under adapter-wasmtime).
 fn apply_named_cap(
-    linker: &mut wasmtime::component::Linker<GuestStoreState>,
+    _linker: &mut wasmtime::component::Linker<GuestStoreState>,
     name: &str,
 ) -> wasmtime::Result<()> {
     // NOTE: GuestStoreState doesn't currently implement WasiView
