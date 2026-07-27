@@ -1,0 +1,11 @@
+{
+  "name": "triple_i32_v128_i32",
+  "description": "(i32, v128, i32) — i32 at 0, v128 aligned to 16, trailing i32 at 32, size 48 align 16",
+  "types": ["i32","v128","i32"],
+  "values": [{"tag":"i32","val":-1431651397},{"tag":"v128","lo_str":"506097522914230528","hi_str":"1084818905618843912"},{"tag":"i32","val":-858989091}],
+  "layout": {
+    "offsets": [0,16,32],
+    "size": 48,
+    "align": 16
+  }
+}

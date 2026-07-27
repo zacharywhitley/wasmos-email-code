@@ -1,0 +1,11 @@
+{
+  "name": "single_i32_42",
+  "description": "single i32 = 42 → 4 bytes LE",
+  "types": ["i32"],
+  "values": [{"tag":"i32","val":42}],
+  "layout": {
+    "offsets": [0],
+    "size": 4,
+    "align": 4
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "single_funcref_null",
+  "description": "single funcref = null → 8 zero bytes (MVP null-ref)",
+  "types": ["funcref"],
+  "values": [{"tag":"funcref","val":null}],
+  "layout": {
+    "offsets": [0],
+    "size": 8,
+    "align": 8
+  }
+}

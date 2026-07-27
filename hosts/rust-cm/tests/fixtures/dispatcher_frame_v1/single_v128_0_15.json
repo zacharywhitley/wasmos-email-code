@@ -1,0 +1,11 @@
+{
+  "name": "single_v128_0_15",
+  "description": "single v128 with raw bytes 0..15 LE",
+  "types": ["v128"],
+  "values": [{"tag":"v128","lo_str":"506097522914230528","hi_str":"1084818905618843912"}],
+  "layout": {
+    "offsets": [0],
+    "size": 16,
+    "align": 16
+  }
+}

@@ -18,6 +18,9 @@ wat = "1"
 # Sandwich test's EmbedderCallbacks.read_random impl. Test uses a fixed
 # seed so runs stay deterministic — see hosts/rust-cm/tests/sandwich.rs.
 rand = "0.8"
+# dispatcher_frame_conformance regenerates fixtures into a tempdir to
+# diff against the checked-in golden vectors.
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "deny"

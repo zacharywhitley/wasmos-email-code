@@ -1,0 +1,11 @@
+{
+  "name": "single_i64_neg1",
+  "description": "single i64 = -1 → 8 bytes 0xFF..",
+  "types": ["i64"],
+  "values": [{"tag":"i64","val_str":"-1"}],
+  "layout": {
+    "offsets": [0],
+    "size": 8,
+    "align": 8
+  }
+}

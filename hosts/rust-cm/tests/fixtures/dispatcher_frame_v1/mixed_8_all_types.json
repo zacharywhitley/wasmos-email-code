@@ -1,0 +1,11 @@
+{
+  "name": "mixed_8_all_types",
+  "description": "8-value sequence covering every v1 core type: i32, i64, f32, f64, v128, funcref, externref, i32",
+  "types": ["i32","i64","f32","f64","v128","funcref","externref","i32"],
+  "values": [{"tag":"i32","val":-42},{"tag":"i64","val_str":"1089357896855742840"},{"tag":"f32","bits":1075838976},{"tag":"f64","bits_str":"4614256656552045848"},{"tag":"v128","lo_str":"506097522914230528","hi_str":"1084818905618843912"},{"tag":"funcref","val":null},{"tag":"externref","val":null},{"tag":"i32","val":2147483647}],
+  "layout": {
+    "offsets": [0,8,16,24,32,48,56,64],
+    "size": 80,
+    "align": 16
+  }
+}
