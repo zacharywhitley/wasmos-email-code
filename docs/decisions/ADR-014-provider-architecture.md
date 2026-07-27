@@ -196,7 +196,16 @@ Phased per the source proposal:
    portable-CM tests continue to pass. This eliminates the need for
    the wasmtime `get_core_export` API.
 4. **Phase 4** — Implement `WasmtimeNativeComponentRuntime` (thin
-   adapter over `wasmtime::component::*`).
+   adapter over `wasmtime::component::*`). **Complete (2026-07-27).**
+   Landed as [`hosts/wasmtime-native/`](../../hosts/wasmtime-native/):
+   owns `wasmtime::Engine` (component-model ON) + `Store<HostState>` +
+   `Linker<HostState>` + separate `Component` / `Instance` storage.
+   `compile` and `instantiate` are real bodies (`Component::from_binary`
+   and `Linker::instantiate`); `get_export` / `call` remain
+   `Unsupported`-stubbed in step with Phase-2 / Phase-3. Composes over
+   `hosts/rust-cm/` (the wit-bindgen linker-installer utility) via
+   `linker_mut()`. See
+   [Phase-1 provider inventory §1.3b](../phase-1-provider-inventory.md).
 5. **Phase 5** — Provider selection (`native` / `portable` / `auto`)
    with introspection exposing the resolved choice.
 6. **Phase 6** — Differential test harness across all four provider

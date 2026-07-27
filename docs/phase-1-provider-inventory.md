@@ -100,11 +100,55 @@ and a redirect for one host that took the anti-pattern path.
   wit-bindgen wrapper over `wasmtime::component::*`. Per
   [ADR-011](decisions/ADR-011-native-cm-passthrough.md) this is the
   *production* Rust embedder (native-CM pass-through against
-  `wasmos:host/embedder@0.1.0`). Under ADR-014 it maps 1:1 to the
-  `wasmtime-native` ComponentRuntime provider.
-- No changes required except: (a) implement the
-  `ComponentRuntime` trait once introduced, (b) surface itself in
-  provider selection under the `wasmtime-native` name.
+  `wasmos:host/embedder@0.1.0`). Under ADR-014 it is a **low-level
+  linker-installer utility**: it installs the
+  `wasmcm:host/core-engine` WIT interface onto a
+  `wasmtime::component::Linker` but does not itself own an `Engine`,
+  `Store`, or `Component`. That object-owning wrapper is the new
+  §1.3b `hosts/wasmtime-native/` crate (Phase 4). `hosts/rust-cm/`
+  stays as-is; the new crate composes over it.
+
+### 1.3b Native ComponentRuntime provider — `hosts/wasmtime-native/` (Phase 4)
+
+- **The impl**: [`hosts/wasmtime-native/`](../hosts/wasmtime-native/) —
+  ADR-014 §Two Wasmtime providers' **native** entry.
+  `WasmtimeNativeComponentRuntime` owns four wasmtime surfaces:
+  `Engine` (component-model feature ON), `Store<HostState>` (behind
+  `Arc<Mutex<_>>` for the `&self` compile signature), `Linker<HostState>`,
+  and separate storage for compiled `Component`s (behind `Mutex<Vec<_>>`)
+  and instantiated `Instance`s. Handles are opaque
+  (`WasmtimeNativeComponentHandle` / `WasmtimeNativeInstanceHandle`)
+  per the `ComponentRuntime` boundary rules.
+- **`component-model` feature deliberately ON.** The crate's
+  `Cargo.toml` pins `wasmtime = { ..., features = ["cranelift",
+  "runtime", "std", "gc", "gc-drc", "component-model"] }`. Disabling
+  `component-model` here would defeat the whole point of the native
+  path — the mirror of the ADR-014 §Two Wasmtime providers'
+  contrasting `hosts/wasmtime-core` stance.
+- **Real bodies at Phase 4**: `describe()` returns
+  `wasmtime-native / Native / core_runtime = None`; `compile` runs
+  the real `Component::from_binary(&engine, bytes)`; `instantiate`
+  runs the real `Linker::instantiate` against the owned `Store` with
+  the Phase-1 empty `ImportBag`. `get_export` / `call` remain stubbed
+  with `Unsupported` in step with the Phase-2 impl in
+  `crates/wasmcm-runtime/src/provider.rs` and Phase-3 stubs in
+  `hosts/wasmtime-core/src/lib.rs`; the diagnostic points at
+  `hosts/rust-cm`'s typed-func accessors
+  (`ce::Host::instance_export_func` / `ce::Host::call`) as the
+  interim path until `wasmcm_runtime_api::ComponentValue` leaves
+  its Phase-1 placeholder shape.
+- **Composition over `hosts/rust-cm`**. `linker_mut()` is the
+  documented escape hatch: callers that want the wit-bindgen
+  `wasmcm:host/core-engine` interface installed on the same linker
+  call `wasmcm_cm_host::add_to_linker(rt.linker_mut())`. This is how
+  §1.3's low-level installer and §1.3b's object-owning wrapper
+  compose without collapsing into one crate.
+- **Phase-4 headline verification**:
+  [`hosts/wasmtime-native/tests/native_boot.rs`](../hosts/wasmtime-native/tests/native_boot.rs)
+  boots the checked-in `tests/fixtures/01-scalar/component.wasm`
+  (add: u32 u32 -> u32, imports-free) through the trait surface:
+  provider construction, `describe()` equality with the expected
+  `ProviderInfo`, real `compile`, and real `instantiate` all pass.
 
 ### 1.4 Adapter-wasm-cm — the portable middle layer
 
@@ -240,6 +284,22 @@ grow the trait.
   Core export via vanilla `wasmtime::Instance::get_export` — closes
   the empirical case for withdrawing wasmtime #13976. Cross-refs the
   new §1.2b entry above.
+- [x] **Native provider wraps Engine+Store+Component and implements
+  ComponentRuntime (Phase 4)** — new crate
+  [`hosts/wasmtime-native/`](../hosts/wasmtime-native/) owns
+  `wasmtime::Engine` (component-model ON), `Store<HostState>`,
+  `Linker<HostState>`, and separate storage for compiled `Component`s
+  and instantiated `Instance`s. `describe()` reports
+  `name="wasmtime-native", kind=Native, core_runtime=None`; `compile`
+  and `instantiate` are **real bodies** (`Component::from_binary` and
+  `Linker::instantiate` respectively — the flagship native-path
+  capability); `get_export` / `call` remain stubbed with `Unsupported`
+  in step with Phase-2 / Phase-3 shape, pointing callers at
+  `hosts/rust-cm`'s typed-func accessors as the interim path. Ships
+  with the Phase-4 headline test
+  [`tests/native_boot.rs`](../hosts/wasmtime-native/tests/native_boot.rs)
+  end-to-end-instantiating `tests/fixtures/01-scalar/component.wasm`
+  through the trait surface. Cross-refs the new §1.3b entry above.
 
 ## 5. Provider descriptor
 
@@ -257,6 +317,52 @@ pub struct ProviderInfo {
 
 Feeds directly into the WasmOS service graph output described in
 ADR-014 §10.
+
+### 5.5 Provider selection layer (Phase 5)
+
+- **The crate**: [`crates/wasmcm-selector/`](../crates/wasmcm-selector/) —
+  ADR-014 §9 `native | portable | auto` selection over the set of
+  feature-gated providers. Two Cargo features today:
+  - `wasmtime-core` — wires [`SelectionResult::WasmtimeCore`] to the
+    Phase-3 [`WasmtimeCoreRuntime`](../hosts/wasmtime-core/src/lib.rs).
+  - `wasmtime-native` — wires [`SelectionResult::WasmtimeNative`] to
+    the Phase-4 [`WasmtimeNativeComponentRuntime`](../hosts/wasmtime-native/src/lib.rs).
+- **Selection API** (see `src/lib.rs`):
+  - `SelectionMode { Native, Portable, Auto }`
+  - `SelectionConfig { mode, prefer: Option<&'static str> }`
+    (builder helper `with_preference(name)`).
+  - `SelectionResult` — enum, one variant per feature-gated provider,
+    with `describe()` / `kind()` / `name()` delegating to the wrapped
+    `ComponentRuntime` impl for uniform introspection.
+  - `select(config) -> Result<SelectionResult, SelectionError>` with a
+    diagnostic error taxonomy (`NoProviderRegistered`,
+    `NoProviderForMode { available }`, `PreferredProviderMissing
+    { requested, available }`).
+  - `registered_providers() -> Vec<ProviderInfo>` for `--list-providers`
+    style tooling.
+- **Auto ordering**. Registry lists Native providers first; `Auto`
+  picks the first Native match, falling back to the first Portable
+  match. With both features enabled, `Auto` picks `wasmtime-native`;
+  with only `wasmtime-core`, it falls back cleanly.
+- **Design choice — enum, not `Box<dyn>`**. `ComponentRuntime` carries
+  four associated types (`ComponentHandle`, `InstanceHandle`,
+  `FuncHandle`, `Error`) which are not object-safe by default. The
+  finite provider set from ADR-014 §Two Wasmtime providers makes an
+  enum the direct match; a later phase can add an `AnyComponentRuntime`
+  wrapper trait with type-erased handles and a `select_boxed()` entry
+  point when a downstream demands full trait-object dispatch.
+- **Verified matrix (Phase 5 landing)**:
+  - `cargo build -p wasmcm-selector --release` — default features, no
+    providers, `select()` returns `NoProviderRegistered`.
+  - `cargo build -p wasmcm-selector --release --features wasmtime-core`
+    — Portable path wired.
+  - `cargo build -p wasmcm-selector --release --features
+    "wasmtime-core wasmtime-native"` — Native + Portable both wired;
+    `select(Auto)` returns Native.
+  - `cargo test -p wasmcm-selector --features wasmtime-core` and
+    `cargo test -p wasmcm-selector --features "wasmtime-core
+    wasmtime-native"` — full test matrix passes.
+  - `cargo build --workspace --release` — clean.
 
 ## 6. Work items unblocked by Phase 1
 
