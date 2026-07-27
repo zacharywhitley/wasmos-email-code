@@ -43,10 +43,10 @@
 //!   output is deterministic across runs.
 //! * `wasmos_graph::SystemNodeKind` / `SystemNode` / `SystemEdge` are
 //!   Phase-6 shells not yet promoted into the WIT surface (their
-//!   `TODO(Phase-6.10)` marker names Phase 10 as the populator). This
-//!   crate provides the concrete `WitSystemNode` shape the WIT
-//!   references; the Phase-6 shells stay in place for internal graph
-//!   arithmetic that hasn't yet flowed into the WIT surface.
+//!   `TODO(Phase-6.10)` marker originally named Phase 10 as the
+//!   populator). This crate provides the concrete `WitSystemNode` shape
+//!   the WIT references; the Phase-6 shells stay in place for internal
+//!   graph arithmetic that hasn't yet flowed into the WIT surface.
 
 #![no_std]
 #![warn(clippy::pedantic)]

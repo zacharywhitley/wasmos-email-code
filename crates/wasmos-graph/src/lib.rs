@@ -27,8 +27,10 @@
 //! graph, divergence math over what we do know). Populating runtime
 //! lifecycle info — real `NodeState`, dynamic loading counters, health
 //! signals — lives with Phase 9 (control-plane handoff) and Phase 10
-//! (introspection over CM). Every field that Phase 6 cannot yet fill
-//! carries a `TODO(Phase-6.N)` note against its Phase-9/10 populator.
+//! (introspection over CM). Every field that Phase 6 could not yet fill
+//! originally carried a `TODO(Phase-6.N)` note against its Phase-9/10
+//! populator. The `RunningGraph` populator API shipped in commit
+//! `303c0f7`, wired through the reference orchestrator in `3d35e92`.
 //!
 //! This crate is `no_std` + `alloc`; it stays usable in the bootstrap
 //! floor before the CM provider is selected.
