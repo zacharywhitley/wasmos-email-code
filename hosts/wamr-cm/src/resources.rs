@@ -137,11 +137,24 @@ pub struct WamrFunctionRef {
 /// today — the SDK has no `Memory` wrapper (ADR-013 Blocker 1). Under
 /// `wamr` this record carries the raw WAMR C-level module-instance
 /// pointer needed to service memory ops via `ffi::` helpers.
+///
+/// The parent `WamrInstance` sits in the same resource table and MUST
+/// outlive the memory ref; the `Resource<Instance>` drop hook removes
+/// the parent, at which point the raw pointer becomes dangling. Callers
+/// obtain memory handles via `Host::instance_export_memory` and drop
+/// them before dropping the parent instance — matching wasmtime's
+/// borrow semantics on `wasmtime::Memory`.
 #[cfg(feature = "wamr")]
 pub struct WamrMemoryRef {
-    /// Copy of the parent instance handle — kept alive so the
-    /// underlying module-instance C pointer stays valid.
-    pub(crate) instance: wamr_rust_sdk::instance::Instance,
+    /// Raw WAMR module-instance pointer copied from the parent
+    /// `WamrInstance`. Duplication is safe because WAMR's module
+    /// instance is a heap-allocated struct owned by the SDK's
+    /// `Instance`, and its address is stable across the SDK handle's
+    /// lifetime (WAMR never relocates instances).
+    pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
+    /// `Resource<Instance>::rep()` of the parent — carried for
+    /// bookkeeping and future lifetime checks.
+    pub(crate) parent_instance_rep: u32,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes memory access.
@@ -157,10 +170,13 @@ pub struct WamrMemoryRef {
 }
 
 /// Exported table reference. WAMR SDK has no `Table` wrapper today —
-/// same treatment as `WamrMemoryRef`.
+/// same treatment as [`WamrMemoryRef`].
 #[cfg(feature = "wamr")]
 pub struct WamrTableRef {
-    pub(crate) instance: wamr_rust_sdk::instance::Instance,
+    /// Raw parent instance pointer — see [`WamrMemoryRef::instance_ptr`].
+    pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
+    /// Parent instance rep — see [`WamrMemoryRef::parent_instance_rep`].
+    pub(crate) parent_instance_rep: u32,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.
@@ -178,7 +194,10 @@ pub struct WamrTableRef {
 /// Exported global reference. WAMR SDK has no `Global` wrapper today.
 #[cfg(feature = "wamr")]
 pub struct WamrGlobalRef {
-    pub(crate) instance: wamr_rust_sdk::instance::Instance,
+    /// Raw parent instance pointer — see [`WamrMemoryRef::instance_ptr`].
+    pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
+    /// Parent instance rep — see [`WamrMemoryRef::parent_instance_rep`].
+    pub(crate) parent_instance_rep: u32,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes global access.

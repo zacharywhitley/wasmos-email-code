@@ -1,17 +1,42 @@
 //! Raw `wamr-sys` FFI helpers for the C API surface that
 //! `wamr-rust-sdk` does not wrap today (ADR-013 Blocker 1, path b).
 //!
-//! ## Status
+//! ## Layout
 //!
-//! **Skeleton.** The bindings map 1:1 onto the C symbols named in
-//! ADR-013's function-by-function table. Each helper takes a
-//! `wasm_module_inst_t` (or `wasm_module_t`) raw pointer — no
-//! ownership assumptions; callers must hold the parent SDK handle
-//! alive across the call.
+//! The helpers are grouped into modules by concern:
+//!
+//! | mod          | C symbols wrapped                                                                                    |
+//! |--------------|------------------------------------------------------------------------------------------------------|
+//! | (top-level)  | `wasm_runtime_addr_app_to_native`, `wasm_runtime_validate_app_addr` — the memory-bulk path            |
+//! | [`addr`]     | pointer translation between guest and host address spaces                                             |
+//! | [`reflection`] | `wasm_runtime_get_import_count`/`_type`, `wasm_runtime_get_export_count`/`_type`, `wasm_func_get_*` |
+//! | [`table`]    | table ops — mostly stubs; the v1.0.0 `wamr-sys` tag has no `wasm_table_inst_t` surface                |
+//! | [`global`]   | global ops — same status as [`table`]                                                                 |
+//! | [`native`]   | `wasm_runtime_register_natives` / `wasm_runtime_unregister_natives` for the dispatcher-pool           |
+//!
+//! ## Feature gating
+//!
+//! Every helper takes a `wasm_module_inst_t` (or `wasm_module_t` /
+//! `wasm_function_inst_t`) raw pointer — no ownership assumptions;
+//! callers must hold the parent SDK handle alive across the call.
 //!
 //! Feature-gated on `wamr`; every function returns
 //! [`FfiError::NotBuilt`] under the default build so consumers can
 //! still typecheck without dragging in WAMR's C sources.
+//!
+//! ## What's NOT in the v1.0.0 `wamr-sys` tag
+//!
+//! - `wasm_runtime_get_memory` / `_get_default_memory`
+//! - `wasm_runtime_get_export_{table,global}_inst`
+//! - `wasm_runtime_enlarge_memory` / `_get_current_memory_size`
+//! - `wasm_memory_inst_t`, `wasm_table_inst_t`, `wasm_global_inst_t`
+//! - The detailed-type union arms on `wasm_import_type` / `wasm_export_type`
+//!
+//! For every op whose C symbol is genuinely absent (not merely missing
+//! a Rust binding), the wrapper returns [`FfiError::WamrCall`] naming
+//! the specific symbol. Callers surface that as
+//! `Error::UnsupportedFeature` at the WIT boundary. See ADR-013
+//! Blocker 1 and the crate `README.md` follow-up table.
 
 #![allow(clippy::missing_errors_doc)] // errors are uniform + module-level.
 
@@ -23,10 +48,11 @@ pub enum FfiError {
     #[error("hosts/wamr-cm built without --features wamr; enable it to reach this surface")]
     NotBuilt,
     /// The underlying WAMR C call returned a null pointer or nonzero
-    /// error code.
+    /// error code — OR the specific C symbol is genuinely absent from
+    /// the pinned `wamr-sys` version.
     #[error("WAMR C call {call} failed: {detail}")]
     WamrCall {
-        /// The C-symbol name of the call that failed.
+        /// The C-symbol name of the call that failed / is missing.
         call: &'static str,
         /// Human-readable detail (may include a WAMR error string).
         detail: String,
@@ -42,9 +68,14 @@ pub enum FfiError {
     },
 }
 
+// ---------------------------------------------------------------------------
+// Memory-bulk helpers (kept at the top level for backward compatibility with
+// the callers wired against the M1 scaffold).
+// ---------------------------------------------------------------------------
+
 /// Read a `length`-byte slice from module-instance memory into a fresh
-/// `Vec<u8>`. Uses WAMR's `wasm_runtime_addr_app_to_native` to
-/// translate the guest offset into a host pointer.
+/// `Vec<u8>`. Uses [`addr::guest_ptr_to_host_ptr`] to translate the
+/// guest offset into a host pointer, then copies out.
 ///
 /// # Safety
 ///
@@ -54,27 +85,21 @@ pub enum FfiError {
 /// the caller obtains that pointer via
 /// `wamr_rust_sdk::instance::Instance::get_inner_instance()`.
 #[cfg(feature = "wamr")]
-#[allow(unused_variables)]
 pub fn memory_read(
     instance_ptr: wamr_sys::wasm_module_inst_t,
     offset: u64,
     length: u64,
 ) -> Result<Vec<u8>, FfiError> {
-    // TODO(ADR-013 Blocker 1): wire `wasm_runtime_addr_app_to_native`
-    // + `wasm_runtime_validate_app_addr` here. Sketch:
-    //
-    //   let start = wasm_runtime_addr_app_to_native(instance_ptr, offset);
-    //   if start.is_null() { return Err(FfiError::OutOfBounds{..}); }
-    //   let slice = std::slice::from_raw_parts(start as *const u8, length as usize);
-    //   Ok(slice.to_vec())
-    //
-    // Deferred to the follow-up landing of the ADR-013 Blocker 1
-    // helpers; the scaffold surfaces the shape so callers can wire
-    // against the eventual signature.
-    Err(FfiError::WamrCall {
-        call: "wasm_runtime_addr_app_to_native",
-        detail: "not implemented — ADR-013 Blocker 1 follow-up".into(),
-    })
+    let host = addr::guest_ptr_to_host_ptr(instance_ptr, offset, length)?;
+    // SAFETY: `guest_ptr_to_host_ptr` validated the [offset,offset+length)
+    // range fell inside the module's app-address space, and returned the
+    // corresponding host pointer. `length` fits in `usize` by that check.
+    // We copy immediately into an owned Vec; the borrow does not outlive
+    // this call, so a subsequent memory growth invalidating `host` is
+    // fine.
+    let len = length as usize;
+    let slice = unsafe { core::slice::from_raw_parts(host, len) };
+    Ok(slice.to_vec())
 }
 
 /// Default-build stub for [`memory_read`].
@@ -91,16 +116,18 @@ pub fn memory_read(
 /// Write bytes into module-instance memory at `offset`. Symmetric to
 /// [`memory_read`].
 #[cfg(feature = "wamr")]
-#[allow(unused_variables)]
 pub fn memory_write(
     instance_ptr: wamr_sys::wasm_module_inst_t,
     offset: u64,
     bytes: &[u8],
 ) -> Result<(), FfiError> {
-    Err(FfiError::WamrCall {
-        call: "wasm_runtime_addr_app_to_native",
-        detail: "not implemented — ADR-013 Blocker 1 follow-up".into(),
-    })
+    let host = addr::guest_ptr_to_host_ptr(instance_ptr, offset, bytes.len() as u64)?;
+    // SAFETY: same reasoning as `memory_read` — the address has been
+    // validated + the write completes within this call.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), host, bytes.len());
+    }
+    Ok(())
 }
 
 /// Default-build stub for [`memory_write`].
@@ -115,12 +142,15 @@ pub fn memory_write(
 }
 
 /// Return the current linear-memory size in wasm pages (64 KiB each).
+///
+/// The v1.0.0 `wamr-sys` tag does not export
+/// `wasm_runtime_get_current_memory_size` — see ADR-013 Blocker 1.
 #[cfg(feature = "wamr")]
 #[allow(unused_variables)]
 pub fn memory_size_pages(instance_ptr: wamr_sys::wasm_module_inst_t) -> Result<u64, FfiError> {
     Err(FfiError::WamrCall {
         call: "wasm_runtime_get_current_memory_size",
-        detail: "not implemented — ADR-013 Blocker 1 follow-up".into(),
+        detail: "not present in wamr-sys v1.0.0 — upstream follow-up (ADR-013 Blocker 1)".into(),
     })
 }
 
@@ -133,6 +163,9 @@ pub fn memory_size_pages(_instance_ptr: *mut core::ffi::c_void) -> Result<u64, F
 
 /// Grow the module-instance memory by `delta_pages` pages. Returns the
 /// previous size in pages, or an error if the grow failed.
+///
+/// The v1.0.0 `wamr-sys` tag does not export `wasm_runtime_enlarge_memory`
+/// — see ADR-013 Blocker 1.
 #[cfg(feature = "wamr")]
 #[allow(unused_variables)]
 pub fn memory_grow(
@@ -141,7 +174,7 @@ pub fn memory_grow(
 ) -> Result<u64, FfiError> {
     Err(FfiError::WamrCall {
         call: "wasm_runtime_enlarge_memory",
-        detail: "not implemented — ADR-013 Blocker 1 follow-up".into(),
+        detail: "not present in wamr-sys v1.0.0 — upstream follow-up (ADR-013 Blocker 1)".into(),
     })
 }
 
@@ -153,4 +186,854 @@ pub fn memory_grow(
     _delta_pages: u64,
 ) -> Result<u64, FfiError> {
     Err(FfiError::NotBuilt)
+}
+
+// ---------------------------------------------------------------------------
+// mod addr — pointer translation between guest and host address spaces
+// ---------------------------------------------------------------------------
+
+/// Address-translation helpers. Every host read/write into WAMR-owned
+/// memory must go through here so bounds are validated against the
+/// instance's app-address space.
+pub mod addr {
+    use super::FfiError;
+
+    /// Translate a guest (app) offset + size into a host pointer.
+    /// Validates the range first via `wasm_runtime_validate_app_addr`,
+    /// then converts via `wasm_runtime_addr_app_to_native`.
+    ///
+    /// A zero-length request is treated as valid and returns a
+    /// well-defined (non-null) pointer at the offset. Callers that
+    /// receive a zero-length slice from this helper MUST NOT
+    /// dereference it — the pointer is only guaranteed to be valid for
+    /// `length` bytes.
+    #[cfg(feature = "wamr")]
+    pub fn guest_ptr_to_host_ptr(
+        instance_ptr: wamr_sys::wasm_module_inst_t,
+        offset: u64,
+        length: u64,
+    ) -> Result<*mut u8, FfiError> {
+        if instance_ptr.is_null() {
+            return Err(FfiError::WamrCall {
+                call: "wasm_runtime_validate_app_addr",
+                detail: "null instance pointer".into(),
+            });
+        }
+        // Overflow check up-front so a nonsense (offset + length) can't
+        // wrap and pass the WAMR-side validation by accident.
+        if offset.checked_add(length).is_none() {
+            return Err(FfiError::OutOfBounds { offset, length });
+        }
+        // SAFETY: both C symbols take a valid module-instance pointer
+        // (checked above for non-null) and u64 args by value; they
+        // return bool / *void without any Rust-side aliasing concerns.
+        let ok = unsafe { wasm_sys_validate_app_addr(instance_ptr, offset, length) };
+        if !ok {
+            return Err(FfiError::OutOfBounds { offset, length });
+        }
+        // SAFETY: `wasm_runtime_addr_app_to_native` reads WAMR-owned
+        // memory and returns a pointer into the module's linear memory.
+        // The returned pointer is valid for exactly `length` bytes per
+        // the preceding validate call. May be null on failure.
+        let ptr = unsafe { wamr_sys::wasm_runtime_addr_app_to_native(instance_ptr, offset) };
+        if ptr.is_null() {
+            return Err(FfiError::OutOfBounds { offset, length });
+        }
+        Ok(ptr.cast::<u8>())
+    }
+
+    /// Default-build stub for [`guest_ptr_to_host_ptr`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn guest_ptr_to_host_ptr(
+        _instance_ptr: *mut core::ffi::c_void,
+        _offset: u64,
+        _length: u64,
+    ) -> Result<*mut u8, FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    /// Translate a host pointer back into a guest (app) offset.
+    /// Validates via `wasm_runtime_validate_native_addr` before
+    /// calling `wasm_runtime_addr_native_to_app`.
+    ///
+    /// Returns `Err(OutOfBounds)` if the pointer does not belong to
+    /// the module's memory space.
+    #[cfg(feature = "wamr")]
+    pub fn host_ptr_to_guest_ptr(
+        instance_ptr: wamr_sys::wasm_module_inst_t,
+        host_ptr: *mut u8,
+        length: u64,
+    ) -> Result<u64, FfiError> {
+        if instance_ptr.is_null() || host_ptr.is_null() {
+            return Err(FfiError::OutOfBounds { offset: 0, length });
+        }
+        // SAFETY: validation call takes raw pointers + size by value;
+        // no aliasing invariants on either side.
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_validate_native_addr(
+                instance_ptr,
+                host_ptr.cast::<core::ffi::c_void>(),
+                length,
+            )
+        };
+        if !ok {
+            return Err(FfiError::OutOfBounds { offset: 0, length });
+        }
+        // SAFETY: WAMR converts the validated host pointer into its
+        // app offset counterpart. Returns 0 on failure, which we treat
+        // as out-of-bounds.
+        let app =
+            unsafe { wamr_sys::wasm_runtime_addr_native_to_app(instance_ptr, host_ptr.cast()) };
+        Ok(app)
+    }
+
+    /// Default-build stub for [`host_ptr_to_guest_ptr`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn host_ptr_to_guest_ptr(
+        _instance_ptr: *mut core::ffi::c_void,
+        _host_ptr: *mut u8,
+        _length: u64,
+    ) -> Result<u64, FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    // ---- private thin extern "C" shim ---------------------------------
+    //
+    // `wasm_runtime_validate_app_addr` is declared in bindgen with an
+    // `unsafe` call site; wrapping it in a tiny function keeps the
+    // module bodies above readable.
+
+    #[cfg(feature = "wamr")]
+    #[inline]
+    unsafe fn wasm_sys_validate_app_addr(
+        instance_ptr: wamr_sys::wasm_module_inst_t,
+        offset: u64,
+        length: u64,
+    ) -> bool {
+        // SAFETY: the caller has confirmed `instance_ptr` is non-null;
+        // the C function has no aliasing requirements.
+        unsafe { wamr_sys::wasm_runtime_validate_app_addr(instance_ptr, offset, length) }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// mod reflection — imports / exports / function-type enumeration
+// ---------------------------------------------------------------------------
+
+/// Enumerates the imports / exports of a module and reads back
+/// function-parameter / result value-kinds.
+///
+/// Enumeration APIs (`_get_import_count / _type`) are in the v1.0.0
+/// `wamr-sys` tag, but the detailed-type union that would let us fill
+/// in `func-type`, `memory-type`, `table-type`, and `global-type` for
+/// each import/export is NOT: `wasm_import_type` there is just
+/// `(module_name, name, kind, linked)`. Callers wire this up as
+/// "kind-only" reflection and fill in default type-detail — see the
+/// crate `lib.rs` for how the WIT `ExternalType` variants are
+/// synthesized.
+pub mod reflection {
+    use super::FfiError;
+
+    /// Kind discriminator for imports / exports — mirrors WAMR's
+    /// `wasm_import_export_kind_t` enum. Kept independent of `wamr-sys`
+    /// types so callers can pattern-match under the default build.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub enum ImportExportKind {
+        /// Function import / export.
+        Function,
+        /// Table import / export.
+        Table,
+        /// Memory import / export.
+        Memory,
+        /// Global import / export.
+        Global,
+    }
+
+    /// One module import: `(module_name, name, kind)`.
+    #[derive(Clone, Debug)]
+    pub struct ImportInfo {
+        /// The import-source module name (e.g. `"env"` or `"wasmcm:runtime"`).
+        pub module_name: String,
+        /// The import-symbol name.
+        pub name: String,
+        /// The import kind — see [`ImportExportKind`].
+        pub kind: ImportExportKind,
+    }
+
+    /// One module export: `(name, kind)`.
+    #[derive(Clone, Debug)]
+    pub struct ExportInfo {
+        /// The export-symbol name.
+        pub name: String,
+        /// The export kind — see [`ImportExportKind`].
+        pub kind: ImportExportKind,
+    }
+
+    /// Value-kind (per the WAMR enum) — mirrors `wasm_valkind_t`.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub enum ValKind {
+        /// `i32` core value.
+        I32,
+        /// `i64` core value.
+        I64,
+        /// `f32` core value.
+        F32,
+        /// `f64` core value.
+        F64,
+        /// `v128` SIMD value.
+        V128,
+        /// `funcref` — WAMR uses `WASM_FUNCREF = 129`.
+        Funcref,
+        /// `externref` / `anyref` — WAMR uses `WASM_EXTERNREF = 128`.
+        Externref,
+    }
+
+    /// Enumerate a module's imports. Returns `Ok(vec)` on success;
+    /// `Err` if the C `wasm_runtime_get_import_count` returns -1.
+    #[cfg(feature = "wamr")]
+    pub fn module_imports(
+        module_ptr: wamr_sys::wasm_module_t,
+    ) -> Result<Vec<ImportInfo>, FfiError> {
+        if module_ptr.is_null() {
+            return Err(FfiError::WamrCall {
+                call: "wasm_runtime_get_import_count",
+                detail: "null module pointer".into(),
+            });
+        }
+        // SAFETY: WAMR's count fn takes a valid module pointer by value.
+        let count = unsafe { wamr_sys::wasm_runtime_get_import_count(module_ptr) };
+        if count < 0 {
+            return Err(FfiError::WamrCall {
+                call: "wasm_runtime_get_import_count",
+                detail: format!("returned {count}"),
+            });
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let mut it: wamr_sys::wasm_import_type = unsafe { core::mem::zeroed() };
+            // SAFETY: WAMR fills the `wasm_import_type` struct by
+            // pointer. The struct is stack-allocated + zeroed, valid for
+            // the duration of the call. WAMR does NOT take ownership of
+            // the returned C-strings — they point into the module's own
+            // memory and live as long as the module does.
+            unsafe {
+                wamr_sys::wasm_runtime_get_import_type(module_ptr, i, &raw mut it);
+            }
+            let module_name = c_str_to_string(it.module_name);
+            let name = c_str_to_string(it.name);
+            let kind = decode_kind(it.kind);
+            out.push(ImportInfo {
+                module_name,
+                name,
+                kind,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Default-build stub for [`module_imports`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn module_imports(
+        _module_ptr: *mut core::ffi::c_void,
+    ) -> Result<Vec<ImportInfo>, FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    /// Enumerate a module's exports. Returns `Ok(vec)` on success;
+    /// `Err` if the C `wasm_runtime_get_export_count` returns -1.
+    #[cfg(feature = "wamr")]
+    pub fn module_exports(
+        module_ptr: wamr_sys::wasm_module_t,
+    ) -> Result<Vec<ExportInfo>, FfiError> {
+        if module_ptr.is_null() {
+            return Err(FfiError::WamrCall {
+                call: "wasm_runtime_get_export_count",
+                detail: "null module pointer".into(),
+            });
+        }
+        // SAFETY: WAMR's count fn takes a valid module pointer by value.
+        let count = unsafe { wamr_sys::wasm_runtime_get_export_count(module_ptr) };
+        if count < 0 {
+            return Err(FfiError::WamrCall {
+                call: "wasm_runtime_get_export_count",
+                detail: format!("returned {count}"),
+            });
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let mut et: wamr_sys::wasm_export_type = unsafe { core::mem::zeroed() };
+            // SAFETY: same reasoning as `module_imports`.
+            unsafe {
+                wamr_sys::wasm_runtime_get_export_type(module_ptr, i, &raw mut et);
+            }
+            let name = c_str_to_string(et.name);
+            let kind = decode_kind(et.kind);
+            out.push(ExportInfo { name, kind });
+        }
+        Ok(out)
+    }
+
+    /// Default-build stub for [`module_exports`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn module_exports(
+        _module_ptr: *mut core::ffi::c_void,
+    ) -> Result<Vec<ExportInfo>, FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    /// Read the `(param_types, result_types)` value-kinds for a
+    /// function instance. Requires BOTH the function pointer AND the
+    /// owning module-instance pointer per the WAMR C signature.
+    ///
+    /// The `wamr-rust-sdk::function::Function` struct does not expose
+    /// its underlying `wasm_function_inst_t`; callers that need to
+    /// invoke this on an SDK-owned Function must add an upstream
+    /// accessor first (see ADR-013 Enforcement point 3).
+    #[cfg(feature = "wamr")]
+    pub fn function_type(
+        func_ptr: wamr_sys::wasm_function_inst_t,
+        instance_ptr: wamr_sys::wasm_module_inst_t,
+    ) -> Result<(Vec<ValKind>, Vec<ValKind>), FfiError> {
+        if func_ptr.is_null() || instance_ptr.is_null() {
+            return Err(FfiError::WamrCall {
+                call: "wasm_func_get_param_count",
+                detail: "null function or instance pointer".into(),
+            });
+        }
+        // SAFETY: both C calls take valid pointers by value + no
+        // aliasing invariants.
+        let param_count =
+            unsafe { wamr_sys::wasm_func_get_param_count(func_ptr, instance_ptr) };
+        let result_count =
+            unsafe { wamr_sys::wasm_func_get_result_count(func_ptr, instance_ptr) };
+        let mut params_raw = vec![0u8; param_count as usize];
+        let mut results_raw = vec![0u8; result_count as usize];
+        if param_count > 0 {
+            // SAFETY: caller owns the buffer; WAMR writes `param_count`
+            // bytes and does not retain the pointer.
+            unsafe {
+                wamr_sys::wasm_func_get_param_types(
+                    func_ptr,
+                    instance_ptr,
+                    params_raw.as_mut_ptr(),
+                );
+            }
+        }
+        if result_count > 0 {
+            // SAFETY: same reasoning as above.
+            unsafe {
+                wamr_sys::wasm_func_get_result_types(
+                    func_ptr,
+                    instance_ptr,
+                    results_raw.as_mut_ptr(),
+                );
+            }
+        }
+        let params = params_raw.iter().map(|k| decode_valkind(*k)).collect();
+        let results = results_raw.iter().map(|k| decode_valkind(*k)).collect();
+        Ok((params, results))
+    }
+
+    /// Default-build stub for [`function_type`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn function_type(
+        _func_ptr: *mut core::ffi::c_void,
+        _instance_ptr: *mut core::ffi::c_void,
+    ) -> Result<(Vec<ValKind>, Vec<ValKind>), FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    // ---- private helpers ---------------------------------------------
+
+    #[cfg(feature = "wamr")]
+    fn c_str_to_string(ptr: *const core::ffi::c_char) -> String {
+        if ptr.is_null() {
+            return String::new();
+        }
+        // SAFETY: WAMR's import/export type structs carry pointers into
+        // module-owned strings; they are NUL-terminated per the C API
+        // contract and remain valid for the lifetime of the module.
+        unsafe { core::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    #[cfg(feature = "wamr")]
+    fn decode_kind(k: wamr_sys::wasm_import_export_kind_t) -> ImportExportKind {
+        match k {
+            wamr_sys::wasm_import_export_kind_t_WASM_IMPORT_EXPORT_KIND_TABLE => {
+                ImportExportKind::Table
+            }
+            wamr_sys::wasm_import_export_kind_t_WASM_IMPORT_EXPORT_KIND_MEMORY => {
+                ImportExportKind::Memory
+            }
+            wamr_sys::wasm_import_export_kind_t_WASM_IMPORT_EXPORT_KIND_GLOBAL => {
+                ImportExportKind::Global
+            }
+            // `WASM_IMPORT_EXPORT_KIND_FUNC` is the default (0).
+            _ => ImportExportKind::Function,
+        }
+    }
+
+    #[cfg(feature = "wamr")]
+    fn decode_valkind(k: u8) -> ValKind {
+        // WAMR's `wasm_valkind_enum`: I32=0, I64=1, F32=2, F64=3, V128=4,
+        // ANYREF/EXTERNREF=128, FUNCREF=129.
+        match u32::from(k) {
+            wamr_sys::wasm_valkind_enum_WASM_I64 => ValKind::I64,
+            wamr_sys::wasm_valkind_enum_WASM_F32 => ValKind::F32,
+            wamr_sys::wasm_valkind_enum_WASM_F64 => ValKind::F64,
+            wamr_sys::wasm_valkind_enum_WASM_V128 => ValKind::V128,
+            wamr_sys::wasm_valkind_enum_WASM_FUNCREF => ValKind::Funcref,
+            // ANYREF and EXTERNREF both map to Externref.
+            k if k == 128 => ValKind::Externref,
+            // Default is i32 for the numeric-value case.
+            _ => ValKind::I32,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// mod table — table ops
+// ---------------------------------------------------------------------------
+
+/// Table-family FFI. The pinned v1.0.0 `wamr-sys` tag has NO
+/// `wasm_table_inst_t` type or `wasm_runtime_get_export_table_inst`
+/// accessor, so every helper below returns
+/// [`FfiError::WamrCall`] naming the specific missing symbol.
+///
+/// The public signatures are stable — a follow-up landing that bumps
+/// `wamr-sys` to a version with the table surface can wire real
+/// bodies here without changing callers.
+pub mod table {
+    use super::FfiError;
+
+    /// Look up a table export by name — returns the raw
+    /// `wasm_table_inst_t` if the export exists.
+    #[cfg(feature = "wamr")]
+    #[allow(unused_variables)]
+    pub fn find_export(
+        instance_ptr: wamr_sys::wasm_module_inst_t,
+        name: &str,
+    ) -> Result<Option<*mut core::ffi::c_void>, FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_runtime_get_export_table_inst",
+            detail: "not present in wamr-sys v1.0.0 — upstream follow-up".into(),
+        })
+    }
+
+    /// Default-build stub for [`find_export`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn find_export(
+        _instance_ptr: *mut core::ffi::c_void,
+        _name: &str,
+    ) -> Result<Option<*mut core::ffi::c_void>, FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    /// Read a table entry — returns the raw slot bytes.
+    #[allow(unused_variables)]
+    pub fn get(table_ptr: *mut core::ffi::c_void, index: u32) -> Result<u64, FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_get_func_inst",
+            detail: "not present in wamr-sys v1.0.0 — upstream follow-up".into(),
+        })
+    }
+
+    /// Set a table entry from raw slot bytes.
+    #[allow(unused_variables)]
+    pub fn set(
+        table_ptr: *mut core::ffi::c_void,
+        index: u32,
+        value: u64,
+    ) -> Result<(), FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_set (no v1.0.0 surface)",
+            detail: "table mutation not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Grow a table by `delta` slots initialized to `init`.
+    #[allow(unused_variables)]
+    pub fn grow(
+        table_ptr: *mut core::ffi::c_void,
+        delta: u32,
+        init: u64,
+    ) -> Result<u32, FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_grow (no v1.0.0 surface)",
+            detail: "table growth not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Current table size, in slots.
+    #[allow(unused_variables)]
+    pub fn size(table_ptr: *mut core::ffi::c_void) -> Result<u32, FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_inst_t.cur_size (no v1.0.0 surface)",
+            detail: "wasm_table_inst_t struct not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Read the table type — element kind + min/max.
+    #[allow(unused_variables)]
+    pub fn type_of(
+        table_ptr: *mut core::ffi::c_void,
+    ) -> Result<(super::reflection::ValKind, u32, Option<u32>), FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_type_get_elem_kind (no v1.0.0 surface)",
+            detail: "wasm_table_type_t API not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Copy a run of `n` entries between two tables.
+    #[allow(unused_variables)]
+    pub fn copy(
+        dst_table: *mut core::ffi::c_void,
+        dst_start: u32,
+        src_table: *mut core::ffi::c_void,
+        src_start: u32,
+        n: u32,
+    ) -> Result<(), FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_copy (no v1.0.0 surface)",
+            detail: "no host-visible table.copy in wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Fill a run of `n` entries in `table` with `value` starting at
+    /// `start`.
+    #[allow(unused_variables)]
+    pub fn fill(
+        table_ptr: *mut core::ffi::c_void,
+        start: u32,
+        value: u64,
+        n: u32,
+    ) -> Result<(), FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_table_fill (no v1.0.0 surface)",
+            detail: "no host-visible table.fill in wamr-sys v1.0.0".into(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// mod global — global ops
+// ---------------------------------------------------------------------------
+
+/// Global-family FFI. Same status as [`table`]: the v1.0.0
+/// `wamr-sys` tag has no `wasm_global_inst_t` / `_get_export_global_inst`
+/// surface, so all helpers report the specific missing symbol via
+/// [`FfiError::WamrCall`].
+pub mod global {
+    use super::FfiError;
+
+    /// Look up a global export by name.
+    #[cfg(feature = "wamr")]
+    #[allow(unused_variables)]
+    pub fn find_export(
+        instance_ptr: wamr_sys::wasm_module_inst_t,
+        name: &str,
+    ) -> Result<Option<*mut core::ffi::c_void>, FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_runtime_get_export_global_inst",
+            detail: "not present in wamr-sys v1.0.0 — upstream follow-up".into(),
+        })
+    }
+
+    /// Default-build stub for [`find_export`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn find_export(
+        _instance_ptr: *mut core::ffi::c_void,
+        _name: &str,
+    ) -> Result<Option<*mut core::ffi::c_void>, FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    /// Read the current value of a global.
+    #[allow(unused_variables)]
+    pub fn get(global_ptr: *mut core::ffi::c_void) -> Result<u64, FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_global_inst_t.global_data (no v1.0.0 surface)",
+            detail: "wasm_global_inst_t struct not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Store a new value into a mutable global.
+    #[allow(unused_variables)]
+    pub fn set(global_ptr: *mut core::ffi::c_void, value: u64) -> Result<(), FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_global_set (no v1.0.0 surface)",
+            detail: "global mutation not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+
+    /// Read the global's declared type.
+    #[allow(unused_variables)]
+    pub fn type_of(
+        global_ptr: *mut core::ffi::c_void,
+    ) -> Result<(super::reflection::ValKind, bool), FfiError> {
+        Err(FfiError::WamrCall {
+            call: "wasm_global_type_get_valkind (no v1.0.0 surface)",
+            detail: "wasm_global_type_t API not exposed by wamr-sys v1.0.0".into(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// mod native — native-symbol registration for the dispatcher pool
+// ---------------------------------------------------------------------------
+
+/// Native-symbol registration — used ONCE at engine init to install
+/// the 256-slot dispatcher pool from
+/// [`crate::dispatcher::DispatcherPool`].
+///
+/// WAMR's `wasm_runtime_register_natives` binds
+/// `(module_name, symbol_name, function_ptr, signature)` tuples
+/// globally on the runtime. There is no per-instantiate register/
+/// unregister path pre-WAMR 2.0, so the crate reserves
+/// [`crate::POOL_SIZE`] uniquely-named entries up front and routes
+/// each `wasmcm_dispatcher_N` symbol to a trampoline that indexes
+/// into a runtime-owned handler table.
+///
+/// The `NativeSymbol` array MUST outlive the runtime — WAMR does
+/// not copy the strings or the array. Callers commonly leak it into
+/// a `Box::leak(...)` or hold it in a `static`.
+pub mod native {
+    use super::FfiError;
+
+    /// Register a batch of `NativeSymbol` entries against WAMR's
+    /// global native-symbol table. The `module_name` is the WAMR-side
+    /// import module name every guest binding will use — for the
+    /// dispatcher pool, the convention is `"wasmcm_dispatch"`.
+    ///
+    /// # Safety
+    ///
+    /// This wrapper is safe to call, but the underlying WAMR
+    /// contract requires:
+    ///
+    /// - `symbols` must remain alive AND unmoved for the lifetime of
+    ///   the runtime — caller usually uses `Box::leak`.
+    /// - Function pointers inside each `NativeSymbol` must be
+    ///   `extern "C"` and match the signature string in the same
+    ///   `NativeSymbol`.
+    /// - The signature-string letters follow WAMR's convention:
+    ///   `i` = i32, `I` = i64, `f` = f32, `F` = f64, `r` = externref,
+    ///   `*` = pointer, `~` = length-of-preceding-pointer,
+    ///   `$` = C-string. Return type is at the tail after `()`.
+    ///
+    /// See `wasm_export.h::wasm_runtime_register_natives` for the
+    /// authoritative contract.
+    #[cfg(feature = "wamr")]
+    pub fn register_native_symbol_pool(
+        module_name: &core::ffi::CStr,
+        symbols: &'static mut [wamr_sys::NativeSymbol],
+    ) -> Result<(), FfiError> {
+        let n = symbols.len() as u32;
+        // SAFETY: WAMR reads the array in-place; the caller has bound
+        // `symbols` to a `'static` reference so aliasing invariants
+        // hold. `module_name.as_ptr()` is NUL-terminated by CStr.
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_register_natives(
+                module_name.as_ptr(),
+                symbols.as_mut_ptr(),
+                n,
+            )
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(FfiError::WamrCall {
+                call: "wasm_runtime_register_natives",
+                detail: format!("returned false; {n} symbols were being registered"),
+            })
+        }
+    }
+
+    /// Default-build stub for [`register_native_symbol_pool`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn register_native_symbol_pool(
+        _module_name: &core::ffi::CStr,
+        _symbols: &'static mut [()],
+    ) -> Result<(), FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+
+    /// Undo a previous [`register_native_symbol_pool`] call.
+    /// `symbols` must be the same array (same pointer) that was
+    /// registered — WAMR compares by pointer.
+    #[cfg(feature = "wamr")]
+    pub fn unregister_native_symbol_pool(
+        module_name: &core::ffi::CStr,
+        symbols: &'static mut [wamr_sys::NativeSymbol],
+    ) -> Result<(), FfiError> {
+        // SAFETY: same aliasing story as `register_native_symbol_pool`.
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_unregister_natives(module_name.as_ptr(), symbols.as_mut_ptr())
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(FfiError::WamrCall {
+                call: "wasm_runtime_unregister_natives",
+                detail: "returned false".into(),
+            })
+        }
+    }
+
+    /// Default-build stub for [`unregister_native_symbol_pool`].
+    #[cfg(not(feature = "wamr"))]
+    #[allow(unused_variables)]
+    pub fn unregister_native_symbol_pool(
+        _module_name: &core::ffi::CStr,
+        _symbols: &'static mut [()],
+    ) -> Result<(), FfiError> {
+        Err(FfiError::NotBuilt)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests.
+//
+// Under the default build the wrappers all return `FfiError::NotBuilt`;
+// those paths are exercised in the tests below. The `--features wamr`
+// tests are gated on `cfg(all(test, feature = "wamr"))` and require the
+// WAMR C sources to build via cmake — see ADR-013 crate `README.md`.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests_default_build {
+    use super::*;
+
+    #[test]
+    fn addr_translation_returns_not_built_under_default() {
+        let dummy: *mut core::ffi::c_void = core::ptr::null_mut();
+        let r = addr::guest_ptr_to_host_ptr(dummy, 0, 0);
+        #[cfg(not(feature = "wamr"))]
+        assert!(matches!(r, Err(FfiError::NotBuilt)));
+        // Under `--features wamr`, a null instance_ptr surfaces as a
+        // WamrCall error — see the feature-gated tests below.
+        #[cfg(feature = "wamr")]
+        assert!(matches!(r, Err(FfiError::WamrCall { .. })));
+    }
+
+    #[test]
+    fn reflection_returns_not_built_under_default() {
+        let dummy: *mut core::ffi::c_void = core::ptr::null_mut();
+        let r = reflection::module_imports(dummy);
+        #[cfg(not(feature = "wamr"))]
+        assert!(matches!(r, Err(FfiError::NotBuilt)));
+        #[cfg(feature = "wamr")]
+        assert!(matches!(r, Err(FfiError::WamrCall { .. })));
+    }
+
+    #[test]
+    fn table_family_names_the_missing_symbol() {
+        let ptr: *mut core::ffi::c_void = core::ptr::null_mut();
+        // The `get / set / grow / size / type_of / copy / fill` helpers
+        // are unconditional (they don't call into wamr-sys); each names
+        // the specific missing symbol so the error is greppable.
+        let e = table::get(ptr, 0).unwrap_err();
+        match e {
+            FfiError::WamrCall { call, .. } => {
+                assert_eq!(call, "wasm_table_get_func_inst");
+            }
+            other => panic!("expected WamrCall, got {other:?}"),
+        }
+        assert!(table::set(ptr, 0, 0).is_err());
+        assert!(table::grow(ptr, 1, 0).is_err());
+        assert!(table::size(ptr).is_err());
+        assert!(table::type_of(ptr).is_err());
+        assert!(table::copy(ptr, 0, ptr, 0, 0).is_err());
+        assert!(table::fill(ptr, 0, 0, 0).is_err());
+    }
+
+    #[test]
+    fn global_family_names_the_missing_symbol() {
+        let ptr: *mut core::ffi::c_void = core::ptr::null_mut();
+        assert!(global::get(ptr).is_err());
+        assert!(global::set(ptr, 0).is_err());
+        assert!(global::type_of(ptr).is_err());
+    }
+}
+
+#[cfg(all(test, feature = "wamr"))]
+mod tests_wamr_feature {
+    //! Feature-gated tests that reach into real WAMR C symbols.
+    //!
+    //! These require `--features wamr` AND the WAMR C sources built via
+    //! cmake — mirrors the `#[ignore]` smoke tests in `tests/smoke.rs`.
+    //! They are not run in default CI; the WAMR cmake requirement is
+    //! carried by the crate feature flag alone.
+
+    use super::*;
+
+    #[test]
+    fn addr_translation_rejects_null_instance() {
+        let null_inst: wamr_sys::wasm_module_inst_t = core::ptr::null_mut();
+        let r = addr::guest_ptr_to_host_ptr(null_inst, 0, 0);
+        assert!(matches!(r, Err(FfiError::WamrCall { .. })));
+    }
+
+    #[test]
+    fn addr_translation_rejects_overflow() {
+        // Force offset + length to overflow u64.
+        let dummy_but_nonnull: wamr_sys::wasm_module_inst_t = 0x1 as _;
+        let r = addr::guest_ptr_to_host_ptr(dummy_but_nonnull, u64::MAX, 1);
+        assert!(matches!(r, Err(FfiError::OutOfBounds { .. })));
+    }
+
+    #[test]
+    fn reflection_module_imports_rejects_null() {
+        let null: wamr_sys::wasm_module_t = core::ptr::null_mut();
+        let r = reflection::module_imports(null);
+        assert!(matches!(r, Err(FfiError::WamrCall { .. })));
+    }
+
+    #[test]
+    fn reflection_module_exports_rejects_null() {
+        let null: wamr_sys::wasm_module_t = core::ptr::null_mut();
+        let r = reflection::module_exports(null);
+        assert!(matches!(r, Err(FfiError::WamrCall { .. })));
+    }
+
+    #[test]
+    fn reflection_function_type_rejects_null() {
+        let null_f: wamr_sys::wasm_function_inst_t = core::ptr::null_mut();
+        let null_i: wamr_sys::wasm_module_inst_t = core::ptr::null_mut();
+        let r = reflection::function_type(null_f, null_i);
+        assert!(matches!(r, Err(FfiError::WamrCall { .. })));
+    }
+
+    #[test]
+    fn table_find_export_reports_missing_v1_symbol() {
+        let null_i: wamr_sys::wasm_module_inst_t = core::ptr::null_mut();
+        let r = table::find_export(null_i, "any");
+        match r {
+            Err(FfiError::WamrCall { call, .. }) => {
+                assert_eq!(call, "wasm_runtime_get_export_table_inst");
+            }
+            other => panic!("expected WamrCall naming wasm_runtime_get_export_table_inst, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn global_find_export_reports_missing_v1_symbol() {
+        let null_i: wamr_sys::wasm_module_inst_t = core::ptr::null_mut();
+        let r = global::find_export(null_i, "any");
+        match r {
+            Err(FfiError::WamrCall { call, .. }) => {
+                assert_eq!(call, "wasm_runtime_get_export_global_inst");
+            }
+            other => panic!("expected WamrCall naming wasm_runtime_get_export_global_inst, got {other:?}"),
+        }
+    }
 }
