@@ -228,6 +228,7 @@ Phased per the source proposal:
    a later phase if full trait-object dispatch is demanded. See
    [Phase-1 provider inventory §5.5](../phase-1-provider-inventory.md).
 6. **Phase 6** — Differential test harness across all four provider
+<<<<<<< HEAD
    configs. **Complete (2026-07-27).** Landed as a new
    [`harness` module](../../tests/differential/src/harness.rs)
    inside the existing `tests/differential/` workspace member, with
@@ -253,7 +254,14 @@ Phased per the source proposal:
    when the trait bodies grow past their Phase-1 placeholder shapes
    (`ComponentValue` / `ImportBag`). See
    [Phase-1 provider inventory §5.6](../phase-1-provider-inventory.md).
-7. **Phase 7** — Reentrancy audit.
+7. **Phase 7** — Reentrancy audit. **Complete (2026-07-27)** —
+   audit landed at
+   [`docs/reentrancy-audit.md`](../reentrancy-audit.md);
+   findings promoted to
+   [ADR-015](ADR-015-reentrancy-invariants.md) (status: Proposed).
+   Diagnostic-only Gap-F fix (name the `InstanceOwner` in
+   `PostReturnDebtViolation` messages) landed inline; enforcement
+   for gaps A / C / D / E queued as ADR-015 follow-ups.
 8. **Phase 8** — WasmOS integration (FeatureCreature-driven selection,
    exposed through the WasmOS service graph).
 
