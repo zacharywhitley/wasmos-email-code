@@ -621,7 +621,12 @@ fn write_wit_invalid_handle(
     write_wit_err_result(caller, mem, ret_ptr, body_offset, HOST_ERR_INVALID_HANDLE, &msg, 0);
 }
 
-/// Install the 11 `wasmos:host/transport@0.1.0` handlers.
+/// Install the 12 `wasmos:host/transport@0.1.0` handlers actually
+/// exercised in-workload today. Any remaining primitives declared on
+/// the runtime-guest's import list are wired as trap-on-call stubs by
+/// [`crate::HostedLinker::instantiate_runtime_guest`] via
+/// `Linker::define_unknown_imports_as_traps` — matching the JVM
+/// `trapUnimplementedWit` pattern.
 ///
 /// The `i32`/`i64` closure parameters come from wit-bindgen's Canonical
 /// ABI emission (pointer values are non-negative but typed as `i32` at
@@ -831,6 +836,49 @@ fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime::Result<()>
             let handle = inst
                 .get_memory(caller.as_context_mut(), &name)
                 .map_or(0, |m| caller.data_mut().memories.insert(m));
+            write_wit_ok_disc(mem, &mut caller, ret_ptr);
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr + 8) as usize,
+                &handle.to_le_bytes(),
+            );
+        },
+    )?;
+
+    // host-instance-export-table: func(ih, name: string) -> result<table-handle, error>
+    // wire: (i64 ih, i32 name_ptr, i32 name_len, i32 ret_ptr); ret area 24B; body@8
+    //
+    // Mirror of host-instance-export-func / host-instance-export-memory — the
+    // only wire difference is the resource type. Runs when adapter-wasm-cm's
+    // bag-of-exports re-projects a CoreTable through the componentized
+    // runtime-guest (M11 CoreTable wiring surfaced this import — see
+    // `wasm-cm@d99ee16` for the JVM Endive analog).
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-instance-export-table",
+        |mut caller: Caller<'_, HostState>,
+         ih: u64,
+         name_ptr: i32,
+         name_len: i32,
+         ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let Some(inst) = caller.data().instances.get(ih) else {
+                write_wit_invalid_handle(
+                    &mut caller, mem, ret_ptr, 8, "host-instance-export-table",
+                );
+                return;
+            };
+            let Some(name) = read_string(mem, &mut caller, name_ptr as u32, name_len as u32) else {
+                write_wit_err_result(
+                    &mut caller, mem, ret_ptr, 8,
+                    HOST_ERR_INVALID, "host-instance-export-table: name out of bounds", 0,
+                );
+                return;
+            };
+            let handle = inst
+                .get_table(caller.as_context_mut(), &name)
+                .map_or(0, |t| caller.data_mut().tables.insert(t));
             write_wit_ok_disc(mem, &mut caller, ret_ptr);
             let _ = mem.write(
                 caller.as_context_mut(),

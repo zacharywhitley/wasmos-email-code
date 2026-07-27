@@ -87,10 +87,20 @@ impl HostedLinker {
     /// Instantiate the runtime-guest and register it on the host state
     /// so primitives can reach into its `wasmcm_alloc` and `memory`.
     ///
+    /// Unrecognised imports (WIT-native primitives not yet wired on this
+    /// host lane) are installed as trap-on-call stubs so the module still
+    /// links — mirrors the JVM Endive loader's `trapUnimplementedWit`
+    /// pattern (see `WasmcmRuntimeGuestLoader.buildTransportImportHandlers`).
+    /// Individual WIT primitives can then be promoted to real handlers in
+    /// [`crate::primitives::install_wit_transport`] as downstream workloads
+    /// reach for them; anything still stubbed traps with a clear diagnostic
+    /// naming the missing import rather than failing to link.
+    ///
     /// # Errors
     /// Returns any wasmtime compile/instantiate error.
     pub fn instantiate_runtime_guest(&mut self, bytes: &[u8]) -> wasmtime::Result<Instance> {
         let module = Module::from_binary(&self.engine, bytes)?;
+        self.linker.define_unknown_imports_as_traps(&module)?;
         let inst = self.linker.instantiate(&mut self.store, &module)?;
         self.store.data_mut().runtime_guest = Some(inst);
         Ok(inst)
