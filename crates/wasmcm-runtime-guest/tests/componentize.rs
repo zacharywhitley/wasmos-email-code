@@ -237,7 +237,7 @@ fn component_blob_is_deterministic() {
 // drifted from the Task-36 receipt. Re-pin against the current
 // canonical build (`just build-runtime-guest`).
 const EXPECTED_TASK36_SHA: &str =
-    "abd3a043454a76be2a6c02c16644595d95178dc97488a04123df814cc748d26c";
+    "0e8f31a1e63757c4460df5e4c0cc4d46724896c2c0a0bc4eb517013788c9e5cf";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -247,7 +247,7 @@ const EXPECTED_TASK36_SHA: &str =
 /// rather than failing loudly.
 // Refreshed 2026-07-26 alongside EXPECTED_TASK36_SHA.
 const PRE_WASM_OPT_SHA: &str =
-    "f3de5e98870ad67ae0d3493f124a47904808b51fcc41794c84c5e50094576bf5";
+    "2bd4b4cea1e0dc48eccbc60dc6c485c55327ef5cc0355eb4beb69cfd4eb2fe47";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

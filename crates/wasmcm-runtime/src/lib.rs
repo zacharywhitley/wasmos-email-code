@@ -58,9 +58,9 @@ use wasmcm_host_api::{
     MemoryHandle, ModuleHandle, TableHandle, Value,
 };
 use wasmcm_ir::{
-    Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreInstance, CoreMemIdx,
-    DefValType, ExternType, FuncType, InstanceTypeDecl, Origin, PrimValType, ResourceId,
-    ResourceType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
+    Alias, Canon, CanonOpts, Component, ComponentInstance, CoreFuncIdx, CoreGlobalIdx,
+    CoreInstance, CoreMemIdx, CoreTableIdx, DefValType, ExternType, FuncType, InstanceTypeDecl,
+    Origin, PrimValType, ResourceId, ResourceType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
 };
 use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
@@ -1502,19 +1502,15 @@ impl<E: HostEngine> Runtime<E> {
                                     self.resolve_core_mem(&component, cmx, &core_instances)?;
                                 inline.mems.insert(name.into(), handle);
                             }
-                            SortIdx::CoreTable(_) | SortIdx::CoreGlobal(_) => {
-                                // These sorts are not needed by the M4-M11
-                                // fixtures the sandwich exercises today.
-                                // Rather than silently accept, refuse
-                                // with a diagnostic pinning the offending
-                                // sort so a later reader knows the arm
-                                // is a wire gap, not a design choice.
-                                return Err(RuntimeError::Unsupported(alloc::format!(
-                                    "core-instance #{ci_idx} inline export '{name}' targets \
-                                     sort {:?} — only CoreFunc / CoreMem are wired for the \
-                                     bag-of-exports form today",
-                                    item.target
-                                )));
+                            SortIdx::CoreTable(ctx) => {
+                                let handle =
+                                    self.resolve_core_table(&component, ctx, &core_instances)?;
+                                inline.tables.insert(name.into(), handle);
+                            }
+                            SortIdx::CoreGlobal(cgx) => {
+                                let handle =
+                                    self.resolve_core_global(&component, cgx, &core_instances)?;
+                                inline.globals.insert(name.into(), handle);
                             }
                             other => {
                                 return Err(RuntimeError::Unsupported(alloc::format!(
@@ -5532,6 +5528,164 @@ impl<E: HostEngine> Runtime<E> {
                 inline.mems.get(export_name).copied().ok_or_else(|| {
                     RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
                         "inline core instance has no memory export '{export_name}'"
+                    )))
+                })
+            }
+        }
+    }
+
+    /// Resolve a core-table into a `TableHandle`, mirroring
+    /// `resolve_core_mem`. Only the `Origin::Alias` shape is supported
+    /// at this milestone — a `CoreInstanceExport` alias that names a
+    /// table export on a source `RuntimeCoreInstance`. Used by the
+    /// bag-of-exports form (`SortIdx::CoreTable` in an inline-exports
+    /// core instance).
+    fn resolve_core_table(
+        &mut self,
+        component: &Component,
+        core_table: CoreTableIdx,
+        core_instances: &[RuntimeCoreInstance],
+    ) -> Result<TableHandle, RuntimeError> {
+        let entry = component
+            .core_tables
+            .get(core_table.0 as usize)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "bag-of-exports table references a core-table index outside the \
+                     core-table space"
+                        .into(),
+                )
+            })?;
+        let Origin::Alias(alias_idx) = entry.origin else {
+            return Err(RuntimeError::Unsupported(
+                "bag-of-exports table origin is not a core-instance-export alias at M11".into(),
+            ));
+        };
+        let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "bag-of-exports table alias index outside the alias space".into(),
+            )
+        })?;
+        let (instance_idx, name_id) = match alias {
+            Alias::CoreInstanceExport {
+                sort,
+                instance,
+                name,
+            } => {
+                if !matches!(sort, SortTag::CoreTable) {
+                    return Err(RuntimeError::Unsupported(
+                        "bag-of-exports table alias is not a core-table alias".into(),
+                    ));
+                }
+                (*instance, *name)
+            }
+            _ => {
+                return Err(RuntimeError::Unsupported(
+                    "bag-of-exports table alias is not a core-instance-export alias at M11".into(),
+                ));
+            }
+        };
+        let src = core_instances.get(instance_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "bag-of-exports table alias references an unknown core instance".into(),
+            )
+        })?;
+        let export_name = component.strings.get(name_id).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "bag-of-exports table alias name missing from the string table".into(),
+            )
+        })?;
+        match src {
+            RuntimeCoreInstance::Engine(inst) => self
+                .engine
+                .instance_export_table(*inst, export_name)?
+                .ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "core instance is missing the table export '{export_name}' referenced \
+                         by a bag-of-exports"
+                    )))
+                }),
+            RuntimeCoreInstance::Inline(inline) => {
+                inline.tables.get(export_name).copied().ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "inline core instance has no table export '{export_name}'"
+                    )))
+                })
+            }
+        }
+    }
+
+    /// Resolve a core-global into a `GlobalHandle`, mirroring
+    /// `resolve_core_mem` / `resolve_core_table`.
+    fn resolve_core_global(
+        &mut self,
+        component: &Component,
+        core_global: CoreGlobalIdx,
+        core_instances: &[RuntimeCoreInstance],
+    ) -> Result<GlobalHandle, RuntimeError> {
+        let entry = component
+            .core_globals
+            .get(core_global.0 as usize)
+            .ok_or_else(|| {
+                RuntimeError::Unsupported(
+                    "bag-of-exports global references a core-global index outside the \
+                     core-global space"
+                        .into(),
+                )
+            })?;
+        let Origin::Alias(alias_idx) = entry.origin else {
+            return Err(RuntimeError::Unsupported(
+                "bag-of-exports global origin is not a core-instance-export alias at M11".into(),
+            ));
+        };
+        let alias = component.aliases.get(alias_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "bag-of-exports global alias index outside the alias space".into(),
+            )
+        })?;
+        let (instance_idx, name_id) = match alias {
+            Alias::CoreInstanceExport {
+                sort,
+                instance,
+                name,
+            } => {
+                if !matches!(sort, SortTag::CoreGlobal) {
+                    return Err(RuntimeError::Unsupported(
+                        "bag-of-exports global alias is not a core-global alias".into(),
+                    ));
+                }
+                (*instance, *name)
+            }
+            _ => {
+                return Err(RuntimeError::Unsupported(
+                    "bag-of-exports global alias is not a core-instance-export alias at M11".into(),
+                ));
+            }
+        };
+        let src = core_instances.get(instance_idx as usize).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "bag-of-exports global alias references an unknown core instance".into(),
+            )
+        })?;
+        let export_name = component.strings.get(name_id).ok_or_else(|| {
+            RuntimeError::Unsupported(
+                "bag-of-exports global alias name missing from the string table".into(),
+            )
+        })?;
+        match src {
+            RuntimeCoreInstance::Engine(inst) => self
+                .engine
+                .instance_export_global(*inst, export_name)?
+                .ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "core instance is missing the global export '{export_name}' referenced \
+                         by a bag-of-exports"
+                    )))
+                }),
+            RuntimeCoreInstance::Inline(inline) => {
+                inline.globals.get(export_name).copied().ok_or_else(|| {
+                    RuntimeError::Engine(wasmcm_host_api::Error::Unlinkable(alloc::format!(
+                        "inline core instance has no global export '{export_name}'"
                     )))
                 })
             }
