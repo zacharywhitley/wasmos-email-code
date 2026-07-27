@@ -2213,6 +2213,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-host-wasmtime-native"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "thiserror 2.0.19",
+ "wasmcm-cm-host-rust",
+ "wasmcm-runtime-api",
+ "wasmtime",
+]
+
+[[package]]
 name = "wasmcm-ir"
 version = "0.0.1"
 
