@@ -245,6 +245,7 @@ public final class WasmcmRuntimeGuestLoader {
     private final Map<Long, InstanceHandle> instancesByRaw = new HashMap<>();
     private final Map<Long, FuncHandle> funcsByRaw = new HashMap<>();
     private final Map<Long, MemoryHandle> memoriesByRaw = new HashMap<>();
+    private final Map<Long, TableHandle> tablesByRaw = new HashMap<>();
 
     public WasmcmRuntimeGuestLoader(byte[] guestBytes) {
         this(guestBytes, new WasmcmEndiveAdapter());
@@ -1050,6 +1051,7 @@ public final class WasmcmRuntimeGuestLoader {
         h.put("host-instantiate-with-imports", this::witHostInstantiateWithImports);
         h.put("host-instance-export-func", this::witHostInstanceExportFunc);
         h.put("host-instance-export-memory", this::witHostInstanceExportMemory);
+        h.put("host-instance-export-table", this::witHostInstanceExportTable);
         h.put("host-call", this::witHostCall);
         h.put("host-create-host-func", this::witHostCreateHostFunc);
         h.put("host-memory-read", this::witHostMemoryRead);
@@ -1296,6 +1298,39 @@ public final class WasmcmRuntimeGuestLoader {
             if (m.isPresent()) {
                 raw = handleToRaw(m.get().handle());
                 memoriesByRaw.put(raw, m.get());
+            }
+            writeResultOkDisc(retPtr);
+            memory.writeLong(retPtr + 8, raw);
+        } catch (Error.Thrown e) {
+            writeResultErrFromError(retPtr, 8, e.error());
+        }
+        return new long[0];
+    }
+
+    // host-instance-export-table:
+    //   func(ih: instance-handle, name: string) -> result<table-handle, error>
+    // wire: (i64 ih, i32 name_ptr, i32 name_len, i32 ret_ptr); ret area 24B; body@8
+    // Mirror of witHostInstanceExportFunc / witHostInstanceExportMemory — the
+    // only wire difference is the resource type. Reached when adapter-wasm-cm's
+    // bag-of-exports form re-projects a CoreTable through the componentized
+    // runtime-guest (M11 CoreTable wiring surfaced this import in the sandwich).
+    private long[] witHostInstanceExportTable(Instance inst, long... args) {
+        long ihRaw = args[0];
+        int namePtr = (int) args[1];
+        int nameLen = (int) args[2];
+        int retPtr = (int) args[3];
+        InstanceHandle ih = instancesByRaw.get(ihRaw);
+        if (ih == null) {
+            writeInvalidHandleErr(retPtr, 8, "host-instance-export-table");
+            return new long[0];
+        }
+        String name = readString(namePtr, nameLen);
+        try {
+            Optional<TableHandle> t = adapter.instanceExportTable(ih, name);
+            long raw = 0L;
+            if (t.isPresent()) {
+                raw = handleToRaw(t.get().handle());
+                tablesByRaw.put(raw, t.get());
             }
             writeResultOkDisc(retPtr);
             memory.writeLong(retPtr + 8, raw);
