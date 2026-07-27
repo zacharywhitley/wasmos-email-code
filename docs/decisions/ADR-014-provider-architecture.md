@@ -208,6 +208,25 @@ Phased per the source proposal:
    [Phase-1 provider inventory §1.3b](../phase-1-provider-inventory.md).
 5. **Phase 5** — Provider selection (`native` / `portable` / `auto`)
    with introspection exposing the resolved choice.
+   **Complete (2026-07-27).** Landed as
+   [`crates/wasmcm-selector/`](../../crates/wasmcm-selector/):
+   `SelectionMode { Native, Portable, Auto }` +
+   `SelectionConfig { mode, prefer: Option<&'static str> }` +
+   `select() -> Result<SelectionResult, SelectionError>` with an
+   enum-based [`SelectionResult`] (one variant per feature-gated
+   provider) that delegates `describe()` / `kind()` / `name()` to the
+   underlying `ComponentRuntime` impl. Two Cargo features today:
+   `wasmtime-core` (Phase 3) and `wasmtime-native` (Phase 4). `Auto`
+   prefers Native, falls back to Portable; `prefer` pins a specific
+   `PROVIDER_ID`; diagnostics list every registered provider so
+   misconfigured builds get an actionable error. Design chose an
+   enum over `Box<dyn ComponentRuntime>` because the trait's four
+   associated types are not object-safe by default and the finite
+   provider set from §Two Wasmtime providers makes an enum the direct
+   match — an `AnyComponentRuntime` wrapper trait (with type-erased
+   handles) plus a `select_boxed()` entry point remains available for
+   a later phase if full trait-object dispatch is demanded. See
+   [Phase-1 provider inventory §5.5](../phase-1-provider-inventory.md).
 6. **Phase 6** — Differential test harness across all four provider
    configs.
 7. **Phase 7** — Reentrancy audit.
