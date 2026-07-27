@@ -48,7 +48,8 @@ pub mod ffi;
 pub mod resources;
 
 pub use dispatcher::{
-    new_dispatcher_registry, ActiveDispatcher, DispatcherPool, DispatcherRegistry, POOL_SIZE,
+    new_dispatcher_registry, ActiveDispatcher, CallbackEntry, CallbackTable, DispatcherPool,
+    DispatcherRegistry, POOL_SIZE,
 };
 
 use resources::{
@@ -111,6 +112,13 @@ pub struct WamrEngine {
     dispatcher_pool: DispatcherPool,
     /// Registry recording the currently-installed ambient dispatcher.
     dispatcher_registry: DispatcherRegistry,
+    /// Per-slot callback storage paired with `dispatcher_pool`. A
+    /// `create_host_func{,_ext,_async}` call reserves a pool slot and
+    /// installs the corresponding [`CallbackEntry`] here; `call`
+    /// dispatches through it when the [`FuncHandle`] wraps a
+    /// [`resources::WamrFunctionRef::Callback`]. See
+    /// [`dispatcher::CallbackTable`].
+    callback_table: CallbackTable,
 }
 
 impl Default for WamrEngine {
@@ -129,11 +137,44 @@ impl WamrEngine {
     /// C sources.
     #[must_use]
     pub fn new() -> Self {
-        Self {
+        let engine = Self {
             tables: RefCell::new(Tables::new()),
             dispatcher_pool: DispatcherPool::new(),
             dispatcher_registry: new_dispatcher_registry(),
-        }
+            callback_table: CallbackTable::new(),
+        };
+        engine.init_callback_pool();
+        engine
+    }
+
+    /// One-shot init hook for the ADR-013 Blocker-2 callback pool.
+    ///
+    /// Today this is a no-op — reservation happens lazily inside
+    /// `create_host_func{,_ext,_async}`. The hook is called from
+    /// [`WamrEngine::new`] so that a future landing which needs to
+    /// register the 256 `wasmcm_dispatcher_N` native symbols against
+    /// WAMR (via [`ffi::native::register_native_symbol_pool`]) has a
+    /// canonical single call-site to hang the registration off.
+    ///
+    /// The WAMR-side wiring, when landed, will look like:
+    ///
+    /// - Build a `Box::leak`'d 256-entry `NativeSymbol` array whose
+    ///   entries share one `extern "C" fn wamr_dispatch_trampoline`
+    ///   pointer and carry `attachment = slot as *mut c_void`.
+    /// - Call `ffi::native::register_native_symbol_pool("wasmcm",
+    ///   symbols)` once at engine construction.
+    /// - The trampoline retrieves its slot id via
+    ///   `wasm_runtime_get_function_attachment(exec_env)` and
+    ///   dispatches through `callback_table`.
+    ///
+    /// Not wired today because `instantiate` still rejects
+    /// function-binding imports at the top of the function (see the
+    /// `ExternBinding::Func` / `ExternBinding::CoreFunc` guard); the
+    /// create-side machinery in `install_callback_slot` is
+    /// exercisable via `call(handle, args)` regardless.
+    fn init_callback_pool(&self) {
+        // Placeholder — see the doc comment above for the shape of
+        // the follow-up landing that fills this in.
     }
 
     /// Borrow the dispatcher pool. Callers wire the pool's reserved
@@ -144,10 +185,52 @@ impl WamrEngine {
         &self.dispatcher_pool
     }
 
+    /// Borrow the per-slot callback table paired with the pool. Wired
+    /// up by `create_host_func{,_ext,_async}`; dispatched through by
+    /// `call` when the [`FuncHandle`] resolves to a
+    /// [`resources::WamrFunctionRef::Callback`] arm.
+    #[must_use]
+    pub fn callback_table(&self) -> &CallbackTable {
+        &self.callback_table
+    }
+
     /// Borrow the ambient-dispatcher registry.
     #[must_use]
     pub fn dispatcher_registry(&self) -> DispatcherRegistry {
         self.dispatcher_registry.clone()
+    }
+
+    // -----------------------------------------------------------------
+    // Internal helper — the shared body of the three create_host_func*
+    // trait methods.
+    //
+    // All three arms follow the same steps:
+    //   1. Reserve a slot in `dispatcher_pool`.
+    //   2. Install the entry in `callback_table` at that slot.
+    //   3. Insert a `WamrFunctionRef::Callback { slot }` into the
+    //      `funcs` handle table.
+    //   4. Return the resulting `FuncHandle`.
+    // -----------------------------------------------------------------
+
+    fn install_callback_slot(&self, entry: CallbackEntry) -> Result<FuncHandle, Error> {
+        // The pool's `callback_id` field is informational only — the
+        // pool records it for `active_slots()` but never reads it back.
+        // Pass a placeholder; the slot index IS the identifier that
+        // matters everywhere else in the crate.
+        let slot = self.dispatcher_pool.reserve(0).map_err(|e| {
+            Error::UnsupportedFeature(format!(
+                "wasmcm-cm-host-wamr: {e} — see hosts/wamr-cm/src/dispatcher.rs",
+            ))
+        })?;
+        self.callback_table.install(slot, entry)?;
+        let handle = self
+            .tables
+            .borrow_mut()
+            .funcs
+            .insert(WamrFunctionRef::Callback {
+                slot: slot as u32,
+            });
+        Ok(handle)
     }
 }
 
@@ -363,7 +446,25 @@ impl HostEngine for WamrEngine {
     }
 
     fn release_func(&self, f: FuncHandle) -> Result<(), Error> {
-        self.tables.borrow_mut().funcs.remove(f).map(|_| ())
+        // Reclaim the funcs-table slot AND, if this was a callback-
+        // backed synthesized func, release its pool slot + clear its
+        // callback-table entry. Pool release is best-effort: a
+        // poisoned lock leaves the slot dead but the outer remove has
+        // already succeeded and the FuncHandle is invalidated.
+        let removed = self.tables.borrow_mut().funcs.remove(f)?;
+        match removed {
+            WamrFunctionRef::Callback { slot } => {
+                let slot_usize = slot as usize;
+                let _ = self.callback_table.take(slot_usize);
+                let _ = self.dispatcher_pool.release(slot_usize);
+            }
+            #[cfg(feature = "wamr")]
+            WamrFunctionRef::Sdk { .. } => {
+                // SDK-owned resources drop themselves as `removed`
+                // goes out of scope.
+            }
+        }
+        Ok(())
     }
 
     fn release_memory(&self, m: MemoryHandle) -> Result<(), Error> {
@@ -450,7 +551,7 @@ impl HostEngine for WamrEngine {
         };
         match wamr_rust_sdk::function::Function::find_export_func(&inst_clone, name) {
             Ok(func) => Ok(Some(self.tables.borrow_mut().funcs.insert(
-                WamrFunctionRef {
+                WamrFunctionRef::Sdk {
                     instance: inst_clone,
                     func,
                 },
@@ -571,90 +672,115 @@ impl HostEngine for WamrEngine {
 
     #[cfg(feature = "wamr")]
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
-        resources::ensure_thread_env();
-        // Marshal args + result via the SDK's `WasmValue` first, then
-        // release the tables borrow before calling — WAMR could re-enter
-        // through a native symbol and need a mutable borrow itself.
-        let (instance, func, params) = {
+        // Snapshot the ref out of the funcs table so we drop the
+        // borrow before entering either dispatch path — both may
+        // re-enter and need a fresh borrow themselves.
+        let ref_snapshot: WamrFunctionRef = {
             let tables = self.tables.borrow();
-            let fr = tables.funcs.get(f)?;
-            let inst_clone = fr.instance.clone();
-            let func_clone = fr.func.clone();
-            let mut params: Vec<wamr_rust_sdk::value::WasmValue> = Vec::with_capacity(args.len());
-            for a in args {
-                params.push(match *a {
-                    Value::I32(x) => wamr_rust_sdk::value::WasmValue::I32(x),
-                    Value::I64(x) => wamr_rust_sdk::value::WasmValue::I64(x),
-                    Value::F32(x) => wamr_rust_sdk::value::WasmValue::F32(x),
-                    Value::F64(x) => wamr_rust_sdk::value::WasmValue::F64(x),
-                    Value::V128(x) => {
-                        wamr_rust_sdk::value::WasmValue::V128(x as i128)
-                    }
-                    Value::FuncRef(_) | Value::ExternRef(_) => {
-                        return Err(unsupported(
-                            "funcref/externref values across the HostEngine boundary \
-                             are not supported by the WAMR backend today",
-                        ));
-                    }
-                });
+            match tables.funcs.get(f)? {
+                WamrFunctionRef::Sdk { instance, func } => WamrFunctionRef::Sdk {
+                    instance: instance.clone(),
+                    func: func.clone(),
+                },
+                WamrFunctionRef::Callback { slot } => {
+                    WamrFunctionRef::Callback { slot: *slot }
+                }
             }
-            (inst_clone, func_clone, params)
         };
-        let results = func
-            .call(&instance, &params)
-            .map_err(|e| trap_err(format!("{e:?}")))?;
-        Ok(vec![match results {
-            wamr_rust_sdk::value::WasmValue::I32(x) => Value::I32(x),
-            wamr_rust_sdk::value::WasmValue::I64(x) => Value::I64(x),
-            wamr_rust_sdk::value::WasmValue::F32(x) => Value::F32(x),
-            wamr_rust_sdk::value::WasmValue::F64(x) => Value::F64(x),
-            wamr_rust_sdk::value::WasmValue::V128(v) => Value::V128(v as u128),
-            wamr_rust_sdk::value::WasmValue::Void => return Ok(Vec::new()),
-        }])
+        match ref_snapshot {
+            WamrFunctionRef::Callback { slot } => {
+                // Route directly through the engine's callback table.
+                // Ext / Async arms receive `&self` as `&dyn HostEngine`.
+                self.callback_table.dispatch(slot as usize, self, args)
+            }
+            WamrFunctionRef::Sdk { instance, func } => {
+                resources::ensure_thread_env();
+                let mut params: Vec<wamr_rust_sdk::value::WasmValue> =
+                    Vec::with_capacity(args.len());
+                for a in args {
+                    params.push(match *a {
+                        Value::I32(x) => wamr_rust_sdk::value::WasmValue::I32(x),
+                        Value::I64(x) => wamr_rust_sdk::value::WasmValue::I64(x),
+                        Value::F32(x) => wamr_rust_sdk::value::WasmValue::F32(x),
+                        Value::F64(x) => wamr_rust_sdk::value::WasmValue::F64(x),
+                        Value::V128(x) => wamr_rust_sdk::value::WasmValue::V128(x as i128),
+                        Value::FuncRef(_) | Value::ExternRef(_) => {
+                            return Err(unsupported(
+                                "funcref/externref values across the HostEngine boundary \
+                                 are not supported by the WAMR backend today",
+                            ));
+                        }
+                    });
+                }
+                let results = func
+                    .call(&instance, &params)
+                    .map_err(|e| trap_err(format!("{e:?}")))?;
+                Ok(vec![match results {
+                    wamr_rust_sdk::value::WasmValue::I32(x) => Value::I32(x),
+                    wamr_rust_sdk::value::WasmValue::I64(x) => Value::I64(x),
+                    wamr_rust_sdk::value::WasmValue::F32(x) => Value::F32(x),
+                    wamr_rust_sdk::value::WasmValue::F64(x) => Value::F64(x),
+                    wamr_rust_sdk::value::WasmValue::V128(v) => Value::V128(v as u128),
+                    wamr_rust_sdk::value::WasmValue::Void => return Ok(Vec::new()),
+                }])
+            }
+        }
     }
 
     #[cfg(not(feature = "wamr"))]
-    fn call(&self, _f: FuncHandle, _args: &[Value]) -> Result<Vec<Value>, Error> {
-        Err(unsupported(
-            "hosts/wamr-cm built without --features wamr; call requires the WAMR SDK.",
-        ))
+    fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
+        // Under the default build the funcs table only holds the
+        // Callback arm (Sdk is feature-gated out). Dispatch through
+        // the callback table.
+        let slot = {
+            let tables = self.tables.borrow();
+            match tables.funcs.get(f)? {
+                WamrFunctionRef::Callback { slot } => *slot,
+            }
+        };
+        self.callback_table.dispatch(slot as usize, self, args)
     }
 
     fn create_host_func(
         &self,
-        _ty: FuncType,
-        _callback: HostFuncCallback,
+        ty: FuncType,
+        callback: HostFuncCallback,
     ) -> Result<FuncHandle, Error> {
-        Err(unsupported(
-            "wasmcm-cm-host-wamr: create_host_func requires the ADR-013 Blocker-2 \
-             dispatcher-pool trampoline wiring; the pool is present on WamrEngine but \
-             the per-slot native-symbol registration has not yet landed. See \
-             hosts/wamr-cm/src/dispatcher.rs and ffi::native::register_native_symbol_pool.",
-        ))
+        // ADR-013 Blocker-2 (create-side): reserve a pool slot, stash
+        // the closure in `callback_table`, mint a
+        // `WamrFunctionRef::Callback` in the funcs table. `call`
+        // dispatches directly through `callback_table` — the WAMR-
+        // native trampoline path activates once `instantiate` learns
+        // to link `ExternBinding::Func` / `ExternBinding::CoreFunc`
+        // through the pool (`ffi::native::register_native_symbol_pool`
+        // + `wasm_runtime_get_function_attachment`; scaffolded in
+        // `WamrEngine::init_callback_pool`).
+        self.install_callback_slot(CallbackEntry::Narrow { ty, cb: callback })
     }
 
     fn create_host_func_ext(
         &self,
-        _ty: FuncType,
-        _callback: HostFuncCallbackExt,
+        ty: FuncType,
+        callback: HostFuncCallbackExt,
     ) -> Result<FuncHandle, Error> {
-        Err(unsupported(
-            "wasmcm-cm-host-wamr: create_host_func_ext requires the widened dispatcher \
-             surface (engine-borrow in the callback body). Blocker-2 pool wiring is the \
-             prerequisite; see the create_host_func diagnostic.",
-        ))
+        // Widened surface uses the same pool machinery; only the
+        // `CallbackEntry` arm differs. `call` passes `&self` as the
+        // `&dyn HostEngine` the closure expects.
+        self.install_callback_slot(CallbackEntry::Ext { ty, cb: callback })
     }
 
     fn create_host_func_async(
         &self,
-        _ty: FuncType,
-        _callback: HostFuncCallbackAsync,
+        ty: FuncType,
+        callback: HostFuncCallbackAsync,
     ) -> Result<FuncHandle, Error> {
-        Err(unsupported(
-            "wasmcm-cm-host-wamr: create_host_func_async requires the async-callback \
-             dispatcher wiring. Blocker-2 pool wiring is the prerequisite; see the \
-             create_host_func diagnostic.",
-        ))
+        // Async surface is byte-identical to Ext per-call; a distinct
+        // arm is stored for introspection only. WAMR v1.0.0 has no
+        // fiber support, so async callbacks MUST behave synchronously
+        // here — a follow-up may either require the callback to block
+        // internally or restructure canon-lower to yield outside the
+        // WAMR call.
+        self.install_callback_slot(CallbackEntry::Async { ty, cb: callback })
     }
 
     // -------------------- Memory --------------------

@@ -71,35 +71,165 @@ fn default_build_compile_reports_unsupported() {
     );
 }
 
+/// Blocker-2 wiring landed: `create_host_func` reserves a pool slot,
+/// stashes the closure, and returns a live `FuncHandle`. Invoking that
+/// handle via `HostEngine::call` routes back through the callback
+/// table without any WAMR involvement.
 #[test]
-fn create_host_func_reports_blocker2_diagnostic() {
+fn create_host_func_synthesizes_callable_handle() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use wasmcm_host_api::{FuncType, Value};
 
     let engine = WamrEngine::new();
     let counter = Arc::new(AtomicUsize::new(0));
     let counter_cb = counter.clone();
-    let cb: wasmcm_host_api::HostFuncCallback = Arc::new(move |_args| {
+    let cb: wasmcm_host_api::HostFuncCallback = Arc::new(move |args| {
         counter_cb.fetch_add(1, Ordering::SeqCst);
-        Ok(Vec::new())
+        // Return the sum of two i32s as an i32.
+        match args {
+            [Value::I32(a), Value::I32(b)] => Ok(vec![Value::I32(a.wrapping_add(*b))]),
+            _ => Err(wasmcm_host_api::Error::Invalid("wrong shape".into())),
+        }
     });
-    let ty = wasmcm_host_api::FuncType {
+    let ty = FuncType {
+        params: vec![wasmcm_host_api::ValType::I32, wasmcm_host_api::ValType::I32],
+        results: vec![wasmcm_host_api::ValType::I32],
+    };
+    let handle = engine
+        .create_host_func(ty, cb)
+        .expect("create_host_func must succeed once Blocker-2 wiring lands");
+    let out = engine
+        .call(handle, &[Value::I32(20), Value::I32(22)])
+        .expect("call routes through the stored callback");
+    assert_eq!(out.len(), 1);
+    match out[0] {
+        Value::I32(v) => assert_eq!(v, 42),
+        other => panic!("unexpected result: {other:?}"),
+    }
+    assert_eq!(counter.load(Ordering::SeqCst), 1);
+    // Release reclaims the pool slot so it's available for a future
+    // reservation.
+    assert!(engine.release_func(handle).is_ok());
+}
+
+/// The Ext variant threads the engine borrow through to the callback.
+/// The test callback samples the engine capabilities (a table-free
+/// method) and returns them as an i32 so the round-trip is observable.
+#[test]
+fn create_host_func_ext_receives_engine_borrow() {
+    use std::sync::Arc;
+    use wasmcm_host_api::{FuncType, HostEngine, Value};
+
+    let engine = WamrEngine::new();
+    let cb: wasmcm_host_api::HostFuncCallbackExt =
+        Arc::new(|eng: &dyn HostEngine, _args: &[Value]| {
+            // The engine borrow must be usable — hit an infallible
+            // introspection method that touches no tables.
+            let caps = eng.engine_capabilities();
+            Ok(vec![Value::I32(i32::from(caps.multi_value))])
+        });
+    let ty = FuncType {
+        params: Vec::new(),
+        results: vec![wasmcm_host_api::ValType::I32],
+    };
+    let handle = engine
+        .create_host_func_ext(ty, cb)
+        .expect("create_host_func_ext must succeed");
+    let out = engine.call(handle, &[]).expect("call routes through Ext arm");
+    assert_eq!(out.len(), 1);
+    match out[0] {
+        Value::I32(v) => assert_eq!(v, 1, "multi_value is on in the WAMR interp defaults"),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// The Async variant uses the identical per-call surface as Ext, so
+/// dispatching through the callback table is a straight passthrough.
+#[test]
+fn create_host_func_async_dispatches_synchronously() {
+    use std::sync::Arc;
+    use wasmcm_host_api::{FuncType, HostEngine, Value};
+
+    let engine = WamrEngine::new();
+    let cb: wasmcm_host_api::HostFuncCallbackAsync =
+        Arc::new(|_eng: &dyn HostEngine, _args: &[Value]| Ok(vec![Value::I64(7)]));
+    let ty = FuncType {
+        params: Vec::new(),
+        results: vec![wasmcm_host_api::ValType::I64],
+    };
+    let handle = engine
+        .create_host_func_async(ty, cb)
+        .expect("create_host_func_async must succeed");
+    let out = engine.call(handle, &[]).expect("call routes through Async arm");
+    match out.as_slice() {
+        [Value::I64(7)] => (),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// Chain 256 successful `create_host_func` registrations, then verify
+/// the 257th surfaces the pool-ceiling diagnostic. Matches the ADR-013
+/// Blocker-2 exhaustion contract.
+#[test]
+fn create_host_func_pool_exhaustion_surfaces_ceiling() {
+    use std::sync::Arc;
+    use wasmcm_host_api::{FuncType, HostFuncCallback};
+    use wasmcm_cm_host_wamr::POOL_SIZE;
+
+    let engine = WamrEngine::new();
+    let ty = FuncType {
         params: Vec::new(),
         results: Vec::new(),
     };
-    let result = engine.create_host_func(ty, cb);
-    match result {
-        Err(Error::UnsupportedFeature(msg)) => {
+    let cb_factory = || -> HostFuncCallback { Arc::new(|_| Ok(Vec::new())) };
+    // Reserve every slot in the pool.
+    for i in 0..POOL_SIZE {
+        engine
+            .create_host_func(ty.clone(), cb_factory())
+            .unwrap_or_else(|e| panic!("slot {i}/{POOL_SIZE} should have succeeded: {e:?}"));
+    }
+    // 257th must surface the exhaustion diagnostic.
+    let err = engine
+        .create_host_func(ty.clone(), cb_factory())
+        .expect_err("pool must be exhausted");
+    match err {
+        Error::UnsupportedFeature(msg) => {
             assert!(
-                msg.contains("dispatcher-pool") || msg.contains("Blocker-2"),
-                "diagnostic should reference the Blocker-2 follow-up: {msg}"
+                msg.contains(&format!("{POOL_SIZE}")),
+                "diagnostic should name the ceiling ({POOL_SIZE}): {msg}"
+            );
+            assert!(
+                msg.contains("dispatcher.rs"),
+                "diagnostic should point at hosts/wamr-cm/src/dispatcher.rs: {msg}"
             );
         }
-        other => panic!("expected UnsupportedFeature (Blocker-2 follow-up), got {other:?}"),
+        other => panic!("expected UnsupportedFeature naming the ceiling, got {other:?}"),
     }
-    // The callback must not have fired — the engine rejected the
-    // registration before dispatch could run.
-    assert_eq!(counter.load(Ordering::SeqCst), 0);
+}
+
+/// After the pool is exhausted, releasing a live handle frees its slot
+/// so a fresh registration can succeed.
+#[test]
+fn release_func_reclaims_callback_pool_slot() {
+    use std::sync::Arc;
+    use wasmcm_host_api::{FuncType, HostFuncCallback};
+    use wasmcm_cm_host_wamr::POOL_SIZE;
+
+    let engine = WamrEngine::new();
+    let ty = FuncType {
+        params: Vec::new(),
+        results: Vec::new(),
+    };
+    let cb_factory = || -> HostFuncCallback { Arc::new(|_| Ok(Vec::new())) };
+    let mut handles = Vec::with_capacity(POOL_SIZE);
+    for _ in 0..POOL_SIZE {
+        handles.push(engine.create_host_func(ty.clone(), cb_factory()).unwrap());
+    }
+    assert!(engine.create_host_func(ty.clone(), cb_factory()).is_err());
+    // Release one slot and try again.
+    engine.release_func(handles.remove(0)).unwrap();
+    assert!(engine.create_host_func(ty, cb_factory()).is_ok());
 }
 
 #[test]
