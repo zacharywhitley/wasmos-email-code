@@ -2200,6 +2200,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-host-wasmtime-core"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.19",
+ "wasmcm-adapter-wasmtime-core",
+ "wasmcm-host-api",
+ "wasmcm-host-rust",
+ "wasmcm-runtime",
+ "wasmcm-runtime-api",
+ "wasmtime",
+]
+
+[[package]]
 name = "wasmcm-ir"
 version = "0.0.1"
 
