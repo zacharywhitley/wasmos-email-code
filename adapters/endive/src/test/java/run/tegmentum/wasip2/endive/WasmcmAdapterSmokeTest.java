@@ -74,6 +74,14 @@ final class WasmcmAdapterSmokeTest {
   static final String WEBSOCKET_INTERFACE = "wasmos:host/websocket@0.1.0";
   static final String COMPONENT_RUNTIME_INTERFACE = "wasmcm:host/component-runtime@0.1.0";
   static final String RUNTIME_CORE_INTERFACE = "wasmos:runtime/core@0.2.0";
+  // Type-only interfaces the adapter imports (0 function slots).
+  // Registered with slot-count 0 so the wasm-cm runtime validator sees
+  // every import satisfied; no dispatch machinery is needed since the
+  // interfaces only expose WIT types (variants/records/enums).
+  static final String TEGMENTUM_ERRORS_INTERFACE = "tegmentum:common/errors@0.1.0";
+  static final String WASMOS_RUNTIME_TYPES_INTERFACE = "wasmos:runtime/types@0.2.0";
+  static final String WASMCM_HOST_TYPES_INTERFACE = "wasmcm:host/types@0.1.0";
+  static final String WASMCM_CORE_ENGINE_INTERFACE = "wasmcm:host/core-engine@0.1.0";
 
   /**
    * Locate a dist file (component wasm or slot manifest) via the same {@code Path[] candidates}
@@ -522,6 +530,7 @@ final class WasmcmAdapterSmokeTest {
     Map<String, ProviderRouter> hostProviders = new JvmWasmosHost().defaultProviders();
     ProviderRouter timersRouter = hostProviders.get(TIMERS_INTERFACE);
     ProviderRouter httpRouter = hostProviders.get(HTTP_INTERFACE);
+    ProviderRouter websocketRouter = hostProviders.get(WEBSOCKET_INTERFACE);
 
     RoutingCallbacks callbacks = new RoutingCallbacks();
     byte[] adapterBytes = Files.readAllBytes(adapterWasm);
@@ -538,6 +547,8 @@ final class WasmcmAdapterSmokeTest {
       // JvmWasmosHost -- the empty provider registration here proves the
       // interface name roundtrips through the connector.
       HostProvider httpStreamingProvider = connector.registerProvider(HTTP_STREAMING_INTERFACE, 1);
+      HostProvider websocketProvider =
+          connector.registerProvider(WEBSOCKET_INTERFACE, websocketRouter.slots().size());
       HostProvider componentRuntimeProvider =
           connector.registerProvider(
               COMPONENT_RUNTIME_INTERFACE, componentRuntimeRouter.slots().size());
@@ -547,9 +558,23 @@ final class WasmcmAdapterSmokeTest {
       // roundtrips through the connector; the adapter's use of the resource
       // type is purely for the wasmos:runtime/component-model export lineage.
       HostProvider runtimeCoreProvider = connector.registerProvider(RUNTIME_CORE_INTERFACE, 0);
+      // Type-only imports (0 function slots). The adapter transitively depends
+      // on these interfaces for `use` type re-exports (error / value / trap-code
+      // / etc.); the wasm-cm runtime validator requires every declared import
+      // to be satisfied even when there is nothing to dispatch. See
+      // `crates/wasmcm-runtime/src/lib.rs:1800` — `validate_ref_imports`.
+      HostProvider tegmentumErrorsProvider =
+          connector.registerProvider(TEGMENTUM_ERRORS_INTERFACE, 0);
+      HostProvider wasmosRuntimeTypesProvider =
+          connector.registerProvider(WASMOS_RUNTIME_TYPES_INTERFACE, 0);
+      HostProvider wasmcmHostTypesProvider =
+          connector.registerProvider(WASMCM_HOST_TYPES_INTERFACE, 0);
+      HostProvider wasmcmCoreEngineProvider =
+          connector.registerProvider(WASMCM_CORE_ENGINE_INTERFACE, 0);
 
       callbacks.bind((int) timersProvider.handle(), timersRouter);
       callbacks.bind((int) httpProvider.handle(), httpRouter);
+      callbacks.bind((int) websocketProvider.handle(), websocketRouter);
       callbacks.bind((int) componentRuntimeProvider.handle(), componentRuntimeRouter);
 
       RuntimeInstance instance;
@@ -561,8 +586,15 @@ final class WasmcmAdapterSmokeTest {
                     new ImportSatisfaction(TIMERS_INTERFACE, timersProvider),
                     new ImportSatisfaction(HTTP_INTERFACE, httpProvider),
                     new ImportSatisfaction(HTTP_STREAMING_INTERFACE, httpStreamingProvider),
+                    new ImportSatisfaction(WEBSOCKET_INTERFACE, websocketProvider),
                     new ImportSatisfaction(COMPONENT_RUNTIME_INTERFACE, componentRuntimeProvider),
-                    new ImportSatisfaction(RUNTIME_CORE_INTERFACE, runtimeCoreProvider)));
+                    new ImportSatisfaction(RUNTIME_CORE_INTERFACE, runtimeCoreProvider),
+                    new ImportSatisfaction(TEGMENTUM_ERRORS_INTERFACE, tegmentumErrorsProvider),
+                    new ImportSatisfaction(
+                        WASMOS_RUNTIME_TYPES_INTERFACE, wasmosRuntimeTypesProvider),
+                    new ImportSatisfaction(WASMCM_HOST_TYPES_INTERFACE, wasmcmHostTypesProvider),
+                    new ImportSatisfaction(
+                        WASMCM_CORE_ENGINE_INTERFACE, wasmcmCoreEngineProvider)));
       } catch (RuntimeException e) {
         // Instantiation can still fail if the wasmcm-runtime-guest lacks the
         // canon-lower <-> host-callback wiring for resource-typed component
