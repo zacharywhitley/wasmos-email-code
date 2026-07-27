@@ -1798,49 +1798,51 @@ impl host::wamr::instance::HostFunction for HostState {
         // (raw pointer). Instance wraps a `wasm_module_inst_t`
         // (raw pointer). Both are Copy; cloning is free.
         let inst_rep = self.last_instance_rep.expect("no instance registered");
-        #[cfg(feature = "wamr")]
-        let rets = {
-            let inst_ref: &WamrInstance = self
-                .table
-                .get(&Resource::<WamrInstance>::new_borrow(inst_rep))
-                .expect("last instance lookup");
-            let func_ref: &WamrFunction = self.table.get(&self_).map_err(err)?;
-            let r = function_call(func_ref, inst_ref, &mapped_args).map_err(portable_err)?;
-            r
-        };
         #[cfg(not(feature = "wamr"))]
-        let rets: Vec<WamrValue> = {
+        {
             let _ = (inst_rep, self_, &mapped_args);
             todo!("skeleton")
-        };
-        // Map back to the WIT-side `types.value` shape — primitives only
-        // (the WIT surface predates the extended `Bytes`/`String`
-        // WamrValue variants; those are dispatch-callback shapes, not
-        // wasm return values). `function_call` above decodes wasm
-        // returns from `wasm_func_get_result_types`, which only yields
-        // the four wasm 1.0 valkinds — so Bytes/String here would
-        // indicate an internal bug. Surface it as an error rather than
-        // panic.
-        let mut mapped: Vec<host::wamr::types::Value> = Vec::with_capacity(rets.len());
-        for v in rets {
-            let m = match v {
-                WamrValue::I32(x) => host::wamr::types::Value::VI32(x),
-                WamrValue::I64(x) => host::wamr::types::Value::VI64(x),
-                WamrValue::F32(x) => host::wamr::types::Value::VF32(x),
-                WamrValue::F64(x) => host::wamr::types::Value::VF64(x),
-                other @ (WamrValue::Bytes(_) | WamrValue::String(_)) => {
-                    return Err(host::wamr::types::Error {
-                        message: format!(
-                            "HostFunction::call: unexpected {other:?} in wasm return \
-                             values (WIT surface carries primitives only)"
-                        ),
-                        code: None,
-                    });
-                }
-            };
-            mapped.push(m);
         }
-        Ok(mapped)
+        #[cfg(feature = "wamr")]
+        {
+            let rets = {
+                let inst_ref: &WamrInstance = self
+                    .table
+                    .get(&Resource::<WamrInstance>::new_borrow(inst_rep))
+                    .expect("last instance lookup");
+                let func_ref: &WamrFunction = self.table.get(&self_).map_err(err)?;
+                function_call(func_ref, inst_ref, &mapped_args).map_err(portable_err)?
+            };
+            // Map back to the WIT-side `types.value` shape — primitives
+            // only (the WIT surface predates the extended
+            // `Bytes`/`String` WamrValue variants; those are dispatch-
+            // callback shapes, not wasm return values). `function_call`
+            // above decodes wasm returns from
+            // `wasm_func_get_result_types`, which only yields the four
+            // wasm 1.0 valkinds — so Bytes/String here would indicate an
+            // internal bug. Surface it as an error rather than panic.
+            let mut mapped: Vec<host::wamr::types::Value> =
+                Vec::with_capacity(rets.len());
+            for v in rets {
+                let m = match v {
+                    WamrValue::I32(x) => host::wamr::types::Value::VI32(x),
+                    WamrValue::I64(x) => host::wamr::types::Value::VI64(x),
+                    WamrValue::F32(x) => host::wamr::types::Value::VF32(x),
+                    WamrValue::F64(x) => host::wamr::types::Value::VF64(x),
+                    other @ (WamrValue::Bytes(_) | WamrValue::String(_)) => {
+                        return Err(host::wamr::types::Error {
+                            message: format!(
+                                "HostFunction::call: unexpected {other:?} in wasm \
+                                 return values (WIT surface carries primitives only)"
+                            ),
+                            code: None,
+                        });
+                    }
+                };
+                mapped.push(m);
+            }
+            Ok(mapped)
+        }
     }
 
     fn drop(&mut self, rep: Resource<WamrFunction>) -> wasmtime::Result<()> {
@@ -2086,19 +2088,6 @@ impl wasmos::runtime::types::Host for HostState {}
 impl tegmentum::common::errors::Host for HostState {}
 
 // ---- helpers ----
-
-impl HostState {
-    /// Return the last-registered WamrInstance. Populated by
-    /// `HostInstance::new`. Used by `Function::call` because the WIT
-    /// signature doesn't thread the instance handle through.
-    fn last_instance(&mut self) -> Option<&mut WamrInstance> {
-        let rep = self.last_instance_rep?;
-        // SAFETY: a resource rep + the correct type gives a
-        // Resource<T> equivalent to what was pushed.
-        let handle: Resource<WamrInstance> = Resource::new_borrow(rep);
-        self.table.get_mut(&handle).ok()
-    }
-}
 
 fn err(_: wasmtime::component::ResourceTableError) -> host::wamr::types::Error {
     host::wamr::types::Error {
