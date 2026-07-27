@@ -1,0 +1,33 @@
+[package]
+name = "guest-demo-jit-loader"
+version = "0.1.0"
+edition = "2024"
+description = "Guest wasm component: drives a JIT install-loop via host:wasmtime WIT"
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+[build-dependencies]
+wat = "1"
+
+[lib]
+crate-type = ["cdylib"]
+
+[package.metadata.component]
+package = "guest:demo-jit-loader"
+
+[package.metadata.component.target]
+path = "wit"
+
+# host:wasmtime is defined at wasmos/wit/ (top-level). Pulling the whole
+# tree in as a dep gives the guest access to all interfaces it lists in
+# world.wit; the cargo-component build only pulls what world.wit actually
+# imports.
+[package.metadata.component.target.dependencies]
+"host:wasmtime" = { path = "../../wit" }
+"host:bootstrap" = { path = "../../wit/deps/bootstrap" }
+"host:caps" = { path = "../../wit/deps/caps" }
+"host:grants" = { path = "../../wit/deps/grants" }
+"wasmos:host" = { path = "../../wit/deps/wasmos-host" }
+"wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
+"tegmentum:common" = { path = "../../wit/deps/tegmentum-common" }

@@ -1,0 +1,39 @@
+package guest:demo-jit-loader;
+
+/// JIT-install-loop guest — drives the canonical "compile inner module,
+/// instantiate against outer's memory + table, install inner's main funcref
+/// into a new slot of outer's table" pattern via the host:wasmtime WIT
+/// interface.
+///
+/// Parallel-realization proof for F-JIT-Loader-Java-Reference r.5.f (Fiji's
+/// JVM-hosted realization via wasmtime4j Caller<T>). Same install semantics,
+/// different tier: guest-driven via WIT vs host-driven via JNI.
+///
+/// Exports `run` which returns the install index on success (expected: 1),
+/// or a negative error code:
+///   -1  compile of outer failed
+///   -2  compile of inner failed
+///   -3  outer instantiation failed
+///   -4  outer.memory export missing
+///   -5  outer.table export missing
+///   -6  linker.define-memory failed
+///   -7  linker.define-table failed
+///   -8  inner instantiation failed
+///   -9  inner.main export missing
+///   -10 wasm-table.grow failed
+///   -11 install index not u32-representable (should not happen for delta=1)
+///   -12 wasm-table.get after install returned unexpected variant
+world demo-jit-loader {
+    import host:wasmtime/types@0.10.0;
+    import host:wasmtime/refs@0.10.0;
+    import host:wasmtime/engine@0.10.0;
+    import host:wasmtime/store@0.10.0;
+    import host:wasmtime/module@0.10.0;
+    import host:wasmtime/module-compile@0.10.0;
+    import host:wasmtime/instance@0.10.0;
+    import host:wasmtime/linker@0.10.0;
+
+    /// Runs the install-loop demo. Returns the install index (previous
+    /// table size = 1) on success, or a negative error code (see world doc).
+    export run: func() -> s32;
+}
