@@ -32,8 +32,19 @@
 //! concurrent bindings across every wac-plug composition we've
 //! measured, so 256 gives ≈2.5× headroom without paying the cost of
 //! dynamically resizing. See ADR-013 for the reasoning.
+//!
+//! ## Callback storage
+//!
+//! Reserving a pool slot is only half the machinery — the other half
+//! is remembering *what* to run when a native symbol fires. That is
+//! [`CallbackTable`]: a `POOL_SIZE`-sized [`RwLock`]-guarded vector of
+//! [`CallbackEntry`] arms, one per pool slot. Wired up by
+//! `WamrEngine::create_host_func{,_ext,_async}` — see `src/lib.rs`.
 
 use std::sync::{Arc, Mutex, RwLock};
+
+use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
+use wasmcm_host_api::{Error, FuncType, HostEngine, Value};
 
 /// Pool ceiling — number of `wasmcm_dispatcher_N` native symbols the
 /// crate reserves at engine init.
@@ -181,6 +192,189 @@ pub enum ReserveError {
     Poisoned,
 }
 
+// ---------------------------------------------------------------------------
+// CallbackEntry / CallbackTable — the "what runs" half of the pool.
+//
+// The `DispatcherPool` above tracks slot ownership; `CallbackTable`
+// stores the actual `Arc<dyn Fn ...>` handler for each reserved slot.
+// Both are per-`WamrEngine` today — a future landing that promotes the
+// pool to the process scope (matching WAMR's global-native model) will
+// move both here in lockstep.
+// ---------------------------------------------------------------------------
+
+/// One entry in the per-slot callback table. Three arms mirror the
+/// three [`wasmcm_host_api::HostEngine`] callback traits:
+///
+/// - [`CallbackEntry::Narrow`] — [`HostFuncCallback`]. No engine borrow.
+/// - [`CallbackEntry::Ext`] — [`HostFuncCallbackExt`]. Widened surface
+///   (receives `&dyn HostEngine`) for memory-mode aggregate lifts /
+///   `cabi_realloc` callouts.
+/// - [`CallbackEntry::Async`] — [`HostFuncCallbackAsync`]. The
+///   async-callback variant carries the exact same per-call surface as
+///   [`CallbackEntry::Ext`]; the discriminator only matters at
+///   registration time so the runtime can distinguish the two intents.
+#[derive(Clone)]
+pub enum CallbackEntry {
+    /// Narrow-surface callback — no engine borrow.
+    Narrow {
+        /// Declared core-Wasm type of the synthesized func.
+        ty: FuncType,
+        /// The closure to invoke.
+        cb: HostFuncCallback,
+    },
+    /// Widened-surface (`ext`) callback — receives `&dyn HostEngine`.
+    Ext {
+        /// Declared core-Wasm type of the synthesized func.
+        ty: FuncType,
+        /// The closure to invoke.
+        cb: HostFuncCallbackExt,
+    },
+    /// Async-callback surface — signature identical to
+    /// [`CallbackEntry::Ext`]; the distinction is which side of the
+    /// runtime bridge stores it.
+    Async {
+        /// Declared core-Wasm type of the synthesized func.
+        ty: FuncType,
+        /// The closure to invoke.
+        cb: HostFuncCallbackAsync,
+    },
+}
+
+impl CallbackEntry {
+    /// The declared core-Wasm signature of the synthesized func.
+    #[must_use]
+    pub fn func_type(&self) -> &FuncType {
+        match self {
+            Self::Narrow { ty, .. } | Self::Ext { ty, .. } | Self::Async { ty, .. } => ty,
+        }
+    }
+}
+
+impl core::fmt::Debug for CallbackEntry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Narrow { ty, .. } => {
+                f.debug_struct("CallbackEntry::Narrow").field("ty", ty).finish()
+            }
+            Self::Ext { ty, .. } => {
+                f.debug_struct("CallbackEntry::Ext").field("ty", ty).finish()
+            }
+            Self::Async { ty, .. } => {
+                f.debug_struct("CallbackEntry::Async").field("ty", ty).finish()
+            }
+        }
+    }
+}
+
+/// Per-engine callback table paired with the pool.
+///
+/// Indexed by slot in `[0, POOL_SIZE)`. A `None` slot means "reserved
+/// but not yet populated" (transient) or "free" (steady state). The
+/// slot count is fixed at construction — matches the pool's fixed
+/// [`POOL_SIZE`] ceiling.
+pub struct CallbackTable {
+    slots: RwLock<Vec<Option<CallbackEntry>>>,
+}
+
+impl Default for CallbackTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CallbackTable {
+    /// Build an empty table sized to [`POOL_SIZE`].
+    #[must_use]
+    pub fn new() -> Self {
+        let slots = (0..POOL_SIZE).map(|_| None).collect();
+        Self {
+            slots: RwLock::new(slots),
+        }
+    }
+
+    /// Install `entry` at `slot`. Returns [`Error::UnsupportedFeature`]
+    /// on lock poisoning or out-of-range slot; both are effectively
+    /// unreachable in normal operation.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::UnsupportedFeature`] on lock poisoning or slot out of
+    ///   range (both are process-fatal in practice).
+    pub fn install(&self, slot: usize, entry: CallbackEntry) -> Result<(), Error> {
+        let mut slots = self
+            .slots
+            .write()
+            .map_err(|_| Error::UnsupportedFeature("callback table lock poisoned".into()))?;
+        let dest = slots.get_mut(slot).ok_or_else(|| {
+            Error::UnsupportedFeature(format!(
+                "callback table slot {slot} out of range (ceiling {POOL_SIZE})",
+            ))
+        })?;
+        *dest = Some(entry);
+        Ok(())
+    }
+
+    /// Remove and return the entry at `slot`, if any.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::UnsupportedFeature`] on lock poisoning or slot out of
+    ///   range.
+    pub fn take(&self, slot: usize) -> Result<Option<CallbackEntry>, Error> {
+        let mut slots = self
+            .slots
+            .write()
+            .map_err(|_| Error::UnsupportedFeature("callback table lock poisoned".into()))?;
+        let dest = slots.get_mut(slot).ok_or_else(|| {
+            Error::UnsupportedFeature(format!(
+                "callback table slot {slot} out of range (ceiling {POOL_SIZE})",
+            ))
+        })?;
+        Ok(dest.take())
+    }
+
+    /// Snapshot the entry at `slot` into a cloned [`CallbackEntry`].
+    /// The clone bumps `Arc` refcounts on the stored closure — cheap
+    /// on the hot path.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::UnsupportedFeature`] on lock poisoning.
+    /// - [`Error::InvalidHandle`] if the slot is empty or out of range.
+    pub fn get(&self, slot: usize) -> Result<CallbackEntry, Error> {
+        let slots = self
+            .slots
+            .read()
+            .map_err(|_| Error::UnsupportedFeature("callback table lock poisoned".into()))?;
+        let entry = slots
+            .get(slot)
+            .and_then(|s| s.as_ref())
+            .ok_or(Error::InvalidHandle)?;
+        Ok(entry.clone())
+    }
+
+    /// Dispatch the callback stored at `slot`. Narrow callbacks receive
+    /// only args; Ext / Async callbacks additionally receive the
+    /// supplied `engine` borrow.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::InvalidHandle`] if the slot is empty.
+    /// - Whatever error arm the callback itself returns.
+    pub fn dispatch(
+        &self,
+        slot: usize,
+        engine: &dyn HostEngine,
+        args: &[Value],
+    ) -> Result<Vec<Value>, Error> {
+        let entry = self.get(slot)?;
+        match entry {
+            CallbackEntry::Narrow { cb, .. } => cb(args),
+            CallbackEntry::Ext { cb, .. } | CallbackEntry::Async { cb, .. } => cb(engine, args),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -211,5 +405,53 @@ mod tests {
             ReserveError::PoolExhausted { ceiling } => assert_eq!(ceiling, POOL_SIZE),
             other => panic!("unexpected err: {other:?}"),
         }
+    }
+
+    #[test]
+    fn callback_table_install_get_take_roundtrip() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        let table = CallbackTable::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_cb = calls.clone();
+        let entry = CallbackEntry::Narrow {
+            ty: FuncType {
+                params: Vec::new(),
+                results: Vec::new(),
+            },
+            cb: Arc::new(move |_args| {
+                calls_cb.fetch_add(1, Ordering::SeqCst);
+                Ok(Vec::new())
+            }),
+        };
+        table.install(5, entry).unwrap();
+        // Snapshotting bumps refcount but leaves the slot filled.
+        let snap = table.get(5).unwrap();
+        assert!(matches!(snap, CallbackEntry::Narrow { .. }));
+        // Take reclaims the entry.
+        let taken = table.take(5).unwrap();
+        assert!(taken.is_some());
+        // Slot is now empty; subsequent get fails.
+        assert!(matches!(table.get(5), Err(Error::InvalidHandle)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn callback_table_out_of_range_slot_errors() {
+        let table = CallbackTable::new();
+        let entry = CallbackEntry::Narrow {
+            ty: FuncType {
+                params: Vec::new(),
+                results: Vec::new(),
+            },
+            cb: Arc::new(|_| Ok(Vec::new())),
+        };
+        assert!(matches!(
+            table.install(POOL_SIZE, entry),
+            Err(Error::UnsupportedFeature(_))
+        ));
+        assert!(matches!(
+            table.take(POOL_SIZE + 100),
+            Err(Error::UnsupportedFeature(_))
+        ));
     }
 }

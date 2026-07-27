@@ -125,24 +125,64 @@ pub struct WamrInstance {
     _private: (),
 }
 
-/// Exported core function reference — pairs a `Function` with the
-/// `Instance` it belongs to. Feature-gated.
+/// Function reference stored in the [`crate::WamrEngine`]'s `funcs`
+/// handle table.
+///
+/// Two arms today, matching the two ways a [`wasmcm_host_api::FuncHandle`]
+/// can come to be:
+///
+/// - [`WamrFunctionRef::Sdk`] — a `Function` looked up from an
+///   instantiated module via
+///   [`wasmcm_host_api::HostEngine::instance_export_func`]. Backed by
+///   `wamr-rust-sdk`.
+/// - [`WamrFunctionRef::Callback`] — a synthesized func minted by
+///   [`wasmcm_host_api::HostEngine::create_host_func`] (or its `_ext` /
+///   `_async` variants). Not backed by WAMR at all — the invocation
+///   goes through the engine's [`crate::dispatcher::CallbackTable`] by
+///   `slot`.
+///
+/// Under the default (no-`wamr`) build only the `Callback` arm exists —
+/// the SDK-backed variant would need `wamr-rust-sdk` types.
 #[cfg(feature = "wamr")]
-pub struct WamrFunctionRef {
-    pub(crate) instance: wamr_rust_sdk::instance::Instance,
-    pub(crate) func: wamr_rust_sdk::function::Function,
+pub enum WamrFunctionRef {
+    /// SDK-owned `Function` + parent `Instance`. Populated by
+    /// `instance_export_func`. `call` dispatches through
+    /// `Function::call`.
+    Sdk {
+        /// The parent instance the function belongs to. `Function::call`
+        /// needs both — the SDK's `Function` holds a `wasm_function_inst_t`
+        /// pointer whose module-instance context comes in via this field.
+        instance: wamr_rust_sdk::instance::Instance,
+        /// The exported function handle from `wamr-rust-sdk`.
+        func: wamr_rust_sdk::function::Function,
+    },
+    /// A callback-backed synthesized func. `slot` is the index into the
+    /// engine's [`crate::dispatcher::DispatcherPool`] + matching
+    /// [`crate::dispatcher::CallbackTable`] slot.
+    Callback {
+        /// Slot index in `[0, POOL_SIZE)`.
+        slot: u32,
+    },
 }
 #[cfg(feature = "wamr")]
-// SAFETY: WAMR internally synchronizes Function invocation.
+// SAFETY: WAMR internally synchronizes Function invocation; the
+// callback arm is a plain `u32`.
 unsafe impl Send for WamrFunctionRef {}
 #[cfg(feature = "wamr")]
 // SAFETY: same reasoning as `Send`.
 unsafe impl Sync for WamrFunctionRef {}
 
-/// Default-build placeholder — see [`WamrModule`].
+/// Default-build placeholder — see [`WamrModule`]. Under the default
+/// build only the callback-backed arm is reachable (no SDK types are
+/// linked in).
 #[cfg(not(feature = "wamr"))]
-pub struct WamrFunctionRef {
-    _private: (),
+pub enum WamrFunctionRef {
+    /// A callback-backed synthesized func. Same shape as the
+    /// feature-gated variant.
+    Callback {
+        /// Slot index in `[0, POOL_SIZE)`.
+        slot: u32,
+    },
 }
 
 /// Exported memory reference. Not backed by a `wamr-rust-sdk` type
