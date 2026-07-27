@@ -49,7 +49,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use wasmcm_host_api::engine::HostFuncCallback;
+use wasmcm_host_api::engine::{HostFuncCallback, HostFuncCallbackAsync, HostFuncCallbackExt};
 use wasmcm_host_api::{
     EngineCapabilities, Error, ExternBinding, ExternImport, ExternalType, FuncHandle, FuncType,
     GlobalHandle, GlobalType, HostEngine, ImportKey, InstanceHandle, MemoryHandle, MemoryType,
@@ -659,6 +659,58 @@ impl HostEngine for HostEngineWasm {
         drop(err);
         unsafe { dispatch_free(ty_ptr, ty_len) };
         Ok(FuncHandle::from_raw(raw))
+    }
+
+    /// Widened variant of [`Self::create_host_func`] used by the
+    /// runtime's memory-mode trampoline
+    /// (`mint_host_callback_handle_memfull`). The ext closure needs a
+    /// `&dyn HostEngine` at dispatch time so it can drive
+    /// `memory_read` / `memory_write` / `call` (for `cabi_realloc`)
+    /// while lifting / lowering `string` / `list<T>` payloads against
+    /// guest memory.
+    ///
+    /// [`HostEngineWasm`] is a zero-sized wire wrapper — every call
+    /// proceeds through the same host-side extern set regardless of
+    /// which instance the closure captures. We therefore bridge Ext →
+    /// [`HostFuncCallback`] by minting a fresh `HostEngineWasm` inside
+    /// the wrapping closure and passing `&HostEngineWasm` as
+    /// `&dyn HostEngine`, then feeding the result into
+    /// [`Self::create_host_func`]. This lets the host-side dispatch
+    /// wire (raw-extern + WIT lanes both) stay uniform — the ext-vs-
+    /// narrow distinction never crosses the sandbox boundary.
+    fn create_host_func_ext(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackExt,
+    ) -> Result<FuncHandle, Error> {
+        let bridged: HostFuncCallback = alloc::sync::Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, Error> {
+                let engine = HostEngineWasm::new();
+                (callback)(&engine, args)
+            },
+        );
+        self.create_host_func(ty, bridged)
+    }
+
+    /// Async-callback variant of [`Self::create_host_func`], used by
+    /// the runtime's async trampoline
+    /// (`mint_host_callback_handle_async`) when a `canon lower`
+    /// declares `opts.callback = Some(F)`. Same bridging shape as
+    /// [`Self::create_host_func_ext`] — the ext / async surface
+    /// difference is entirely runtime-side; the guest engine sees one
+    /// dispatch wire.
+    fn create_host_func_async(
+        &self,
+        ty: FuncType,
+        callback: HostFuncCallbackAsync,
+    ) -> Result<FuncHandle, Error> {
+        let bridged: HostFuncCallback = alloc::sync::Arc::new(
+            move |args: &[Value]| -> Result<Vec<Value>, Error> {
+                let engine = HostEngineWasm::new();
+                (callback)(&engine, args)
+            },
+        );
+        self.create_host_func(ty, bridged)
     }
 
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
