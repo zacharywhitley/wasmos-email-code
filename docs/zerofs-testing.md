@@ -75,14 +75,19 @@ export WASMOS_ZEROFS_S3_ENDPOINT=https://s3.us-east-1.amazonaws.com
 cargo test --test e2e_zerofs_minio -- --nocapture
 ```
 
-Note the current shim always sets
-`with_virtual_hosted_style_request(false)` (path-style) so it can talk
-to MinIO out of the box. AWS S3 accepts path-style requests on the
-regional endpoint, so the test works there too — but if you're
-pointing at a bucket that requires virtual-host addressing (e.g.
-buckets with a period in the name behind a wildcard TLS cert), you'll
-want to relax that knob in `make_object_store`. See ADR-0009
-§Consequences for the trade-off.
+Addressing style: path-style is the default (compatible with MinIO
+and AWS regional endpoints). If your bucket REQUIRES virtual-host
+addressing (dotted bucket names behind wildcard TLS on production
+S3, or endpoints that reject path-style outright), set
+`with_virtual_hosted_style(true)` on the config:
+
+```rust
+let cfg = ZerofsBackingConfig::s3(bucket, key, secret)
+    .with_region("us-east-1")
+    .with_virtual_hosted_style(true);
+```
+
+See ADR-0009 §Consequences for the trade-off.
 
 ### Running against Cloudflare R2
 

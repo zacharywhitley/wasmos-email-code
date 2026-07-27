@@ -171,6 +171,13 @@ pub struct ZerofsBackingConfig {
     /// Secret-key. `None` falls back to `AWS_SECRET_ACCESS_KEY` env
     /// var.
     pub secret_key: Option<String>,
+    /// Use virtual-hosted-style addressing (`https://<bucket>.host/…`)
+    /// instead of path-style (`https://host/<bucket>/…`).
+    /// Default `false` — path-style works for MinIO and AWS regional
+    /// endpoints. Set `true` for buckets that REQUIRE virtual-host
+    /// (dotted bucket names behind wildcard TLS on production S3, or
+    /// endpoints that reject path-style outright).
+    pub virtual_hosted_style: bool,
 }
 
 impl ZerofsBackingConfig {
@@ -205,6 +212,14 @@ impl ZerofsBackingConfig {
         self
     }
 
+    /// Fluent setter for virtual-hosted-style addressing.
+    /// See the field docstring for when to enable this.
+    #[must_use]
+    pub fn with_virtual_hosted_style(mut self, enabled: bool) -> Self {
+        self.virtual_hosted_style = enabled;
+        self
+    }
+
     /// Fluent setter for endpoint (MinIO / R2).
     #[must_use]
     pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
@@ -234,7 +249,7 @@ pub fn make_object_store(cfg: &ZerofsBackingConfig) -> Result<Arc<dyn ObjectStor
     let mut b = object_store::aws::AmazonS3Builder::new()
         .with_bucket_name(bucket)
         // Path-style requests — required by MinIO, tolerated by AWS.
-        .with_virtual_hosted_style_request(false);
+        .with_virtual_hosted_style_request(cfg.virtual_hosted_style);
     if let Some(ep) = &cfg.endpoint {
         b = b.with_endpoint(ep).with_allow_http(true);
     }
@@ -575,4 +590,38 @@ pub fn build_store_and_linker(
     let state = ZerofsHostState::new(wasi, provisioned.store.clone());
     let store = Store::new(&provisioned.engine, state);
     Ok((store, linker))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_hosted_style_defaults_false() {
+        let cfg = ZerofsBackingConfig::memory();
+        assert!(!cfg.virtual_hosted_style);
+    }
+
+    #[test]
+    fn with_virtual_hosted_style_toggles_field() {
+        let cfg = ZerofsBackingConfig::s3("bkt", "k", "s")
+            .with_region("us-east-1")
+            .with_virtual_hosted_style(true);
+        assert!(cfg.virtual_hosted_style);
+        let cfg = cfg.with_virtual_hosted_style(false);
+        assert!(!cfg.virtual_hosted_style);
+    }
+
+    #[test]
+    fn s3_backing_builds_with_virtual_hosted_style_true() {
+        // Smoke: the AmazonS3Builder should accept the toggle without
+        // panic. We don't hit the network; make_object_store returns
+        // an Arc<dyn ObjectStore> whose type doesn't expose the flag,
+        // but a build error would surface here.
+        let cfg = ZerofsBackingConfig::s3("bkt", "k", "s")
+            .with_region("us-east-1")
+            .with_endpoint("http://localhost:9000")
+            .with_virtual_hosted_style(true);
+        let _store = make_object_store(&cfg).expect("build S3 store");
+    }
 }

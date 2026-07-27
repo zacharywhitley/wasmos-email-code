@@ -301,7 +301,11 @@ Positive:
   work already validated.
 - **Cross-cloud portable.** Any S3-compatible endpoint works: AWS
   S3, MinIO, Cloudflare R2, GCS via the S3 API, backblaze b2, etc.
-  Bucket-URL config in `ZerofsBackingConfig` is the only knob.
+  Bucket-URL config in `ZerofsBackingConfig` is the primary knob;
+  path-style addressing is the default (compatible with MinIO + AWS
+  regional endpoints), with `with_virtual_hosted_style(true)` for
+  buckets that require virtual-host addressing (dotted bucket names
+  behind wildcard TLS on production S3).
 
 Negative / open:
 
