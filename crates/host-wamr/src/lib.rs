@@ -2410,13 +2410,18 @@ impl WsHostConnection for HostState {
 // would need a live runtime), only into the state machine.
 // ---------------------------------------------------------------------------
 
+// Serializes every test in this crate that touches the process-global
+// `deferred_natives::DEFERRED` store or the `dispatch::TABLE` HashMap.
+// Both `deferred_natives_tests` and `dispatch_tests` mutate those
+// stores; a per-mod lock would let a parallel test runner interleave
+// a test from one mod with a test from the other and stomp on shared
+// state. One crate-level lock avoids that.
+#[cfg(test)]
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod deferred_natives_tests {
     use super::*;
-    use std::sync::Mutex;
-
-    // Serializes tests against the process-global DEFERRED store.
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn a_sig() -> NativeSignature {
         NativeSignature {
@@ -2427,7 +2432,7 @@ mod deferred_natives_tests {
 
     #[test]
     fn register_before_drain_stages_into_pending() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         deferred_natives::reset_for_tests();
 
         assert_eq!(deferred_natives::pending_len(), 0);
@@ -2444,7 +2449,7 @@ mod deferred_natives_tests {
 
     #[test]
     fn drain_flips_flag_and_clears_pending() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         deferred_natives::reset_for_tests();
 
         deferred_natives::register("env", "foo", a_sig(), 1).expect("register");
@@ -2458,7 +2463,7 @@ mod deferred_natives_tests {
 
     #[test]
     fn register_after_drain_returns_err_with_specific_message() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         deferred_natives::reset_for_tests();
 
         deferred_natives::drain_into_wamr();
@@ -2475,7 +2480,7 @@ mod deferred_natives_tests {
 
     #[test]
     fn drain_is_idempotent() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         deferred_natives::reset_for_tests();
 
         deferred_natives::drain_into_wamr();
@@ -2485,7 +2490,7 @@ mod deferred_natives_tests {
 
     #[test]
     fn interior_nul_in_module_name_errors_without_touching_state() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         deferred_natives::reset_for_tests();
 
         let err = deferred_natives::register("env\0bad", "foo", a_sig(), 1)
@@ -2501,7 +2506,7 @@ mod deferred_natives_tests {
 
     #[test]
     fn interior_nul_in_function_name_errors_without_touching_state() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         deferred_natives::reset_for_tests();
 
         let err = deferred_natives::register("env", "foo\0bad", a_sig(), 1)
@@ -2530,9 +2535,7 @@ mod deferred_natives_tests {
 #[cfg(test)]
 mod dispatch_tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
-
-    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::Arc;
 
     fn reset() {
         dispatch::clear_for_tests();
@@ -2548,7 +2551,7 @@ mod dispatch_tests {
 
     #[test]
     fn dispatch_install_and_get_round_trip() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         reset();
 
         assert_eq!(dispatch::len(), 0);
@@ -2575,7 +2578,7 @@ mod dispatch_tests {
 
     #[test]
     fn dispatch_remove_drops_entry_and_reports_prior_presence() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         reset();
 
         dispatch_install(1, a_sig_no_args_i32_ret(), |_| Ok(vec![WamrValue::I32(0)]));
@@ -2588,7 +2591,7 @@ mod dispatch_tests {
 
     #[test]
     fn dispatch_install_replaces_existing_entry() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         reset();
 
         dispatch_install(9, a_sig_no_args_i32_ret(), |_| Ok(vec![WamrValue::I32(1)]));
@@ -2602,7 +2605,7 @@ mod dispatch_tests {
 
     #[test]
     fn register_with_dispatch_populates_both_stores() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         reset();
 
         let rt = WamrRuntime { _private: () };
@@ -2626,7 +2629,7 @@ mod dispatch_tests {
 
     #[test]
     fn register_with_dispatch_rolls_back_on_symbol_error() {
-        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _g = super::TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         reset();
 
         // Force the deferred store past the drain checkpoint so the
