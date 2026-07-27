@@ -41,5 +41,42 @@ wasmtime = { version = "47.0.2", default-features = false, features = ["cranelif
 wast = "254"
 thiserror = { workspace = true }
 
+# ADR-014 Phase 6 — provider-differential harness. The `ComponentRuntime`
+# trait skeleton itself is unconditional (used to shape `harness.rs`);
+# each concrete provider is behind a feature so a caller can build the
+# harness against just the providers their target supports.
+#
+# - `wasmtime-core` : hosts/wasmtime-core (ADR-014 Phase 3, Portable-CM)
+# - `wasmtime-native`: hosts/wasmtime-native (ADR-014 Phase 4, Native-CM)
+# - `mock`         : adapters/mock via `Runtime<MockEngine>` (a
+#                    `ComponentRuntime` impl arrives on `Runtime<E>` via
+#                    `wasmcm-runtime::provider`).
+# - `wamr`         : reserved for hosts/wamr-cm once the ADR-013 → ADR-014
+#                    redirect lands and the crate builds under cmake-compat.
+wasmcm-runtime-api = { workspace = true }
+wasmcm-host-wasmtime-core = { path = "../../hosts/wasmtime-core", version = "0.0.1", optional = true }
+wasmcm-host-wasmtime-native = { path = "../../hosts/wasmtime-native", version = "0.0.1", optional = true }
+wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1", optional = true }
+
+[features]
+default = []
+
+# The Phase-3 Portable-CM Wasmtime provider (Wasmtime treated as a Core
+# Wasm engine; WasmCM owns CM semantics).
+wasmtime-core = ["dep:wasmcm-host-wasmtime-core"]
+
+# The Phase-4 Native-CM Wasmtime provider (Wasmtime owns CM semantics).
+wasmtime-native = ["dep:wasmcm-host-wasmtime-native"]
+
+# The `Runtime<MockEngine>` provider — deterministic test double.
+mock = ["dep:wasmcm-adapter-mock"]
+
+# Reserved: hosts/wamr-cm ADR-014 redirect (behind cmake-compat blocker
+# per docs/phase-1-provider-inventory.md §1.2). Enabling this feature
+# today does nothing because the dep line is not yet wired — leaving
+# the feature name reserved so callers can list it without a rename
+# once the crate is ready.
+wamr = []
+
 [lints]
 workspace = true

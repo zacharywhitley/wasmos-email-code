@@ -17,6 +17,7 @@
 //! rather than an adapter crate so `adapters/wasmtime-core` can stay
 //! component-model-free per ADR-002.
 
+pub mod harness;
 pub mod oracle;
 pub mod wast;
 
