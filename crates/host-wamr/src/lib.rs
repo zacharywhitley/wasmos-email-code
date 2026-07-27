@@ -399,11 +399,11 @@ pub fn function_call(
         // instance pointer stashed at find-export time.
         let mut argv: Vec<u32> = Vec::with_capacity(args.len() * 2 + 4);
         for a in args {
-            match *a {
-                WamrValue::I32(x) => argv.push(x as u32),
+            match a {
+                WamrValue::I32(x) => argv.push(*x as u32),
                 WamrValue::F32(x) => argv.push(x.to_bits()),
                 WamrValue::I64(x) => {
-                    let bits = x as u64;
+                    let bits = *x as u64;
                     argv.push(bits as u32);
                     argv.push((bits >> 32) as u32);
                 }
@@ -411,6 +411,26 @@ pub fn function_call(
                     let bits = x.to_bits();
                     argv.push(bits as u32);
                     argv.push((bits >> 32) as u32);
+                }
+                // `Bytes` / `String` are dispatch-callback shapes only —
+                // the trampoline copies out of guest memory into them
+                // BEFORE handing off to the host closure. Going the
+                // other way (host → guest) would require allocating
+                // linear memory from the guest side, which this
+                // primitive-call path does not do; callers who need to
+                // pass buffers into a guest function must allocate
+                // themselves and hand back a `(I32 offset, I32 len)`
+                // pair.
+                WamrValue::Bytes(_) | WamrValue::String(_) => {
+                    return Err(WamrError {
+                        message:
+                            "function_call: Bytes/String args are not supported for wasm \
+                             invocation — allocate guest memory yourself and pass I32 \
+                             offset+len primitives (only the host-callback dispatch \
+                             trampoline decodes these variants)"
+                                .into(),
+                        code: None,
+                    });
                 }
             }
         }
@@ -548,13 +568,39 @@ impl WamrFunction {
 
 
 /// Portable value mirror. Wire-compatible with the WIT `types.value`
-/// variant.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// variant for the four primitive variants; the `Bytes` and `String`
+/// variants extend the shape for host-callback dispatch (the trampoline
+/// decodes WAMR sig codes `*~` and `$` into these) and have no WIT
+/// counterpart — the WIT `types.value` still only carries primitives.
+///
+/// **Owned** payloads: the trampoline copies out of linear memory before
+/// invoking the closure, so callbacks can outlive the exec_env frame and
+/// keep the `'static + Send + Sync` bound on the dispatch closure. A
+/// zero-copy borrowed variant can be added later if a caller shows up
+/// that needs it; owned is safer and simpler for the first landing.
+///
+/// No longer `Copy` — `Vec<u8>` / `String` payloads are heap-owned. All
+/// prior `match *v` / `let v = *arg` patterns must switch to borrow-form
+/// (`match v` with `&WamrValue::…` arms). The four primitives stay
+/// cheaply `Clone`.
+#[derive(Debug, Clone, PartialEq)]
 pub enum WamrValue {
     I32(i32),
     I64(i64),
     F32(f32),
     F64(f64),
+    /// Byte slice copied out of guest linear memory. Produced by the
+    /// dispatch trampoline for the paired `*~` WAMR sig code (pointer
+    /// plus length). Not accepted as an argument to `function_call` —
+    /// the guest side has to allocate memory itself and pass an
+    /// offset+length pair as two `I32`s.
+    Bytes(Vec<u8>),
+    /// Null-terminated string copied out of guest linear memory.
+    /// Produced by the dispatch trampoline for the `$` WAMR sig code.
+    /// Same asymmetry as `Bytes`: not accepted by `function_call`.
+    /// Uses `String::from_utf8_lossy` semantics under the hood —
+    /// non-UTF-8 bytes become U+FFFD rather than trapping the guest.
+    String(String),
 }
 
 // -----------------------------------------------------------------------------
@@ -661,18 +707,46 @@ pub fn dispatch_remove(callback: CallbackId) -> bool {
 
 pub type CallbackId = u32;
 
+/// Parse a WAMR-form native-symbol signature string (e.g. `"(*~i)i"`,
+/// `"(*~$)"`, `"(iI)F"`) into a `NativeSignature`. Inverse of the
+/// letter-form encoding this crate writes at register time; see the
+/// `deferred_natives::parse_signature_string` doc for the accepted
+/// grammar and error taxonomy. Round-trippable with any signature this
+/// crate emits.
+pub use deferred_natives::parse_signature_string;
+
 #[derive(Debug, Clone)]
 pub struct NativeSignature {
     pub params: Vec<ValType>,
     pub results: Vec<ValType>,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// Native-symbol parameter / result type slot. The four primitives map
+/// 1:1 to WAMR sig letters `i` / `I` / `f` / `F`; the extended variants
+/// map to the multi-char sig codes `*~` and `$` (dispatch-callback
+/// **parameters only** — see the doc note on `signature_string`).
+///
+/// Stays `Copy` because every variant is a unit tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValType {
     I32,
     I64,
     F32,
     F64,
+    /// Paired `*~` — pointer to a linear-memory buffer plus a following
+    /// length. From the wasm caller's stack this is TWO i32 slots (ptr,
+    /// len); the trampoline decodes both into a single
+    /// `WamrValue::Bytes`. Only meaningful as a `params` entry; using
+    /// this in `results` errors at `signature_string` time because
+    /// returning host-side allocated buffers into guest memory is out
+    /// of scope for this dispatch surface (guests supply an output
+    /// buffer + return the written length instead).
+    Bytes,
+    /// `$` — null-terminated string in linear memory. One i32 slot at
+    /// the wasm caller boundary (the offset); the trampoline walks
+    /// until NUL and decodes into `WamrValue::String`. Same
+    /// params-only restriction as `Bytes`.
+    String,
 }
 
 /// Deferred native-symbol registration store — process-global. See the
@@ -730,31 +804,243 @@ pub(crate) mod deferred_natives {
     });
 
     /// Convert a portable `NativeSignature` into WAMR's letter-form
-    /// signature string. From `lib_export.h`:
-    ///   'i' = i32, 'I' = i64, 'f' = f32, 'F' = f64
+    /// signature string. From `wasm_export.h` (WAMR native signature
+    /// grammar):
+    ///
+    /// | code | meaning                                      |
+    /// |------|----------------------------------------------|
+    /// | `i`  | i32                                          |
+    /// | `I`  | i64                                          |
+    /// | `f`  | f32                                          |
+    /// | `F`  | f64                                          |
+    /// | `*~` | pointer to linear-memory buffer + length     |
+    /// | `$`  | null-terminated string                       |
+    /// | `r`  | externref (not surfaced by this crate)       |
+    ///
     /// Params inside `(...)`; return type (if any) after the `)`.
     /// WAMR's signature grammar only encodes a single return kind;
-    /// callers with multi-return native functions are unsupported here
-    /// and we truncate to the first (and log via WamrError caller).
-    fn signature_string(sig: &NativeSignature) -> CString {
-        fn letter(v: &ValType) -> char {
+    /// callers with multi-return native functions get truncated to the
+    /// first (register-time TODO to warn).
+    ///
+    /// **Return type restriction** — `Bytes` and `String` are host-callback
+    /// PARAMETERS only. Returning `*~` or `$` would require the host
+    /// closure to allocate linear-memory space in the guest, which this
+    /// dispatch surface does not do (WIT convention is caller-supplied
+    /// output buffers). Attempting to include either in `sig.results`
+    /// returns `Err`.
+    pub(crate) fn signature_string(sig: &NativeSignature) -> Result<CString, WamrError> {
+        fn letter(v: &ValType) -> &'static str {
             match v {
-                ValType::I32 => 'i',
-                ValType::I64 => 'I',
-                ValType::F32 => 'f',
-                ValType::F64 => 'F',
+                ValType::I32 => "i",
+                ValType::I64 => "I",
+                ValType::F32 => "f",
+                ValType::F64 => "F",
+                ValType::Bytes => "*~",
+                ValType::String => "$",
+            }
+        }
+        // Reject Bytes / String in the result position — see doc comment.
+        for (i, r) in sig.results.iter().enumerate() {
+            if matches!(r, ValType::Bytes | ValType::String) {
+                return Err(WamrError {
+                    message: format!(
+                        "signature_string: result[{i}] is {r:?} — Bytes/String are \
+                         parameter-only in this dispatch surface (a wasm-side output \
+                         buffer + I32 length return is the WIT convention)"
+                    ),
+                    code: None,
+                });
             }
         }
         let mut s = String::from("(");
         for p in &sig.params {
-            s.push(letter(p));
+            s.push_str(letter(p));
         }
         s.push(')');
         if let Some(first) = sig.results.first() {
-            s.push(letter(first));
+            s.push_str(letter(first));
         }
         // Signature is ASCII by construction — no interior NULs possible.
-        CString::new(s).expect("signature string is ASCII with no NULs")
+        Ok(CString::new(s).expect("signature string is ASCII with no NULs"))
+    }
+
+    /// Inverse of `signature_string` — parse a WAMR-form signature
+    /// (`"(*~$i)i"` and friends) back into a `NativeSignature`. Kept
+    /// alongside the writer so round-trip tests can catch drift; also
+    /// exposed for embedders that receive raw signature strings from
+    /// external configuration and want to route them through the same
+    /// register/install pathway.
+    ///
+    /// Grammar accepted (mirrors WAMR C code, restricted to what this
+    /// crate marshals):
+    ///
+    ///   sig       := '(' *param_code ')' ?result_code
+    ///   param_code := 'i' | 'I' | 'f' | 'F' | '*~' | '$'
+    ///   result_code := 'i' | 'I' | 'f' | 'F'
+    ///
+    /// Explicit errors — no panics on malformed input:
+    ///
+    /// - `'*'` NOT followed by `'~'` → "`*` must be followed by `~`"
+    /// - `'~'` in any position other than immediately after `'*'` →
+    ///   "`~` only valid after `*`"
+    /// - `'*~'` or `'$'` in the result slot →
+    ///   "Bytes/String not allowed in result position"
+    /// - `'r'` (externref) → "externref sig code 'r' not supported"
+    /// - any other char / missing `(` / missing `)` → structural error
+    // Single-purpose state-machine parser; splitting into helpers would
+    // make the grammar harder to follow than the linear match already
+    // is. Silence the pedantic length lint at the definition site.
+    #[allow(clippy::too_many_lines)]
+    pub fn parse_signature_string(s: &str) -> Result<NativeSignature, WamrError> {
+        let bytes = s.as_bytes();
+        let mut i = 0usize;
+        if bytes.first() != Some(&b'(') {
+            return Err(WamrError {
+                message: format!("parse_signature_string: expected leading '(', got {s:?}"),
+                code: None,
+            });
+        }
+        i += 1;
+        let mut params: Vec<ValType> = Vec::new();
+        loop {
+            let Some(&c) = bytes.get(i) else {
+                return Err(WamrError {
+                    message: format!(
+                        "parse_signature_string: unterminated params list — missing ')' in {s:?}"
+                    ),
+                    code: None,
+                });
+            };
+            if c == b')' {
+                i += 1;
+                break;
+            }
+            match c {
+                b'i' => {
+                    params.push(ValType::I32);
+                    i += 1;
+                }
+                b'I' => {
+                    params.push(ValType::I64);
+                    i += 1;
+                }
+                b'f' => {
+                    params.push(ValType::F32);
+                    i += 1;
+                }
+                b'F' => {
+                    params.push(ValType::F64);
+                    i += 1;
+                }
+                b'*' => {
+                    // `*` must be followed by `~` — pair them into one
+                    // Bytes slot.
+                    match bytes.get(i + 1) {
+                        Some(&b'~') => {
+                            params.push(ValType::Bytes);
+                            i += 2;
+                        }
+                        _ => {
+                            return Err(WamrError {
+                                message: format!(
+                                    "parse_signature_string: `*` must be followed by `~` \
+                                     at byte {i} in {s:?}"
+                                ),
+                                code: None,
+                            });
+                        }
+                    }
+                }
+                b'~' => {
+                    // A bare `~` (not consumed above by the `*` arm)
+                    // is a grammar violation.
+                    return Err(WamrError {
+                        message: format!(
+                            "parse_signature_string: `~` only valid after `*` \
+                             at byte {i} in {s:?}"
+                        ),
+                        code: None,
+                    });
+                }
+                b'$' => {
+                    params.push(ValType::String);
+                    i += 1;
+                }
+                b'r' => {
+                    return Err(WamrError {
+                        message: format!(
+                            "parse_signature_string: externref sig code `r` not \
+                             supported (dispatch surface does not marshal host refs) \
+                             at byte {i} in {s:?}"
+                        ),
+                        code: None,
+                    });
+                }
+                other => {
+                    return Err(WamrError {
+                        message: format!(
+                            "parse_signature_string: unrecognized param code {:?} at byte {i} \
+                             in {s:?}",
+                            other as char
+                        ),
+                        code: None,
+                    });
+                }
+            }
+        }
+        // Result slot: at most one primitive code. `*~` / `$` are
+        // parameter-only per the writer's contract.
+        let results: Vec<ValType> = if i == bytes.len() {
+            Vec::new()
+        } else {
+            let c = bytes[i];
+            let t = match c {
+                b'i' => ValType::I32,
+                b'I' => ValType::I64,
+                b'f' => ValType::F32,
+                b'F' => ValType::F64,
+                b'*' | b'$' => {
+                    return Err(WamrError {
+                        message: format!(
+                            "parse_signature_string: Bytes/String not allowed in \
+                             result position (byte {i} in {s:?})"
+                        ),
+                        code: None,
+                    });
+                }
+                b'~' => {
+                    return Err(WamrError {
+                        message: format!(
+                            "parse_signature_string: `~` only valid after `*` \
+                             at byte {i} in {s:?}"
+                        ),
+                        code: None,
+                    });
+                }
+                other => {
+                    return Err(WamrError {
+                        message: format!(
+                            "parse_signature_string: unrecognized result code {:?} \
+                             at byte {i} in {s:?}",
+                            other as char
+                        ),
+                        code: None,
+                    });
+                }
+            };
+            if i + 1 != bytes.len() {
+                return Err(WamrError {
+                    message: format!(
+                        "parse_signature_string: trailing input after result code \
+                         at byte {} in {s:?}",
+                        i + 1
+                    ),
+                    code: None,
+                });
+            }
+            vec![t]
+        };
+        Ok(NativeSignature { params, results })
     }
 
     /// Real dispatch trampoline — one trampoline for every registered
@@ -823,16 +1109,132 @@ pub(crate) mod deferred_natives {
 
         let sig = &entry.signature;
         let mut wargs = Vec::with_capacity(sig.params.len());
-        for (i, ty) in sig.params.iter().enumerate() {
-            // SAFETY: WAMR guarantees the args slot array is long enough
-            // for the registered signature; we registered `sig` ourselves.
-            let slot = unsafe { *args.add(i) };
-            wargs.push(match ty {
-                ValType::I32 => WamrValue::I32(slot as u32 as i32),
-                ValType::I64 => WamrValue::I64(slot as i64),
-                ValType::F32 => WamrValue::F32(f32::from_bits(slot as u32)),
-                ValType::F64 => WamrValue::F64(f64::from_bits(slot)),
-            });
+        // Slot index is TRACKED separately from param index: primitives
+        // and `$` consume one u64 slot each; `*~` consumes two (pointer
+        // then length). WAMR's RAW ABI packs each wasm-side stack cell
+        // into its own u64 slot regardless of type width, so a
+        // `(*~$)` signature reads 2 + 1 = 3 slots.
+        let mut slot_idx: usize = 0;
+        // Cache the module inst once for buffer/string decoding — the
+        // WAMR helper does a hashmap lookup on each call, no point
+        // paying it per arg.
+        let module_inst = unsafe { wamr_sys::wasm_runtime_get_module_inst(exec_env) };
+        for (arg_idx, ty) in sig.params.iter().enumerate() {
+            match ty {
+                ValType::I32 => {
+                    let slot = unsafe { *args.add(slot_idx) };
+                    slot_idx += 1;
+                    wargs.push(WamrValue::I32(slot as u32 as i32));
+                }
+                ValType::I64 => {
+                    let slot = unsafe { *args.add(slot_idx) };
+                    slot_idx += 1;
+                    wargs.push(WamrValue::I64(slot as i64));
+                }
+                ValType::F32 => {
+                    let slot = unsafe { *args.add(slot_idx) };
+                    slot_idx += 1;
+                    wargs.push(WamrValue::F32(f32::from_bits(slot as u32)));
+                }
+                ValType::F64 => {
+                    let slot = unsafe { *args.add(slot_idx) };
+                    slot_idx += 1;
+                    wargs.push(WamrValue::F64(f64::from_bits(slot)));
+                }
+                ValType::Bytes => {
+                    // Two-slot decode: [offset, length]. Both wasm-side
+                    // i32s land in the low 32 bits of a u64 slot;
+                    // strip to u32 first so a stray sign-extended high
+                    // half from a caller can't be misread as length.
+                    let raw_off = unsafe { *args.add(slot_idx) };
+                    let raw_len = unsafe { *args.add(slot_idx + 1) };
+                    slot_idx += 2;
+                    let offset = u64::from(raw_off as u32);
+                    let len = u64::from(raw_len as u32);
+                    // Bounds-check via WAMR before we can safely
+                    // materialize a native pointer. The validate helper
+                    // ALSO sets a WAMR exception on failure per its
+                    // header contract, but we set our own message so
+                    // the trap carries the argument index and offsets
+                    // the caller actually saw — much easier to
+                    // diagnose than WAMR's generic "out of bounds".
+                    let ok = unsafe {
+                        wamr_sys::wasm_runtime_validate_app_addr(module_inst, offset, len)
+                    };
+                    if !ok {
+                        set_exc(format!(
+                            "host-wamr: dispatch arg {arg_idx} out of bounds \
+                             (offset={offset}, len={len})"
+                        ));
+                        return;
+                    }
+                    let native = unsafe {
+                        wamr_sys::wasm_runtime_addr_app_to_native(module_inst, offset)
+                    };
+                    if native.is_null() {
+                        set_exc(format!(
+                            "host-wamr: dispatch arg {arg_idx} addr_app_to_native \
+                             returned NULL (offset={offset}, len={len})"
+                        ));
+                        return;
+                    }
+                    // SAFETY: validate_app_addr returned true, so
+                    // `native..native+len` sits inside guest linear
+                    // memory; the slice is contiguous by wasm memory
+                    // model. Copy immediately — we drop back into the
+                    // closure with an OWNED Vec, so a subsequent memory
+                    // grow (which invalidates the native pointer) is
+                    // harmless. Zero-length is well-defined for
+                    // from_raw_parts as long as the pointer is
+                    // dereferenceable at the base (validate guaranteed
+                    // that when len == 0).
+                    let bytes: Vec<u8> = unsafe {
+                        std::slice::from_raw_parts(native as *const u8, len as usize).to_vec()
+                    };
+                    wargs.push(WamrValue::Bytes(bytes));
+                }
+                ValType::String => {
+                    // One-slot decode: [offset]. Length is discovered
+                    // via NUL walk (WAMR's validate_app_str_addr walks
+                    // it under the hood as part of the validation).
+                    let raw_off = unsafe { *args.add(slot_idx) };
+                    slot_idx += 1;
+                    let offset = u64::from(raw_off as u32);
+                    let ok = unsafe {
+                        wamr_sys::wasm_runtime_validate_app_str_addr(module_inst, offset)
+                    };
+                    if !ok {
+                        set_exc(format!(
+                            "host-wamr: dispatch arg {arg_idx} not a valid app-space \
+                             string (offset={offset})"
+                        ));
+                        return;
+                    }
+                    let native = unsafe {
+                        wamr_sys::wasm_runtime_addr_app_to_native(module_inst, offset)
+                    };
+                    if native.is_null() {
+                        set_exc(format!(
+                            "host-wamr: dispatch arg {arg_idx} addr_app_to_native \
+                             returned NULL (offset={offset})"
+                        ));
+                        return;
+                    }
+                    // SAFETY: validate_app_str_addr confirmed a NUL
+                    // terminator lives inside guest memory; CStr::from_ptr
+                    // walks until that NUL. `to_string_lossy` converts
+                    // invalid UTF-8 to U+FFFD rather than trapping —
+                    // strict-UTF8 opt-in is a follow-up if a caller
+                    // needs it (would surface as a separate ValType
+                    // variant / trap).
+                    let s = unsafe {
+                        std::ffi::CStr::from_ptr(native as *const std::os::raw::c_char)
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    wargs.push(WamrValue::String(s));
+                }
+            }
         }
 
         // Catch panics from user closures — Rust unwinding across an
@@ -899,7 +1301,10 @@ pub(crate) mod deferred_natives {
             ),
             code: None,
         })?;
-        let sig_cs = signature_string(&signature);
+        // signature_string can now fail — it rejects Bytes/String in the
+        // result slot (parameter-only per the dispatch-surface contract).
+        // Propagate the diagnostic to the caller unchanged.
+        let sig_cs = signature_string(&signature)?;
 
         let mut guard = DEFERRED.lock().expect("deferred natives mutex poisoned");
         if guard.drained {
@@ -1408,15 +1813,34 @@ impl host::wamr::instance::HostFunction for HostState {
             let _ = (inst_rep, self_, &mapped_args);
             todo!("skeleton")
         };
-        Ok(rets
-            .into_iter()
-            .map(|v| match v {
+        // Map back to the WIT-side `types.value` shape — primitives only
+        // (the WIT surface predates the extended `Bytes`/`String`
+        // WamrValue variants; those are dispatch-callback shapes, not
+        // wasm return values). `function_call` above decodes wasm
+        // returns from `wasm_func_get_result_types`, which only yields
+        // the four wasm 1.0 valkinds — so Bytes/String here would
+        // indicate an internal bug. Surface it as an error rather than
+        // panic.
+        let mut mapped: Vec<host::wamr::types::Value> = Vec::with_capacity(rets.len());
+        for v in rets {
+            let m = match v {
                 WamrValue::I32(x) => host::wamr::types::Value::VI32(x),
                 WamrValue::I64(x) => host::wamr::types::Value::VI64(x),
                 WamrValue::F32(x) => host::wamr::types::Value::VF32(x),
                 WamrValue::F64(x) => host::wamr::types::Value::VF64(x),
-            })
-            .collect())
+                other @ (WamrValue::Bytes(_) | WamrValue::String(_)) => {
+                    return Err(host::wamr::types::Error {
+                        message: format!(
+                            "HostFunction::call: unexpected {other:?} in wasm return \
+                             values (WIT surface carries primitives only)"
+                        ),
+                        code: None,
+                    });
+                }
+            };
+            mapped.push(m);
+        }
+        Ok(mapped)
     }
 
     fn drop(&mut self, rep: Resource<WamrFunction>) -> wasmtime::Result<()> {
@@ -2234,5 +2658,204 @@ mod dispatch_tests {
             !dispatch::contains(77),
             "dispatch entry must be rolled back on register-symbol error",
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests — signature-string parser + writer round-trip for the extended
+// sig codes (`*~` for Bytes, `$` for String). Pure-Rust; the writer +
+// parser both live in `deferred_natives` and touch nothing WAMR-specific.
+//
+// The dispatch trampoline itself (which decodes the RAW-ABI u64 slot
+// array using the parsed signature) needs a live WAMR interpreter to
+// exercise — coverage for that path lives in adapter-wamr's higher-level
+// sandwich tests once a caller with a non-empty signature exists. Here
+// we assert the writer+parser contract so the moment a caller shows up,
+// the sig they emit round-trips through this crate faithfully.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+
+    fn params(v: Vec<ValType>) -> NativeSignature {
+        NativeSignature {
+            params: v,
+            results: Vec::new(),
+        }
+    }
+    fn params_ret(p: Vec<ValType>, r: ValType) -> NativeSignature {
+        NativeSignature {
+            params: p,
+            results: vec![r],
+        }
+    }
+
+    #[test]
+    fn writer_emits_paired_star_tilde_and_dollar_codes() {
+        // Bytes + String share the params slot; the writer must emit
+        // `*~` (pair) and `$` (single) without any separator.
+        let s = deferred_natives::signature_string(&params(vec![ValType::Bytes, ValType::String]))
+            .expect("writer accepts Bytes/String in params");
+        assert_eq!(s.to_str().unwrap(), "(*~$)");
+
+        // Mixed primitives + extended codes stay grouped by param order.
+        let s = deferred_natives::signature_string(&params_ret(
+            vec![ValType::I32, ValType::Bytes, ValType::String, ValType::I64],
+            ValType::I32,
+        ))
+        .expect("writer accepts mixed params");
+        assert_eq!(s.to_str().unwrap(), "(i*~$I)i");
+    }
+
+    #[test]
+    fn writer_rejects_bytes_or_string_in_result_slot() {
+        // The dispatch surface returns primitives only — output buffers
+        // are a caller-supplied convention. Writer must reject.
+        let err =
+            deferred_natives::signature_string(&params_ret(vec![], ValType::Bytes)).expect_err(
+                "writer must reject Bytes in result slot",
+            );
+        assert!(
+            err.message.contains("parameter-only"),
+            "unexpected err: {}",
+            err.message,
+        );
+        let err = deferred_natives::signature_string(&params_ret(vec![], ValType::String))
+            .expect_err("writer must reject String in result slot");
+        assert!(
+            err.message.contains("parameter-only"),
+            "unexpected err: {}",
+            err.message,
+        );
+    }
+
+    #[test]
+    fn parser_round_trips_extended_signature_no_return() {
+        // The classic exercise: (*~$) — one Bytes param followed by one
+        // String param, no return. Establishes the parity between what
+        // the writer emits and what the parser accepts.
+        let sig = deferred_natives::parse_signature_string("(*~$)")
+            .expect("parser accepts (*~$)");
+        assert_eq!(sig.params, vec![ValType::Bytes, ValType::String]);
+        assert!(sig.results.is_empty(), "no return type expected");
+    }
+
+    #[test]
+    fn parser_round_trips_via_writer_for_mixed_signature() {
+        // Belt-and-suspenders: writer emits, parser reads back the
+        // SAME NativeSignature. Guards against future drift where one
+        // side learns a new code but the other doesn't.
+        let original = NativeSignature {
+            params: vec![
+                ValType::I32,
+                ValType::Bytes,
+                ValType::F64,
+                ValType::String,
+                ValType::I64,
+            ],
+            results: vec![ValType::F32],
+        };
+        let s = deferred_natives::signature_string(&original).expect("writer");
+        let parsed =
+            deferred_natives::parse_signature_string(s.to_str().unwrap()).expect("parser");
+        assert_eq!(parsed.params, original.params);
+        assert_eq!(parsed.results, original.results);
+    }
+
+    #[test]
+    fn parser_rejects_bare_star_with_specific_message() {
+        // `*` without a following `~` is the guidance's canonical
+        // grammar error; the message must call out that `*` must pair
+        // with `~` so a caller doesn't guess.
+        let err = deferred_natives::parse_signature_string("(*)")
+            .expect_err("bare `*` must fail");
+        assert!(
+            err.message.contains("`*` must be followed by `~`"),
+            "unexpected err: {}",
+            err.message,
+        );
+    }
+
+    #[test]
+    fn parser_rejects_bare_tilde_with_specific_message() {
+        // A `~` in any position other than immediately after `*` is a
+        // grammar violation. Two placements to test: leading (before
+        // any `*`) and trailing (after some other code).
+        let err = deferred_natives::parse_signature_string("(~)")
+            .expect_err("bare `~` must fail");
+        assert!(
+            err.message.contains("`~` only valid after `*`"),
+            "unexpected err: {}",
+            err.message,
+        );
+        let err = deferred_natives::parse_signature_string("($~)")
+            .expect_err("`~` after `$` must fail");
+        assert!(
+            err.message.contains("`~` only valid after `*`"),
+            "unexpected err: {}",
+            err.message,
+        );
+    }
+
+    #[test]
+    fn parser_rejects_bytes_string_in_result_slot() {
+        // Symmetry with the writer — `*` / `$` after `)` are
+        // parameter-only.
+        let err = deferred_natives::parse_signature_string("()*~")
+            .expect_err("`*~` in return position must fail");
+        assert!(
+            err.message.contains("result position"),
+            "unexpected err: {}",
+            err.message,
+        );
+        let err = deferred_natives::parse_signature_string("()$")
+            .expect_err("`$` in return position must fail");
+        assert!(
+            err.message.contains("result position"),
+            "unexpected err: {}",
+            err.message,
+        );
+    }
+
+    #[test]
+    fn parser_rejects_externref_r_with_specific_message() {
+        // `r` is deferred (no adapter-wamr caller); the parser must
+        // surface a clear "not supported" message rather than silently
+        // producing garbage.
+        let err = deferred_natives::parse_signature_string("(r)")
+            .expect_err("`r` must fail");
+        assert!(
+            err.message.contains("externref"),
+            "unexpected err: {}",
+            err.message,
+        );
+    }
+
+    #[test]
+    fn parser_rejects_structural_errors() {
+        // Missing `(`, missing `)`, and trailing garbage after result.
+        assert!(deferred_natives::parse_signature_string("i)").is_err());
+        assert!(deferred_natives::parse_signature_string("(i").is_err());
+        assert!(deferred_natives::parse_signature_string("(i)ii").is_err());
+    }
+
+    #[test]
+    fn parser_accepts_empty_params_and_no_return() {
+        let sig = deferred_natives::parse_signature_string("()")
+            .expect("empty sig must parse");
+        assert!(sig.params.is_empty());
+        assert!(sig.results.is_empty());
+    }
+
+    #[test]
+    fn crate_root_reexport_of_parse_signature_string_is_reachable() {
+        // Guardrail: parse_signature_string is publicly re-exported
+        // at the crate root for downstream embedders. Prove the
+        // re-export resolves so a downstream `host_wamr::…` path
+        // stays valid.
+        let sig: NativeSignature = crate::parse_signature_string("(*~$)i").expect("re-export");
+        assert_eq!(sig.params.len(), 2);
+        assert_eq!(sig.results, vec![ValType::I32]);
     }
 }
