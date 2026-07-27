@@ -10438,9 +10438,14 @@ impl RuntimeInstance {
         engine: &mut impl HostEngine,
         export_name: &str,
     ) -> Result<(), RuntimeError> {
+        // ADR-015 diagnostic-clarity fix (Gap F): name the InstanceOwner
+        // so a caller composing multiple RuntimeInstances can tell which
+        // one owes the debt from the error string alone. The debt-owning
+        // instance is `self`; its ordinal is `self.owner.as_u32()`.
+        let owner_id = self.owner.as_u32();
         let debt = self.post_return_debt.take().ok_or_else(|| {
             RuntimeError::PostReturnDebtViolation(alloc::format!(
-                "no pending post-return debt to discharge (called \
+                "no pending post-return debt to discharge on instance #{owner_id} (called \
                  consume_result_and_post_return for '{export_name}' with no outstanding call)"
             ))
         })?;
@@ -10450,8 +10455,8 @@ impl RuntimeInstance {
             // name can still clear it.
             self.post_return_debt = Some(debt);
             return Err(RuntimeError::PostReturnDebtViolation(alloc::format!(
-                "post-return debt is owed by export '{owed}', not '{export_name}' \
-                 (LIFO-only discharge)"
+                "post-return debt on instance #{owner_id} is owed by export '{owed}', not \
+                 '{export_name}' (LIFO-only discharge)"
             )));
         }
         engine.call(debt.post_return_func, &debt.flat_result_values)?;
@@ -10479,12 +10484,16 @@ impl RuntimeInstance {
     ) -> Result<CallExportCoreOutcome, RuntimeError> {
         // Guard: don't let a new call begin while a prior manual-mode
         // call's post-return is still outstanding.
+        //
+        // ADR-015 diagnostic-clarity fix (Gap F): name the InstanceOwner
+        // so composed instances remain distinguishable in the error string.
         if let Some(pending) = &self.post_return_debt {
             let owed = pending.export_name.clone();
+            let owner_id = self.owner.as_u32();
             return Err(RuntimeError::PostReturnDebtViolation(alloc::format!(
-                "cannot begin export call '{name}' while post-return debt owed by \
-                 '{owed}' is still outstanding — call consume_result_and_post_return \
-                 first"
+                "cannot begin export call '{name}' on instance #{owner_id} while \
+                 post-return debt owed by '{owed}' is still outstanding — call \
+                 consume_result_and_post_return first"
             )));
         }
         let binding = self
