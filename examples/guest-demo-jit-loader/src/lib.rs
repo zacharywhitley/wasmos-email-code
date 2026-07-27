@@ -58,7 +58,7 @@ mod component {
 
     impl bindings::Guest for Component {
         fn run() -> i32 {
-            let engine = Engine::new_default();
+            let engine = Engine::new();
             let store = Store::new(&engine);
 
             let outer_module = match module_compile::from_binary(&engine, OUTER_WASM) {

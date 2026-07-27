@@ -1371,6 +1371,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-demo-jit-loader"
+version = "0.1.0"
+dependencies = [
+ "wat",
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-demo-loader"
 version = "0.1.0"
 dependencies = [
