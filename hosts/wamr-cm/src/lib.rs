@@ -519,8 +519,13 @@ impl HostEngine for WamrEngine {
         _name: &str,
     ) -> Result<Option<TableHandle>, Error> {
         Err(unsupported(
-            "instance_export_table requires wamr-sys wasm_runtime_get_export_table_inst \
-             — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1 follow-up).",
+            "instance_export_table requires wamr-sys `wasm_runtime_get_export_table_inst` \
+             (bool (*)(wasm_module_inst_t, const char*, wasm_table_inst_t*)). This symbol \
+             was added upstream in wasm-micro-runtime post-v1.0.0 (present at HEAD of \
+             bytecodealliance/wasm-micro-runtime); the pinned wamr-rust-sdk v1.0.0 tag \
+             does not export it. Fix: bump `wamr-sys` / `wamr-rust-sdk` in \
+             `hosts/wamr-cm/Cargo.toml` to a tag whose vendored WAMR includes it \
+             (see hosts/wamr-cm/src/ffi.rs::upstream_status).",
         ))
     }
 
@@ -530,19 +535,34 @@ impl HostEngine for WamrEngine {
         _name: &str,
     ) -> Result<Option<GlobalHandle>, Error> {
         Err(unsupported(
-            "instance_export_global requires wamr-sys wasm_runtime_get_export_global_inst \
-             — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1 follow-up).",
+            "instance_export_global requires wamr-sys `wasm_runtime_get_export_global_inst` \
+             (bool (*)(wasm_module_inst_t, const char*, wasm_global_inst_t*)). This symbol \
+             was added upstream in wasm-micro-runtime post-v1.0.0; the pinned wamr-rust-sdk \
+             v1.0.0 does not export it. Fix: bump `wamr-sys` / `wamr-rust-sdk` in \
+             `hosts/wamr-cm/Cargo.toml`. See ffi::upstream_status::INSTANCE_EXPORT_GLOBAL.",
         ))
     }
 
     // -------------------- Functions --------------------
 
     fn func_type_of(&self, _f: FuncHandle) -> FuncType {
-        // The pinned `wamr-rust-sdk::function::Function` does not
-        // expose its raw `wasm_function_inst_t`, so we cannot reach
-        // `ffi::reflection::function_type` on an SDK-owned handle.
-        // Return an empty `FuncType` — same status as the previous
-        // wit-bindgen shim (ADR-013 Blocker 1 follow-up).
+        // The pinned `wamr-rust-sdk::function::Function` stores its
+        // `wasm_function_inst_t` in a `pub(crate)`-invisible field with
+        // no accessor. `ffi::reflection::function_type` — which wraps
+        // `wasm_func_get_param_count / _result_count / _param_types /
+        // _result_types` (all present in v1.0.0 `wamr-sys`) — is ready
+        // to use as soon as we can reach the raw pointer.
+        //
+        // Fix requires ONE of:
+        //   (a) an upstream SDK PR adding `Function::get_inner_function()`
+        //       (mirroring the existing `Instance::get_inner_instance()`);
+        //   (b) a `[patch]` in `Cargo.toml` swapping in a fork that
+        //       exposes the field or ships that accessor.
+        //
+        // Until then, `func_type_of` returns an empty FuncType — the
+        // ADR-014 CoreRuntime treats func-type reflection as advisory,
+        // so downstream callers fall back to their own module-parse
+        // path (`ffi::reflection::module_exports`).
         FuncType {
             params: Vec::new(),
             results: Vec::new(),
@@ -650,15 +670,28 @@ impl HostEngine for WamrEngine {
     }
 
     fn memory_size_pages(&self, _m: MemoryHandle) -> u64 {
-        // `wasm_runtime_get_current_memory_size` not present in wamr-sys
-        // v1.0.0 — see ADR-013 Blocker 1.
+        // The chain we want is:
+        //   wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t
+        //   wasm_memory_get_cur_page_count(memory) -> uint64_t
+        // Both symbols were added upstream in wasm-micro-runtime
+        // post-v1.0.0 and are NOT present in the pinned wamr-sys
+        // v1.0.0 tag. Returning 0 here is a compat placeholder — the
+        // ADR-014 trait treats memory_size_pages as `u64` with no
+        // fallible variant, so we can't surface the missing-symbol
+        // diagnostic through the return channel; see
+        // ffi::upstream_status::MEMORY_SIZE_PAGES.
         0
     }
 
     fn memory_grow(&self, _m: MemoryHandle, _delta_pages: u64) -> Result<u64, Error> {
         Err(unsupported(
-            "memory_grow requires wamr-sys wasm_runtime_enlarge_memory \
-             (not present in v1.0.0) — ADR-013 Blocker 1 follow-up.",
+            "memory_grow requires the wasm-micro-runtime memory-inst surface: \
+             `wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t` followed \
+             by `wasm_memory_enlarge(memory, delta)` — OR the shortcut \
+             `wasm_runtime_enlarge_memory(inst, delta)`. All three were added \
+             upstream post-v1.0.0 and are absent from the pinned wamr-sys v1.0.0 \
+             tag. Fix: bump the `wamr-sys` / `wamr-rust-sdk` git tag in \
+             `hosts/wamr-cm/Cargo.toml`. See ffi::upstream_status::MEMORY_GROW.",
         ))
     }
 
@@ -749,22 +782,39 @@ impl HostEngine for WamrEngine {
 
     fn table_grow(&self, _t: TableHandle, _delta: u32, _init: Value) -> Result<u32, Error> {
         Err(unsupported(
-            "table_grow requires funcref/externref construction and wamr-sys \
-             wasm_table_grow — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1).",
+            "table_grow is a documented WAMR embedder-API limitation, not merely a \
+             wamr-sys binding gap. The wasm-c-api-shape `wasm_table_grow(table*, delta, \
+             init)` exists in v1.0.0's `wasm_c_api.h` but its implementation in \
+             `common/wasm_c_api.c` explicitly `LOG_WARNING(\"Calling wasm_table_grow() \
+             by host is not supported\")` and returns false. The WAMR-native API \
+             (`wasm_export.h`) has NO host-side table-grow symbol at any version. \
+             Upstream tracking candidate: file against bytecodealliance/wasm-micro-runtime \
+             requesting a host-visible `wasm_runtime_grow_table_inst`. See \
+             ffi::upstream_status::TABLE_GROW.",
         ))
     }
 
     fn table_get(&self, _t: TableHandle, _index: u32) -> Result<Value, Error> {
         Err(unsupported(
-            "table_get requires wamr-sys wasm_table_get_func_inst \
-             — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1).",
+            "table_get requires wamr-sys `wasm_table_get_func_inst(inst, table_inst*, \
+             idx) -> wasm_function_inst_t` (present upstream post-v1.0.0; absent from \
+             pinned v1.0.0). Even bumped, the upstream symbol returns ONLY function \
+             refs — externref/other table-element kinds have no host-side accessor. \
+             Fix stage 1: bump wamr-sys pin to unlock funcref reads. Stage 2: file \
+             upstream for a generalized `wasm_runtime_get_table_elem`. See \
+             ffi::upstream_status::TABLE_GET.",
         ))
     }
 
     fn table_set(&self, _t: TableHandle, _index: u32, _v: Value) -> Result<(), Error> {
         Err(unsupported(
-            "table_set requires wamr-sys wasm_table_set \
-             — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1).",
+            "table_set is a documented WAMR embedder-API limitation. `wasm_export.h` has \
+             no host-side table-mutation symbol at any version; `wasm_c_api::wasm_table_set` \
+             exists but similarly logs \"not supported\". The public struct \
+             `wasm_table_inst_t { elem_kind, cur_size, max_size, void* elems }` intentionally \
+             hides the element-representation. Upstream tracking candidate: file against \
+             bytecodealliance/wasm-micro-runtime requesting a host-visible \
+             `wasm_runtime_set_table_elem`. See ffi::upstream_status::TABLE_SET.",
         ))
     }
 
@@ -783,8 +833,15 @@ impl HostEngine for WamrEngine {
 
     fn global_set(&self, _g: GlobalHandle, _v: Value) -> Result<(), Error> {
         Err(unsupported(
-            "global_set requires wamr-sys wasm_runtime_get_export_global_inst \
-             (not present in v1.0.0) — ADR-013 Blocker 1 follow-up.",
+            "global_set requires (a) `wasm_runtime_get_export_global_inst` to locate the \
+             global, then (b) a direct write to the public struct's `.global_data` field \
+             (`wasm_global_inst_t { valkind, is_mutable, void* global_data }`). Both were \
+             added upstream post-v1.0.0 and are absent from the pinned wamr-sys v1.0.0 \
+             tag. Note that WAMR does NOT ship a dedicated `wasm_global_set` in \
+             `wasm_export.h` at any version — the intended embedder path is direct-struct \
+             mutation via `global_data`. Fix: bump wamr-sys pin, then wire \
+             `ffi::global::set` through the struct field. See \
+             ffi::upstream_status::GLOBAL_SET.",
         ))
     }
 }
