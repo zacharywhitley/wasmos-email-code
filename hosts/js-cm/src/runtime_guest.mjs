@@ -5,17 +5,29 @@
 // drives to satisfy compile/instantiate/invoke.
 
 import { createCoreEngineShim } from "@tegmentum/wasmcm-host-shim";
+import { createTransport } from "./transport.mjs";
 
 /**
  * Instantiate runtime-guest from raw wasm bytes. Returns
- * { instance, shim, ex } where ex is the guest's exports and shim is the
- * wasmcm:host/core-engine JS satisfier the guest imports.
+ * { instance, shim, transport, ex } where ex is the guest's exports,
+ * shim is the layer-1 wasmcm-host-shim (raw `env.host_*` + wit-bindgen
+ * resource scaffolds), and transport is the ADR-010 Phase 2A CM-native
+ * `wasmos:host/transport@0.1.0` + `embedder-callbacks@0.1.0` impl bags
+ * a Phase-2A guest binds via `wit_bindgen::generate!`.
+ *
+ * Both lanes coexist so a legacy pre-Phase-2A guest (which still has
+ * `env.host_*` imports) continues to link through the shim's raw
+ * primitives while a Phase-2A+ guest reaches the WIT lane instead.
  */
 export async function bootRuntimeGuest(runtimeGuestBytes, capabilities) {
     const module = await WebAssembly.compile(runtimeGuestBytes);
-    const shim = createCoreEngineShim(capabilities);
+    const transport = createTransport();
+    const shim = createCoreEngineShim(capabilities, { extraImports: transport.bags });
     const instance = await shim.linkAndInstantiate(module);
-    return { instance, shim, ex: instance.exports };
+    // Wire the guest's memory + cabi_realloc so transport handlers can
+    // marshal Canonical-ABI list<u8> return values into guest memory.
+    transport.attach(instance);
+    return { instance, shim, transport, ex: instance.exports };
 }
 
 /**

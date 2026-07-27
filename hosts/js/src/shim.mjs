@@ -74,6 +74,14 @@ export function createCoreEngineShim(capabilities, options = {}) {
     const { impls, tables } = createPrimitives(memoryBox, {
         providerRegistry: options.providerRegistry ?? null,
     });
+    // Extra import bags contributed by higher layers (e.g. `hosts/js-cm`
+    // supplies `wasmos:host/transport@0.1.0` + `wasmos:host/embedder-callbacks@0.1.0`
+    // when driving an ADR-010 Phase 2A guest — the shim itself only knows
+    // about the raw `env.host_*` C-ABI and the wit-bindgen resource
+    // scaffolds under `[export]|[import]` prefixes). Keyed by wasm import
+    // module name; values are `{ [funcName]: JsCallable }` bags that get
+    // merged as-is into the linkTo output.
+    const extraImports = options.extraImports ?? {};
 
     // Per-resource-name i32 handle tables backing the wit-bindgen
     // resource-lifecycle dispatchers. Keyed by "{module}::{resource-name}".
@@ -111,6 +119,16 @@ export function createCoreEngineShim(capabilities, options = {}) {
             if (imp.module.startsWith("[export]") || imp.module.startsWith("[import]")) {
                 if (!bag[imp.module]) bag[imp.module] = {};
                 bag[imp.module][imp.name] = witBindgenStub(imp.module, imp.name);
+                continue;
+            }
+            // Higher-layer contributed WIT interface (e.g.
+            // `wasmos:host/transport@0.1.0` from hosts/js-cm/src/transport.mjs).
+            // The extra bag must expose the exact kebab-case names
+            // wit-bindgen emits at the wasm boundary.
+            const extra = extraImports[imp.module];
+            if (extra && typeof extra[imp.name] === "function") {
+                if (!bag[imp.module]) bag[imp.module] = {};
+                bag[imp.module][imp.name] = extra[imp.name];
                 continue;
             }
         }

@@ -3,6 +3,7 @@ export { Component, Instance, makeRegistry } from "./resources.mjs";
 export { bootRuntimeGuest, RuntimeGuest } from "./runtime_guest.mjs";
 export { createComponentRuntime } from "./component_runtime.mjs";
 export { createCoreEngine } from "./core_engine.mjs";
+export { createTransport } from "./transport.mjs";
 export {
     encodeFrame as encodeDispatchFrame,
     decodeFrame as decodeDispatchFrame,
