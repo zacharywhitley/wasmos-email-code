@@ -2173,12 +2173,16 @@ version = "0.0.1"
 dependencies = [
  "thiserror 2.0.19",
  "wasmcm-adapter-gen",
+ "wasmcm-adapter-mock",
  "wasmcm-adapter-wasmtime-core",
  "wasmcm-canonical",
  "wasmcm-host-api",
+ "wasmcm-host-wasmtime-core",
+ "wasmcm-host-wasmtime-native",
  "wasmcm-ir",
  "wasmcm-parser",
  "wasmcm-runtime",
+ "wasmcm-runtime-api",
  "wasmcm-validator",
  "wasmparser 0.254.0",
  "wasmtime",
@@ -2296,6 +2300,15 @@ dependencies = [
  "wasmcm-validator",
  "wit-bindgen",
  "wit-parser 0.254.0",
+]
+
+[[package]]
+name = "wasmcm-selector"
+version = "0.0.1"
+dependencies = [
+ "wasmcm-host-wasmtime-core",
+ "wasmcm-host-wasmtime-native",
+ "wasmcm-runtime-api",
 ]
 
 [[package]]

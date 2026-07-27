@@ -13,6 +13,7 @@ members = [
     "crates/wasmcm-runtime-guest",
     "crates/wasmcm-host-api",
     "crates/wasmcm-runtime-api",
+    "crates/wasmcm-selector",
     "crates/wasmcm-cli",
     "crates/wasmcm-tools-core",
     "crates/wasmcm-transpile",
