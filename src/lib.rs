@@ -3412,11 +3412,17 @@ impl w::linker::HostLinker for HostState {
         let HostState {
             table: tab,
             linker_table,
+            stores,
             ..
         } = self;
         let t = *tab.get(&table).map_err(err)?;
         let linker = linker_table.get_mut(&self_).map_err(err)?;
-        let s = tab.get_mut(&store).map_err(err)?;
+        // Bug fix (discovered by F-Wasmos-Guest-JIT-Loader r.5 2026-07-27):
+        // stores live in `stores`, not `tab`. Prior code called
+        // `tab.get_mut(&store)` which resolved to a mismatched slot at
+        // best, error at worst — surfaced as define-table failure in
+        // guest-demo-jit-loader.
+        let s = stores.get_mut(&store).map_err(err)?;
         linker.define(&*s, &module, &name, t).map_err(err)?;
         Ok(())
     }

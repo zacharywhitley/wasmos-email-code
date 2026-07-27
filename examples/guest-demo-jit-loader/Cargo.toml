@@ -27,6 +27,7 @@ path = "wit"
 "host:wasmtime" = { path = "../../wit" }
 "host:bootstrap" = { path = "../../wit/deps/bootstrap" }
 "host:caps" = { path = "../../wit/deps/caps" }
+"host:control-plane" = { path = "../../wit/deps/control-plane" }
 "host:grants" = { path = "../../wit/deps/grants" }
 "wasmos:host" = { path = "../../wit/deps/wasmos-host" }
 "wasmos:runtime" = { path = "../../wit/deps/wasmos-runtime" }
