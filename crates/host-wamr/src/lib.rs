@@ -581,17 +581,19 @@ pub enum WamrValue {
 // -----------------------------------------------------------------------------
 
 /// Register a native symbol. Enqueues into the deferred store; the real
-/// `wasm_runtime_register_natives` call fires at the first
+/// `wasm_runtime_register_natives_raw` call fires at the first
 /// `module_from_bytes` / `instance_new`. Errors out if that drain has
 /// already happened — WAMR does not support registering natives after
 /// instantiation.
 ///
-/// The MVP wiring registers the SYMBOL (so import linkage succeeds) but
-/// does not yet dispatch calls back to the `callback` id — see
-/// `deferred_natives::UNIMPL_TRAMPOLINE` for the placeholder. Full
-/// callback dispatch needs a CallbackId → host-closure registry, which
-/// is a separate landing (blocks nothing that this milestone unblocks,
-/// since no adapter registers natives that get invoked yet).
+/// **Two-step contract** — `native_symbol_register` only enqueues the
+/// SYMBOL so WAMR's import-link check passes at instantiate time. Actual
+/// call dispatch requires a matching entry in the dispatch table keyed
+/// by `callback` — install one via [`dispatch_install`] (or use
+/// [`native_symbol_register_with_dispatch`] to do both atomically). If a
+/// guest calls a registered symbol that has no dispatch entry, the
+/// trampoline sets a WAMR exception ("no dispatch entry for CallbackId
+/// …") — the instance traps with that message; nothing corrupts.
 pub fn native_symbol_register(
     _runtime: &WamrRuntime,
     module_name: &str,
@@ -600,6 +602,61 @@ pub fn native_symbol_register(
     callback: CallbackId,
 ) -> Result<(), WamrError> {
     deferred_natives::register(module_name, function_name, signature, callback)
+}
+
+/// One-call variant of [`native_symbol_register`] that ALSO installs a
+/// host closure into the dispatch table keyed by `callback` — the
+/// natural surface for pure-Rust embedders who own the closure at
+/// registration time.
+///
+/// Order: dispatch entry FIRST, then symbol registration. If symbol
+/// registration errors (e.g. registration after drain), the dispatch
+/// entry is rolled back so callers don't get a stale mapping.
+///
+/// `closure` receives args decoded from WAMR per the registered
+/// signature and returns a values vec matching the result types. A
+/// single result (per Wasm 1.0 core) is written back; multi-return
+/// results are truncated to the first.
+pub fn native_symbol_register_with_dispatch<F>(
+    runtime: &WamrRuntime,
+    module_name: &str,
+    function_name: &str,
+    signature: NativeSignature,
+    callback: CallbackId,
+    closure: F,
+) -> Result<(), WamrError>
+where
+    F: Fn(&[WamrValue]) -> Result<Vec<WamrValue>, WamrError> + Send + Sync + 'static,
+{
+    dispatch::install(callback, signature.clone(), std::sync::Arc::new(closure));
+    match native_symbol_register(runtime, module_name, function_name, signature, callback) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Roll back the dispatch entry so a caller who retried with a
+            // different id / rebuilt state doesn't see a stale map.
+            dispatch::remove(callback);
+            Err(e)
+        }
+    }
+}
+
+/// Install a host closure into the dispatch table under `callback` —
+/// standalone counterpart of [`native_symbol_register_with_dispatch`]
+/// for embedders that separate symbol registration (may happen via the
+/// WIT bindings from a guest adapter) from closure installation (native
+/// side, holds the Rust state).
+///
+/// Later calls with the same `callback` REPLACE the entry.
+pub fn dispatch_install<F>(callback: CallbackId, signature: NativeSignature, closure: F)
+where
+    F: Fn(&[WamrValue]) -> Result<Vec<WamrValue>, WamrError> + Send + Sync + 'static,
+{
+    dispatch::install(callback, signature, std::sync::Arc::new(closure));
+}
+
+/// Remove a dispatch entry. Returns true if one existed.
+pub fn dispatch_remove(callback: CallbackId) -> bool {
+    dispatch::remove(callback)
 }
 
 pub type CallbackId = u32;
@@ -700,25 +757,127 @@ pub(crate) mod deferred_natives {
         CString::new(s).expect("signature string is ASCII with no NULs")
     }
 
-    /// Placeholder trampoline for host callback dispatch. Real dispatch
-    /// requires a CallbackId → closure map plus arg unpacking per
-    /// signature — not in scope for this landing. Registered so that
-    /// module INSTANTIATION (import link check) succeeds; INVOCATION
-    /// traps with a clear message. Any adapter that actually needs to
-    /// invoke a registered native symbol wants the follow-up landing.
+    /// Real dispatch trampoline — one trampoline for every registered
+    /// symbol, differentiated per-call by the `attachment` slot on
+    /// WAMR's `NativeSymbol` (populated at register time with the
+    /// caller's `CallbackId`, recovered here via
+    /// `wasm_runtime_get_function_attachment`).
     ///
-    /// Callable as `extern "C" fn()` because WAMR only inspects the raw
-    /// pointer; the call convention at invocation time is determined by
-    /// the registered signature string. A signature mismatch would trap
-    /// or fault, which is fine — this path is expected to be
-    /// unreachable until the real trampoline lands.
+    /// Uses WAMR's RAW native ABI (`wasm_runtime_register_natives_raw`)
+    /// rather than the typed ABI. The raw ABI passes every arg through
+    /// a `uint64*` slot array with the signature interpreted at the
+    /// callee — exactly the shape we need for dynamic dispatch keyed by
+    /// a runtime signature; the typed ABI would require a distinct
+    /// trampoline per signature (or libffi / inline asm) which is a
+    /// heavier lift for zero gain here.
+    ///
+    /// Per `native_raw_get_arg` in WAMR's `wasm_export.h`, each param —
+    /// regardless of width — occupies one u64 slot with the value cast
+    /// from the low bits. Returns write back to `args[0]` cast to the
+    /// return type. This trampoline honors that contract.
+    ///
+    /// Errors surface as WAMR exceptions (via
+    /// `wasm_runtime_set_exception`), so guest-side call sites see a
+    /// clean trap with a message instead of an aborted process. Cases:
+    /// - no dispatch entry for the CallbackId
+    /// - closure returned Err
+    /// - result-type / result-value mismatch
     #[cfg(feature = "wamr")]
-    pub(crate) extern "C" fn unimpl_trampoline() {
-        panic!(
-            "host-wamr: registered native symbol invoked, but host \
-             callback dispatch is not yet wired (CallbackId → closure \
-             registry is a follow-up landing)"
-        );
+    pub(crate) unsafe extern "C" fn dispatch_trampoline_raw(
+        exec_env: wamr_sys::wasm_exec_env_t,
+        args: *mut u64,
+    ) {
+        use crate::{dispatch, ValType, WamrValue};
+        use std::ffi::CString;
+
+        // Retrieve CallbackId from the NativeSymbol's `attachment` slot,
+        // populated by `register` above with `callback as usize as *mut _`.
+        // Round-trip cast reads the same bits back out as u32.
+        let att = wamr_sys::wasm_runtime_get_function_attachment(exec_env);
+        let cid = att as usize as CallbackId;
+
+        // Fallible helper: on any error, set a WAMR exception and let
+        // the interpreter trap. Never panic — panicking across an FFI
+        // boundary into WAMR-generated code is undefined behavior.
+        let set_exc = |msg: String| {
+            let inst = unsafe { wamr_sys::wasm_runtime_get_module_inst(exec_env) };
+            // NULs shouldn't appear in host-composed messages; if they
+            // do, fall back to a static string rather than panic.
+            let cmsg = CString::new(msg).unwrap_or_else(|_| {
+                CString::new("host-wamr: exception message contained NUL")
+                    .expect("static string has no NUL")
+            });
+            unsafe { wamr_sys::wasm_runtime_set_exception(inst, cmsg.as_ptr()) };
+        };
+
+        let entry = match dispatch::get(cid) {
+            Some(e) => e,
+            None => {
+                set_exc(format!(
+                    "host-wamr: no dispatch entry for CallbackId {cid} \
+                     (dispatch_install must precede invocation)"
+                ));
+                return;
+            }
+        };
+
+        let sig = &entry.signature;
+        let mut wargs = Vec::with_capacity(sig.params.len());
+        for (i, ty) in sig.params.iter().enumerate() {
+            // SAFETY: WAMR guarantees the args slot array is long enough
+            // for the registered signature; we registered `sig` ourselves.
+            let slot = unsafe { *args.add(i) };
+            wargs.push(match ty {
+                ValType::I32 => WamrValue::I32(slot as u32 as i32),
+                ValType::I64 => WamrValue::I64(slot as i64),
+                ValType::F32 => WamrValue::F32(f32::from_bits(slot as u32)),
+                ValType::F64 => WamrValue::F64(f64::from_bits(slot)),
+            });
+        }
+
+        // Catch panics from user closures — Rust unwinding across an
+        // extern "C" boundary into WAMR is UB. Convert to a WAMR
+        // exception with a clear message.
+        let call = std::panic::AssertUnwindSafe(|| (entry.callback)(&wargs));
+        let result = match std::panic::catch_unwind(call) {
+            Ok(r) => r,
+            Err(_) => {
+                set_exc(format!(
+                    "host-wamr callback (CallbackId {cid}) panicked"
+                ));
+                return;
+            }
+        };
+
+        match result {
+            Ok(rets) => {
+                // Wasm 1.0 core is single-return. If the signature
+                // declares no results, we're done. If it declares one,
+                // pack the first returned value into args[0].
+                if let (Some(rty), Some(r)) = (sig.results.first(), rets.first()) {
+                    let bits: u64 = match (rty, r) {
+                        (ValType::I32, WamrValue::I32(x)) => *x as u32 as u64,
+                        (ValType::I64, WamrValue::I64(x)) => *x as u64,
+                        (ValType::F32, WamrValue::F32(x)) => u64::from(x.to_bits()),
+                        (ValType::F64, WamrValue::F64(x)) => x.to_bits(),
+                        _ => {
+                            set_exc(format!(
+                                "host-wamr callback (CallbackId {cid}): \
+                                 result type/value mismatch (sig {rty:?}, \
+                                 value {r:?})"
+                            ));
+                            return;
+                        }
+                    };
+                    // SAFETY: WAMR's raw ABI reserves args[0] for the
+                    // return value even when the sig has no params.
+                    unsafe { *args = bits };
+                }
+            }
+            Err(e) => {
+                set_exc(format!("host-wamr callback: {}", e.message));
+            }
+        }
     }
 
     pub(crate) fn register(
@@ -758,12 +917,12 @@ pub(crate) mod deferred_natives {
         let syms = {
             let sym = wamr_sys::NativeSymbol {
                 symbol: name_cs.as_ptr(),
-                func_ptr: unimpl_trampoline as *mut _,
+                func_ptr: dispatch_trampoline_raw as *mut _,
                 signature: sig_cs.as_ptr(),
                 // WAMR preserves this pointer and exposes it via
                 // `wasm_runtime_get_function_attachment(exec_env)` inside
-                // the native call — the real trampoline reads it back to
-                // pick a CallbackId → host closure.
+                // the native call — the trampoline reads it back to pick
+                // a CallbackId → host closure from the dispatch table.
                 attachment: callback as usize as *mut _,
             };
             vec![sym]
@@ -803,8 +962,13 @@ pub(crate) mod deferred_natives {
             let leaked: &'static mut PendingReg = Box::leak(Box::new(reg));
             #[cfg(feature = "wamr")]
             {
+                // Use the RAW register variant — see the
+                // `dispatch_trampoline_raw` doc comment for why. Both
+                // typed and raw registrations satisfy WAMR's import
+                // linker check identically; the difference is only in
+                // the calling convention at invocation time.
                 let ok = unsafe {
-                    wamr_sys::wasm_runtime_register_natives(
+                    wamr_sys::wasm_runtime_register_natives_raw(
                         leaked.module_name.as_ptr(),
                         leaked.syms.as_mut_ptr(),
                         leaked.syms.len() as u32,
@@ -816,7 +980,7 @@ pub(crate) mod deferred_natives {
                     // import-link failure will surface a proper
                     // module-load error to the caller.
                     eprintln!(
-                        "host-wamr: wasm_runtime_register_natives failed for module {:?}",
+                        "host-wamr: wasm_runtime_register_natives_raw failed for module {:?}",
                         leaked.module_name
                     );
                 }
@@ -857,6 +1021,96 @@ pub(crate) mod deferred_natives {
             .lock()
             .expect("deferred natives mutex poisoned")
             .drained
+    }
+}
+
+// -----------------------------------------------------------------------------
+// Dispatch table — CallbackId → (signature, host closure).
+//
+// The trampoline (`deferred_natives::dispatch_trampoline_raw`) reads the
+// CallbackId from WAMR's `attachment` slot and looks up the entry here.
+// Signature is stored alongside the closure so the trampoline can decode
+// the raw u64 slot array without a second registry.
+//
+// Process-global to match `deferred_natives::DEFERRED` — the underlying
+// WAMR runtime is itself a process singleton, and native symbols are
+// registered against that singleton. A per-runtime dispatch table would
+// only muddy that.
+//
+// Concurrency model: `RwLock` because the read side (trampoline) runs
+// on every guest call to a registered native, while the write side
+// (registration) is rare and single-shot. Reads clone the `Arc<dyn Fn>`
+// + signature out and drop the guard BEFORE invoking the closure — the
+// closure must be free to reenter `dispatch_install` (unusual but
+// well-defined) without deadlocking.
+// -----------------------------------------------------------------------------
+
+pub(crate) mod dispatch {
+    use crate::{CallbackId, NativeSignature, WamrError, WamrValue};
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, RwLock};
+
+    /// Public shape of a host closure the dispatch table can hold.
+    /// `Send + Sync` because WAMR may invoke on any OS thread (tokio
+    /// worker migration); `'static` because entries outlive individual
+    /// calls.
+    pub type HostCallback = Arc<
+        dyn Fn(&[WamrValue]) -> Result<Vec<WamrValue>, WamrError> + Send + Sync + 'static,
+    >;
+
+    /// One dispatch entry. `Clone` because `get()` clones the entry out
+    /// under the read lock and hands the clone to the trampoline; only
+    /// the `Arc` refcount bumps — the closure itself is not deep-copied.
+    ///
+    /// Fields are read exclusively from the wamr-gated trampoline;
+    /// skeleton builds retain them (for identical shape) but never
+    /// touch them, hence the conditional `dead_code` allow.
+    #[derive(Clone)]
+    #[cfg_attr(not(feature = "wamr"), allow(dead_code))]
+    pub(crate) struct Entry {
+        pub(crate) signature: NativeSignature,
+        pub(crate) callback: HostCallback,
+    }
+
+    static TABLE: LazyLock<RwLock<HashMap<CallbackId, Entry>>> =
+        LazyLock::new(|| RwLock::new(HashMap::new()));
+
+    /// Install (or replace) the entry for `id`.
+    pub(crate) fn install(id: CallbackId, sig: NativeSignature, cb: HostCallback) {
+        let mut g = TABLE.write().expect("dispatch table poisoned");
+        g.insert(id, Entry { signature: sig, callback: cb });
+    }
+
+    /// Remove the entry for `id`. Returns whether an entry existed.
+    pub(crate) fn remove(id: CallbackId) -> bool {
+        let mut g = TABLE.write().expect("dispatch table poisoned");
+        g.remove(&id).is_some()
+    }
+
+    /// Clone out the entry for `id`, if any. Drops the lock before
+    /// returning — the trampoline invokes the callback WITHOUT holding
+    /// the dispatch lock, so reentrant register/lookup is safe.
+    ///
+    /// Only called from the wamr-gated trampoline; skeleton builds
+    /// retain the fn for identical shape but never call it.
+    #[cfg_attr(not(feature = "wamr"), allow(dead_code))]
+    pub(crate) fn get(id: CallbackId) -> Option<Entry> {
+        TABLE.read().expect("dispatch table poisoned").get(&id).cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_for_tests() {
+        TABLE.write().expect("dispatch table poisoned").clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains(id: CallbackId) -> bool {
+        TABLE.read().expect("dispatch table poisoned").contains_key(&id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len() -> usize {
+        TABLE.read().expect("dispatch table poisoned").len()
     }
 }
 
@@ -1830,5 +2084,155 @@ mod deferred_natives_tests {
             .expect_err("interior NUL in function name must fail");
         assert!(err.message.contains("interior NUL"));
         assert_eq!(deferred_natives::pending_len(), 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests — dispatch table state machine.
+//
+// Pure-Rust tests exercising the CallbackId → closure map plus the
+// `native_symbol_register_with_dispatch` combined-registration surface.
+// End-to-end trampoline invocation requires a live WAMR runtime instance
+// hosting a wasm module that imports the registered symbol — see the
+// `dispatch_trampoline.rs` integration test for the compile-time contract,
+// and adapter-wamr's `websocket_sandwich_wamr` sandwich test for the
+// higher-level runtime verification of the register path.
+//
+// Same TEST_LOCK story as `deferred_natives_tests` — the dispatch table
+// is process-global; concurrent unit tests would stomp on each other
+// without serialization.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn reset() {
+        dispatch::clear_for_tests();
+        deferred_natives::reset_for_tests();
+    }
+
+    fn a_sig_no_args_i32_ret() -> NativeSignature {
+        NativeSignature {
+            params: vec![],
+            results: vec![ValType::I32],
+        }
+    }
+
+    #[test]
+    fn dispatch_install_and_get_round_trip() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+
+        assert_eq!(dispatch::len(), 0);
+        assert!(!dispatch::contains(7));
+
+        let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let called_c = called.clone();
+        dispatch_install(7, a_sig_no_args_i32_ret(), move |_args| {
+            called_c.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(vec![WamrValue::I32(42)])
+        });
+
+        assert_eq!(dispatch::len(), 1);
+        assert!(dispatch::contains(7));
+
+        // Round-trip the entry: retrieve, invoke, verify.
+        let entry = dispatch::get(7).expect("entry should exist");
+        assert_eq!(entry.signature.params.len(), 0);
+        assert_eq!(entry.signature.results.len(), 1);
+        let out = (entry.callback)(&[]).expect("closure ok");
+        assert_eq!(out, vec![WamrValue::I32(42)]);
+        assert!(called.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn dispatch_remove_drops_entry_and_reports_prior_presence() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+
+        dispatch_install(1, a_sig_no_args_i32_ret(), |_| Ok(vec![WamrValue::I32(0)]));
+        assert!(dispatch::contains(1));
+
+        assert!(dispatch_remove(1), "first remove reports presence");
+        assert!(!dispatch::contains(1));
+        assert!(!dispatch_remove(1), "second remove reports absence");
+    }
+
+    #[test]
+    fn dispatch_install_replaces_existing_entry() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+
+        dispatch_install(9, a_sig_no_args_i32_ret(), |_| Ok(vec![WamrValue::I32(1)]));
+        dispatch_install(9, a_sig_no_args_i32_ret(), |_| Ok(vec![WamrValue::I32(2)]));
+        assert_eq!(dispatch::len(), 1);
+
+        let entry = dispatch::get(9).unwrap();
+        let out = (entry.callback)(&[]).unwrap();
+        assert_eq!(out, vec![WamrValue::I32(2)], "later install wins");
+    }
+
+    #[test]
+    fn register_with_dispatch_populates_both_stores() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+
+        let rt = WamrRuntime { _private: () };
+        native_symbol_register_with_dispatch(
+            &rt,
+            "env",
+            "returns_seven",
+            a_sig_no_args_i32_ret(),
+            123,
+            |_args| Ok(vec![WamrValue::I32(7)]),
+        )
+        .expect("register + install");
+
+        assert_eq!(deferred_natives::pending_len(), 1, "symbol staged");
+        assert!(dispatch::contains(123), "dispatch entry installed");
+
+        let entry = dispatch::get(123).unwrap();
+        let out = (entry.callback)(&[]).unwrap();
+        assert_eq!(out, vec![WamrValue::I32(7)]);
+    }
+
+    #[test]
+    fn register_with_dispatch_rolls_back_on_symbol_error() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        reset();
+
+        // Force the deferred store past the drain checkpoint so the
+        // symbol register step will fail.
+        deferred_natives::drain_into_wamr();
+        assert!(deferred_natives::is_drained());
+
+        let rt = WamrRuntime { _private: () };
+        let err = native_symbol_register_with_dispatch(
+            &rt,
+            "env",
+            "too_late",
+            a_sig_no_args_i32_ret(),
+            77,
+            |_| Ok(vec![WamrValue::I32(0)]),
+        )
+        .expect_err("after-drain register must fail");
+        assert!(
+            err.message.contains("must precede module load"),
+            "unexpected error: {}",
+            err.message,
+        );
+
+        // Rollback: the dispatch entry MUST NOT linger after the
+        // register failure — a caller who retries with the same id
+        // (unlikely, but possible in test cleanup) shouldn't hit
+        // stale state.
+        assert!(
+            !dispatch::contains(77),
+            "dispatch entry must be rolled back on register-symbol error",
+        );
     }
 }
