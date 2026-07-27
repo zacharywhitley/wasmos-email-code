@@ -229,8 +229,15 @@ fn component_blob_is_deterministic() {
 ///
 /// Two consecutive clean builds must still hash identically — the
 /// deterministic-build posture stays.
+// Refreshed 2026-07-26 after the async-CM ladder landings (M12a
+// through M12e-beta.3) + Holdout 3/3.5 + resource-alias-import fix
+// + M12e-beta.2 wake auto-subscription + M12e-beta.3 opts.callback
+// wiring. All of these shipped new code into `wasmcm-runtime` which
+// the guest embeds, so the deterministic-build SHA legitimately
+// drifted from the Task-36 receipt. Re-pin against the current
+// canonical build (`just build-runtime-guest`).
 const EXPECTED_TASK36_SHA: &str =
-    "e90db3e1cd6d9d476c9bc3e4388f2ca4919bf0ede7822c89762db7435917b957";
+    "abd3a043454a76be2a6c02c16644595d95178dc97488a04123df814cc748d26c";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -238,8 +245,9 @@ const EXPECTED_TASK36_SHA: &str =
 /// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
+// Refreshed 2026-07-26 alongside EXPECTED_TASK36_SHA.
 const PRE_WASM_OPT_SHA: &str =
-    "55d93621fe0b279e8b390c09665ba89d046bc9c89151dcbbbc257f9a68a5afdc";
+    "f3de5e98870ad67ae0d3493f124a47904808b51fcc41794c84c5e50094576bf5";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {
