@@ -42,6 +42,25 @@ interface instance {
     resource wasm-table {
         element-type: func(store: borrow<store>) -> val-type;
         size: func(store: borrow<store>) -> u64;
+
+        /// Grow the table by `delta` slots, initializing each new slot with
+        /// `init`. Returns the previous table size (i.e. the index of the
+        /// first newly-added slot), or an error if the table's declared
+        /// maximum would be exceeded or `init` doesn't match the table's
+        /// element type.
+        ///
+        /// A caller uses the returned index to install references into the
+        /// new slots via `set` — the canonical "JIT install" pattern.
+        grow: func(store: borrow<store>, delta: u64, init: val) -> result<u64, error>;
+
+        /// Set the slot at `index` to `value`. Errors if `index` is out of
+        /// bounds or `value` doesn't match the table's element type.
+        set: func(store: borrow<store>, index: u64, value: val) -> result<_, error>;
+
+        /// Read the slot at `index`. Errors if `index` is out of bounds.
+        /// Returns a `val` matching the table's element type (funcref /
+        /// externref / anyref).
+        get: func(store: borrow<store>, index: u64) -> result<val, error>;
     }
 
     resource wasm-global {
