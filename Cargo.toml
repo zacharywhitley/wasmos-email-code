@@ -65,6 +65,7 @@ wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
 # `scheduler-fiber`), so the beta.1 integration tests run.
 wasmcm-runtime   = { path = "crates/wasmcm-runtime",   version = "0.0.1", default-features = false }
 wasmcm-host-api  = { path = "crates/wasmcm-host-api",  version = "0.0.1" }
+wasmcm-runtime-api = { path = "crates/wasmcm-runtime-api", version = "0.0.1" }
 wasmcm-tools-core = { path = "crates/wasmcm-tools-core", version = "0.0.1" }
 
 [workspace.lints.rust]

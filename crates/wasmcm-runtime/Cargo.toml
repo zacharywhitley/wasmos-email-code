@@ -19,6 +19,7 @@ wasmparser = { workspace = true }
 wasmcm-ir = { workspace = true }
 wasmcm-canonical = { workspace = true }
 wasmcm-host-api = { workspace = true }
+wasmcm-runtime-api = { workspace = true }
 wasmcm-resources = { workspace = true }
 # `spin::Mutex` — no_std `Send + Sync` interior mutability behind
 # `Arc<...>` for the resource-canon trampolines synthesised in

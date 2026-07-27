@@ -2247,6 +2247,7 @@ dependencies = [
  "wasmcm-ir",
  "wasmcm-parser",
  "wasmcm-resources",
+ "wasmcm-runtime-api",
  "wasmparser 0.254.0",
  "wat",
 ]
