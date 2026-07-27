@@ -174,6 +174,54 @@ fn unsupported(msg: &str) -> ce::Error {
     ce::Error::UnsupportedFeature(msg.to_string())
 }
 
+/// Map a [`ffi::FfiError`] into the WIT-side `ce::Error`. Address
+/// translation and out-of-bounds hits become `Trap(MemoryOutOfBounds)`;
+/// everything else surfaces as `UnsupportedFeature` (or `Io` when it's
+/// clearly a build-config issue).
+#[allow(dead_code)]
+fn ffi_to_ce_err(e: ffi::FfiError) -> ce::Error {
+    match e {
+        ffi::FfiError::OutOfBounds { .. } => ce::Error::Trap(ce::TrapCode::MemoryOutOfBounds),
+        ffi::FfiError::NotBuilt => ce::Error::UnsupportedFeature(
+            "hosts/wamr-cm built without --features wamr; enable it for this op".into(),
+        ),
+        ffi::FfiError::WamrCall { call, detail } => {
+            ce::Error::UnsupportedFeature(format!("WAMR C call {call} unavailable: {detail}"))
+        }
+    }
+}
+
+/// Bridge a bare-kind `ImportExportKind` into a WIT `ExternalType`
+/// carrying default-valued type-detail arms. The v1.0.0 `wamr-sys`
+/// tag does NOT expose the detailed-type union on `wasm_import_type`
+/// / `wasm_export_type`; callers relying on precise arities should
+/// re-parse the module themselves. See ADR-013 Blocker 1.
+#[allow(dead_code)]
+fn kind_to_external_type(k: ffi::reflection::ImportExportKind) -> ce::ExternalType {
+    use ffi::reflection::ImportExportKind as K;
+    match k {
+        K::Function => ce::ExternalType::Function(ce::FuncType {
+            params: Vec::new(),
+            results: Vec::new(),
+        }),
+        K::Memory => ce::ExternalType::Memory(ce::MemoryType {
+            min_pages: 0,
+            max_pages: None,
+            shared: false,
+            is64: false,
+        }),
+        K::Table => ce::ExternalType::Table(ce::TableType {
+            element: ce::CoreValType::Funcref,
+            min: 0,
+            max: None,
+        }),
+        K::Global => ce::ExternalType::Global(ce::GlobalType {
+            content: ce::CoreValType::I32,
+            mutable: false,
+        }),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // wit-bindgen trait impl.
 //
@@ -236,18 +284,61 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn module_imports(
+        &mut self,
+        m: Resource<ce::Module>,
+    ) -> Vec<(ce::ImportKey, ce::ExternalType)> {
+        let key = to_wrapper::<ce::Module, WamrModule>(&m);
+        let Ok(module) = self.table.get(&key) else {
+            return Vec::new();
+        };
+        let module_ptr = module.inner.get_inner_module();
+        let Ok(items) = ffi::reflection::module_imports(module_ptr) else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .map(|it| {
+                let key = ce::ImportKey {
+                    module: it.module_name,
+                    name: it.name,
+                };
+                (key, kind_to_external_type(it.kind))
+            })
+            .collect()
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn module_imports(
         &mut self,
         _m: Resource<ce::Module>,
     ) -> Vec<(ce::ImportKey, ce::ExternalType)> {
-        // ADR-013 Blocker 1: wamr-rust-sdk has no import enumeration.
-        // Follow-up wires this through `wasm-sys` once
-        // `wasm_runtime_get_import_count / _get_import_type` is exposed.
+        // Default build: no WAMR C sources linked; enumeration returns
+        // an empty list. Under `--features wamr` this is wired to
+        // `ffi::reflection::module_imports`.
         Vec::new()
     }
 
+    #[cfg(feature = "wamr")]
+    fn module_exports(&mut self, m: Resource<ce::Module>) -> Vec<(String, ce::ExternalType)> {
+        let key = to_wrapper::<ce::Module, WamrModule>(&m);
+        let Ok(module) = self.table.get(&key) else {
+            return Vec::new();
+        };
+        let module_ptr = module.inner.get_inner_module();
+        let Ok(items) = ffi::reflection::module_exports(module_ptr) else {
+            return Vec::new();
+        };
+        items
+            .into_iter()
+            .map(|it| (it.name, kind_to_external_type(it.kind)))
+            .collect()
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn module_exports(&mut self, _m: Resource<ce::Module>) -> Vec<(String, ce::ExternalType)> {
-        // Same as `module_imports` — Blocker 1.
+        // Default build: see `module_imports`.
         Vec::new()
     }
 
@@ -341,16 +432,46 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         }
     }
 
+    #[cfg(feature = "wamr")]
+    fn instance_export_memory(
+        &mut self,
+        i: Resource<ce::Instance>,
+        _name: String,
+    ) -> Result<Option<Resource<ce::Memory>>, ce::Error> {
+        // WAMR's v1.0.0 `wamr-sys` tag has no `wasm_runtime_get_memory`,
+        // but every module instance always exposes exactly one default
+        // memory reachable through `wasm_runtime_addr_app_to_native`.
+        // For adapter-wasm-cm and every guest we ship today the memory
+        // export we care about IS that default memory, so returning a
+        // handle to it satisfies the CM runtime's `instance-export-
+        // memory` contract in the single-memory case.
+        //
+        // Multi-memory guests would need `wasm_runtime_get_memory` in
+        // wamr-sys — ADR-013 Blocker 1 follow-up.
+        resources::ensure_thread_env();
+        let parent_rep = i.rep();
+        let i_key = to_wrapper::<ce::Instance, WamrInstance>(&i);
+        let inst = self.table.get(&i_key).map_err(handle_err)?;
+        let instance_ptr = inst.inner.get_inner_instance();
+        let handle = self
+            .table
+            .push(WamrMemoryRef {
+                instance_ptr,
+                parent_instance_rep: parent_rep,
+            })
+            .map_err(io_err)?;
+        Ok(Some(to_wrapper::<WamrMemoryRef, ce::Memory>(&handle)))
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn instance_export_memory(
         &mut self,
         _i: Resource<ce::Instance>,
         _name: String,
     ) -> Result<Option<Resource<ce::Memory>>, ce::Error> {
-        // ADR-013 Blocker 1: WAMR SDK has no `get_memory`. Follow-up
-        // wires via `wasm_runtime_get_memory`.
         Err(unsupported(
-            "instance-export-memory requires wamr-sys wasm_runtime_get_memory \
-             — ADR-013 Blocker 1 follow-up.",
+            "hosts/wamr-cm built without --features wamr; instance-export-memory \
+             requires the WAMR SDK.",
         ))
     }
 
@@ -360,8 +481,8 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         _name: String,
     ) -> Result<Option<Resource<ce::Table>>, ce::Error> {
         Err(unsupported(
-            "instance-export-table requires wamr-sys wasm_runtime_get_table \
-             — ADR-013 Blocker 1 follow-up.",
+            "instance-export-table requires wamr-sys wasm_runtime_get_export_table_inst \
+             — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1 follow-up).",
         ))
     }
 
@@ -371,8 +492,8 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         _name: String,
     ) -> Result<Option<Resource<ce::Global>>, ce::Error> {
         Err(unsupported(
-            "instance-export-global requires wamr-sys wasm_runtime_get_global \
-             — ADR-013 Blocker 1 follow-up.",
+            "instance-export-global requires wamr-sys wasm_runtime_get_export_global_inst \
+             — not present in wamr-sys v1.0.0 (ADR-013 Blocker 1 follow-up).",
         ))
     }
 
@@ -465,12 +586,27 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         _m: Resource<ce::Memory>,
         _delta_pages: u64,
     ) -> Result<u64, ce::Error> {
+        // `wasm_runtime_enlarge_memory` is not exposed by the pinned
+        // wamr-sys v1.0.0 tag — see ADR-013 Blocker 1 follow-up.
         Err(unsupported(
             "memory-grow requires wamr-sys wasm_runtime_enlarge_memory \
-             — ADR-013 Blocker 1 follow-up.",
+             (not present in v1.0.0) — ADR-013 Blocker 1 follow-up.",
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn memory_read(
+        &mut self,
+        m: Resource<ce::Memory>,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, ce::Error> {
+        let key = to_wrapper::<ce::Memory, WamrMemoryRef>(&m);
+        let mr = self.table.get(&key).map_err(handle_err)?;
+        ffi::memory_read(mr.instance_ptr, offset, length).map_err(ffi_to_ce_err)
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn memory_read(
         &mut self,
         _m: Resource<ce::Memory>,
@@ -478,11 +614,23 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         _length: u64,
     ) -> Result<Vec<u8>, ce::Error> {
         Err(unsupported(
-            "memory-read requires wamr-sys wasm_runtime_addr_app_to_native \
-             — ADR-013 Blocker 1 follow-up.",
+            "hosts/wamr-cm built without --features wamr; memory-read requires the WAMR SDK.",
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn memory_write(
+        &mut self,
+        m: Resource<ce::Memory>,
+        offset: u64,
+        bytes: Vec<u8>,
+    ) -> Result<(), ce::Error> {
+        let key = to_wrapper::<ce::Memory, WamrMemoryRef>(&m);
+        let mr = self.table.get(&key).map_err(handle_err)?;
+        ffi::memory_write(mr.instance_ptr, offset, &bytes).map_err(ffi_to_ce_err)
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn memory_write(
         &mut self,
         _m: Resource<ce::Memory>,
@@ -490,8 +638,7 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         _bytes: Vec<u8>,
     ) -> Result<(), ce::Error> {
         Err(unsupported(
-            "memory-write requires wamr-sys wasm_runtime_addr_app_to_native \
-             — ADR-013 Blocker 1 follow-up.",
+            "hosts/wamr-cm built without --features wamr; memory-write requires the WAMR SDK.",
         ))
     }
 
@@ -623,8 +770,13 @@ impl ce::Host for WamrCoreEngineHostView<'_> {
         _g: Resource<ce::Global>,
         _v: ce::CoreValue,
     ) -> Result<(), ce::Error> {
+        // Needs both `wasm_runtime_get_export_global_inst` (to acquire
+        // the handle at export-lookup time) and direct write into the
+        // `wasm_global_inst_t.global_data` field; neither is exposed
+        // by wamr-sys v1.0.0 — see ADR-013 Blocker 1 follow-up.
         Err(unsupported(
-            "global-set requires wamr-sys wasm_runtime_get_global — ADR-013 Blocker 1 follow-up.",
+            "global-set requires wamr-sys wasm_runtime_get_export_global_inst \
+             (not present in v1.0.0) — ADR-013 Blocker 1 follow-up.",
         ))
     }
 }

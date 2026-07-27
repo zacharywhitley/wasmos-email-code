@@ -24,13 +24,28 @@ than trying to land an upstream contribution first. The wrapped ops
 today are `Module::from_vec`, `Instance::new_with_args`,
 `Instance::find_export_func`, `Function::call`, and
 `Function::param_count / result_count / param_types` (already merged
-into the fork). Everything else — `module-imports`, `module-exports`,
-`instance-export-{memory,table,global}`, `memory-*`, `table-*`,
-`global-*` — is a `wasm-sys` `extern "C"` call routed through
-[`src/ffi.rs`](src/ffi.rs) with a minimal safe wrapper.
+into the fork). Everything else lands in `src/ffi.rs` as a
+`wasm-sys` `extern "C"` call routed through a minimal safe wrapper.
+
+#### Blocker 1 status (as of the FFI expansion landing)
+
+Grouped under [`src/ffi.rs`](src/ffi.rs):
+
+| module | surface | status |
+|---|---|---|
+| `ffi` (top level) | `memory_read`, `memory_write` | landed — routes through `addr::guest_ptr_to_host_ptr` |
+| `ffi::addr` | `guest_ptr_to_host_ptr`, `host_ptr_to_guest_ptr` | landed — wraps `wasm_runtime_addr_app_to_native` / `_addr_native_to_app` with `_validate_app_addr` / `_validate_native_addr` bounds checks |
+| `ffi::reflection` | `module_imports`, `module_exports` | landed (kind + module/name); the v1.0.0 `wamr-sys` tag does NOT expose the detailed-type union, so type-detail is filled with defaults per `kind_to_external_type` in `lib.rs` |
+| `ffi::reflection` | `function_type` | landed — `wasm_func_get_param_count / _result_count / _param_types / _result_types`. Caller must supply raw `wasm_function_inst_t`; the `wamr-rust-sdk::function::Function` handle does not expose it yet, so `func-type-of` in `lib.rs` still returns empty (upstream accessor needed). |
+| `ffi::native` | `register_native_symbol_pool`, `unregister_native_symbol_pool` | landed — wraps `wasm_runtime_register_natives` / `_unregister_natives` for the [`crate::dispatcher::DispatcherPool`] wire-up |
+| `ffi::table` | `find_export`, `get`, `set`, `grow`, `size`, `type_of`, `copy`, `fill` | stubs returning `FfiError::WamrCall` naming the specific missing v1.0.0 symbol (`wasm_runtime_get_export_table_inst`, `wasm_table_inst_t.cur_size`, …) — no wamr-sys v1.0.0 surface at all |
+| `ffi::global` | `find_export`, `get`, `set`, `type_of` | same status as `ffi::table` — v1.0.0 `wamr-sys` has no `wasm_global_inst_t` surface |
+| `ffi` (top level) | `memory_grow`, `memory_size_pages` | still `UnsupportedFeature` — `wasm_runtime_enlarge_memory` / `_get_current_memory_size` not present in v1.0.0 |
+| `lib.rs` | `instance-export-memory` | returns a handle to the module's default memory (the only case wamr-sys v1.0.0 exposes reliably); multi-memory guests need `wasm_runtime_get_memory` follow-up |
+| `lib.rs` | `instance-export-{table,global}` | still `UnsupportedFeature` — pending the missing wamr-sys accessors above |
 
 Follow-up: every helper landed here gets an upstream
-`wamr-rust-sdk` ticket per ADR-013 Enforcement point 3.
+`wamr-rust-sdk` / `wamr-sys` ticket per ADR-013 Enforcement point 3.
 
 ### Blocker 2 — WAMR's global-native-registration import model
 
@@ -91,17 +106,20 @@ hosts/wamr-cm/
 
 ## Feature matrix
 
-| Op                                | `default`             | `--features wamr`       |
-|-----------------------------------|-----------------------|--------------------------|
-| `query-engine-capabilities`       | static WAMR-interp    | static WAMR-interp       |
-| `compile`                         | `Unsupported`         | via SDK                  |
-| `instantiate`                     | `Unsupported`         | via SDK (imports MVP)    |
-| `instance-export-func`            | `Unsupported`         | via SDK                  |
-| `call`                            | `Unsupported`         | via SDK                  |
-| `func-type-of`                    | `Unsupported`         | via SDK                  |
-| `module-imports` / `-exports`     | `Unsupported`         | `Unsupported` (Blocker 1)|
-| `instance-export-{memory,table,global}` | `Unsupported`   | `Unsupported` (Blocker 1)|
-| `memory-*` / `table-*` / `global-*` | `Unsupported`       | `Unsupported` (Blocker 1)|
+| Op                                | `default`             | `--features wamr`                                  |
+|-----------------------------------|-----------------------|-----------------------------------------------------|
+| `query-engine-capabilities`       | static WAMR-interp    | static WAMR-interp                                  |
+| `compile`                         | `Unsupported`         | via SDK                                             |
+| `instantiate`                     | `Unsupported`         | via SDK (imports MVP)                               |
+| `instance-export-func`            | `Unsupported`         | via SDK                                             |
+| `call`                            | `Unsupported`         | via SDK                                             |
+| `func-type-of`                    | empty                 | empty (SDK does not expose the raw function handle) |
+| `module-imports` / `-exports`     | empty                 | kind + module/name via `ffi::reflection`; type-detail = defaults |
+| `instance-export-memory`          | `Unsupported`         | default memory via `ffi::addr` translation          |
+| `instance-export-{table,global}`  | `Unsupported`         | `Unsupported` (no wamr-sys v1.0.0 surface)          |
+| `memory-read` / `memory-write`    | `Unsupported`         | via `ffi::memory_read/write` (bounds-checked)       |
+| `memory-grow` / `memory-size-pages` | `Unsupported`       | `Unsupported` (no wamr-sys v1.0.0 surface)          |
+| `table-*` / `global-*`            | `Unsupported`         | `Unsupported` (no wamr-sys v1.0.0 surface)          |
 
 ## Related
 
