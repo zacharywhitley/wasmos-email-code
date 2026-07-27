@@ -69,6 +69,31 @@ and a redirect for one host that took the anti-pattern path.
   peer of ADR-014's Rust `ComponentRuntime` trait. Phase 1 formalizes
   the alignment; the two must land together to avoid trait/WIT drift.
 
+### 1.2b Portable ComponentRuntime provider — `hosts/wasmtime-core/` (Phase 3)
+
+- **The impl**: [`hosts/wasmtime-core/`](../hosts/wasmtime-core/) —
+  ADR-014 §Two Wasmtime providers' **portable** entry.
+  `WasmtimeCoreRuntime` composes `HostedLinker` (raw-core substrate,
+  see §1.2 above) with `Runtime<WasmtimeCoreEngine>` and carries the
+  `ComponentRuntime` trait impl (`describe()` returns
+  `wasmtime-core / Portable / core_runtime = wasmtime`; the four
+  operational methods stub with `Unsupported` until the trait bodies
+  grow past Phase-3 placeholder shapes, mirroring the Phase-2 impl in
+  `crates/wasmcm-runtime/src/provider.rs`).
+- **Deliberately no `component-model` feature.** The crate's
+  `Cargo.toml` pins `wasmtime = { default-features = false, features
+  = ["cranelift", "runtime", "std", "gc", "gc-drc"] }`. Enabling
+  `component-model` here would put WasmCM's runtime-guest back inside
+  a native CM boundary — the anti-pattern ADR-014 rejects.
+- **Phase-3 headline verification**:
+  [`hosts/wasmtime-core/tests/dispatch_export.rs`](../hosts/wasmtime-core/tests/dispatch_export.rs)
+  compiles `wasmcm_runtime_guest.wasm`, instantiates it on the
+  raw-core substrate, and reaches for `wasmcm_dispatch_host_func`
+  via ordinary `wasmtime::Instance::get_export` /
+  `get_typed_func<(u64, u32, u32, u32, u32, u32), u32>`. Test passes —
+  empirical demonstration that closes wasmtime #13976 (the
+  `get_core_export` ask can be withdrawn).
+
 ### 1.3 Native ComponentRuntime — exists as `hosts/rust-cm/`
 
 - **The impl**: [`hosts/rust-cm/`](../hosts/rust-cm/) — thin
@@ -200,6 +225,21 @@ grow the trait.
 - [ ] **Rename docs** — `docs/component-runtime-interface.md` grows a
   status header noting it is now the WIT-level companion to
   ADR-014's `ComponentRuntime` trait, not a standalone proposal.
+- [x] **WasmtimeCoreRuntime landed (Phase 3)** — new crate
+  [`hosts/wasmtime-core/`](../hosts/wasmtime-core/) composes
+  `HostedLinker` + `Runtime<WasmtimeCoreEngine>` under a single
+  `ComponentRuntime` impl. `describe()` reports
+  `name="wasmtime-core", kind=Portable, core_runtime=Some("wasmtime")`;
+  the four operational methods remain stubbed with `Unsupported` in
+  step with the Phase-2 impl on `Runtime<E>` (`crates/wasmcm-runtime/
+  src/provider.rs`) — real bodies land alongside the
+  `ComponentValue` / `ImportBag` growth pass. Ships with the Phase-3
+  headline test
+  [`tests/dispatch_export.rs`](../hosts/wasmtime-core/tests/dispatch_export.rs)
+  proving `wasmcm_dispatch_host_func` is reachable as an ordinary
+  Core export via vanilla `wasmtime::Instance::get_export` — closes
+  the empirical case for withdrawing wasmtime #13976. Cross-refs the
+  new §1.2b entry above.
 
 ## 5. Provider descriptor
 

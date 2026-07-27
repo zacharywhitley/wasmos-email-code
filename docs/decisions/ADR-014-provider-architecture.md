@@ -126,6 +126,17 @@ instance owned by the underlying native runtime.
 ### Positive
 
 - The wasmtime `get_core_export` ask (#13976) can be withdrawn.
+  **Empirically demonstrated (2026-07-27)** by the Phase-3 headline
+  test
+  [`hosts/wasmtime-core/tests/dispatch_export.rs`](../../hosts/wasmtime-core/tests/dispatch_export.rs)
+  (`wasmcm_dispatch_host_func_is_an_ordinary_core_export`), which
+  boots `wasmcm_runtime_guest.wasm` on the new
+  [`WasmtimeCoreRuntime`](../../hosts/wasmtime-core/src/lib.rs) and
+  reaches for `wasmcm_dispatch_host_func` via vanilla
+  `wasmtime::Instance::get_export` + `get_typed_func<(u64, u32, u32,
+  u32, u32, u32), u32>` — no `wasmtime::component::*` API involved,
+  no wasmtime membrane in the way. See also
+  [Phase-1 provider inventory §1.2b](../phase-1-provider-inventory.md).
 - WAMR / Chicory / JS / embedded targets get a single portable
   implementation. Consumers write the same code against
   `ComponentRuntime` for every backend.
