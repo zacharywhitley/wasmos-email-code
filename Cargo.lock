@@ -2160,11 +2160,10 @@ dependencies = [
 name = "wasmcm-cm-host-wamr"
 version = "0.0.1"
 dependencies = [
- "anyhow",
  "thiserror 2.0.19",
  "wamr-rust-sdk",
  "wamr-sys",
- "wasmtime",
+ "wasmcm-host-api",
  "wat",
 ]
 

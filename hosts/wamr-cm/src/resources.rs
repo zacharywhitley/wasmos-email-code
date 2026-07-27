@@ -1,17 +1,24 @@
-//! Resource wrappers held in the caller's `ResourceTable`.
+//! Resource-body storage rows held inside the [`crate::WamrEngine`]'s
+//! six generation-checked [`wasmcm_host_api::HandleTable`]s.
+//!
+//! Under ADR-014 these are no longer wit-bindgen `Resource<T>` wrappers
+//! — they are the concrete WAMR-side data the [`wasmcm_host_api::Handle`]
+//! slots point at. The kind tags (Module / Instance / Func / Memory /
+//! Table / Global) live in `wasmcm-host-api`; the values below are the
+//! per-kind bodies WAMR needs.
 //!
 //! The WAMR-side handle types (`WamrModule`, `WamrInstance`, …) are
 //! feature-gated on `wamr`. Under the default (no-feature) build they
-//! degrade to unit structs so the trait impl in `lib.rs` can still
-//! typecheck and return `Error::Unsupported`. Under `--features wamr`
-//! they wrap `wamr-rust-sdk` handles.
+//! degrade to unit structs so the [`crate::WamrEngine`] impl in `lib.rs`
+//! can still typecheck and return `Error::UnsupportedFeature`. Under
+//! `--features wamr` they wrap `wamr-rust-sdk` handles.
 //!
 //! ## The `GlobalRuntime` singleton
 //!
 //! WAMR's `wasm_runtime_init` / `wasm_runtime_destroy` are process-
 //! global — only ONE runtime per process. Every `WamrModule` /
 //! `WamrInstance` created here references the same `OnceLock`-held
-//! `Runtime`. This matches `wasmos/crates/host-wamr` line 44–48 and
+//! `Runtime`. This matches `wasmos/crates/host-wamr` line 44-48 and
 //! is the reason we can safely `'static`-launder module handles into
 //! the resource table: the runtime cannot be dropped while any handle
 //! is live.
@@ -43,6 +50,11 @@ static GLOBAL_RUNTIME: OnceLock<GlobalRuntime> = OnceLock::new();
 /// Return a reference to the process-global WAMR runtime, creating it
 /// on first call. Every consumer in this crate goes through this path
 /// — no direct `Runtime::new()` calls.
+///
+/// # Errors
+///
+/// Returns a formatted string describing the underlying WAMR init
+/// failure. Callers typically map this into `Error::Compile`.
 #[cfg(feature = "wamr")]
 pub(crate) fn wamr_runtime() -> Result<&'static wamr_rust_sdk::runtime::Runtime, String> {
     if let Some(gr) = GLOBAL_RUNTIME.get() {
@@ -72,7 +84,7 @@ pub(crate) fn ensure_thread_env() {
 }
 
 // -----------------------------------------------------------------------------
-// Resource wrappers
+// Resource bodies — one row-type per HandleKind.
 // -----------------------------------------------------------------------------
 
 /// Compiled core-Wasm module. Feature-gated: real `Module` under
@@ -89,7 +101,7 @@ unsafe impl Send for WamrModule {}
 unsafe impl Sync for WamrModule {}
 
 /// Default-build placeholder — the crate compiles without pulling in
-/// WAMR C sources, but every operation returns `Unsupported`.
+/// WAMR C sources, but every operation returns `Error::UnsupportedFeature`.
 #[cfg(not(feature = "wamr"))]
 pub struct WamrModule {
     _private: (),
@@ -138,23 +150,20 @@ pub struct WamrFunctionRef {
 /// `wamr` this record carries the raw WAMR C-level module-instance
 /// pointer needed to service memory ops via `ffi::` helpers.
 ///
-/// The parent `WamrInstance` sits in the same resource table and MUST
-/// outlive the memory ref; the `Resource<Instance>` drop hook removes
-/// the parent, at which point the raw pointer becomes dangling. Callers
-/// obtain memory handles via `Host::instance_export_memory` and drop
-/// them before dropping the parent instance — matching wasmtime's
-/// borrow semantics on `wasmtime::Memory`.
+/// The parent [`WamrInstance`] sits in the same handle table and MUST
+/// outlive the memory ref; releasing the parent instance handle turns
+/// the raw pointer stale. Callers obtain memory handles via
+/// [`crate::WamrEngine::instance_export_memory`] and drop them (via
+/// `release_memory`) before releasing the parent instance — matching
+/// wasmtime's borrow semantics on `wasmtime::Memory`.
 #[cfg(feature = "wamr")]
 pub struct WamrMemoryRef {
     /// Raw WAMR module-instance pointer copied from the parent
-    /// `WamrInstance`. Duplication is safe because WAMR's module
+    /// [`WamrInstance`]. Duplication is safe because WAMR's module
     /// instance is a heap-allocated struct owned by the SDK's
     /// `Instance`, and its address is stable across the SDK handle's
     /// lifetime (WAMR never relocates instances).
     pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
-    /// `Resource<Instance>::rep()` of the parent — carried for
-    /// bookkeeping and future lifetime checks.
-    pub(crate) parent_instance_rep: u32,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes memory access.
@@ -175,8 +184,6 @@ pub struct WamrMemoryRef {
 pub struct WamrTableRef {
     /// Raw parent instance pointer — see [`WamrMemoryRef::instance_ptr`].
     pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
-    /// Parent instance rep — see [`WamrMemoryRef::parent_instance_rep`].
-    pub(crate) parent_instance_rep: u32,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.
@@ -196,8 +203,6 @@ pub struct WamrTableRef {
 pub struct WamrGlobalRef {
     /// Raw parent instance pointer — see [`WamrMemoryRef::instance_ptr`].
     pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
-    /// Parent instance rep — see [`WamrMemoryRef::parent_instance_rep`].
-    pub(crate) parent_instance_rep: u32,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes global access.
@@ -210,14 +215,4 @@ unsafe impl Sync for WamrGlobalRef {}
 #[cfg(not(feature = "wamr"))]
 pub struct WamrGlobalRef {
     _private: (),
-}
-
-/// Handle to a guest-side dispatcher (see dispatcher-frame v1). Records
-/// which instance owns the callback table + the export name that
-/// speaks the protocol. Backend-independent — no SDK types involved.
-pub struct WamrGuestDispatch {
-    /// `Resource<Instance>::rep()` of the dispatcher instance.
-    pub dispatcher_instance_rep: u32,
-    /// Name of the dispatcher-frame v1 export.
-    pub export_name: String,
 }
