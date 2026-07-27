@@ -269,6 +269,177 @@ pub(crate) fn resolve_type_def(component: &Component, ty: TypeIdx) -> Option<&Ty
     }
 }
 
+/// Alias-chasing companion to [`resolve_type_def`].
+///
+/// Where [`resolve_type_def`] bails on any origin other than
+/// `Origin::Definition`, this walker follows outer aliases and
+/// imported-instance projections so that a `TypeIdx` produced by
+/// `(alias export $iface "T")` — or by an outer alias inside a nested
+/// interface's instance-type body — resolves through to the ultimate
+/// [`TypeDef`] body.
+///
+/// Cycle protection: the walker is bounded by a hard depth cap (16
+/// hops). Real corpora don't chain aliases more than 3-4 deep; the
+/// cap is defence in depth against a malformed component that
+/// self-references. When it triggers we fall back to `None` so the
+/// caller surfaces its own diagnostic.
+///
+/// Returns an owned [`TypeDef`] rather than a borrowed one because
+/// the projection-through-instance-body path synthesises a value
+/// (walking [`InstanceTypeDecl::Export`] with `Type(Eq(K))` yields the
+/// pointed-at slot, which may itself be an alias hop away — the
+/// result stitches back-references we can't safely lend a reference
+/// into).
+fn resolve_type_def_through_aliases(
+    component: &Component,
+    ty: TypeIdx,
+) -> Option<TypeDef> {
+    resolve_type_def_through_aliases_inner(component, ty, 0)
+}
+
+fn resolve_type_def_through_aliases_inner(
+    component: &Component,
+    ty: TypeIdx,
+    depth: u32,
+) -> Option<TypeDef> {
+    if depth > 16 {
+        return None;
+    }
+    let resolved = component.types_by_idx.get(ty.0 as usize)?;
+    match resolved.origin {
+        Origin::Definition(k) => component.types.get(k as usize).cloned(),
+        Origin::Alias(k) => {
+            let alias = component.aliases.get(k as usize)?;
+            match alias {
+                Alias::Outer {
+                    sort: wasmcm_ir::OuterSortTag::Type,
+                    // Wall-13: at the outer component's `types_by_idx`
+                    // scope, the CM `count` field walks parent scopes.
+                    // `count == 0` refers to the enclosing scope (this
+                    // component's own type space); `count >= 1` walks
+                    // out through nested-component boundaries which we
+                    // haven't wired for cross-component alias chasing.
+                    count: 0,
+                    index,
+                } => resolve_type_def_through_aliases_inner(
+                    component,
+                    TypeIdx(*index),
+                    depth + 1,
+                ),
+                Alias::InstanceExport {
+                    sort: SortTag::Type,
+                    instance,
+                    name,
+                } => {
+                    let inst_entry = component.instances_by_idx.get(*instance as usize)?;
+                    let import_ordinal = match inst_entry.origin {
+                        Origin::Import(k) => k,
+                        _ => return None,
+                    };
+                    let imp = component.imports.get(import_ordinal as usize)?;
+                    let inst_ty_idx = match imp.ty {
+                        ExternType::Instance(idx) => idx,
+                        _ => return None,
+                    };
+                    let inst_body = match resolve_type_def(component, inst_ty_idx)? {
+                        TypeDef::Instance(b) => b,
+                        _ => return None,
+                    };
+                    project_instance_body_type_export(component, inst_body, *name, depth + 1)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Walk an instance-type body's decls in wire order and project the
+/// [`TypeDef`] named `wanted_name`. Handles the three type-export
+/// flavours that surface at an instance boundary:
+///
+/// - `Export { ty: Type(SubResource) }`  → abstract resource. We can't
+///   materialise a body — the resource identity is what matters, and
+///   for that the caller should route through [`resolve_resource_slot`]
+///   instead. Returns `None` here.
+/// - `Export { ty: Type(Eq(local_k)) }`  → project the local-space
+///   slot at `local_k`. That slot may itself be:
+///     - an inline `Type(body)` decl (materialise directly),
+///     - an `Alias::Outer { sort: Type, ... }` (chase into
+///       `component.types_by_idx`),
+///     - or an earlier `Export { Eq(...) }` chain (recurse).
+/// - Any other export shape (Func / Value / Instance / CoreModule /
+///   Component) → returns `None`; those aren't types in the CM
+///   value-position sense.
+fn project_instance_body_type_export(
+    component: &Component,
+    body: &wasmcm_ir::InstanceTypeBody,
+    wanted_name: wasmcm_ir::StringId,
+    depth: u32,
+) -> Option<TypeDef> {
+    if depth > 16 {
+        return None;
+    }
+    // First, materialise the body's local type space so `Eq(K)`
+    // projections can chase inline `Type` bodies and outer-alias
+    // decls to their resolved targets — mirroring the walk in
+    // [`resolve_interface_func_slot`].
+    let mut local: alloc::vec::Vec<Option<TypeDef>> = alloc::vec::Vec::new();
+    for decl in &body.decls {
+        match decl {
+            InstanceTypeDecl::Type(t) => local.push(Some((**t).clone())),
+            InstanceTypeDecl::Alias(alias) => {
+                let resolved = match alias {
+                    Alias::Outer {
+                        sort: wasmcm_ir::OuterSortTag::Type,
+                        count: 1,
+                        index,
+                    } => resolve_type_def_through_aliases_inner(
+                        component,
+                        TypeIdx(*index),
+                        depth + 1,
+                    ),
+                    Alias::Outer {
+                        sort: wasmcm_ir::OuterSortTag::Type,
+                        count: 0,
+                        index,
+                    } => local.get(*index as usize).and_then(Clone::clone),
+                    _ => None,
+                };
+                local.push(resolved);
+            }
+            InstanceTypeDecl::Export {
+                ty: wasmcm_ir::ComponentTypeExtern::Type(bound),
+                ..
+            } => match bound {
+                wasmcm_ir::TypeBound::Eq(target) => {
+                    local.push(local.get(target.0 as usize).and_then(Clone::clone));
+                }
+                wasmcm_ir::TypeBound::SubResource => local.push(None),
+            },
+            _ => {}
+        }
+    }
+    for decl in &body.decls {
+        if let InstanceTypeDecl::Export {
+            name,
+            ty: wasmcm_ir::ComponentTypeExtern::Type(bound),
+        } = decl
+        {
+            if *name != wanted_name {
+                continue;
+            }
+            return match bound {
+                wasmcm_ir::TypeBound::Eq(target) => {
+                    local.get(target.0 as usize).and_then(Clone::clone)
+                }
+                wasmcm_ir::TypeBound::SubResource => None,
+            };
+        }
+    }
+    None
+}
+
 /// The three shapes a component-level type-idx can resolve to when the
 /// resource machinery cares about "which resource identity does this
 /// name?".
@@ -6545,27 +6716,51 @@ fn resolve_interface_func_slot(
             InstanceTypeDecl::Type(body) => {
                 local_types.push(Some((**body).clone()));
             }
-            InstanceTypeDecl::Alias(
-                Alias::InstanceExport {
-                    sort: SortTag::Type,
-                    ..
-                }
-                | Alias::Outer {
-                    sort: wasmcm_ir::OuterSortTag::Type,
-                    ..
-                },
-            ) => {
-                // The alias grows the type space. Resolving the
-                // aliased body (which lives in a sibling instance's
-                // type space) needs the outer component's
-                // sibling-instance table and is orthogonal to the
-                // per-func canon-lower target we care about here.
-                // Reserve the slot as `None` so wire-order lookups
-                // stay aligned; a func type is never itself an
-                // alias, so `None` is only ever *encountered* when
-                // a downstream lookup happens to land on it (which
-                // then trips a clean diagnostic).
-                local_types.push(None);
+            InstanceTypeDecl::Alias(alias) => {
+                // The alias grows the type space by one slot.  When
+                // the alias projects a resolvable *type*, materialise
+                // the pointed-at [`TypeDef`] into the slot so
+                // downstream Refs (in particular Refs *inside*
+                // aggregate bodies, walked at call time by
+                // [`crate::marshal::flatten_vt_local`]) chase the
+                // real body rather than falling through to the
+                // outer component's `types_by_idx` at the same numeric
+                // index (which produces a spurious "instancetype in
+                // value position" diagnostic — CM spec's local /
+                // outer type spaces are entirely disjoint).
+                //
+                // Concretely: wit-bindgen 0.36+ emits `use pkg:iface.{r}`
+                // (or the equivalent implicit `use` for a resource
+                // referenced in a func-typed export) as an
+                // `Alias::Outer { count: 1, sort: Type, index }` inside
+                // the enclosing interface's instance-type body — count=1
+                // walks one scope out (from the instance-type body to
+                // the enclosing component's type space), and `index` is
+                // that outer scope's `TypeIdx`. Resolve that here.
+                //
+                // Other alias shapes (`Alias::InstanceExport` targeting
+                // a sibling instance the wit-bindgen emitter has not
+                // hoisted to an Outer alias, or `Alias::Outer` at count
+                // > 1 reaching through nested-component scope stacks)
+                // stay as `None` for now; they only trip the diagnostic
+                // when a func type transitively references them, which
+                // no wasi-adjacent corpus has hit yet.
+                let resolved = match alias {
+                    Alias::Outer {
+                        sort: wasmcm_ir::OuterSortTag::Type,
+                        count: 1,
+                        index,
+                    } => resolve_type_def_through_aliases(component, TypeIdx(*index)),
+                    Alias::Outer {
+                        sort: wasmcm_ir::OuterSortTag::Type,
+                        count: 0,
+                        index,
+                    } => local_types
+                        .get(*index as usize)
+                        .and_then(Clone::clone),
+                    _ => None,
+                };
+                local_types.push(resolved);
             }
             InstanceTypeDecl::Export {
                 ty: wasmcm_ir::ComponentTypeExtern::Type(bound),
