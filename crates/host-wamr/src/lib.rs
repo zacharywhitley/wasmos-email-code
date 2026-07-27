@@ -215,11 +215,20 @@ pub fn runtime_new(exec_mode: ExecMode, heap: Option<u32>, stack: Option<u32>) -
 // -----------------------------------------------------------------------------
 
 /// Load bytes as a WAMR module. Detects wasm vs AoT automatically.
+///
+/// Also drains any pending deferred native-symbol registrations into WAMR
+/// before loading — WAMR looks up native imports at instantiation time,
+/// and this is the last safe window to add them. See the
+/// `deferred_natives` module.
 pub fn module_from_bytes(
     _runtime: &WamrRuntime,
     bytes: &[u8],
     name: Option<&str>,
 ) -> Result<WamrModule, WamrError> {
+    // Drain BEFORE the WAMR feature branch so the state-machine tick fires
+    // in skeleton mode too (register_after_drain must still Err in tests
+    // that don't have --features wamr wired up).
+    deferred_natives::drain_into_wamr();
     #[cfg(feature = "wamr")]
     {
         ensure_thread_env();
@@ -238,19 +247,87 @@ pub fn module_from_bytes(
     }
 }
 
-/// Enumerate export names.
+/// Enumerate export names for a loaded module.
 ///
-/// wamr-rust-sdk 1.0 doesn't expose an export iterator; a proper
-/// impl walks WAMR's FFI (`wasm_runtime_get_export_type_count` +
-/// `_get_export_type`). Deferred — the same feature that fills this
-/// also fills `module_import_names` and needs low-level FFI wraps.
+/// wamr-rust-sdk 1.0's `module::Module` doesn't expose an export
+/// iterator, but the underlying `wamr-sys` bindgen'd crate DOES expose
+/// the raw WAMR C API — `wasm_runtime_get_export_count` +
+/// `wasm_runtime_get_export_type`. We walk that pair here directly,
+/// using the raw `wasm_module_t` handle via `Module::get_inner_module`.
 pub fn module_export_names(_module: &WamrModule) -> Vec<String> {
-    todo!("WAMR: walk wasm_runtime_get_export_type — FFI helpers not in wamr-rust-sdk public API")
+    #[cfg(feature = "wamr")]
+    {
+        ensure_thread_env();
+        let mod_ptr = _module.inner.get_inner_module();
+        let count = unsafe { wamr_sys::wasm_runtime_get_export_count(mod_ptr) };
+        // Docstring: "the number of exports (zero for none), or -1 for failure"
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            // The WAMR call writes into an out-param; `MaybeUninit` avoids
+            // needing bindgen's `Default` (present, but explicit is safer).
+            let mut et = std::mem::MaybeUninit::<wamr_sys::wasm_export_type>::zeroed();
+            unsafe {
+                wamr_sys::wasm_runtime_get_export_type(mod_ptr, i, et.as_mut_ptr());
+                let et = et.assume_init();
+                if !et.name.is_null() {
+                    let s = std::ffi::CStr::from_ptr(et.name);
+                    out.push(s.to_string_lossy().into_owned());
+                }
+            }
+        }
+        out
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        // Skeleton mode has no module contents to walk. An empty list is
+        // graceful — callers that need this must enable --features wamr.
+        Vec::new()
+    }
 }
 
-/// Enumerate import names.
+/// Enumerate import names for a loaded module, formatted as
+/// `"module/field"`. Walks the raw WAMR C API — same shape as
+/// `module_export_names` — because wamr-rust-sdk 1.0 doesn't expose
+/// import introspection.
 pub fn module_import_names(_module: &WamrModule) -> Vec<String> {
-    todo!("WAMR: walk wasm_runtime_get_import_type — same FFI-helper gap as export names")
+    #[cfg(feature = "wamr")]
+    {
+        ensure_thread_env();
+        let mod_ptr = _module.inner.get_inner_module();
+        let count = unsafe { wamr_sys::wasm_runtime_get_import_count(mod_ptr) };
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let mut it = std::mem::MaybeUninit::<wamr_sys::wasm_import_type>::zeroed();
+            unsafe {
+                wamr_sys::wasm_runtime_get_import_type(mod_ptr, i, it.as_mut_ptr());
+                let it = it.assume_init();
+                let mod_s = if it.module_name.is_null() {
+                    String::new()
+                } else {
+                    std::ffi::CStr::from_ptr(it.module_name)
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let fld_s = if it.name.is_null() {
+                    String::new()
+                } else {
+                    std::ffi::CStr::from_ptr(it.name).to_string_lossy().into_owned()
+                };
+                out.push(format!("{mod_s}/{fld_s}"));
+            }
+        }
+        out
+    }
+    #[cfg(not(feature = "wamr"))]
+    {
+        Vec::new()
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -263,6 +340,11 @@ pub fn instance_new(
     module: &WamrModule,
     stack_size: Option<u32>,
 ) -> Result<WamrInstance, WamrError> {
+    // Belt-and-suspenders: module_from_bytes already drains, but a caller
+    // that constructed a WamrModule some other way (or added a native
+    // symbol between load and instantiate) still gets the registrations
+    // in before WAMR's import-link check runs.
+    deferred_natives::drain_into_wamr();
     #[cfg(feature = "wamr")]
     {
         ensure_thread_env();
@@ -477,27 +559,47 @@ pub enum WamrValue {
 
 // -----------------------------------------------------------------------------
 // native-symbols.wit — register host functions
+//
+// Design: WAMR's `wasm_runtime_register_natives` must be called BEFORE any
+// module gets instantiated (imports are resolved at instantiate-time). But
+// the WIT surface for `native-symbols.register` is invoked whenever the
+// adapter feels like it — potentially before OR after the first module
+// load. To reconcile the two, registrations are staged in a process-global
+// pending list and drained into WAMR the first time `module_from_bytes`
+// (or the belt-and-suspenders drain in `instance_new`) fires. After drain,
+// further registration attempts return `Err` — silently dropping them
+// would let guests reference symbols that were never actually registered,
+// and produce a much more confusing "unlinked import" error at
+// instantiate-time.
+//
+// Why process-global (not a field on `WamrRuntime`): the underlying
+// `wamr_rust_sdk::Runtime` is itself a process singleton (see
+// `GLOBAL_RUNTIME`). Registrations apply to that singleton and are
+// therefore process-scoped by construction. Putting the pending store on
+// `WamrRuntime` (which contains no state and is duplicable) would only
+// muddy that.
 // -----------------------------------------------------------------------------
 
-/// Register a native symbol. wamr-rust-sdk 1.0 wires this through
-/// `RuntimeBuilder::register_host_function` — meaning registrations
-/// must happen BEFORE `Runtime::build()`. Post-build registration is
-/// not supported by the SDK; the C API's
-/// `wasm_runtime_register_natives` requires runtime shutdown +
-/// re-init to take effect.
+/// Register a native symbol. Enqueues into the deferred store; the real
+/// `wasm_runtime_register_natives` call fires at the first
+/// `module_from_bytes` / `instance_new`. Errors out if that drain has
+/// already happened — WAMR does not support registering natives after
+/// instantiation.
 ///
-/// Left as `todo!()` on both branches. A proper wrapper needs a
-/// deferred-registration store on `HostState` that gets consumed
-/// during runtime construction — a bigger design task than what
-/// this crate does today.
+/// The MVP wiring registers the SYMBOL (so import linkage succeeds) but
+/// does not yet dispatch calls back to the `callback` id — see
+/// `deferred_natives::UNIMPL_TRAMPOLINE` for the placeholder. Full
+/// callback dispatch needs a CallbackId → host-closure registry, which
+/// is a separate landing (blocks nothing that this milestone unblocks,
+/// since no adapter registers natives that get invoked yet).
 pub fn native_symbol_register(
     _runtime: &WamrRuntime,
-    _module_name: &str,
-    _function_name: &str,
-    _signature: NativeSignature,
-    _callback: CallbackId,
+    module_name: &str,
+    function_name: &str,
+    signature: NativeSignature,
+    callback: CallbackId,
 ) -> Result<(), WamrError> {
-    todo!("WAMR: registration must happen at builder time; needs a deferred-registration store")
+    deferred_natives::register(module_name, function_name, signature, callback)
 }
 
 pub type CallbackId = u32;
@@ -514,6 +616,248 @@ pub enum ValType {
     I64,
     F32,
     F64,
+}
+
+/// Deferred native-symbol registration store — process-global. See the
+/// header comment on the `native-symbols.wit` section above for the
+/// full rationale.
+///
+/// The state-machine surface (register / drain / error-after-drain) is
+/// compiled in every mode so unit tests can exercise it without needing
+/// WAMR. The FFI call (`wasm_runtime_register_natives`) is
+/// `#[cfg(feature = "wamr")]`; in skeleton mode the drain still flips the
+/// "drained" flag so late-register attempts fail identically.
+pub(crate) mod deferred_natives {
+    use crate::{CallbackId, NativeSignature, ValType, WamrError};
+    use std::ffi::CString;
+    use std::sync::{LazyLock, Mutex};
+
+    /// Snapshot of one native-symbol registration. Boxed at drain time so
+    /// WAMR's retained pointers stay valid for the lifetime of the process.
+    pub(crate) struct PendingReg {
+        // module_name lives at least as long as the leaked Box holding
+        // this PendingReg (i.e., forever); WAMR will keep the raw ptr.
+        // Read-through-pointer in feature=wamr mode via .as_ptr() at
+        // drain time. In skeleton mode the field is retained (correct
+        // lifetime) but never dereferenced — hence the conditional
+        // dead_code allow.
+        #[cfg_attr(not(feature = "wamr"), allow(dead_code))]
+        pub(crate) module_name: CString,
+        // Per-symbol names / signatures kept aligned with `syms[i]`.
+        // Prefixed with `_` — reads happen through the pointers stored
+        // in `syms`, not by name here.
+        pub(crate) _names: Vec<CString>,
+        pub(crate) _sigs: Vec<CString>,
+        #[cfg(feature = "wamr")]
+        pub(crate) syms: Vec<wamr_sys::NativeSymbol>,
+    }
+
+    // SAFETY: PendingReg holds pointers into its own CString heap
+    // allocations. After construction it is `Box::leak`ed into a
+    // static-lifetime slot; nothing ever moves the PendingReg after
+    // that, so the pointers stay valid. The Send impl is needed because
+    // the mutex-guarded pending vec crosses thread boundaries when the
+    // linker adds it from a wasmtime worker.
+    unsafe impl Send for PendingReg {}
+
+    struct State {
+        drained: bool,
+        pending: Vec<PendingReg>,
+    }
+
+    static DEFERRED: LazyLock<Mutex<State>> = LazyLock::new(|| {
+        Mutex::new(State {
+            drained: false,
+            pending: Vec::new(),
+        })
+    });
+
+    /// Convert a portable `NativeSignature` into WAMR's letter-form
+    /// signature string. From `lib_export.h`:
+    ///   'i' = i32, 'I' = i64, 'f' = f32, 'F' = f64
+    /// Params inside `(...)`; return type (if any) after the `)`.
+    /// WAMR's signature grammar only encodes a single return kind;
+    /// callers with multi-return native functions are unsupported here
+    /// and we truncate to the first (and log via WamrError caller).
+    fn signature_string(sig: &NativeSignature) -> CString {
+        fn letter(v: &ValType) -> char {
+            match v {
+                ValType::I32 => 'i',
+                ValType::I64 => 'I',
+                ValType::F32 => 'f',
+                ValType::F64 => 'F',
+            }
+        }
+        let mut s = String::from("(");
+        for p in &sig.params {
+            s.push(letter(p));
+        }
+        s.push(')');
+        if let Some(first) = sig.results.first() {
+            s.push(letter(first));
+        }
+        // Signature is ASCII by construction — no interior NULs possible.
+        CString::new(s).expect("signature string is ASCII with no NULs")
+    }
+
+    /// Placeholder trampoline for host callback dispatch. Real dispatch
+    /// requires a CallbackId → closure map plus arg unpacking per
+    /// signature — not in scope for this landing. Registered so that
+    /// module INSTANTIATION (import link check) succeeds; INVOCATION
+    /// traps with a clear message. Any adapter that actually needs to
+    /// invoke a registered native symbol wants the follow-up landing.
+    ///
+    /// Callable as `extern "C" fn()` because WAMR only inspects the raw
+    /// pointer; the call convention at invocation time is determined by
+    /// the registered signature string. A signature mismatch would trap
+    /// or fault, which is fine — this path is expected to be
+    /// unreachable until the real trampoline lands.
+    #[cfg(feature = "wamr")]
+    pub(crate) extern "C" fn unimpl_trampoline() {
+        panic!(
+            "host-wamr: registered native symbol invoked, but host \
+             callback dispatch is not yet wired (CallbackId → closure \
+             registry is a follow-up landing)"
+        );
+    }
+
+    pub(crate) fn register(
+        module_name: &str,
+        function_name: &str,
+        signature: NativeSignature,
+        callback: CallbackId,
+    ) -> Result<(), WamrError> {
+        // Guard against interior NULs BEFORE touching global state.
+        let module_cs = CString::new(module_name).map_err(|_| WamrError {
+            message: format!(
+                "native_symbol_register: module name {module_name:?} contains interior NUL"
+            ),
+            code: None,
+        })?;
+        let name_cs = CString::new(function_name).map_err(|_| WamrError {
+            message: format!(
+                "native_symbol_register: function name {function_name:?} contains interior NUL"
+            ),
+            code: None,
+        })?;
+        let sig_cs = signature_string(&signature);
+
+        let mut guard = DEFERRED.lock().expect("deferred natives mutex poisoned");
+        if guard.drained {
+            return Err(WamrError {
+                message: format!(
+                    "native_symbol_register({module_name:?}/{function_name:?}): \
+                     registration must precede module load; WAMR requires all \
+                     native symbols to be present at instantiation time"
+                ),
+                code: None,
+            });
+        }
+
+        #[cfg(feature = "wamr")]
+        let syms = {
+            let sym = wamr_sys::NativeSymbol {
+                symbol: name_cs.as_ptr(),
+                func_ptr: unimpl_trampoline as *mut _,
+                signature: sig_cs.as_ptr(),
+                // WAMR preserves this pointer and exposes it via
+                // `wasm_runtime_get_function_attachment(exec_env)` inside
+                // the native call — the real trampoline reads it back to
+                // pick a CallbackId → host closure.
+                attachment: callback as usize as *mut _,
+            };
+            vec![sym]
+        };
+
+        guard.pending.push(PendingReg {
+            module_name: module_cs,
+            _names: vec![name_cs],
+            _sigs: vec![sig_cs],
+            #[cfg(feature = "wamr")]
+            syms,
+        });
+        // Silence "unused" on skeleton builds where `callback` isn't
+        // consumed into a NativeSymbol.
+        let _ = callback;
+        Ok(())
+    }
+
+    /// Drain pending registrations into WAMR. Idempotent — a second call
+    /// is a no-op. Called from `module_from_bytes` and `instance_new`.
+    pub(crate) fn drain_into_wamr() {
+        let mut guard = DEFERRED.lock().expect("deferred natives mutex poisoned");
+        if guard.drained {
+            return;
+        }
+        let pending = std::mem::take(&mut guard.pending);
+        guard.drained = true;
+        // Drop the mutex BEFORE calling into WAMR — the FFI may (in
+        // principle) reenter host code that touches DEFERRED.
+        drop(guard);
+
+        for reg in pending {
+            // Box::leak: WAMR retains raw pointers into `reg.syms` and
+            // the CString buffers. Nothing may move or free them. The
+            // process-global runtime never gets torn down, so leaking
+            // is the right lifetime.
+            let leaked: &'static mut PendingReg = Box::leak(Box::new(reg));
+            #[cfg(feature = "wamr")]
+            {
+                let ok = unsafe {
+                    wamr_sys::wasm_runtime_register_natives(
+                        leaked.module_name.as_ptr(),
+                        leaked.syms.as_mut_ptr(),
+                        leaked.syms.len() as u32,
+                    )
+                };
+                if !ok {
+                    // Log to stderr — we can't propagate an error out of
+                    // module load, and the guest's subsequent
+                    // import-link failure will surface a proper
+                    // module-load error to the caller.
+                    eprintln!(
+                        "host-wamr: wasm_runtime_register_natives failed for module {:?}",
+                        leaked.module_name
+                    );
+                }
+            }
+            #[cfg(not(feature = "wamr"))]
+            {
+                // No FFI to call. Retaining `leaked` is fine — the
+                // pointers into its CStrings are still valid, they
+                // just aren't handed to anything.
+                let _ = leaked;
+            }
+        }
+    }
+
+    /// Test-only introspection helpers — not part of the public API.
+    #[cfg(test)]
+    pub(crate) fn reset_for_tests() {
+        let mut guard = DEFERRED.lock().expect("deferred natives mutex poisoned");
+        // NOTE: does not reclaim leaked pointers from previous drains —
+        // it only clears the pending vec and lowers the drained flag so
+        // a subsequent register/drain cycle can be exercised.
+        guard.pending.clear();
+        guard.drained = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pending_len() -> usize {
+        DEFERRED
+            .lock()
+            .expect("deferred natives mutex poisoned")
+            .pending
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_drained() -> bool {
+        DEFERRED
+            .lock()
+            .expect("deferred natives mutex poisoned")
+            .drained
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -690,14 +1034,20 @@ impl host::wamr::module::HostModule for HostState {
         Ok(self.table.push(module).expect("module table push"))
     }
 
-    fn export_names(&mut self, _self_: Resource<WamrModule>) -> Vec<String> {
-        // Wired to the same todo!() as the free-function form. Not
-        // needed by the current adapter hot path.
-        Vec::new()
+    fn export_names(&mut self, self_: Resource<WamrModule>) -> Vec<String> {
+        // Real FFI walk lives in the `module_export_names` free
+        // function; this wrapper just resolves the resource handle.
+        match self.table.get(&self_) {
+            Ok(m) => module_export_names(m),
+            Err(_) => Vec::new(),
+        }
     }
 
-    fn import_names(&mut self, _self_: Resource<WamrModule>) -> Vec<String> {
-        Vec::new()
+    fn import_names(&mut self, self_: Resource<WamrModule>) -> Vec<String> {
+        match self.table.get(&self_) {
+            Ok(m) => module_import_names(m),
+            Err(_) => Vec::new(),
+        }
     }
 
     fn set_wasi_ctx(
@@ -825,23 +1175,36 @@ impl host::wamr::instance::HostFunction for HostState {
 impl host::wamr::native_symbols::Host for HostState {
     fn register(
         &mut self,
-        _runtime: Resource<WamrRuntime>,
-        _module_name: String,
-        _function_name: String,
-        _signature: host::wamr::native_symbols::Signature,
-        _callback: host::wamr::native_symbols::CallbackId,
+        runtime: Resource<WamrRuntime>,
+        module_name: String,
+        function_name: String,
+        signature: host::wamr::native_symbols::Signature,
+        callback: host::wamr::native_symbols::CallbackId,
     ) -> Result<(), host::wamr::types::Error> {
-        // Post-build native-symbol registration isn't supported by
-        // wamr-rust-sdk. See the `native_symbol_register` free
-        // function's docstring. Reports the gap to the caller
-        // rather than panicking.
-        Err(host::wamr::types::Error {
-            message: "native_symbols.register: WAMR requires build-time \
-                      registration; deferred-registration store is a \
-                      follow-up in host-wamr"
-                .into(),
-            code: None,
-        })
+        // Route through the free function — it stages into the
+        // deferred store; the drain happens at module_from_bytes /
+        // instance_new. Registrations after the first drain return
+        // Err with a specific "must precede module load" message.
+        let rt = self.table.get(&runtime).map_err(err)?;
+        let sig = NativeSignature {
+            params: signature.params.into_iter().map(map_valtype).collect(),
+            results: signature.results.into_iter().map(map_valtype).collect(),
+        };
+        native_symbol_register(rt, &module_name, &function_name, sig, callback)
+            .map_err(portable_err)
+    }
+}
+
+/// Map the bindgen'd `native_symbols::ValType` enum into our portable
+/// `ValType`. Kept out of the impl body so the enum layout stays local
+/// to the mapping code.
+fn map_valtype(v: host::wamr::native_symbols::ValType) -> ValType {
+    use host::wamr::native_symbols::ValType as B;
+    match v {
+        B::I32 => ValType::I32,
+        B::I64 => ValType::I64,
+        B::F32 => ValType::F32,
+        B::F64 => ValType::F64,
     }
 }
 
@@ -1350,5 +1713,122 @@ impl WsHostConnection for HostState {
         rep: Resource<WasmosWebsocketConnection>,
     ) -> wasmtime::Result<()> {
         self.table.delete(rep).map(|_| ()).map_err(wt)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unit tests — deferred native-symbol registration state machine.
+//
+// The store is process-global, so every test in this module locks a
+// shared local Mutex to serialize itself against sibling tests (cargo
+// runs test functions in parallel by default). The tests call
+// `deferred_natives::reset_for_tests` at their top to defensively clear
+// state that a previous test may have left behind.
+//
+// These tests are PURE RUST — they work in skeleton mode (default
+// features, no WAMR link) and under `--features wamr` alike. In WAMR
+// mode the drain additionally calls `wasm_runtime_register_natives`
+// through the FFI; the assertions here don't reach into WAMR (that
+// would need a live runtime), only into the state machine.
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod deferred_natives_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    // Serializes tests against the process-global DEFERRED store.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn a_sig() -> NativeSignature {
+        NativeSignature {
+            params: vec![ValType::I32, ValType::I64],
+            results: vec![ValType::I32],
+        }
+    }
+
+    #[test]
+    fn register_before_drain_stages_into_pending() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        deferred_natives::reset_for_tests();
+
+        assert_eq!(deferred_natives::pending_len(), 0);
+        assert!(!deferred_natives::is_drained());
+
+        deferred_natives::register("env", "foo", a_sig(), 42)
+            .expect("register before drain must succeed");
+        deferred_natives::register("env", "bar", a_sig(), 43)
+            .expect("register before drain must succeed");
+
+        assert_eq!(deferred_natives::pending_len(), 2);
+        assert!(!deferred_natives::is_drained());
+    }
+
+    #[test]
+    fn drain_flips_flag_and_clears_pending() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        deferred_natives::reset_for_tests();
+
+        deferred_natives::register("env", "foo", a_sig(), 1).expect("register");
+        assert_eq!(deferred_natives::pending_len(), 1);
+
+        deferred_natives::drain_into_wamr();
+
+        assert!(deferred_natives::is_drained());
+        assert_eq!(deferred_natives::pending_len(), 0);
+    }
+
+    #[test]
+    fn register_after_drain_returns_err_with_specific_message() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        deferred_natives::reset_for_tests();
+
+        deferred_natives::drain_into_wamr();
+        assert!(deferred_natives::is_drained());
+
+        let err = deferred_natives::register("env", "foo", a_sig(), 1)
+            .expect_err("register after drain must return Err");
+        assert!(
+            err.message.contains("must precede module load"),
+            "expected 'must precede module load' in error, got: {}",
+            err.message,
+        );
+    }
+
+    #[test]
+    fn drain_is_idempotent() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        deferred_natives::reset_for_tests();
+
+        deferred_natives::drain_into_wamr();
+        deferred_natives::drain_into_wamr(); // must not panic
+        assert!(deferred_natives::is_drained());
+    }
+
+    #[test]
+    fn interior_nul_in_module_name_errors_without_touching_state() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        deferred_natives::reset_for_tests();
+
+        let err = deferred_natives::register("env\0bad", "foo", a_sig(), 1)
+            .expect_err("interior NUL in module name must fail");
+        assert!(
+            err.message.contains("interior NUL"),
+            "expected 'interior NUL' in error, got: {}",
+            err.message,
+        );
+        // Bad-input rejection must not consume a pending slot.
+        assert_eq!(deferred_natives::pending_len(), 0);
+    }
+
+    #[test]
+    fn interior_nul_in_function_name_errors_without_touching_state() {
+        let _g = TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        deferred_natives::reset_for_tests();
+
+        let err = deferred_natives::register("env", "foo\0bad", a_sig(), 1)
+            .expect_err("interior NUL in function name must fail");
+        assert!(err.message.contains("interior NUL"));
+        assert_eq!(deferred_natives::pending_len(), 0);
     }
 }
