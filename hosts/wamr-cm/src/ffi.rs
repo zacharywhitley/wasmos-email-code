@@ -26,19 +26,129 @@
 //!
 //! ## What's NOT in the v1.0.0 `wamr-sys` tag
 //!
-//! - `wasm_runtime_get_memory` / `_get_default_memory`
-//! - `wasm_runtime_get_export_{table,global}_inst`
-//! - `wasm_runtime_enlarge_memory` / `_get_current_memory_size`
+//! The pinned `wamr-rust-sdk = { tag = "v1.0.0" }` bundles the WAMR
+//! source tree at commit `d8e1219…` (July 2024), whose `wasm_export.h`
+//! predates the memory-instance / table-instance / global-instance
+//! embedder-side accessors. The list below matches the ADR-013
+//! Blocker-1 symbol table one-for-one and is grep-able from
+//! [`upstream_status`]:
+//!
+//! - `wasm_runtime_get_memory` / `_get_default_memory` — added
+//!   post-v1.0.0 upstream (`bytecodealliance/wasm-micro-runtime` HEAD).
+//! - `wasm_memory_get_cur_page_count`, `wasm_memory_get_max_page_count`,
+//!   `wasm_memory_get_bytes_per_page`, `wasm_memory_get_base_address`,
+//!   `wasm_memory_enlarge` — added post-v1.0.0 upstream.
+//! - `wasm_runtime_get_export_table_inst`, `wasm_runtime_get_export_global_inst`
+//!   — added post-v1.0.0 upstream.
+//! - `wasm_runtime_enlarge_memory` (shortcut) — added post-v1.0.0 upstream.
+//! - `wasm_table_get_func_inst` — added post-v1.0.0 upstream.
 //! - `wasm_memory_inst_t`, `wasm_table_inst_t`, `wasm_global_inst_t`
-//! - The detailed-type union arms on `wasm_import_type` / `wasm_export_type`
+//!   type definitions — declared post-v1.0.0 upstream.
+//! - The detailed-type union arms on `wasm_import_type` /
+//!   `wasm_export_type` — not present at any upstream version yet.
+//!
+//! Genuine WAMR-embedder-API gaps (missing at every upstream version,
+//! not merely v1.0.0):
+//!
+//! - `wasm_table_set` / `wasm_table_grow` — the wasm-c-api variants
+//!   log "not supported by host"; `wasm_export.h` has no equivalent.
+//! - `wasm_global_set` — no dedicated setter; embedders are expected
+//!   to write through `wasm_global_inst_t.global_data` directly.
 //!
 //! For every op whose C symbol is genuinely absent (not merely missing
 //! a Rust binding), the wrapper returns [`FfiError::WamrCall`] naming
 //! the specific symbol. Callers surface that as
 //! `Error::UnsupportedFeature` at the WIT boundary. See ADR-013
-//! Blocker 1 and the crate `README.md` follow-up table.
+//! Blocker 1, [`upstream_status`], and the crate `README.md` follow-up
+//! table.
 
 #![allow(clippy::missing_errors_doc)] // errors are uniform + module-level.
+
+// ---------------------------------------------------------------------------
+// mod upstream_status — single source of truth for Blocker-1 symbol gaps
+// ---------------------------------------------------------------------------
+
+/// Human-readable status of each upstream WAMR C symbol the
+/// [`crate::WamrEngine`] would need to fill in the [`HostEngine`]
+/// methods that currently return `UnsupportedFeature`.
+///
+/// Kept as `pub const &'static str` so the surrounding lib.rs
+/// diagnostics can reference each entry by name (grep-able) and unit
+/// tests can lock the wording without re-parsing free text.
+///
+/// The **legend** in each entry is:
+/// - `SDK-GAP`: the C symbol exists upstream but the pinned
+///   `wamr-sys = { tag = "v1.0.0" }` snapshot predates it — a version
+///   bump (via a `[patch]` on the workspace root `Cargo.toml`) unblocks it.
+/// - `SDK-ACCESSOR-GAP`: the C symbol IS in v1.0.0, but the SDK's
+///   Rust wrapper doesn't expose the raw pointer we need to reach it.
+/// - `WAMR-GAP`: the WAMR embedder API (`wasm_export.h`) does not
+///   expose this operation at any upstream version. Needs an upstream
+///   contribution to `bytecodealliance/wasm-micro-runtime` first.
+///
+/// [`HostEngine`]: wasmcm_host_api::HostEngine
+pub mod upstream_status {
+    /// `HostEngine::instance_export_table`.
+    pub const INSTANCE_EXPORT_TABLE: &str = "SDK-GAP: \
+        wasm_runtime_get_export_table_inst(inst, name, *wasm_table_inst_t) -> bool. \
+        Added upstream post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+
+    /// `HostEngine::instance_export_global`.
+    pub const INSTANCE_EXPORT_GLOBAL: &str = "SDK-GAP: \
+        wasm_runtime_get_export_global_inst(inst, name, *wasm_global_inst_t) -> bool. \
+        Added upstream post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+
+    /// `HostEngine::memory_grow`.
+    pub const MEMORY_GROW: &str = "SDK-GAP: \
+        wasm_runtime_enlarge_memory(inst, u64_delta) -> bool  OR  \
+        wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t \
+        then wasm_memory_enlarge(memory, u64_delta) -> bool. Both surfaces added \
+        upstream post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+
+    /// `HostEngine::memory_size_pages`.
+    pub const MEMORY_SIZE_PAGES: &str = "SDK-GAP: \
+        wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t \
+        then wasm_memory_get_cur_page_count(memory) -> u64. Added upstream \
+        post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+
+    /// `HostEngine::table_grow`.
+    pub const TABLE_GROW: &str = "WAMR-GAP: no host-visible table-grow in \
+        wasm_export.h at any upstream version. wasm_c_api::wasm_table_grow \
+        exists but logs \"not supported by host\" and returns false. Upstream \
+        contribution required: file bytecodealliance/wasm-micro-runtime asking \
+        for wasm_runtime_grow_table_inst.";
+
+    /// `HostEngine::table_get`.
+    pub const TABLE_GET: &str = "SDK-GAP (partial): \
+        wasm_table_get_func_inst(inst, *wasm_table_inst_t, idx) -> \
+        wasm_function_inst_t. Added upstream post-v1.0.0, but returns funcref \
+        only — non-funcref elements have no host-side accessor at any WAMR \
+        version. Stage 1: bump wamr-sys pin. Stage 2: file upstream for a \
+        generalized wasm_runtime_get_table_elem.";
+
+    /// `HostEngine::table_set`.
+    pub const TABLE_SET: &str = "WAMR-GAP: no host-visible table-set in \
+        wasm_export.h at any upstream version. wasm_c_api::wasm_table_set \
+        exists but logs \"not supported by host\". The public wasm_table_inst_t \
+        struct (elem_kind, cur_size, max_size, void* elems) intentionally hides \
+        elems layout. Upstream contribution required.";
+
+    /// `HostEngine::global_set`.
+    pub const GLOBAL_SET: &str = "SDK-GAP + direct-struct-write: \
+        wasm_runtime_get_export_global_inst first (added upstream post-v1.0.0), \
+        then write to wasm_global_inst_t.global_data (public struct field \
+        in later WAMR). WAMR does not ship a dedicated wasm_global_set at any \
+        version; embedders are expected to mutate global_data directly.";
+
+    /// `HostEngine::func_type_of`.
+    pub const FUNC_TYPE_OF: &str = "SDK-ACCESSOR-GAP: \
+        wasm_func_get_param_count / _result_count / _param_types / _result_types \
+        ARE present in v1.0.0 wamr-sys (see ffi::reflection::function_type), \
+        but wamr_rust_sdk::function::Function stores wasm_function_inst_t in a \
+        private field with no accessor. Fix: add Function::get_inner_function() \
+        upstream (mirroring Instance::get_inner_instance), or apply a workspace \
+        [patch] against a fork that ships it.";
+}
 
 /// Errors returned by the FFI helpers.
 #[derive(Debug, thiserror::Error)]
@@ -143,14 +253,15 @@ pub fn memory_write(
 
 /// Return the current linear-memory size in wasm pages (64 KiB each).
 ///
-/// The v1.0.0 `wamr-sys` tag does not export
-/// `wasm_runtime_get_current_memory_size` — see ADR-013 Blocker 1.
+/// The v1.0.0 `wamr-sys` tag does not export the memory-instance surface
+/// (`wasm_runtime_get_default_memory` + `wasm_memory_get_cur_page_count`)
+/// — see [`upstream_status::MEMORY_SIZE_PAGES`] and ADR-013 Blocker 1.
 #[cfg(feature = "wamr")]
 #[allow(unused_variables)]
 pub fn memory_size_pages(instance_ptr: wamr_sys::wasm_module_inst_t) -> Result<u64, FfiError> {
     Err(FfiError::WamrCall {
-        call: "wasm_runtime_get_current_memory_size",
-        detail: "not present in wamr-sys v1.0.0 — upstream follow-up (ADR-013 Blocker 1)".into(),
+        call: "wasm_memory_get_cur_page_count (via wasm_runtime_get_default_memory)",
+        detail: upstream_status::MEMORY_SIZE_PAGES.into(),
     })
 }
 
@@ -165,7 +276,8 @@ pub fn memory_size_pages(_instance_ptr: *mut core::ffi::c_void) -> Result<u64, F
 /// previous size in pages, or an error if the grow failed.
 ///
 /// The v1.0.0 `wamr-sys` tag does not export `wasm_runtime_enlarge_memory`
-/// — see ADR-013 Blocker 1.
+/// nor the `wasm_memory_enlarge` path — see
+/// [`upstream_status::MEMORY_GROW`] and ADR-013 Blocker 1.
 #[cfg(feature = "wamr")]
 #[allow(unused_variables)]
 pub fn memory_grow(
@@ -174,7 +286,7 @@ pub fn memory_grow(
 ) -> Result<u64, FfiError> {
     Err(FfiError::WamrCall {
         call: "wasm_runtime_enlarge_memory",
-        detail: "not present in wamr-sys v1.0.0 — upstream follow-up (ADR-013 Blocker 1)".into(),
+        detail: upstream_status::MEMORY_GROW.into(),
     })
 }
 
@@ -615,6 +727,9 @@ pub mod table {
 
     /// Look up a table export by name — returns the raw
     /// `wasm_table_inst_t` if the export exists.
+    ///
+    /// See [`super::upstream_status::INSTANCE_EXPORT_TABLE`] for the
+    /// specific gap.
     #[cfg(feature = "wamr")]
     #[allow(unused_variables)]
     pub fn find_export(
@@ -623,7 +738,7 @@ pub mod table {
     ) -> Result<Option<*mut core::ffi::c_void>, FfiError> {
         Err(FfiError::WamrCall {
             call: "wasm_runtime_get_export_table_inst",
-            detail: "not present in wamr-sys v1.0.0 — upstream follow-up".into(),
+            detail: super::upstream_status::INSTANCE_EXPORT_TABLE.into(),
         })
     }
 
@@ -638,15 +753,20 @@ pub mod table {
     }
 
     /// Read a table entry — returns the raw slot bytes.
+    ///
+    /// See [`super::upstream_status::TABLE_GET`] for the specific gap.
     #[allow(unused_variables)]
     pub fn get(table_ptr: *mut core::ffi::c_void, index: u32) -> Result<u64, FfiError> {
         Err(FfiError::WamrCall {
             call: "wasm_table_get_func_inst",
-            detail: "not present in wamr-sys v1.0.0 — upstream follow-up".into(),
+            detail: super::upstream_status::TABLE_GET.into(),
         })
     }
 
     /// Set a table entry from raw slot bytes.
+    ///
+    /// See [`super::upstream_status::TABLE_SET`] — this is a WAMR
+    /// embedder-API limitation, not merely a v1.0.0 gap.
     #[allow(unused_variables)]
     pub fn set(
         table_ptr: *mut core::ffi::c_void,
@@ -654,12 +774,15 @@ pub mod table {
         value: u64,
     ) -> Result<(), FfiError> {
         Err(FfiError::WamrCall {
-            call: "wasm_table_set (no v1.0.0 surface)",
-            detail: "table mutation not exposed by wamr-sys v1.0.0".into(),
+            call: "wasm_table_set",
+            detail: super::upstream_status::TABLE_SET.into(),
         })
     }
 
     /// Grow a table by `delta` slots initialized to `init`.
+    ///
+    /// See [`super::upstream_status::TABLE_GROW`] — this is a WAMR
+    /// embedder-API limitation, not merely a v1.0.0 gap.
     #[allow(unused_variables)]
     pub fn grow(
         table_ptr: *mut core::ffi::c_void,
@@ -667,8 +790,8 @@ pub mod table {
         init: u64,
     ) -> Result<u32, FfiError> {
         Err(FfiError::WamrCall {
-            call: "wasm_table_grow (no v1.0.0 surface)",
-            detail: "table growth not exposed by wamr-sys v1.0.0".into(),
+            call: "wasm_table_grow",
+            detail: super::upstream_status::TABLE_GROW.into(),
         })
     }
 
@@ -735,6 +858,9 @@ pub mod global {
     use super::FfiError;
 
     /// Look up a global export by name.
+    ///
+    /// See [`super::upstream_status::INSTANCE_EXPORT_GLOBAL`] for the
+    /// specific gap.
     #[cfg(feature = "wamr")]
     #[allow(unused_variables)]
     pub fn find_export(
@@ -743,7 +869,7 @@ pub mod global {
     ) -> Result<Option<*mut core::ffi::c_void>, FfiError> {
         Err(FfiError::WamrCall {
             call: "wasm_runtime_get_export_global_inst",
-            detail: "not present in wamr-sys v1.0.0 — upstream follow-up".into(),
+            detail: super::upstream_status::INSTANCE_EXPORT_GLOBAL.into(),
         })
     }
 
@@ -767,11 +893,16 @@ pub mod global {
     }
 
     /// Store a new value into a mutable global.
+    ///
+    /// See [`super::upstream_status::GLOBAL_SET`]. WAMR ships no
+    /// dedicated `wasm_global_set` — after `wasm_runtime_get_export_global_inst`
+    /// bumps in via a wamr-sys version bump, the intended embedder path
+    /// is a direct write to `wasm_global_inst_t.global_data`.
     #[allow(unused_variables)]
     pub fn set(global_ptr: *mut core::ffi::c_void, value: u64) -> Result<(), FfiError> {
         Err(FfiError::WamrCall {
-            call: "wasm_global_set (no v1.0.0 surface)",
-            detail: "global mutation not exposed by wamr-sys v1.0.0".into(),
+            call: "wasm_global_inst_t.global_data (direct write)",
+            detail: super::upstream_status::GLOBAL_SET.into(),
         })
     }
 
@@ -948,8 +1079,17 @@ mod tests_default_build {
             }
             other => panic!("expected WamrCall, got {other:?}"),
         }
-        assert!(table::set(ptr, 0, 0).is_err());
-        assert!(table::grow(ptr, 1, 0).is_err());
+        // Post-Blocker-1 refactor: table::set / table::grow name the WAMR
+        // *embedder-API* limitation (no per-op v1.0.0 caveat), so their
+        // `call` fields are the raw C symbol names.
+        match table::set(ptr, 0, 0).unwrap_err() {
+            FfiError::WamrCall { call, .. } => assert_eq!(call, "wasm_table_set"),
+            other => panic!("expected WamrCall, got {other:?}"),
+        }
+        match table::grow(ptr, 1, 0).unwrap_err() {
+            FfiError::WamrCall { call, .. } => assert_eq!(call, "wasm_table_grow"),
+            other => panic!("expected WamrCall, got {other:?}"),
+        }
         assert!(table::size(ptr).is_err());
         assert!(table::type_of(ptr).is_err());
         assert!(table::copy(ptr, 0, ptr, 0, 0).is_err());
@@ -960,8 +1100,59 @@ mod tests_default_build {
     fn global_family_names_the_missing_symbol() {
         let ptr: *mut core::ffi::c_void = core::ptr::null_mut();
         assert!(global::get(ptr).is_err());
-        assert!(global::set(ptr, 0).is_err());
+        // global::set now points at the direct-struct-write path.
+        match global::set(ptr, 0).unwrap_err() {
+            FfiError::WamrCall { call, .. } => {
+                assert_eq!(call, "wasm_global_inst_t.global_data (direct write)");
+            }
+            other => panic!("expected WamrCall, got {other:?}"),
+        }
         assert!(global::type_of(ptr).is_err());
+    }
+
+    #[test]
+    fn upstream_status_entries_are_populated_and_tagged() {
+        // Every entry MUST start with one of the three legend tags so
+        // callers can grep-classify without parsing free text.
+        let all: &[(&str, &str)] = &[
+            ("INSTANCE_EXPORT_TABLE", upstream_status::INSTANCE_EXPORT_TABLE),
+            ("INSTANCE_EXPORT_GLOBAL", upstream_status::INSTANCE_EXPORT_GLOBAL),
+            ("MEMORY_GROW", upstream_status::MEMORY_GROW),
+            ("MEMORY_SIZE_PAGES", upstream_status::MEMORY_SIZE_PAGES),
+            ("TABLE_GROW", upstream_status::TABLE_GROW),
+            ("TABLE_GET", upstream_status::TABLE_GET),
+            ("TABLE_SET", upstream_status::TABLE_SET),
+            ("GLOBAL_SET", upstream_status::GLOBAL_SET),
+            ("FUNC_TYPE_OF", upstream_status::FUNC_TYPE_OF),
+        ];
+        for (name, msg) in all {
+            assert!(
+                msg.starts_with("SDK-GAP")
+                    || msg.starts_with("SDK-ACCESSOR-GAP")
+                    || msg.starts_with("SDK-GAP (partial)")
+                    || msg.starts_with("SDK-GAP +")
+                    || msg.starts_with("WAMR-GAP"),
+                "{name} is not tagged with a legend prefix: {msg}"
+            );
+            assert!(!msg.is_empty(), "{name} is empty");
+        }
+    }
+
+    #[test]
+    fn upstream_status_classification_matches_expected_kind() {
+        // Symbols we've verified upstream: mostly SDK-GAP (added
+        // post-v1.0.0), except table_set / table_grow which are genuine
+        // WAMR embedder-API limitations, and func_type_of which is a
+        // Rust-SDK accessor gap on top of a present C surface.
+        assert!(upstream_status::INSTANCE_EXPORT_TABLE.starts_with("SDK-GAP"));
+        assert!(upstream_status::INSTANCE_EXPORT_GLOBAL.starts_with("SDK-GAP"));
+        assert!(upstream_status::MEMORY_GROW.starts_with("SDK-GAP"));
+        assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("SDK-GAP"));
+        assert!(upstream_status::TABLE_GROW.starts_with("WAMR-GAP"));
+        assert!(upstream_status::TABLE_GET.starts_with("SDK-GAP (partial)"));
+        assert!(upstream_status::TABLE_SET.starts_with("WAMR-GAP"));
+        assert!(upstream_status::GLOBAL_SET.starts_with("SDK-GAP +"));
+        assert!(upstream_status::FUNC_TYPE_OF.starts_with("SDK-ACCESSOR-GAP"));
     }
 }
 

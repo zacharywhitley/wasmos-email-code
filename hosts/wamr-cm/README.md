@@ -5,13 +5,14 @@ implementation. Sibling of [`adapters/wasmtime-core`](../../adapters/wasmtime-co
 (wasmtime as a Core-engine) and [`hosts/js-cm`](../js-cm/) (browser /
 Node); scoped by [`ADR-014`](../../docs/decisions/ADR-014-provider-architecture.md).
 
-Status: **MVP scaffold**. The crate compiles with `--no-default-features`
-(the default) on any Rust toolchain — no cmake, no WAMR C sources — and
-returns `Error::UnsupportedFeature` from every op that would need the
-real engine. The `wamr` feature swaps in `wamr-rust-sdk` bodies for the
-ops the SDK can service; the remainder still returns
-`UnsupportedFeature` until the missing SDK surface is filled in per
-Blocker 1 below.
+Status: **MVP scaffold + Blocker-1 audit landed**. The crate compiles
+with `--no-default-features` (the default) on any Rust toolchain — no
+cmake, no WAMR C sources — and returns `Error::UnsupportedFeature` from
+every op that would need the real engine. The `wamr` feature swaps in
+`wamr-rust-sdk` bodies for the ops the SDK can service; the remainder
+still returns `UnsupportedFeature` per Blocker 1 below. Each remaining
+gap is now classified (`SDK-GAP` / `WAMR-GAP` / `SDK-ACCESSOR-GAP`) via
+[`ffi::upstream_status`](src/ffi.rs) with the specific fix path.
 
 ## ADR-014 CoreRuntime shape
 
@@ -62,25 +63,50 @@ today are `Module::from_vec`, `Instance::new_with_args`,
 into the fork). Everything else lands in `src/ffi.rs` as a
 `wasm-sys` `extern "C"` call routed through a minimal safe wrapper.
 
-#### Blocker 1 status (as of the ADR-014 refactor)
+#### Blocker 1 status (as of the ADR-014 refactor + `upstream_status` audit)
 
-Grouped under [`src/ffi.rs`](src/ffi.rs):
+Landed FFI (grouped under [`src/ffi.rs`](src/ffi.rs)):
 
 | module | surface | status |
 |---|---|---|
 | `ffi` (top level) | `memory_read`, `memory_write` | landed — routes through `addr::guest_ptr_to_host_ptr` |
 | `ffi::addr` | `guest_ptr_to_host_ptr`, `host_ptr_to_guest_ptr` | landed — wraps `wasm_runtime_addr_app_to_native` / `_addr_native_to_app` with `_validate_app_addr` / `_validate_native_addr` bounds checks |
-| `ffi::reflection` | `module_imports`, `module_exports` | landed (kind + module/name); the v1.0.0 `wamr-sys` tag does NOT expose the detailed-type union, so type-detail is filled with defaults per `kind_to_external_type` in `lib.rs` |
-| `ffi::reflection` | `function_type` | landed — `wasm_func_get_param_count / _result_count / _param_types / _result_types`. Caller must supply raw `wasm_function_inst_t`; the `wamr-rust-sdk::function::Function` handle does not expose it yet, so `HostEngine::func_type_of` in `lib.rs` still returns empty (upstream accessor needed). |
+| `ffi::reflection` | `module_imports`, `module_exports` | landed (kind + module/name); v1.0.0 `wamr-sys` does not expose the detailed-type union, so type-detail is filled with defaults per `kind_to_external_type` in `lib.rs` |
+| `ffi::reflection` | `function_type` | landed but unreachable from `HostEngine::func_type_of` — the SDK's `Function` does not expose its `wasm_function_inst_t` (`SDK-ACCESSOR-GAP`, see below) |
 | `ffi::native` | `register_native_symbol_pool`, `unregister_native_symbol_pool` | landed — wraps `wasm_runtime_register_natives` / `_unregister_natives` for the [`dispatcher::DispatcherPool`] wire-up |
-| `ffi::table` | `find_export`, `get`, `set`, `grow`, `size`, `type_of`, `copy`, `fill` | stubs returning `FfiError::WamrCall` naming the specific missing v1.0.0 symbol (`wasm_runtime_get_export_table_inst`, `wasm_table_inst_t.cur_size`, …) — no wamr-sys v1.0.0 surface at all |
-| `ffi::global` | `find_export`, `get`, `set`, `type_of` | same status as `ffi::table` — v1.0.0 `wamr-sys` has no `wasm_global_inst_t` surface |
-| `ffi` (top level) | `memory_grow`, `memory_size_pages` | still `UnsupportedFeature` — `wasm_runtime_enlarge_memory` / `_get_current_memory_size` not present in v1.0.0 |
-| `lib.rs` | `instance_export_memory` | returns a handle to the module's default memory (the only case wamr-sys v1.0.0 exposes reliably); multi-memory guests need `wasm_runtime_get_memory` follow-up |
-| `lib.rs` | `instance_export_{table,global}` | still `UnsupportedFeature` — pending the missing wamr-sys accessors above |
 
-Follow-up: every helper landed here gets an upstream
-`wamr-rust-sdk` / `wamr-sys` ticket per ADR-013 Enforcement point 3.
+`HostEngine` methods still returning `UnsupportedFeature` — grouped by
+[`upstream_status`](src/ffi.rs) legend:
+
+| method | upstream C symbol | legend | resolution |
+|---|---|---|---|
+| `instance_export_table` | `wasm_runtime_get_export_table_inst` | `SDK-GAP` | bump `wamr-sys` pin — symbol added post-v1.0.0 upstream |
+| `instance_export_global` | `wasm_runtime_get_export_global_inst` | `SDK-GAP` | bump `wamr-sys` pin — symbol added post-v1.0.0 upstream |
+| `memory_grow` | `wasm_runtime_enlarge_memory` OR `wasm_memory_enlarge` | `SDK-GAP` | bump `wamr-sys` pin — both surfaces added post-v1.0.0 upstream |
+| `memory_size_pages` | `wasm_memory_get_cur_page_count` via `wasm_runtime_get_default_memory` | `SDK-GAP` | bump `wamr-sys` pin — added post-v1.0.0 upstream |
+| `table_get` | `wasm_table_get_func_inst` | `SDK-GAP (partial)` | bump unlocks funcref reads; other element kinds need a NEW upstream symbol |
+| `table_grow` | (none — wasm-c-api variant logs "not supported by host") | `WAMR-GAP` | file upstream WAMR for `wasm_runtime_grow_table_inst` |
+| `table_set` | (none — same story as `table_grow`) | `WAMR-GAP` | file upstream WAMR for `wasm_runtime_set_table_elem` |
+| `global_set` | `wasm_runtime_get_export_global_inst` + direct write to `wasm_global_inst_t.global_data` | `SDK-GAP +` | bump `wamr-sys` pin, then implement direct-struct-write path |
+| `func_type_of` | `wasm_func_get_*` (ALREADY in v1.0.0) + missing `Function::get_inner_function()` in the SDK | `SDK-ACCESSOR-GAP` | patch `wamr-rust-sdk` fork to expose the raw handle, apply via workspace `[patch]` |
+
+`lib.rs` per-method notes:
+
+| method | current behavior |
+|---|---|
+| `instance_export_memory` | returns a handle to the module's default memory (the only case v1.0.0 exposes via `wasm_runtime_addr_app_to_native`); multi-memory guests need `wasm_runtime_get_memory` follow-up |
+| `func_type_of` | returns empty `FuncType` — `SDK-ACCESSOR-GAP`; downstream callers fall back to `ffi::reflection::module_exports` |
+
+**Upstream-issue filing candidates** (operator to file — not filed by this crate):
+
+1. `bytecodealliance/wamr-rust-sdk`: expose `Function::get_inner_function() -> wasm_function_inst_t` (mirrors existing `Instance::get_inner_instance`). Unblocks `func_type_of`.
+2. `bytecodealliance/wasm-micro-runtime`: add host-visible `wasm_runtime_grow_table_inst(inst, wasm_table_inst_t*, delta, init) -> bool`. Unblocks `table_grow`.
+3. `bytecodealliance/wasm-micro-runtime`: add host-visible `wasm_runtime_set_table_elem(inst, wasm_table_inst_t*, idx, void*) -> bool` (with a companion `_get_table_elem` for non-funcref kinds). Unblocks `table_get` (fully) and `table_set`.
+4. `bytecodealliance/wamr-rust-sdk`: cut a new tag (`v1.2.x`?) that vendors a wasm-micro-runtime rev including the memory-inst / table-inst / global-inst embedder surface. Unblocks `instance_export_{table,global}`, `memory_grow`, `memory_size_pages`, and `global_set` all at once.
+
+Follow-up: `[`upstream_status`](src/ffi.rs)`'s legend-tagged constants
+double as machine-readable inputs for the wamr-sys version-bump
+follow-up landing.
 
 ### Blocker 2 — WAMR's global-native-registration import model
 
@@ -101,12 +127,55 @@ composition we've measured. 256 gives 2.5× headroom without the
 noise of dynamically resizing (WAMR has no unregister API before
 2.0; we don't want to depend on it).
 
-Follow-up work: `WamrEngine::create_host_func` /
-`create_host_func_ext` / `create_host_func_async` currently return
-`UnsupportedFeature`. Wiring them to reserve a pool slot, register the
-`wasmcm_dispatcher_N` native symbol against a stable `extern "C"`
-trampoline that looks up the closure from a `RwLock`-guarded table,
-and mint a fresh `FuncHandle` is the next landing on this crate.
+#### Blocker 2 status — create-side wired
+
+`WamrEngine::create_host_func` / `create_host_func_ext` /
+`create_host_func_async` now reserve a pool slot via
+`DispatcherPool::reserve`, install the closure in a matching
+`CallbackTable` slot, insert a `WamrFunctionRef::Callback { slot }`
+into the funcs handle table, and return a live `FuncHandle`. Invoking
+that handle via `HostEngine::call` dispatches back through the stored
+closure (Narrow gets `args`; Ext / Async additionally receive the
+engine as `&dyn HostEngine`). `release_func` reclaims the pool slot
+and the callback-table entry alongside the funcs handle. Pool
+exhaustion surfaces the ceiling in an `Error::UnsupportedFeature`
+diagnostic that points back at `dispatcher.rs`, matching
+`ReserveError::PoolExhausted`.
+
+Test coverage in [`tests/smoke.rs`](tests/smoke.rs):
+
+- `create_host_func_synthesizes_callable_handle` — narrow round trip
+  through `call`.
+- `create_host_func_ext_receives_engine_borrow` — widened surface
+  reaches the engine via `&dyn HostEngine`.
+- `create_host_func_async_dispatches_synchronously` — async arm
+  passes through the same dispatch path.
+- `create_host_func_pool_exhaustion_surfaces_ceiling` — 257th
+  registration surfaces the pool ceiling.
+- `release_func_reclaims_callback_pool_slot` — releasing a live
+  handle frees its slot for reuse.
+
+#### Follow-up work — WAMR-side trampoline
+
+Still to land: the process-global `wasm_runtime_register_natives`
+call for all 256 `wasmcm_dispatcher_N` symbols and the shared
+`extern "C"` trampoline that looks up its slot id via
+`wasm_runtime_get_function_attachment(exec_env)` (attachment is
+`slot as *mut c_void`) and dispatches through the callback table.
+The scaffolding is in place — [`ffi::native::register_native_symbol_pool`](src/ffi.rs)
+wraps the C call, `WamrEngine::init_callback_pool` is the canonical
+single call-site, and `instantiate` still rejects `ExternBinding::Func`
+/ `ExternBinding::CoreFunc` imports at the top of the function so
+callers cannot yet reach the un-wired trampoline path from a real
+guest instantiation. Wiring the two ends together is the next landing.
+
+Async caveat: WAMR v1.0.0 has no fiber / stack-switching support, so
+Async callbacks MUST behave synchronously today (they are stored under
+a distinct `CallbackEntry` arm for introspection but dispatch through
+the same trampoline body as Ext). A future landing that wants true
+async completion under WAMR will need to either require the callback
+to block internally, or restructure the canon-lower path to yield
+outside the WAMR call.
 
 ## Crate layout
 
