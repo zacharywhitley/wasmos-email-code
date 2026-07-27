@@ -1,0 +1,168 @@
+//! `wasmcm-runtime-api` — the `ComponentRuntime` provider boundary.
+//!
+//! Per [ADR-014](../../../docs/decisions/ADR-014-provider-architecture.md).
+//!
+//! # Position in the stack
+//!
+//! ```text
+//!                    consumer (adapter-wasm-cm, application code)
+//!                                      |
+//!                    trait ComponentRuntime  ← this crate
+//!                                      |
+//!                +---------------------+---------------------+
+//!                |                                           |
+//!                v                                           v
+//!         Native providers                            Portable providers
+//!         (hosts/rust-cm, …)                          (wasmcm-runtime + HostEngine)
+//!                |                                           |
+//!                v                                           v
+//!         wasmtime::component::*                       trait HostEngine
+//!                                                       (wasmcm-host-api)
+//! ```
+//!
+//! # Boundary rules
+//!
+//! 1. **No Core-Wasm primitives.** `ComponentRuntime` speaks only
+//!    Component Model concepts. Core operations (module compile,
+//!    memory read/write, `define_host_func`, …) belong on
+//!    [`wasmcm-host-api`](../../wasmcm-host-api)'s `HostEngine` trait
+//!    and are visible ONLY to portable providers.
+//! 2. **No engine-specific types.** All handles are opaque
+//!    associated types on the trait. Consumers never see
+//!    `wasmtime::Component`, `wamr_sys::wasm_module_inst_t`, etc.
+//! 3. **Provider observability.** Every impl carries a
+//!    [`PROVIDER_ID`][ProviderInfo::name] constant and returns a
+//!    [`ProviderInfo`] from [`ComponentRuntime::describe`]. The
+//!    provider-selection layer (ADR-014 §9) and WasmOS introspection
+//!    (ADR-014 §10) consume this uniformly.
+//! 4. **Peer of `wasmcm-host-api`, never merged.** The two traits
+//!    describe orthogonal contracts (consumer-facing vs.
+//!    portable-impl-facing). Merging them would collapse the
+//!    provider taxonomy this ADR exists to enforce.
+//!
+//! # Phase-1 status
+//!
+//! This crate ships the trait skeleton and provider descriptor
+//! only. `Runtime<E: HostEngine>` (portable) and `hosts/rust-cm`
+//! (native) implement the trait in Phase 2 without behavior change.
+//! No callers migrate in Phase 1.
+
+#![no_std]
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+pub mod value;
+
+pub use value::{ComponentValue, ImportBag};
+
+/// The consumer-facing Component Model provider trait.
+///
+/// See [`crate`] docs for the boundary rules. Every WasmCM
+/// deployment picks one implementation of this trait via the
+/// provider-selection layer (ADR-014 §9).
+///
+/// The associated types are opaque — consumers never inspect them.
+/// Native providers back them with engine handles
+/// (`wasmtime::component::Component`, etc.); portable providers back
+/// them with WasmCM-internal handles.
+///
+/// **Phase-1 note.** The full method set will grow in Phase 2 to
+/// cover resources, canonical-ABI wire ops, and lifecycle hooks.
+/// The skeleton here is deliberately narrow — enough to lock the
+/// trait shape, not enough to migrate callers. See
+/// [`docs/component-runtime-interface.md`](../../../docs/component-runtime-interface.md)
+/// for the WIT peer and full-surface reference.
+pub trait ComponentRuntime {
+    /// Opaque handle for a compiled component.
+    type ComponentHandle;
+
+    /// Opaque handle for an instantiated component.
+    type InstanceHandle;
+
+    /// Opaque handle for an export function.
+    type FuncHandle;
+
+    /// Provider-specific error type. Consumers get a `Display`
+    /// message; internals may downcast in provider-aware code.
+    type Error: core::fmt::Display;
+
+    /// Return the provider descriptor for introspection.
+    ///
+    /// MUST be cheap and side-effect-free — introspection layers
+    /// may call it once per instance or per invocation.
+    fn describe(&self) -> ProviderInfo;
+
+    /// Compile a component-encoded blob.
+    fn compile(&self, bytes: &[u8]) -> Result<Self::ComponentHandle, Self::Error>;
+
+    /// Instantiate a compiled component with a bag of satisfying
+    /// imports.
+    fn instantiate(
+        &mut self,
+        component: &Self::ComponentHandle,
+        imports: &ImportBag,
+    ) -> Result<Self::InstanceHandle, Self::Error>;
+
+    /// Look up an exported function by WIT-level name.
+    fn get_export(
+        &self,
+        instance: &Self::InstanceHandle,
+        name: &str,
+    ) -> Result<Self::FuncHandle, Self::Error>;
+
+    /// Invoke an exported function with component-level values.
+    fn call(
+        &mut self,
+        f: &Self::FuncHandle,
+        args: &[ComponentValue],
+    ) -> Result<Vec<ComponentValue>, Self::Error>;
+}
+
+/// Descriptor for one `ComponentRuntime` implementation.
+///
+/// Consumed by:
+///
+/// - the provider-selection layer to match a `native | portable |
+///   auto` request against available impls (ADR-014 §9);
+/// - the WasmOS service graph to report the resolved provider
+///   (ADR-014 §10);
+/// - differential tests to route the same fixture through multiple
+///   backends and label divergences (ADR-014 §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderInfo {
+    /// Stable identifier for the provider, e.g. `"wasmtime-native"`
+    /// or `"wasmcm-portable"`. Match on this in selection code;
+    /// never parse it for structure.
+    pub name: &'static str,
+
+    /// Which of the two ADR-014 provider classes this impl belongs
+    /// to.
+    pub kind: ProviderKind,
+
+    /// For portable providers, the name of the Core Wasm engine
+    /// underneath (`"wasmtime"`, `"wamr"`, `"chicory"`, `"browser"`).
+    /// Always `None` for native providers.
+    pub core_runtime: Option<&'static str>,
+
+    /// The `wit/core-engine.wit` semver this provider was built
+    /// against. Adapters may cross-check at construction.
+    pub wit_version: (u16, u16, u16),
+}
+
+/// The two provider classes defined by ADR-014.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderKind {
+    /// Delegates to a runtime's native Component Model
+    /// implementation.
+    Native,
+
+    /// WasmCM's own CM implementation, over a Core Wasm HAL.
+    Portable,
+}
+
+/// The `ProviderInfo::wit_version` the crate targets.
+///
+/// Kept in sync with `wasmcm-host-api::CORE_ENGINE_WIT_VERSION`.
+pub const COMPONENT_RUNTIME_WIT_VERSION: (u16, u16, u16) = (0, 1, 0);

@@ -1,0 +1,14 @@
+[package]
+name = "wasmcm-runtime-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Public ComponentRuntime trait — the consumer-facing wasmcm provider boundary defined by ADR-014. Peer of wasmcm-host-api (Core HAL)."
+
+[dependencies]
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
