@@ -1,6 +1,11 @@
 # ADR-013 — WAMR Port of `wasmcm:host/core-engine`
 
-- Status: **Proposed** (scoping)
+- Status: **Superseded** by
+  [ADR-014](ADR-014-provider-architecture.md) Blocker-3 (the wasmtime-shim
+  CM-composition topology inside `hosts/wamr-cm/`). WAMR runs the portable
+  CM impl over its own Core Wasm HAL — no nested wasmtime. Blockers-1 and
+  Blockers-2 (SDK reflection gaps, dispatcher-pool import model) survive
+  under the new architecture.
 - Date: 2026-07-27
 - Depends on: [ADR-002](ADR-002-core-engine-boundary.md),
   [ADR-004](ADR-004-adapter-emission-strategy.md),

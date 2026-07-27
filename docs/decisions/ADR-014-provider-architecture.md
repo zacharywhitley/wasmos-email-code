@@ -1,0 +1,224 @@
+# ADR-014 — WasmCM Provider Architecture
+
+- Status: **Accepted**
+- Date: 2026-07-27
+- Depends on: [ADR-002](ADR-002-core-engine-boundary.md),
+  [ADR-004](ADR-004-adapter-emission-strategy.md),
+  [ADR-011](ADR-011-native-cm-passthrough.md)
+- Supersedes: [ADR-013](ADR-013-wamr-core-engine-port-scope.md) Blocker-3
+  "wasmtime-shim CM composition inside `hosts/wamr-cm/`". WAMR must run
+  the portable CM impl over its own Core Wasm surface, not defer to a
+  nested wasmtime instance.
+- Related:
+  wasmtime issue [#13976](https://github.com/bytecodealliance/wasmtime/issues/13976)
+  (the `get_core_export` ask is withdrawn by this ADR),
+  [`hosts/rust-cm/`](../../hosts/rust-cm/),
+  [`hosts/wamr-cm/`](../../hosts/wamr-cm/),
+  [`hosts/js-cm/`](../../hosts/js-cm/).
+
+## Summary
+
+WasmCM is a portable Component Model runtime abstraction with pluggable
+providers. It is not itself required to execute as a component.
+
+Providers come in two classes:
+
+1. **Native Component Model providers** — delegate CM operations to an
+   underlying runtime that implements the Component Model natively
+   (wasmtime).
+2. **Portable Core providers** — WasmCM implements CM semantics itself
+   using only the underlying engine's Core Wasm facilities (WAMR,
+   Chicory, JS/browser, Wasmtime-as-Core, embedded engines).
+
+Both provider classes sit behind the same `ComponentRuntime` interface.
+The portable class sits above a narrow `CoreRuntime` HAL that abstracts
+just the Core-Wasm embedding operations WasmCM needs.
+
+**Wasmtime deliberately gets two providers**: a thin native-CM
+delegating provider, and a portable provider that treats Wasmtime as a
+Core-only engine. The two do not nest.
+
+## Context
+
+An earlier integration packaged the WasmCM runtime-guest as a component
+and instantiated it through `wasmtime::component::Linker`. The
+callback path then needed access to internal Core exports of the
+component instance (e.g. `wasmcm_dispatch_host_func`), which wasmtime
+refuses to expose (wasmtime #13976) because doing so would breach the
+semantic membrane wasmtime places around component-owned core
+instances.
+
+The correct conclusion is not "wasmtime should expose internal core
+exports." It is "WasmCM should not be running its own Component Model
+implementation inside another Component Model implementation." When
+WasmCM owns CM semantics, the underlying engine — including wasmtime —
+should be treated as a Core Wasm engine.
+
+The nesting anti-pattern also appeared in
+[ADR-013](ADR-013-wamr-core-engine-port-scope.md) Blocker-3, which
+proposed pulling wasmtime into `hosts/wamr-cm/` to parse
+`adapter-wasm-cm.wasm` before handing cores to WAMR. Under this ADR
+that path is rejected: WAMR runs the portable CM impl over its own
+Core Wasm surface, or it doesn't ship.
+
+## Decision
+
+### Provider taxonomy
+
+```
+                         Application
+                              |
+                              v
+                         WasmCM API
+                              |
+                       ComponentRuntime
+                              |
+              +---------------+---------------+
+              |                               |
+              v                               v
+      Native CM Providers             Portable WasmCM
+              |                               |
+              v                          CoreRuntime HAL
+      wasmtime::component::*                  |
+                                 +------------+------------+
+                                 |            |            |
+                                 v            v            v
+                          Wasmtime Core    WAMR       Chicory
+                                                       browser
+                                                       future
+```
+
+### Two Wasmtime providers
+
+- **`wasmtime-native`** — thin adapter over `wasmtime::component::*`.
+  Wasmtime owns CM semantics. Does not touch internal core instances.
+- **`wasmtime-core`** — WasmCM's portable CM implementation over
+  `wasmtime::Module` / `Linker` / `Instance` / `Func` / `Memory`.
+  WasmCM owns CM semantics; internal exports like
+  `wasmcm_dispatch_host_func` are ordinary Core exports here, and
+  accessing them through `wasmtime::Instance` breaches no boundary
+  because no component boundary exists.
+
+### Interfaces are separate
+
+`ComponentRuntime` describes what WasmCM offers its consumers.
+`CoreRuntime` describes what the portable provider requires from an
+underlying Core Wasm engine. The two interfaces MUST NOT be merged.
+The `CoreRuntime` HAL is derived empirically from WAMR + Chicory +
+Wasmtime-Core requirements, not designed speculatively.
+
+### Provider selection
+
+Consumers may pin `native`, `portable`, or `auto`. `auto` prefers
+`native` when a native-CM provider is registered; otherwise falls
+back to portable over the available Core runtime. Whichever provider
+was selected MUST be observable via runtime introspection.
+
+### Never-nest invariant
+
+The portable provider MUST NOT depend on being instantiated through
+another Component Model implementation. The native provider MUST NOT
+attempt to obtain or invoke internal core exports of a component
+instance owned by the underlying native runtime.
+
+## Consequences
+
+### Positive
+
+- The wasmtime `get_core_export` ask (#13976) can be withdrawn.
+- WAMR / Chicory / JS / embedded targets get a single portable
+  implementation. Consumers write the same code against
+  `ComponentRuntime` for every backend.
+- Wasmtime-native remains available where its performance and
+  conformance matter; portable-over-wasmtime-core is available for
+  differential testing and dev workflows.
+- Differential testing across `wasmtime-native` vs
+  `wasmcm+wasmtime-core` vs `wasmcm+WAMR` vs `wasmcm+Chicory` becomes
+  a first-class test mode — with `wasmtime-native` as a high-quality
+  comparison implementation (though the CM spec, not wasmtime, is the
+  ultimate arbiter of correctness).
+
+### Negative
+
+- `hosts/wamr-cm/`'s current wasmtime-shim scaffolding
+  (`b5d2a19`, `ec5c73b`, `4dcd5f3`) is thrown away or archived. A new
+  `hosts/wamr-core/` or renamed `hosts/wamr-cm/` implements the Core
+  HAL surface WAMR needs, and the portable CM impl runs over it.
+  ~1500 LOC of WAMR-specific work redirects.
+- `hosts/rust-cm/` today implements `wasmcm:host/core-engine` against
+  `wasmtime::component::*`. This becomes the **native** provider
+  (thin, delegating). A **new** `hosts/wasmtime-core/` (or extension
+  of `hosts/rust/`) is needed for the portable path.
+- Reentrancy semantics must be explicitly modelled and validated by
+  WasmCM — a Core runtime that permits arbitrary reentrant calls does
+  not imply those calls are legal at CM semantics. This is a dedicated
+  conformance work item (§Reentrancy below).
+
+### Neutral
+
+- `hosts/js-cm/`, JVM / Endive, and any browser/embedded work already
+  fit the portable-over-Core model unchanged. Their existing
+  implementations sit under the new `ComponentRuntime` /
+  `CoreRuntime` boundary without semantic changes.
+
+## Reentrancy note
+
+The current callback path involving `wasmcm_dispatch_host_func` must
+be traced and each transition catalogued (current component,
+current core instance, CM call state, canon lift/lower boundary,
+component exit / entry / suspended activation, trap state). The
+portable impl must enforce the same observable constraints regardless
+of Core backend. This is a Phase-7 conformance work item, not a
+Phase-1 refactor blocker.
+
+## Implementation plan
+
+Phased per the source proposal:
+
+1. **Phase 1 — Extract abstractions.** Inventory existing code,
+   define the `ComponentRuntime` and `CoreRuntime` boundaries, do not
+   change behavior. Output: an inventory + boundary spec document.
+2. **Phase 2** — Refactor WAMR + Chicory behind `CoreRuntime`.
+3. **Phase 3** — Implement `WasmtimeCoreRuntime` using ordinary
+   Wasmtime Core APIs; verify runtime-guest instantiation, internal
+   export access, and `wasmcm_dispatch_host_func` all work; existing
+   portable-CM tests continue to pass. This eliminates the need for
+   the wasmtime `get_core_export` API.
+4. **Phase 4** — Implement `WasmtimeNativeComponentRuntime` (thin
+   adapter over `wasmtime::component::*`).
+5. **Phase 5** — Provider selection (`native` / `portable` / `auto`)
+   with introspection exposing the resolved choice.
+6. **Phase 6** — Differential test harness across all four provider
+   configs.
+7. **Phase 7** — Reentrancy audit.
+8. **Phase 8** — WasmOS integration (FeatureCreature-driven selection,
+   exposed through the WasmOS service graph).
+
+## Design principles
+
+- **Native where useful, portable where necessary.** Do not replace
+  high-quality native CM impls for architectural purity alone.
+- **Core-only runtimes are first-class.** WasmCM's differentiator is
+  bringing CM to runtimes that don't have it.
+- **No nested-implementation requirement.** Portable WasmCM must not
+  depend on running inside another CM impl.
+- **One public abstraction.** Consumers see one API regardless of
+  backend.
+- **Provider choice is observable.** Auto-selection must never make
+  the resolved architecture opaque.
+- **Portable semantics belong to WasmCM.** When running over Core, the
+  engine supplies mechanisms; WasmCM enforces CM semantics.
+- **Runtime-specific escape hatches stay below the HAL.** Backend
+  details do not leak upward.
+
+## Non-goals
+
+- This ADR does not standardize the Core-Wasm-embedding contract
+  needed for a conforming external CM. That question — "what is the
+  minimum embedding contract required to implement a conforming
+  Component Model externally?" — is a valuable standards follow-up
+  that WasmCM's stabilized `CoreRuntime` HAL will empirically inform,
+  but it must not gate the provider refactor.
+- This ADR does not specify the exact `CoreRuntime` HAL surface. That
+  is derived in Phase 1 from actual WAMR / Chicory / Wasmtime-Core
+  requirements.
