@@ -331,7 +331,10 @@ enum ResourceSlot<'a> {
 /// concrete corpora surface them. Unresolved slots keep flowing into
 /// the same `UnknownResourceType` diagnostic the pre-Wall-12 path
 /// produced, so nothing silently regresses.
-fn resolve_resource_slot(component: &Component, ty: TypeIdx) -> Option<ResourceSlot<'_>> {
+pub(crate) fn resolve_resource_slot(
+    component: &Component,
+    ty: TypeIdx,
+) -> Option<ResourceSlot<'_>> {
     let resolved = component.types_by_idx.get(ty.0 as usize)?;
     match resolved.origin {
         Origin::Definition(k) => match component.types.get(k as usize)? {

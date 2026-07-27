@@ -153,7 +153,15 @@ impl ResourceCtx<'_> {
 pub(crate) fn size_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
     match vt {
         ValType::Prim(p) => Ok(size_of(p)),
-        ValType::Ref(_) => size_of_def(component, resolve_def(component, vt)?),
+        ValType::Ref(idx) => {
+            // Resource-typed refs (Defined or SubResource, possibly via
+            // Alias/Import) are handle-shaped u32s. Match the own/borrow
+            // 4-byte size without needing them to resolve as DefValType.
+            if crate::resolve_resource_slot(component, *idx).is_some() {
+                return Ok(4);
+            }
+            size_of_def(component, resolve_def(component, vt)?)
+        }
     }
 }
 
@@ -161,7 +169,12 @@ pub(crate) fn size_of_vt(component: &Component, vt: &ValType) -> Result<u32, Run
 pub(crate) fn align_of_vt(component: &Component, vt: &ValType) -> Result<u32, RuntimeError> {
     match vt {
         ValType::Prim(p) => Ok(alignment(p)),
-        ValType::Ref(_) => align_of_def(component, resolve_def(component, vt)?),
+        ValType::Ref(idx) => {
+            if crate::resolve_resource_slot(component, *idx).is_some() {
+                return Ok(4);
+            }
+            align_of_def(component, resolve_def(component, vt)?)
+        }
     }
 }
 
@@ -172,7 +185,19 @@ pub(crate) fn flatten_vt(
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
     match vt {
         ValType::Prim(p) => Ok(flatten(p)),
-        ValType::Ref(_) => flatten_def(component, resolve_def(component, vt)?),
+        ValType::Ref(idx) => {
+            // A ValType::Ref may point at a Resource typedef (either
+            // `Defined(resource ...)` or `SubResource` imported abstract),
+            // possibly via `Origin::Alias` / `Origin::Import` chains that
+            // `resolve_type_def` does not follow. Route through
+            // `resolve_resource_slot` (Wall-12 helper) so aliased and
+            // imported resource projections both flatten to a single
+            // i32 handle — same wire shape as `own<T>` / `borrow<T>`.
+            if crate::resolve_resource_slot(component, *idx).is_some() {
+                return Ok(vec![CoreFlatType::I32]);
+            }
+            flatten_def(component, resolve_def(component, vt)?)
+        }
     }
 }
 
@@ -206,17 +231,29 @@ fn resolve_def<'a>(
     // silently resolve to the wrong entry (or `None`). The
     // `resolve_type_def` helper in `crate::lib` already does the
     // dispatch — reuse it.
-    let td = crate::resolve_type_def(component, *idx).ok_or_else(|| {
-        RuntimeError::Unsupported(format!(
-            "value type references type index {} which is outside the type space",
-            idx.0
+    let td_opt = crate::resolve_type_def(component, *idx);
+    let td = td_opt.ok_or_else(|| {
+        // Diagnose the alias chain — probably an Origin::Alias into
+        // an imported interface's type export that resolve_type_def
+        // (Origin::Definition only) doesn't follow.
+        let origin_dbg = component
+            .types_by_idx
+            .get(idx.0 as usize)
+            .map(|r| alloc::format!("{:?}", r.origin))
+            .unwrap_or_else(|| "out-of-range".into());
+        RuntimeError::Unsupported(alloc::format!(
+            "value type references type index {} (origin={}) which \
+             resolve_type_def cannot follow (Origin::Definition only)",
+            idx.0,
+            origin_dbg
         ))
     })?;
     match td {
         TypeDef::Defined(dvt) => Ok(dvt),
-        _ => Err(RuntimeError::Unsupported(format!(
-            "type index {} does not resolve to a defined value type",
-            idx.0
+        _ => Err(RuntimeError::Unsupported(alloc::format!(
+            "type index {} does not resolve to a defined value type (got {:?})",
+            idx.0,
+            core::mem::discriminant(td)
         ))),
     }
 }
@@ -352,6 +389,14 @@ fn flatten_def(
         // <-> rep translation the wire value is the underlying rep,
         // not the handle — but the wire type is unchanged.
         DefValType::Own(_) | DefValType::Borrow(_) => Ok(vec![CoreFlatType::I32]),
+        // M12a/b/e: `stream<T?>` / `future<T?>` / `error-context`
+        // flatten to a single i32 handle slot per CanonicalABI.md
+        // §Flattening (waitable-shaped types). The M12 tables (Stream,
+        // Future, ErrorContext) mint u32 handles that the guest sees
+        // via i32 slots. Same wire shape as `own`/`borrow`.
+        DefValType::Stream(_) | DefValType::Future(_) | DefValType::ErrorContext => {
+            Ok(vec![CoreFlatType::I32])
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "flatten not implemented at M4 for {}",
             def_kind_str(other)
@@ -2395,13 +2440,32 @@ pub(crate) fn flatten_vt_local(
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
     match vt {
         ValType::Prim(p) => Ok(wasmcm_canonical::flatten(p)),
-        ValType::Ref(idx) => match resolve_local_or_outer(component, local_types, *idx)? {
-            TypeDef::Defined(dvt) => flatten_def_local(component, local_types, dvt),
-            _ => Err(RuntimeError::Unsupported(format!(
-                "type index {} does not resolve to a defined value type",
-                idx.0
-            ))),
-        },
+        ValType::Ref(idx) => {
+            // Resource-typed refs in value position flatten to a single
+            // i32 handle, same as own/borrow. Route through
+            // `resolve_resource_slot` first so aliased/imported
+            // projections resolve too (see flatten_vt for the analog).
+            if crate::resolve_resource_slot(component, *idx).is_some() {
+                return Ok(vec![CoreFlatType::I32]);
+            }
+            let resolved = resolve_local_or_outer(component, local_types, *idx)?;
+            match resolved {
+                TypeDef::Defined(dvt) => flatten_def_local(component, local_types, dvt),
+                TypeDef::Resource(_) => Ok(vec![CoreFlatType::I32]),
+                TypeDef::Func(_) => Err(RuntimeError::Unsupported(format!(
+                    "type index {} resolves to a functype in value position (local)",
+                    idx.0
+                ))),
+                TypeDef::Component(_) => Err(RuntimeError::Unsupported(format!(
+                    "type index {} resolves to a componenttype in value position (local)",
+                    idx.0
+                ))),
+                TypeDef::Instance(_) => Err(RuntimeError::Unsupported(format!(
+                    "type index {} resolves to an instancetype in value position (local)",
+                    idx.0
+                ))),
+            }
+        }
     }
 }
 
@@ -2469,6 +2533,11 @@ fn flatten_def_local(
             Ok(flatten_variant(&borrowed))
         }
         DefValType::Own(_) | DefValType::Borrow(_) => Ok(vec![CoreFlatType::I32]),
+        // See flatten_def's Stream/Future/ErrorContext arm — same wire
+        // shape (i32 handle).
+        DefValType::Stream(_) | DefValType::Future(_) | DefValType::ErrorContext => {
+            Ok(vec![CoreFlatType::I32])
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "flatten not implemented for {}",
             def_kind_str(other)
