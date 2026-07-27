@@ -184,10 +184,17 @@ impl GuestComponent for ComponentRes {
     }
 
     fn export_names(&self) -> Vec<String> {
-        // host-wamr's module_export_names is still todo!(). Return
-        // empty so consumers that call this get a graceful no-info
-        // result; a proper impl walks WAMR's FFI in host-wamr.
-        Vec::new()
+        // Real call-through — host-wamr commit d743a37 filled in
+        // `module_export_names` (walks WAMR's raw C API via
+        // `wamr_sys::wasm_runtime_get_export_{count,type}`). The
+        // WAMR module WIT surface exposes this as
+        // `[method]module.export-names`, so at Layer-2 we just hand
+        // the call straight through — no arm-mapping, no diagnostic
+        // shim. Callers that want import names use the sibling
+        // `import-names` method on the WAMR module (not surfaced
+        // through wasmos:runtime/component-model.component yet;
+        // add-on later when a caller needs it).
+        self.module.export_names()
     }
 }
 
@@ -228,9 +235,55 @@ impl GuestInstance for InstanceRes {
             };
             comp.module.set_wasi_ctx(&ctx).map_err(map_host_wamr_err)?;
         }
-        // Native-symbol caps beyond wasi:preview1 are ignored —
-        // WAMR native-symbol registration is a build-time affair
-        // (host-wamr's native_symbol_register still todo!()).
+        // Non-WASI caps: stage a native-symbol registration per cap.
+        // host-wamr commit d743a37 wired `native_symbol_register` as a
+        // process-global deferred store that drains through
+        // `wasm_runtime_register_natives` at first module load /
+        // instantiate. WAMR's ordering constraint (all natives must be
+        // known before `wasm_runtime_instantiate`) is honored by the
+        // deferred store, but only for registrations that arrive
+        // BEFORE the first `module.from-bytes` in the process — after
+        // that the store is drained and further register calls return
+        // an "must precede module load" Err.
+        //
+        // Layer-2 tension: caps arrive on `instance.from-component`,
+        // which by definition runs AFTER the `component.from-bytes`
+        // that already drained the store. Late-register attempts
+        // therefore Err. We swallow that Err here so instantiation
+        // still succeeds — the WIT surface doesn't offer a pre-load
+        // hook for cap registration, and refusing to instantiate over
+        // a cap the guest may never actually invoke is worse than
+        // routing through and letting the (currently
+        // `unimpl_trampoline`-only) dispatch trap on real invocation.
+        // The invocation side is a separate landing (parallel
+        // trampoline agent) — until it lands, registered symbols
+        // link but trap on call regardless.
+        //
+        // Signature is deliberately empty (no params, no results):
+        // the WIT `capability` shape (name + optional scope) doesn't
+        // carry a signature and the cap → native-symbol mapping is
+        // adapter-defined. When the trampoline lands with a per-cap
+        // dispatch table, this site rewires to the richer registration
+        // API instead of the placeholder.
+        for (idx, cap) in caps.iter().enumerate() {
+            let n = cap.name.as_str();
+            if n == "wasi" || n.starts_with("wasi:") || n.starts_with("wasi-") {
+                continue;
+            }
+            let sig = bindings::host::wamr::native_symbols::Signature {
+                params: Vec::new(),
+                results: Vec::new(),
+            };
+            let function_name = cap.scope.as_deref().unwrap_or("_");
+            let cb_id = u32::try_from(idx).unwrap_or(u32::MAX);
+            let _ = bindings::host::wamr::native_symbols::register(
+                rt.get_or_init_inner(),
+                n,
+                function_name,
+                &sig,
+                cb_id,
+            );
+        }
         let instance = bindings::host::wamr::instance::Instance::new(
             rt.get_or_init_inner(),
             &comp.module,
@@ -294,20 +347,50 @@ impl RunGuest for Component {
     /// well-known entry point `run` or `_start`. Return its first
     /// result as a portable `value`.
     ///
-    /// This is a real end-to-end delegation to host:wamr — the
-    /// stub error path is gone. `caps` is ignored at this level;
-    /// WAMR native symbols would map from caps, but WAMR requires
-    /// build-time symbol registration which host-wamr doesn't yet
-    /// wire (documented as a `todo!()` in host-wamr::native_symbol_
-    /// register).
-    fn exec(component_bytes: Vec<u8>, _caps: Vec<Capability>) -> Result<Value, Error> {
-        use bindings::host::wamr::{instance, module, runtime};
+    /// This is a real end-to-end delegation to host:wamr. `caps` are
+    /// mapped to WAMR native-symbol registrations BEFORE the module
+    /// gets loaded — WAMR's `wasm_runtime_register_natives` requires
+    /// all natives to be present before instantiate, and host-wamr's
+    /// deferred-native store (landed in d743a37) enforces that with
+    /// an explicit "must precede module load" Err on late registers.
+    /// This site is well-positioned to honor the constraint: the
+    /// runtime is fresh, so no prior module has drained the store
+    /// yet (subject to the process-global caveat — the store is
+    /// shared across all runtimes in the process, so a prior
+    /// `exec`/`from-bytes` call in the same process may already have
+    /// drained; those late-register Errs are swallowed for the same
+    /// Layer-2 reason as `instance.from-component` at src/lib.rs:233).
+    ///
+    /// Invocation-side dispatch of registered symbols still traps at
+    /// host-wamr's `unimpl_trampoline` — the real `CallbackId` ->
+    /// closure trampoline is a separate landing (parallel trampoline
+    /// agent). Registration-side plumbing is real; end-to-end call
+    /// of a registered symbol becomes live when that agent's commit
+    /// lands.
+    fn exec(component_bytes: Vec<u8>, caps: Vec<Capability>) -> Result<Value, Error> {
+        use bindings::host::wamr::{instance, module, native_symbols, runtime};
 
         let rt = runtime::Runtime::new(runtime::RuntimeConfig {
             exec_mode: runtime::ExecMode::Interpreter,
             heap_size: None,
             stack_size: None,
         });
+        // Register non-WASI caps as WAMR native symbols BEFORE loading
+        // the module. See the doc-comment above and src/lib.rs:233 for
+        // the constraint rationale and the invocation-side follow-up.
+        for (idx, cap) in caps.iter().enumerate() {
+            let n = cap.name.as_str();
+            if n == "wasi" || n.starts_with("wasi:") || n.starts_with("wasi-") {
+                continue;
+            }
+            let sig = native_symbols::Signature {
+                params: Vec::new(),
+                results: Vec::new(),
+            };
+            let function_name = cap.scope.as_deref().unwrap_or("_");
+            let cb_id = u32::try_from(idx).unwrap_or(u32::MAX);
+            let _ = native_symbols::register(&rt, n, function_name, &sig, cb_id);
+        }
         let m = module::Module::from_bytes(&rt, &component_bytes, None).map_err(map_host_wamr_err)?;
         let inst = instance::Instance::new(&rt, &m, None);
         let f = inst
