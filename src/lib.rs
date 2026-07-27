@@ -1359,6 +1359,50 @@ fn wasmtime_val_to_wit(
     })
 }
 
+/// Extract a `wasmtime::Ref` from a WIT `val`, resolving any resource handles.
+/// Errors on non-reference val cases (integer / float / v128).
+///
+/// Used by `HostWasmTable::grow/set` for the reference `init` / `value` arg —
+/// core-wasm table slots hold references, so passing a non-reference val is
+/// a static-type-checked error.
+fn wit_val_to_wasmtime_ref(
+    v: Val,
+    table: &mut ResourceTable,
+    gc_table: &mut ResourceTable,
+    store: &mut wasmtime::Store<GuestStoreState>,
+) -> std::result::Result<wasmtime::Ref, Error> {
+    let wt_val = wit_val_to_wasmtime(v, table, gc_table, store)?;
+    match wt_val {
+        wasmtime::Val::FuncRef(f) => Ok(wasmtime::Ref::Func(f)),
+        wasmtime::Val::ExternRef(e) => Ok(wasmtime::Ref::Extern(e)),
+        wasmtime::Val::AnyRef(a) => Ok(wasmtime::Ref::Any(a)),
+        _ => Err(err(wasmtime::Error::msg(
+            "table op expected a reference val (funcref / externref / anyref)",
+        ))),
+    }
+}
+
+/// Lift a `wasmtime::Ref` returned from a core-wasm table into a WIT `val`,
+/// promoting reference handles through the resource tables.
+fn wasmtime_ref_to_wit(
+    r: wasmtime::Ref,
+    table: &mut ResourceTable,
+    gc_table: &mut ResourceTable,
+    store: &mut wasmtime::Store<GuestStoreState>,
+) -> std::result::Result<Val, Error> {
+    let wt_val = match r {
+        wasmtime::Ref::Func(f) => wasmtime::Val::FuncRef(f),
+        wasmtime::Ref::Extern(e) => wasmtime::Val::ExternRef(e),
+        wasmtime::Ref::Any(a) => wasmtime::Val::AnyRef(a),
+        wasmtime::Ref::Exn(_) => {
+            return Err(err(wasmtime::Error::msg(
+                "exnref values are not yet supported through val",
+            )))
+        }
+    };
+    wasmtime_val_to_wit(&wt_val, table, gc_table, store)
+}
+
 /// Convert any error convertible to `wasmtime::Error` into the WIT `error`,
 /// downcasting for a wasm trap classification and backtrace when attached.
 fn err<E: Into<wasmtime::Error>>(e: E) -> Error {
@@ -3133,6 +3177,67 @@ impl w::instance::HostWasmTable for HostState {
             Err(_) => return 0,
         };
         table.size(s)
+    }
+
+    async fn grow(
+        &mut self,
+        self_: Resource<HostWasmTable>,
+        store: Resource<HostStore>,
+        delta: u64,
+        init: Val,
+    ) -> std::result::Result<u64, Error> {
+        let tbl = *self.table.get(&self_).map_err(err)?;
+        let HostState {
+            table,
+            gc_table,
+            stores,
+            ..
+        } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let init_ref = wit_val_to_wasmtime_ref(init, table, gc_table, &mut *s)?;
+        tbl.grow(&mut *s, delta, init_ref).map_err(err)
+    }
+
+    async fn set(
+        &mut self,
+        self_: Resource<HostWasmTable>,
+        store: Resource<HostStore>,
+        index: u64,
+        value: Val,
+    ) -> std::result::Result<(), Error> {
+        let tbl = *self.table.get(&self_).map_err(err)?;
+        let HostState {
+            table,
+            gc_table,
+            stores,
+            ..
+        } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let val_ref = wit_val_to_wasmtime_ref(value, table, gc_table, &mut *s)?;
+        tbl.set(&mut *s, index, val_ref).map_err(err)
+    }
+
+    async fn get(
+        &mut self,
+        self_: Resource<HostWasmTable>,
+        store: Resource<HostStore>,
+        index: u64,
+    ) -> std::result::Result<Val, Error> {
+        let tbl = *self.table.get(&self_).map_err(err)?;
+        let HostState {
+            table,
+            gc_table,
+            stores,
+            ..
+        } = self;
+        let s = stores.get_mut(&store).map_err(err)?;
+        let raw = tbl.get(&mut *s, index).ok_or_else(|| {
+            err(wasmtime::Error::msg(format!(
+                "table index {} out of bounds",
+                index
+            )))
+        })?;
+        wasmtime_ref_to_wit(raw, table, gc_table, &mut *s)
     }
 
     async fn drop(&mut self, rep: Resource<HostWasmTable>) -> wasmtime::Result<()> {
