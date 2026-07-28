@@ -131,7 +131,10 @@ pub mod caps {
     /// only has `wasi-p3-sockets` (WASI 0.3 componentized), not a p2
     /// crate, so no `WasmosService`-provenance row lands for the 0.2
     /// surface. `TODO(task-77.wasi-sockets)` — emit a p2 row once
-    /// wasi-rs adds one, or pin a wasi-p3-back-compat shim.
+    /// wasi-rs adds one, or pin a wasi-p3-back-compat shim. Re-audited
+    /// 2026-07-27 against `~/git/wasi-rs/crates/`: still only
+    /// `wasi-p3-sockets` / `wasi-p3-sockets-cm`; no `wasi-p2-sockets`
+    /// and no back-compat shim crate to pin.
     pub const SOCKETS: &str = "wasi.sockets";
     /// `wasi:io/streams` — the byte-stream ABI shared by filesystem,
     /// sockets, stdio, and http (`~/git/wasi-rs/crates/wasi-p2-io/`).
@@ -283,7 +286,9 @@ struct Subsystem {
 ///   (covers both monotonic and wall in one crate).
 /// * `wasi-p2-random` — `~/git/wasi-rs/crates/wasi-p2-random/`.
 /// * `wasi-p2-sockets` — **absent**. Only `wasi-p3-sockets` exists.
-///   `TODO(task-77.wasi-sockets)`.
+///   `TODO(task-77.wasi-sockets)` (re-audited 2026-07-27 against
+///   `~/git/wasi-rs/crates/`: still absent; no back-compat shim
+///   crate to pin either).
 /// * `wasi-p2-io` — `~/git/wasi-rs/crates/wasi-p2-io/`
 ///   (covers both `streams` and `poll` in one crate).
 const SUBSYSTEMS: &[Subsystem] = &[
@@ -478,7 +483,14 @@ pub fn jco_shim_provider(cap_id: &str, persistence: bool) -> Option<Provider> {
 /// subset that maps onto Workers primitives (clocks, random, io).
 /// Filesystem and sockets are not emitted here.
 /// `TODO(task-77.workerd-wasi-scope)`: revisit once workerd expands
-/// its WASI compatibility beyond the current subset.
+/// its WASI compatibility beyond the current subset. Re-audited
+/// 2026-07-27 against <https://github.com/cloudflare/workers-wasi>
+/// and Cloudflare Workers WebAssembly docs: workers-wasi is still a
+/// WASI Preview 1 (`wasi_snapshot_preview1`) shim with
+/// `sock_recv` / `sock_send` / `sock_shutdown` returning `ENOSYS`
+/// and filesystem limited to an ephemeral littlefs (preview 1 only);
+/// workerd itself still exposes no native WASI 0.2 filesystem or
+/// sockets interfaces, so the emitted subset is unchanged.
 ///
 /// # Panics
 ///
