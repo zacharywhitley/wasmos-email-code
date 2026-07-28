@@ -345,6 +345,14 @@ impl HostEngine for WamrEngine {
             threads: false,
             simd: false,
             tail_call: false,
+            // ADR-015 D-3: WAMR's native-symbol callbacks can be re-entered
+            // physically (per §4.2 of the reentrancy audit), but the
+            // portable runtime today has no wire that hands out a
+            // per-invocation caller-mediated `HostEngine` view for the
+            // trampoline body. Advertise `false` so the async-callback
+            // trampoline refuses to bind until the WAMR port lands its
+            // caller-mediated surface (Blocker-2 follow-up).
+            caller_mediated_call: false,
         }
     }
 

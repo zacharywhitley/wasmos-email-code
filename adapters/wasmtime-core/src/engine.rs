@@ -134,6 +134,13 @@ impl HostEngine for WasmtimeCoreEngine {
             threads: false,
             simd: true,
             tail_call: true,
+            // ADR-015 D-3: wasmtime exposes a caller-mediated surface
+            // through the [`WasmtimeCallerEngine`] view (see the module
+            // docs and adapters/wasmtime-core/src/engine.rs:1048). That
+            // is exactly the "per-invocation caller-mediated" wire the
+            // async trampoline needs, so the outer engine advertises the
+            // capability as available.
+            caller_mediated_call: true,
         }
     }
 
@@ -971,6 +978,11 @@ impl HostEngine for WasmtimeCallerEngine<'_, '_> {
             threads: false,
             simd: true,
             tail_call: true,
+            // ADR-015 D-3: this view IS the caller-mediated surface
+            // — its `call` method uses `caller.as_context_mut()` rather
+            // than a fresh store borrow, so re-entering the engine from
+            // inside a callback is exactly what the view exists for.
+            caller_mediated_call: true,
         }
     }
 

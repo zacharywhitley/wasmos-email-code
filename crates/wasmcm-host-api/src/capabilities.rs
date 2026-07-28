@@ -42,6 +42,26 @@ pub struct EngineCapabilities {
     pub simd: bool,
     /// Tail-call proposal.
     pub tail_call: bool,
+    /// The engine supports re-entering [`crate::HostEngine::call`] from
+    /// inside a `HostFuncCallback{,Ext,Async}` body — either because it
+    /// lacks a store-re-entry ceiling (mock, WAMR, wasm-self) *and*
+    /// exposes a per-invocation caller-mediated surface, or because it
+    /// exposes such a surface explicitly (wasmtime-core's
+    /// `WasmtimeCallerEngine`).
+    ///
+    /// The portable [`wasmcm-runtime`] consults this bit when synthesising
+    /// an async-callback trampoline (`mint_host_callback_handle_async` /
+    /// ADR-015 INV-3): backends that cannot absorb the sync re-entry the
+    /// spec's `opts.callback` shape induces MUST advertise `false` here so
+    /// the trampoline refuses to bind rather than silently misbehaving at
+    /// call time. See
+    /// [`docs/decisions/ADR-015-reentrancy-invariants.md`](../../../docs/decisions/ADR-015-reentrancy-invariants.md)
+    /// §D-3.
+    ///
+    /// Default in [`EngineCapabilities::none`] is `false` — the
+    /// conservative answer for an adapter that has not made an explicit
+    /// claim.
+    pub caller_mediated_call: bool,
 }
 
 impl EngineCapabilities {
@@ -62,6 +82,7 @@ impl EngineCapabilities {
             threads: false,
             simd: false,
             tail_call: false,
+            caller_mediated_call: false,
         }
     }
 }
@@ -92,6 +113,7 @@ mod tests {
         assert!(!caps.threads);
         assert!(!caps.simd);
         assert!(!caps.tail_call);
+        assert!(!caps.caller_mediated_call);
         assert_eq!(caps, EngineCapabilities::none());
     }
 }

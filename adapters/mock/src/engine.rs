@@ -203,6 +203,15 @@ impl MockEngine {
                 threads: false,
                 simd: true,
                 tail_call: false,
+                // ADR-015 D-3: the mock is physically permissive but
+                // has no per-invocation caller-mediated surface, so it
+                // MUST advertise `false` — the runtime's
+                // async-callback trampoline refuses to bind against
+                // engines that report this as `false`, preventing a
+                // silent trap at the eventual callback fire. Tests that
+                // need to bind an async trampoline flip this via
+                // `set_capabilities` after wiring a suitable stand-in.
+                caller_mediated_call: false,
             }),
         }
     }

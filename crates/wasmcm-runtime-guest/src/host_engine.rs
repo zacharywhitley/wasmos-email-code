@@ -230,8 +230,12 @@ fn encode_value(v: Value) -> (u32, u64, u64) {
 
 impl HostEngine for HostEngineWasm {
     fn engine_capabilities(&self) -> EngineCapabilities {
-        // The host packs 11 booleans into the low 11 bits of a u64 in
-        // the same order as the WIT record.
+        // The host packs 12 booleans into the low 12 bits of a u64 in
+        // the same order as the WIT record. Bit 11 (caller_mediated_call)
+        // was added for ADR-015 INV-3; hosts that predate the addition
+        // set only the low 11 bits, so bit 11 reads as `0` = `false`
+        // (the ADR-015-safe default: self-hosted advertises no
+        // caller-mediated surface until the host wires one).
         // SAFETY: extern call to a host-provided function.
         let bits = unsafe { h::host_engine_capabilities() };
         let b = |i: u32| (bits >> i) & 1 != 0;
@@ -247,6 +251,7 @@ impl HostEngine for HostEngineWasm {
             threads: b(8),
             simd: b(9),
             tail_call: b(10),
+            caller_mediated_call: b(11),
         }
     }
 
