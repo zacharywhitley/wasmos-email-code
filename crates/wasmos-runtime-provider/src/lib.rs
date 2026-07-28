@@ -50,6 +50,17 @@
 //! built (native Rust hosts). See `Cargo.toml` for the exact feature
 //! list.
 //!
+//! ## WAMR feature gate
+//!
+//! WAMR lands under the `wamr` Cargo feature, symmetric with
+//! `wasmtime`. Off by default because the underlying `host-wamr` crate
+//! pulls the WAMR C sources and builds them via cmake — a native
+//! toolchain cost that minimal-host / wasm32 builds must not pay.
+//! [`WamrRuntimeProvider`] is the second real provision-mode backend
+//! and is architecturally the non-CM engine (ADR-011): WAMR has no
+//! native Component Model, so the resolver routes CM guests through
+//! the runtime-guest.wasm lane on top of a WAMR runtime.
+//!
 //! ## Not covered here
 //!
 //! This crate covers only the pre-boot provisioning step. Everything
@@ -256,18 +267,43 @@ impl RuntimeSnapshot {
 /// `#[non_exhaustive]` on the closed set of variants below because the
 /// resolver has to match on it exhaustively — an unrecognised runtime
 /// would be a bootstrap-time error, not a fall-through case.
-#[derive(Debug)]
 pub enum RuntimeHandle {
     /// A wasmtime engine built from a `RuntimeRequirements` value.
     /// Only present under the `wasmtime` Cargo feature.
     #[cfg(feature = "wasmtime")]
     Wasmtime(wasmtime::Engine),
+    /// A WAMR runtime handle built from a `RuntimeRequirements` value.
+    /// Only present under the `wamr` Cargo feature.
+    ///
+    /// `host_wamr::WamrRuntime` is a marker over the process-global
+    /// WAMR runtime singleton (see the module doc on `host-wamr`) —
+    /// carrying it here is enough to prove `provision` reached WAMR.
+    /// Later phases that need to plumb WAMR into an adapter linker
+    /// re-derive whatever handles they need from the marker.
+    #[cfg(feature = "wamr")]
+    Wamr(host_wamr::WamrRuntime),
     /// A test / mock handle used when the concrete engine is not built
     /// in this configuration. Carries a synthetic name so log events
     /// remain honest. Deliberately available in every configuration so
     /// the trait can be exercised on `wasm32` and other constrained
     /// targets that never build wasmtime.
     Mock(&'static str),
+}
+
+// Manual Debug — `host_wamr::WamrRuntime` is a marker struct without
+// its own Debug impl (it wraps a process-global). Writing this by hand
+// keeps the enum debuggable in every feature configuration and avoids
+// pushing a Debug bound onto the host-wamr crate.
+impl fmt::Debug for RuntimeHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            #[cfg(feature = "wasmtime")]
+            Self::Wasmtime(engine) => f.debug_tuple("Wasmtime").field(engine).finish(),
+            #[cfg(feature = "wamr")]
+            Self::Wamr(_) => f.debug_tuple("Wamr").field(&"process-singleton").finish(),
+            Self::Mock(name) => f.debug_tuple("Mock").field(name).finish(),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -584,19 +620,299 @@ impl RuntimeProvider for WasmtimeRuntimeProvider {
 }
 
 // ---------------------------------------------------------------------
+// WamrRuntimeProvider — second provision-mode reference impl.
+// ---------------------------------------------------------------------
+
+/// Provision-mode implementation backed by WAMR (via `host-wamr`, which
+/// wraps `wamr-rust-sdk` v1.0.0).
+///
+/// The second concrete backend on Phase 11's provider trait, matching
+/// the design's stated "wamr is the natural second engine" note
+/// (ADR-0006 §11 rationale, ADR-011 native-CM pass-through). WAMR is
+/// deliberately the non-CM engine: it has no native Component Model,
+/// so the resolver routes CM guests through the runtime-guest.wasm lane
+/// on top of a WAMR runtime.
+///
+/// `inspect` returns a static best-effort snapshot the way
+/// [`WasmtimeRuntimeProvider`] does (per §5). `provision` translates
+/// [`RuntimeRequirements`] into `host_wamr::runtime_new` arguments and
+/// returns [`RuntimeHandle::Wamr`].
+///
+/// ### Feature mapping
+///
+/// WAMR's SDK v1.0 does NOT expose per-runtime feature toggles — every
+/// feature listed below is a compile-time C-side build flag on the
+/// vendored WAMR sources. This provider therefore validates the caller's
+/// request against a fixed accept/reject set that reflects what the
+/// default `wamr-sys` build actually supports; it cannot silently opt
+/// features on or off at runtime the way wasmtime can.
+///
+/// | `WasmFeature`            | WAMR provider behaviour            |
+/// | ------------------------ | ---------------------------------- |
+/// | `CoreWasm`               | accepted (baseline)                |
+/// | `BulkMemory`             | accepted (WAMR default-on)         |
+/// | `MultiValue`             | accepted (WAMR default-on)         |
+/// | `ReferenceTypes`         | accepted (WAMR default-on)         |
+/// | `Simd`                   | accepted (WAMR default-on)         |
+/// | `Threads`                | accepted (WAMR thread-mgr build)   |
+/// | `Memory64`               | rejected — not in WAMR 1.0 default |
+/// | `Gc`                     | rejected — WAMR has no wasm-gc     |
+/// | `Exceptions`             | rejected — no exception-handling   |
+/// | `TailCalls`              | rejected — not in WAMR 1.0 default |
+/// | `NativeComponentModel`   | rejected — WAMR has no native CM   |
+/// | `Other(_)`               | rejected — unknown vendor feature  |
+///
+/// ### Extras
+///
+/// `RuntimeRequirements::extra` recognises three WAMR-scoped keys — all
+/// optional; unknown keys are ignored (forward-compat with a future
+/// resolver that emits more):
+///
+/// - `wamr.exec-mode` = `interpreter` \| `fast-interp` \| `aot` \| `jit`.
+///   Default `interpreter`. See `host_wamr::ExecMode` for the mapping
+///   into WAMR's `RunningMode` — `fast-interp` and `aot` both fold into
+///   the interpreter mode in the SDK's v1.0 surface.
+/// - `wamr.heap-bytes` = decimal `u32`. Runtime heap-pool size.
+///   Default: WAMR's built-in.
+/// - `wamr.stack-bytes` = decimal `u32`. Runtime app-stack size.
+///   Default: WAMR's built-in.
+///
+/// Any other `wamr.*` key or an unparseable value returns
+/// [`ProviderError::InvalidRequirements`].
+///
+/// `memory_limits` is validated for internal consistency (min ≤ max)
+/// but not passed to WAMR — WAMR takes per-instance stack at
+/// `instance_new` time, not at runtime creation, mirroring the
+/// wasmtime provider's decision to leave `InstanceLimits` for the
+/// Store-level layer. Later phases apply the bound when instantiating.
+#[cfg(feature = "wamr")]
+#[derive(Debug, Clone)]
+pub struct WamrRuntimeProvider {
+    declared: RuntimeSnapshot,
+}
+
+/// Re-export the WAMR execution-mode enum from `host-wamr` so callers
+/// can construct / match on `WamrProvisionConfig` without adding a
+/// direct dependency on the host-wamr crate. The enum shape is the
+/// authoritative wire between this provider's `build_config` and
+/// `host_wamr::runtime_new`.
+#[cfg(feature = "wamr")]
+pub use host_wamr::ExecMode as WamrExecMode;
+
+/// Parsed shape of the WAMR-scoped bits of a `RuntimeRequirements`.
+/// Public so downstream tests can round-trip a requirements value
+/// through the validator without reaching for `provision`.
+#[cfg(feature = "wamr")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WamrProvisionConfig {
+    /// Execution mode for the WAMR runtime. Defaults to `Interpreter`.
+    pub exec_mode: host_wamr::ExecMode,
+    /// Optional heap-pool size in bytes.
+    pub heap_bytes: Option<u32>,
+    /// Optional app-stack size in bytes.
+    pub stack_bytes: Option<u32>,
+}
+
+#[cfg(feature = "wamr")]
+impl WamrRuntimeProvider {
+    /// Build a WAMR provider with a caller-declared inspect snapshot.
+    /// Typical construction goes through [`Self::default_declared`];
+    /// this exists for callers that want to publish a custom
+    /// capability set (e.g. a WAMR build with SIMD compiled out).
+    #[must_use]
+    pub fn new(declared: RuntimeSnapshot) -> Self {
+        Self { declared }
+    }
+
+    /// Build the default declared snapshot for WAMR (SDK v1.0.0). The
+    /// declared capability set mirrors the accept column of the feature
+    /// table on the type docs.
+    #[must_use]
+    pub fn default_declared() -> Self {
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        caps.core_wasm_features.push(WasmFeature::BulkMemory);
+        caps.core_wasm_features.push(WasmFeature::MultiValue);
+        caps.core_wasm_features.push(WasmFeature::ReferenceTypes);
+        caps.core_wasm_features.push(WasmFeature::Simd);
+        caps.core_wasm_features.push(WasmFeature::Threads);
+        // Runtime-features axis carries the WAMR-specific labels the
+        // resolver may match against (parallel of wasmtime's `wasmtime-*`).
+        caps.runtime_features.push(alloc::string::String::from("wamr-interp"));
+        caps.runtime_features.push(alloc::string::String::from("wamr-jit"));
+        let snap = RuntimeSnapshot::new("wamr", caps).with_version("1.0.0");
+        Self::new(snap)
+    }
+
+    /// Validate a `RuntimeRequirements` against WAMR's supported set
+    /// and translate its `extra` map into a `WamrProvisionConfig`.
+    /// Public so tests can exercise the validation logic without going
+    /// through `provision` — the same shape wasmtime exposes with
+    /// `build_config`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProviderError::InvalidRequirements`] on any feature
+    /// WAMR does not support (see the table on the type docs), on
+    /// inverted / impossible memory bounds, or on an unrecognised /
+    /// unparseable `wamr.*` extras key.
+    // Long linear match on the feature enum + linear extras walk. A
+    // splitter would only obscure the accept/reject table this mirrors.
+    #[allow(clippy::too_many_lines)]
+    pub fn build_config(
+        requirements: &RuntimeRequirements,
+    ) -> Result<WamrProvisionConfig, ProviderError> {
+        for feature in &requirements.features_wanted {
+            match feature {
+                WasmFeature::CoreWasm
+                | WasmFeature::BulkMemory
+                | WasmFeature::MultiValue
+                | WasmFeature::ReferenceTypes
+                | WasmFeature::Simd
+                | WasmFeature::Threads => { /* accepted — see type doc table */ }
+                WasmFeature::Memory64 => {
+                    return Err(ProviderError::InvalidRequirements(String::from(
+                        "wamr provider: memory64 is not enabled in the default wamr-sys \
+                         build; request an adopt-mode provider for a WAMR host that \
+                         advertises it",
+                    )));
+                }
+                WasmFeature::Gc => {
+                    return Err(ProviderError::InvalidRequirements(String::from(
+                        "wamr provider: wasm-gc is not supported by WAMR (no gc collector \
+                         in wamr-sys v1.0)",
+                    )));
+                }
+                WasmFeature::Exceptions => {
+                    return Err(ProviderError::InvalidRequirements(String::from(
+                        "wamr provider: exception-handling is not supported by WAMR v1.0",
+                    )));
+                }
+                WasmFeature::TailCalls => {
+                    return Err(ProviderError::InvalidRequirements(String::from(
+                        "wamr provider: tail-calls are not enabled in the default \
+                         wamr-sys build",
+                    )));
+                }
+                WasmFeature::NativeComponentModel => {
+                    return Err(ProviderError::InvalidRequirements(String::from(
+                        "wamr provider: WAMR has no native component-model; route CM \
+                         guests through the runtime-guest.wasm lane (ADR-011)",
+                    )));
+                }
+                WasmFeature::Other(name) => {
+                    return Err(ProviderError::InvalidRequirements(alloc::format!(
+                        "wamr provider does not know feature {name:?}"
+                    )));
+                }
+            }
+        }
+        if let Some(limits) = requirements.memory_limits {
+            if let (Some(min), Some(max)) = (limits.min_pages, limits.max_pages) {
+                if min > max {
+                    return Err(ProviderError::InvalidRequirements(alloc::format!(
+                        "memory_limits.min_pages ({min}) exceeds max_pages ({max})"
+                    )));
+                }
+            }
+            // WAMR takes per-instance stack at `instance_new` time, not
+            // at runtime creation — same architectural split wasmtime
+            // has between Config and Store. Deliberately no runtime
+            // setter here; the resolver applies the bound when the
+            // Store-level layer instantiates.
+        }
+        // Extras: wamr.exec-mode / wamr.heap-bytes / wamr.stack-bytes.
+        let exec_mode = match requirements
+            .extra
+            .get("wamr.exec-mode")
+            .map(alloc::string::String::as_str)
+        {
+            None | Some("interpreter") => host_wamr::ExecMode::Interpreter,
+            Some("fast-interp") => host_wamr::ExecMode::FastInterp,
+            Some("aot") => host_wamr::ExecMode::Aot,
+            Some("jit") => host_wamr::ExecMode::Jit,
+            Some(other) => {
+                return Err(ProviderError::InvalidRequirements(alloc::format!(
+                    "wamr.exec-mode: unknown value {other:?} \
+                     (expected one of: interpreter, fast-interp, aot, jit)"
+                )));
+            }
+        };
+        let heap_bytes = parse_u32_extra(&requirements.extra, "wamr.heap-bytes")?;
+        let stack_bytes = parse_u32_extra(&requirements.extra, "wamr.stack-bytes")?;
+        Ok(WamrProvisionConfig { exec_mode, heap_bytes, stack_bytes })
+    }
+}
+
+/// Parse an optional `u32` value out of `RuntimeRequirements::extra`.
+/// Returns `Ok(None)` if the key is absent, `Ok(Some(_))` on a valid
+/// decimal, and [`ProviderError::InvalidRequirements`] on a value that
+/// does not parse.
+#[cfg(feature = "wamr")]
+fn parse_u32_extra(
+    extra: &BTreeMap<String, String>,
+    key: &str,
+) -> Result<Option<u32>, ProviderError> {
+    match extra.get(key) {
+        None => Ok(None),
+        Some(v) => v.parse::<u32>().map(Some).map_err(|e| {
+            ProviderError::InvalidRequirements(alloc::format!(
+                "{key}: expected decimal u32, got {v:?} ({e})"
+            ))
+        }),
+    }
+}
+
+#[cfg(feature = "wamr")]
+impl RuntimeProvider for WamrRuntimeProvider {
+    // Same reasoning as the wasmtime impl — the trait's `&str` return
+    // is the authoritative shape; a literal is narrower but clippy
+    // fires anyway. Localise the allow.
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn name(&self) -> &str {
+        "wamr"
+    }
+
+    fn inspect(&self) -> Result<RuntimeSnapshot, ProviderError> {
+        Ok(self.declared.clone())
+    }
+
+    fn can_provision(&self) -> bool {
+        true
+    }
+
+    fn provision(
+        &self,
+        requirements: &RuntimeRequirements,
+    ) -> Result<RuntimeHandle, ProviderError> {
+        let cfg = Self::build_config(requirements)?;
+        // `host_wamr::runtime_new` is infallible on the SDK v1.0
+        // surface (panics on runtime-build failure via `expect`). No
+        // Result to translate here; keeping the return type on
+        // `provision` fallible so a future WAMR SDK bump that returns
+        // Result stays a straight code change without a signature
+        // ripple.
+        let handle = host_wamr::runtime_new(cfg.exec_mode, cfg.heap_bytes, cfg.stack_bytes);
+        Ok(RuntimeHandle::Wamr(handle))
+    }
+}
+
+// ---------------------------------------------------------------------
 // MockProvisionProvider — always-available fallback for tests on
-// targets / build configurations that do NOT compile wasmtime.
+// targets / build configurations that do NOT compile wasmtime or WAMR.
 // ---------------------------------------------------------------------
 
 /// Provision-mode mock provider. Always available (no feature gate) so
 /// the trait's provision path can be exercised on `wasm32` and any
-/// build without the `wasmtime` feature.
+/// build without the `wasmtime` or `wamr` feature.
 ///
-/// TODO(phase-11): when a second real provision-mode backend lands
-/// (e.g. wamr with its own config surface), replace tests that depend
-/// on this with the concrete backend. Kept as a first-class type
-/// rather than a `#[cfg(test)]` helper so downstream code can assert
-/// on the fallback path in the same way.
+/// Kept as a first-class type rather than a `#[cfg(test)]` helper so
+/// downstream code can assert on the fallback path in the same way.
+/// `WasmtimeRuntimeProvider` (native-CM) and `WamrRuntimeProvider`
+/// (no-native-CM) are the two real provision-mode backends the crate
+/// ships — either satisfies "a real second backend" for tests that
+/// want end-to-end coverage; the mock stays as the last-resort path
+/// for constrained targets.
 #[derive(Debug, Clone)]
 pub struct MockProvisionProvider {
     name: String,

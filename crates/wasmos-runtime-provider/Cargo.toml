@@ -16,10 +16,25 @@ default = []
 # When on, `WasmtimeRuntimeProvider` and the `wasmtime` re-export are
 # available and `RuntimeHandle::Wasmtime` carries a real `wasmtime::Engine`.
 wasmtime = ["dep:wasmtime"]
+# Phase 11 authorizes WAMR as the second provision-mode implementation
+# (ADR-0006 §11, ADR-011 native-CM pass-through — WAMR is the natural
+# non-CM engine for the runtime-guest.wasm lane). Feature-gated for the
+# same reason wasmtime is: minimal host builds MUST NOT pull the WAMR
+# C sources + cmake toolchain by default. When on,
+# `WamrRuntimeProvider` is available and `RuntimeHandle::Wamr` carries a
+# real `host_wamr::WamrRuntime` handle. Turning this on transitively
+# enables `host-wamr`'s own `wamr` feature so `runtime_new` reaches the
+# real SDK body rather than its skeleton `todo!()`.
+wamr = ["dep:host-wamr", "host-wamr/wamr"]
 
 [dependencies]
 wasmos-machine = { path = "../wasmos-machine" }
 wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+
+[dependencies.host-wamr]
+path = "../host-wamr"
+optional = true
+default-features = false
 
 [dependencies.wasmtime]
 version = "47.0.2"
