@@ -43,7 +43,8 @@
 //! that mismatch, this module implements load / store directly against
 //! the engine methods for every aggregate variant we support at M4.
 
-use alloc::collections::BTreeMap;
+use alloc::borrow::Cow;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -2312,10 +2313,13 @@ pub(crate) fn is_flat_only_type(
 ) -> Result<bool, RuntimeError> {
     match vt {
         ValType::Prim(p) => Ok(is_flat_only_prim(*p)),
-        ValType::Ref(idx) => match resolve_local_or_outer(component, local_types, *idx)? {
-            TypeDef::Defined(dvt) => is_flat_only_def(component, local_types, dvt),
-            _ => Ok(false),
-        },
+        ValType::Ref(idx) => {
+            let td = resolve_local_or_outer(component, local_types, *idx)?;
+            match td.as_ref() {
+                TypeDef::Defined(dvt) => is_flat_only_def(component, local_types, dvt),
+                _ => Ok(false),
+            }
+        }
     }
 }
 
@@ -2326,22 +2330,35 @@ pub(crate) fn resolve_local_or_outer_public<'a>(
     component: &'a Component,
     local_types: Option<&'a [Option<TypeDef>]>,
     idx: TypeIdx,
-) -> Result<&'a TypeDef, RuntimeError> {
+) -> Result<Cow<'a, TypeDef>, RuntimeError> {
     resolve_local_or_outer(component, local_types, idx)
 }
 
 /// Two-tier ref resolver: check `local_types` first when present
 /// (holdout-3 interface-local space), fall back to the outer
 /// component's `types_by_idx`.
+///
+/// **Cow return.** Almost every resolution path is a borrow into
+/// `component.types` / the caller's `local_types`. The exception is
+/// [`crate::project_instance_body_type_export_inlined`], invoked when
+/// the requested slot's origin is
+/// `Alias::InstanceExport { sort: Type, .. }` — that helper
+/// materialises a fresh, self-contained `TypeDef` where every inner
+/// source-instance-local `Ref` has been rewritten to an outer TypeIdx
+/// (or inlined to a Prim leaf). We return that as `Cow::Owned` so
+/// callers can consume `&TypeDef` uniformly regardless of provenance.
+/// See the design note on
+/// [`crate::project_instance_body_type_export_inlined`] for why the
+/// projection cannot hand back a borrow.
 fn resolve_local_or_outer<'a>(
     component: &'a Component,
     local_types: Option<&'a [Option<TypeDef>]>,
     idx: TypeIdx,
-) -> Result<&'a TypeDef, RuntimeError> {
+) -> Result<Cow<'a, TypeDef>, RuntimeError> {
     if let Some(lts) = local_types {
         if let Some(slot) = lts.get(idx.0 as usize) {
             if let Some(td) = slot.as_ref() {
-                return Ok(td);
+                return Ok(Cow::Borrowed(td));
             }
         }
     }
@@ -2365,10 +2382,43 @@ fn resolve_local_or_outer<'a>(
     // pointing at another Definition slot one hop away. Fall back
     // to the alias-chasing borrow variant before erroring out.
     if let Some(td) = crate::resolve_type_def(component, idx) {
-        return Ok(td);
+        return Ok(Cow::Borrowed(td));
     }
     if let Some(td) = crate::resolve_type_def_alias_ref(component, idx) {
-        return Ok(td);
+        return Ok(Cow::Borrowed(td));
+    }
+    // Cross-scope InstanceExport projection (2026-07-27, Endive rung
+    // after Alias(InstanceExport{sort:Type}) fell out of the earlier
+    // borrow-returning walkers). Approach (A) from the design note on
+    // `resolve_type_def_alias_ref` — recursive Ref inliner returning
+    // an owned `TypeDef` whose inner refs are rewritten to outer-scope
+    // TypeIdx / Prim leaves. Cycle-guarded via a fresh `visited`
+    // BTreeSet — the previous attempt's stack blow-out was caused by
+    // an inner Ref numerically colliding with an unrelated outer slot;
+    // the projection helper rewrites Refs BEFORE they can be handed
+    // back to the outer walker so that pathological chain is impossible
+    // by construction, and the BTreeSet is a belt-and-braces guard
+    // against a component whose type export body cycles back through
+    // the same (instance, name) pair.
+    if let Some(resolved) = component.types_by_idx.get(idx.0 as usize) {
+        if let wasmcm_ir::Origin::Alias(k) = resolved.origin {
+            if let Some(wasmcm_ir::Alias::InstanceExport {
+                sort: wasmcm_ir::SortTag::Type,
+                instance,
+                name,
+            }) = component.aliases.get(k as usize)
+            {
+                let mut visited: BTreeSet<(u32, wasmcm_ir::StringId)> = BTreeSet::new();
+                if let Some(td) = crate::project_instance_body_type_export_inlined(
+                    component,
+                    *instance,
+                    *name,
+                    &mut visited,
+                ) {
+                    return Ok(Cow::Owned(td));
+                }
+            }
+        }
     }
     // Distinguish the two remaining failure modes so downstream
     // agents get a next-rung diagnostic they can act on rather than
@@ -2376,17 +2426,12 @@ fn resolve_local_or_outer<'a>(
     //   1. slot is genuinely OOB (mis-decoded / wire-format gap).
     //   2. slot's origin is `Alias::InstanceExport { sort: Type }`
     //      pointing at an imported instance's type-export whose
-    //      body reference-arms are scoped to the source instance
-    //      body's local type space — not the outer component's.
-    //      Resolving those correctly needs either a Cow-returning
-    //      resolver + a recursive `DefValType` Ref-inliner (rewire
-    //      each inner Ref to a leaf primitive or outer TypeIdx),
-    //      or a local-types override threaded through every marshal
-    //      walker. See the doc-comment on
-    //      [`crate::resolve_type_def_alias_ref`] for the design
-    //      note. Endive's `WasmcmAdapterSmokeTest#
-    //      connectorInstantiateSmoke` M12c `task.return` synthesis
-    //      is the concrete surface.
+    //      body reference-arms could NOT be rewritten by the
+    //      cross-scope inliner — either an aggregate inner Ref had
+    //      no matching outer projection (and was not a Prim leaf),
+    //      or the projection walked into a cycle. The diagnostic
+    //      below names the alias flavour + the failed-projection
+    //      hint so the next rung agent has actionable telemetry.
     let hint = component
         .types_by_idx
         .get(idx.0 as usize)
@@ -2395,9 +2440,10 @@ fn resolve_local_or_outer<'a>(
                 Some(wasmcm_ir::Alias::InstanceExport {
                     sort: wasmcm_ir::SortTag::Type,
                     ..
-                }) => "origin=Alias(InstanceExport{sort:Type}) — next rung: \
-                       instance-export-projected type body needs cross-scope \
-                       Ref inlining or local-types context threading",
+                }) => "origin=Alias(InstanceExport{sort:Type}) — cross-scope \
+                       projection produced no self-contained body (inner Ref \
+                       without an outer projection, non-Prim source-local leaf, \
+                       or projection cycle)",
                 Some(wasmcm_ir::Alias::Outer {
                     sort: wasmcm_ir::OuterSortTag::Type,
                     count,
@@ -2518,7 +2564,7 @@ pub(crate) fn flatten_vt_local(
                 return Ok(vec![CoreFlatType::I32]);
             }
             let resolved = resolve_local_or_outer(component, local_types, *idx)?;
-            match resolved {
+            match resolved.as_ref() {
                 TypeDef::Defined(dvt) => flatten_def_local(component, local_types, dvt),
                 TypeDef::Resource(_) => Ok(vec![CoreFlatType::I32]),
                 TypeDef::Func(_) => Err(RuntimeError::Unsupported(format!(
@@ -2660,7 +2706,8 @@ pub(crate) fn lift_flat_component_value_memfree(
     let ValType::Ref(idx) = vt else {
         unreachable!("ValType::Prim handled above");
     };
-    let dvt = match resolve_local_or_outer(component, local_types, *idx)? {
+    let td = resolve_local_or_outer(component, local_types, *idx)?;
+    let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
             return Err(RuntimeError::Unsupported(format!(
@@ -2934,7 +2981,8 @@ pub(crate) fn lower_flat_component_value_memfree(
     let ValType::Ref(idx) = vt else {
         unreachable!("ValType::Prim handled above");
     };
-    let dvt = match resolve_local_or_outer(component, local_types, *idx)? {
+    let td = resolve_local_or_outer(component, local_types, *idx)?;
+    let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
             return Err(RuntimeError::Unsupported(format!(
@@ -3283,10 +3331,11 @@ fn load_value_at_dyn(
     if let ValType::Prim(p) = vt {
         return load_prim_at_dyn(engine, component, *p, memory, offset, encoding);
     }
-    let dvt = match resolve_local_or_outer(component, local_types, match vt {
+    let td = resolve_local_or_outer(component, local_types, match vt {
         ValType::Ref(idx) => *idx,
         ValType::Prim(_) => unreachable!("Prim handled above"),
-    })? {
+    })?;
+    let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
             return Err(RuntimeError::Unsupported(format!(
@@ -3696,10 +3745,11 @@ fn store_value_at_dyn(
     if let ValType::Prim(p) = vt {
         return store_prim_at_dyn(engine, *p, value, memory, offset, realloc, encoding);
     }
-    let dvt = match resolve_local_or_outer(component, local_types, match vt {
+    let td = resolve_local_or_outer(component, local_types, match vt {
         ValType::Ref(idx) => *idx,
         ValType::Prim(_) => unreachable!("Prim handled above"),
-    })? {
+    })?;
+    let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
             return Err(RuntimeError::Unsupported(format!(
@@ -4149,10 +4199,11 @@ pub(crate) fn lift_flat_component_value_memfull(
             _ => Ok(wasmcm_canonical::flat_lift(p, slice)?),
         };
     }
-    let dvt = match resolve_local_or_outer(component, local_types, match vt {
+    let td = resolve_local_or_outer(component, local_types, match vt {
         ValType::Ref(idx) => *idx,
         ValType::Prim(_) => unreachable!("Prim handled above"),
-    })? {
+    })?;
+    let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
             return Err(RuntimeError::Unsupported(format!(
@@ -4435,10 +4486,11 @@ pub(crate) fn lower_flat_component_value_memfull(
             _ => Ok(scalar_lower(vt, value)?),
         };
     }
-    let dvt = match resolve_local_or_outer(component, local_types, match vt {
+    let td = resolve_local_or_outer(component, local_types, match vt {
         ValType::Ref(idx) => *idx,
         ValType::Prim(_) => unreachable!("Prim handled above"),
-    })? {
+    })?;
+    let dvt = match td.as_ref() {
         TypeDef::Defined(dvt) => dvt,
         other => {
             return Err(RuntimeError::Unsupported(format!(
