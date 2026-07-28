@@ -2,7 +2,7 @@
 name = "wasmos-init"
 version = "0.1.0"
 edition = "2021"
-description = "Phase 1 of the WasmOS bootstrap subsystem (ADR-0006). Core WebAssembly module producing wasmos-init.wasm with a single init(config_ptr, config_len) -> status entry. Coordinates FeatureCreature probing (Phase 2), bootstrap logging (Phase 3), and capability/provider registration (Phase 4). The base crate does NOT depend on the Component Model — its job is to establish CM support on runtimes without it. The opt-in `cm-selector` feature (ADR-014 §10 Phase-8 follow-up, 2026-07-28) wires wasmcm-selector into the INSTANTIATING slot and publishes the resolved provider on BootResult.cm_selection / BootResult.cm_info; default builds remain CM-free."
+description = "Phase 1 of the WasmOS bootstrap subsystem (ADR-0006). Core WebAssembly module producing wasmos-init.wasm with a single init(config_ptr, config_len) -> status entry. Coordinates FeatureCreature probing (Phase 2), bootstrap logging (Phase 3), and capability/provider registration (Phase 4). The base crate does NOT depend on the Component Model — its job is to establish CM support on runtimes without it. The opt-in `cm-selector` feature (ADR-014 §10 Phase-8 follow-up, 2026-07-28) wires wasmcm-selector into the INSTANTIATING slot and publishes the resolved provider on BootResult.cm_selection / BootResult.cm_info; default builds remain CM-free. The opt-in `handoff` feature (Phase-9 wiring) invokes `wasmos_handoff::perform_handoff` at the HANDOFF slot with a `StubOrchestrator` default; callers wanting a real orchestrator use `run_bootstrap_with_orchestrator`."
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -30,6 +30,14 @@ wasmos-machine = { path = "../wasmos-machine" }
 wasmcm-selector = { path = "../../../wasm-cm/crates/wasmcm-selector", optional = true }
 wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
 
+# Phase 9 handoff — opt-in. When on, `run_bootstrap` invokes
+# `wasmos_handoff::perform_handoff` at the HANDOFF slot with a
+# `StubOrchestrator` default (design §21). Callers wanting a concrete
+# orchestrator use the additive `run_bootstrap_with_orchestrator` entry.
+# Off by default so the Phase-1 "MUST NOT depend on the Component Model"
+# invariant stays intact for callers who never enter the control plane.
+wasmos-handoff = { path = "../wasmos-handoff", optional = true }
+
 # Phase 5 resolver — pulls `std`, so keep it off the wasm32 build. On
 # wasm32 `run_bootstrap` returns an empty `ResolvedGraph` (the wasm32
 # `init` export has no providers registered anyway, and the resolver
@@ -55,6 +63,14 @@ cm-selector = ["dep:wasmcm-selector", "dep:wasmcm-runtime-api"]
 # exist under one of these flags.
 wasmtime-core = ["cm-selector", "wasmcm-selector/wasmtime-core"]
 wasmtime-native = ["cm-selector", "wasmcm-selector/wasmtime-native"]
+# Phase-9 handoff wiring — opt-in. Orthogonal to `cm-selector`: enabling
+# `handoff` alone gives you `perform_handoff` at the HANDOFF slot with a
+# `StubOrchestrator` default and no CM summary on the context; enabling
+# both wires the Phase-8 CM selection onto `HandoffContext.cm_provider`
+# so the orchestrator can inspect the chosen provider. No auto-forward
+# from `cm-selector` — a caller using the selector for its own inspection
+# should not silently pay for handoff plumbing they never call.
+handoff = ["dep:wasmos-handoff"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

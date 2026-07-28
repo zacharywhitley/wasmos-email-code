@@ -44,6 +44,24 @@
 //! Phase-1 invariant "wasmos-init MUST NOT depend on the Component
 //! Model" — the field is compile-time absent and no wasm-cm dep is
 //! pulled.
+//!
+//! ## Phase-9 handoff wiring (`handoff` feature)
+//!
+//! Behind the opt-in `handoff` Cargo feature (orthogonal to
+//! `cm-selector`), `run_bootstrap` closes the HANDOFF slot by invoking
+//! [`wasmos_handoff::perform_handoff`] with a
+//! [`wasmos_handoff::StubOrchestrator`] default. The outcome is
+//! captured on the new [`BootResult::handoff_report`] field; a
+//! [`wasmos_handoff::HandoffError`] aborts the state machine with
+//! `phase = Handoff` / `cause = HandoffFailure` (design §26). Callers
+//! who want a real orchestrator use the additive
+//! [`run_bootstrap_with_orchestrator`] entry — a superset of
+//! `run_bootstrap` that accepts `&mut O: ControlPlaneOrchestrator`.
+//! When both `cm-selector` and `handoff` are on, the Phase-8 selection
+//! (`CmProviderInfo`) is projected into
+//! [`wasmos_handoff::CmProviderSummary`] and attached to
+//! [`wasmos_handoff::HandoffContext::cm_provider`] so the orchestrator
+//! can verify the running CM provider matches its expectations.
 
 #![cfg_attr(target_arch = "wasm32", no_std)]
 #![warn(clippy::pedantic)]
@@ -69,6 +87,16 @@ use wasmos_machine::{MachineGraph, ProbeSource};
 pub use wasmcm_runtime_api::ProviderInfo as CmProviderInfo;
 #[cfg(feature = "cm-selector")]
 pub use wasmcm_selector::{SelectionConfig, SelectionError, SelectionMode, SelectionResult};
+
+// Phase-9 handoff re-exports. Gated on `handoff` so a default build
+// stays wasmos-handoff-free (the crate itself is `no_std` — the gate
+// exists to preserve the Phase-1 "no CM dep" invariant on the outer
+// crate, and to make handoff opt-in behavior explicit at the call site).
+#[cfg(feature = "handoff")]
+pub use wasmos_handoff::{
+    CmProviderKind, CmProviderSummary, ControlPlaneOrchestrator, HandoffContext, HandoffError,
+    StubOrchestrator,
+};
 
 // Phase 5 resolver — host-only (see Cargo.toml target-cfg). On wasm32
 // `run_bootstrap` skips the resolver step and returns an empty
@@ -543,6 +571,38 @@ pub struct BootResult {
     /// concrete provider variant).
     #[cfg(feature = "cm-selector")]
     pub cm_info: Option<CmProviderInfo>,
+
+    /// Phase-9 handoff outcome. `Some(_)` when the `handoff` Cargo
+    /// feature is enabled and the state machine reached the HANDOFF
+    /// slot successfully; `None` when the feature is off (in which
+    /// case the field itself is compile-time absent). See
+    /// [`HandoffReport`] for the shape.
+    #[cfg(feature = "handoff")]
+    pub handoff_report: Option<HandoffReport>,
+}
+
+/// Phase-9 handoff outcome, published on [`BootResult::handoff_report`]
+/// when the `handoff` feature is enabled. Compact by design — the
+/// bootstrap log carries the full trail; this struct is the "one thing
+/// operator UX prints on the RUNNING line" shape.
+///
+/// A failing handoff never lands here — the driver returns
+/// `Err(InitError { phase = Handoff, cause = HandoffFailure, .. })`
+/// which aborts `run_bootstrap` and surfaces to the caller. Successful
+/// handoffs populate this struct with the orchestrator name and (when
+/// both `cm-selector` and `handoff` are on and the Phase-8 selection
+/// succeeded) the CM provider summary the orchestrator saw.
+#[cfg(feature = "handoff")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffReport {
+    /// The orchestrator's declared name (mirrors
+    /// [`ControlPlaneOrchestrator::name`] at handoff time).
+    pub orchestrator_name: String,
+    /// The Component Model provider summary attached to
+    /// [`wasmos_handoff::HandoffContext::cm_provider`]. `None` when the
+    /// bootstrap ran without `cm-selector` OR the resolver did not bind
+    /// `component-model`.
+    pub cm_provider: Option<CmProviderSummary>,
 }
 
 /// Drive the bootstrap state machine end-to-end for a given config,
@@ -616,7 +676,25 @@ pub fn run_bootstrap<S: ProbeSource>(
 
     // HANDOFF
     log.info("boot", "state → HANDOFF");
-    // Phase 9 will hand off to the control-plane component here.
+    // Phase 9: when the `handoff` feature is on, invoke
+    // `wasmos_handoff::perform_handoff` with a `StubOrchestrator`
+    // default. Callers wanting a real orchestrator use the sibling
+    // `run_bootstrap_with_orchestrator` entry point.
+    #[cfg(feature = "handoff")]
+    let handoff_report = {
+        let mut default_orch = wasmos_handoff::StubOrchestrator::new(default_orchestrator_name(
+            config.control_plane.as_deref(),
+        ));
+        run_handoff_slot(
+            &mut default_orch,
+            &machine,
+            &providers,
+            &resolved,
+            #[cfg(feature = "cm-selector")]
+            cm_info.as_ref(),
+            &mut log,
+        )?
+    };
 
     // RUNNING
     log.info("boot", "state → RUNNING");
@@ -632,7 +710,265 @@ pub fn run_bootstrap<S: ProbeSource>(
         cm_selection,
         #[cfg(feature = "cm-selector")]
         cm_info,
+        #[cfg(feature = "handoff")]
+        handoff_report: Some(handoff_report),
     })
+}
+
+/// Additive Phase-9 variant of [`run_bootstrap`] that accepts a caller-
+/// supplied [`ControlPlaneOrchestrator`] instead of defaulting to
+/// [`StubOrchestrator`]. Behavior is identical to `run_bootstrap` up to
+/// and including the INSTANTIATING slot; at the HANDOFF slot the
+/// caller's `orchestrator` receives the context.
+///
+/// # Errors
+///
+/// Same taxonomy as [`run_bootstrap`], plus: handoff failures land as
+/// `phase = Handoff` / `cause = HandoffFailure` and carry the
+/// [`HandoffError`] variant name in `subsystem` (e.g.
+/// `control-plane.orchestrator` for `OrchestratorDeclined`). Success
+/// populates [`BootResult::handoff_report`] with the orchestrator's
+/// declared name and the CM provider summary (if any).
+#[cfg(feature = "handoff")]
+#[allow(clippy::needless_pass_by_value)]
+pub fn run_bootstrap_with_orchestrator<S, O>(
+    config: InitConfig,
+    probe: &S,
+    runtime_label: &str,
+    providers: ProviderRegistry,
+    orchestrator: &mut O,
+) -> Result<BootResult, InitError>
+where
+    S: ProbeSource,
+    O: wasmos_handoff::ControlPlaneOrchestrator,
+{
+    let mut log = BootstrapLog::new();
+    log.info("boot", "WasmOS bootstrap entered");
+
+    // PROBING
+    log.info("boot", "state → PROBING");
+    let machine = wasmos_machine::build_machine_graph(probe, runtime_label, None, &mut log)
+        .map_err(|e| {
+            InitError::new(
+                InitState::Probing,
+                InitErrorCause::ProbeFailure,
+                alloc::format!("FeatureCreature failed: {e}"),
+            )
+            .with_subsystem("feature-creature")
+        })?;
+
+    // PLANNING
+    log.info("boot", "state → PLANNING");
+    let resolved = resolve_desired_system(&config, &machine, &providers, &mut log)?;
+
+    // VALIDATING
+    log.info("boot", "state → VALIDATING");
+
+    // FOUNDATION
+    log.info("boot", "state → FOUNDATION");
+
+    // INSTANTIATING — same Phase-8 hook as `run_bootstrap`.
+    log.info("boot", "state → INSTANTIATING");
+    #[cfg(feature = "cm-selector")]
+    let (cm_selection, cm_info) = maybe_select_cm(&resolved, &machine, None, &mut log)?;
+
+    // HANDOFF — caller-supplied orchestrator.
+    log.info("boot", "state → HANDOFF");
+    let handoff_report = run_handoff_slot(
+        orchestrator,
+        &machine,
+        &providers,
+        &resolved,
+        #[cfg(feature = "cm-selector")]
+        cm_info.as_ref(),
+        &mut log,
+    )?;
+
+    // RUNNING
+    log.info("boot", "state → RUNNING");
+    log.info("boot", "system running");
+
+    Ok(BootResult {
+        state: InitState::Running,
+        machine,
+        providers,
+        resolved,
+        log,
+        #[cfg(feature = "cm-selector")]
+        cm_selection,
+        #[cfg(feature = "cm-selector")]
+        cm_info,
+        handoff_report: Some(handoff_report),
+    })
+}
+
+// ---------------------------------------------------------------------
+// Phase-9 handoff slot (feature-gated)
+// ---------------------------------------------------------------------
+
+/// Drive the Phase-9 handoff slot: build a [`HandoffContext`] from the
+/// live boot state, invoke [`wasmos_handoff::perform_handoff`], and map
+/// success onto [`HandoffReport`] / failure onto [`InitError`].
+///
+/// Error semantics: any [`HandoffError`] aborts the state machine with
+/// `phase = InitState::Handoff` / `cause = InitErrorCause::HandoffFailure`.
+/// The `subsystem` field carries the specific
+/// [`HandoffError::subsystem_hint`] (e.g. `control-plane.requirements`)
+/// so operator dashboards can distinguish declined delegations from
+/// missing capabilities. This choice aligns with the ADR-0006 §26
+/// "structured record stays in the bootstrap log" contract — the log
+/// still carries the paired `handoff` start / failure events emitted
+/// by `perform_handoff` itself.
+#[cfg(feature = "handoff")]
+fn run_handoff_slot<O>(
+    orchestrator: &mut O,
+    machine: &MachineGraph,
+    providers: &ProviderRegistry,
+    resolved: &ResolvedGraph,
+    #[cfg(feature = "cm-selector")] cm_info: Option<&CmProviderInfo>,
+    log: &mut BootstrapLog,
+) -> Result<HandoffReport, InitError>
+where
+    O: wasmos_handoff::ControlPlaneOrchestrator,
+{
+    let orchestrator_name: String = orchestrator.name().into();
+
+    // `HandoffContext` consumes its inputs. We can't move the caller's
+    // `providers` / `log` (the caller still needs them for `BootResult`),
+    // so hand the context clones — this matches Phase 9's design: the
+    // orchestrator gets an owned snapshot of the boot floor's state,
+    // and the caller retains authoritative copies to publish back on
+    // `BootResult`. The clone is O(providers.len() + log.len()) and
+    // runs once per boot.
+    let ctx_machine = machine_to_bootstrap_capabilities(machine);
+    let ctx_providers = providers.clone();
+    let ctx_graphs = stub_graphs_from_resolved(resolved);
+    let ctx_log = log.clone();
+
+    let base_context = wasmos_handoff::HandoffContext::new(
+        ctx_machine,
+        ctx_providers,
+        ctx_graphs,
+        ctx_log,
+    );
+
+    #[cfg(feature = "cm-selector")]
+    let cm_summary_for_report: Option<CmProviderSummary> =
+        cm_info.map(cm_provider_summary_from_info);
+    #[cfg(not(feature = "cm-selector"))]
+    let cm_summary_for_report: Option<CmProviderSummary> = None;
+
+    let context = match cm_summary_for_report.clone() {
+        Some(summary) => base_context.with_cm_provider(summary),
+        None => base_context,
+    };
+
+    // Emit our own "handoff → <name>" event into the *outer* log
+    // before delegating. `perform_handoff` also emits a transition
+    // event, but that one lands on the log clone that moves into the
+    // orchestrator, so it is invisible to callers who read
+    // `BootResult.log`. Mirroring the event here keeps the outer log
+    // authoritative on "did we cross the HANDOFF slot" without needing
+    // to reason about which log ended up where.
+    log.emit(
+        wasmos_bootstrap_log::EventBuilder::new(
+            "handoff",
+            alloc::format!("handoff → {orchestrator_name}"),
+        )
+        .with_subsystem("control-plane")
+        .with_data("orchestrator", orchestrator_name.as_str())
+        .build(),
+    );
+
+    match wasmos_handoff::perform_handoff(orchestrator, context) {
+        Ok(()) => {
+            log.info(
+                "handoff",
+                alloc::format!("handoff complete → {orchestrator_name}").as_str(),
+            );
+            Ok(HandoffReport {
+                orchestrator_name,
+                cm_provider: cm_summary_for_report,
+            })
+        }
+        Err(err) => {
+            log.error(
+                "handoff",
+                alloc::format!("handoff failed: {err}").as_str(),
+            );
+            Err(map_handoff_error(err))
+        }
+    }
+}
+
+/// Project the Phase-8 [`CmProviderInfo`] into the wasmos-handoff-owned
+/// [`CmProviderSummary`] shape. Lives on wasmos-init because wasmos-handoff
+/// stays wasm-cm-independent (design §21).
+#[cfg(all(feature = "handoff", feature = "cm-selector"))]
+fn cm_provider_summary_from_info(info: &CmProviderInfo) -> CmProviderSummary {
+    CmProviderSummary {
+        name: String::from(info.name),
+        kind: match info.kind {
+            wasmcm_runtime_api::ProviderKind::Native => wasmos_handoff::CmProviderKind::Native,
+            wasmcm_runtime_api::ProviderKind::Portable => wasmos_handoff::CmProviderKind::Portable,
+        },
+        core_runtime: info.core_runtime.map(String::from),
+        wit_version: info.wit_version,
+    }
+}
+
+/// Lossy projection [`MachineGraph`] → [`wasmos_machine::BootstrapCapabilities`].
+/// The `runtime_features` axis is not carried on `MachineGraph`; every
+/// other field round-trips. The handoff context does not consume
+/// `runtime_features`, so the loss is benign for Phase 9's purpose.
+#[cfg(feature = "handoff")]
+fn machine_to_bootstrap_capabilities(m: &MachineGraph) -> wasmos_machine::BootstrapCapabilities {
+    let mut caps = wasmos_machine::BootstrapCapabilities::empty();
+    caps.core_wasm_features.clone_from(&m.features_present);
+    caps.host_features.clone_from(&m.host_features);
+    caps.native_interfaces.clone_from(&m.native_interfaces);
+    caps.constraints.clone_from(&m.constraints);
+    caps
+}
+
+/// Build a [`wasmos_handoff::StubGraphs`] from a [`ResolvedGraph`] — the
+/// minimum a [`wasmos_handoff::BootstrapGraphs`] impl needs. Downstream
+/// callers that maintain a full Phase-6 [`wasmos_graph::GraphSet`] pass
+/// a `GraphSetBridge` directly (see `wasmos-control-plane-ref`); the
+/// stub-graphs projection is the "no orchestrator-owned graph" default
+/// for callers that only have `run_bootstrap`'s output.
+#[cfg(feature = "handoff")]
+fn stub_graphs_from_resolved(resolved: &ResolvedGraph) -> wasmos_handoff::StubGraphs {
+    let mut g = wasmos_handoff::StubGraphs::new();
+    for node in &resolved.nodes {
+        g.push(node.capability.clone(), node.provider.clone());
+    }
+    g
+}
+
+/// Map [`HandoffError`] → [`InitError`] preserving the specific
+/// subsystem hint so operator dashboards distinguish variants.
+#[cfg(feature = "handoff")]
+fn map_handoff_error(err: wasmos_handoff::HandoffError) -> InitError {
+    InitError::new(
+        InitState::Handoff,
+        InitErrorCause::HandoffFailure,
+        err.explanation(),
+    )
+    .with_subsystem(err.subsystem_hint())
+}
+
+/// Default orchestrator name when the caller of [`run_bootstrap`] did
+/// not thread a specific one in. Uses the `InitConfig.control_plane`
+/// hint when set (so `boot-log` shows the operator-configured name even
+/// when the concrete orchestrator is a stub) and falls back to
+/// `"wasmos-stub-orchestrator"` otherwise.
+#[cfg(feature = "handoff")]
+fn default_orchestrator_name(hint: Option<&str>) -> String {
+    match hint {
+        Some(name) if !name.is_empty() => String::from(name),
+        _ => String::from("wasmos-stub-orchestrator"),
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1192,7 +1528,16 @@ mod tests {
         let probe = StaticProbeSource::new(caps);
 
         let cfg = InitConfig::default();
-        let providers = ProviderRegistry::new();
+        // Seed a single provider so the (Phase-9-gated) handoff-context
+        // "empty registry + empty resolved graphs" reject doesn't fire
+        // when this test runs under `--features cm-selector,handoff`.
+        // Under `--features cm-selector` alone the seed is inert.
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("test-audit-log"),
+            cap("audit-log"),
+            ProviderProvenance::SoftwareFallback,
+        ));
 
         let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
             .expect("empty desired_system must reach RUNNING");
@@ -1295,5 +1640,306 @@ mod tests {
         assert_eq!(err.phase, InitState::Instantiating);
         assert_eq!(err.cause, InitErrorCause::ProviderInstantiationFailure);
         assert_eq!(err.subsystem.as_deref(), Some("component-model"));
+    }
+
+    // -----------------------------------------------------------------
+    // Phase-9 handoff wiring — the `handoff`-gated
+    // BootResult.handoff_report field + run_bootstrap_with_orchestrator.
+    // -----------------------------------------------------------------
+
+    /// The backwards-compat check: with the `handoff` feature OFF the
+    /// state machine's HANDOFF slot preserves its TODO-comment-era
+    /// behavior — reaching RUNNING without invoking any orchestrator.
+    /// `BootResult::handoff_report` is compile-time absent, so this test
+    /// only asserts the state-machine outcome and the absence of any
+    /// handoff-related event in the bootstrap log. Gated OFF so it
+    /// disappears when the feature is on and the paired test below
+    /// takes over.
+    #[cfg(not(feature = "handoff"))]
+    #[cfg(not(all(
+        feature = "cm-selector",
+        not(any(feature = "wasmtime-core", feature = "wasmtime-native"))
+    )))]
+    #[test]
+    fn run_bootstrap_skips_handoff_when_feature_disabled() {
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = InitConfig::default();
+        let providers = ProviderRegistry::new();
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
+            .expect("empty desired_system must reach RUNNING");
+        assert_eq!(result.state, InitState::Running);
+
+        // With handoff off, no `perform_handoff` event lands in the log.
+        let handoff_phase_events = result
+            .log
+            .events()
+            .iter()
+            .filter(|e| e.phase == "handoff")
+            .count();
+        assert_eq!(
+            handoff_phase_events, 0,
+            "handoff feature is off — no handoff phase events must land",
+        );
+    }
+
+    /// A [`ProviderRegistry`] seeded with one provider — enough to
+    /// satisfy [`HandoffContext::missing_required_field`]'s
+    /// "registry + resolved graphs both empty" reject.
+    #[cfg(feature = "handoff")]
+    fn seed_provider_registry() -> ProviderRegistry {
+        let mut reg = ProviderRegistry::new();
+        reg.register(Provider::new(
+            pid("test-audit-log"),
+            cap("audit-log"),
+            ProviderProvenance::SoftwareFallback,
+        ));
+        reg
+    }
+
+    #[cfg(feature = "handoff")]
+    #[test]
+    fn run_bootstrap_invokes_handoff_when_feature_enabled() {
+        // With handoff on, `run_bootstrap` invokes `perform_handoff`
+        // against a default `StubOrchestrator` — success populates
+        // `BootResult.handoff_report` and the bootstrap log carries the
+        // `handoff → <name>` transition event.
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = InitConfig::default();
+        // The handoff driver rejects a context whose registry AND
+        // graphs are both empty. A single provider row is enough to
+        // keep the ContextIncomplete guard happy.
+        let providers = seed_provider_registry();
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
+            .expect("empty desired_system must reach RUNNING");
+        assert_eq!(result.state, InitState::Running);
+        let report = result
+            .handoff_report
+            .as_ref()
+            .expect("handoff_report populated when feature is on");
+        assert_eq!(report.orchestrator_name, "wasmos-stub-orchestrator");
+        assert!(
+            report.cm_provider.is_none(),
+            "no cm-selector: cm_provider must remain None",
+        );
+
+        // Bootstrap log carries the transition event `perform_handoff`
+        // emits with `phase = "handoff"`.
+        let handoff_msgs: Vec<&str> = result
+            .log
+            .events()
+            .iter()
+            .filter(|e| e.phase == "handoff")
+            .map(|e| e.message.as_str())
+            .collect();
+        assert!(
+            handoff_msgs
+                .iter()
+                .any(|m| m.starts_with("handoff → wasmos-stub-orchestrator")),
+            "expected handoff transition event; got {handoff_msgs:?}",
+        );
+    }
+
+    #[cfg(feature = "handoff")]
+    #[test]
+    fn stub_orchestrator_is_default_when_none_supplied() {
+        // `InitConfig.control_plane` names an operator preference. When
+        // set, the default stub orchestrator inherits that name so the
+        // bootstrap log surfaces the caller-configured identity even
+        // for the placeholder impl. This is the "config-carries-name"
+        // path — a real orchestrator lands via
+        // `run_bootstrap_with_orchestrator`.
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = decode_config(&encode_config(&[(0x0900, b"tenant-a-control-plane")])).unwrap();
+        let providers = seed_provider_registry();
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers).unwrap();
+
+        let report = result.handoff_report.expect("handoff_report populated");
+        assert_eq!(report.orchestrator_name, "tenant-a-control-plane");
+    }
+
+    #[cfg(feature = "handoff")]
+    #[test]
+    fn run_bootstrap_with_orchestrator_uses_caller_supplied_orchestrator() {
+        use wasmos_handoff::{
+            BootstrapGraphs, ControlPlaneOrchestrator, HandoffContext, HandoffError,
+        };
+
+        struct NamedOrchestrator {
+            name: String,
+            accepted: bool,
+        }
+        impl ControlPlaneOrchestrator for NamedOrchestrator {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn required_capabilities(&self) -> &[CapabilityId] {
+                &[]
+            }
+            fn accept_handoff<G: BootstrapGraphs>(
+                &mut self,
+                _ctx: HandoffContext<G>,
+            ) -> Result<(), HandoffError> {
+                self.accepted = true;
+                Ok(())
+            }
+        }
+
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+        let cfg = InitConfig::default();
+        let providers = seed_provider_registry();
+
+        let mut orch = NamedOrchestrator {
+            name: String::from("my-real-orchestrator"),
+            accepted: false,
+        };
+        let result = run_bootstrap_with_orchestrator(
+            cfg,
+            &probe,
+            "wasmtime-test",
+            providers,
+            &mut orch,
+        )
+        .expect("boot with real orchestrator must succeed");
+        assert!(orch.accepted);
+        assert_eq!(
+            result.handoff_report.expect("report populated").orchestrator_name,
+            "my-real-orchestrator",
+        );
+    }
+
+    #[cfg(feature = "handoff")]
+    #[test]
+    fn handoff_error_aborts_state_machine_with_handoff_failure() {
+        // Rejecting orchestrator returns `OrchestratorDeclined` — the
+        // driver maps that onto `InitError { phase = Handoff, cause =
+        // HandoffFailure, subsystem = "control-plane.orchestrator" }`.
+        use wasmos_handoff::{
+            BootstrapGraphs, ControlPlaneOrchestrator, HandoffContext, HandoffError,
+        };
+
+        struct RejectingOrchestrator;
+        impl ControlPlaneOrchestrator for RejectingOrchestrator {
+            fn name(&self) -> &str {
+                "rejector"
+            }
+            fn required_capabilities(&self) -> &[CapabilityId] {
+                &[]
+            }
+            fn accept_handoff<G: BootstrapGraphs>(
+                &mut self,
+                _ctx: HandoffContext<G>,
+            ) -> Result<(), HandoffError> {
+                Err(HandoffError::OrchestratorDeclined {
+                    reason: String::from("policy denies"),
+                })
+            }
+        }
+
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+        let cfg = InitConfig::default();
+        let providers = seed_provider_registry();
+
+        let mut orch = RejectingOrchestrator;
+        let err = run_bootstrap_with_orchestrator(
+            cfg,
+            &probe,
+            "wasmtime-test",
+            providers,
+            &mut orch,
+        )
+        .expect_err("rejecting orchestrator must abort");
+
+        assert_eq!(err.phase, InitState::Handoff);
+        assert_eq!(err.cause, InitErrorCause::HandoffFailure);
+        assert_eq!(err.subsystem.as_deref(), Some("control-plane.orchestrator"));
+        assert!(err.explanation.contains("policy denies"));
+        assert_eq!(err.status_code(), InitErrorCause::HandoffFailure.status_code());
+    }
+
+    #[cfg(all(feature = "handoff", feature = "wasmtime-native"))]
+    #[test]
+    fn handoff_receives_cm_selection_when_both_features_on() {
+        // With both `handoff` and `wasmtime-native` (which forces
+        // `cm-selector` on), the Phase-8 CM selection lands on the
+        // handoff context via `HandoffContext::cm_provider`. The
+        // orchestrator observes it and the report echoes it back.
+        use wasmos_handoff::{
+            BootstrapGraphs, ControlPlaneOrchestrator, HandoffContext, HandoffError,
+        };
+
+        struct CmCapturing {
+            captured_name: Option<String>,
+            captured_kind: Option<wasmos_handoff::CmProviderKind>,
+        }
+        impl ControlPlaneOrchestrator for CmCapturing {
+            fn name(&self) -> &str {
+                "cm-capturing"
+            }
+            fn required_capabilities(&self) -> &[CapabilityId] {
+                &[]
+            }
+            fn accept_handoff<G: BootstrapGraphs>(
+                &mut self,
+                ctx: HandoffContext<G>,
+            ) -> Result<(), HandoffError> {
+                if let Some(summary) = ctx.cm_provider {
+                    self.captured_name = Some(summary.name);
+                    self.captured_kind = Some(summary.kind);
+                }
+                Ok(())
+            }
+        }
+
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        caps.core_wasm_features.push(WasmFeature::NativeComponentModel);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("wasmtime-native-cm"),
+            cap("component-model"),
+            ProviderProvenance::RuntimeNative,
+        ));
+
+        let mut orch = CmCapturing {
+            captured_name: None,
+            captured_kind: None,
+        };
+        let result = run_bootstrap_with_orchestrator(
+            cfg,
+            &probe,
+            "wasmtime-test",
+            providers,
+            &mut orch,
+        )
+        .expect("both features + native provider must succeed");
+
+        assert_eq!(orch.captured_name.as_deref(), Some("wasmtime-native"));
+        assert_eq!(
+            orch.captured_kind,
+            Some(wasmos_handoff::CmProviderKind::Native),
+        );
+        // Report echoes the same summary back for operator UX.
+        let report = result.handoff_report.expect("report populated");
+        let summary = report.cm_provider.expect("cm_provider populated");
+        assert_eq!(summary.name, "wasmtime-native");
+        assert_eq!(summary.kind, wasmos_handoff::CmProviderKind::Native);
     }
 }
