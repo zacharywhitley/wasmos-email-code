@@ -13,6 +13,13 @@ wasmos-capability = { path = "../wasmos-capability" }
 wasmos-machine = { path = "../wasmos-machine" }
 wasmos-graph = { path = "../wasmos-graph" }
 wasmos-handoff = { path = "../wasmos-handoff" }
+# ADR-014 §10 Phase-8: expose the wasmcm-selector-resolved
+# ProviderInfo in the operator-facing introspection surface. This
+# dep is `no_std`, tiny, and pulls no wasmtime code — safe to link
+# unconditionally so `Inspect::component_model_selection()` is
+# available regardless of which selector features downstream builds
+# with. See ~/git/wasm-cm/docs/decisions/ADR-014-provider-architecture.md.
+wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }
