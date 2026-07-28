@@ -480,6 +480,25 @@ it consumes the same `CmProviderInfo` mirror, now fed from
 Model" — the fields are compile-time absent and no wasm-cm dep is
 pulled.
 
+**Phase-9 handoff wired (2026-07-28) — `HandoffContext` carries the
+CM `ProviderInfo`.** The Phase-9 control-plane handoff now closes the
+HANDOFF slot in `wasmos-init::run_bootstrap` behind a new opt-in
+`handoff` Cargo feature (orthogonal to `cm-selector`). When both
+features are on, the Phase-8 `CmProviderInfo` is projected into
+`wasmos_handoff::CmProviderSummary` (a wasm-cm-independent shape —
+`wasmos-handoff` never links wasm-cm) and attached to
+`HandoffContext.cm_provider` so the control-plane orchestrator can
+verify the running CM provider matches its expectations. Callers who
+want a real orchestrator instead of the default `StubOrchestrator` use
+the additive `wasmos_init::run_bootstrap_with_orchestrator` entry;
+`run_bootstrap`'s Phase-8 signature is unchanged. `HandoffError` from
+`perform_handoff` aborts the state machine with `InitError { phase =
+Handoff, cause = HandoffFailure, .. }` — successful handoffs publish
+`BootResult.handoff_report` carrying the orchestrator name and (when
+`cm-selector` is on) the CM summary. See
+`~/git/wasmos/crates/wasmos-handoff/src/lib.rs` +
+`crates/wasmos-init/src/lib.rs::run_handoff_slot` for the wiring.
+
 [ADR-014 §10 WasmOS Integration]: decisions/ADR-014-provider-architecture.md
 
 ## 6. Work items unblocked by Phase 1
