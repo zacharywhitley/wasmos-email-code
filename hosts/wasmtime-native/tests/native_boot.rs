@@ -33,7 +33,7 @@ use std::path::PathBuf;
 
 use wasmcm_host_wasmtime_native::WasmtimeNativeComponentRuntime;
 use wasmcm_runtime_api::{
-    ComponentRuntime, ImportBag, ProviderKind, COMPONENT_RUNTIME_WIT_VERSION,
+    ComponentRuntime, ComponentValue, ImportBag, ProviderKind, COMPONENT_RUNTIME_WIT_VERSION,
 };
 
 fn workspace_root() -> PathBuf {
@@ -93,4 +93,26 @@ fn wasmtime_native_boots_scalar_component_end_to_end() {
     //     contract per ADR-014 §Provider descriptor).
     let info2 = rt.describe();
     assert_eq!(info, info2);
+}
+
+/// ADR-014 real-body test — drives the scalar-add fixture end-to-end
+/// through `get_export` + `call` on the native provider. Confirms
+/// the wasmtime::component::Val ↔ ComponentValue conversion path and
+/// that Func::call fires correctly.
+#[test]
+fn wasmtime_native_calls_scalar_add_end_to_end() {
+    let mut rt = WasmtimeNativeComponentRuntime::new().expect("provider setup");
+    let bytes = std::fs::read(scalar_component_path()).expect("read 01-scalar component");
+    let component = rt.compile(&bytes).expect("compile");
+    let instance = rt
+        .instantiate(&component, &ImportBag::new())
+        .expect("instantiate");
+    let func = rt.get_export(&instance, "add").expect("get_export 'add'");
+    let out = rt
+        .call(
+            &func,
+            &[ComponentValue::U32(11), ComponentValue::U32(31)],
+        )
+        .expect("call 'add'");
+    assert_eq!(out, vec![ComponentValue::U32(42)]);
 }
