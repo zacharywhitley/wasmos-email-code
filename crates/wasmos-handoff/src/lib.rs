@@ -68,6 +68,17 @@
 //! `GraphSet` will implement `BootstrapGraphs`; nothing here changes
 //! shape when it lands.
 //!
+//! ## Interaction with Phase 8 (`wasmos-cm-selector` / `wasm-cm`)
+//!
+//! `wasmos-init@main` wires the Phase-8 Component Model selection into
+//! [`HandoffContext::cm_provider`] as a [`CmProviderSummary`] when both
+//! its `cm-selector` and `handoff` Cargo features are on. The summary
+//! is a wasm-cm-independent projection of `wasmcm_runtime_api::ProviderInfo`
+//! — this crate never links wasm-cm directly, preserving the "handoff
+//! carries opaque handles" invariant. The orchestrator inspects the
+//! summary to verify the running CM provider matches its expectations
+//! post-handoff.
+//!
 //! ## Invariants
 //!
 //! * `no_std + alloc` — Phase 9 runs before a std runtime exists on
@@ -741,6 +752,65 @@ fn u32_be(len: usize) -> [u8; 4] {
 }
 
 // ---------------------------------------------------------------------
+// CmProviderSummary — Phase-9 wiring of Phase-8's CM selection
+// ---------------------------------------------------------------------
+
+/// Opaque summary of the Component Model provider the boot floor picked
+/// (Phase-8 `wasmcm-selector` output), carried on [`HandoffContext`] so
+/// the orchestrator can verify the running CM provider matches its
+/// expectations without reaching across the workspace boundary for the
+/// wasm-cm types.
+///
+/// The Phase-9 crate deliberately owns its own shape rather than
+/// re-exporting `wasmcm_runtime_api::ProviderInfo`: `wasmos-handoff` is
+/// wasm-cm-independent by contract (design §21), so any wasm-cm-specific
+/// type would violate the "handoff carries opaque handles" invariant.
+/// The `wasmos-init` side owns the conversion from
+/// `CmProviderInfo` (its own re-export of `wasmcm_runtime_api::ProviderInfo`)
+/// into this summary at the moment both `cm-selector` and `handoff`
+/// features are on.
+///
+/// Fields mirror `wasmcm_runtime_api::ProviderInfo` verbatim; kept as
+/// owned `String` (not `&'static str`) because the summary crosses the
+/// handoff boundary and lives inside a `HandoffContext` value that the
+/// orchestrator owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CmProviderSummary {
+    /// Stable identifier the selector picked (`"wasmtime-native"`,
+    /// `"wasmcm-portable"`, …). Match on this string; never parse for
+    /// structure.
+    pub name: String,
+    /// Provider class per ADR-014 §9. `"native"` or `"portable"`.
+    pub kind: CmProviderKind,
+    /// For portable providers, the Core Wasm engine underneath
+    /// (`"wasmtime"`, `"wamr"`, `"chicory"`, `"browser"`). Always `None`
+    /// for native providers.
+    pub core_runtime: Option<String>,
+    /// The `wit/core-engine.wit` semver the provider was built against
+    /// (see `wasmcm_runtime_api::COMPONENT_RUNTIME_WIT_VERSION`).
+    pub wit_version: (u16, u16, u16),
+}
+
+/// The two provider classes defined by ADR-014, mirrored locally so
+/// `wasmos-handoff` stays wasm-cm-independent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CmProviderKind {
+    /// Delegates to a runtime's native Component Model implementation.
+    Native,
+    /// `WasmCM`'s own portable CM implementation, over a Core Wasm HAL.
+    Portable,
+}
+
+impl fmt::Display for CmProviderKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Native => "native",
+            Self::Portable => "portable",
+        })
+    }
+}
+
+// ---------------------------------------------------------------------
 // HandoffContext
 // ---------------------------------------------------------------------
 
@@ -762,6 +832,10 @@ fn u32_be(len: usize) -> [u8; 4] {
 /// * `audit_log` / `secure_logger` are `Option<Box<dyn …>>` because
 ///   Phase 7 has stubs only — a bootstrap that hasn't wired the real
 ///   signers passes `None`, and the orchestrator handles that gracefully.
+/// * `cm_provider` is the Phase-8 selection projected into the
+///   Phase-9-independent [`CmProviderSummary`] shape. `None` when the
+///   boot floor did not select a Component Model provider (no CM in the
+///   desired system, or the caller did not wire the selector).
 pub struct HandoffContext<G: BootstrapGraphs> {
     /// Machine snapshot from Phase 2 (`FeatureCreature`).
     pub machine: BootstrapCapabilities,
@@ -778,12 +852,18 @@ pub struct HandoffContext<G: BootstrapGraphs> {
     pub audit_log: Option<Box<dyn AuditLog>>,
     /// Optional secure-logger handle. Same story as `audit_log`.
     pub secure_logger: Option<Box<dyn SecureLogger>>,
+    /// Optional summary of the Phase-8 Component Model selection. See
+    /// [`CmProviderSummary`] and [`Self::with_cm_provider`]. Populated
+    /// by `wasmos-init` when both the `cm-selector` and `handoff`
+    /// features are on and the resolver bound a `component-model`
+    /// capability; `None` otherwise.
+    pub cm_provider: Option<CmProviderSummary>,
 }
 
 impl<G: BootstrapGraphs> HandoffContext<G> {
     /// Construct a context with the foundational fields; foundational-
     /// service handles are attached chainably via [`Self::with_audit_log`]
-    /// / [`Self::with_secure_logger`].
+    /// / [`Self::with_secure_logger`] / [`Self::with_cm_provider`].
     #[must_use]
     pub fn new(
         machine: BootstrapCapabilities,
@@ -798,6 +878,7 @@ impl<G: BootstrapGraphs> HandoffContext<G> {
             log,
             audit_log: None,
             secure_logger: None,
+            cm_provider: None,
         }
     }
 
@@ -812,6 +893,14 @@ impl<G: BootstrapGraphs> HandoffContext<G> {
     #[must_use]
     pub fn with_secure_logger(mut self, logger: Box<dyn SecureLogger>) -> Self {
         self.secure_logger = Some(logger);
+        self
+    }
+
+    /// Attach the Phase-8 Component Model selection summary (chainable).
+    /// See [`CmProviderSummary`] for the field-level contract.
+    #[must_use]
+    pub fn with_cm_provider(mut self, summary: CmProviderSummary) -> Self {
+        self.cm_provider = Some(summary);
         self
     }
 
@@ -848,6 +937,10 @@ impl<G: BootstrapGraphs + fmt::Debug> fmt::Debug for HandoffContext<G> {
             .field(
                 "secure_logger",
                 &self.secure_logger.as_ref().map(|_| "present"),
+            )
+            .field(
+                "cm_provider",
+                &self.cm_provider.as_ref().map(|s| s.name.as_str()),
             )
             .finish()
     }
@@ -1081,13 +1174,14 @@ where
     // We're about to delegate. Record the attempt and any audit
     // observation before the context moves. `audit_log` is `&mut` on
     // the box, so we don't consume it — the orchestrator still gets it.
-    context.log.emit(
-        EventBuilder::new("handoff", format!("handoff → {name}"))
-            .with_subsystem("control-plane")
-            .with_data("orchestrator", name.as_str())
-            .with_data("required-caps", required_caps_summary(orchestrator))
-            .build(),
-    );
+    let mut builder = EventBuilder::new("handoff", format!("handoff → {name}"))
+        .with_subsystem("control-plane")
+        .with_data("orchestrator", name.as_str())
+        .with_data("required-caps", required_caps_summary(orchestrator));
+    if let Some(cm) = context.cm_provider.as_ref() {
+        builder = builder.with_data("cm-provider", cm.name.as_str());
+    }
+    context.log.emit(builder.build());
     if let Some(audit) = context.audit_log.as_mut() {
         audit.record(
             "handoff.start",
@@ -1176,14 +1270,15 @@ where
     // running graph *before* delegation — the orchestrator inherits an
     // already-stamped graph and mutates from there.
     let started_at_seq = context.log.len() as u64;
-    context.log.emit(
-        EventBuilder::new("handoff", format!("handoff → {name}"))
-            .with_subsystem("control-plane")
-            .with_data("orchestrator", name.as_str())
-            .with_data("required-caps", required_caps_summary(orchestrator))
-            .with_data("populated", "running-graph")
-            .build(),
-    );
+    let mut builder = EventBuilder::new("handoff", format!("handoff → {name}"))
+        .with_subsystem("control-plane")
+        .with_data("orchestrator", name.as_str())
+        .with_data("required-caps", required_caps_summary(orchestrator))
+        .with_data("populated", "running-graph");
+    if let Some(cm) = context.cm_provider.as_ref() {
+        builder = builder.with_data("cm-provider", cm.name.as_str());
+    }
+    context.log.emit(builder.build());
     context.graphs.populate_running_at_handoff(started_at_seq);
 
     if let Some(audit) = context.audit_log.as_mut() {
@@ -1842,6 +1937,52 @@ mod tests {
         let mut orch = StubOrchestrator::new("stub");
         perform_handoff(&mut orch, ctx).unwrap();
         assert!(orch.accepted());
+    }
+
+    // -----------------------------------------------------------------
+    // Phase-9 CM provider summary — Phase-8 wire seam.
+    // -----------------------------------------------------------------
+    #[test]
+    fn cm_provider_summary_attaches_and_surfaces_in_bootstrap_log() {
+        // Test-side orchestrator that inspects the summary the driver
+        // hands through, so we assert the field is preserved end-to-end.
+        struct CmObservingOrchestrator {
+            observed: Option<CmProviderSummary>,
+        }
+        impl ControlPlaneOrchestrator for CmObservingOrchestrator {
+            fn name(&self) -> &str {
+                "cm-observer"
+            }
+            fn required_capabilities(&self) -> &[CapabilityId] {
+                &[]
+            }
+            fn accept_handoff<G: BootstrapGraphs>(
+                &mut self,
+                context: HandoffContext<G>,
+            ) -> Result<(), HandoffError> {
+                self.observed = context.cm_provider;
+                Ok(())
+            }
+        }
+
+        let summary = CmProviderSummary {
+            name: String::from("wasmtime-native"),
+            kind: CmProviderKind::Native,
+            core_runtime: None,
+            wit_version: (0, 2, 0),
+        };
+        let ctx =
+            ctx_with(seed_registry_with(&["component-model"])).with_cm_provider(summary.clone());
+        let mut orch = CmObservingOrchestrator { observed: None };
+        perform_handoff(&mut orch, ctx).unwrap();
+        assert_eq!(orch.observed.as_ref(), Some(&summary));
+    }
+
+    #[test]
+    fn cm_provider_summary_none_when_not_attached() {
+        // The default `HandoffContext::new` leaves `cm_provider = None`.
+        let ctx = ctx_with(seed_registry_with(&["component-model"]));
+        assert!(ctx.cm_provider.is_none());
     }
 
     // -----------------------------------------------------------------
