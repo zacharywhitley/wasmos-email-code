@@ -828,7 +828,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e75b2483e97a5a7da73ac68a05b629f9c53cff58d8ed1c77866079e18b00dba5"
 dependencies = [
  "digest 0.10.7",
- "spin",
+ "spin 0.10.1",
 ]
 
 [[package]]
@@ -3077,6 +3077,12 @@ dependencies = [
 
 [[package]]
 name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+
+[[package]]
+name = "spin"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
@@ -3745,6 +3751,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-adapter-gen"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "wasm-encoder 0.252.0",
+ "wasmcm-canonical",
+ "wasmcm-ir",
+]
+
+[[package]]
+name = "wasmcm-adapter-wasmtime-core"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "wasmcm-host-api",
+ "wasmtime 47.0.2",
+]
+
+[[package]]
+name = "wasmcm-canonical"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "wasmcm-ir",
+]
+
+[[package]]
 name = "wasmcm-cm-host-rust"
 version = "0.0.1"
 dependencies = [
@@ -3754,10 +3787,85 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmcm-host-api"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "wasmcm-host-rust"
 version = "0.0.1"
 dependencies = [
  "wasmtime 47.0.2",
+]
+
+[[package]]
+name = "wasmcm-host-wasmtime-core"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "wasmcm-adapter-wasmtime-core",
+ "wasmcm-host-api",
+ "wasmcm-host-rust",
+ "wasmcm-runtime",
+ "wasmcm-runtime-api",
+ "wasmtime 47.0.2",
+]
+
+[[package]]
+name = "wasmcm-host-wasmtime-native"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "thiserror 2.0.18",
+ "wasmcm-cm-host-rust",
+ "wasmcm-runtime-api",
+ "wasmtime 47.0.2",
+]
+
+[[package]]
+name = "wasmcm-ir"
+version = "0.0.1"
+
+[[package]]
+name = "wasmcm-resources"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+ "wasmcm-canonical",
+ "wasmcm-ir",
+]
+
+[[package]]
+name = "wasmcm-runtime"
+version = "0.0.1"
+dependencies = [
+ "spin 0.9.9",
+ "thiserror 2.0.18",
+ "wasmcm-adapter-gen",
+ "wasmcm-canonical",
+ "wasmcm-host-api",
+ "wasmcm-ir",
+ "wasmcm-resources",
+ "wasmcm-runtime-api",
+ "wasmparser 0.254.0",
+]
+
+[[package]]
+name = "wasmcm-runtime-api"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.18",
+]
+
+[[package]]
+name = "wasmcm-selector"
+version = "0.0.1"
+dependencies = [
+ "wasmcm-host-wasmtime-core",
+ "wasmcm-host-wasmtime-native",
+ "wasmcm-runtime-api",
 ]
 
 [[package]]
@@ -3773,6 +3881,19 @@ name = "wasmos-cm-provider"
 version = "0.1.0"
 dependencies = [
  "wasmos-capability",
+]
+
+[[package]]
+name = "wasmos-cm-selector"
+version = "0.1.0"
+dependencies = [
+ "wasmcm-runtime-api",
+ "wasmcm-selector",
+ "wasmos-bootstrap-log",
+ "wasmos-capability",
+ "wasmos-graph",
+ "wasmos-init",
+ "wasmos-machine",
 ]
 
 [[package]]
@@ -3834,6 +3955,7 @@ dependencies = [
 name = "wasmos-inspect"
 version = "0.1.0"
 dependencies = [
+ "wasmcm-runtime-api",
  "wasmos-capability",
  "wasmos-graph",
  "wasmos-handoff",

@@ -1,0 +1,54 @@
+[package]
+name = "wasmos-cm-selector"
+version = "0.1.0"
+edition = "2021"
+description = "Phase 8 wiring for ADR-014 (wasm-cm): bridges wasmos-machine's FeatureCreature capability snapshot to wasmcm-selector's provider-selection layer, and exposes the resolved ProviderInfo alongside the rest of the wasmos-init bootstrap output. Host-only (pulls wasmtime through wasmcm-selector's feature-gated providers). See ~/git/wasm-cm/docs/decisions/ADR-014-provider-architecture.md §10 WasmOS Integration."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+# Off by default: this crate is `use it if you have wasm-cm sibling
+# checked out and want native / portable Wasmtime CM providers wired
+# into wasmos-init'. Each wasmos-level feature is a strict forward
+# to the corresponding wasmcm-selector feature — enabling
+# `wasmtime-native` here compiles in the Native provider through the
+# selector's own `wasmtime-native` gate, and identically for
+# `wasmtime-core`. ADR-014 §Design Principles ("provider choice
+# remains observable") applies: the compile-time set is the single
+# source of truth, wasmos does not silently forward extra providers.
+default = []
+wasmtime-core = ["wasmcm-selector/wasmtime-core"]
+wasmtime-native = ["wasmcm-selector/wasmtime-native"]
+
+[dependencies]
+wasmos-machine = { path = "../wasmos-machine" }
+wasmos-init = { path = "../wasmos-init" }
+wasmos-capability = { path = "../wasmos-capability" }
+wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
+# ADR-014 §9 selector layer. Path-dep on the sibling wasm-cm workspace
+# — both repos are local, and the wasmos user-memory records this as
+# the standard layout (see `~/git/wasmos/` + `~/git/wasm-cm/`). If
+# wasm-cm is not checked out next to wasmos this crate will not build;
+# users targeting a `wasm32` / minimal host build of wasmos-init have
+# no reason to enable this crate.
+wasmcm-selector = { path = "../../../wasm-cm/crates/wasmcm-selector" }
+# `ProviderInfo` / `ProviderKind` re-exports so downstream consumers
+# (`wasmos-inspect`, operator UX) don't need to know which repo the
+# type comes from.
+wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
+
+[dev-dependencies]
+wasmos-graph = { path = "../wasmos-graph" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+# Doc-comment prose deliberately uses vocabulary names like WasmOS /
+# WasmCM / FeatureCreature without backticks — brand nouns, not
+# rustdoc-linkable items.
+doc_markdown = "allow"
+# run_bootstrap_with_cm consumes InitConfig / ProviderRegistry so
+# callers can move them in — same pattern as wasmos-init::run_bootstrap.
+needless_pass_by_value = "allow"
