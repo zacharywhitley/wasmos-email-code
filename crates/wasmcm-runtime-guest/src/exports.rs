@@ -130,10 +130,8 @@ pub extern "C" fn wasmcm_parse(bytes_ptr: u32, bytes_len: u32) -> u32 {
         Ok(c) => c,
         Err(_) => return 0,
     };
-    // SAFETY: leaf export, no re-entrancy.
-    unsafe {
-        with_state(|state| state.register_component(Arc::new(parsed)).0)
-    }
+    // ADR-015 INV-5: with_state now RefCell-checks re-entrancy.
+    with_state(|state| state.register_component(Arc::new(parsed)).0)
 }
 
 /// Instantiate a component previously returned by [`wasmcm_parse`].
@@ -146,23 +144,21 @@ pub extern "C" fn wasmcm_parse(bytes_ptr: u32, bytes_len: u32) -> u32 {
 /// `wasmcm_parse` call on this guest.
 #[no_mangle]
 pub extern "C" fn wasmcm_instantiate(component_handle: u32) -> u32 {
-    // SAFETY: leaf export.
-    unsafe {
-        with_state(|state| {
-            let Some(component) = state
-                .components
-                .get(component_handle as usize)
-                .and_then(Option::as_ref)
-                .cloned()
-            else {
-                return 0;
-            };
-            match state.runtime.instantiate(component.clone()) {
-                Ok(inst) => state.register_instance(component, inst).0,
-                Err(_) => 0,
-            }
-        })
-    }
+    // ADR-015 INV-5: with_state now RefCell-checks re-entrancy.
+    with_state(|state| {
+        let Some(component) = state
+            .components
+            .get(component_handle as usize)
+            .and_then(Option::as_ref)
+            .cloned()
+        else {
+            return 0;
+        };
+        match state.runtime.instantiate(component.clone()) {
+            Ok(inst) => state.register_instance(component, inst).0,
+            Err(_) => 0,
+        }
+    })
 }
 
 /// Call a named component export.
@@ -411,7 +407,15 @@ fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
         | RuntimeError::Unsupported(_)
         | RuntimeError::UnknownResourceType { .. }
         | RuntimeError::UnsatisfiedImport { .. }
-        | RuntimeError::ImportedExportMissing { .. } => {
+        | RuntimeError::ImportedExportMissing { .. }
+        // ADR-015 D-2 landings — the three reentrancy arms surface here
+        // as INVALID with the full `Display` payload so a host debugger
+        // sees the specific ReentrancyKind / operation-name diagnostic.
+        // Promoting to a dedicated wire tag is orthogonal (waits on the
+        // v3 host_err_tag namespace); the current wire keeps ABI stable.
+        | RuntimeError::Reentrancy(_)
+        | RuntimeError::ReentryIntoInstance { .. }
+        | RuntimeError::CallerMediatedCallRequired { .. } => {
             (h::HOST_ERR_INVALID, alloc::format!("{e}"), 0)
         }
     }
@@ -440,8 +444,10 @@ pub extern "C" fn wasmcm_parse_v2(bytes_ptr: u32, bytes_len: u32, out_err_ptr: u
             return 0;
         }
     };
-    // SAFETY: leaf export, no re-entrancy.
-    unsafe { with_state(|state| state.register_component(Arc::new(parsed)).0) }
+    // ADR-015 INV-5: with_state itself now RefCell-checks for
+    // re-entrancy; leaf-export claim still holds and the runtime
+    // borrow-tracker upholds it.
+    with_state(|state| state.register_component(Arc::new(parsed)).0)
 }
 
 /// Instantiate a component previously returned by [`wasmcm_parse`] or
@@ -452,33 +458,31 @@ pub extern "C" fn wasmcm_parse_v2(bytes_ptr: u32, bytes_len: u32, out_err_ptr: u
 /// See [`wasmcm_instantiate`]. `out_err_ptr` mirrors [`wasmcm_parse_v2`].
 #[no_mangle]
 pub extern "C" fn wasmcm_instantiate_v2(component_handle: u32, out_err_ptr: u32) -> u32 {
-    // SAFETY: leaf export.
-    unsafe {
-        with_state(|state| {
-            let Some(component) = state
-                .components
-                .get(component_handle as usize)
-                .and_then(Option::as_ref)
-                .cloned()
-            else {
-                write_err(
-                    out_err_ptr,
-                    h::HOST_ERR_INVALID_HANDLE,
-                    "component handle out of range",
-                    0,
-                );
-                return 0;
-            };
-            match state.runtime.instantiate(component.clone()) {
-                Ok(inst) => state.register_instance(component, inst).0,
-                Err(e) => {
-                    let (tag, msg, sub) = err_of_runtime(&e);
-                    write_err(out_err_ptr, tag, &msg, sub);
-                    0
-                }
+    // ADR-015 INV-5: with_state upholds the leaf-export claim internally.
+    with_state(|state| {
+        let Some(component) = state
+            .components
+            .get(component_handle as usize)
+            .and_then(Option::as_ref)
+            .cloned()
+        else {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "component handle out of range",
+                0,
+            );
+            return 0;
+        };
+        match state.runtime.instantiate(component.clone()) {
+            Ok(inst) => state.register_instance(component, inst).0,
+            Err(e) => {
+                let (tag, msg, sub) = err_of_runtime(&e);
+                write_err(out_err_ptr, tag, &msg, sub);
+                0
             }
-        })
-    }
+        }
+    })
 }
 
 /// Call a named component export, honouring the full argument codec
@@ -599,21 +603,19 @@ pub extern "C" fn wasmcm_call_export_v2(
 /// See [`wasmcm_instantiate`].
 #[no_mangle]
 pub extern "C" fn wasmcm_instance_export_count(instance_handle: u32) -> u32 {
-    // SAFETY: leaf export.
-    unsafe {
-        with_state(|state| {
-            state
-                .instances
-                .get(instance_handle as usize)
-                .and_then(Option::as_ref)
-                .map_or(0, |(_, i)| {
-                    #[allow(clippy::cast_possible_truncation)]
-                    {
-                        i.export_names().len() as u32
-                    }
-                })
-        })
-    }
+    // ADR-015 INV-5: with_state now RefCell-checks re-entrancy.
+    with_state(|state| {
+        state
+            .instances
+            .get(instance_handle as usize)
+            .and_then(Option::as_ref)
+            .map_or(0, |(_, i)| {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    i.export_names().len() as u32
+                }
+            })
+    })
 }
 
 /// Write the `index`th export name (UTF-8, no null terminator) into
@@ -800,17 +802,15 @@ pub extern "C" fn wasmcm_instance_verify_world(
         }
     };
 
-    // SAFETY: leaf export; `compare_world` borrows the `&Component`
-    // for the duration of a single call — no re-entrancy through the
-    // guest during that span.
-    let (found, issues) = unsafe {
-        with_state(|state| {
-            match state.instance_component(InstanceHandleGuest(instance_handle)) {
-                Some(component) => (true, compare_world(&resolve, world_id, component)),
-                None => (false, Vec::new()),
-            }
-        })
-    };
+    // ADR-015 INV-5: with_state RefCell-checks re-entrancy internally;
+    // `compare_world` borrows the `&Component` for the duration of a
+    // single call — no re-entrancy through the guest during that span.
+    let (found, issues) = with_state(|state| {
+        match state.instance_component(InstanceHandleGuest(instance_handle)) {
+            Some(component) => (true, compare_world(&resolve, world_id, component)),
+            None => (false, Vec::new()),
+        }
+    });
     if !found {
         write_err(
             out_err_ptr,
@@ -899,8 +899,8 @@ pub extern "C" fn wasmcm_register_host_provider(
         name: name.to_string(),
         num_funcs,
     };
-    // SAFETY: leaf export.
-    unsafe { with_state(|state| state.register_host_provider(entry).0) }
+    // ADR-015 INV-5: with_state RefCell-checks re-entrancy internally.
+    with_state(|state| state.register_host_provider(entry).0)
 }
 
 /// Instantiate a component previously returned by [`wasmcm_parse_v2`],
@@ -1014,72 +1014,70 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
             return 0;
         }
     };
-    // SAFETY: leaf export.
-    unsafe {
-        with_state(|state| {
-            let Some(component) = state
-                .components
-                .get(component_handle as usize)
-                .and_then(Option::as_ref)
-                .cloned()
+    // ADR-015 INV-5: with_state RefCell-checks re-entrancy internally.
+    with_state(|state| {
+        let Some(component) = state
+            .components
+            .get(component_handle as usize)
+            .and_then(Option::as_ref)
+            .cloned()
+        else {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID_HANDLE,
+                "component handle out of range",
+                0,
+            );
+            return 0;
+        };
+        // Cross-check every provider handle resolves to a
+        // registered row. This catches "host passed a stale /
+        // zero handle" before we hit the runtime, which cannot
+        // consult the provider table itself.
+        let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
+            BTreeMap::new();
+        for row in &imports {
+            let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
             else {
-                write_err(
-                    out_err_ptr,
-                    h::HOST_ERR_INVALID_HANDLE,
-                    "component handle out of range",
-                    0,
+                let msg = alloc::format!(
+                    "imports frame references unknown host provider handle {} for '{}'",
+                    row.provider_handle,
+                    row.name,
                 );
+                write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
                 return 0;
             };
-            // Cross-check every provider handle resolves to a
-            // registered row. This catches "host passed a stale /
-            // zero handle" before we hit the runtime, which cannot
-            // consult the provider table itself.
-            let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
-                BTreeMap::new();
-            for row in &imports {
-                let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
-                else {
-                    let msg = alloc::format!(
-                        "imports frame references unknown host provider handle {} for '{}'",
-                        row.provider_handle,
-                        row.name,
-                    );
-                    write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
-                    return 0;
-                };
-                let provider_handle = row.provider_handle;
-                let num_funcs = entry.num_funcs;
-                let dispatch: HostCallbackDispatch =
-                    alloc::sync::Arc::new(move |func_idx, args| {
-                        host_callback_dispatch(provider_handle, func_idx, args)
-                    });
-                import_map.insert(
-                    row.name.to_string(),
-                    ImportedInstance::HostCallback {
-                        provider_id: HostProviderId(provider_handle),
-                        num_funcs,
-                        dispatch,
-                        // Holdout-3.5 memory-mode work-in-progress: the
-                        // runtime-guest side does not yet supply a
-                        // memory-mode context — guest-embedder shape
-                        // has no memory to project until the memory-
-                        // mode agent wires the WIT side. `None` today
-                        // reproduces pre-memory-mode behaviour.
-                        memory: None,
-                    },
-                );
+            let provider_handle = row.provider_handle;
+            let num_funcs = entry.num_funcs;
+            let dispatch: HostCallbackDispatch =
+                alloc::sync::Arc::new(move |func_idx, args| {
+                    host_callback_dispatch(provider_handle, func_idx, args)
+                });
+            import_map.insert(
+                row.name.to_string(),
+                ImportedInstance::HostCallback {
+                    provider_id: HostProviderId(provider_handle),
+                    num_funcs,
+                    dispatch,
+                    // Holdout-3.5 memory-mode work-in-progress: the
+                    // runtime-guest side does not yet supply a
+                    // memory-mode context — guest-embedder shape
+                    // has no memory to project until the memory-
+                    // mode agent wires the WIT side. `None` today
+                    // reproduces pre-memory-mode behaviour.
+                    memory: None,
+                },
+            );
+        }
+        match state.runtime.instantiate_with_imports(component.clone(), import_map) {
+            Ok(inst) => state.register_instance(component, inst).0,
+            Err(e) => {
+                let (tag, msg, sub) = err_of_runtime(&e);
+                write_err(out_err_ptr, tag, &msg, sub);
+                0
             }
-            match state.runtime.instantiate_with_imports(component.clone(), import_map) {
-                Ok(inst) => state.register_instance(component, inst).0,
-                Err(e) => {
-                    let (tag, msg, sub) = err_of_runtime(&e);
-                    write_err(out_err_ptr, tag, &msg, sub);
-                    0
-                }
-            }
-        })
-    }
+        }
+    })
 }
 
 /// The per-callback body invoked from an

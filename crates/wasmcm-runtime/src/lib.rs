@@ -70,6 +70,7 @@ mod plan;
 /// wrapper providers (e.g. `hosts/wasmtime-core`) can alias the opaque
 /// handle types onto their own trait impls.
 pub mod provider;
+mod reentrancy;
 // M12e-beta.1: corosensei-backed cooperative scheduler.  Feature-gated
 // so `wasm32-unknown-unknown` runtime-guest builds (which have no
 // native stack-switch primitive) don't try to pull the crate in. See
@@ -200,6 +201,99 @@ pub enum RuntimeError {
         /// (equals `import_name` in the default lookup shape).
         export_name: String,
     },
+
+    /// A CM Canonical-ABI reentrancy rule was violated at the portable
+    /// runtime layer — the generic backstop for cases where the
+    /// specific rule detected is not one of the typed variants below.
+    ///
+    /// Landed for ADR-015 (D-2). The `String` payload names the rule
+    /// and the offending code path in prose. See
+    /// [`docs/decisions/ADR-015-reentrancy-invariants.md`](../../../docs/decisions/ADR-015-reentrancy-invariants.md).
+    #[error("reentrancy: {0}")]
+    Reentrancy(String),
+
+    /// A specific R1 (`MAY_ENTER`) violation raised by the runtime's
+    /// per-instance MAY_ENTER guard.
+    ///
+    /// Landed for ADR-015 INV-1 (Gap A / Gap C). Emitted when
+    /// [`RuntimeInstance::call_export_core`] observes that `instance`
+    /// is already on the logical call stack — either the same instance
+    /// (Gap A: `kind = SameInstance`) or an outer instance reached
+    /// through a nested delegate composition (Gap C:
+    /// `kind = CrossInstanceNesting`).
+    ///
+    /// The `from` field pinpoints which code path detected the
+    /// re-entry attempt — useful for pinning tests to a specific
+    /// enforcement point without instrumenting the runtime interior.
+    #[error(
+        "reentry into instance #{instance_id} rejected ({kind}) at {from}",
+        instance_id = instance.as_u32(),
+    )]
+    ReentryIntoInstance {
+        /// The [`InstanceOwner`] whose MAY_ENTER guard rejected the
+        /// re-entry attempt.
+        instance: InstanceOwner,
+        /// Which flavour of R1 violation. See [`ReentrancyKind`].
+        kind: ReentrancyKind,
+        /// Which internal callsite caught the violation. Static string
+        /// so it can be baked into the trap message without an
+        /// allocation.
+        from: &'static str,
+    },
+
+    /// The runtime tried to synthesise a code path that only functions
+    /// against a `HostEngine` reporting
+    /// [`wasmcm_host_api::EngineCapabilities::caller_mediated_call`] as
+    /// `true`, but the underlying engine reports it as `false`.
+    ///
+    /// Landed for ADR-015 INV-3 (Gap E). Currently raised at
+    /// bind-time by [`RuntimeInstance::mint_host_callback_handle_async`]
+    /// so an async-callback trampoline whose sync re-entry the backend
+    /// cannot absorb refuses to bind, rather than surviving synthesis
+    /// and trapping later when `opts.callback` actually fires.
+    #[error(
+        "operation '{operation}' requires a caller-mediated `HostEngine::call` \
+         surface but the underlying engine reports `caller_mediated_call = false`"
+    )]
+    CallerMediatedCallRequired {
+        /// A static string naming the runtime operation that needs the
+        /// capability — kept concise for the trap message.
+        operation: &'static str,
+    },
+}
+
+/// Which flavour of MAY_ENTER violation [`RuntimeError::ReentryIntoInstance`]
+/// carries. See [`docs/decisions/ADR-015-reentrancy-invariants.md`](../../../docs/decisions/ADR-015-reentrancy-invariants.md)
+/// §D-1 / audit §6 for the rule catalogue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReentrancyKind {
+    /// A `HostCallbackDispatch` closure attempted to re-enter the same
+    /// [`RuntimeInstance`] it was fired from (audit Gap A). This is
+    /// always R1-illegal, regardless of backend permissiveness.
+    SameInstance,
+    /// An outer instance's export delegated to a nested composition
+    /// whose callback body tried to re-enter the outer instance
+    /// (audit Gap C, M7-era). The re-entered instance is `.instance`;
+    /// the currently-executing nested instance is *not* named — it is
+    /// the innermost live frame on the runtime's call-stack set.
+    CrossInstanceNesting,
+    /// The self-hosted `runtime_state::with_state` singleton observed
+    /// a re-entrant borrow attempt (audit Gap D). Currently surfaced
+    /// as a panic on the wasm32 target (converted to `wasm_unreachable`
+    /// by the codegen); this arm exists so a future host-side test
+    /// harness can pattern-match on the classification without needing
+    /// to intern a message string.
+    SelfHosted,
+}
+
+impl core::fmt::Display for ReentrancyKind {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::SameInstance => "same-instance",
+            Self::CrossInstanceNesting => "cross-instance-nesting",
+            Self::SelfHosted => "self-hosted",
+        })
+    }
 }
 
 /// The portable runtime.
@@ -250,6 +344,13 @@ pub struct Runtime<E: HostEngine> {
     /// [`AdapterPolicy::Disabled`] skips generation entirely — a
     /// no-cost bypass for callers that want the pre-M10 behaviour.
     adapter_policy: AdapterPolicy,
+    /// ADR-015 INV-1 (Gap A + Gap C): the runtime-scoped MAY_ENTER
+    /// guard. Shared with every [`RuntimeInstance`] this runtime
+    /// produces so cross-instance nesting (outer X → nested Y →
+    /// callback-into-X) is caught by a single set of currently-entered
+    /// [`InstanceOwner`]s.  See
+    /// [`crate::reentrancy`] for the enforcement contract.
+    reentrancy: reentrancy::ReentrancyGuard,
 }
 
 /// Look up the [`TypeDef`] at a component-level [`TypeIdx`].
@@ -1748,6 +1849,7 @@ impl<E: HostEngine> Runtime<E> {
             adapter_cache: BTreeMap::new(),
             adapter_policy: AdapterPolicy::AutoCompile,
             plan_enabled: true,
+            reentrancy: reentrancy::ReentrancyGuard::new(),
         }
     }
 
@@ -1800,6 +1902,26 @@ impl<E: HostEngine> Runtime<E> {
     #[must_use]
     pub fn adapter_cache_len(&self) -> usize {
         self.adapter_cache.len()
+    }
+
+    /// ADR-015 test helper (`#[doc(hidden)]`, not part of the stable
+    /// API): acquire a MAY_ENTER entry ticket for `owner` on this
+    /// runtime's shared guard. Used by
+    /// `tests/reentrancy_invariants.rs` to pin the Gap-A / Gap-C
+    /// enforcement without needing a HostCallback with borrow-escaping
+    /// closure state.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeError::ReentryIntoInstance`] if `owner` is already in
+    /// the guard's active set — same behaviour the runtime's own
+    /// `call_export` gate sees.
+    #[doc(hidden)]
+    pub fn __reentrancy_test_enter(
+        &self,
+        owner: InstanceOwner,
+    ) -> Result<reentrancy::EntryTicket, RuntimeError> {
+        self.reentrancy.try_enter(owner, "__reentrancy_test_enter")
     }
 
     /// Mint the next [`InstanceOwner`] ordinal, wrapping at
@@ -2461,6 +2583,13 @@ impl<E: HostEngine> Runtime<E> {
             adapter_used_count: 0,
             adapter_bypassed_by_plan_count: 0,
             wake_sink: None,
+            // ADR-015 INV-1: hand the child a clone of the runtime-
+            // scoped guard so its `call_export_core` shares the same
+            // active-owner set. Nested composition entries reach the
+            // same set via [`Self::instantiate_with_ref_imports`]
+            // recursing here — every RuntimeInstance the runtime ever
+            // produces sees the same call-stack view.
+            reentrancy: self.reentrancy.clone(),
         })
     }
 
@@ -4474,6 +4603,22 @@ impl<E: HostEngine> Runtime<E> {
         local_types: &[Option<TypeDef>],
         callback_handle: FuncHandle,
     ) -> Result<FuncHandle, RuntimeError> {
+        // ADR-015 INV-3 (Gap E): the trampoline body below fires
+        // `engine_dyn.call(callback_handle, ...)` from inside the outer
+        // trampoline (see the `engine_dyn.call` call at
+        // `lib.rs` further down in this function).  That sync re-entry
+        // is CM-legal only when the backing engine exposes a
+        // per-invocation caller-mediated surface — the
+        // `EngineCapabilities.caller_mediated_call` bit added for
+        // ADR-015 D-3. Backends that report `false` (mock, WAMR
+        // pre-Blocker-2, `HostEngineWasm` pre-caller-mediated-wire)
+        // MUST refuse the async binding at synthesis time rather than
+        // survive to call time and trap opaquely.
+        if !self.engine.engine_capabilities().caller_mediated_call {
+            return Err(RuntimeError::CallerMediatedCallRequired {
+                operation: "mint_host_callback_handle_async",
+            });
+        }
         let param_flat_lens: Vec<usize> = param_shapes
             .iter()
             .map(|s| match s {
@@ -9515,6 +9660,15 @@ pub struct RuntimeInstance {
     /// interior-mutably signal without needing `&mut self` on the
     /// runtime instance.
     wake_sink: Option<WakeSink>,
+    /// ADR-015 INV-1: clone of the parent [`Runtime`]'s
+    /// [`reentrancy::ReentrancyGuard`]. Consulted from
+    /// [`Self::call_export_core`] on entry (see the `try_enter` call
+    /// there). Cloning gives a per-instance handle that shares the
+    /// same runtime-scoped set — Gap C coverage depends on the set
+    /// being shared, so a nested [`RuntimeInstance`] materialised by
+    /// [`Runtime::instantiate_with_ref_imports`] receives the same
+    /// [`Arc`]-backed guard as its outer.
+    reentrancy: reentrancy::ReentrancyGuard,
 }
 
 /// M12e-beta.2 wake-sink closure type. Fired on every waitable-state
@@ -9590,6 +9744,15 @@ impl RuntimeInstance {
     #[must_use]
     pub const fn pending_post_return(&self) -> Option<&PendingPostReturn> {
         self.post_return_debt.as_ref()
+    }
+
+    /// This instance's [`InstanceOwner`] ordinal. Stable for the
+    /// lifetime of the instance; each [`Runtime::instantiate_with_imports`]
+    /// call mints a fresh one.  Exposed so ADR-015 tests can drive the
+    /// runtime-scoped MAY_ENTER guard against a known identity.
+    #[must_use]
+    pub const fn owner(&self) -> InstanceOwner {
+        self.owner
     }
 
     /// Wall 11: look up an [`ExportBindingKind::ImportedFunc`] binding
@@ -10698,6 +10861,19 @@ impl RuntimeInstance {
         name: &str,
         args: &[ComponentValue],
     ) -> Result<Vec<ComponentValue>, RuntimeError> {
+        // ADR-015 INV-1 (Gap A + Gap C): register this instance as
+        // "currently entered" on the runtime-scoped MAY_ENTER guard
+        // for the whole duration of the call, including any nested
+        // delegate re-routing. A HostCallback fired from inside the
+        // guest that tries to re-enter this instance sees the owner
+        // in the set and gets `ReentryIntoInstance{ SameInstance }`;
+        // an outer→nested→callback-into-outer sequence sees the outer
+        // owner already there and gets `CrossInstanceNesting`.
+        //
+        // The RAII ticket releases on scope exit so `?` propagation
+        // still tears down. See `crate::reentrancy` for the guard
+        // contract and audit §6 Gap A/C for the rules cited.
+        let _entry_ticket = self.reentrancy.try_enter(self.owner, "call_export")?;
         // M7 composition: a Delegate binding re-exports a nested-
         // component instance's canon-lift. Drive the call through the
         // nested instance's own `call_export` (which owns the correct
@@ -10787,6 +10963,10 @@ impl RuntimeInstance {
         name: &str,
         args: &[ComponentValue],
     ) -> Result<Vec<ComponentValue>, RuntimeError> {
+        // ADR-015 INV-1: same MAY_ENTER guard as the auto-post-return
+        // path — see [`Self::call_export`] for the rationale.
+        let _entry_ticket =
+            self.reentrancy.try_enter(self.owner, "call_export_no_auto_post_return")?;
         // A Delegate binding's post-return lives on the nested
         // instance; the outer cannot honour a debt against a func it
         // doesn't own. The nested's own manual-mode entry point is
@@ -10935,6 +11115,14 @@ impl RuntimeInstance {
         name: &str,
         args: &[ComponentValue],
     ) -> Result<CallExportCoreOutcome, RuntimeError> {
+        // ADR-015 INV-1: the MAY_ENTER guard is acquired one level up
+        // in [`Self::call_export`] / [`Self::call_export_no_auto_post_return`]
+        // rather than here — those are the entry points that route
+        // Delegate bindings through nested instances, so acquiring the
+        // ticket at that layer keeps `self.owner` "active" for the
+        // duration of the delegated nested call. See the module doc
+        // in `crate::reentrancy` for the enforcement scope.
+        //
         // Guard: don't let a new call begin while a prior manual-mode
         // call's post-return is still outstanding.
         //
