@@ -21,6 +21,11 @@ wasmcm-canonical = { workspace = true }
 wasmcm-host-api = { workspace = true }
 wasmcm-runtime-api = { workspace = true }
 wasmcm-resources = { workspace = true }
+# ADR-014: promoted from dev-dep so `ComponentRuntime::compile` on
+# `Runtime<E>` can parse component blobs without pushing the
+# parse-decision into every caller. Was dev-only when `provider.rs`
+# only surfaced Phase-2 stubs.
+wasmcm-parser = { workspace = true }
 # `spin::Mutex` — no_std `Send + Sync` interior mutability behind
 # `Arc<...>` for the resource-canon trampolines synthesised in
 # `synthesize_canon_lower_func`. See the workspace dep comment in the
@@ -52,9 +57,9 @@ default = ["scheduler-fiber"]
 scheduler-fiber = ["dep:corosensei"]
 
 [dev-dependencies]
-# Needed only by the M3 exit-criterion integration test — the runtime
-# proper never sees an adapter-specific type past construction.
-wasmcm-parser = { workspace = true }
+# `wasmcm-parser` was promoted to a real dep so `ComponentRuntime::compile`
+# on `Runtime<E>` can decode component blobs. Kept here as a redundant
+# dev-dep line would be a mistake — the workspace already exposes it.
 wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version = "0.0.1" }
 # M4-carryover gap tests exercise the mock adapter's create_host_func
 # implementation and instantiate-with-args wiring through hand-built

@@ -66,7 +66,10 @@ use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
 mod marshal;
 mod plan;
-mod provider;
+/// ADR-014 `ComponentRuntime` provider wiring — public so downstream
+/// wrapper providers (e.g. `hosts/wasmtime-core`) can alias the opaque
+/// handle types onto their own trait impls.
+pub mod provider;
 // M12e-beta.1: corosensei-backed cooperative scheduler.  Feature-gated
 // so `wasm32-unknown-unknown` runtime-guest builds (which have no
 // native stack-switch primitive) don't try to pull the crate in. See

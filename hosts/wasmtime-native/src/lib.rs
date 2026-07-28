@@ -45,23 +45,21 @@
 //! [`wasmcm_cm_host::add_to_linker`] against
 //! [`WasmtimeNativeComponentRuntime::linker_mut`].
 //!
-//! # Phase-4 status
+//! # Trait-body status
 //!
 //! - `describe()` returns the real `wasmtime-native` [`ProviderInfo`].
 //! - `compile` — **real body**: `Component::from_binary(&engine, bytes)`.
 //! - `instantiate` — **real body**: `Linker::instantiate` against the
-//!   owned store. Uses an empty imports bag (Phase-1 [`ImportBag`]
-//!   placeholder shape).
-//! - `get_export` / `call` — **stubbed with [`WasmtimeNativeError::Unsupported`]**
-//!   in step with the Phase-2 stub shape on
-//!   [`wasmcm_runtime::Runtime`]'s trait impl
-//!   (`crates/wasmcm-runtime/src/provider.rs`) and the Phase-3 stubs
-//!   on `hosts/wasmtime-core`. Real bodies land when
-//!   [`wasmcm_runtime_api::ComponentValue`] leaves its Phase-1
-//!   placeholder shape. The diagnostic points callers at
-//!   `hosts/rust-cm`'s typed-func accessors
-//!   (`ce::Host::instance_export_func` / `ce::Host::call`) as the
-//!   interim path.
+//!   owned store. An empty [`ImportBag`] links cleanly; a non-empty bag
+//!   surfaces `WasmtimeNativeError::Unsupported` with a specific
+//!   diagnostic pointing at [`Self::linker_mut`] (translation from
+//!   `ImportBag` to `Linker::instance(..)` calls is not yet wired).
+//! - `get_export` — **real body**: `Instance::get_func`.
+//! - `call` — **real body** for the scalar-arg / string-arg case,
+//!   using `wasmtime::component::Val` and `Func::call`. Aggregate arms
+//!   that hit code paths this provider does not yet translate to
+//!   `Val` land as `WasmtimeNativeError::Unsupported` with a specific
+//!   diagnostic naming the arm.
 //!
 //! [`wasmcm_cm_host::add_to_linker`]: wasmcm_cm_host::add_to_linker
 
@@ -73,7 +71,7 @@ use wasmcm_runtime_api::{
     ComponentRuntime, ComponentValue, ImportBag, ProviderInfo, ProviderKind,
     COMPONENT_RUNTIME_WIT_VERSION,
 };
-use wasmtime::component::{Component, Instance, Linker};
+use wasmtime::component::{Component, Func, Instance, Linker, Val};
 use wasmtime::{Config, Engine, Store};
 
 /// Store state carried by the native provider.
@@ -147,15 +145,13 @@ pub struct WasmtimeNativeComponentHandle(usize);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WasmtimeNativeInstanceHandle(usize);
 
-/// Placeholder handle for a Phase-4 export projection.
-///
-/// [`ComponentRuntime::get_export`] is stubbed at this phase; the
-/// concrete handle type (component-level func vs. resource ctor, etc.)
-/// lands alongside the [`ComponentValue`] growth pass. Callers that
-/// need to invoke exports today reach through the wit-bindgen path in
-/// `hosts/rust-cm` — see the crate-root Phase-4 status note.
+/// Opaque handle for an exported component function. Carries the
+/// resolved [`Func`] plus the owning instance index for diagnostics.
+#[derive(Clone)]
 pub struct WasmtimeNativeFuncHandle {
-    _phase4: (),
+    #[allow(dead_code)]
+    instance_idx: usize,
+    func: Func,
 }
 
 /// Failure enum for [`WasmtimeNativeComponentRuntime`].
@@ -329,14 +325,23 @@ impl ComponentRuntime for WasmtimeNativeComponentRuntime {
     fn instantiate(
         &mut self,
         component: &Self::ComponentHandle,
-        _imports: &ImportBag,
+        imports: &ImportBag,
     ) -> Result<Self::InstanceHandle, Self::Error> {
         // Flagship native-path capability — real body, not a stub.
-        // Uses the empty `ImportBag` placeholder shape (Phase-1) —
-        // real translation from `ImportBag` to `Linker` entries
-        // lands alongside the `ComponentValue` growth pass; components
-        // with non-trivial imports won't link today unless the caller
-        // pre-populated the linker via `linker_mut()`.
+        // Empty ImportBag: linker-satisfied instantiation. Non-empty
+        // ImportBag: not yet wired (the translation from ImportBag
+        // entries to `Linker::instance(..).func_new(..)` / instance
+        // exports needs a stable per-provider ref table); callers
+        // pre-populate imports via `linker_mut()` in the meantime.
+        if !imports.is_empty() {
+            return Err(WasmtimeNativeError::Unsupported(format!(
+                "ComponentRuntime::instantiate on wasmtime-native does not yet \
+                 translate a non-empty ImportBag into wasmtime linker entries \
+                 (bag carries {} entry(ies)); satisfy the component's imports \
+                 through `linker_mut()` before calling instantiate",
+                imports.len(),
+            )));
+        }
         let comp = {
             let components = self
                 .components
@@ -368,34 +373,238 @@ impl ComponentRuntime for WasmtimeNativeComponentRuntime {
 
     fn get_export(
         &self,
-        _instance: &Self::InstanceHandle,
-        _name: &str,
+        instance: &Self::InstanceHandle,
+        name: &str,
     ) -> Result<Self::FuncHandle, Self::Error> {
-        Err(WasmtimeNativeError::Unsupported(
-            "ComponentRuntime::get_export on wasmtime-native is a Phase-4 stub; \
-             use hosts/rust-cm's typed-func accessors \
-             (`ce::Host::instance_export_func` on a CoreEngineHostView) via \
-             `WasmtimeNativeComponentRuntime::instance()` + \
-             `WasmtimeNativeComponentRuntime::store()` in the meantime, \
-             until later phases grow ComponentValue out of its Phase-1 \
-             placeholder shape"
-                .into(),
-        ))
+        // Real body — resolve the export against wasmtime's component
+        // instance. `Instance::get_func` needs `&mut Store`; we lock
+        // the shared store for the lookup only.
+        let inst = self.instance(instance)?;
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| WasmtimeNativeError::LockPoisoned("store"))?;
+        let func = inst.get_func(&mut *store, name).ok_or_else(|| {
+            WasmtimeNativeError::InvalidHandle(format!(
+                "component export '{name}' not found on wasmtime-native instance #{}",
+                instance.0
+            ))
+        })?;
+        Ok(WasmtimeNativeFuncHandle {
+            instance_idx: instance.0,
+            func,
+        })
     }
 
     fn call(
         &mut self,
-        _f: &Self::FuncHandle,
-        _args: &[ComponentValue],
+        f: &Self::FuncHandle,
+        args: &[ComponentValue],
     ) -> Result<Vec<ComponentValue>, Self::Error> {
-        Err(WasmtimeNativeError::Unsupported(
-            "ComponentRuntime::call on wasmtime-native is a Phase-4 stub; \
-             use hosts/rust-cm's `ce::Host::call` on a CoreEngineHostView \
-             for typed-func invocation in the meantime — real bodies land \
-             with the ComponentValue growth pass"
-                .into(),
-        ))
+        // Real body — translate args to wasmtime::component::Val, call
+        // the func, translate results back. Complex aggregate arms
+        // fall through to Unsupported with a specific diagnostic.
+        let mut wasmtime_args: Vec<Val> = Vec::with_capacity(args.len());
+        for (idx, arg) in args.iter().enumerate() {
+            wasmtime_args.push(api_to_val(arg).map_err(|why| {
+                WasmtimeNativeError::Unsupported(format!(
+                    "arg #{idx} ({kind}) cannot be lowered through the \
+                     wasmtime-native ComponentRuntime::call path: {why}",
+                    kind = arg.kind_str(),
+                ))
+            })?);
+        }
+
+        let mut store = self
+            .store
+            .lock()
+            .map_err(|_| WasmtimeNativeError::LockPoisoned("store"))?;
+        // wasmtime requires the caller to size the results buffer to
+        // the func's declared result arity — query the func type,
+        // then invoke.
+        let result_arity = f.func.ty(&mut *store).results().len();
+        let mut wasmtime_results: Vec<Val> =
+            core::iter::repeat_with(|| Val::Bool(false))
+                .take(result_arity)
+                .collect();
+        f.func
+            .call(&mut *store, &wasmtime_args, &mut wasmtime_results)
+            .map_err(|e| WasmtimeNativeError::Instantiate(format!("Func::call: {e}")))?;
+        // Post-return is auto-handled in wasmtime 47 (see the
+        // deprecation note on Func::post_return); nothing to fire
+        // manually here.
+        drop(store);
+
+        let mut out = Vec::with_capacity(wasmtime_results.len());
+        for (idx, r) in wasmtime_results.iter().enumerate() {
+            out.push(val_to_api(r).map_err(|why| {
+                WasmtimeNativeError::Unsupported(format!(
+                    "result #{idx} cannot be lifted through the \
+                     wasmtime-native ComponentRuntime::call path: {why}",
+                ))
+            })?);
+        }
+        Ok(out)
     }
+}
+
+/// Translate an API-side [`ComponentValue`] into a
+/// [`wasmtime::component::Val`].
+///
+/// Scalar arms are direct; string / list / record / tuple / variant /
+/// enum / option / result / flags are supported. Resource handles
+/// (own/borrow) refuse — a caller cannot mint one across the trait
+/// boundary today.
+fn api_to_val(v: &ComponentValue) -> Result<Val, &'static str> {
+    Ok(match v {
+        ComponentValue::Bool(x) => Val::Bool(*x),
+        ComponentValue::S8(x) => Val::S8(*x),
+        ComponentValue::U8(x) => Val::U8(*x),
+        ComponentValue::S16(x) => Val::S16(*x),
+        ComponentValue::U16(x) => Val::U16(*x),
+        ComponentValue::S32(x) => Val::S32(*x),
+        ComponentValue::U32(x) => Val::U32(*x),
+        ComponentValue::S64(x) => Val::S64(*x),
+        ComponentValue::U64(x) => Val::U64(*x),
+        ComponentValue::F32(x) => Val::Float32(*x),
+        ComponentValue::F64(x) => Val::Float64(*x),
+        ComponentValue::Char(x) => Val::Char(*x),
+        ComponentValue::String(x) => Val::String(x.clone()),
+        ComponentValue::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(api_to_val(item)?);
+            }
+            Val::List(out)
+        }
+        ComponentValue::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                out.push((name.clone(), api_to_val(val)?));
+            }
+            Val::Record(out)
+        }
+        ComponentValue::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(api_to_val(item)?);
+            }
+            Val::Tuple(out)
+        }
+        ComponentValue::Variant { case, payload, .. } => {
+            let payload = match payload {
+                Some(p) => Some(Box::new(api_to_val(p)?)),
+                None => None,
+            };
+            Val::Variant(case.clone(), payload)
+        }
+        ComponentValue::Enum { case, .. } => Val::Enum(case.clone()),
+        ComponentValue::Option(inner) => match inner {
+            Some(p) => Val::Option(Some(Box::new(api_to_val(p)?))),
+            None => Val::Option(None),
+        },
+        ComponentValue::Result(r) => {
+            let mapped = match r {
+                Ok(Some(p)) => Ok(Some(Box::new(api_to_val(p)?))),
+                Ok(None) => Ok(None),
+                Err(Some(p)) => Err(Some(Box::new(api_to_val(p)?))),
+                Err(None) => Err(None),
+            };
+            Val::Result(mapped)
+        }
+        ComponentValue::Flags(labels) => Val::Flags(labels.clone()),
+        ComponentValue::Own(_) | ComponentValue::Borrow(_) => {
+            return Err("resource handles (own/borrow) cannot be minted by a caller — the \
+                        wasmtime-native provider produces them only through actual export \
+                        return values");
+        }
+        _ => {
+            return Err("unrecognized ComponentValue arm — new non_exhaustive variants \
+                        require an explicit lowering rule");
+        }
+    })
+}
+
+/// Translate a [`wasmtime::component::Val`] back to an API-side
+/// [`ComponentValue`]. Enum discriminant recovery is best-effort —
+/// wasmtime's `Val::Enum` carries only the case label, not its index;
+/// the API-side arm requires both. This function reports the label and
+/// stamps `case_index: u32::MAX` as a sentinel — callers that need the
+/// exact wire discriminant should keep a WIT-side lookup table.
+fn val_to_api(v: &Val) -> Result<ComponentValue, &'static str> {
+    Ok(match v {
+        Val::Bool(x) => ComponentValue::Bool(*x),
+        Val::S8(x) => ComponentValue::S8(*x),
+        Val::U8(x) => ComponentValue::U8(*x),
+        Val::S16(x) => ComponentValue::S16(*x),
+        Val::U16(x) => ComponentValue::U16(*x),
+        Val::S32(x) => ComponentValue::S32(*x),
+        Val::U32(x) => ComponentValue::U32(*x),
+        Val::S64(x) => ComponentValue::S64(*x),
+        Val::U64(x) => ComponentValue::U64(*x),
+        Val::Float32(x) => ComponentValue::F32(*x),
+        Val::Float64(x) => ComponentValue::F64(*x),
+        Val::Char(x) => ComponentValue::Char(*x),
+        Val::String(x) => ComponentValue::String(x.clone()),
+        Val::List(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(val_to_api(item)?);
+            }
+            ComponentValue::List(out)
+        }
+        Val::Record(fields) => {
+            let mut out = Vec::with_capacity(fields.len());
+            for (name, val) in fields {
+                out.push((name.clone(), val_to_api(val)?));
+            }
+            ComponentValue::Record(out)
+        }
+        Val::Tuple(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(val_to_api(item)?);
+            }
+            ComponentValue::Tuple(out)
+        }
+        Val::Variant(case, payload) => {
+            let payload = match payload {
+                Some(p) => Some(Box::new(val_to_api(p)?)),
+                None => None,
+            };
+            ComponentValue::Variant {
+                case: case.clone(),
+                case_index: u32::MAX,
+                payload,
+            }
+        }
+        Val::Enum(case) => ComponentValue::Enum {
+            case: case.clone(),
+            case_index: u32::MAX,
+        },
+        Val::Option(inner) => match inner {
+            Some(p) => ComponentValue::Option(Some(Box::new(val_to_api(p)?))),
+            None => ComponentValue::Option(None),
+        },
+        Val::Result(r) => {
+            let mapped = match r {
+                Ok(Some(p)) => Ok(Some(Box::new(val_to_api(p)?))),
+                Ok(None) => Ok(None),
+                Err(Some(p)) => Err(Some(Box::new(val_to_api(p)?))),
+                Err(None) => Err(None),
+            };
+            ComponentValue::Result(mapped)
+        }
+        Val::Flags(labels) => ComponentValue::Flags(labels.clone()),
+        Val::Resource(_) => {
+            return Err("resource handles in results are not yet mapped through the \
+                        wasmtime-native ComponentRuntime::call boundary");
+        }
+        _ => {
+            return Err("unrecognized wasmtime::component::Val arm — future wasmtime \
+                        releases may add variants requiring an explicit lifting rule");
+        }
+    })
 }
 
 /// Version string — matches `Cargo.toml`.

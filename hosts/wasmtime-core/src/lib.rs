@@ -45,17 +45,16 @@
 //! `get_export` calls — see the `dispatch_export` integration test for
 //! the empirical demonstration that closes wasmtime issue #13976.
 //!
-//! # Phase-3 status
+//! # Trait-body status
 //!
 //! - `describe()` returns the real `wasmtime-core` [`ProviderInfo`].
-//! - `compile` / `instantiate` / `get_export` / `call` are wired-but-
-//!   stubbed on the trait exactly as [`wasmcm_runtime::Runtime`]'s own
-//!   Phase-2 `ComponentRuntime` impl in
-//!   `crates/wasmcm-runtime/src/provider.rs`. Bodies grow in the
-//!   phase that grows [`wasmcm_runtime_api::ComponentValue`] and
-//!   [`wasmcm_runtime_api::ImportBag`] out of their Phase-1 placeholder
-//!   shapes; until then the raw-core substrate remains reachable via
-//!   [`WasmtimeCoreRuntime::hosted_linker_mut`] / [`instantiate_runtime_guest`].
+//! - `compile` / `instantiate` / `get_export` / `call` — **real bodies**,
+//!   delegating to the underlying [`Runtime<WasmtimeCoreEngine>`]'s
+//!   `ComponentRuntime` impl (`crates/wasmcm-runtime/src/provider.rs`).
+//!   The raw-core substrate remains reachable via
+//!   [`WasmtimeCoreRuntime::hosted_linker_mut`] / [`instantiate_runtime_guest`]
+//!   for callers that want to bootstrap `wasmcm_runtime_guest.wasm`
+//!   directly.
 //!
 //! # Never-nest invariant
 //!
@@ -205,27 +204,18 @@ impl WasmtimeCoreRuntime {
     }
 }
 
-/// Placeholder Component-Model handles for the Phase-3 trait wiring.
+/// Opaque Component-Model handle for this provider.
 ///
-/// The concrete types (component blob storage, instance identity,
-/// export lookup) land alongside the trait-body work in the phase
-/// that grows [`wasmcm_runtime_api::ComponentValue`] and
-/// [`wasmcm_runtime_api::ImportBag`]. See the crate-root Phase-3
-/// status note — this mirrors the Phase-2 placeholder shapes in
-/// `crates/wasmcm-runtime/src/provider.rs`.
-pub struct WasmtimeCoreComponentHandle {
-    _phase3: (),
-}
+/// Type-alias onto the underlying portable runtime's handle — the
+/// wasmtime-core provider is a thin delegator, so its handles are the
+/// same shape as [`wasmcm_runtime::Runtime`]'s own trait impl.
+pub type WasmtimeCoreComponentHandle = wasmcm_runtime::provider::RuntimeComponentHandle;
 
-/// Placeholder for a Phase-3 instance projection.
-pub struct WasmtimeCoreInstanceHandle {
-    _phase3: (),
-}
+/// Opaque instance handle. See [`WasmtimeCoreComponentHandle`].
+pub type WasmtimeCoreInstanceHandle = wasmcm_runtime::provider::RuntimeInstanceHandle;
 
-/// Placeholder for a Phase-3 export projection.
-pub struct WasmtimeCoreFuncHandle {
-    _phase3: (),
-}
+/// Opaque export-func handle. See [`WasmtimeCoreComponentHandle`].
+pub type WasmtimeCoreFuncHandle = wasmcm_runtime::provider::RuntimeFuncHandle;
 
 /// Failure enum for [`WasmtimeCoreRuntime`].
 ///
@@ -269,6 +259,10 @@ impl ComponentRuntime for WasmtimeCoreRuntime {
     type Error = RuntimeError;
 
     fn describe(&self) -> ProviderInfo {
+        // Provider name deliberately overrides the wrapped Runtime<E>
+        // impl's `"wasmcm-portable"` — this crate is a distinct provider
+        // ("wasmtime-core") in the ADR-014 selection registry even
+        // though it delegates to the same Runtime<E> machinery.
         ProviderInfo {
             name: "wasmtime-core",
             kind: ProviderKind::Portable,
@@ -277,54 +271,41 @@ impl ComponentRuntime for WasmtimeCoreRuntime {
         }
     }
 
-    fn compile(&self, _bytes: &[u8]) -> Result<Self::ComponentHandle, Self::Error> {
-        Err(RuntimeError::Unsupported(
-            "ComponentRuntime::compile on wasmtime-core is a Phase-3 stub; \
-             use `WasmtimeCoreRuntime::hosted_linker_mut()` for the raw-core \
-             substrate or `portable_runtime_mut()` for the narrow-surface \
-             Runtime<E> API until later phases grow ComponentValue / \
-             ImportBag out of Phase-1 placeholder shapes"
-                .into(),
-        ))
+    fn compile(&self, bytes: &[u8]) -> Result<Self::ComponentHandle, Self::Error> {
+        // Real body: delegate to Runtime<WasmtimeCoreEngine>'s
+        // ComponentRuntime impl. That impl parses via wasmcm-parser
+        // and Arc-shares the resulting Component IR.
+        ComponentRuntime::compile(&self.runtime, bytes)
     }
 
     fn instantiate(
         &mut self,
-        _component: &Self::ComponentHandle,
-        _imports: &ImportBag,
+        component: &Self::ComponentHandle,
+        imports: &ImportBag,
     ) -> Result<Self::InstanceHandle, Self::Error> {
-        Err(RuntimeError::Unsupported(
-            "ComponentRuntime::instantiate on wasmtime-core is a Phase-3 stub; \
-             use `portable_runtime_mut().instantiate_with_imports(...)` in the \
-             meantime"
-                .into(),
-        ))
+        // Real body: delegate to Runtime<WasmtimeCoreEngine>'s
+        // ComponentRuntime impl. Empty ImportBag is fully supported;
+        // non-empty bags surface the same specific Unsupported the
+        // wrapped Runtime<E> emits (translation from
+        // ImportBag → RefImportSource is deferred to the phase that
+        // grows a per-provider instance store keyed by InstanceRef).
+        ComponentRuntime::instantiate(&mut self.runtime, component, imports)
     }
 
     fn get_export(
         &self,
-        _instance: &Self::InstanceHandle,
-        _name: &str,
+        instance: &Self::InstanceHandle,
+        name: &str,
     ) -> Result<Self::FuncHandle, Self::Error> {
-        Err(RuntimeError::Unsupported(
-            "ComponentRuntime::get_export on wasmtime-core is a Phase-3 stub; \
-             use `RuntimeInstance` export accessors on the underlying portable \
-             Runtime until the trait bodies land"
-                .into(),
-        ))
+        ComponentRuntime::get_export(&self.runtime, instance, name)
     }
 
     fn call(
         &mut self,
-        _f: &Self::FuncHandle,
-        _args: &[ComponentValue],
+        f: &Self::FuncHandle,
+        args: &[ComponentValue],
     ) -> Result<Vec<ComponentValue>, Self::Error> {
-        Err(RuntimeError::Unsupported(
-            "ComponentRuntime::call on wasmtime-core is a Phase-3 stub; \
-             use `Runtime::call_export` / `call_scalar_export` via \
-             `portable_runtime_mut()` in the meantime"
-                .into(),
-        ))
+        ComponentRuntime::call(&mut self.runtime, f, args)
     }
 }
 
