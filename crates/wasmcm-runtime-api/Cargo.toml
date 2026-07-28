@@ -10,5 +10,14 @@ description = "Public ComponentRuntime trait — the consumer-facing wasmcm prov
 [dependencies]
 thiserror = { workspace = true }
 
+[features]
+default = []
+# Enable the `SatisfyingSource::WasmtimeInstance` variant on `ImportBag`
+# for hosts/wasmtime-native. Kept behind a feature so the default
+# portable crate stays lean (no wasmtime dep pulled through — the
+# variant carries only an opaque `InstanceRef(u32)` that the native
+# provider interprets against its own instance storage).
+wasmtime-native = []
+
 [lints]
 workspace = true

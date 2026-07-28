@@ -40,12 +40,22 @@
 //!    portable-impl-facing). Merging them would collapse the
 //!    provider taxonomy this ADR exists to enforce.
 //!
-//! # Phase-1 status
+//! # Version history
 //!
-//! This crate ships the trait skeleton and provider descriptor
-//! only. `Runtime<E: HostEngine>` (portable) and `hosts/rust-cm`
-//! (native) implement the trait in Phase 2 without behavior change.
-//! No callers migrate in Phase 1.
+//! - **0.2.0 (2026-07-27)** — [`ComponentValue`] and [`ImportBag`] leave
+//!   their Phase-1 placeholder shapes. `ComponentValue` grows to the
+//!   full 23-arm variant set (bool / integers / floats / char / string /
+//!   list / record / tuple / variant / enum / option / result / flags /
+//!   own / borrow), aligned arm-for-arm with `wasmcm_canonical::ComponentValue`
+//!   and the peer WIT `wasmcm:host/component-runtime@0.2.0` at
+//!   [`wit/component-runtime.wit`](../../../wit/component-runtime.wit).
+//!   [`ImportBag`] gains its concrete two-tier shape (value bag +
+//!   instance/callback bag) with builder methods (`add_value_import`,
+//!   `add_instance_import`, `add_host_callback`, etc.). The trait
+//!   signatures do not change — only the two shared value types leave
+//!   placeholder.
+//! - **0.1.0** — trait skeleton and provider descriptor only. Placeholder
+//!   [`ComponentValue::Placeholder`] arm and empty `ImportBag`.
 
 #![no_std]
 
@@ -55,7 +65,10 @@ use alloc::vec::Vec;
 
 pub mod value;
 
-pub use value::{ComponentValue, ImportBag};
+pub use value::{
+    ComponentValue, HostCallbackDispatch, HostCallbackError, HostCallbackMemory, HostProviderId,
+    ImportBag, InstanceRef, SatisfyingSource, StringEncoding,
+};
 
 /// The consumer-facing Component Model provider trait.
 ///
@@ -164,5 +177,8 @@ pub enum ProviderKind {
 
 /// The `ProviderInfo::wit_version` the crate targets.
 ///
-/// Kept in sync with `wasmcm-host-api::CORE_ENGINE_WIT_VERSION`.
-pub const COMPONENT_RUNTIME_WIT_VERSION: (u16, u16, u16) = (0, 1, 0);
+/// Bumped to `(0, 2, 0)` when [`ComponentValue`] and [`ImportBag`] left
+/// their Phase-1 placeholder shapes (see the top-of-file version history).
+/// Matches the peer WIT `wasmcm:host/component-runtime@0.2.0` at
+/// [`wit/component-runtime.wit`](../../../wit/component-runtime.wit).
+pub const COMPONENT_RUNTIME_WIT_VERSION: (u16, u16, u16) = (0, 2, 0);
