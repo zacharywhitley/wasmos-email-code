@@ -8,7 +8,7 @@
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::cell::UnsafeCell;
+use core::cell::RefCell;
 
 use wasmcm_ir::Component;
 use wasmcm_runtime::{Runtime, RuntimeInstance};
@@ -166,37 +166,57 @@ impl RuntimeState {
 }
 
 /// One-shot lazy container for the singleton [`RuntimeState`].
+///
+/// ADR-015 INV-5 (Gap D): the interior swaps from `UnsafeCell` to
+/// [`RefCell`] so re-entrant calls into [`with_state`] no longer alias
+/// silently — the second `borrow_mut` traps instead. The safety
+/// invariant is now a runtime-checked one rather than a doc-comment
+/// convention; see the fn-level docs on [`with_state`] for what the
+/// trap looks like.
 struct GlobalState {
-    inner: UnsafeCell<Option<RuntimeState>>,
+    inner: RefCell<Option<RuntimeState>>,
 }
 
-// SAFETY: wasm32-unknown-unknown is single-threaded. The exports
-// hand out `&mut RuntimeState` in FIFO order and never re-enter.
+// SAFETY: wasm32-unknown-unknown is single-threaded. RefCell itself is
+// !Sync, but the singleton lives in a static so the compiler wants a
+// Sync bound; the manual impl asserts the target's single-thread
+// property. (The Gap-D fix moved the aliasing check from an
+// UnsafeCell-shaped doc-comment convention to RefCell's runtime borrow
+// tracking — the Sync claim is unchanged, only the aliasing check is
+// enforced.)
 unsafe impl Sync for GlobalState {}
 
 static GLOBAL: GlobalState = GlobalState {
-    inner: UnsafeCell::new(None),
+    inner: RefCell::new(None),
 };
 
 /// Borrow the singleton [`RuntimeState`], initialising it on first use.
 ///
-/// # Safety
+/// # Panics / traps
 ///
-/// Callers MUST NOT hold the returned reference across a re-entrant
-/// call back into the guest (e.g. a `wasmcm_dispatch` triggered from
-/// inside another export). The wasm32 target is single-threaded, so
-/// no thread races exist, but re-entrancy would alias the mutable
-/// reference. In practice every export is a leaf call from the host,
-/// so this constraint is trivially satisfied.
+/// ADR-015 INV-5: if a call to [`with_state`] is already live and a
+/// second [`with_state`] call reaches this function (a re-entrant
+/// entry from a host-driven dispatch back into a guest export while
+/// the outer borrow is still on the stack), [`RefCell::try_borrow_mut`]
+/// fails and the fn traps via `panic!` — which the wasm32 codegen
+/// lowers to `unreachable`.
 ///
-/// # Panics
-///
-/// Never in practice: the `.expect()` inside guards against an
-/// impossible race where the singleton is un-initialised after this
-/// function set it. Single-threaded wasm32 rules that out — the
-/// expectation exists only to satisfy the compiler's flow analysis.
-pub unsafe fn with_state<R>(f: impl FnOnce(&mut RuntimeState) -> R) -> R {
-    let slot = &mut *GLOBAL.inner.get();
+/// Previously (`UnsafeCell` shape) the same sequence would silently
+/// alias the mutable reference, producing undefined behaviour that
+/// the runtime-guest's leaf-call convention held together by
+/// convention only. See [`docs/reentrancy-audit.md`](../../../docs/reentrancy-audit.md)
+/// §6 Gap D and
+/// [`docs/decisions/ADR-015-reentrancy-invariants.md`](../../../docs/decisions/ADR-015-reentrancy-invariants.md)
+/// §D-1 INV-5 for the rule cited.
+pub fn with_state<R>(f: impl FnOnce(&mut RuntimeState) -> R) -> R {
+    let mut slot = GLOBAL.inner.try_borrow_mut().expect(
+        "wasmcm-runtime-guest: re-entrant call into with_state detected \
+         (ADR-015 INV-5 / audit Gap D). A host-driven callback re-entered a \
+         guest export while an outer with_state borrow was still on the \
+         stack — this would previously have aliased the UnsafeCell interior. \
+         Route the callback through the leaf host_func_registry singleton \
+         rather than the higher-level exports that reach with_state.",
+    );
     if slot.is_none() {
         *slot = Some(RuntimeState::new());
     }
