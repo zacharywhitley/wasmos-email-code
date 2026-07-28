@@ -228,7 +228,6 @@ Phased per the source proposal:
    a later phase if full trait-object dispatch is demanded. See
    [Phase-1 provider inventory §5.5](../phase-1-provider-inventory.md).
 6. **Phase 6** — Differential test harness across all four provider
-<<<<<<< HEAD
    configs. **Complete (2026-07-27).** Landed as a new
    [`harness` module](../../tests/differential/src/harness.rs)
    inside the existing `tests/differential/` workspace member, with
