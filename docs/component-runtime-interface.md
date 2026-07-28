@@ -1,6 +1,20 @@
 # `wasmcm:host/component-runtime` — a Component-Model-level host interface
 
-**Status:** Design proposal (2026-07-23). No code changes yet.
+**Status:** Accepted (2026-07-27). Formalized alongside ADR-014's
+`ComponentRuntime` trait growth in `wasmcm-runtime-api`.
+
+**WIT peer:** [`wit/adr-014/component-runtime.wit`](../wit/adr-014/component-runtime.wit)
+(`wasmcm:host-adr014/component-runtime@0.2.0`) — the WIT companion to
+the Rust `wasmcm_runtime_api::ComponentRuntime` trait; the two are
+byte-interchangeable (same variant tags, same arm order, same field
+names). Package name deliberately distinct from `wasmcm:host@0.1.0` so
+the pre-ADR-014 `hosts/rust-cm/wit/` bindings coexist with the new
+one; the `@0.2.0` tag matches
+`wasmcm_runtime_api::COMPONENT_RUNTIME_WIT_VERSION`.
+
+**Rust companion:** [ADR-014 §ComponentRuntime](decisions/ADR-014-provider-architecture.md)
+— the Rust-side trait definition + provider taxonomy this WIT peer
+reflects.
 
 ## 1. Executive summary
 
@@ -235,3 +249,33 @@ All of:
 - Signoff on the 5 recommendations in §7 (or override each).
 - Willingness to add a new sibling interface to `wasmcm:host@0.1.0`
   without a package version bump (additive per WIT rules).
+
+## 10. Formalization (2026-07-27)
+
+The interface landed as
+[`wit/adr-014/component-runtime.wit`](../wit/adr-014/component-runtime.wit)
+at `wasmcm:host-adr014/component-runtime@0.2.0`. Departures from the
+§3 sketch:
+
+- **Package split.** New name `wasmcm:host-adr014` (vs. the sketch's
+  `wasmcm:host`) — keeps the pre-ADR-014 `wit/component-runtime.wit`
+  (v0.1.0) alive under `hosts/rust-cm/wit/` for the wit-bindgen path
+  already shipping with rust-cm; the two coexist in the tree without a
+  wit-parser package-version collision.
+- **`value` grew from 7 arms to 23.** The Rust ADR-014 trait is
+  load-bearing here and its `ComponentValue` carries the full CM
+  canonical-ABI variant set. WIT's ban on `variant` self-recursion
+  means the aggregate arms carry an opaque `list<u8>` payload tagged
+  with the same variant labels — see the module-level note in the
+  `.wit` file.
+- **`invoke` renamed `call`; `get-export` added.** Matches the Rust
+  trait method-for-method. Export handles are cacheable now via a new
+  `func-handle` resource.
+- **`error` moved inline.** No dependency on `tegmentum:common/errors`
+  or `wasmcm:host/core-engine` — the ADR-014 package is
+  self-contained.
+
+The Rust-side counterpart landed as
+`wasmcm_runtime_api::ComponentValue` + `ImportBag` in
+`crates/wasmcm-runtime-api/src/value.rs`. The `COMPONENT_RUNTIME_WIT_VERSION`
+constant tracks the `.wit` package tag (both at `0.2.0`).
