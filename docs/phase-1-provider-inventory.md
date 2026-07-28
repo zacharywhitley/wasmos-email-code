@@ -463,6 +463,23 @@ provider). Key entry points:
   - `cargo build --workspace --release` in wasm-cm — clean
     (doc-only updates on this side).
 
+**Post-Phase-8 follow-up (2026-07-28) — fields promoted onto
+`BootResult`.** The single-entry-point tidy-up landed on `wasmos main`:
+`wasmos-init` grew a `cm-selector` Cargo feature (plus
+`wasmtime-core` / `wasmtime-native` forwards) that wires the selector
+directly into `run_bootstrap`'s INSTANTIATING slot and publishes the
+result on `BootResult.cm_selection` (`Option<SelectionResult>`) and
+`BootResult.cm_info` (`Option<ProviderInfo>`). New callers should
+prefer this single entry point over the Phase-8 `run_bootstrap_with_cm`
+wrapper; the wrapper and its `BootstrapWithCm` return type remain in
+`wasmos-cm-selector` as `#[deprecated]` compatibility shims for one
+release cycle. `wasmos-inspect`'s Phase-8 introspection is unchanged —
+it consumes the same `CmProviderInfo` mirror, now fed from
+`BootResult.cm_info`. Default builds (feature off) still satisfy the
+`wasmos-init` Phase-1 invariant "MUST NOT depend on the Component
+Model" — the fields are compile-time absent and no wasm-cm dep is
+pulled.
+
 [ADR-014 §10 WasmOS Integration]: decisions/ADR-014-provider-architecture.md
 
 ## 6. Work items unblocked by Phase 1
