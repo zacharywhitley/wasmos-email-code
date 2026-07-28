@@ -54,7 +54,11 @@ use wasmtime::Val;
 /// time. `export_name` is the name of the dispatch export
 /// (typically `"wasmcm_dispatch"`).
 pub struct GuestDispatch {
+    /// Raw rep of the `Resource<CoreInstance>` that owns the dispatch
+    /// export. Stored as a rep because the concrete view types don't
+    /// cross this crate's public API — cast at lookup time.
     pub dispatcher_instance_id: u32,
+    /// Name of the dispatch export — typically `"wasmcm_dispatch"`.
     pub export_name: String,
 }
 

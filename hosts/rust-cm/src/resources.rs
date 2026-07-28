@@ -22,40 +22,76 @@ pub use crate::guest_dispatch::GuestDispatch;
 /// the same Arc.
 pub type SharedStore = Arc<Mutex<wasmtime::Store<()>>>;
 
+/// Allocate a fresh, empty [`SharedStore`] bound to `engine`.
+///
+/// Used when instantiating a module that has no imports (nothing to
+/// inherit a Store from).
 pub fn new_shared_store(engine: &wasmtime::Engine) -> SharedStore {
     Arc::new(Mutex::new(wasmtime::Store::new(engine, ())))
 }
 
+/// Resource wrapper around a compiled `wasmtime::Module` held in the
+/// caller's `ResourceTable`.
 pub struct Module {
+    /// The compiled wasmtime module.
     pub inner: wasmtime::Module,
 }
 
+/// Resource wrapper around a live `wasmtime::Instance` plus the
+/// `SharedStore` it lives in.
 pub struct CoreInstance {
+    /// Store that owns this instance's handles; shared with every
+    /// instance that imports from it.
     pub store: SharedStore,
+    /// The live wasmtime instance handle.
     pub inner: wasmtime::Instance,
 }
 
+/// Resource wrapper for a `wasmtime::Func` export, carrying the parent
+/// instance identity plus a clone of that instance's Store.
 pub struct FunctionRef {
+    /// Handle to the [`CoreInstance`] this function was exported from.
     pub instance_id: Resource<CoreInstance>,
+    /// Clone of the parent instance's Store — cached here to skip the
+    /// two-step lookup through `instance_id`.
     pub store: SharedStore,
+    /// The exported wasmtime function.
     pub func: wasmtime::Func,
 }
 
+/// Resource wrapper for a `wasmtime::Memory` export, carrying the
+/// parent instance identity plus a clone of that instance's Store.
 pub struct MemoryRef {
+    /// Handle to the [`CoreInstance`] this memory was exported from.
     pub instance_id: Resource<CoreInstance>,
+    /// Clone of the parent instance's Store — cached here to skip the
+    /// two-step lookup through `instance_id`.
     pub store: SharedStore,
+    /// The exported wasmtime memory.
     pub memory: wasmtime::Memory,
 }
 
+/// Resource wrapper for a `wasmtime::Table` export, carrying the
+/// parent instance identity plus a clone of that instance's Store.
 pub struct TableRef {
+    /// Handle to the [`CoreInstance`] this table was exported from.
     pub instance_id: Resource<CoreInstance>,
+    /// Clone of the parent instance's Store — cached here to skip the
+    /// two-step lookup through `instance_id`.
     pub store: SharedStore,
+    /// The exported wasmtime table.
     pub table: wasmtime::Table,
 }
 
+/// Resource wrapper for a `wasmtime::Global` export, carrying the
+/// parent instance identity plus a clone of that instance's Store.
 pub struct GlobalRef {
+    /// Handle to the [`CoreInstance`] this global was exported from.
     pub instance_id: Resource<CoreInstance>,
+    /// Clone of the parent instance's Store — cached here to skip the
+    /// two-step lookup through `instance_id`.
     pub store: SharedStore,
+    /// The exported wasmtime global.
     pub global: wasmtime::Global,
 }
 
@@ -74,7 +110,11 @@ pub struct GlobalRef {
 /// reads from it when a function-binding import is encountered.
 #[derive(Clone, Debug)]
 pub struct ActiveDispatcher {
+    /// Raw rep of the `Resource<CoreInstance>` that hosts the
+    /// dispatch export.
     pub instance_rep: u32,
+    /// Name of the dispatch export on that instance — typically
+    /// `"wasmcm_dispatch"`.
     pub export_name: String,
 }
 
@@ -82,6 +122,8 @@ pub struct ActiveDispatcher {
 /// underlying storage is an `Arc<Mutex<Option<ActiveDispatcher>>>`.
 pub type DispatcherRegistry = Arc<Mutex<Option<ActiveDispatcher>>>;
 
+/// Allocate a fresh, empty [`DispatcherRegistry`] with no active
+/// dispatcher installed.
 pub fn new_dispatcher_registry() -> DispatcherRegistry {
     Arc::new(Mutex::new(None))
 }

@@ -210,14 +210,17 @@ pub fn compile_err(e: impl std::fmt::Display) -> ce::Error {
     ce::Error::Compile(e.to_string())
 }
 
+/// Wrap a display-able cause as [`ce::Error::Uninstantiable`].
 pub fn uninstantiable_err(e: impl std::fmt::Display) -> ce::Error {
     ce::Error::Uninstantiable(e.to_string())
 }
 
+/// Wrap a display-able cause as [`ce::Error::Io`].
 pub fn io_err(e: impl std::fmt::Display) -> ce::Error {
     ce::Error::Io(e.to_string())
 }
 
+/// Build an [`ce::Error::UnsupportedFeature`] carrying `msg`.
 pub fn unsupported(msg: impl Into<String>) -> ce::Error {
     ce::Error::UnsupportedFeature(msg.into())
 }
