@@ -407,6 +407,64 @@ present as an `#[ignore]`d test that flips green when the trait
 bodies grow past their Phase-1 placeholder shapes
 (`ComponentValue` / `ImportBag`).
 
+### 5.7 WasmOS integration (Phase 8)
+
+The [ADR-014 §10 WasmOS Integration] surface lives in the sibling
+[`~/git/wasmos/`](https://github.com/tegmentum/wasmos) workspace,
+composed on top of the Phase-5 selector without a wasm-cm-side code
+change (Phase 8 is a wasmos-side wiring exercise, not a new WasmCM
+provider). Key entry points:
+
+- **[`crates/wasmos-cm-selector/`](../../../wasmos/crates/wasmos-cm-selector/)** —
+  new crate. Bridges `wasmos-machine`'s FeatureCreature-produced
+  [`BootstrapCapabilities`](../../../wasmos/crates/wasmos-machine/src/lib.rs)
+  to `wasmcm-selector`. Public surface:
+  - `select_from_capabilities(&BootstrapCapabilities) ->
+    SelectionConfig` — maps
+    `has_native_component_model() == true` to `SelectionMode::Auto`
+    and `== false` to `SelectionMode::Portable`.
+  - `select_from_machine(&MachineGraph, Option<SelectionMode>) ->
+    Result<SelectionResult, SelectionError>` — the default the
+    Phase-8 hook uses; operators can pass `Some(mode)` to force.
+  - `run_bootstrap_with_cm(cfg, probe, label, providers, mode) ->
+    Result<BootstrapWithCm, InitError>` — wraps
+    `wasmos_init::run_bootstrap` and, if the resolver bound
+    `component-model`, calls `wasmcm_selector::select`. Failures
+    surface as `InitState::Instantiating` /
+    `InitErrorCause::ProviderInstantiationFailure` so the
+    wasmos-init state machine's error taxonomy stays uniform.
+  - `render_component_model_selection(Option<&ProviderInfo>) ->
+    String` — the ADR-014 §10 text form.
+  - Re-exports `SelectionMode` / `SelectionConfig` /
+    `SelectionResult` / `SelectionError` from `wasmcm-selector` and
+    `ProviderInfo` / `ProviderKind` from `wasmcm-runtime-api` so
+    downstream consumers pull the whole surface from one crate.
+- **[`crates/wasmos-inspect/`](../../../wasmos/crates/wasmos-inspect/)** —
+  extension. New `WitComponentModelSelection` mirror of
+  `ProviderInfo`, a `with_component_model_selection` builder and
+  `component_model_selection()` getter on the `Inspect` struct, and
+  a `render::render_component_model_selection` helper that emits
+  the same text form as `wasmos-cm-selector`'s standalone helper.
+  Depends on `wasmcm-runtime-api` unconditionally (`no_std`, no
+  wasmtime pull-through).
+- **Cargo features on `wasmos-cm-selector`** — strict forwards to
+  the selector's own features. `wasmtime-core` and `wasmtime-native`
+  are the two available today; `default = []` per ADR-014 §16
+  ("provider choice remains observable" applies at build time too).
+- **Verified matrix (Phase 8 landing)**:
+  - `cargo build -p wasmos-cm-selector --release` (default) — clean.
+  - `cargo build -p wasmos-cm-selector --release --features
+    wasmtime-core` — Portable path wired.
+  - `cargo build -p wasmos-cm-selector --release --features
+    wasmtime-native` — Native path wired.
+  - `cargo test -p wasmos-cm-selector` under each combination:
+    7 unit tests + 2–4 e2e tests (per feature combination) pass.
+  - `cargo build --workspace --release` in wasmos — clean.
+  - `cargo build --workspace --release` in wasm-cm — clean
+    (doc-only updates on this side).
+
+[ADR-014 §10 WasmOS Integration]: decisions/ADR-014-provider-architecture.md
+
 ## 6. Work items unblocked by Phase 1
 
 Phase 2+ can proceed against a stable inventory:

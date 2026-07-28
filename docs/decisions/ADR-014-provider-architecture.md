@@ -263,7 +263,42 @@ Phased per the source proposal:
    `PostReturnDebtViolation` messages) landed inline; enforcement
    for gaps A / C / D / E queued as ADR-015 follow-ups.
 8. **Phase 8** — WasmOS integration (FeatureCreature-driven selection,
-   exposed through the WasmOS service graph).
+   exposed through the WasmOS service graph). **Complete (2026-07-27).**
+   Landed in the sibling
+   [`~/git/wasmos/`](https://github.com/tegmentum/wasmos) workspace as
+   two new crates and one extension:
+   - [`crates/wasmos-cm-selector/`](../../../wasmos/crates/wasmos-cm-selector/)
+     bridges FeatureCreature output
+     ([`wasmos_machine::BootstrapCapabilities`](../../../wasmos/crates/wasmos-machine/src/lib.rs)
+     `has_native_component_model` / `MachineGraph::component_model_native`)
+     to `wasmcm-selector`'s `SelectionMode`, forwards this crate's
+     `wasmtime-core` and `wasmtime-native` features to the underlying
+     selector features, and exposes `run_bootstrap_with_cm` — a wrapper
+     around
+     [`wasmos_init::run_bootstrap`](../../../wasmos/crates/wasmos-init/src/lib.rs)
+     that resolves a `ComponentRuntime` provider at the state
+     machine's `INSTANTIATING` slot and remaps selector errors onto
+     `InitError::ProviderInstantiationFailure`.
+   - The
+     [`wasmos_inspect::Inspect`](../../../wasmos/crates/wasmos-inspect/src/lib.rs)
+     surface (Phase 10) gained a `with_component_model_selection`
+     builder + `component_model_selection()` getter returning the
+     `WitComponentModelSelection` mirror, and a
+     `render::render_component_model_selection` helper that emits
+     the §10 text form (`component-model: provider: <name>` with a
+     `core-runtime: <engine>` line on Portable providers, or
+     `provider: (unbound)` when no CM was selected).
+   - Verified matrix: e2e integration tests in
+     [`wasmos-cm-selector/tests/e2e.rs`](../../../wasmos/crates/wasmos-cm-selector/tests/e2e.rs)
+     confirm the default `Auto` mode picks `wasmtime-native` when
+     built with `--features wasmtime-native`, falls back cleanly to
+     `wasmtime-core` when only that feature is on, and errors as
+     `InitState::Instantiating` /
+     `InitErrorCause::ProviderInstantiationFailure` on default-
+     features (no providers). An operator-forced `Native` mode with
+     only the Portable provider available refuses cleanly per
+     ADR-014 §9 "explicit mode is stricter than auto." See
+     [Phase-1 provider inventory §5.7](../phase-1-provider-inventory.md).
 
 ## Design principles
 
