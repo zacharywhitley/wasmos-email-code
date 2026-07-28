@@ -1,18 +1,10 @@
 //! Reentrancy-invariant tests — ADR-014 Phase 7 audit + ADR-015
-//! landing plan.
+//! enforcement.
 //!
 //! Every test in this file targets one of the enforcement gaps
-//! catalogued in [`docs/reentrancy-audit.md`](../../../docs/reentrancy-audit.md).
-//! They are `#[ignore]`d because the enforcement itself lands in the
-//! ADR-015 follow-up commit; CI does not run them. Un-ignore them one
-//! at a time as each fix lands.
-//!
-//! The tests here are deliberately terse: each one names the invariant
-//! it will exercise, describes what it will do when the enforcement
-//! lands, and asserts a placeholder that documents the current
-//! observable behaviour. A subsequent commit will flesh out the bodies
-//! against the specific `RuntimeError::Reentrancy*` variants ADR-015
-//! introduces.
+//! catalogued in [`docs/reentrancy-audit.md`](../../../docs/reentrancy-audit.md)
+//! and promoted to a normative invariant by
+//! [`docs/decisions/ADR-015-reentrancy-invariants.md`](../../../docs/decisions/ADR-015-reentrancy-invariants.md).
 //!
 //! # Cross-reference
 //!
@@ -20,12 +12,46 @@
 //! - Mandate: `docs/decisions/ADR-014-provider-architecture.md`
 //!   §Reentrancy note, §Implementation plan Phase 7.
 //! - Landing plan: `docs/decisions/ADR-015-reentrancy-invariants.md`
+//!
+//! # Test surface
+//!
+//! - **Gap A (`reentry_into_same_instance_from_host_callback_is_rejected`)**:
+//!   the runtime-scoped MAY_ENTER guard rejects a second entry into
+//!   the same [`wasmcm_runtime::RuntimeInstance`] with
+//!   [`wasmcm_runtime::RuntimeError::ReentryIntoInstance`]
+//!   `{ kind: SameInstance }`.
+//! - **Gap C (`nested_delegate_reentry_into_outer_is_rejected`)**:
+//!   the same guard, driven with two instances, distinguishes
+//!   the M7-era cross-instance shape and reports
+//!   `{ kind: CrossInstanceNesting }`.
+//! - **Gap D (`self_hosted_with_state_double_borrow_is_rejected`)**:
+//!   the wasm-self `with_state` singleton now uses `RefCell` and
+//!   panics on a re-entrant borrow rather than aliasing the
+//!   `UnsafeCell` interior.
+//! - **Gap E (`async_callback_binding_refuses_on_non_caller_mediated_engine`)**:
+//!   `mint_host_callback_handle_async` refuses to synthesise a
+//!   trampoline against an engine advertising
+//!   `caller_mediated_call = false` and returns
+//!   [`wasmcm_runtime::RuntimeError::CallerMediatedCallRequired`].
+//! - **Gap F (`post_return_debt_names_instance_owner_in_diagnostic`)**:
+//!   the diagnostic-only Phase-7 fix — kept as the wording pin.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use wasmcm_adapter_mock::MockEngine;
 use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
 use wasmcm_canonical::ComponentValue;
-use wasmcm_runtime::{Runtime, RuntimeError};
+use wasmcm_host_api::engine::HostEngine;
+use wasmcm_ir::instances::{Origin, ResolvedRef};
+use wasmcm_ir::{
+    Alias, Canon, CanonOpts, Component, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport,
+    CoreInstance, CoreModule, ExternAttribute, ExternName, ExternType, FuncIdx, FuncType, Import,
+    InstanceTypeBody, InstanceTypeDecl, PrimValType, SortIdx, SortTag, TypeDef, TypeIdx, ValType,
+};
+use wasmcm_runtime::{
+    HostCallbackDispatch, HostProviderId, ImportedInstance, ReentrancyKind, Runtime, RuntimeError,
+};
 
 /// Helper — resolve a bundled fixture directory the same way the
 /// M5 post-return tests do. Kept local so future tests here don't
@@ -42,85 +68,225 @@ fn fixture_path(name: &str) -> std::path::PathBuf {
 }
 
 // -----------------------------------------------------------------------------
-// Gap A — MAY_ENTER guard on `RuntimeInstance`. See audit §6 Gap A.
+// Gap A — MAY_ENTER guard on `RuntimeInstance`. See audit §6 Gap A,
+// ADR-015 INV-1.
 // -----------------------------------------------------------------------------
 
-/// A synchronous re-entry from inside a `HostCallbackDispatch` closure
-/// into the SAME `RuntimeInstance` MUST fail with a specific
-/// `RuntimeError::ReentryIntoInstance { .. }` (or the ADR-015
-/// `Reentrancy(...)` backstop) rather than either succeeding, panicking
-/// with a wasmtime `BorrowMutError`, or silently deadlocking.
+/// A synchronous re-entry into the SAME `RuntimeInstance` while its
+/// original `call_export` is still on the stack MUST fail with
+/// [`RuntimeError::ReentryIntoInstance`] `{ kind: SameInstance }`,
+/// regardless of backend permissiveness.
 ///
-/// The concrete fixture + wiring is deferred to the ADR-015 follow-up
-/// — the point of the skeleton is to reserve the test name so the
-/// enforcement commit lands atomically with a switch from `#[ignore]`
-/// to `#[test]`.
+/// The classic form of this bug fires from inside a
+/// `HostCallbackDispatch` closure: the closure body reaches back into
+/// the `Runtime::call_export` API on the same instance. We simulate
+/// that shape here by holding the runtime-scoped MAY_ENTER entry
+/// ticket ahead of a plain `call_export` call — the guard sees the
+/// owner already active and rejects the fresh entry.
+///
+/// Today (pre-ADR-015) this would silently succeed on the mock adapter
+/// (§4.3 permissive) and panic with a `BorrowMutError` on wasmtime-
+/// core. ADR-015 unifies the observable behaviour across backends.
 #[test]
-#[ignore = "Phase 7 audit: enforcement lands in ADR-015 follow-up"]
 fn reentry_into_same_instance_from_host_callback_is_rejected() {
-    // ADR-015 fixture will look roughly like:
-    //   1. Instantiate a component with a lowered import whose
-    //      HostCallbackDispatch closure closes over the RuntimeInstance
-    //      (via an Arc<Mutex<_>> so the runtime borrow-check allows it).
-    //   2. Call an export.
-    //   3. Inside the dispatch, attempt Runtime::call_export(&same_inst,
-    //      "another_export", &[]) — MUST return
-    //      RuntimeError::ReentryIntoInstance.
-    //
-    // Today this either panics (wasmtime BorrowMutError) or silently
-    // interleaves state (mock / WAMR / self-hosted).
-    let _ = (fixture_path, RuntimeError::MissingExport("placeholder".into()));
-    panic!("ADR-015 pending: enforcement not yet landed");
+    let bytes =
+        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    let component = wasmcm_parser::parse(&bytes).expect("parse component");
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+    let mut inst = rt.instantiate(Arc::new(component)).expect("instantiate");
+    let owner = inst.owner();
+
+    // Simulate "an outer call_export is still on the stack" by holding
+    // an entry ticket. Any subsequent `call_export` on this instance
+    // must trip the MAY_ENTER guard with SameInstance.
+    let _outer_ticket = rt
+        .__reentrancy_test_enter(owner)
+        .expect("outer entry acquires ticket");
+    let err = inst
+        .call_export(rt.engine_mut(), "hello", &[])
+        .expect_err("re-entry while outer is active must fail");
+    match err {
+        RuntimeError::ReentryIntoInstance { instance, kind, from } => {
+            assert_eq!(instance, owner, "same-instance re-entry names the instance");
+            assert_eq!(kind, ReentrancyKind::SameInstance);
+            assert!(
+                from == "call_export" || from == "call_export_no_auto_post_return",
+                "diagnostic pinpoints the entry point (got {from})",
+            );
+        }
+        other => panic!("expected ReentryIntoInstance {{ SameInstance }}, got {other:?}"),
+    }
 }
 
-/// The M7 cross-instance nested case (audit §6 Gap C) — outer X
-/// delegates to nested Y whose export calls back through a
-/// HostCallback that closes over X. Illegal re-entry into X MUST be
-/// rejected against a `Runtime`-scoped call-stack set, not just the
-/// per-instance `post_return_debt` guard.
+// -----------------------------------------------------------------------------
+// Gap C — cross-instance MAY_ENTER on the M7 delegate shape. See audit
+// §6 Gap C, ADR-015 INV-1.
+// -----------------------------------------------------------------------------
+
+/// Two RuntimeInstances share the same runtime-scoped guard. Entering
+/// nested Y while outer X is still on the stack is LEGAL (§3 row 12).
+/// A callback body captured against X trying to re-enter X from inside
+/// Y's active frame MUST fail with
+/// [`ReentrancyKind::CrossInstanceNesting`] — the shape that
+/// distinguishes M7 composition abuse from the trivial same-instance
+/// case (Gap A).
 #[test]
-#[ignore = "Phase 7 audit: enforcement lands in ADR-015 follow-up"]
 fn nested_delegate_reentry_into_outer_is_rejected() {
-    panic!("ADR-015 pending: enforcement not yet landed");
+    let bytes =
+        std::fs::read(fixture_path("04-string-out")).expect("read 04-string-out fixture");
+    // Parse the bytes twice — `wasmcm_ir::Component` is not `Clone`
+    // and the runtime consumes each component behind an `Arc`.
+    let outer_component = wasmcm_parser::parse(&bytes).expect("parse outer component");
+    let nested_component = wasmcm_parser::parse(&bytes).expect("parse nested component");
+    let engine = WasmtimeCoreEngine::new().expect("wasmtime engine");
+    let mut rt = Runtime::new(engine);
+
+    // Two instances of the same component — different owners, same
+    // guard because they share `rt`.
+    let mut outer = rt
+        .instantiate(Arc::new(outer_component))
+        .expect("instantiate outer");
+    let nested = rt
+        .instantiate(Arc::new(nested_component))
+        .expect("instantiate nested");
+    let outer_owner = outer.owner();
+    let nested_owner = nested.owner();
+    assert_ne!(outer_owner, nested_owner);
+
+    // Simulate outer still on the stack + nested currently active
+    // (its `call_export` in flight).  Tickets stack in acquisition
+    // order and release in reverse.
+    let _outer_ticket = rt
+        .__reentrancy_test_enter(outer_owner)
+        .expect("outer entry acquires ticket");
+    let _nested_ticket = rt
+        .__reentrancy_test_enter(nested_owner)
+        .expect("nested entry from inside outer is LEGAL — fresh owner");
+
+    // A callback body captured against `outer` tries to re-enter it
+    // while nested is executing.
+    let err = outer
+        .call_export(rt.engine_mut(), "hello", &[])
+        .expect_err("cross-instance nested re-entry into outer must fail");
+    match err {
+        RuntimeError::ReentryIntoInstance { instance, kind, .. } => {
+            assert_eq!(instance, outer_owner);
+            assert_eq!(
+                kind,
+                ReentrancyKind::CrossInstanceNesting,
+                "the M7 composition arm must classify as CrossInstanceNesting",
+            );
+        }
+        other => panic!(
+            "expected ReentryIntoInstance {{ CrossInstanceNesting }}, got {other:?}"
+        ),
+    }
+    // Keep the nested instance alive until end-of-scope so its ticket
+    // scope matches the assertion above.
+    let _ = nested.export_names();
 }
 
 // -----------------------------------------------------------------------------
-// Gap E — async-callback synthesis must gate on a backend capability
-// bit. See audit §6 Gap E.
+// Gap E — async-callback synthesis gates on caller_mediated_call. See
+// audit §6 Gap E, ADR-015 INV-3.
 // -----------------------------------------------------------------------------
 
-/// `mint_host_callback_handle_async` re-enters `engine.call` from
-/// inside its trampoline body to fire `opts.callback`. On wasmtime-
-/// core this rides `WasmtimeCallerEngine::call` (safe). On backends
-/// without a caller-mediated surface, the sync re-entry is illegal
-/// and must be refused at synthesis time via
-/// `RuntimeError::Reentrancy(...)` — not silently succeeding and
-/// trapping only when the callback actually fires.
+/// `mint_host_callback_handle_async` fires the resolved `opts.callback`
+/// via `engine.call` from inside the outer trampoline body — a sync
+/// re-entry the spec sanctions ONLY when the backend exposes a
+/// per-invocation caller-mediated surface.
+///
+/// The mock adapter (§4.3) is physically permissive but has no
+/// caller-mediated wire, so its default
+/// `EngineCapabilities.caller_mediated_call` is `false`. Synthesis
+/// MUST refuse at bind time with
+/// [`RuntimeError::CallerMediatedCallRequired`] naming the offending
+/// operation.
+///
+/// Pre-ADR-015 the mock silently accepted the binding and would trap
+/// only if the callback fired.
 #[test]
-#[ignore = "Phase 7 audit: enforcement lands in ADR-015 follow-up"]
 fn async_callback_binding_refuses_on_non_caller_mediated_engine() {
-    panic!("ADR-015 pending: enforcement not yet landed");
+    // Cross-check the mock's default: `caller_mediated_call = false`.
+    let default_caps = MockEngine::new().engine_capabilities();
+    assert!(
+        !default_caps.caller_mediated_call,
+        "mock's default caller_mediated_call must be false — the ADR-015 \
+         gate depends on it",
+    );
+
+    // Build a component whose canon lower declares opts.callback and
+    // instantiate it against a mock engine + HostCallback dispatcher.
+    // The instantiate call must fail on the async trampoline synthesis.
+    let (component, provider) = build_async_import_with_callback_component();
+    let engine = MockEngine::new();
+    register_dummy_callback_module(&engine);
+    let mut rt = Runtime::new(engine);
+
+    let dispatch: HostCallbackDispatch =
+        Arc::new(|_func_idx, _args| Ok(vec![ComponentValue::U32(0)]));
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        provider,
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(1),
+            num_funcs: 1,
+            dispatch,
+            memory: None,
+        },
+    );
+    let err = rt
+        .instantiate_with_imports(Arc::new(component), imports)
+        .expect_err(
+            "async-callback binding must refuse on an engine that reports \
+             caller_mediated_call = false",
+        );
+    match err {
+        RuntimeError::CallerMediatedCallRequired { operation } => {
+            assert_eq!(operation, "mint_host_callback_handle_async");
+        }
+        other => panic!("expected CallerMediatedCallRequired, got {other:?}"),
+    }
 }
 
 // -----------------------------------------------------------------------------
-// Gap D — self-hosted `with_state` alias risk. See audit §6 Gap D.
+// Gap D — self-hosted `with_state` alias detection. See audit §6 Gap D,
+// ADR-015 INV-5.
 // -----------------------------------------------------------------------------
 
-/// A test-only fake `HostEngine` whose `call` synchronously re-enters
-/// `runtime_state::with_state` must produce a deterministic trap
-/// (post-fix) rather than aliasing the `UnsafeCell` interior. This
-/// test runs against a non-wasm32 target where `with_state` can be
-/// linked directly and the guard behaviour observed.
+/// The runtime-guest's `with_state` singleton previously wrapped its
+/// interior in an `UnsafeCell` and relied on a doc-comment
+/// "no re-entrancy" convention.  Under ADR-015 the interior is now a
+/// `RefCell` and a re-entrant call traps deterministically.
+///
+/// This test drives the guard directly via the runtime-guest crate's
+/// public `with_state` entry point — running on the native (non-wasm32)
+/// target so the panic surfaces cleanly. On the wasm32 build the same
+/// panic lowers to `unreachable`.
+///
+/// The `#[should_panic]` marker + substring match pins the exact
+/// diagnostic string introduced by the Gap-D fix — any future refactor
+/// that drops the `try_borrow_mut` guard silently flips this.
 #[test]
-#[ignore = "Phase 7 audit: enforcement lands in ADR-015 follow-up"]
+#[cfg_attr(target_arch = "wasm32", ignore = "with_state panics lower to unreachable on wasm32")]
+#[should_panic(expected = "re-entrant call into with_state detected")]
 fn self_hosted_with_state_double_borrow_is_rejected() {
-    panic!("ADR-015 pending: with_state Cell-guard not yet landed");
+    // Outer with_state borrow — its closure body attempts a fresh
+    // re-entrant with_state call. The RefCell inside GlobalState sees
+    // the outer borrow is live and traps via the panic ADR-015 §D-1
+    // INV-5 mandates.
+    wasmcm_runtime_guest::runtime_state::with_state(|_outer_state| {
+        wasmcm_runtime_guest::runtime_state::with_state(|_inner| {
+            panic!("inner with_state was reached — the guard should have tripped first");
+        });
+    });
 }
 
 // -----------------------------------------------------------------------------
-// Gap F — the diagnostic-only fix that landed inline in Phase 7. This
-// test is NOT `#[ignore]`d — it pins the improved wording so a future
-// regression flips it visibly.
+// Gap F — the diagnostic-only fix that landed inline in Phase 7. Kept
+// green because the wording is normative: composed-instance scenarios
+// (M7 delegation) MUST see the InstanceOwner id in the error text.
 // -----------------------------------------------------------------------------
 
 /// The `PostReturnDebtViolation` diagnostic must name the debt-owning
@@ -197,4 +363,136 @@ fn post_return_debt_names_instance_owner_in_diagnostic() {
         }
         other => panic!("expected PostReturnDebtViolation, got {other:?}"),
     }
+}
+
+// -----------------------------------------------------------------------------
+// Component builders — reused by the Gap-E test above.
+// The shape mirrors `crates/wasmcm-runtime/tests/m12e_beta3_auto_callback.rs`;
+// duplicated here (rather than sharing a helper) so this file compiles
+// and runs standalone even if that test moves.
+// -----------------------------------------------------------------------------
+
+const CALLBACK_MODULE_BYTES: &[u8] = b"ADR015_GAP_E_CALLBACK_MODULE";
+
+/// Register a mock module exposing a single `[i32, i32, i32] -> [i32]`
+/// export named `on-complete` — the async-callback trampoline aliases
+/// into it via `opts.callback = Some(CoreFuncIdx(0))`.
+///
+/// Kept minimal because the Gap-E test never reaches the callback body:
+/// synthesis refuses first.
+fn register_dummy_callback_module(engine: &MockEngine) {
+    use std::sync::Arc as StdArc;
+    use wasmcm_adapter_mock::module::{
+        ExportDecl, ExportSpec, MockFnBody, MockFunc, ModuleDescriptor,
+    };
+    use wasmcm_host_api::value::{FuncType as CoreFuncType, ValType as CoreValType};
+    use wasmcm_host_api::Value;
+
+    let ty = CoreFuncType {
+        params: vec![CoreValType::I32, CoreValType::I32, CoreValType::I32],
+        results: vec![CoreValType::I32],
+    };
+    let body: MockFnBody = StdArc::new(|_ctx, _args| Ok(vec![Value::I32(0)]));
+    let descriptor = ModuleDescriptor {
+        imports: vec![],
+        exports: vec![ExportDecl {
+            name: "on-complete".into(),
+            spec: ExportSpec::Func(MockFunc { ty, body }),
+        }],
+        start: None,
+    };
+    engine.register_module(CALLBACK_MODULE_BYTES.to_vec(), descriptor);
+}
+
+/// Build a component whose canon lower declares `opts.callback = Some(F)`
+/// where `F` aliases into a real core-instance export.
+///
+/// Mirrors the `m12e_beta3_auto_callback::build_async_import_with_callback_component`
+/// helper — kept local so this file is self-contained.
+fn build_async_import_with_callback_component() -> (Component, String) {
+    let mut c = Component::empty(0);
+
+    let arg_name = c.strings.intern("n");
+    let func_ty = TypeDef::Func(FuncType {
+        params: Box::from([(arg_name, ValType::Prim(PrimValType::U32))]),
+        result: Some(ValType::Prim(PrimValType::U32)),
+        is_async: true,
+    });
+    c.types.push(func_ty);
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(0)));
+
+    let perform_name = c.strings.intern("perform");
+    let iface_ty = TypeDef::Instance(InstanceTypeBody {
+        decls: Box::from([
+            InstanceTypeDecl::Type(Box::new(TypeDef::Func(FuncType {
+                params: Box::from([(arg_name, ValType::Prim(PrimValType::U32))]),
+                result: Some(ValType::Prim(PrimValType::U32)),
+                is_async: true,
+            }))),
+            InstanceTypeDecl::Export {
+                name: perform_name,
+                ty: ComponentTypeExtern::Func(TypeIdx(0)),
+            },
+        ]),
+    });
+    c.types.push(iface_ty);
+    c.types_by_idx.push(ResolvedRef::new(Origin::Definition(1)));
+
+    c.core_modules.push(CoreModule {
+        bytes: Arc::from(CALLBACK_MODULE_BYTES),
+    });
+    c.core_modules_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+    c.core_instances.push(CoreInstance::Instantiate {
+        module: wasmcm_ir::CoreModuleIdx(0),
+        args: Box::from([] as [wasmcm_ir::CoreInstantiateArg; 0]),
+    });
+    c.core_instances_by_idx
+        .push(ResolvedRef::new(Origin::Definition(0)));
+
+    let on_complete_str = c.strings.intern("on-complete");
+    c.aliases.push(Alias::CoreInstanceExport {
+        sort: SortTag::CoreFunc,
+        instance: 0,
+        name: on_complete_str,
+    });
+    c.core_funcs.push(ResolvedRef::new(Origin::Alias(0)));
+
+    let provider = "test:host/probe".to_string();
+    c.imports.push(Import {
+        name: ExternName {
+            name: provider.clone().into(),
+            attrs: Box::from([] as [ExternAttribute; 0]),
+        },
+        ty: ExternType::Instance(TypeIdx(1)),
+    });
+    c.instances_by_idx.push(ResolvedRef::new(Origin::Import(0)));
+
+    c.aliases.push(Alias::InstanceExport {
+        sort: SortTag::Func,
+        instance: 0,
+        name: perform_name,
+    });
+    c.funcs.push(ResolvedRef::new(Origin::Alias(1)));
+
+    c.canon.push(Canon::Lower {
+        func: FuncIdx(0),
+        opts: CanonOpts {
+            callback: Some(CoreFuncIdx(0)),
+            async_: true,
+            ..CanonOpts::default()
+        },
+    });
+    c.core_funcs.push(ResolvedRef::new(Origin::Canon(0)));
+
+    let lowered_name = c.strings.intern("perform-lowered");
+    c.core_instances
+        .push(CoreInstance::InlineExports(Box::from([CoreInlineExport {
+            name: lowered_name,
+            target: SortIdx::CoreFunc(CoreFuncIdx(1)),
+        }])));
+    c.core_instances_by_idx
+        .push(ResolvedRef::new(Origin::Definition(1)));
+
+    (c, provider)
 }

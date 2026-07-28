@@ -65,6 +65,10 @@ wasmcm-adapter-wasmtime-core = { path = "../../adapters/wasmtime-core", version 
 # implementation and instantiate-with-args wiring through hand-built
 # ModuleDescriptors — cheaper than shipping wasm-tools-encoded fixtures.
 wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1" }
+# ADR-015 INV-5 test — the reentrancy-invariants test file drives
+# `wasmcm_runtime_guest::runtime_state::with_state` directly on the
+# native target to observe the RefCell double-borrow trap.
+wasmcm-runtime-guest = { path = "../wasmcm-runtime-guest", version = "0.0.1" }
 # M6 tests pattern-match on `ResourceError::StaleHandle` — pull the
 # crate in as a dev-dep so the test file can name the arm without
 # leaking it through the runtime crate's non-dev API.

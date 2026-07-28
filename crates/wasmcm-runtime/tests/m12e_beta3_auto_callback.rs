@@ -131,6 +131,16 @@ fn register_callback_module(
 fn m12e_beta3_canon_lower_with_opts_callback_auto_fires() {
     let (component, provider) = build_async_import_with_callback_component();
     let engine = MockEngine::new();
+    // ADR-015 INV-3 (Gap E): the async-callback trampoline synthesised
+    // by `mint_host_callback_handle_async` fires the callback via a
+    // sync re-entry of `engine.call` from inside the outer trampoline
+    // body. That is CM-legal only when the backing engine reports
+    // `caller_mediated_call = true`. Mock's default is `false` — flip
+    // it explicitly for this test since we DO drive the callback path
+    // and want the mock to behave as if it exposed the surface.
+    let mut caps = engine.engine_capabilities();
+    caps.caller_mediated_call = true;
+    engine.set_capabilities(caps);
     let callback_counter = Arc::new(AtomicU32::new(0));
     let observed_args: Arc<Mutex<Vec<(i32, i32, i32)>>> = Arc::new(Mutex::new(Vec::new()));
     register_callback_module(&engine, callback_counter.clone(), observed_args.clone());
