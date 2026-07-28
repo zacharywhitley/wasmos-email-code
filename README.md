@@ -45,6 +45,39 @@ distribution:
 
 See each subdirectory's `README.md` for what currently lives there.
 
+## Building from a fresh checkout
+
+`cargo build --workspace` inside `runtime/` will fail on a clean clone
+until the WIT dependency tree is materialised. This is an
+onboarding step, not a build system bug: `wit/**/deps/` is
+gitignored (external WASI packages are fetched, not vendored;
+FortuneCookie's own sibling packages are symlinked into the
+per-package `deps/` slots at build-tooling time). Bootstrap:
+
+```bash
+# Install the fetcher once per machine (cargo tool).
+cargo install wit-deps-cli
+
+# From the repo root, fetch WASI deps + materialise sibling-package
+# symlinks so wit-parser + wit-bindgen can resolve every `import`.
+make wit-deps
+make wit-deps-link
+
+# Now the workspace builds.
+cd runtime && cargo build --workspace
+```
+
+`make wit-deps-check` verifies the pinned URLs in
+`wit/deps.toml` still match what's on disk — safe to run in CI to
+catch drift.
+
+The two `cargo-component` guest crates (`fc-admission-component`
+and `fc-opa-bridge`) are excluded from the workspace and build
+via `cargo component build --release` from inside their
+directories. The `fc-admission-wasm` crate ships pre-built
+component bytes so downstream hosts consume them without
+running `cargo component build` themselves.
+
 ## Specifications
 
 The specification is being split into a family of RFCs modeled on how HTTP,
