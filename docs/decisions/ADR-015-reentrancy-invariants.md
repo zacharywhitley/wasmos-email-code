@@ -1,7 +1,8 @@
 # ADR-015 — Portable-Runtime Reentrancy Invariants
 
-- Status: **Proposed**
+- Status: **Accepted**
 - Date: 2026-07-27
+- Accepted: 2026-07-27 (enforcement landed alongside the ADR promotion)
 - Depends on: [ADR-014](ADR-014-provider-architecture.md) §12 Reentrancy
   (the audit mandate), [ADR-011](ADR-011-native-cm-passthrough.md)
   (Task 65's wasmtime Store re-entry deadlock — the concrete pathology).
@@ -190,3 +191,64 @@ so CI stays green. Each test names the invariant it will exercise.
 6. On completion, promote status to **Accepted** and update
    ADR-014 §Implementation plan Phase 7 to reference the
    enforcement PRs.
+
+## Landing note (2026-07-27)
+
+Status flipped to **Accepted** in the same series that landed the
+enforcement — the six rollout steps were compressed into a single
+landing chain because each fix is small and orthogonal:
+
+- INV-1 / INV-2 (Gap A + Gap C — MAY_ENTER guard, cross-instance
+  nesting):
+  - Runtime-scoped [`ReentrancyGuard`](../../crates/wasmcm-runtime/src/reentrancy.rs)
+    (`Arc<spin::Mutex<BTreeSet<InstanceOwner>>>`) shared with every
+    [`RuntimeInstance`](../../crates/wasmcm-runtime/src/lib.rs) the
+    runtime produces.
+  - Guard acquired at the top of
+    [`RuntimeInstance::call_export`](../../crates/wasmcm-runtime/src/lib.rs)
+    and [`call_export_no_auto_post_return`](../../crates/wasmcm-runtime/src/lib.rs) —
+    both public entry points, so the M7 delegate re-route (which
+    calls `nested.call_export`) sees the outer's owner still active.
+  - New [`RuntimeError::ReentryIntoInstance { instance, kind, from }`](../../crates/wasmcm-runtime/src/lib.rs)
+    with [`ReentrancyKind::{SameInstance, CrossInstanceNesting, SelfHosted}`](../../crates/wasmcm-runtime/src/lib.rs)
+    replaces the pre-ADR-015 shape (opaque `BorrowMutError` on
+    wasmtime-core; silent success on mock / WAMR / wasm-self).
+  - Generic backstop [`RuntimeError::Reentrancy(String)`](../../crates/wasmcm-runtime/src/lib.rs)
+    also landed per D-2.
+- INV-3 (Gap E — async-callback binding gate):
+  - New [`EngineCapabilities.caller_mediated_call: bool`](../../crates/wasmcm-host-api/src/capabilities.rs)
+    with explicit values in every in-tree `HostEngine` impl:
+    wasmtime-core `WasmtimeCoreEngine` and its `WasmtimeCallerEngine`
+    view advertise `true`; `MockEngine`, `WamrEngine`, and
+    `HostEngineWasm` advertise `false` (`HostEngineWasm` reads bit 11
+    of the u64 wire — hosts that predate the addition set bit 11 to
+    `0`, mapping to `false`, matching the ADR-015-safe default).
+  - New [`RuntimeError::CallerMediatedCallRequired { operation }`](../../crates/wasmcm-runtime/src/lib.rs).
+    Raised by
+    [`Runtime::mint_host_callback_handle_async`](../../crates/wasmcm-runtime/src/lib.rs)
+    at synthesis time when the capability is `false`, so the async-
+    callback trampoline refuses to bind rather than surviving to
+    call time and trapping opaquely.
+- INV-4 (resource-drop dtor scope): no code change — the existing
+  decision at
+  [`synthesize_resource_drop_trampoline`](../../crates/wasmcm-runtime/src/lib.rs)
+  is now normative per D-1.
+- INV-5 (Gap D — self-hosted `with_state` alias trap):
+  - [`runtime_state::with_state`](../../crates/wasmcm-runtime-guest/src/runtime_state.rs)
+    swapped from `UnsafeCell` to `RefCell` + `try_borrow_mut()` — a
+    re-entrant call now panics with the ADR-015-mandated diagnostic
+    (converted to `wasm_unreachable` by the wasm32 codegen).  The
+    fn is no longer `unsafe`; call-site `unsafe { with_state(...) }`
+    wrappers were cleaned up alongside.
+
+Tests: all five in
+[`crates/wasmcm-runtime/tests/reentrancy_invariants.rs`](../../crates/wasmcm-runtime/tests/reentrancy_invariants.rs)
+un-`#[ignore]`d and passing (`cargo test -p wasmcm-runtime --test
+reentrancy_invariants` — 5 passed, 0 ignored).
+
+Downstream migration: any pre-existing test that instantiated an
+async-callback binding against the mock adapter must now flip
+`caller_mediated_call = true` via
+[`MockEngine::set_capabilities`](../../adapters/mock/src/engine.rs)
+before instantiating. The only in-tree case
+(`tests/m12e_beta3_auto_callback.rs`) is updated in the same landing.

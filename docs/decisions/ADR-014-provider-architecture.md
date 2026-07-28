@@ -257,10 +257,18 @@ Phased per the source proposal:
    audit landed at
    [`docs/reentrancy-audit.md`](../reentrancy-audit.md);
    findings promoted to
-   [ADR-015](ADR-015-reentrancy-invariants.md) (status: Proposed).
-   Diagnostic-only Gap-F fix (name the `InstanceOwner` in
-   `PostReturnDebtViolation` messages) landed inline; enforcement
-   for gaps A / C / D / E queued as ADR-015 follow-ups.
+   [ADR-015](ADR-015-reentrancy-invariants.md) (status: **Accepted**
+   2026-07-27 — enforcement landed alongside the promotion; see
+   [ADR-015 §Landing note](ADR-015-reentrancy-invariants.md) for
+   per-gap code pointers).  Diagnostic-only Gap-F fix (name the
+   `InstanceOwner` in `PostReturnDebtViolation` messages) landed
+   inline in Phase 7; enforcement for gaps A / B / C / D / E landed
+   as ADR-015 follow-ups (Runtime-scoped MAY_ENTER guard, two new
+   `RuntimeError` reentrancy arms, `EngineCapabilities.caller_mediated_call`
+   bit gating the async-callback trampoline synthesis, `with_state`
+   `RefCell` alias trap).  All five test skeletons in
+   [`crates/wasmcm-runtime/tests/reentrancy_invariants.rs`](../../crates/wasmcm-runtime/tests/reentrancy_invariants.rs)
+   un-`#[ignore]`d and passing.
 8. **Phase 8** — WasmOS integration (FeatureCreature-driven selection,
    exposed through the WasmOS service graph). **Complete (2026-07-27).**
    Landed in the sibling

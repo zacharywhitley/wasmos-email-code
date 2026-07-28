@@ -4,8 +4,9 @@
 - Mandate: [ADR-014 §Reentrancy note](decisions/ADR-014-provider-architecture.md)
   and [ADR-014 §Implementation plan Phase 7](decisions/ADR-014-provider-architecture.md).
 - Follow-up: [ADR-015](decisions/ADR-015-reentrancy-invariants.md) —
-  promotes the findings below to durable invariants; enforcement lands
-  in a subsequent commit.
+  **Accepted** 2026-07-27; enforcement for Gaps A / C / D / E landed
+  alongside the promotion (§Landing note in ADR-015 lists commit
+  pointers and code sites).
 
 ## 1. Scope and non-goals
 
@@ -298,7 +299,7 @@ Each gap tags a rule violated (§5), the row(s) in §3 where it
 surfaces, current backend-side detection (if any), and the proposed
 landing point.
 
-### Gap A — no MAY_ENTER guard on `RuntimeInstance` (violates R1)
+### Gap A — no MAY_ENTER guard on `RuntimeInstance` (violates R1) — **Landed** (ADR-015 v-Accepted)
 
 - **Rule violated**: R1 (MAY_ENTER).
 - **Surfaces in**: §3 rows 4, 6, 8 (all "NO — outer is MAY_ENTER=false").
@@ -317,7 +318,7 @@ landing point.
   in `crates/wasmcm-runtime/tests/reentrancy_invariants.rs`
   (skeleton landed this phase, `#[ignore]`d for ADR-015).
 
-### Gap B — no dedicated `RuntimeError::Reentrancy*` variants
+### Gap B — no dedicated `RuntimeError::Reentrancy*` variants — **Landed** (ADR-015 v-Accepted)
 
 - **Rule violated**: none directly — this is a diagnostic gap.
 - **Surfaces in**: dispatcher-body errors from §3 row 6 (an
@@ -337,7 +338,7 @@ landing point.
     error; kept as its own arm for API stability).
 - **Test coverage**: exercised by every other gap's test.
 
-### Gap C — cross-instance `MAY_ENTER` not modelled on nested instances
+### Gap C — cross-instance `MAY_ENTER` not modelled on nested instances — **Landed** (ADR-015 v-Accepted)
 
 - **Rule violated**: R1 (MAY_ENTER, cross-instance case).
 - **Surfaces in**: §3 row 12 nested-entry is legitimate only if the
@@ -355,7 +356,7 @@ landing point.
   reentrancy context through `call_export_core`.
 
 ### Gap D — `with_state` self-hosted alias risk (violates R1 for the
-runtime-guest itself)
+runtime-guest itself) — **Landed** (ADR-015 v-Accepted)
 
 - **Rule violated**: R1 (MAY_ENTER, self-hosted specialisation).
 - **Surfaces in**: §3 row 8.
@@ -377,7 +378,7 @@ runtime-guest itself)
   unsafe left in the singleton path).
 
 ### Gap E — async `opts.callback` re-entry not scoped to the async
-context (partial R4)
+context (partial R4) — **Landed** (ADR-015 v-Accepted)
 
 - **Rule violated**: R4 (async callback shape) — but only for the
   narrow case where a callback signature is minted `async` even
@@ -423,6 +424,26 @@ Only Gap F qualified for an in-phase landing (diagnostic-only,
 one-line change per site, zero behavioural impact). Every other gap
 above requires a new invariant to be encoded in `RuntimeInstance` /
 `Runtime` state — that lands under ADR-015.
+
+## 7a. Landing summary (2026-07-27, ADR-015 v-Accepted)
+
+- **Gap A / Gap B / Gap C**: Runtime-scoped [`ReentrancyGuard`](../crates/wasmcm-runtime/src/reentrancy.rs);
+  `RuntimeError::{Reentrancy, ReentryIntoInstance{instance,kind,from}, CallerMediatedCallRequired}`
+  + `ReentrancyKind::{SameInstance, CrossInstanceNesting, SelfHosted}`
+  in [`wasmcm-runtime`](../crates/wasmcm-runtime/src/lib.rs).
+- **Gap D**: [`with_state`](../crates/wasmcm-runtime-guest/src/runtime_state.rs)
+  swapped from `UnsafeCell` to `RefCell` + `try_borrow_mut()`; the fn
+  is no longer `unsafe`, unnecessary `unsafe {}` wrappers cleaned up.
+- **Gap E**: [`EngineCapabilities.caller_mediated_call`](../crates/wasmcm-host-api/src/capabilities.rs)
+  wired into every in-tree `HostEngine` impl; gated in
+  [`Runtime::mint_host_callback_handle_async`](../crates/wasmcm-runtime/src/lib.rs).
+- **Gap F**: unchanged — landed inline in Phase 7 (§7).
+- **Tests**: all five in
+  [`crates/wasmcm-runtime/tests/reentrancy_invariants.rs`](../crates/wasmcm-runtime/tests/reentrancy_invariants.rs)
+  un-`#[ignore]`d and passing.
+
+See [ADR-015 §Landing note](decisions/ADR-015-reentrancy-invariants.md)
+for per-gap code pointers.
 
 ## 8. Test plan sketch
 
