@@ -16,11 +16,21 @@
 //! boot still lands at `InitState::Running` and both
 //! `selection` / `info` come back `None`.
 
+// This entire file exercises the DEPRECATED
+// `run_bootstrap_with_cm` / `BootstrapWithCm` compatibility shim, so
+// it only builds under the `compat-shim` feature (which the
+// `wasmtime-core` / `wasmtime-native` provider features also
+// auto-enable). The promoted API is covered by the new
+// `run_bootstrap_populates_*` / `run_bootstrap_leaves_cm_selection_none_*`
+// tests in `wasmos-init/src/lib.rs`.
+#![cfg(feature = "compat-shim")]
 // Some helpers / imports are only exercised under specific feature
 // combinations; suppress the dead-code lint at the crate level so
 // every gated combination compiles cleanly without an inner
 // `#[allow]` on each helper.
 #![allow(dead_code, unused_imports)]
+// Suppress deprecation warnings for the duration of the compat cycle.
+#![allow(deprecated)]
 
 use wasmos_capability::{
     CapabilityId, Provider, ProviderId, ProviderProvenance, ProviderRegistry, Requirement,
@@ -263,4 +273,97 @@ fn operator_forced_native_mode_errors_when_only_portable_available() {
     .expect_err("Native mode with only Portable available must fail");
     assert_eq!(err.phase, InitState::Instantiating);
     assert_eq!(err.cause, InitErrorCause::ProviderInstantiationFailure);
+}
+
+// ---------------------------------------------------------------------
+// 2026-07-28 ADR-014 §10 promotion — equivalence + inspect round-trip
+// ---------------------------------------------------------------------
+
+// The deprecated `run_bootstrap_with_cm(None)` compat shim must return
+// the same state / selection shape as calling `wasmos_init::run_bootstrap`
+// directly. Guards the deprecation window: any drift between the two
+// entry points would trip this test before the shim is removed.
+#[cfg(feature = "wasmtime-core")]
+#[test]
+fn run_bootstrap_and_run_bootstrap_with_cm_return_equivalent_state() {
+    use wasmos_init::run_bootstrap;
+
+    let direct = run_bootstrap(
+        config_requesting_cm(),
+        &probe_with_native_cm(),
+        "wasmtime-test",
+        cm_provider_registry(),
+    )
+    .expect("direct run_bootstrap must succeed");
+
+    let via_shim = run_bootstrap_with_cm(
+        config_requesting_cm(),
+        &probe_with_native_cm(),
+        "wasmtime-test",
+        cm_provider_registry(),
+        None,
+    )
+    .expect("shim run_bootstrap_with_cm must succeed");
+
+    // Both paths land at RUNNING with a populated selection.
+    assert_eq!(direct.state, via_shim.boot.state);
+    assert!(direct.cm_selection.is_some());
+    assert!(via_shim.selection.is_some());
+    // The descriptor is the load-bearing observable — it comes from
+    // `SelectionResult::describe`, so both entry points must produce
+    // structurally identical `ProviderInfo`s.
+    let d_info = direct.cm_info.as_ref().expect("direct cm_info populated");
+    let s_info = via_shim.info.as_ref().expect("shim info populated");
+    assert_eq!(d_info.name, s_info.name);
+    assert_eq!(d_info.kind, s_info.kind);
+    assert_eq!(d_info.core_runtime, s_info.core_runtime);
+    assert_eq!(d_info.wit_version, s_info.wit_version);
+}
+
+// The promoted `BootResult.cm_info` must flow through `wasmos-inspect`
+// unchanged — the operator-UX renderer reads it from the same
+// descriptor whether the caller went through the compat shim or the
+// direct entry point. Guards the "promotion doesn't lose data on the
+// way to inspect" invariant end-to-end.
+#[cfg(feature = "wasmtime-core")]
+#[test]
+fn bootresult_cm_selection_survives_inspect_round_trip() {
+    use wasmos_graph::{DesiredGraph, GraphSet, RunningGraph};
+    use wasmos_init::run_bootstrap;
+    use wasmos_inspect::{render, Inspect};
+
+    let boot = run_bootstrap(
+        config_requesting_cm(),
+        &probe_with_native_cm(),
+        "wasmtime-test",
+        cm_provider_registry(),
+    )
+    .expect("bootstrap must succeed under wasmtime-core");
+
+    let info = boot.cm_info.expect("cm_info populated");
+
+    // Build a minimal GraphSet so we can construct an Inspect — the
+    // Phase-8 selection lives outside the resolver graphs, so a stub
+    // GraphSet is enough.
+    let running = RunningGraph::from_resolved_stub(&boot.resolved);
+    let graphs = GraphSet::new(
+        DesiredGraph::new(),
+        boot.machine.clone(),
+        boot.resolved.clone(),
+        running,
+    );
+
+    let insp = Inspect::new(&graphs, &boot.providers)
+        .with_component_model_selection(Some(info));
+    let sel = insp
+        .component_model_selection()
+        .expect("inspect surfaces the selection");
+    assert_eq!(sel.name, info.name);
+    assert_eq!(sel.core_runtime.as_deref(), info.core_runtime);
+
+    let rendered = render::render_component_model_selection(Some(&sel));
+    assert!(
+        rendered.contains(&format!("provider: {}", info.name)),
+        "rendered output must name the promoted provider; got: {rendered}"
+    );
 }

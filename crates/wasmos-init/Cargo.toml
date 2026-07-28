@@ -2,7 +2,7 @@
 name = "wasmos-init"
 version = "0.1.0"
 edition = "2021"
-description = "Phase 1 of the WasmOS bootstrap subsystem (ADR-0006). Core WebAssembly module producing wasmos-init.wasm with a single init(config_ptr, config_len) -> status entry. Coordinates FeatureCreature probing (Phase 2), bootstrap logging (Phase 3), and capability/provider registration (Phase 4). MUST NOT depend on the Component Model — its job is to establish CM support on runtimes without it."
+description = "Phase 1 of the WasmOS bootstrap subsystem (ADR-0006). Core WebAssembly module producing wasmos-init.wasm with a single init(config_ptr, config_len) -> status entry. Coordinates FeatureCreature probing (Phase 2), bootstrap logging (Phase 3), and capability/provider registration (Phase 4). The base crate does NOT depend on the Component Model — its job is to establish CM support on runtimes without it. The opt-in `cm-selector` feature (ADR-014 §10 Phase-8 follow-up, 2026-07-28) wires wasmcm-selector into the INSTANTIATING slot and publishes the resolved provider on BootResult.cm_selection / BootResult.cm_info; default builds remain CM-free."
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -20,6 +20,16 @@ wasmos-capability = { path = "../wasmos-capability" }
 wasmos-graph = { path = "../wasmos-graph" }
 wasmos-machine = { path = "../wasmos-machine" }
 
+# ADR-014 §10 Phase-8 promotion (2026-07-28 follow-up). Optional path
+# deps on the sibling wasm-cm workspace. Enabled by the `cm-selector`
+# feature below; when off, `wasmos-init` retains its Phase-1 invariant
+# ("MUST NOT depend on the Component Model") and callers building for
+# minimal / wasm32 targets pull nothing new. When on, `BootResult`
+# grows the `cm_selection` / `cm_info` fields and `run_bootstrap`
+# invokes the selector at the INSTANTIATING slot.
+wasmcm-selector = { path = "../../../wasm-cm/crates/wasmcm-selector", optional = true }
+wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api", optional = true }
+
 # Phase 5 resolver — pulls `std`, so keep it off the wasm32 build. On
 # wasm32 `run_bootstrap` returns an empty `ResolvedGraph` (the wasm32
 # `init` export has no providers registered anyway, and the resolver
@@ -28,6 +38,23 @@ wasmos-machine = { path = "../wasmos-machine" }
 # suite drives end-to-end — pull the resolver and use it in full.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmos-resolver = { path = "../resolver" }
+
+[features]
+default = []
+# ADR-014 §10 Phase-8 follow-up (2026-07-28): opt-in wiring for the
+# `wasmcm-selector`-driven Component-Model selection. Off by default so
+# the crate description's "MUST NOT depend on the Component Model"
+# invariant continues to hold in every build that does not explicitly
+# want CM. When on, `BootResult.cm_selection` and `BootResult.cm_info`
+# appear as public fields, and `run_bootstrap`'s INSTANTIATING slot
+# invokes `wasmcm_selector::select` with a machine-derived default mode.
+cm-selector = ["dep:wasmcm-selector", "dep:wasmcm-runtime-api"]
+# Forward the individual provider features through to `wasmcm-selector`.
+# Enabling either automatically enables `cm-selector` because
+# `SelectionResult::describe` (and the concrete provider variants) only
+# exist under one of these flags.
+wasmtime-core = ["cm-selector", "wasmcm-selector/wasmtime-core"]
+wasmtime-native = ["cm-selector", "wasmcm-selector/wasmtime-native"]
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

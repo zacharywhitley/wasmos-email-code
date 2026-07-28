@@ -19,11 +19,40 @@ crate-type = ["rlib"]
 # remains observable") applies: the compile-time set is the single
 # source of truth, wasmos does not silently forward extra providers.
 default = []
-wasmtime-core = ["wasmcm-selector/wasmtime-core"]
-wasmtime-native = ["wasmcm-selector/wasmtime-native"]
+# Enable the deprecated `run_bootstrap_with_cm` / `BootstrapWithCm`
+# compatibility shim. Pulls the `cm-selector` feature on `wasmos-init`
+# so `BootResult` grows the fields the shim reads / writes. Kept
+# opt-in so a default workspace `cargo test` does not cascade
+# `cm-selector` onto every other crate that shares `wasmos-init` as
+# a dependency (Cargo unifies features across the resolved graph).
+# Any of the provider Cargo features auto-enables this — enabling
+# `wasmtime-core` or `wasmtime-native` already indicates the caller
+# wants the full Phase-8 path.
+compat-shim = ["wasmos-init/cm-selector"]
+# Forward through to `wasmos-init` (which owns the Phase-8 wiring since
+# 2026-07-28) AND `wasmcm-selector` — the latter kept explicit so the
+# selector's compile-time provider table honors the feature even in
+# builds that do not enable the wasmos-init forward for any reason.
+wasmtime-core = [
+    "compat-shim",
+    "wasmcm-selector/wasmtime-core",
+    "wasmos-init/wasmtime-core",
+]
+wasmtime-native = [
+    "compat-shim",
+    "wasmcm-selector/wasmtime-native",
+    "wasmos-init/wasmtime-native",
+]
 
 [dependencies]
 wasmos-machine = { path = "../wasmos-machine" }
+# The compat shim (see the `compat-shim` feature) reads / writes
+# `BootResult.cm_selection` + `BootResult.cm_info`, which are gated on
+# the `cm-selector` feature in wasmos-init. That link is expressed
+# through this crate's `compat-shim` feature rather than as an
+# unconditional dep-feature so the default `cargo test --workspace`
+# does not cascade `cm-selector` onto every crate that shares
+# `wasmos-init` as a dependency.
 wasmos-init = { path = "../wasmos-init" }
 wasmos-capability = { path = "../wasmos-capability" }
 wasmos-bootstrap-log = { path = "../wasmos-bootstrap-log" }
@@ -41,6 +70,10 @@ wasmcm-runtime-api = { path = "../../../wasm-cm/crates/wasmcm-runtime-api" }
 
 [dev-dependencies]
 wasmos-graph = { path = "../wasmos-graph" }
+# Used by the ADR-014 §10 promotion round-trip integration test — the
+# inspect surface reads BootResult.cm_info via
+# `Inspect::with_component_model_selection` (Phase-8 introspection).
+wasmos-inspect = { path = "../wasmos-inspect" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

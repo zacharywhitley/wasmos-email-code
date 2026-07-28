@@ -29,6 +29,21 @@
 //! control-plane handoff (Phase 9), WIT introspection (Phase 10) —
 //! lands in subsequent phases. This module gives them all a coherent
 //! shape to slot into.
+//!
+//! ## ADR-014 §10 Phase-8 promotion (2026-07-28 follow-up)
+//!
+//! Behind the opt-in `cm-selector` Cargo feature, `run_bootstrap`
+//! invokes `wasmcm-selector` at the INSTANTIATING slot and publishes
+//! the result on the new [`BootResult::cm_selection`] and
+//! [`BootResult::cm_info`] fields. This makes the ADR-014 selection
+//! result a first-class piece of the single bootstrap entry point —
+//! callers no longer need the Phase-8-only
+//! `wasmos_cm_selector::run_bootstrap_with_cm` variant. The old
+//! wrapper is retained as a deprecated compatibility shim for one
+//! release cycle. Default builds (feature off) still satisfy the
+//! Phase-1 invariant "wasmos-init MUST NOT depend on the Component
+//! Model" — the field is compile-time absent and no wasm-cm dep is
+//! pulled.
 
 #![cfg_attr(target_arch = "wasm32", no_std)]
 #![warn(clippy::pedantic)]
@@ -44,6 +59,16 @@ use wasmos_bootstrap_log::BootstrapLog;
 use wasmos_capability::{CapabilityId, ProviderRegistry, Requirement};
 use wasmos_graph::ResolvedGraph;
 use wasmos_machine::{MachineGraph, ProbeSource};
+
+// ADR-014 §10 Phase-8 follow-up (2026-07-28): re-export the
+// selector-side types so `BootResult.cm_selection` / `.cm_info` have
+// documented shapes without callers having to reach across the
+// workspace boundary. Both are `no_std`-clean and gated by the
+// `cm-selector` feature (see Cargo.toml).
+#[cfg(feature = "cm-selector")]
+pub use wasmcm_runtime_api::ProviderInfo as CmProviderInfo;
+#[cfg(feature = "cm-selector")]
+pub use wasmcm_selector::{SelectionConfig, SelectionError, SelectionMode, SelectionResult};
 
 // Phase 5 resolver — host-only (see Cargo.toml target-cfg). On wasm32
 // `run_bootstrap` skips the resolver step and returns an empty
@@ -476,6 +501,18 @@ fn config_decode_err(msg: impl Into<String>) -> InitError {
 /// On wasm32 targets the resolver crate (which is `std`-only) is not
 /// linked and `resolved` is always [`ResolvedGraph::new`] — the wasm32
 /// `init` export has no registered providers to resolve against.
+///
+/// # ADR-014 §10 Phase-8 fields
+///
+/// When the `cm-selector` feature is enabled, [`BootResult`] additionally
+/// carries [`BootResult::cm_selection`] (the concrete
+/// [`SelectionResult`] the Phase-8 selector produced) and
+/// [`BootResult::cm_info`] (its [`CmProviderInfo`] descriptor). Both
+/// are `Some(_)` iff the resolver bound the `component-model`
+/// capability *and* a selection succeeded. Callers that used the
+/// former Phase-8 wrapper `wasmos_cm_selector::BootstrapWithCm` should
+/// migrate to reading these fields directly; the wrapper is retained
+/// as a deprecated compatibility shim for one release cycle.
 #[derive(Debug)]
 pub struct BootResult {
     /// Final state (should be `Running` on success).
@@ -490,6 +527,22 @@ pub struct BootResult {
     pub resolved: ResolvedGraph,
     /// Bootstrap event log — hand to the normal logger post-boot.
     pub log: BootstrapLog,
+
+    /// ADR-014 §10 Phase-8 selection result. `Some(_)` when the
+    /// `cm-selector` feature is enabled *and* the resolver bound a
+    /// `component-model` capability *and* the selector succeeded.
+    /// `None` in every other case (feature off is compile-time absent,
+    /// no CM in the desired system is runtime-absent).
+    #[cfg(feature = "cm-selector")]
+    pub cm_selection: Option<SelectionResult>,
+
+    /// ADR-014 §10 Phase-8 selection descriptor. Mirrors
+    /// [`BootResult::cm_selection`] via
+    /// [`SelectionResult::describe`] for cheap read-only introspection
+    /// (operator UX consumes only this, never has to unwrap the
+    /// concrete provider variant).
+    #[cfg(feature = "cm-selector")]
+    pub cm_info: Option<CmProviderInfo>,
 }
 
 /// Drive the bootstrap state machine end-to-end for a given config,
@@ -552,7 +605,14 @@ pub fn run_bootstrap<S: ProbeSource>(
 
     // INSTANTIATING
     log.info("boot", "state → INSTANTIATING");
-    // Phase 8 will instantiate the component-model provider here.
+    // ADR-014 §10 Phase-8: when the `cm-selector` feature is on and the
+    // resolver bound a `component-model` capability, invoke the selector
+    // with the machine-derived default mode. Failures land as
+    // `InitErrorCause::ProviderInstantiationFailure` at
+    // `InitState::Instantiating` so the state-machine's failure
+    // taxonomy stays uniform (design §26).
+    #[cfg(feature = "cm-selector")]
+    let (cm_selection, cm_info) = maybe_select_cm(&resolved, &machine, None, &mut log)?;
 
     // HANDOFF
     log.info("boot", "state → HANDOFF");
@@ -568,7 +628,145 @@ pub fn run_bootstrap<S: ProbeSource>(
         providers,
         resolved,
         log,
+        #[cfg(feature = "cm-selector")]
+        cm_selection,
+        #[cfg(feature = "cm-selector")]
+        cm_info,
     })
+}
+
+// ---------------------------------------------------------------------
+// ADR-014 §10 Phase-8 selection bridge (feature-gated, host-only)
+// ---------------------------------------------------------------------
+
+/// Invoke [`wasmcm_selector::select`] when the resolver bound a
+/// `component-model` capability. Returns `(None, None)` for the
+/// no-CM-in-desired-system path (a clean no-op — the selector never
+/// runs, so a build with no providers compiled in still boots
+/// happily).
+///
+/// The mode override lets the deprecated
+/// `wasmos_cm_selector::run_bootstrap_with_cm` compatibility shim keep
+/// its explicit-mode semantics without a second selector round-trip;
+/// `run_bootstrap` itself always passes `None` (default machine-derived
+/// mode).
+///
+/// # Errors
+///
+/// Selector failures are mapped onto [`InitError`] at
+/// `InitState::Instantiating` /
+/// `InitErrorCause::ProviderInstantiationFailure` with
+/// `subsystem = "component-model"`.
+#[cfg(feature = "cm-selector")]
+#[doc(hidden)]
+pub fn maybe_select_cm(
+    resolved: &ResolvedGraph,
+    machine: &MachineGraph,
+    mode_override: Option<SelectionMode>,
+    log: &mut BootstrapLog,
+) -> Result<(Option<SelectionResult>, Option<CmProviderInfo>), InitError> {
+    let needs_cm = resolved
+        .nodes
+        .iter()
+        .any(|n| n.capability.as_str() == "component-model");
+
+    if !needs_cm {
+        log.info(
+            "component-model",
+            "no component-model capability resolved; skipping selector",
+        );
+        return Ok((None, None));
+    }
+
+    let config = if let Some(explicit) = mode_override {
+        SelectionConfig::new(explicit)
+    } else {
+        default_selection_config(machine)
+    };
+
+    match wasmcm_selector::select(config) {
+        Ok(sel) => {
+            let info = describe_selection(&sel);
+            log.info(
+                "component-model",
+                render_selection_log_line(&info).as_str(),
+            );
+            Ok((Some(sel), Some(info)))
+        }
+        Err(err) => {
+            log.error(
+                "component-model",
+                alloc::format!("selector failed: {err}").as_str(),
+            );
+            Err(map_selection_error(err))
+        }
+    }
+}
+
+/// Machine-derived default [`SelectionConfig`] — [`SelectionMode::Auto`]
+/// when the machine advertises native Component-Model support,
+/// [`SelectionMode::Portable`] otherwise. Mirrors
+/// `wasmos_cm_selector::select_from_machine_default`.
+#[cfg(feature = "cm-selector")]
+fn default_selection_config(machine: &MachineGraph) -> SelectionConfig {
+    if machine.component_model_native {
+        SelectionConfig::new(SelectionMode::Auto)
+    } else {
+        SelectionConfig::new(SelectionMode::Portable)
+    }
+}
+
+// `SelectionResult::describe` only exists when a provider Cargo
+// feature is enabled (the enum has no variants otherwise, and inherent
+// impls on an uninhabited enum are elided by wasmcm-selector to keep
+// default-features builds warning-free). This shim mirrors that gating
+// so the Phase-8 driver above type-checks in every combination.
+#[cfg(all(feature = "cm-selector", any(feature = "wasmtime-core", feature = "wasmtime-native")))]
+fn describe_selection(sel: &SelectionResult) -> CmProviderInfo {
+    sel.describe()
+}
+
+#[cfg(all(
+    feature = "cm-selector",
+    not(any(feature = "wasmtime-core", feature = "wasmtime-native"))
+))]
+fn describe_selection(_sel: &SelectionResult) -> CmProviderInfo {
+    // `SelectionResult` has no variants in this configuration, so a
+    // valid `&SelectionResult` cannot exist at runtime; the `Ok(sel)`
+    // arm above is statically dead (the selector short-circuits with
+    // `NoProviderRegistered`). Emit a placeholder so the type check
+    // succeeds without pulling `unreachable!` into a `no_std` build.
+    CmProviderInfo {
+        name: "<no-providers-compiled-in>",
+        kind: wasmcm_runtime_api::ProviderKind::Portable,
+        core_runtime: None,
+        wit_version: wasmcm_runtime_api::COMPONENT_RUNTIME_WIT_VERSION,
+    }
+}
+
+/// One-line rendering of the selected provider — matches the format
+/// `wasmos-cm-selector` used to emit, so the operator sees the same
+/// log line whether they call [`run_bootstrap`] directly or through
+/// the deprecated wrapper.
+#[cfg(feature = "cm-selector")]
+fn render_selection_log_line(info: &CmProviderInfo) -> String {
+    let mut out = alloc::format!("selected provider = {}", info.name);
+    if let Some(core) = info.core_runtime {
+        let _ = core::fmt::Write::write_fmt(&mut out, format_args!(" (core-runtime = {core})"));
+    }
+    out
+}
+
+/// Map [`SelectionError`] → [`InitError`] with the fixed Phase-8
+/// state-machine slot filled in.
+#[cfg(feature = "cm-selector")]
+fn map_selection_error(err: SelectionError) -> InitError {
+    InitError::new(
+        InitState::Instantiating,
+        InitErrorCause::ProviderInstantiationFailure,
+        alloc::format!("component-model selection failed: {err}"),
+    )
+    .with_subsystem("component-model")
 }
 
 // ---------------------------------------------------------------------
@@ -813,6 +1011,14 @@ mod tests {
         assert!(cfg.desired_system.is_empty());
     }
 
+    // Gated: when the `cm-selector` feature is on without a provider
+    // feature the Phase-8 selector fires and correctly fails on the
+    // `component-model` capability the test requests. That new
+    // behaviour is exercised by the ADR-014 §10 tests further down.
+    #[cfg(not(all(
+        feature = "cm-selector",
+        not(any(feature = "wasmtime-core", feature = "wasmtime-native"))
+    )))]
     #[test]
     fn run_bootstrap_reaches_running_when_resolver_binds_every_required() {
         // Post-Phase-5: passing an empty ProviderRegistry against a
@@ -879,6 +1085,14 @@ mod tests {
         assert_eq!(err.status_code(), InitErrorCause::UnsatisfiedRequirement.status_code());
     }
 
+    // Gated for the same reason as the sibling `..._resolver_binds_...`
+    // test above: `component-model` is a Required requirement here, so
+    // when the `cm-selector` feature is on without a compiled-in
+    // provider the Phase-8 selector correctly fails the boot.
+    #[cfg(not(all(
+        feature = "cm-selector",
+        not(any(feature = "wasmtime-core", feature = "wasmtime-native"))
+    )))]
     #[test]
     fn run_bootstrap_threads_preferred_and_optional_diagnostics_through() {
         // Preferred + Optional never fail the boot — they land on the
@@ -954,5 +1168,132 @@ mod tests {
         assert_eq!(e.requirement.as_deref(), Some("reference-types"));
         assert_eq!(e.provider.as_deref(), Some("wasmcm"));
         assert_eq!(e.status_code(), InitErrorCause::Other.status_code());
+    }
+
+    // -----------------------------------------------------------------
+    // ADR-014 §10 Phase-8 promotion — the `cm-selector`-gated
+    // BootResult.cm_selection / .cm_info fields.
+    //
+    // These tests exercise the field-populated / field-empty paths of
+    // `run_bootstrap` itself; the mode-override + provider-specific
+    // matrix stays in `wasmos-cm-selector/tests/e2e.rs` where the
+    // provider Cargo features gate individual scenarios.
+    // -----------------------------------------------------------------
+
+    #[cfg(feature = "cm-selector")]
+    #[test]
+    fn run_bootstrap_leaves_cm_selection_none_when_no_cm_requested() {
+        // The resolver does not bind `component-model` when the desired
+        // system is empty — the Phase-8 hook must land as a clean no-op
+        // and leave `cm_selection` / `cm_info` as `None`, regardless of
+        // whether any provider is compiled in.
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = InitConfig::default();
+        let providers = ProviderRegistry::new();
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
+            .expect("empty desired_system must reach RUNNING");
+        assert_eq!(result.state, InitState::Running);
+        assert!(result.cm_selection.is_none());
+        assert!(result.cm_info.is_none());
+
+        // The skip is logged so operator UX can surface it.
+        let msgs: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
+        assert!(
+            msgs.iter().any(|m| m.contains("skipping selector")),
+            "expected selector-skipped log line; got {msgs:?}"
+        );
+    }
+
+    // With `wasmtime-native` compiled in, the machine-derived default
+    // is `Auto`, and Auto over a native-CM machine picks the Native
+    // provider. The selection is promoted onto `BootResult` directly.
+    #[cfg(feature = "wasmtime-native")]
+    #[test]
+    fn run_bootstrap_populates_cm_selection_when_provider_available() {
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        caps.core_wasm_features.push(WasmFeature::NativeComponentModel);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
+
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("wasmtime-native-cm"),
+            cap("component-model"),
+            ProviderProvenance::RuntimeNative,
+        ));
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
+            .expect("boot with wasmtime-native must succeed");
+        assert_eq!(result.state, InitState::Running);
+        assert!(result.cm_selection.is_some(), "cm_selection must be populated");
+        let info = result.cm_info.expect("cm_info must mirror cm_selection");
+        assert_eq!(info.name, "wasmtime-native");
+        assert_eq!(info.kind, wasmcm_runtime_api::ProviderKind::Native);
+
+        // The selection lands in the log so operator UX sees it.
+        let msgs: Vec<&str> = result.log.events().iter().map(|e| e.message.as_str()).collect();
+        assert!(
+            msgs.iter().any(|m| m.contains("selected provider = wasmtime-native")),
+            "expected selection log line; got {msgs:?}"
+        );
+    }
+
+    // Fallback shape — Portable only, but boot still succeeds because
+    // Auto degrades to Portable when Native is absent.
+    #[cfg(all(feature = "wasmtime-core", not(feature = "wasmtime-native")))]
+    #[test]
+    fn run_bootstrap_populates_cm_selection_with_portable_when_only_core_feature_on() {
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
+
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("wasmtime-native-cm"),
+            cap("component-model"),
+            ProviderProvenance::RuntimeNative,
+        ));
+
+        let result = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
+            .expect("Portable fallback must succeed");
+        let info = result.cm_info.expect("cm_info populated");
+        assert_eq!(info.name, "wasmtime-core");
+        assert_eq!(info.kind, wasmcm_runtime_api::ProviderKind::Portable);
+        assert_eq!(info.core_runtime, Some("wasmtime"));
+    }
+
+    // With CM requested but no CM providers compiled in, the selector
+    // fails and the boot maps that onto `ProviderInstantiationFailure`
+    // at `InitState::Instantiating` — the same slot the previous
+    // `wasmos_cm_selector::run_bootstrap_with_cm` used.
+    #[cfg(all(feature = "cm-selector", not(any(feature = "wasmtime-core", feature = "wasmtime-native"))))]
+    #[test]
+    fn run_bootstrap_errors_at_instantiating_when_cm_requested_but_no_provider_compiled_in() {
+        let mut caps = BootstrapCapabilities::empty();
+        caps.core_wasm_features.push(WasmFeature::CoreWasm);
+        let probe = StaticProbeSource::new(caps);
+
+        let cfg = decode_config(&encode_config(&[(0x0200, b"component-model")])).unwrap();
+
+        let mut providers = ProviderRegistry::new();
+        providers.register(Provider::new(
+            pid("wasmtime-native-cm"),
+            cap("component-model"),
+            ProviderProvenance::RuntimeNative,
+        ));
+
+        let err = run_bootstrap(cfg, &probe, "wasmtime-test", providers)
+            .expect_err("no providers → selector must fail");
+        assert_eq!(err.phase, InitState::Instantiating);
+        assert_eq!(err.cause, InitErrorCause::ProviderInstantiationFailure);
+        assert_eq!(err.subsystem.as_deref(), Some("component-model"));
     }
 }

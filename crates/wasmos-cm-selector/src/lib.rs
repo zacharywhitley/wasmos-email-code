@@ -2,25 +2,36 @@
 //! wasmos-machine's [`FeatureCreature`]-produced capability snapshot
 //! to `wasmcm-selector`'s provider-selection layer.
 //!
+//! # 2026-07-28 promotion — Phase-8 fields moved onto `BootResult`
+//!
+//! The Phase-8 wiring now lives in
+//! [`wasmos_init::run_bootstrap`] itself: `BootResult.cm_selection` /
+//! `BootResult.cm_info` are the first-class result fields, populated
+//! whenever `wasmos-init` is built with the `cm-selector` (or a
+//! provider-specific `wasmtime-core` / `wasmtime-native`) Cargo
+//! feature. New callers should prefer that entry point.
+//!
+//! Everything this crate still exposes is either
+//!
+//! * the [`select_from_capabilities`] / [`select_from_machine_default`]
+//!   / [`select_from_machine`] operator-mode helpers that were never
+//!   part of the promotion (kept unchanged), or
+//! * a deprecated compatibility shim ([`run_bootstrap_with_cm`] and
+//!   the [`BootstrapWithCm`] wrapper). These delegate to
+//!   [`wasmos_init::run_bootstrap`] and remain for one release cycle so
+//!   downstream callers can migrate at their own pace.
+//!
 //! # Position in the wasmos bootstrap
 //!
 //! ```text
 //!   Phase 2  FeatureCreature -> BootstrapCapabilities -> MachineGraph
 //!   Phase 5  SystemResolver  -> ResolvedGraph
 //!   ...
-//!   Phase 8  THIS CRATE:      MachineGraph + operator mode ->
-//!                             SelectionConfig -> wasmcm_selector::select
-//!                             -> (SelectionResult, ProviderInfo)
+//!   Phase 8  wasmos-init      -> BootResult.cm_selection / cm_info
+//!                                (previously: THIS CRATE — kept as
+//!                                deprecated shim, see above)
 //!   Phase 10 wasmos-inspect   -> WitComponentModelSelection (operator UX)
 //! ```
-//!
-//! The [`wasmos_init::run_bootstrap`] state machine does not itself
-//! call the selector — `wasmos-init` is intentionally
-//! CM-implementation-agnostic and does not depend on `wasm-cm`. This
-//! crate is the thin composition layer that stitches the two
-//! together at the point where a CM implementation actually needs to
-//! be chosen ([ADR-0006](../../../docs/adr/0006-wasmos-init-bootstrap.md)
-//! §19–§20 "Phase 8").
 //!
 //! # What FeatureCreature contributes
 //!
@@ -72,13 +83,18 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+#[cfg(feature = "compat-shim")]
 use alloc::format;
 use alloc::string::String;
 
 use wasmos_bootstrap_log::BootstrapLog;
+#[cfg(feature = "compat-shim")]
 use wasmos_capability::ProviderRegistry;
+#[cfg(feature = "compat-shim")]
 use wasmos_init::{run_bootstrap, BootResult, InitConfig, InitError};
-use wasmos_machine::{BootstrapCapabilities, MachineGraph, ProbeSource};
+use wasmos_machine::{BootstrapCapabilities, MachineGraph};
+#[cfg(feature = "compat-shim")]
+use wasmos_machine::ProbeSource;
 
 // Re-exports so downstream consumers pick everything up from one
 // crate. `wasmos-inspect` and operator UX code never has to know
@@ -157,21 +173,23 @@ pub fn select_from_machine(
 }
 
 // ---------------------------------------------------------------------
-// BootstrapWithCm — enriched BootResult
+// BootstrapWithCm — DEPRECATED enriched BootResult
 // ---------------------------------------------------------------------
 
-/// The [`BootResult`] wrapper produced by [`run_bootstrap_with_cm`].
+/// **Deprecated.** Use [`wasmos_init::BootResult`] directly — the
+/// Phase-8 fields (`cm_selection` / `cm_info`) live on it since
+/// 2026-07-28 (ADR-014 §10 follow-up).
 ///
-/// Holds the underlying `wasmos-init` boot output plus the resolved
-/// Component-Model provider. `selection` is the concrete provider
-/// object that carries a running `wasmtime::Engine` (or equivalent);
-/// `info` is the [`ProviderInfo`] descriptor that operator UX
-/// consumes.
-///
-/// `selection` and `info` are both `Option` because a bootstrap can
-/// resolve without a `component-model` requirement — in that case
-/// the Phase-8 hook records nothing and downstream introspection
-/// renders `component-model: (unbound)`.
+/// Retained for one release cycle as a compatibility wrapper for
+/// callers of the (also deprecated) [`run_bootstrap_with_cm`]
+/// function. `selection` and `info` mirror the same-named fields on
+/// [`wasmos_init::BootResult`]; they are both `Option` because a
+/// bootstrap can resolve without a `component-model` requirement.
+#[cfg(feature = "compat-shim")]
+#[deprecated(
+    since = "0.2.0",
+    note = "Use wasmos_init::BootResult; the SelectionResult is on BootResult.cm_selection since ADR-014 §10 Phase-8 follow-up (2026-07-28)."
+)]
 #[derive(Debug)]
 pub struct BootstrapWithCm {
     /// The base `wasmos-init` boot output.
@@ -179,38 +197,41 @@ pub struct BootstrapWithCm {
     /// The constructed provider, `None` if no `component-model`
     /// capability was resolved.
     pub selection: Option<SelectionResult>,
-    /// [`ProviderInfo`] descriptor mirroring `selection`. Duplicated
-    /// out for cheap read access — operator introspection uses only
-    /// this field and never has to unwrap the trait-carrying enum.
+    /// [`ProviderInfo`] descriptor mirroring `selection`.
     pub info: Option<ProviderInfo>,
 }
 
 // ---------------------------------------------------------------------
-// run_bootstrap_with_cm — the Phase-8 entry point
+// run_bootstrap_with_cm — DEPRECATED Phase-8 entry point
 // ---------------------------------------------------------------------
 
-/// Drive [`run_bootstrap`] and then — if the resolver bound a
-/// `component-model` capability — resolve a
-/// `ComponentRuntime` provider via [`wasmcm_selector::select`],
-/// biased by the machine graph FeatureCreature produced.
+/// **Deprecated.** Use [`wasmos_init::run_bootstrap`] directly — as of
+/// the 2026-07-28 ADR-014 §10 promotion the Phase-8 fields
+/// (`cm_selection` / `cm_info`) live on [`wasmos_init::BootResult`],
+/// so a single call returns everything callers used to reach for on
+/// this wrapper.
 ///
-/// * `mode` — `None` uses the [`select_from_machine_default`]
-///   mapping; `Some(m)` forces a specific mode.
-/// * A CM selection failure lands as a
-///   [`InitError`] with `phase = InitState::Instantiating` and
-///   `cause = InitErrorCause::ProviderInstantiationFailure`, so the
-///   bootstrap state machine's failure taxonomy stays uniform.
-///
-/// The bootstrap log gains one info event per successful selection
-/// and one error event per failure, both tagged `subsystem =
-/// "component-model"`.
+/// Behavior for the deprecation window: delegates to
+/// [`wasmos_init::run_bootstrap`], which unconditionally invokes the
+/// selector with the machine-derived default mode. When `mode` is
+/// `Some(explicit)`, the shim re-runs the selector with the explicit
+/// mode and replaces the fields on the returned wrapper — preserving
+/// the pre-promotion "operator override wins" semantics. This
+/// second-round construction is wasteful (one extra `wasmtime::Engine`
+/// is built and discarded) and is a further reason to migrate to the
+/// promoted API, where a future signature can accept the mode
+/// directly.
 ///
 /// # Errors
 ///
-/// Propagates [`InitError`] from the underlying bootstrap or from
-/// the CM selection step. See [`InitErrorCause`] for the discriminant.
-///
-/// [`InitErrorCause`]: wasmos_init::InitErrorCause
+/// Propagates [`InitError`] from the underlying bootstrap or from any
+/// mode-override re-selection step.
+#[cfg(feature = "compat-shim")]
+#[deprecated(
+    since = "0.2.0",
+    note = "Use wasmos_init::run_bootstrap; the SelectionResult is on BootResult.cm_selection since ADR-014 §10 Phase-8 follow-up (2026-07-28)."
+)]
+#[allow(deprecated)]
 pub fn run_bootstrap_with_cm<S: ProbeSource>(
     config: InitConfig,
     probe: &S,
@@ -220,71 +241,67 @@ pub fn run_bootstrap_with_cm<S: ProbeSource>(
 ) -> Result<BootstrapWithCm, InitError> {
     let mut boot = run_bootstrap(config, probe, runtime_label, providers)?;
 
-    // Was `component-model` resolved? If the resolver did not bind
-    // it (Optional / not requested), the Phase-8 hook is a no-op.
-    let needs_cm = boot
-        .resolved
-        .nodes
-        .iter()
-        .any(|n| n.capability.as_str() == "component-model");
-
-    if !needs_cm {
-        boot.log.info(
-            "component-model",
-            "no component-model capability resolved; skipping selector",
-        );
-        return Ok(BootstrapWithCm {
-            boot,
-            selection: None,
-            info: None,
-        });
-    }
-
-    // Selection. Any error is remapped onto the Phase-8 slot of the
-    // bootstrap state machine so downstream Phase-9 handoff sees the
-    // same InitError shape regardless of whether the underlying cause
-    // was resolver-side or selector-side.
-    match select_from_machine(&boot.machine, mode) {
-        Ok(sel) => {
-            let info = describe_selection(&sel);
-            boot.log.info(
-                "component-model",
-                render_selection_log_line(&info).as_str(),
-            );
-            Ok(BootstrapWithCm {
-                boot,
-                selection: Some(sel),
-                info: Some(info),
-            })
-        }
-        Err(err) => {
-            boot.log
-                .error("component-model", format!("selector failed: {err}").as_str());
-            Err(map_selection_error(err))
+    // Operator mode override: re-run the selector so the pre-promotion
+    // "explicit mode wins" semantics survive the deprecation window.
+    // The default-mode result populated by `run_bootstrap` is discarded
+    // in this path (and any wasmtime::Engine it holds is dropped).
+    if let Some(explicit) = mode {
+        let needs_cm = boot
+            .resolved
+            .nodes
+            .iter()
+            .any(|n| n.capability.as_str() == "component-model");
+        if needs_cm {
+            match select(SelectionConfig::new(explicit)) {
+                Ok(sel) => {
+                    let info = describe_selection(&sel);
+                    boot.log.info(
+                        "component-model",
+                        render_selection_log_line(&info).as_str(),
+                    );
+                    boot.cm_info = Some(info);
+                    boot.cm_selection = Some(sel);
+                }
+                Err(err) => {
+                    boot.log
+                        .error("component-model", format!("selector failed: {err}").as_str());
+                    return Err(map_selection_error(err));
+                }
+            }
         }
     }
+
+    let selection = boot.cm_selection.take();
+    let info = boot.cm_info.take();
+    Ok(BootstrapWithCm {
+        boot,
+        selection,
+        info,
+    })
 }
 
 // `SelectionResult::describe` is only defined when at least one
 // provider Cargo feature is enabled (the enum has no variants
 // otherwise, and inherent impls on an uninhabited enum are elided
 // by wasmcm-selector to keep default-features builds warning-free).
-// This shim mirrors that gating so the Phase-8 driver above type-
-// checks in every combination.
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native"))]
+// This shim mirrors that gating so the mode-override re-selection
+// above type-checks in every combination.
+#[cfg(all(feature = "compat-shim", any(feature = "wasmtime-core", feature = "wasmtime-native")))]
 fn describe_selection(sel: &SelectionResult) -> ProviderInfo {
     sel.describe()
 }
 
-#[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native")))]
+#[cfg(all(
+    feature = "compat-shim",
+    not(any(feature = "wasmtime-core", feature = "wasmtime-native"))
+))]
 fn describe_selection(_sel: &SelectionResult) -> ProviderInfo {
     // `SelectionResult` has no variants in this configuration, so a
     // valid `&SelectionResult` cannot exist at runtime; the arm
-    // above that would call this shim (`Ok(sel)` after
-    // `select_from_machine`) is statically dead because the selector
-    // returns `Err(NoProviderRegistered)` on every call. Emit a
-    // placeholder descriptor so the type check succeeds without
-    // pulling `unreachable!` into a `no_std` build.
+    // above that would call this shim is statically dead because the
+    // selector returns `Err(NoProviderRegistered)` on every call.
+    // Emit a placeholder descriptor so the type check succeeds
+    // without pulling `unreachable!` into a `no_std` build.
     ProviderInfo {
         name: "<no-providers-compiled-in>",
         kind: ProviderKind::Portable,
@@ -295,6 +312,7 @@ fn describe_selection(_sel: &SelectionResult) -> ProviderInfo {
 
 /// Adapter that emits the design §24 shape into the bootstrap log
 /// (see [`render_component_model_selection`]).
+#[cfg(feature = "compat-shim")]
 fn render_selection_log_line(info: &ProviderInfo) -> String {
     let mut out = format!("selected provider = {}", info.name);
     if let Some(core) = info.core_runtime {
@@ -305,6 +323,7 @@ fn render_selection_log_line(info: &ProviderInfo) -> String {
 
 /// Map [`SelectionError`] → [`InitError`] with the fixed Phase-8
 /// state-machine slot filled in.
+#[cfg(feature = "compat-shim")]
 fn map_selection_error(err: SelectionError) -> InitError {
     use wasmos_init::{InitError as IE, InitErrorCause, InitState};
     IE::new(
@@ -364,8 +383,15 @@ pub fn render_component_model_selection(info: Option<&ProviderInfo>) -> String {
     out
 }
 
-/// Convenience — [`render_component_model_selection`] applied to the
-/// [`BootstrapWithCm::info`] field.
+/// **Deprecated.** Use
+/// [`render_component_model_selection`] applied to
+/// [`wasmos_init::BootResult::cm_info`] directly.
+#[cfg(feature = "compat-shim")]
+#[deprecated(
+    since = "0.2.0",
+    note = "Use render_component_model_selection(boot.cm_info.as_ref()) on wasmos_init::BootResult."
+)]
+#[allow(deprecated)]
 #[must_use]
 pub fn render_boot_with_cm(boot: &BootstrapWithCm) -> String {
     render_component_model_selection(boot.info.as_ref())
