@@ -1364,6 +1364,13 @@ struct InlineCoreInstance {
     mems: BTreeMap<String, MemoryHandle>,
     tables: BTreeMap<String, TableHandle>,
     globals: BTreeMap<String, GlobalHandle>,
+    /// Diagnostic-only: for each func name in the bag, a short
+    /// description of the `component.core_funcs[cfx].origin` that
+    /// produced the handle (`Alias(#N)` or `Canon(#N)`).  Consulted
+    /// only on the bag-of-exports type-mismatch failure path so the
+    /// operator can trace WHICH canon-lower ordinal or WHICH alias
+    /// emitted the wrong-shape entry.
+    func_origins: BTreeMap<String, String>,
 }
 
 impl core::fmt::Debug for RuntimeCoreInstance {
@@ -2312,8 +2319,16 @@ impl<E: HostEngine> Runtime<E> {
                                                     alloc::vec::Vec::new();
                                                 for (nm, h) in &inline.funcs {
                                                     let ft = self.engine.func_type_of(*h);
+                                                    let origin = inline
+                                                        .func_origins
+                                                        .get(nm)
+                                                        .cloned()
+                                                        .unwrap_or_else(|| {
+                                                            "<no origin captured>".into()
+                                                        });
                                                     rows.push(alloc::format!(
-                                                        "\n    '{}' -> {ft:?}", nm
+                                                        "\n    '{}' -> {ft:?}  from {origin}",
+                                                        nm
                                                     ));
                                                 }
                                                 rows.sort();
@@ -2327,12 +2342,32 @@ impl<E: HostEngine> Runtime<E> {
                                                 )
                                             }
                                         };
+                                        // Also dump the target module's
+                                        // full import list — pairs with
+                                        // the bag dump so name-vs-position
+                                        // skew reads off directly.  Order
+                                        // is the module's wire order, so
+                                        // (import #N ↔ bag['name']) is a
+                                        // simple visual match.
+                                        let mut mod_rows: alloc::vec::Vec<alloc::string::String> =
+                                            alloc::vec::Vec::new();
+                                        for (mkey, mty) in &module_imports {
+                                            mod_rows.push(alloc::format!(
+                                                "\n    #{i} ('{m}'::'{n}') -> {t:?}",
+                                                i = mod_rows.len(),
+                                                m = mkey.module,
+                                                n = mkey.name,
+                                                t = mty,
+                                            ));
+                                        }
+                                        let module_dump: alloc::string::String =
+                                            mod_rows.into_iter().collect();
                                         return Err(RuntimeError::Unsupported(alloc::format!(
                                             "core-instance #{ci_idx} import #{iidx} \
                                              ({module}::{name}): declared FuncType {expected:?} \
                                              but the bag-of-exports source picked a CoreFunc \
                                              handle whose stored FuncType is {actual:?}. \
-                                             {bag_dump}",
+                                             {bag_dump}\nModule imports (target):{module_dump}",
                                             iidx = ext_imports.len(),
                                             module = key.module,
                                             name = key.name,
@@ -2367,6 +2402,29 @@ impl<E: HostEngine> Runtime<E> {
                         })?;
                         match item.target {
                             SortIdx::CoreFunc(cfx) => {
+                                // Capture the SortIdx origin classification
+                                // BEFORE synthesis so the failure diagnostic
+                                // can name which canon-lower ordinal / alias
+                                // produced this bag entry.  Cheap read of
+                                // `component.core_funcs[cfx]`; no synthesis
+                                // side-effects.
+                                let origin_desc: alloc::string::String =
+                                    match component.core_funcs.get(cfx.0 as usize) {
+                                        Some(entry) => match entry.origin {
+                                            Origin::Alias(a) => alloc::format!(
+                                                "CoreFunc({cfx:?}) Alias(#{a})"
+                                            ),
+                                            Origin::Canon(c) => alloc::format!(
+                                                "CoreFunc({cfx:?}) Canon(#{c})"
+                                            ),
+                                            other => alloc::format!(
+                                                "CoreFunc({cfx:?}) origin={other:?}"
+                                            ),
+                                        },
+                                        None => alloc::format!(
+                                            "CoreFunc({cfx:?}) <oob>"
+                                        ),
+                                    };
                                 let handle = self.resolve_core_func_with_synth(
                                     &component,
                                     cfx,
@@ -2396,6 +2454,7 @@ impl<E: HostEngine> Runtime<E> {
                                     }
                                 }
                                 inline.funcs.insert(name.into(), handle);
+                                inline.func_origins.insert(name.into(), origin_desc);
                             }
                             SortIdx::CoreMem(cmx) => {
                                 let handle =
