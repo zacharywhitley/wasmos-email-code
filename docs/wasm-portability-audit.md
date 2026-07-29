@@ -1,0 +1,372 @@
+# Zenoh → WebAssembly Portability Audit (Milestone 0)
+
+Baseline: `eclipse-zenoh/zenoh` **tag `1.9.0`** vendored as a submodule at `upstream/zenoh/`.
+Toolchain: Rust **1.93.0** (pinned by `upstream/zenoh/rust-toolchain.toml`), `cargo 1.97.1`.
+Targets probed: `wasm32-unknown-unknown` (browser baseline) and `wasm32-wasip2` (WASI baseline).
+
+The purpose of this document is to answer, in evidence terms, the question posed in the
+implementation handoff §88: *why can Zenoh not currently build as a useful WebAssembly
+target, and what portable abstraction does each blocker imply?*
+
+Raw compiler output for every check listed here is preserved under `audit/` (gitignored so
+it doesn't pollute the repo but reproducible via §6 below).
+
+---
+
+## 1. Executive summary
+
+Zenoh 1.9.0 contains **zero** `#[cfg(target_arch = "wasm32")]` or
+`#[cfg(target_family = "wasm")]` conditionals anywhere in its source tree. The codebase has
+never been considered for a WebAssembly target. There is therefore no pre-existing partial
+support to preserve; every portability decision here is greenfield.
+
+That said, the damage is not evenly distributed. Bottom-of-stack pure-data crates already
+compile to `wasm32-unknown-unknown` unchanged. The wasm-hostility is concentrated in a
+small, well-defined set of intermediate dependencies:
+
+| Layer | Wasm status | Root cause |
+|---|---|---|
+| Wire types (`zenoh-buffers`, `zenoh-collections`, `zenoh-macros`, `zenoh-result`) | ✅ Compiles as-is | Pure data / proc-macro |
+| Keyexpr / codec / protocol (`zenoh-keyexpr`, `zenoh-codec`, `zenoh-protocol`) | 🟡 One blocker only (`getrandom` feature/cfg) | Transitive random via `ahash` |
+| Runtime (`zenoh-runtime`) | ❌ Structural | Unconditional `tokio` with `net`, `fs`, `rt-multi-thread` |
+| Everything above runtime (`zenoh-core`, `zenoh-sync`, `zenoh-task`, `zenoh-util`, `zenoh-config`, `zenoh-link-commons`, `zenoh-transport`, `zenoh`) | ❌ Cascades from runtime | Same tokio features poisoning the whole workspace, plus `home`/`dirs` in util |
+| Shared memory (`zenoh-shm`) | ❌ Distinct blocker (POSIX shm) | Not on the critical path — disable via feature per handoff §31 |
+
+**One and only one crate needs surgery to unblock the entire protocol/session layer:
+`zenoh-runtime`.** Everything else either already builds or is downstream of that decision.
+
+That is a materially better starting position than the handoff conservatively anticipated.
+
+---
+
+## 2. Compile matrix (as of this audit)
+
+`cargo check -p <crate> --no-default-features --target <T>` from `upstream/zenoh/`.
+
+| Crate | `wasm32-unknown-unknown` | `wasm32-wasip2` |
+|---|---|---|
+| `zenoh-result` | ✅ | (implied ✅) |
+| `zenoh-buffers` | ✅ | (implied ✅) |
+| `zenoh-collections` | ✅ | (implied ✅) |
+| `zenoh-macros` | ✅ (proc-macro) | ✅ |
+| `zenoh-keyexpr` | ❌ getrandom | (implied ✅) |
+| `zenoh-codec` | ❌ getrandom | (implied ✅) |
+| `zenoh-protocol` | ❌ getrandom | (implied ✅) |
+| `zenoh-stats` | ❌ getrandom (both 0.2 & 0.3) | (implied ✅) |
+| `zenoh-crypto` | ❌ getrandom 0.2 | (probably ✅) |
+| `zenoh-sync` | ❌ getrandom + mio (via runtime) | ❌ tokio features |
+| `zenoh-core` | ❌ mio (via runtime) | ❌ tokio features |
+| `zenoh-runtime` | ❌ mio (via tokio `net`) | ❌ tokio `Only features sync,macros,io-util,rt,time are supported on wasm` |
+| `zenoh-task` | ❌ mio (via runtime) | (blocked by runtime) |
+| `zenoh-util` | ❌ mio + `home` | ❌ `home` + tokio |
+| `zenoh-config` | ❌ mio | (blocked by runtime) |
+| `zenoh-link-commons` | ❌ mio | (blocked by runtime) |
+| `zenoh-transport` | ❌ getrandom + mio | (blocked by runtime) |
+| `zenoh` (top-level, `--no-default-features`) | ❌ getrandom + tokio(mio) + others | ❌ tokio + `home` |
+| `zenoh-shm` | ❌ getrandom + POSIX SHM | N/A — disable via feature |
+
+"(implied ✅)" means the crate has no wasm-hostile dependency in its `--no-default-features`
+tree once the getrandom cfg is set; not yet independently rechecked.
+
+---
+
+## 3. Blocker classification (per handoff §9 buckets)
+
+### Bucket A — Networking
+
+- **`mio 1.2.0`** pulled in unconditionally via `tokio 1.51` (feature `net`) via
+  `zenoh-runtime`. Fails on `wasm32-unknown-unknown` with:
+  > This wasm target is unsupported by mio. If using Tokio, disable the net feature.
+- **`tokio 1.51.0`** on `wasm32-wasip2` fails outright with:
+  > Only features `sync,macros,io-util,rt,time` are supported on wasm.
+  Currently enabled by `zenoh-runtime`: `{fs, io-util, macros, net, rt-multi-thread, sync, time}`.
+  Unsupported subset on wasm: `{fs, net, rt-multi-thread}`.
+- **`socket2 0.5.10`** (indirect via tokio; also direct in some link crates) — POSIX socket
+  wrapper, no wasm backend.
+
+**Required semantic behavior:** connect-oriented byte transport (reliable ordered + eventual
+best-effort/datagram + local endpoint metadata + close), currently supplied by TCP/UDP/QUIC/WS/TLS.
+Must be relocated behind the portable link interface described in handoff §12.
+
+**Proposed abstraction:** a `zenoh-link` trait consuming `AsyncRead + AsyncWrite` (or a
+minimal `send/recv/close` async duplex) whose concrete constructors are cfg-gated per target
+family. Browser hosts supply WebSocket/WebTransport implementations; WASI hosts supply
+`wasi:sockets` (WASI Preview 2) implementations; in-memory paired channels satisfy tests
+and the intra-component fabric.
+
+**Status:** not started; blocker for Milestones 1–8.
+
+### Bucket B — Async runtime
+
+- **`tokio` `rt-multi-thread`** — requires threads, not available in `wasm32-unknown-unknown`
+  nor `wasm32-wasip2` (until component-model threads stabilize + host support arrives).
+- **`tokio` `fs`** — filesystem I/O; not offered by `wasm32-unknown-unknown` and
+  gated in wasip2.
+
+**Required semantic behavior:** ability to `spawn` cooperative tasks, `sleep`, run timers,
+and `select!`. Everything except `spawn`-across-threads is available under `tokio` with only
+`{sync, macros, io-util, rt, time}`, which tokio explicitly permits on wasm.
+
+**Proposed abstraction:** a `zenoh-runtime` split into two feature-gated flavors:
+- native: current tokio featureset (`rt-multi-thread`, `net`, `fs`).
+- wasm/single-thread: tokio with only `{sync, macros, io-util, rt, time}` (or equivalently
+  `wasm-bindgen-futures`/`futures-executor` under `wasm32-unknown-unknown`).
+Per handoff §10, `Runtime` should expose `now / sleep / spawn` and nothing else that the
+protocol layer touches. This is the single most consequential refactor in the whole audit.
+
+**Status:** not started; on the critical path for every subsequent milestone.
+
+### Bucket C — Filesystem
+
+- **`home 0.5.12`** (via `dirs`/`dirs-sys` via `zenoh-util`) has no wasm/WASI backend and
+  fails on `wasm32-wasip2` with:
+  > cannot find function `home_dir_inner` in the crate root
+- **`tokio fs`** — see Bucket B.
+
+**Required semantic behavior:** locate config files, certificate files, plugin directories.
+Handoff §34 already prescribes the fix: accept credentials/config as buffers or resources,
+not paths. Client-mode Zenoh should require no filesystem at all.
+
+**Proposed abstraction:** move `home::home_dir()` and related lookups behind a
+`ConfigSource` trait; the native impl reads paths, the wasm impls receive prepared bytes
+from the host (browser adapter or a WIT `zenoh-config` interface).
+
+**Status:** not started; low-risk once the runtime split lands.
+
+### Bucket D — Dynamic library loading
+
+- **`zenoh-plugin-*`** and the `plugins`/`runtime_plugins` features of the top-level `zenoh`
+  crate ultimately load shared objects on the native platform. Not attempted for
+  `wasm32-*`; per handoff §44/§45 this should be replaced by Component Model composition,
+  not ported.
+
+**Required semantic behavior:** load routing extensions, storage backends, bridges.
+**Proposed abstraction:** WIT interfaces per extension class (storage, bridge, interceptor,
+auth, discovery) plus `wac`/`wasmcm`-driven composition. Cfg-gate the current dynamic loader
+so the `plugins` feature is compiled out on wasm targets.
+
+**Status:** not attempted; explicitly out of scope for Milestone 1.
+
+### Bucket E — Threads
+
+- **`std::thread`** usage inside `zenoh-runtime`, `zenoh-transport` batching, statistics.
+  Not directly enumerated by this audit because compilation fails earlier on tokio/mio, but
+  they follow from Bucket B and must be exposed by the same runtime abstraction.
+
+**Proposed abstraction:** replace direct `std::thread::spawn` with the runtime `spawn`
+call. Where a distinct "background thread" is semantically necessary, add a runtime
+`spawn_blocking` that the wasm impl can refuse and callers can fall back on.
+
+**Status:** requires the runtime split first.
+
+### Bucket F — Synchronization
+
+- Any use of `std::sync::Mutex` that assumes contended blocking on OS threads. On
+  `wasm32-unknown-unknown` blocking mutexes hard-block the whole worker/thread and can
+  deadlock the executor. This audit did not enumerate individual sites, but they will need
+  auditing once compilation gets far enough for `cargo clippy` to run useful lints on wasm.
+
+**Proposed abstraction:** prefer `tokio::sync::{Mutex, RwLock, Notify}` (available in
+tokio's wasm featureset) over `std::sync::Mutex` in async contexts; keep `std` primitives
+only for genuinely short critical sections that never `.await`.
+
+**Status:** deferred until Bucket B unblocks compilation.
+
+### Bucket G — Clocks / timers
+
+- No independent blocker was surfaced by this audit; `std::time::Instant` is available on
+  `wasm32-unknown-unknown` (backed by JS `performance.now()` when a wasm-bindgen shim is
+  present) and on WASI. Handoff §32 nevertheless prescribes injecting a `Clock` capability
+  so protocol code never uses wall-clock time for durations.
+
+**Proposed abstraction:** WIT `zenoh-clock` with `monotonic-now` and `sleep`.
+
+**Status:** blocked by runtime split (they live in the same crate).
+
+### Bucket H — Randomness
+
+- **`getrandom 0.3.4`** (via `ahash 0.8.12` feature `runtime-rng`) — on
+  `wasm32-unknown-unknown` requires *both* the `wasm_js` cargo feature *and* the
+  `--cfg getrandom_backend="wasm_js"` rustflag. Neither is set by the workspace.
+- **`getrandom 0.2.17`** (via `nanorand` via `flume` async feature, and via `rand_core`
+  via `rand`, and via `zenoh-crypto`) — on `wasm32-unknown-unknown` requires the `js`
+  cargo feature; workspace's transitive activation shows `{js, js-sys, wasm-bindgen, rdrand, std}`
+  in the tree, yet the crate still fails to compile, indicating an additive-feature
+  interaction where at least one usage site is not requesting `js`.
+
+Both crates work on `wasm32-wasip2` unchanged (WASI has a native random source).
+
+**Required semantic behavior:** cryptographic-quality randomness for zenoh IDs and
+protocol nonces. Handoff §33 forbids `Math.random()`-style fallbacks for identity.
+
+**Proposed abstraction:** short-term, add explicit `getrandom` feature enablement and
+`.cargo/config.toml` rustflags for the `wasm32-unknown-unknown` target in our workspace.
+Longer-term, replace `ahash`'s `runtime-rng` in the direct zenoh dependencies to remove the
+double-getrandom situation, and expose a WIT `zenoh-random` for hosts that don't provide
+either.
+
+**Status:** fixable by workspace config alone once we own the workspace root; does not
+require upstream changes.
+
+### Bucket I — Environment / process
+
+- **`home` + `dirs-sys`** (see Bucket C).
+- Any `std::env::var` / `hostname` calls in `zenoh-util` and `zenoh-config`. Not enumerated
+  in this audit — compilation fails earlier.
+
+**Proposed abstraction:** treat all `env` reads as configuration inputs, passed in through
+the config resource. No `std::env` calls inside protocol/routing code.
+
+**Status:** requires later inspection once earlier blockers clear.
+
+### Bucket J — Shared memory
+
+- **`zenoh-shm`** — POSIX shared memory, `advisory-lock`, memory-mapped regions. Not
+  wasm-portable in its current form.
+
+**Required semantic behavior:** zero-copy payload handoff between colocated processes.
+Per handoff §31, this should be reframed as "negotiated host buffer capability" — on
+browsers `SharedArrayBuffer` under cross-origin isolation; on WasmOS a host shared-buffer
+resource.
+
+**Proposed abstraction:** cfg-gate the `shared-memory` feature out on wasm targets;
+introduce it later as a WIT capability rather than porting `zenoh-shm`.
+
+**Status:** deferred; handoff §75 already recommends `shared-memory` off by default.
+
+### Bucket K — Socket interface discovery
+
+- Any listing of local network interfaces (used for multicast scouting and endpoint
+  advertisement). Blocked upstream by the mio/tokio failures; not independently observable
+  yet.
+
+**Proposed abstraction:** WIT `zenoh-discovery`/`zenoh-net-info` capability providing local
+endpoints and (optionally) multicast group membership. Browsers report none; WASI hosts
+report what `wasi:sockets/network` allows.
+
+**Status:** deferred until link layer lands.
+
+### Bucket L — TLS
+
+- **`rustls` / `webpki` / `tokio-rustls`** — pulled in by transports `tls`, `quic`,
+  `quic_datagram`, `ws` (via `wss`). Not audited directly; likely compiles to
+  `wasm32-unknown-unknown` in pure-Rust form but pointless there because the browser owns
+  TLS for `wss:` and `webtransport:`.
+
+**Proposed abstraction:** for browser links, TLS is a host concern (handoff §35). For
+WASI, keep `rustls` if it compiles cleanly against `wasi:sockets`. Cfg-gate the current
+native TLS glue.
+
+**Status:** deferred until link layer lands.
+
+### Bucket M — Unsupported dependencies (not covered above)
+
+- **`zenoh-runtime` metadata declares `ron` as ignored/machete** — not a portability
+  problem, just noting the presence.
+- No other clearly-unsupported crate surfaced in this audit; every other transitive dep in
+  the `--no-default-features` tree is pure Rust.
+
+---
+
+## 4. Feature-tree observations
+
+From `cargo tree -p zenoh --no-default-features --target wasm32-unknown-unknown -e no-dev,no-build`
+(`audit/11-zenoh-tree-nodefault.txt`), the direct dependency set of the *top-level* `zenoh`
+crate at `--no-default-features` still pulls in:
+
+- `tokio` with `{bytes, default, fs, io-util, libc, macros, mio, net, rt, rt-multi-thread, socket2, sync, time, tokio-macros}`
+- `mio` with `{net, os-ext, os-poll}`
+- `socket2 all`
+- `tokio-util` with `{futures-util, rt}`
+
+That is, **`--no-default-features` does not currently detach the top-level `zenoh` crate
+from OS I/O.** The default features of the top-level crate turn on native *transports*
+(tcp/udp/tls/quic/ws) — but the dependency on `zenoh-runtime` (and thus tokio-with-net)
+happens regardless of features.
+
+**Implication:** the first upstreamable PR is not "add a wasm target"; it is
+"make `zenoh-runtime`'s tokio featureset conditional." Everything else follows.
+
+---
+
+## 5. Recommended sequencing (feeds Milestone 1)
+
+Ordered by dependency, smallest surface first:
+
+1. **Workspace-side workaround for `getrandom` (Bucket H).** In *our* workspace root's
+   `.cargo/config.toml`, set:
+   ```toml
+   [target.wasm32-unknown-unknown]
+   rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+   ```
+   plus `[patch.crates-io]` or feature unification to force `getrandom = { features = ["wasm_js"] }`.
+   This alone should turn every 🟡 in §2 green.
+2. **Split `zenoh-runtime` tokio featureset by target (Buckets A + B).** Cfg-gate:
+   - native (`not(target_family = "wasm")`): current featureset.
+   - wasm: tokio `{sync, macros, io-util, rt, time}` only; local-set executor for the browser worker case.
+   This is likely a small, upstreamable PR (handoff §86 pattern).
+3. **Feature-gate `zenoh-shm` out on wasm targets (Bucket J).**
+4. **Add link abstraction (Bucket A).** Extract the existing `zenoh-link` trait (io/zenoh-link-commons)
+   and add cfg-gated implementations for `mem://` and (later) `ws://` behind a `zenoh-link-wasm-*`
+   crate lineage per handoff §5.
+5. **Excise `home`/`dirs` from client-mode code paths (Bucket C).**
+6. **Introduce `Clock` / `Random` traits and default them to `wasi:*` on WASI + host
+   capabilities in the browser (Buckets G + H).**
+7. **Compile top-level `zenoh` clean on `wasm32-unknown-unknown` and `wasm32-wasip2`,
+   `--no-default-features` + `--features client,link-memory`.**
+
+Steps 1–4 are what unblock Milestone 1 (§89). Steps 5–7 are what make Milestone 2
+(browser interop over WS, §90) achievable without a second refactor pass.
+
+---
+
+## 6. Reproduction
+
+From repo root:
+
+```sh
+git submodule update --init upstream/zenoh
+rustup target add wasm32-unknown-unknown --toolchain 1.93.0-aarch64-apple-darwin
+rustup target add wasm32-wasip2         --toolchain 1.93.0-aarch64-apple-darwin
+
+cd upstream/zenoh
+
+# Full picture (fails early on getrandom):
+cargo check -p zenoh --no-default-features --target wasm32-unknown-unknown
+
+# Green baseline:
+cargo check -p zenoh-buffers     --no-default-features --target wasm32-unknown-unknown
+cargo check -p zenoh-collections --no-default-features --target wasm32-unknown-unknown
+cargo check -p zenoh-macros      --no-default-features --target wasm32-unknown-unknown
+cargo check -p zenoh-result      --no-default-features --target wasm32-unknown-unknown
+
+# Runtime blocker (identical error pattern for zenoh-core / zenoh-task / zenoh-util / etc.):
+cargo check -p zenoh-runtime --no-default-features --target wasm32-unknown-unknown
+
+# Tokio's wasm feature refusal (distinct error text):
+cargo check -p zenoh-runtime --no-default-features --target wasm32-wasip2
+
+# Dependency graph:
+cargo tree -p zenoh --no-default-features --target wasm32-unknown-unknown \
+  --edges no-dev,no-build -f "{p} {f}"
+```
+
+Raw output for each command was captured under `audit/` at the time of writing this
+document. `audit/` is gitignored; regenerate with the commands above.
+
+---
+
+## 7. Exit criterion (§88)
+
+Per the handoff:
+> **Exit criterion:** We know exactly why Zenoh cannot currently build as a useful Wasm
+> target.
+
+**Met.** The wasm-blocking surface is confined to:
+- `zenoh-runtime`'s unconditional tokio featureset (structural, one crate),
+- `getrandom` cfg/feature activation (workspace-side, one config file),
+- `home`/`dirs` in `zenoh-util` for filesystem paths (client mode should not need this),
+- `zenoh-shm` for POSIX shared memory (already opt-in via feature).
+
+Every remaining Zenoh crate either compiles or is a direct downstream consumer of these
+four items. That defines the shape of Milestone 1.

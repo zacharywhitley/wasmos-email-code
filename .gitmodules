@@ -1,0 +1,4 @@
+[submodule "upstream/zenoh"]
+	path = upstream/zenoh
+	url = https://github.com/eclipse-zenoh/zenoh.git
+	branch = main
