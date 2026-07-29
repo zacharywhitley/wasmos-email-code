@@ -84,10 +84,15 @@ package wasmos:runtime@0.2.0;
 /// `wit/deps/`):
 ///
 ///   - `host:*`         host:bootstrap, host:caps, host:control-plane,
-///                      host:grants, host:js, host:wamr, host:wasmtime
+///                      host:grants, host:js, host:onnx-runtime,
+///                      host:wamr, host:wasmtime
 ///   - `compose:*`      compose:dynlink
 ///   - `sys:*`          sys:compose
-///   - `tegmentum:*`    tegmentum:common
+///   - `tegmentum:*`    tegmentum:common, tegmentum:ai, tegmentum:inflect
+///                      (Layer-2 semantic vocabulary owned by the
+///                      cognition project; declared here per ADR 0001
+///                      Decided #5 pending activation of the central
+///                      registry in `tegmentum:common@0.1.0`)
 ///   - `browser:*`      browser:console
 ///   - `wasmcm:*`       wasmcm:host (vendored from the wasm-cm project)
 ///   - `secure-log:*`   secure-log:log (external; referenced from drafts)

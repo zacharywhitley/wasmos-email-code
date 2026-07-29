@@ -92,7 +92,7 @@ const ALLOWED_PREFIXES = new Set([
   // WIT package prefixes present in wit/deps/ — each corresponds to a
   // real `package foo:bar;` declaration. Keep in sync with the packages
   // that ship in this repo; new WIT packages must add their prefix here.
-  "host",         // host:bootstrap, host:caps, host:control-plane, host:grants, host:js, host:wamr, host:wasmtime
+  "host",         // host:bootstrap, host:caps, host:control-plane, host:grants, host:js, host:onnx-runtime, host:wamr, host:wasmtime
   "compose",      // compose:dynlink
   "sys",          // sys:compose
   "tegmentum",    // tegmentum:common
