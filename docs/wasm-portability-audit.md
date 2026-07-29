@@ -581,3 +581,104 @@ non-issue for the critical path — `shared-memory` is not in the default featur
 top-level `zenoh` crate. The next narrow patch is socket2, whose shape is likely
 similar to M1a: target-cfg the dep line, cfg-gate any always-compiled call sites, add
 wasm stubs where necessary.
+
+---
+
+## 10. Milestone 2 postscript
+
+Milestone 2 pivots from the patch-oriented mechanical work of M1 to the *own-crate*
+work of building the portable abstractions upstream deliberately doesn't have. Four
+sub-milestones landed as parallel or sequential background work.
+
+### 10.1 Sub-milestones landed
+
+- **M2a — portable link trait + memory impl** (`crates/zenoh-wasm-link/`,
+  `crates/zenoh-wasm-link-memory/`, `docs/milestone-2-link-abstraction.md`).
+  The `Link` trait: byte-pipe with `mtu`/`local_addr`/`remote_addr`/`is_reliable`/
+  `is_streamed`/`write`/`write_all`/`read`/`read_exact`/`close`. `LinkError` is a
+  three-variant enum. No import of any upstream Zenoh type; compiles on all three
+  targets. `Send` bound toggled per-build via a `send` Cargo feature (default on) so
+  browser wasm executors and tokio `LocalSet` can opt out. `MemoryLink::pair()`
+  returns two connected endpoints; 9 unit tests + 1 doctest cover roundtrip,
+  ordering, backpressure, close semantics.
+- **M2b — runtime + clock + random abstraction** (`crates/zenoh-wasm-runtime/`,
+  `docs/milestone-2b-runtime-abstraction.md`).
+  Three separate traits (per the WASI capability map's per-need injection
+  recommendation): `Runtime` (`spawn`), `Clock` (`monotonic_now`, `sleep`), `Random`
+  (`fill`). `RandomError` enum for the last. One `TokioRuntime` impl covers both
+  native and wasip2 — tokio's `time` + `rt` featureset works on both, `std::time::
+  Instant` routes to `wasi:clocks/monotonic-clock` on wasip2, and `getrandom` routes
+  to `wasi:random` on wasip2, all transparently. Browser (`wasm32-unknown-unknown`)
+  impl deferred pending wasm-bindgen infrastructure; 8 tests pass on native and
+  under `!send` with a `LocalSet` helper.
+- **M2c — native adapter for upstream `LinkUnicastTrait`**
+  (`crates/zenoh-native-link-adapter/`, `docs/milestone-2c-native-link-adapter.md`).
+  A wrapper struct that presents any upstream `LinkUnicastTrait` implementor as our
+  `Link`. Enables consumption of all of upstream's native transports (TCP, UDP, TLS,
+  QUIC, WS) through our portable interface without upstream changes. Error mapping:
+  `std::io::Error::kind() == UnexpectedEof` → `LinkError::Closed` via the source
+  chain; other io errors → `LinkError::Io`; non-io → `LinkError::Other`. 8 tests
+  cover metadata pass-through, roundtrip, EOF, io-error mapping, `Send`-ness
+  assertion. Excluded from the outer workspace (`workspace.exclude`) — see §10.3.
+- **M2d — wasi:sockets/tcp Link impl** (`crates/zenoh-wasm-link-wasi-tcp/`,
+  `docs/milestone-2d-wasi-tcp-link.md`).
+  First non-memory `Link` impl. Backed by `std::net::TcpStream` on `wasm32-wasip2`,
+  which routes to `wasi:sockets/tcp`. Sync-in-async bridge — wasip2's `std::net`
+  API is synchronous, and none of tokio-wasm/`spawn_blocking`/`wasi:io/poll`
+  reactor/WASI 0.3 native async were viable this milestone. Trade-off: two links
+  on one task can't make concurrent progress; documented and reserved for a
+  follow-up reactor milestone. 6 tests pass under `wasmtime run -S inherit-network
+  -S tcp`.
+
+Plus an accompanying doc, `docs/wasi-capability-map.md` (§9.3), landed earlier under
+M1c and informed the M2 designs — specifically why M2b needs neither a bespoke Clock
+nor Random on wasip2, and why M2c uses upstream's traits directly rather than
+inventing new WIT-side interfaces for native links.
+
+### 10.2 Empirical result on §5 step 7
+
+Not achieved. Nor was it a milestone goal — after §9.4 established that step 7 needs
+the link abstraction (step 4), M2's work moved *around* the top-level `zenoh` build
+rather than *through* it. The current situation:
+
+- Native (`aarch64-apple-darwin`) — top-level `zenoh --no-default-features` still
+  builds cleanly (unchanged since M1c).
+- `wasm32-wasip2` — top-level `zenoh --no-default-features` still fails at `socket2`
+  (unchanged; §9.4). But the fix path is now clear: replace `zenoh`'s direct
+  dependence on `zenoh-link-commons` with a dependence on `zenoh-native-link-adapter`
+  (native-side) or a wasm-appropriate `Link` impl. That plumbing is Milestone 3
+  territory.
+- `wasm32-unknown-unknown` — same story.
+
+### 10.3 Workspace-membership friction (Cargo 1.97.1 bug)
+
+`zenoh-native-link-adapter`'s natural spelling — `[target.'cfg(not(target_family =
+"wasm"))'.dependencies]` around `zenoh-link-commons` — hits a Cargo 1.97.1 bug: the
+`workspace = true` inheritance inside the path-dep's transitive `Cargo.toml` is
+resolved against our workspace instead of upstream's, and errors with
+`workspace.package.version was not defined`. The adapter's Cargo.toml documents a
+minimal repro. Workaround: declare it a standalone workspace (`[workspace]` at
+package level) and exclude it from the outer workspace via `workspace.exclude`. Check
+it standalone via `cargo check --manifest-path
+crates/zenoh-native-link-adapter/Cargo.toml`. If a later Cargo release fixes the bug,
+we can fold the adapter back into the outer members.
+
+### 10.4 Toolchain drift observation, continued from §9.5
+
+Three of the four M2 agents' worktrees again initialized `upstream/zenoh` at `main`'s
+tip (`09ba4058ab`) rather than the recorded 1.9.0 pointer (`81c6c933b`) — same
+hazard as §9.5. All three worked around it manually. The `LinkUnicastTrait` shape is
+stable between `main` and 1.9.0, so M2c's adapter compiled unmodified against either.
+But this is now five agents in a row who have hit this; root-causing the worktree-
+init behavior is worth doing before the next round of parallel agent work.
+
+### 10.5 What still holds from §5
+
+Steps 5, 6, 7 remain open at the top-level `zenoh` layer, though the *abstractions*
+step 6 and part of step 4 require now exist in our own crates and are ready to be
+consumed. Step 4 is partially done — the trait exists; the native adapter exists; a
+first wasm-side impl exists — but no downstream code actually consumes any of them
+yet. Step 7 (top-level `zenoh` clean on both wasm targets with `client + link-memory`
+features) is now the natural next architectural work: expose a way for the top-level
+`zenoh` crate to accept a `Link` impl instead of hard-coding `zenoh-link-commons`.
+That's the shape of Milestone 3.
