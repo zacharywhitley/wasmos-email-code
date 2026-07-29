@@ -127,8 +127,8 @@ wit_bindgen::generate!({
 
 #[cfg(target_arch = "wasm32")]
 use exports::wasmos::host::embedder_api::{
-    Error, ErrorCode, Guest, GuestHostProvider, GuestRuntimeInstance, ImportSatisfaction,
-    RuntimeInstance,
+    Error, ErrorCode, Guest, GuestHostProvider, GuestRuntimeInstance, HostProviderMemory,
+    ImportSatisfaction, RuntimeInstance, StringEncoding as WitStringEncoding,
 };
 
 // -----------------------------------------------------------------------------
@@ -256,12 +256,57 @@ impl GuestHostProvider for HostProviderImpl {
         let entry = HostProviderEntry {
             name: interface_name,
             num_funcs,
+            // Holdout-3.5 memory-mode is opt-in — the initial
+            // registration carries no memory context. Callers that
+            // need memory-mode aggregate signatures call the
+            // `attach_memory` companion method below.
+            memory: None,
         };
         // SAFETY: `with_state` is single-threaded and non-reentrant.
         // Constructor is a leaf call from the host — no re-entry through
         // the guest during this closure.
         let slot = unsafe { with_state(|state| state.register_host_provider(entry)) };
         Self { slot }
+    }
+
+    /// Opt-in memory-mode context registration (Holdout-3.5).
+    ///
+    /// Mirrors the raw-extern
+    /// [`crate::exports::wasmcm_host_provider_attach_memory`]: stashes
+    /// a [`wasmcm_runtime::HostCallbackMemory`] on the provider row
+    /// so both `wasmcm_instantiate_with_imports_v2` callsites can
+    /// hand the runtime a fully-formed memory context on the
+    /// [`wasmcm_runtime::ImportedInstance::HostCallback`] variant.
+    ///
+    /// Additive: providers that never call this keep the pre-memory-
+    /// mode behaviour (`memory: None`, opts-derived-only). Replace-
+    /// semantics on repeated calls — mirrors the doc-comment on the
+    /// WIT surface (`embedder.wit` §host-provider.attach-memory).
+    ///
+    /// The `mem.memory` / `mem.realloc` fields are opaque `u64`
+    /// handles the host owns; the guest re-hydrates them via
+    /// [`wasmcm_host_api::MemoryHandle::from_raw`] /
+    /// [`wasmcm_host_api::FuncHandle::from_raw`] verbatim — no
+    /// interpretation.
+    fn attach_memory(&self, mem: HostProviderMemory) {
+        use crate::runtime_state::with_state;
+        use wasmcm_canonical::StringEncoding;
+        use wasmcm_runtime::HostCallbackMemory;
+
+        let ctx = HostCallbackMemory {
+            memory: wasmcm_host_api::MemoryHandle::from_raw(mem.memory),
+            realloc: wasmcm_host_api::FuncHandle::from_raw(mem.realloc),
+            string_encoding: match mem.string_encoding {
+                WitStringEncoding::Utf8 => StringEncoding::Utf8,
+                WitStringEncoding::Utf16 => StringEncoding::Utf16,
+                WitStringEncoding::Latin1OrUtf16 => StringEncoding::Latin1Utf16,
+            },
+        };
+        // SAFETY: leaf borrow, non-reentrant; no callback re-enters
+        // the guest during a pure setter.
+        let _ = unsafe {
+            with_state(|state| state.attach_host_provider_memory(self.slot, ctx))
+        };
     }
 }
 
@@ -309,23 +354,28 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         };
         let arc_parsed = Arc::new(parsed);
 
-        // Resolve each provider's num_funcs before entering the
-        // long-lived `with_state` closure that owns `&mut RuntimeState`
-        // during the runtime.instantiate call.
-        let mut resolved: alloc::vec::Vec<(alloc::string::String, u32, u32)> =
-            alloc::vec::Vec::with_capacity(imports.len());
+        // Resolve each provider's num_funcs + optional attached
+        // memory context before entering the long-lived `with_state`
+        // closure that owns `&mut RuntimeState` during the
+        // runtime.instantiate call.
+        let mut resolved: alloc::vec::Vec<(
+            alloc::string::String,
+            u32,
+            u32,
+            Option<wasmcm_runtime::HostCallbackMemory>,
+        )> = alloc::vec::Vec::with_capacity(imports.len());
         for sat in &imports {
             let provider_impl = sat.provider.get::<HostProviderImpl>();
             let provider_handle = provider_impl.slot.0;
             // SAFETY: leaf borrow; no re-entry.
-            let num_funcs = unsafe {
+            let resolved_entry = unsafe {
                 with_state(|state| {
                     state
                         .host_provider(HostProviderHandle(provider_handle))
-                        .map(|e| e.num_funcs)
+                        .map(|e| (e.num_funcs, e.memory))
                 })
             };
-            let Some(num_funcs) = num_funcs else {
+            let Some((num_funcs, provider_memory)) = resolved_entry else {
                 return Err(Error {
                     code: ErrorCode::UnsatisfiedImport,
                     message: alloc::format!(
@@ -334,12 +384,17 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
                     ),
                 });
             };
-            resolved.push((sat.interface_name.clone(), provider_handle, num_funcs));
+            resolved.push((
+                sat.interface_name.clone(),
+                provider_handle,
+                num_funcs,
+                provider_memory,
+            ));
         }
 
         let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
             BTreeMap::new();
-        for (name, provider_handle, num_funcs) in resolved {
+        for (name, provider_handle, num_funcs, provider_memory) in resolved {
             let dispatch: HostCallbackDispatch = Arc::new(move |func_idx, args| {
                 host_callback_dispatch_wit(provider_handle, func_idx, args)
             });
@@ -349,15 +404,15 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
                     provider_id: HostProviderId(provider_handle),
                     num_funcs,
                     dispatch,
-                    // Holdout-3.5 memory-mode work-in-progress: the
-                    // runtime-guest side does not yet supply a
-                    // memory-mode context — guest-embedder shape
-                    // has no memory to project until the memory-
-                    // mode agent wires the WIT side. `None` today
-                    // reproduces pre-memory-mode behaviour. Mirrors
-                    // the sibling call-site in `exports.rs`
-                    // (`wasmcm_instantiate_with_imports_v2`).
-                    memory: None,
+                    // Holdout-3.5 memory-mode: `provider_memory` is
+                    // `Some(HostCallbackMemory)` iff the WIT
+                    // `host-provider.attach-memory` method was called
+                    // on the provider before instantiation (see
+                    // `HostProviderImpl::attach_memory` above). `None`
+                    // preserves pre-memory-mode behaviour and lets
+                    // the runtime fall back to `opts_derived_memory`
+                    // (see `wasmcm_runtime::synthesize_canon_lower_func`).
+                    memory: provider_memory,
                 },
             );
         }

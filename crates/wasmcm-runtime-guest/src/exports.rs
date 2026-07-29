@@ -898,9 +898,95 @@ pub extern "C" fn wasmcm_register_host_provider(
     let entry = HostProviderEntry {
         name: name.to_string(),
         num_funcs,
+        // Holdout-3.5 memory-mode is opt-in on the raw-extern wire
+        // via the companion `wasmcm_host_provider_attach_memory`
+        // (see below); the initial registration carries no memory
+        // context so pre-memory-mode callers are unaffected.
+        memory: None,
     };
     // ADR-015 INV-5: with_state RefCell-checks re-entrancy internally.
     with_state(|state| state.register_host_provider(entry).0)
+}
+
+/// Attach a memory-mode context to a previously registered host
+/// provider on the raw-extern wire. Companion to the WIT-native
+/// `wasmos:host/embedder-api.host-provider.attach-memory` method (see
+/// [`crate::wit_bindings::HostProviderImpl::attach_memory`]).
+///
+/// `provider_handle` is a non-zero handle returned by a prior
+/// [`wasmcm_register_host_provider`]. `memory_handle` and
+/// `realloc_handle` are opaque host-side `u64`s the guest passes
+/// verbatim into [`wasmcm_host_api::MemoryHandle::from_raw`] /
+/// [`wasmcm_host_api::FuncHandle::from_raw`] — the host owns the
+/// underlying tables, the guest never interprets them.
+///
+/// `string_encoding_tag` matches the tag encoding used by
+/// [`crate::codec`]: `0` = UTF-8, `1` = UTF-16, `2` =
+/// Latin1-or-UTF-16. Any other value surfaces as
+/// `HOST_ERR_INVALID` and no memory context is attached.
+///
+/// Returns `1` on success, `0` on failure with the reason written
+/// into `out_err_ptr` (see [`write_err`]).
+///
+/// # Backwards compatibility
+///
+/// Additive: pre-Holdout-3.5 hosts never call this and their
+/// providers behave exactly as before — `memory: None` on the
+/// `ImportedInstance::HostCallback` variant and opts-derived-only
+/// memory context on the runtime side.
+///
+/// # Safety
+///
+/// The same `out_err_ptr` protocol as the other extern exports —
+/// pass `0` to opt out of diagnostics, or a writable 16-byte slot.
+#[no_mangle]
+pub extern "C" fn wasmcm_host_provider_attach_memory(
+    provider_handle: u32,
+    memory_handle: u64,
+    realloc_handle: u64,
+    string_encoding_tag: u32,
+    out_err_ptr: u32,
+) -> u32 {
+    use wasmcm_canonical::StringEncoding;
+    use wasmcm_runtime::HostCallbackMemory;
+
+    let string_encoding = match string_encoding_tag {
+        0 => StringEncoding::Utf8,
+        1 => StringEncoding::Utf16,
+        2 => StringEncoding::Latin1Utf16,
+        other => {
+            write_err(
+                out_err_ptr,
+                h::HOST_ERR_INVALID,
+                &alloc::format!(
+                    "wasmcm_host_provider_attach_memory: string-encoding tag {other} is out of range (expected 0=utf8, 1=utf16, 2=latin1+utf16)"
+                ),
+                0,
+            );
+            return 0;
+        }
+    };
+    let ctx = HostCallbackMemory {
+        memory: wasmcm_host_api::MemoryHandle::from_raw(memory_handle),
+        realloc: wasmcm_host_api::FuncHandle::from_raw(realloc_handle),
+        string_encoding,
+    };
+    // ADR-015 INV-5: RefCell-checked re-entrancy.
+    let ok = with_state(|state| {
+        state.attach_host_provider_memory(HostProviderHandle(provider_handle), ctx)
+    });
+    if !ok {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            &alloc::format!(
+                "wasmcm_host_provider_attach_memory: unknown provider handle {provider_handle}"
+            ),
+            0,
+        );
+        return 0;
+    }
+    1
 }
 
 /// Instantiate a component previously returned by [`wasmcm_parse_v2`],
@@ -1049,6 +1135,11 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
             };
             let provider_handle = row.provider_handle;
             let num_funcs = entry.num_funcs;
+            // Holdout-3.5 memory-mode: read whatever the raw-extern
+            // `wasmcm_host_provider_attach_memory` companion stashed on
+            // the entry (may be `None` for pre-memory-mode callers).
+            // Mirrors the WIT-native site in `wit_bindings.rs`.
+            let provider_memory = entry.memory;
             let dispatch: HostCallbackDispatch =
                 alloc::sync::Arc::new(move |func_idx, args| {
                     host_callback_dispatch(provider_handle, func_idx, args)
@@ -1059,13 +1150,13 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
                     provider_id: HostProviderId(provider_handle),
                     num_funcs,
                     dispatch,
-                    // Holdout-3.5 memory-mode work-in-progress: the
-                    // runtime-guest side does not yet supply a
-                    // memory-mode context — guest-embedder shape
-                    // has no memory to project until the memory-
-                    // mode agent wires the WIT side. `None` today
-                    // reproduces pre-memory-mode behaviour.
-                    memory: None,
+                    // Holdout-3.5: `provider_memory` is
+                    // `Some(HostCallbackMemory)` iff the host called
+                    // `wasmcm_host_provider_attach_memory` on this
+                    // provider before instantiation. `None` preserves
+                    // pre-memory-mode behaviour (the runtime falls
+                    // back to `opts_derived_memory`).
+                    memory: provider_memory,
                 },
             );
         }

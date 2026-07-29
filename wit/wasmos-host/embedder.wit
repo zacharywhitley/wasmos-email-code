@@ -124,6 +124,47 @@ interface embedder-api {
     // `embedder-callbacks.host-call`, keyed on (handle, func-idx).
     // -----------------------------------------------------------------
 
+    // -----------------------------------------------------------------
+    // String encoding for a memory-mode canon-lower trampoline.
+    //
+    // Mirrors `wasmcm_ir::StringEncoding` — the bind-time canonical-ABI
+    // `string-encoding` option a lifted / lowered function was compiled
+    // against. A host-provider that opts into memory-mode dispatch
+    // (see `host-provider.attach-memory`) declares this so the guest-
+    // side trampoline knows how to lift / lower `string` leaves.
+    // -----------------------------------------------------------------
+
+    variant string-encoding {
+        utf8,
+        utf16,
+        latin1-or-utf16,
+    }
+
+    // -----------------------------------------------------------------
+    // Optional memory-mode context a host-provider can attach.
+    //
+    // When a canon-lower's own `opts.memory` / `opts.realloc` are set,
+    // the runtime derives its trampoline memory context from those —
+    // the common shape for guest-facing hosts. Providers whose
+    // implementation carries its OWN memory (e.g. a JVM-side buffer
+    // an Endive engine owns, an embedder-supplied WASM linear memory
+    // on the Rust CLI) call `host-provider.attach-memory` to register
+    // that context; the guest then populates the fallback `memory`
+    // slot on `ImportedInstance::HostCallback` so the trampoline can
+    // reach it when no opts-derived context is available.
+    //
+    // Handles are opaque 64-bit values — same wire encoding
+    // (`(generation << 32) | slot`) as `wasmcm_host_api::MemoryHandle`
+    // / `FuncHandle`. The guest never introspects them; they are
+    // passed back verbatim to the host's own handle table on dispatch.
+    // -----------------------------------------------------------------
+
+    record host-provider-memory {
+        memory: u64,
+        realloc: u64,
+        string-encoding: string-encoding,
+    }
+
     resource host-provider {
         // Register a host-implemented WIT interface. `interface-name`
         // is the fully-qualified name (e.g. `wasip2:host/primitives@0.1.0`)
@@ -132,6 +173,18 @@ interface embedder-api {
         // on dispatch; mismatches surface as
         // `error-code::host-callback-failed`.
         constructor(interface-name: string, num-funcs: u32);
+
+        // Opt in to memory-mode dispatch for this provider by
+        // attaching a `(memory, realloc, string-encoding)` triple the
+        // guest-side canon-lower trampoline uses when no opts-derived
+        // memory context is available. Additive — a provider that
+        // never calls this keeps the pre-memory-mode behaviour
+        // (`ImportedInstance::HostCallback.memory` stays `None`).
+        //
+        // Calling more than once replaces the previously attached
+        // context; the guest table stores at most one memory context
+        // per provider.
+        attach-memory: func(mem: host-provider-memory);
     }
 
     // -----------------------------------------------------------------

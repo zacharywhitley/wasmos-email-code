@@ -171,6 +171,20 @@ fn component_new_completes_on_runtime_guest() {
         wit.contains("import wasmos:host/embedder-callbacks"),
         "expected component to import wasmos:host/embedder-callbacks, got:\n{wit}"
     );
+    // Holdout-3.5: the memory-mode opt-in surface (attach-memory
+    // method + supporting record / variant) survives componentization.
+    assert!(
+        wit.contains("host-provider-memory") || wit.contains("host-provider-memory,"),
+        "expected host-provider-memory record in component WIT, got:\n{wit}"
+    );
+    assert!(
+        wit.contains("attach-memory"),
+        "expected host-provider.attach-memory method in component WIT, got:\n{wit}"
+    );
+    assert!(
+        wit.contains("string-encoding"),
+        "expected string-encoding variant in component WIT, got:\n{wit}"
+    );
 }
 
 #[test]
@@ -229,15 +243,18 @@ fn component_blob_is_deterministic() {
 ///
 /// Two consecutive clean builds must still hash identically — the
 /// deterministic-build posture stays.
-// Refreshed 2026-07-26 after the async-CM ladder landings (M12a
-// through M12e-beta.3) + Holdout 3/3.5 + resource-alias-import fix
-// + M12e-beta.2 wake auto-subscription + M12e-beta.3 opts.callback
-// wiring. All of these shipped new code into `wasmcm-runtime` which
-// the guest embeds, so the deterministic-build SHA legitimately
-// drifted from the Task-36 receipt. Re-pin against the current
-// canonical build (`just build-runtime-guest`).
+// Refreshed 2026-07-28 alongside the Holdout-3.5 memory-mode landing
+// (WIT: `host-provider.attach-memory` + `host-provider-memory` record
+// + `string-encoding` variant; raw-extern:
+// `wasmcm_host_provider_attach_memory`; runtime-guest state carries
+// `Option<HostCallbackMemory>` on each `HostProviderEntry` and both
+// `wasmcm_instantiate_with_imports_v2` callsites project it back onto
+// `ImportedInstance::HostCallback.memory`). The WIT surface grew a
+// new resource method + a new raw extern, so the guest blob's
+// canonical exports table shifted — the deterministic SHA drifted
+// accordingly. Regenerate with `just build-runtime-guest`.
 const EXPECTED_TASK36_SHA: &str =
-    "0e8f31a1e63757c4460df5e4c0cc4d46724896c2c0a0bc4eb517013788c9e5cf";
+    "fa4761e2aa044c64547774686a4b993c97e742ef2f2ceaa7a5eb154410a38eda";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -245,9 +262,9 @@ const EXPECTED_TASK36_SHA: &str =
 /// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
-// Refreshed 2026-07-26 alongside EXPECTED_TASK36_SHA.
+// Refreshed 2026-07-28 alongside EXPECTED_TASK36_SHA (Holdout-3.5).
 const PRE_WASM_OPT_SHA: &str =
-    "2bd4b4cea1e0dc48eccbc60dc6c485c55327ef5cc0355eb4beb69cfd4eb2fe47";
+    "0c3c1199d3a36732721fee057e22552786b698039ad92a9c2940b93560853326";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use wasmcm_ir::Component;
-use wasmcm_runtime::{Runtime, RuntimeInstance};
+use wasmcm_runtime::{HostCallbackMemory, Runtime, RuntimeInstance};
 
 use crate::host_engine::HostEngineWasm;
 
@@ -64,6 +64,16 @@ pub struct HostProviderEntry {
     /// Wall 2's dispatcher to bounds-check the func-idx it receives on
     /// the callback wire.
     pub num_funcs: u32,
+    /// Holdout-3.5 memory-mode context, optionally attached via the
+    /// WIT `host-provider.attach-memory` method (or the raw-extern
+    /// `wasmcm_host_provider_attach_memory` twin). Populated on both
+    /// wires means the two `wasmcm_instantiate_with_imports_v2`
+    /// callsites can hand the runtime a fully-formed
+    /// [`HostCallbackMemory`] on the `ImportedInstance::HostCallback`
+    /// variant. Providers that never attach memory leave this `None`;
+    /// the runtime falls back to `opts_derived_memory` (the
+    /// canon-lower's own `opts.memory` / `opts.realloc`) in that case.
+    pub memory: Option<HostCallbackMemory>,
 }
 
 /// The whole guest's runtime state.
@@ -115,6 +125,28 @@ impl RuntimeState {
     #[must_use]
     pub fn host_provider(&self, h: HostProviderHandle) -> Option<&HostProviderEntry> {
         self.host_providers.get(h.0 as usize).and_then(Option::as_ref)
+    }
+
+    /// Attach a memory-mode context to a previously registered
+    /// provider. Backs `host-provider.attach-memory` (WIT) and
+    /// `wasmcm_host_provider_attach_memory` (raw-extern). Returns
+    /// `false` if the handle is stale / unknown; overwriting an
+    /// existing context returns `true` (documented on the WIT surface
+    /// as replace-semantics).
+    pub fn attach_host_provider_memory(
+        &mut self,
+        h: HostProviderHandle,
+        mem: HostCallbackMemory,
+    ) -> bool {
+        let Some(slot) = self
+            .host_providers
+            .get_mut(h.0 as usize)
+            .and_then(Option::as_mut)
+        else {
+            return false;
+        };
+        slot.memory = Some(mem);
+        true
     }
 
     /// Register a parsed component, returning a fresh handle.
@@ -227,6 +259,9 @@ pub fn with_state<R>(f: impl FnOnce(&mut RuntimeState) -> R) -> R {
 mod tests {
     use super::*;
 
+    use wasmcm_canonical::StringEncoding;
+    use wasmcm_runtime::HostCallbackMemory;
+
     /// Slot 0 is the reserved null sentinel; the first registered
     /// provider must land at slot 1 so downstream `HostProviderHandle`
     /// values are always positive.
@@ -238,11 +273,16 @@ mod tests {
         let handle = state.register_host_provider(HostProviderEntry {
             name: alloc::string::String::from("wasip2:host/primitives@0.1.0"),
             num_funcs: 4,
+            memory: None,
         });
         assert_eq!(handle.0, 1, "first real slot is 1");
         let looked_up = state.host_provider(handle).expect("registered");
         assert_eq!(looked_up.name, "wasip2:host/primitives@0.1.0");
         assert_eq!(looked_up.num_funcs, 4);
+        assert!(
+            looked_up.memory.is_none(),
+            "Holdout-3.5 backwards-compat: a freshly registered provider carries no memory context"
+        );
         // Null handle returns None.
         assert!(state.host_provider(HostProviderHandle(0)).is_none());
     }
@@ -255,13 +295,112 @@ mod tests {
         let a = state.register_host_provider(HostProviderEntry {
             name: alloc::string::String::from("iface:a"),
             num_funcs: 1,
+            memory: None,
         });
         let b = state.register_host_provider(HostProviderEntry {
             name: alloc::string::String::from("iface:b"),
             num_funcs: 2,
+            memory: None,
         });
         assert_ne!(a.0, b.0, "distinct handles");
         assert_eq!(state.host_provider(a).unwrap().name, "iface:a");
         assert_eq!(state.host_provider(b).unwrap().name, "iface:b");
+    }
+
+    /// Holdout-3.5 backwards-compat: a provider registered without
+    /// ever calling `attach-memory` must expose `memory: None` — the
+    /// two `wasmcm_instantiate_with_imports_v2` callsites read this
+    /// field into `ImportedInstance::HostCallback.memory` and the
+    /// pre-memory-mode behaviour is precisely `None` at that field.
+    #[test]
+    fn provider_without_attach_memory_falls_back_to_none() {
+        let mut state = RuntimeState::new();
+        let h = state.register_host_provider(HostProviderEntry {
+            name: alloc::string::String::from("iface:scalar-only"),
+            num_funcs: 1,
+            memory: None,
+        });
+        let entry = state.host_provider(h).expect("registered");
+        assert!(entry.memory.is_none());
+    }
+
+    /// Holdout-3.5 forward-compat: after `attach_host_provider_memory`
+    /// the `HostProviderEntry.memory` field flows the supplied
+    /// `HostCallbackMemory` back through unchanged. Both
+    /// `wasmcm_instantiate_with_imports_v2` sites read this field
+    /// (WIT-native `wit_bindings.rs`, raw-extern `exports.rs`).
+    #[test]
+    fn provider_with_attach_memory_populates_host_callback_memory() {
+        let mut state = RuntimeState::new();
+        let h = state.register_host_provider(HostProviderEntry {
+            name: alloc::string::String::from("iface:memory-mode"),
+            num_funcs: 2,
+            memory: None,
+        });
+        // Handles come from the *host* side — the guest never
+        // interprets them, only stores + hands them back. Use the
+        // documented `Handle::from_raw` inverse so we produce values
+        // shaped exactly the way the WIT wire delivers them
+        // (opaque `u64`).
+        let expected_memory = wasmcm_host_api::MemoryHandle::from_raw(0x0000_0007_0000_0042);
+        let expected_realloc = wasmcm_host_api::FuncHandle::from_raw(0x0000_0003_0000_0011);
+        let mem = HostCallbackMemory {
+            memory: expected_memory,
+            realloc: expected_realloc,
+            string_encoding: StringEncoding::Utf8,
+        };
+        assert!(state.attach_host_provider_memory(h, mem));
+        let entry = state.host_provider(h).expect("still registered");
+        let attached = entry.memory.expect("memory context attached");
+        assert_eq!(attached.memory.to_raw(), expected_memory.to_raw());
+        assert_eq!(attached.realloc.to_raw(), expected_realloc.to_raw());
+        assert_eq!(attached.string_encoding, StringEncoding::Utf8);
+    }
+
+    /// `attach_host_provider_memory` on a null / stale handle returns
+    /// `false` and does not populate any table slot. Mirrors the
+    /// bounds-check the raw-extern surface performs before dispatching
+    /// into `RuntimeState`.
+    #[test]
+    fn attach_memory_on_unknown_handle_returns_false() {
+        let mut state = RuntimeState::new();
+        let mem = HostCallbackMemory {
+            memory: wasmcm_host_api::MemoryHandle::from_raw(1),
+            realloc: wasmcm_host_api::FuncHandle::from_raw(2),
+            string_encoding: StringEncoding::Utf8,
+        };
+        assert!(!state.attach_host_provider_memory(HostProviderHandle(0), mem),
+            "null handle rejected");
+        assert!(!state.attach_host_provider_memory(HostProviderHandle(99), mem),
+            "out-of-range handle rejected");
+    }
+
+    /// `attach-memory` may be called more than once — the WIT surface
+    /// documents replace-semantics. Verify the second call overwrites
+    /// the first.
+    #[test]
+    fn attach_memory_replaces_prior_context() {
+        let mut state = RuntimeState::new();
+        let h = state.register_host_provider(HostProviderEntry {
+            name: alloc::string::String::from("iface:re-attach"),
+            num_funcs: 1,
+            memory: None,
+        });
+        let first = HostCallbackMemory {
+            memory: wasmcm_host_api::MemoryHandle::from_raw(0xAA),
+            realloc: wasmcm_host_api::FuncHandle::from_raw(0xBB),
+            string_encoding: StringEncoding::Utf8,
+        };
+        let second = HostCallbackMemory {
+            memory: wasmcm_host_api::MemoryHandle::from_raw(0xCC),
+            realloc: wasmcm_host_api::FuncHandle::from_raw(0xDD),
+            string_encoding: StringEncoding::Utf16,
+        };
+        assert!(state.attach_host_provider_memory(h, first));
+        assert!(state.attach_host_provider_memory(h, second));
+        let attached = state.host_provider(h).unwrap().memory.unwrap();
+        assert_eq!(attached.memory.to_raw(), 0xCC);
+        assert_eq!(attached.realloc.to_raw(), 0xDD);
+        assert_eq!(attached.string_encoding, StringEncoding::Utf16);
     }
 }
