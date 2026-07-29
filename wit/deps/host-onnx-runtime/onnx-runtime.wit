@@ -1,0 +1,110 @@
+package host:onnx-runtime@0.1.0;
+
+/// The native ONNX Runtime capability. Wasm providers that need to
+/// execute ONNX graphs import this interface; the host implements it
+/// against a linked ONNX Runtime C++ library (via the Rust `ort` crate
+/// on wasmtime-based hosts). Shaped after ORT's own C API (named
+/// sessions, named tensors, `run(inputs) -> outputs`), not after any
+/// portable abstraction — see `docs/host-onnx-runtime-plan.md` §4.1.1
+/// for why.
+///
+/// Positioning: this is the ADR-0004 Layer-1 primitive
+/// (`/Users/zacharywhitley/git/wasmos/docs/adr/0004-...md`). Callers do
+/// not use it directly for portability — they call the portable
+/// `tegmentum:ai/inference` interface, which is provided by a wasm
+/// component (`inference-provider-ort`) that owns model-bundle
+/// assembly, session cache, and error mapping. This interface is the
+/// C++-edge primitive that provider imports.
+///
+/// Design decisions recorded in `docs/host-onnx-runtime-plan.md` §8:
+///   - Interface name is ORT-specific (`host:onnx-runtime`, not
+///     `host:tensor-runtime`); TVM et al. would get their own primitive.
+///   - Tensor types are re-declared here (not `use`'d from
+///     `tegmentum:ai/inference`) so this Layer-1 primitive package is
+///     self-contained; the wasm provider translates by copy.
+///   - `session::load` takes bytes only. No `load-from-path` variant in
+///     v0.1.0 (path-based flavor deferred as an optimization).
+///   - No global `runtime` resource. Each session is self-contained.
+interface runtime {
+    /// Element-type + payload for one tensor. Byte-identical layout to
+    /// `tegmentum:ai/inference.tensor-data`; the wasm provider (which
+    /// bridges the two interfaces) translates by a value-level copy.
+    /// Deliberately not `use`'d across packages so this Layer-1
+    /// primitive doesn't depend on any Layer-2 capability types.
+    variant tensor-data {
+        float32(list<f32>),
+        float16(list<u16>),
+        int32(list<s32>),
+        int64(list<s64>),
+        uint8(list<u8>),
+        int8(list<s8>),
+    }
+
+    /// A tensor: shape + typed payload. Shape is batch-major
+    /// little-endian, matching ONNX and NumPy convention. A scalar
+    /// tensor has `shape: []` and a single-element `data` list.
+    record tensor {
+        shape: list<u32>,
+        data: tensor-data,
+    }
+
+    /// A named input or output for `run`.
+    record named-tensor {
+        name: string,
+        value: tensor,
+    }
+
+    /// Failure modes from `session::load` and `session::run`. Five
+    /// cases, close in shape to `tegmentum:ai/inference.inference-error`;
+    /// the wasm provider maps between them.
+    variant runtime-error {
+        /// Model bytes could not be parsed as an ONNX graph, or the
+        /// host's ONNX Runtime rejected them.
+        invalid-model(string),
+        /// An input tensor was structurally wrong (unknown name,
+        /// shape mismatch, dtype mismatch, missing required input).
+        invalid-input(string),
+        /// The graph parsed and ran but the runtime raised an error
+        /// during execution.
+        execution-failed(string),
+        /// The host doesn't support something asked for (e.g. an
+        /// element type this interface declares but the host's ORT
+        /// build wasn't compiled with).
+        unsupported(string),
+        /// Any other host-side failure (I/O, allocation, unexpected
+        /// state). Message-only, no structured payload — callers
+        /// should treat it as "the host is unhappy, retry unlikely to
+        /// help." Kept as a distinct variant from `execution-failed`
+        /// so callers can log/route the two differently.
+        internal-error(string),
+    }
+
+    /// A loaded ONNX session. Owned by the host. The guest holds a
+    /// handle; dropping it releases the host-side ORT session.
+    ///
+    /// Design note: one session = one graph, matching ORT's C API.
+    /// A wasm provider that composes multiple graphs into a "model
+    /// bundle" (e.g. encoder + decoder in Inflect) holds multiple
+    /// `session` resources — one per `.onnx` file.
+    resource session {
+        /// Load an ONNX graph from its raw bytes. Blocking; may take
+        /// seconds for large models. Returns a session ready for `run`.
+        ///
+        /// Deliberately not `constructor(bytes)` because constructors
+        /// cannot return `result<...>` in WIT; a static function
+        /// preserves the failure shape.
+        load: static func(model-bytes: list<u8>) -> result<session, runtime-error>;
+
+        /// Names of the inputs the loaded graph declares. Order matches
+        /// the ONNX graph's declared input order.
+        input-names: func() -> list<string>;
+
+        /// Names of the outputs the loaded graph declares.
+        output-names: func() -> list<string>;
+
+        /// Run the session with the given named inputs. Order in either
+        /// list is not significant; outputs are returned in the graph's
+        /// declared output order.
+        run: func(inputs: list<named-tensor>) -> result<list<named-tensor>, runtime-error>;
+    }
+}

@@ -53,6 +53,15 @@ materialise output into them.
   and need the actual bytes. Host verifies hash before returning;
   digest-scheme-agnostic (blake3 / sha256 / other, host's
   responsibility to recognise).
+- `host:onnx-runtime@0.1.0` — native ONNX Runtime session capability
+  (`session.load / .run / .input-names / .output-names`) that wasm
+  providers wrapping ORT-compiled graphs import. Wasmos ships the
+  WIT so components declaring the import resolve when loaded through
+  `wasmos-runtime`; the runtime implementation is supplied by the
+  embedder (ORT is a C++ library and cannot compile to
+  `wasm32-wasip1`). Vendored verbatim from cognition's
+  `wit-packages/host-onnx-runtime/` (see cognition's
+  `docs/wasmos-integration-plan.md` §5 Q1 for the ownership split).
 - `host:control-plane@0.1.0` — actor lifecycle exports
   (init / handle / shutdown + optional inspect).
 - `compose:dynlink@0.1.0` — WASM-side composition primitives.
