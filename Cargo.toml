@@ -26,6 +26,7 @@ members = [
   "crates/zenoh-wasm-runtime",
   "crates/zenoh-wasm-link",
   "crates/zenoh-wasm-link-memory",
+  "crates/zenoh-wasm-link-wasi-tcp",
   "crates/zenoh-wasm-test",
 ]
 # `crates/zenoh-native-link-adapter` is intentionally NOT a member of
