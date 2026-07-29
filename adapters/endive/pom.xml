@@ -32,7 +32,18 @@
                     -am install -DskipTests -q)
             before running tests here.
         -->
-        <webassembly4j.version>2.5.1</webassembly4j.version>
+        <!--
+            2.5.2-SNAPSHOT picks up the regenerated `wasmos-embedder-generated`
+            SPI that surfaces `host-provider.attach-memory` (Holdout-3.5
+            memory-mode landing in wasm-cm@9c2d606 — `feat(runtime-guest):
+            wire Holdout-3.5 memory-mode via host-provider.attach-memory`).
+            Bootstrap the local install via
+                (cd ../../../webassembly4j && ./mvnw -pl wasmos-embedder-generated
+                    -am install -DskipTests -q)
+            after regenerating the SPI with the bindgen CLI recipe in
+            `../../../webassembly4j/wasmos-embedder-generated/pom.xml`.
+        -->
+        <webassembly4j.version>2.5.2-SNAPSHOT</webassembly4j.version>
         <!--
             wasmcm-endive-adapter is transitively pulled in by
             endive4j-provider; the connector uses WasmcmRuntimeGuestLoader

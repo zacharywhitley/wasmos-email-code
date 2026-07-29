@@ -57,6 +57,89 @@ public final class WasmcmEmbedderRuntime implements EmbedderRuntime, AutoCloseab
     // stays a legal shape for callers.
   }
 
+  /**
+   * Holdout-3.5 memory-mode setter (wasm-cm@9c2d606: {@code
+   * feat(runtime-guest): wire Holdout-3.5 memory-mode via host-provider.attach-memory}).
+   *
+   * <p>Routes to the raw-extern export {@code wasmcm_host_provider_attach_memory} on the
+   * runtime-guest wasm. The guest folds the {@code (memory, realloc, string-encoding)}
+   * triple onto the provider entry's {@code HostCallbackMemory} slot; both
+   * {@code wasmcm_instantiate_with_imports_v2} sites then propagate it into
+   * {@code ImportedInstance::HostCallback.memory} so
+   * {@code wasmcm_runtime::synthesize_canon_lower_func} finds a memory context when its
+   * opts-derived slot is {@code None}. Backwards-compat: providers that never call this
+   * keep working exactly as before ({@code memory: None} on the guest side).
+   *
+   * <p>Passes {@code out_err_ptr = 0} to opt out of the guest's diagnostic-writeback slot;
+   * failure surfaces as {@code IllegalStateException} keyed on the guest's return code
+   * (0 = failure, 1 = success). A caller that needs the diagnostic tag can read the guest
+   * memory directly through the loader after allocating an error slot themselves.
+   */
+  @Override
+  public void hostProviderAttachMemory(
+      long handle, ai.tegmentum.wasmos.embedder.generated.HostProviderMemory mem) {
+    if (mem == null) {
+      throw new IllegalArgumentException("mem must not be null");
+    }
+    int stringEncodingTag;
+    ai.tegmentum.wasmos.embedder.generated.StringEncoding se = mem.stringEncoding();
+    if (se instanceof ai.tegmentum.wasmos.embedder.generated.StringEncoding.Utf8) {
+      stringEncodingTag = 0;
+    } else if (se instanceof ai.tegmentum.wasmos.embedder.generated.StringEncoding.Utf16) {
+      stringEncodingTag = 1;
+    } else if (se instanceof ai.tegmentum.wasmos.embedder.generated.StringEncoding.Latin1OrUtf16) {
+      stringEncodingTag = 2;
+    } else {
+      throw new IllegalArgumentException(
+          "unknown SPI StringEncoding implementation: "
+              + (se == null ? "null" : se.getClass().getName()));
+    }
+    run.endive.runtime.ExportFunction attach;
+    try {
+      attach = loader.guest().exports().function("wasmcm_host_provider_attach_memory");
+    } catch (RuntimeException e) {
+      // Blob predates Holdout-3.5 (wasm-cm@9c2d606). Surface a clean diagnostic instead
+      // of a raw NoSuchElement; downstream tests use this to detect stale blobs.
+      throw new IllegalStateException(
+          "wasmcm_host_provider_attach_memory export not found on runtime-guest -- "
+              + "this blob predates wasm-cm@9c2d606 (Holdout-3.5 memory-mode landing). "
+              + "Rebuild the runtime-guest via `cd wasm-cm && just build-runtime-guest`.",
+          e);
+    }
+    long[] r =
+        attach.apply(
+            handle & 0xFFFF_FFFFL,
+            mem.memory(),
+            mem.realloc(),
+            (long) stringEncodingTag,
+            0L /* out_err_ptr — opt out of diagnostic writeback */);
+    if (r[0] == 0L) {
+      throw new IllegalStateException(
+          "wasmcm_host_provider_attach_memory returned 0 for provider handle "
+              + handle
+              + " (mem="
+              + mem
+              + ") -- unknown provider handle or string-encoding tag out of range");
+    }
+  }
+
+  /**
+   * Convenience: attach a memory-mode context to an existing {@link HostProvider} using the
+   * wasi-rs-facing {@link run.tegmentum.wasip2.endive.HostProviderMemory} POJO. Equivalent to
+   * calling {@link HostProvider#attachMemory} with the SPI-shape derived from
+   * {@link run.tegmentum.wasip2.endive.HostProviderMemory#toSpi()}.
+   */
+  public void attachMemory(
+      HostProvider provider, run.tegmentum.wasip2.endive.HostProviderMemory mem) {
+    if (provider == null) {
+      throw new IllegalArgumentException("provider must not be null");
+    }
+    if (mem == null) {
+      throw new IllegalArgumentException("mem must not be null");
+    }
+    provider.attachMemory(mem.toSpi());
+  }
+
   private byte[] routeHostCall(int providerHandle, int funcIdx, byte[] argFrame)
       throws HostCallbackException {
     WitResult<List<Byte>, String> result =

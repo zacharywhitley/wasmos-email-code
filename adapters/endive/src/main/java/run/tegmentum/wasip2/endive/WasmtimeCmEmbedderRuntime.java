@@ -207,6 +207,60 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
     providers.remove(handle);
   }
 
+  /**
+   * Holdout-3.5 memory-mode setter for the ADR-011 native-CM pass-through lane. Unlike the
+   * portable-CM lane in {@link WasmcmEmbedderRuntime}, no runtime-guest wasm participates
+   * here — wasmtime4j's native Component Model owns memory / realloc directly, so the
+   * memory-mode context is a hint the pass-through binder can consult (see {@link
+   * HostProviderState#memory}). Attaching under an unknown provider handle surfaces as
+   * {@link IllegalStateException}, mirroring the raw-extern lane's semantics. Backwards-
+   * compat: providers that never call this keep {@link HostProviderState#memory} at
+   * {@code null} and the binder falls through to its pre-Holdout-3.5 shape.
+   */
+  @Override
+  public void hostProviderAttachMemory(
+      long handle, ai.tegmentum.wasmos.embedder.generated.HostProviderMemory mem) {
+    if (mem == null) {
+      throw new IllegalArgumentException("mem must not be null");
+    }
+    HostProviderState state = providers.get(handle);
+    if (state == null) {
+      throw new IllegalStateException(
+          "attach-memory: unknown provider handle " + handle + " (mem=" + mem + ")");
+    }
+    // Replace-semantics on repeated calls, matching the runtime-guest side. The last
+    // attach wins; earlier contexts are dropped without notification.
+    state.memory = mem;
+  }
+
+  /**
+   * Convenience: attach a memory-mode context to an existing {@link HostProvider} using the
+   * wasi-rs-facing {@link run.tegmentum.wasip2.endive.HostProviderMemory} POJO. Equivalent
+   * to calling {@link HostProvider#attachMemory} with the SPI shape derived from
+   * {@link run.tegmentum.wasip2.endive.HostProviderMemory#toSpi()}.
+   */
+  public void attachMemory(
+      HostProvider provider, run.tegmentum.wasip2.endive.HostProviderMemory mem) {
+    if (provider == null) {
+      throw new IllegalArgumentException("provider must not be null");
+    }
+    if (mem == null) {
+      throw new IllegalArgumentException("mem must not be null");
+    }
+    provider.attachMemory(mem.toSpi());
+  }
+
+  /**
+   * Package-private accessor for the memory context attached via {@link #attachMemory} /
+   * {@link #hostProviderAttachMemory}. Returns {@code null} when nothing has been attached
+   * (default post-{@link #hostProviderCreate} state) OR when the provider handle is
+   * unknown. Used by tests to assert the attach round-trip landed the context.
+   */
+  ai.tegmentum.wasmos.embedder.generated.HostProviderMemory attachedMemoryFor(long handle) {
+    HostProviderState state = providers.get(handle);
+    return state == null ? null : state.memory;
+  }
+
   // ---------------------------------------------------------------------------
   // runtime-instance dispatch.
   // ---------------------------------------------------------------------------
@@ -1156,6 +1210,14 @@ public final class WasmtimeCmEmbedderRuntime implements EmbedderRuntime, AutoClo
   private static final class HostProviderState {
     final String interfaceName;
     final int numFuncs;
+    /**
+     * Holdout-3.5 memory-mode context. {@code null} until {@link #hostProviderAttachMemory}
+     * lands one; replaced verbatim on subsequent attach calls. Consumed by the
+     * pass-through binder when it needs to lift memory-mode result types (string / list /
+     * aggregates with those leaves) off provider memory — see M12c in
+     * {@code docs/holdout-1-async-cm-scoping.md}.
+     */
+    volatile ai.tegmentum.wasmos.embedder.generated.HostProviderMemory memory;
 
     HostProviderState(String interfaceName, int numFuncs) {
       this.interfaceName = interfaceName;
