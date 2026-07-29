@@ -370,3 +370,113 @@ Per the handoff:
 
 Every remaining Zenoh crate either compiles or is a direct downstream consumer of these
 four items. That defines the shape of Milestone 1.
+
+---
+
+## 8. Postscript — findings from Milestone 1 (steps 1 and 2)
+
+Written after the first Milestone 1 pass landed. This section refines §5 in light of what
+was actually observed.
+
+### 8.1 The `zenoh-runtime` cfg-split works and is small
+
+The prototype in `patches/0001-zenoh-runtime-wasm-featureset.patch` (142 lines against
+tag 1.9.0) is enough to make `cargo check -p zenoh-runtime --no-default-features` succeed
+on **all three** target triples we care about: `aarch64-apple-darwin` (native, unchanged),
+`wasm32-unknown-unknown`, and `wasm32-wasip2`. Public API is preserved on both target
+families, so downstream call sites need no changes to accept this patch. The shape is
+plausibly upstreamable in the sense §86 asks for.
+
+Surface of the patch:
+- **`Cargo.toml`**: the `tokio` dep is moved from the shared `[dependencies]` table into
+  two mutually-exclusive `[target.'cfg(...)'.dependencies]` tables. `cfg(not(target_family = "wasm"))`
+  keeps the original featureset bit-for-bit; `cfg(target_family = "wasm")` reduces it to
+  exactly `{io-util, macros, rt, sync, time}` — the intersection tokio's own
+  `compile_error!` at `tokio/src/lib.rs:479` permits.
+- **`src/lib.rs`**: three cfg gates. `RuntimeParam::build` splits into a native impl
+  (multi-thread + `enable_io`) and a wasm impl (`new_current_thread` + `enable_time` only).
+  `ZRuntime::block_in_place` splits similarly — the wasm impl delegates to `block_on`
+  since tokio-wasm exposes no worker pool to yield. Two imports (`Ordering`,
+  `RuntimeFlavor`) are moved into `#[cfg(not(target_family = "wasm"))]` sub-imports
+  because they're only referenced from the native paths. The `block_in_place_fail_test`
+  is gated out on wasm because its `should_panic` precondition no longer holds there.
+
+### 8.2 Correction to §5 step 1 — the getrandom rustflag alone is not enough
+
+The audit prescribed:
+```toml
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
+```
+
+That rustflag is **necessary but not sufficient** on `wasm32-unknown-unknown`. Both
+versions of the crate that actually appear in Zenoh's tree also require a cargo
+*feature* to be active:
+
+- `getrandom 0.3` needs feature `wasm_js` (in addition to the rustflag above).
+- `getrandom 0.2` needs feature `js` (the rustflag doesn't apply to 0.2 at all).
+
+Concrete demonstration: `zenoh-keyexpr` (listed as 🟡 in §2) still fails on
+`wasm32-unknown-unknown` with the rustflag alone, at `getrandom-0.2.17/src/lib.rs:346`,
+"the wasm*-unknown-unknown targets are not supported by default, you may need to enable
+the `js` feature."
+
+Because cargo features are additive, forcing these on globally is straightforward once
+we depend on any getrandom-consuming crate. Two viable tactics are documented in the
+workspace root `Cargo.toml`'s `[patch.crates-io]` block:
+
+  (1) Direct workspace deps like `getrandom = { version = "0.3", default-features = false, features = ["wasm_js"] }`
+      (and the 0.2 equivalent) whose feature sets cargo merges into every transitive consumer.
+  (2) `[patch.crates-io]` pointing at a fork that turns the feature on by default.
+
+Tactic (1) is simpler and preferred until it demonstrably falls short. Neither is applied
+today because our five stub crates don't yet depend on getrandom transitively.
+
+Neither of these WASI targets need the fix at all: `wasm32-wasip1` and `wasm32-wasip2`
+have native `random_get` / `wasi:random` implementations that both `getrandom` versions
+use automatically.
+
+### 8.3 Milestone 0 submodule pin — a hazard we removed
+
+`.gitmodules` originally declared `branch = main` (a leftover from the initial
+`git submodule add -b main` used to clone), which caused the first M1a agent worktree
+run to initialize the submodule at `main`'s tip (`09ba4058ab`), not at our recorded
+1.9.0 pointer (`81c6c933b`). The patch it produced happened not to apply cleanly against
+1.9.0 because `main` had added a `fmt::Debug for ZRuntimePool` impl in the interim.
+
+Fix: dropped the `branch = main` line from `.gitmodules`. The submodule is pinned by the
+recorded commit hash alone; there is no branch to follow. Future `git submodule update
+--init` will land the recorded 1.9.0 commit.
+
+### 8.4 Toolchain and dependency drift is real but bounded
+
+Between the M0 audit snapshot and the M1a verification run, tokio moved from 1.51.0 to
+1.53.1 in Cargo.lock (a normal minor bump in the registry). The `compile_error!` that
+gates tokio's wasm-supported featureset is unchanged at the same line and the same set;
+the patch is unaffected. Recording the observation so future audits know a version-bump
+delta of 0.02 in the tokio patch line was not a functional change.
+
+### 8.5 Patch workflow
+
+For now the `zenoh-runtime` change lives as a patch file in `patches/`. It is not
+applied automatically. To use it during development:
+
+```sh
+git -C upstream/zenoh apply /path/to/patches/0001-zenoh-runtime-wasm-featureset.patch
+# ...work...
+git -C upstream/zenoh checkout -- commons/zenoh-runtime/    # revert when done
+```
+
+Longer-term choices per handoff §86 are: (a) submit the patch upstream and delete it
+from `patches/` when accepted; (b) maintain a small permanent fork of `eclipse-zenoh/zenoh`
+with the patch pre-applied and point the submodule at that fork; (c) use `[patch.crates-io]`
+with a `git` source pointing at a fork branch for the specific crates we've modified. No
+decision needed until M1b's stub crates start depending on modified upstream crates.
+
+### 8.6 What still holds from §5
+
+Steps 2–7 of §5 stand unchanged. What Milestone 1 fixed was step 1 (getrandom, refined
+here) and step 2 (`zenoh-runtime` cfg-split, done). Step 3 (feature-gate `zenoh-shm`
+out on wasm), step 4 (link abstraction — the reason `crates/zenoh-wasm-link` and
+`crates/zenoh-wasm-link-memory` now exist as stubs), and steps 5–7 remain the shape of
+the next milestones.
