@@ -7720,7 +7720,7 @@ pub enum ImportedInstance<'a> {
 /// only or memory-free-aggregate interface can leave the `memory`
 /// field on the outer variant set to `None`; the trampoline never
 /// reaches for `memory` / `realloc` in that case.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct HostCallbackMemory {
     /// Memory handle the trampoline reads args from / writes
     /// results into. In the typical shape, this is the memory the
