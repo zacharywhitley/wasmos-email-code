@@ -2362,12 +2362,32 @@ impl<E: HostEngine> Runtime<E> {
                                         }
                                         let module_dump: alloc::string::String =
                                             mod_rows.into_iter().collect();
+                                        // Dump the entire canon space so
+                                        // canon ordinals named in the
+                                        // per-name origin annotations
+                                        // resolve to concrete
+                                        // `Canon::Lower { func, opts }` /
+                                        // `TaskReturn { result, opts }` /
+                                        // etc. records here.  Bounded by
+                                        // component.canon.len() — small
+                                        // for real components (< 60 on
+                                        // adapter-wasm-cm).
+                                        let mut canon_rows: alloc::vec::Vec<alloc::string::String> =
+                                            alloc::vec::Vec::new();
+                                        for (i, canon) in component.canon.iter().enumerate() {
+                                            canon_rows.push(alloc::format!(
+                                                "\n    #{i} -> {canon:?}"
+                                            ));
+                                        }
+                                        let canon_dump: alloc::string::String =
+                                            canon_rows.into_iter().collect();
                                         return Err(RuntimeError::Unsupported(alloc::format!(
                                             "core-instance #{ci_idx} import #{iidx} \
                                              ({module}::{name}): declared FuncType {expected:?} \
                                              but the bag-of-exports source picked a CoreFunc \
                                              handle whose stored FuncType is {actual:?}. \
-                                             {bag_dump}\nModule imports (target):{module_dump}",
+                                             {bag_dump}\nModule imports (target):{module_dump}\n\
+                                             Canon space:{canon_dump}",
                                             iidx = ext_imports.len(),
                                             module = key.module,
                                             name = key.name,
