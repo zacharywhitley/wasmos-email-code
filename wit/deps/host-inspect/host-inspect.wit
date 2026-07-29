@@ -286,6 +286,47 @@ interface system {
         attributes: list<tuple<string, string>>,
     }
 
+    // ----- component-model selection (ADR-014 Phase-8) -----
+    //
+    // The types below mirror the wasm-cm sibling workspace's
+    // `wasmcm-runtime-api::ProviderInfo` / `ProviderKind` — the
+    // Phase-8 provider-selection layer's descriptor for whichever
+    // `ComponentRuntime` implementation `wasmcm-selector::select`
+    // constructed at boot. Surfaced through the new
+    // `get-component-model-selection` accessor below and mirrored on
+    // the Rust host side as `WitComponentModelSelection` /
+    // `WitCmProviderKind` in `wasmos-inspect`.
+    //
+    // Naming note: the type is called `component-model-selection`
+    // (not `cm-selection`) because operator UX renders the capability
+    // as `component-model:` and the selection lookup reads naturally
+    // as "get component-model selection". The WIT variant name
+    // `cm-provider-kind` retains the ADR-014 `native` / `portable`
+    // taxonomy verbatim.
+
+    /// ADR-014 provider class of a Component-Model selection.
+    /// Mirrors `wasmcm-runtime-api::ProviderKind`.
+    variant cm-provider-kind {
+        native,
+        portable,
+    }
+
+    /// Descriptor of the Component-Model provider that the Phase-8
+    /// selector layer (`wasmcm-selector::select`) constructed for
+    /// this boot. Mirrors `wasmcm-runtime-api::ProviderInfo`.
+    ///
+    /// `core-runtime` is populated for `portable` providers and names
+    /// the underlying Core-Wasm engine (`wasmtime`, `wamr`,
+    /// `browser`, ...); it is `none` for `native` providers.
+    /// `wit-version` is the `(major, minor, patch)` semver of the
+    /// `wit/core-engine.wit` peer the provider was built against.
+    record component-model-selection {
+        name: string,
+        kind: cm-provider-kind,
+        core-runtime: option<string>,
+        wit-version: tuple<u16, u16, u16>,
+    }
+
     /// A snapshot of one graph view — desired, resolved, or running.
     ///
     /// `divergence` is populated on the `running-graph` view (comparing
@@ -344,6 +385,19 @@ interface system {
     /// corresponding resolved node (Phase 9 territory — a truly
     /// divergent running node).
     explain: func(node: node-id) -> option<resolution-explanation>;
+
+    /// The Component-Model provider the Phase-8 selector layer
+    /// (`wasmcm-selector::select`) constructed for this boot, or
+    /// `none` when no `component-model` capability was resolved or
+    /// the boot has not reached the Phase-8 slot yet.
+    ///
+    /// This is the selector view — the descriptor of the
+    /// `ComponentRuntime` implementation that actually executes
+    /// components at runtime — and is deliberately independent of
+    /// the resolver-view `provider` field on the resolved-graph
+    /// nodes. See the Rust dual `Inspect::component_model_selection`
+    /// for the "which view wins at instantiation" contract.
+    get-component-model-selection: func() -> option<component-model-selection>;
 }
 
 world host-inspect {

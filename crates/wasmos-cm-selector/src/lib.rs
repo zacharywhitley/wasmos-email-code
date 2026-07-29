@@ -1,6 +1,7 @@
-//! `wasmos-cm-selector` — the ADR-014 §10 Phase-8 bridge from
-//! wasmos-machine's [`FeatureCreature`]-produced capability snapshot
-//! to `wasmcm-selector`'s provider-selection layer.
+//! `wasmos-cm-selector` — the ADR-014 Phase-8 (WasmOS integration)
+//! bridge from wasmos-machine's [`FeatureCreature`]-produced
+//! capability snapshot to `wasmcm-selector`'s provider-selection
+//! layer.
 //!
 //! # 2026-07-28 promotion — Phase-8 fields moved onto `BootResult`
 //!
@@ -65,13 +66,15 @@
 //! with [`SelectionError::NoProviderForMode`], even if the runtime
 //! *would* have supported native CM.
 //!
-//! ADR-014 §16 "Provider choice remains observable" applies at both
-//! ends of this pipeline: [`ProviderInfo`] on the successful path,
-//! and a [`SelectionError`] variant naming every registered provider
-//! on the failure path.
+//! ADR-014's "Provider selection" invariant (Decision subsection:
+//! "Whichever provider was selected MUST be observable via runtime
+//! introspection") applies at both ends of this pipeline:
+//! [`ProviderInfo`] on the successful path, and a [`SelectionError`]
+//! variant naming every registered provider on the failure path.
 
 #![no_std]
 #![warn(clippy::pedantic)]
+#![warn(missing_docs)]
 #![allow(clippy::module_name_repetitions)]
 // Doc-comment prose deliberately uses brand nouns (WasmOS, WasmCM,
 // FeatureCreature) without backticks — same pattern as sibling
@@ -87,7 +90,6 @@ extern crate std;
 use alloc::format;
 use alloc::string::String;
 
-use wasmos_bootstrap_log::BootstrapLog;
 #[cfg(feature = "compat-shim")]
 use wasmos_capability::ProviderRegistry;
 #[cfg(feature = "compat-shim")]
@@ -111,7 +113,9 @@ pub use wasmcm_selector::{
 /// Map a [`BootstrapCapabilities`] snapshot to a
 /// [`SelectionConfig`].
 ///
-/// The mapping is the ADR-014 §10 default policy:
+/// The mapping is the ADR-014 Phase-8 (WasmOS integration) default
+/// policy — the same mapping `wasmos-init::run_bootstrap` applies
+/// when it invokes the selector with no operator override:
 ///
 /// * `has_native_component_model() == true`  →
 ///   [`SelectionMode::Auto`] (prefer Native, fall back to Portable).
@@ -178,7 +182,7 @@ pub fn select_from_machine(
 
 /// **Deprecated.** Use [`wasmos_init::BootResult`] directly — the
 /// Phase-8 fields (`cm_selection` / `cm_info`) live on it since
-/// 2026-07-28 (ADR-014 §10 follow-up).
+/// 2026-07-28 (ADR-014 Phase-8 promotion follow-up).
 ///
 /// Retained for one release cycle as a compatibility wrapper for
 /// callers of the (also deprecated) [`run_bootstrap_with_cm`]
@@ -188,7 +192,7 @@ pub fn select_from_machine(
 #[cfg(feature = "compat-shim")]
 #[deprecated(
     since = "0.2.0",
-    note = "Use wasmos_init::BootResult; the SelectionResult is on BootResult.cm_selection since ADR-014 §10 Phase-8 follow-up (2026-07-28)."
+    note = "Use wasmos_init::BootResult; the SelectionResult is on BootResult.cm_selection since the ADR-014 Phase-8 promotion (2026-07-28)."
 )]
 #[derive(Debug)]
 pub struct BootstrapWithCm {
@@ -206,7 +210,7 @@ pub struct BootstrapWithCm {
 // ---------------------------------------------------------------------
 
 /// **Deprecated.** Use [`wasmos_init::run_bootstrap`] directly — as of
-/// the 2026-07-28 ADR-014 §10 promotion the Phase-8 fields
+/// the 2026-07-28 ADR-014 Phase-8 promotion the Phase-8 fields
 /// (`cm_selection` / `cm_info`) live on [`wasmos_init::BootResult`],
 /// so a single call returns everything callers used to reach for on
 /// this wrapper.
@@ -214,22 +218,29 @@ pub struct BootstrapWithCm {
 /// Behavior for the deprecation window: delegates to
 /// [`wasmos_init::run_bootstrap`], which unconditionally invokes the
 /// selector with the machine-derived default mode. When `mode` is
-/// `Some(explicit)`, the shim re-runs the selector with the explicit
-/// mode and replaces the fields on the returned wrapper — preserving
-/// the pre-promotion "operator override wins" semantics. This
-/// second-round construction is wasteful (one extra `wasmtime::Engine`
-/// is built and discarded) and is a further reason to migrate to the
-/// promoted API, where a future signature can accept the mode
-/// directly.
+/// `Some(explicit)` or `prefer` is `Some(name)`, the shim re-runs the
+/// selector with the explicit mode / name-pin and replaces the fields
+/// on the returned wrapper — preserving the pre-promotion "operator
+/// override wins" semantics. `mode` picks the strategy (auto vs
+/// pinned class); `prefer` pins a specific provider by
+/// [`ProviderInfo::name`] (per ADR-014 Decision > Provider selection
+/// — "Consumers may pin native, portable, or auto"). When both are
+/// `None`, the default-mode result populated by `run_bootstrap` is
+/// returned unchanged. When either is `Some`, the second-round
+/// construction is wasteful (one extra `wasmtime::Engine` is built
+/// and discarded) and is a further reason to migrate to the promoted
+/// API.
 ///
 /// # Errors
 ///
 /// Propagates [`InitError`] from the underlying bootstrap or from any
-/// mode-override re-selection step.
+/// override re-selection step (including
+/// [`SelectionError::PreferredProviderMissing`] when `prefer` names a
+/// provider not compiled into this build).
 #[cfg(feature = "compat-shim")]
 #[deprecated(
     since = "0.2.0",
-    note = "Use wasmos_init::run_bootstrap; the SelectionResult is on BootResult.cm_selection since ADR-014 §10 Phase-8 follow-up (2026-07-28)."
+    note = "Use wasmos_init::run_bootstrap; the SelectionResult is on BootResult.cm_selection since the ADR-014 Phase-8 promotion (2026-07-28)."
 )]
 #[allow(deprecated)]
 pub fn run_bootstrap_with_cm<S: ProbeSource>(
@@ -238,21 +249,33 @@ pub fn run_bootstrap_with_cm<S: ProbeSource>(
     runtime_label: &str,
     providers: ProviderRegistry,
     mode: Option<SelectionMode>,
+    prefer: Option<&'static str>,
 ) -> Result<BootstrapWithCm, InitError> {
     let mut boot = run_bootstrap(config, probe, runtime_label, providers)?;
 
-    // Operator mode override: re-run the selector so the pre-promotion
-    // "explicit mode wins" semantics survive the deprecation window.
-    // The default-mode result populated by `run_bootstrap` is discarded
-    // in this path (and any wasmtime::Engine it holds is dropped).
-    if let Some(explicit) = mode {
+    // Operator override: re-run the selector so the pre-promotion
+    // "explicit override wins" semantics survive the deprecation
+    // window. `prefer` pins a provider by name; `mode` picks a class.
+    // Either being `Some` triggers a re-run — the default-mode result
+    // populated by `run_bootstrap` is discarded in that path (and
+    // any `wasmtime::Engine` it holds is dropped).
+    if mode.is_some() || prefer.is_some() {
         let needs_cm = boot
             .resolved
             .nodes
             .iter()
             .any(|n| n.capability.as_str() == "component-model");
         if needs_cm {
-            match select(SelectionConfig::new(explicit)) {
+            // Effective mode: explicit override wins; otherwise use
+            // the same machine-derived default `run_bootstrap`
+            // applied on the first pass.
+            let effective_mode = mode
+                .unwrap_or_else(|| select_from_machine_default(&boot.machine).mode);
+            let mut config = SelectionConfig::new(effective_mode);
+            if let Some(name) = prefer {
+                config = config.with_preference(name);
+            }
+            match select(config) {
                 Ok(sel) => {
                     let info = describe_selection(&sel);
                     boot.log.info(
@@ -338,7 +361,8 @@ fn map_selection_error(err: SelectionError) -> InitError {
 // Operator-UX render helper
 // ---------------------------------------------------------------------
 
-/// Render the resolved [`ProviderInfo`] as the ADR-014 §10 text form:
+/// Render the resolved [`ProviderInfo`] as the ADR-014 Phase-8
+/// (WasmOS integration) text form:
 ///
 /// ```text
 /// component-model:
@@ -396,13 +420,6 @@ pub fn render_component_model_selection(info: Option<&ProviderInfo>) -> String {
 pub fn render_boot_with_cm(boot: &BootstrapWithCm) -> String {
     render_component_model_selection(boot.info.as_ref())
 }
-
-// A `BootstrapLog` reference is passed through selection for its
-// side-effects on the log. Silences the "unused import" lint on
-// default-features builds where the selector always yields
-// `NoProviderRegistered` and only the log-side matters.
-#[doc(hidden)]
-pub fn _drop_log(_log: &BootstrapLog) {}
 
 // ---------------------------------------------------------------------
 // Tests

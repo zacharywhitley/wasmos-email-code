@@ -1,7 +1,7 @@
 //! End-to-end integration tests for `run_bootstrap_with_cm`.
 //!
-//! The three test scenarios below map onto the ADR-014 §10 Phase-8
-//! selection matrix documented in `src/lib.rs`:
+//! The three test scenarios below map onto the ADR-014 Phase-8
+//! (WasmOS integration) selection matrix documented in `src/lib.rs`:
 //!
 //! * `wasmtime-native` feature on → `Auto` mode picks Native.
 //! * only `wasmtime-core` feature on → `Auto` mode falls back to
@@ -99,6 +99,7 @@ fn no_cm_requirement_skips_selector_gracefully() {
         "wasmtime-test",
         providers,
         None,
+        None,
     )
     .expect("empty desired_system must reach RUNNING");
     assert_eq!(result.boot.state, InitState::Running);
@@ -134,6 +135,7 @@ fn run_bootstrap_with_cm_selects_wasmtime_native_when_feature_on() {
         "wasmtime-test",
         cm_provider_registry(),
         None, // default mode: Auto (via select_from_machine_default)
+        None, // no name-pin
     )
     .expect("bootstrap with wasmtime-native must succeed");
 
@@ -177,6 +179,7 @@ fn run_bootstrap_with_cm_falls_back_to_wasmtime_core_when_only_core_feature_on()
         "wasmtime-test",
         cm_provider_registry(),
         None,
+        None,
     )
     .expect("bootstrap with wasmtime-core fallback must succeed");
 
@@ -203,6 +206,7 @@ fn run_bootstrap_with_cm_portable_mode_when_machine_lacks_native_cm() {
         "wasmtime-test",
         cm_provider_registry(),
         None,
+        None,
     )
     .expect("Portable selection over wasmtime-core must succeed");
     let info = result.info.expect("info populated");
@@ -220,6 +224,7 @@ fn run_bootstrap_with_cm_errors_when_no_providers_compiled_in() {
         &probe_with_native_cm(),
         "wasmtime-test",
         cm_provider_registry(),
+        None,
         None,
     )
     .expect_err("no providers → selector must fail");
@@ -247,6 +252,7 @@ fn no_providers_but_no_cm_request_still_reaches_running() {
         "wasmtime-test",
         ProviderRegistry::new(),
         None,
+        None,
     )
     .expect("empty request must succeed even with no providers");
     assert_eq!(result.boot.state, InitState::Running);
@@ -257,9 +263,9 @@ fn no_providers_but_no_cm_request_still_reaches_running() {
 
 // When the operator passes `Some(SelectionMode::Native)` explicitly
 // on a build carrying only the Portable provider, the selector must
-// refuse (not silently fall back). This exercises the ADR-014 §9
-// "explicit mode is stricter than auto" invariant end-to-end through
-// wasmos-init.
+// refuse (not silently fall back). This exercises the ADR-014
+// Decision > Provider selection invariant ("explicit mode is
+// stricter than auto") end-to-end through wasmos-init.
 #[cfg(all(feature = "wasmtime-core", not(feature = "wasmtime-native")))]
 #[test]
 fn operator_forced_native_mode_errors_when_only_portable_available() {
@@ -269,6 +275,7 @@ fn operator_forced_native_mode_errors_when_only_portable_available() {
         "wasmtime-test",
         cm_provider_registry(),
         Some(SelectionMode::Native),
+        None,
     )
     .expect_err("Native mode with only Portable available must fail");
     assert_eq!(err.phase, InitState::Instantiating);
@@ -276,13 +283,15 @@ fn operator_forced_native_mode_errors_when_only_portable_available() {
 }
 
 // ---------------------------------------------------------------------
-// 2026-07-28 ADR-014 §10 promotion — equivalence + inspect round-trip
+// 2026-07-28 ADR-014 Phase-8 promotion — equivalence + inspect
+// round-trip
 // ---------------------------------------------------------------------
 
-// The deprecated `run_bootstrap_with_cm(None)` compat shim must return
-// the same state / selection shape as calling `wasmos_init::run_bootstrap`
-// directly. Guards the deprecation window: any drift between the two
-// entry points would trip this test before the shim is removed.
+// The deprecated `run_bootstrap_with_cm(None, None)` compat shim must
+// return the same state / selection shape as calling
+// `wasmos_init::run_bootstrap` directly. Guards the deprecation
+// window: any drift between the two entry points would trip this
+// test before the shim is removed.
 #[cfg(feature = "wasmtime-core")]
 #[test]
 fn run_bootstrap_and_run_bootstrap_with_cm_return_equivalent_state() {
@@ -301,6 +310,7 @@ fn run_bootstrap_and_run_bootstrap_with_cm_return_equivalent_state() {
         &probe_with_native_cm(),
         "wasmtime-test",
         cm_provider_registry(),
+        None,
         None,
     )
     .expect("shim run_bootstrap_with_cm must succeed");
@@ -366,4 +376,55 @@ fn bootresult_cm_selection_survives_inspect_round_trip() {
         rendered.contains(&format!("provider: {}", info.name)),
         "rendered output must name the promoted provider; got: {rendered}"
     );
+}
+
+// ---------------------------------------------------------------------
+// prefer-by-name pin (ADR-014 Decision > Provider selection —
+// "Consumers may pin native, portable, or auto")
+// ---------------------------------------------------------------------
+
+// Passing `prefer = Some("wasmtime-core")` on a build carrying the
+// Portable provider pins the selector to that name — the shim
+// re-runs `select()` with a `SelectionConfig::with_preference` even
+// when `mode` is left `None`. Verifies both branches of the "override
+// wins" path: `prefer.is_some()` alone triggers the re-run.
+#[cfg(feature = "wasmtime-core")]
+#[test]
+fn run_bootstrap_with_cm_pins_provider_by_name_via_prefer() {
+    let result = run_bootstrap_with_cm(
+        config_requesting_cm(),
+        &probe_with_native_cm(),
+        "wasmtime-test",
+        cm_provider_registry(),
+        None,                    // no mode override
+        Some("wasmtime-core"),   // pin by name
+    )
+    .expect("prefer=wasmtime-core must select the Portable provider");
+
+    assert_eq!(result.boot.state, InitState::Running);
+    let info = result.info.expect("info populated");
+    assert_eq!(info.name, "wasmtime-core");
+    assert_eq!(info.kind, ProviderKind::Portable);
+    assert_eq!(info.core_runtime, Some("wasmtime"));
+}
+
+// prefer=<unknown-name> must surface as `PreferredProviderMissing`
+// wrapped in `InitError::ProviderInstantiationFailure` at
+// `InitState::Instantiating` — same failure taxonomy as an
+// unavailable-mode override.
+#[cfg(feature = "wasmtime-core")]
+#[test]
+fn run_bootstrap_with_cm_errors_when_prefer_names_missing_provider() {
+    let err = run_bootstrap_with_cm(
+        config_requesting_cm(),
+        &probe_with_native_cm(),
+        "wasmtime-test",
+        cm_provider_registry(),
+        None,
+        Some("does-not-exist"),
+    )
+    .expect_err("unknown prefer name must fail cleanly");
+    assert_eq!(err.phase, InitState::Instantiating);
+    assert_eq!(err.cause, InitErrorCause::ProviderInstantiationFailure);
+    assert_eq!(err.subsystem.as_deref(), Some("component-model"));
 }

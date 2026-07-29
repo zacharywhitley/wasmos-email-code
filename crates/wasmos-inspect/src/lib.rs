@@ -71,12 +71,14 @@ use wasmos_graph::{
 };
 use wasmos_machine::{MachineGraph, WasmFeature};
 
-// ADR-014 §10 Phase-8 — the resolved Component-Model provider is a
-// first-class introspectable fact. Types come from the sibling
-// wasm-cm workspace via `wasmcm-runtime-api`; we re-export both here
-// so operator UX code can consume the mirror + descriptor from one
-// crate.
-pub use wasmcm_runtime_api::{ProviderInfo as CmProviderInfo, ProviderKind as CmProviderKind};
+// ADR-014 Phase-8 (WasmOS integration) — the resolved Component-Model
+// provider is a first-class introspectable fact. The upstream
+// `ProviderInfo` / `ProviderKind` from `wasmcm-runtime-api` are
+// consumed privately here; operator UX code sees the crate's own
+// `Wit*` mirror types (`WitComponentModelSelection`,
+// `WitCmProviderKind`), keeping the wasm-cm workspace out of this
+// crate's public surface.
+use wasmcm_runtime_api::{ProviderInfo as CmProviderInfo, ProviderKind as CmProviderKind};
 
 // =====================================================================
 // WIT-shape mirror types
@@ -395,12 +397,13 @@ impl WitNodeState {
 }
 
 // ---------------------------------------------------------------------
-// WitComponentModelSelection — ADR-014 §10 Phase-8 introspectable
-// mirror of the wasmcm-selector `ProviderInfo` a wasmos boot resolved.
+// WitComponentModelSelection — ADR-014 Phase-8 introspectable mirror
+// of the wasmcm-selector `ProviderInfo` a wasmos boot resolved.
 // ---------------------------------------------------------------------
 
-/// Mirror of the ADR-014 §10 `ProviderInfo` for the resolved
-/// Component-Model provider.
+/// Mirror of the ADR-014 `ProviderInfo` for the resolved
+/// Component-Model provider (Phase-8 `WasmOS` integration). WIT
+/// counterpart: `host:inspect/system.component-model-selection`.
 ///
 /// One instance per running wasmos, populated when the Phase-8
 /// [`wasmos-cm-selector`](../../wasmos_cm_selector/index.html) hook
@@ -408,14 +411,33 @@ impl WitNodeState {
 /// provider was picked (either the operator did not request
 /// `component-model` or the boot has not reached Phase-8 yet).
 ///
+/// # Selector view vs. resolver view — which one wins at instantiation
+///
 /// Held on [`Inspect`] alongside — not inside — the graph views:
 /// the resolved graph carries a `Provider` node representing the
 /// *registry* view (which `wasmos-cm-provider` populated back in
-/// Phase 4), whereas this record carries the *selector* view (what
-/// `wasmcm-selector::select` returned at Phase 8). The two are
-/// deliberately independent — the ADR-014 §16 "provider choice
-/// remains observable" invariant applies to the selector output,
-/// which is separate from the resolver's rank-pass output.
+/// Phase 4 with names like `wasmcm-runtime-guest` or
+/// `native-cm-<engine>`), whereas this record carries the *selector*
+/// view (what `wasmcm-selector::select` returned at Phase 8 with
+/// names like `wasmtime-native` / `wasmtime-core`). The two use
+/// different naming vocabularies and are deliberately independent —
+/// the ADR-014 "Provider selection" invariant ("Whichever provider
+/// was selected MUST be observable via runtime introspection")
+/// applies to the selector output, which is separate from the
+/// resolver's rank-pass output.
+///
+/// **The selector view is the one that actually runs.**
+/// `SelectionResult` wraps a live `ComponentRuntime` implementation
+/// (e.g. `WasmtimeNativeComponentRuntime`, holding an owned
+/// `wasmtime::Engine`); the resolved-graph `Provider` node is
+/// metadata (id, provenance, trust, configuration) with no runtime
+/// behind it. `wasmos-init::run_bootstrap` invokes the selector
+/// after the resolver purely on the presence of a `component-model`
+/// capability in the resolved graph — the specific provider id the
+/// resolver bound does not steer the selector. Downstream (handoff,
+/// operator UX) reads instantiation-relevant behavior from this
+/// selector view; the resolver view is a plan/dossier for policy
+/// and audit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WitComponentModelSelection {
     /// Stable identifier for the selected provider (e.g.
@@ -434,8 +456,10 @@ pub struct WitComponentModelSelection {
     pub wit_version: (u16, u16, u16),
 }
 
-/// Mirror of [`CmProviderKind`] (a WIT variant equivalent for the
-/// two classes ADR-014 §Provider taxonomy defines).
+/// Mirror of `wasmcm-runtime-api::ProviderKind` (a WIT variant
+/// equivalent for the two classes ADR-014's "Provider taxonomy"
+/// subsection defines). WIT counterpart:
+/// `host:inspect/system.cm-provider-kind`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WitCmProviderKind {
     /// Delegates to a runtime's native Component Model
@@ -457,7 +481,7 @@ impl From<CmProviderKind> for WitCmProviderKind {
 
 impl WitCmProviderKind {
     /// Operator-facing kebab-case rendering — matches the ADR-014
-    /// §10 render form used by `wasmos-cm-selector`'s standalone
+    /// Phase-8 render form used by `wasmos-cm-selector`'s standalone
     /// helper and by [`render::render_component_model_selection`].
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -468,8 +492,8 @@ impl WitCmProviderKind {
     }
 }
 
-impl From<CmProviderInfo> for WitComponentModelSelection {
-    fn from(info: CmProviderInfo) -> Self {
+impl From<&CmProviderInfo> for WitComponentModelSelection {
+    fn from(info: &CmProviderInfo) -> Self {
         Self {
             name: info.name.to_string(),
             kind: info.kind.into(),
@@ -891,10 +915,10 @@ pub struct WitSystemGraph {
 pub struct Inspect<'a> {
     graphs: &'a GraphSet,
     registry: &'a ProviderRegistry,
-    // ADR-014 §10 Phase-8 — populated when the Phase-8 hook
-    // (`wasmos-cm-selector`) picks a Component-Model provider.
-    // `None` means "no CM provider selected yet" — operator UX
-    // renders "component-model: (unbound)" in that case.
+    // ADR-014 Phase-8 (WasmOS integration) — populated when the
+    // Phase-8 hook (`wasmos-cm-selector`) picks a Component-Model
+    // provider. `None` means "no CM provider selected yet" —
+    // operator UX renders "component-model: (unbound)" in that case.
     cm_selection: Option<CmProviderInfo>,
 }
 
@@ -909,7 +933,7 @@ impl<'a> Inspect<'a> {
         }
     }
 
-    /// Attach the ADR-014 §10 resolved Component-Model provider
+    /// Attach the ADR-014 Phase-8 resolved Component-Model provider
     /// (from [`wasmos-cm-selector`](../../wasmos_cm_selector/index.html)'s
     /// Phase-8 hook) to this [`Inspect`].
     ///
@@ -1094,15 +1118,15 @@ impl<'a> Inspect<'a> {
             .map(WitResolutionExplanation::from)
     }
 
-    /// ADR-014 §10 introspection getter: return the mirror of the
+    /// ADR-014 Phase-8 introspection getter: return the mirror of the
     /// Component-Model provider `wasmcm-selector::select` returned
     /// at Phase 8, or `None` if no CM provider was selected.
     ///
-    /// The mirror is regenerated on every call — [`CmProviderInfo`]
+    /// The mirror is regenerated on every call — `CmProviderInfo`
     /// is `Copy` and the transform is cheap.
     #[must_use]
     pub fn component_model_selection(&self) -> Option<WitComponentModelSelection> {
-        self.cm_selection.map(Into::into)
+        self.cm_selection.as_ref().map(Into::into)
     }
 }
 
@@ -1179,6 +1203,8 @@ const _: fn() = || {
     let _: fn(&SystemEdge) -> WitGraphEdge = |e| e.into();
     let _: fn(SystemNodeKind) -> WitGraphNodeKind = Into::into;
     let _: fn(SystemEdgeKind) -> WitGraphEdgeKind = Into::into;
+    let _: fn(&CmProviderInfo) -> WitComponentModelSelection = |i| i.into();
+    let _: fn(CmProviderKind) -> WitCmProviderKind = Into::into;
 };
 
 // Silence "used only by tests" hints on the small helpers the tests
@@ -1352,8 +1378,8 @@ pub mod render {
         )
     }
 
-    /// Render the ADR-014 §10 Component-Model selection block, matching
-    /// the text form documented in
+    /// Render the ADR-014 Phase-8 Component-Model selection block,
+    /// matching the text form documented in
     /// [`wasmos-cm-selector`](../../wasmos_cm_selector/index.html):
     ///
     /// ```text
@@ -1897,7 +1923,8 @@ mod tests {
     }
 
     // -------------------------------------------------------------
-    // ADR-014 §10 Phase-8: Component-Model selection introspection
+    // ADR-014 Phase-8 (WasmOS integration): Component-Model
+    // selection introspection
     // -------------------------------------------------------------
 
     fn cm_info_native() -> CmProviderInfo {
@@ -1963,7 +1990,7 @@ mod tests {
 
     #[test]
     fn render_component_model_selection_native_shape() {
-        let sel: WitComponentModelSelection = cm_info_native().into();
+        let sel: WitComponentModelSelection = (&cm_info_native()).into();
         let out = render::render_component_model_selection(Some(&sel));
         assert!(out.starts_with("component-model:\n"));
         assert!(out.contains("provider: wasmtime-native"));
@@ -1975,7 +2002,7 @@ mod tests {
 
     #[test]
     fn render_component_model_selection_portable_shape() {
-        let sel: WitComponentModelSelection = cm_info_portable().into();
+        let sel: WitComponentModelSelection = (&cm_info_portable()).into();
         let out = render::render_component_model_selection(Some(&sel));
         assert!(out.contains("provider: wasmtime-core"));
         assert!(out.contains("core-runtime: wasmtime"));
