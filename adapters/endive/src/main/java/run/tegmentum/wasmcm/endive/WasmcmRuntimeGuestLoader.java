@@ -1058,6 +1058,8 @@ public final class WasmcmRuntimeGuestLoader {
         h.put("host-memory-write", this::witHostMemoryWrite);
         h.put("host-module-imports-count", this::witHostModuleImportsCount);
         h.put("host-module-import-at", this::witHostModuleImportAt);
+        h.put("host-func-type-size", this::witHostFuncTypeSize);
+        h.put("host-func-type-of", this::witHostFuncTypeOf);
         return h;
     }
 
@@ -1524,6 +1526,75 @@ public final class WasmcmRuntimeGuestLoader {
         memory.writeI32(retPtr, p);
         memory.writeI32(retPtr + 4, bytes.length);
         return new long[0];
+    }
+
+    // host-func-type-size: func(fh: func-handle) -> u32
+    // wire: (i64 fh) -> i32.  Returns 0 on missing / stale handle
+    // (matches the raw-extern lane's `host_func_type_size == 0`
+    // sentinel documented in `wit/wasmos-host/transport.wit`).
+    private long[] witHostFuncTypeSize(Instance inst, long... args) {
+        long fhRaw = args[0];
+        FuncHandle fh = funcsByRaw.get(fhRaw);
+        if (fh == null) {
+            return new long[] { 0L };
+        }
+        FuncType ft = adapter.funcTypeOf(fh);
+        // Layout: `u32 params_len | u32 results_len | u8[params_len] | u8[results_len]`
+        int size = 8 + ft.params().size() + ft.results().size();
+        return new long[] { (long) size };
+    }
+
+    // host-func-type-of: func(fh: func-handle) -> list<u8>
+    // wire: (i64 fh, i32 ret_ptr); ret area 8B (ptr, len).  Empty on
+    // missing / stale handle.
+    private long[] witHostFuncTypeOf(Instance inst, long... args) {
+        long fhRaw = args[0];
+        int retPtr = (int) args[1];
+        FuncHandle fh = funcsByRaw.get(fhRaw);
+        if (fh == null) {
+            memory.writeI32(retPtr, 0);
+            memory.writeI32(retPtr + 4, 0);
+            return new long[0];
+        }
+        FuncType ft = adapter.funcTypeOf(fh);
+        byte[] bytes = encodeFuncType(ft);
+        int p = guestAlloc(bytes.length, 1);
+        if (p == 0) {
+            memory.writeI32(retPtr, 0);
+            memory.writeI32(retPtr + 4, 0);
+            return new long[0];
+        }
+        memory.write(p, bytes);
+        memory.writeI32(retPtr, p);
+        memory.writeI32(retPtr + 4, bytes.length);
+        return new long[0];
+    }
+
+    // Encode a FuncType per the layout the raw-extern lane's
+    // `host_func_type_of` writes and the guest-side `decodeFuncType`
+    // reads: `u32 params_len | u32 results_len | u8[params_len] |
+    // u8[results_len]`.  Tag bytes are the HOST_VT_* constants.
+    private static byte[] encodeFuncType(FuncType ft) {
+        int paramsLen = ft.params().size();
+        int resultsLen = ft.results().size();
+        byte[] out = new byte[8 + paramsLen + resultsLen];
+        // params_len LE.
+        out[0] = (byte) (paramsLen & 0xFF);
+        out[1] = (byte) ((paramsLen >>> 8) & 0xFF);
+        out[2] = (byte) ((paramsLen >>> 16) & 0xFF);
+        out[3] = (byte) ((paramsLen >>> 24) & 0xFF);
+        // results_len LE.
+        out[4] = (byte) (resultsLen & 0xFF);
+        out[5] = (byte) ((resultsLen >>> 8) & 0xFF);
+        out[6] = (byte) ((resultsLen >>> 16) & 0xFF);
+        out[7] = (byte) ((resultsLen >>> 24) & 0xFF);
+        for (int i = 0; i < paramsLen; i++) {
+            out[8 + i] = (byte) valTypeTag(ft.params().get(i));
+        }
+        for (int i = 0; i < resultsLen; i++) {
+            out[8 + paramsLen + i] = (byte) valTypeTag(ft.results().get(i));
+        }
+        return out;
     }
 
     // ----- Embedder-callbacks handler ------------------------------------
