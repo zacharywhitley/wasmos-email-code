@@ -1,0 +1,74 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Native adapter that presents upstream Zenoh's `LinkUnicastTrait` impls
+# through our portable `zenoh_wasm_link::Link` trait. Milestone 2c.
+# See docs/milestone-2c-native-link-adapter.md for the decision record.
+#
+# This crate exists only on native. Upstream `zenoh-link-commons` pulls
+# `socket2`, tokio's `net` feature, and `tokio-util` unconditionally
+# (audit sec 9.4), none of which compile on wasm. On wasm targets this
+# crate produces an empty (doc-only) lib.
+#
+# WHY features not target-cfg deps: the natural spelling would be
+#   [target.'cfg(not(target_family = "wasm"))'.dependencies]
+#   zenoh-link-commons = { path = "..." }
+# but cargo 1.97.1 fails to resolve `{ workspace = true }` inheritance
+# inside a path dep placed under a `[target.'cfg(...)'.dependencies]`
+# block when the current package is a standalone workspace root. The
+# error is `workspace.package.version was not defined`, misdirected to
+# our workspace instead of upstream's. See design doc sec 6 (open
+# questions) for the minimal repro. Feature-gated optional deps under a
+# plain `[dependencies]` block are the workaround: they resolve
+# correctly and give downstreams a clean opt-out on wasm via
+# `--no-default-features --features send`.
+#
+# NOTE: standalone workspace. Milestone 2c cannot modify the outer
+# workspace root Cargo.toml; the parent session will fold this crate into
+# `[workspace.members]` after landing.
+
+[workspace]
+
+[package]
+name = "zenoh-native-link-adapter"
+version = "0.0.0"
+description = "Bridge upstream Zenoh LinkUnicastTrait impls to the portable zenoh-wasm-link Link trait"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+path = "src/lib.rs"
+
+[features]
+# `send` — forwarded to zenoh-wasm-link; selects Send-flavored async_trait
+# futures. Upstream's LinkUnicastTrait is unconditionally Send + Sync, so
+# `native` implies `send` at the semantic layer even though cargo cannot
+# express that directly.
+#
+# `native` — enables the upstream deps. Default on, because that is the
+# only useful shape for this crate. Wasm consumers must opt out with
+# `--no-default-features --features send`.
+default = ["send", "native"]
+send = ["zenoh-wasm-link/send"]
+native = ["dep:async-trait", "dep:zenoh-link-commons", "dep:zenoh-protocol", "dep:zenoh-result"]
+
+[dependencies]
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+
+# Native upstream deps. All optional and pulled in by the `native` feature.
+# Path deps to the upstream/zenoh submodule; `optional` avoids the cargo
+# workspace-inheritance bug documented at the top of this file.
+async-trait = { version = "0.1", optional = true }
+zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
+zenoh-protocol = { path = "../../upstream/zenoh/commons/zenoh-protocol", optional = true }
+zenoh-result = { path = "../../upstream/zenoh/commons/zenoh-result", optional = true }
+
+# Tokio for #[tokio::test]. Native-only via target-cfg is safe for
+# dev-dependencies — that gate doesn't hit the workspace-inheritance path
+# (tokio has no `{ workspace = true }` fields in its manifest).
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync"] }

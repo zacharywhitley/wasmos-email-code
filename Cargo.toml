@@ -28,6 +28,14 @@ members = [
   "crates/zenoh-wasm-link-memory",
   "crates/zenoh-wasm-test",
 ]
+# `crates/zenoh-native-link-adapter` is intentionally NOT a member of
+# this workspace. Its native `[dependencies]` on upstream
+# `zenoh-link-commons` (a path dep whose Cargo.toml uses `.workspace =
+# true` fields) hits a Cargo 1.97.1 bug when resolved from a different
+# workspace root — see the adapter's Cargo.toml header and
+# docs/milestone-2c-native-link-adapter.md sec 6. Check it standalone via
+# `cargo check --manifest-path crates/zenoh-native-link-adapter/Cargo.toml`.
+exclude = ["crates/zenoh-native-link-adapter"]
 
 [workspace.package]
 # Match upstream Zenoh 1.9.0's declared MSRV so that once we start
