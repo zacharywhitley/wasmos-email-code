@@ -2368,12 +2368,33 @@ public final class WasmcmRuntimeGuestLoader {
                     binding = ExternBinding.memory(mh);
                     break;
                 }
-                case HOST_EBK_TABLE:
+                case HOST_EBK_TABLE: {
+                    TableHandle th = tablesByRaw.get(handleRaw);
+                    if (th == null) {
+                        throw new IllegalStateException(
+                                "imports frame references unknown table handle "
+                                        + Long.toUnsignedString(handleRaw)
+                                        + " for (" + moduleStr + ", " + nameStr + ")");
+                    }
+                    binding = ExternBinding.table(th);
+                    break;
+                }
                 case HOST_EBK_GLOBAL:
+                    // Globals are the last extern kind on this decoder;
+                    // no in-tree loader produces `globalsByRaw` yet
+                    // because `witHostInstanceExportGlobal` isn't
+                    // wired. Surface a specific diagnostic until a
+                    // guest actually requests a global binding on this
+                    // adapter — that will trigger the paired
+                    // export-global wiring alongside a `globalsByRaw`
+                    // table populated identically to `tablesByRaw`
+                    // above.
                     throw new IllegalStateException(
-                            "imports frame requests binding kind " + kind
-                                    + " for (" + moduleStr + ", " + nameStr
-                                    + ") — table/global bindings not yet wired on this loader");
+                            "imports frame requests global binding kind for ("
+                                    + moduleStr + ", " + nameStr
+                                    + ") — global bindings not yet wired on this loader "
+                                    + "(pair with a `witHostInstanceExportGlobal` handler and "
+                                    + "a `globalsByRaw` cache mirroring `tablesByRaw`)");
                 default:
                     throw new IllegalStateException(
                             "imports frame carries unknown binding kind " + kind);
