@@ -2291,6 +2291,55 @@ impl<E: HostEngine> Runtime<E> {
                                 ))
                             })?;
                             let binding = extern_binding_from_source(src, &key.name, ext_ty, key)?;
+                            // Bag-of-exports validation + diagnostic
+                            // dump: verify the picked CoreFunc handle's
+                            // stored FuncType matches the module's
+                            // declared import type BEFORE shipping to
+                            // the engine.  On mismatch, dump the whole
+                            // `inline.funcs` map so the operator can
+                            // read off which name in the bag holds the
+                            // shape the import expected (identifies
+                            // off-by-one / permutation between the
+                            // component's IR encoding and the target
+                            // module's import wire).
+                            if let ExternBinding::CoreFunc(fh) = &binding {
+                                if let wasmcm_host_api::ExternalType::Func(expected) = ext_ty {
+                                    let actual = self.engine.func_type_of(*fh);
+                                    if &actual != expected {
+                                        let bag_dump = match src {
+                                            RuntimeCoreInstance::Inline(inline) => {
+                                                let mut rows: alloc::vec::Vec<alloc::string::String> =
+                                                    alloc::vec::Vec::new();
+                                                for (nm, h) in &inline.funcs {
+                                                    let ft = self.engine.func_type_of(*h);
+                                                    rows.push(alloc::format!(
+                                                        "\n    '{}' -> {ft:?}", nm
+                                                    ));
+                                                }
+                                                rows.sort();
+                                                let joined: alloc::string::String =
+                                                    rows.into_iter().collect();
+                                                alloc::format!("Inline funcs bag:{joined}")
+                                            }
+                                            RuntimeCoreInstance::Engine(_) => {
+                                                alloc::string::String::from(
+                                                    "source is Engine — bag dump not applicable"
+                                                )
+                                            }
+                                        };
+                                        return Err(RuntimeError::Unsupported(alloc::format!(
+                                            "core-instance #{ci_idx} import #{iidx} \
+                                             ({module}::{name}): declared FuncType {expected:?} \
+                                             but the bag-of-exports source picked a CoreFunc \
+                                             handle whose stored FuncType is {actual:?}. \
+                                             {bag_dump}",
+                                            iidx = ext_imports.len(),
+                                            module = key.module,
+                                            name = key.name,
+                                        )));
+                                    }
+                                }
+                            }
                             ext_imports.push(ExternImport {
                                 key: key.clone(),
                                 binding,
@@ -2326,6 +2375,26 @@ impl<E: HostEngine> Runtime<E> {
                                     imports,
                                     &resources,
                                 )?;
+                                // Diagnostic: detect silent overwrite —
+                                // two InlineExports items with the same
+                                // name resolving to CoreFuncs of
+                                // different types.  "Two canon ops
+                                // share the same export name" bug shape.
+                                if let Some(prev) = inline.funcs.get(name) {
+                                    let prev_ty = self.engine.func_type_of(*prev);
+                                    let new_ty = self.engine.func_type_of(handle);
+                                    if prev_ty != new_ty {
+                                        return Err(RuntimeError::Unsupported(alloc::format!(
+                                            "core-instance #{ci_idx} inline export '{name}' \
+                                             (SortIdx::CoreFunc({cfx:?})) would OVERWRITE a \
+                                             previously-stored handle for the same name — \
+                                             previously {prev_ty:?}, would become {new_ty:?}. \
+                                             Two InlineExports items share the same name; the \
+                                             component IR carries conflicting bag-of-exports \
+                                             items."
+                                        )));
+                                    }
+                                }
                                 inline.funcs.insert(name.into(), handle);
                             }
                             SortIdx::CoreMem(cmx) => {
