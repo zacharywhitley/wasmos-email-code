@@ -495,9 +495,13 @@ public final class WasmcmEndiveAdapter implements HostEngine {
         // hands in a handle whose stored FuncType disagrees with the
         // module's declared import — the guest would otherwise trap
         // deep inside Endive with a much less actionable message.
-        if (!slot.type.equals(toWasmcm(endiveType))) {
+        FuncType declared = toWasmcm(endiveType);
+        if (!slot.type.equals(declared)) {
             throw new Error.Thrown(Error.unlinkable(
-                    "core func binding type mismatch for " + imp.module() + "." + imp.name()));
+                    "core func binding type mismatch for "
+                            + imp.module() + "." + imp.name()
+                            + ": module declares " + declared
+                            + ", handle carries " + slot.type));
         }
         ExportFunction stored = slot.fn;
         WasmFunctionHandle handle = (Instance instance, long... args) -> stored.apply(args);
