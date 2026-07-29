@@ -480,3 +480,104 @@ here) and step 2 (`zenoh-runtime` cfg-split, done). Step 3 (feature-gate `zenoh-
 out on wasm), step 4 (link abstraction — the reason `crates/zenoh-wasm-link` and
 `crates/zenoh-wasm-link-memory` now exist as stubs), and steps 5–7 remain the shape of
 the next milestones.
+
+---
+
+## 9. Milestone 1c postscript
+
+After M1a (§8.1) landed, three parallel workstreams — mechanical, architectural, and
+capability-mapping — extended the wasm work into the next layer of crates.
+
+### 9.1 What landed
+
+- **Patches `0002` through `0006`** — five more narrow, upstreamable target-cfg-splits
+  applying M1a's Cargo.toml pattern to `zenoh-util`, `zenoh-link-commons`, `zenoh-task`,
+  `zenoh-transport`, and `zenoh-ext`. All apply independently on top of 0001; the full
+  six-patch chain applies clean to pristine 1.9.0. `git apply --check patches/000*.patch`
+  exits 0.
+- **`patches/0002-zenoh-util-wasm.patch` is more than a featureset split.** In addition
+  to moving tokio's `["net", "time"]` behind `cfg(not(target_family = "wasm"))`, it moves
+  `home`, `libloading`, and `shellexpand` there too and cfg-gates every wasm-facing
+  source path in `zenoh-util` (module-level `pub mod timer` excluded on wasm; import
+  gates on `libloading::Library`, `tokio::net::{TcpSocket, UdpSocket}`, `shellexpand`;
+  wasm-shim arms on `zenoh_home`, `LibLoader`, `LibSearchSpec::into_path`, and every
+  interface-discovery fn in `net/mod.rs`). The decision record is at
+  `docs/milestone-1c-zenoh-util-restructuring.md`. Design choice: option (a) module +
+  item cfg-gating over crate-split or feature-gate, because it preserves every
+  consumer's imports unchanged and matches the M1a shape.
+- **`docs/wasi-capability-map.md`** — systematic map from audit §3 buckets (A–M) to
+  WASI Preview 2 interfaces, nascent proposals, and gaps. Ground-truthed against
+  `WebAssembly/WASI/docs/Proposals.md`, wasmtime, and tokio's own `compile_error!`.
+  Recommends three tiers (direct WASI use / wrap-with-WIT-defaulted-to-WASI /
+  bespoke-WIT-only) and calls out where the audit currently under-differentiates
+  `wasip2` from `unknown-unknown`.
+
+### 9.2 The 0002 ↔ 0007 lesson
+
+M1c-mech and M1c-arch initially produced two separate patches for `zenoh-util` —
+M1c-mech's `0002` owned the tokio dep line, M1c-arch's `0007` owned the src changes and
+the other native-only deps. That factoring turned out to be fragile: both needed to
+touch the same `Cargo.toml` `[dependencies]` block, applying either shifted line numbers
+so the other's context stopped matching, and M1c-arch's src gates had been tested
+against a config where `home`/`libloading`/`shellexpand` were still resolvable on wasm
+(so gaps in the top-level `use` statements were masked). A separate follow-up pass
+merged the two into a single `patches/0002-zenoh-util-wasm.patch`; the merged patch
+also has to exclude the whole `timer` module on wasm because tokio's wasm featureset is
+`["time"]` only and `timer.rs` uses `sync::Mutex` / `task::spawn` / `select!` /
+`runtime::Handle`.
+
+**Lesson for future patches**: one patch per crate per concern. Splitting "featureset"
+from "arch" for the same crate creates a coordination problem that only surfaces at
+integration time.
+
+### 9.3 The `wasip2 ≠ unknown-unknown` framing
+
+The WASI capability map (`docs/wasi-capability-map.md` §5) reframes several of §5's
+future steps. In short: `wasip2` gives Zenoh a real capability set (clocks, random,
+sockets, filesystem, http, streams). Some of what the audit calls "blockers" — Bucket
+G (clocks), Bucket H (randomness) — are already supplied by WASI transparently on
+`wasip2`, and only need our attention on `unknown-unknown`. Step 4 (link abstraction)
+gets a free wasip2 impl via `wasi:sockets/tcp` + `wasi:sockets/udp`. Step 6 (Clock /
+Random traits) may not need to exist on wasip2 at all.
+
+The map does not require us to revise the existing patches: `cfg(target_family =
+"wasm")` remains the correct scope for what patches 0001–0006 do, because tokio's
+`compile_error!` at `tokio/src/lib.rs:479` is target-family-wide. But future work
+should consider `cfg(all(target_family = "wasm", not(target_os = "wasi")))` as a valid
+third axis whenever WASI supplies the capability being gated.
+
+### 9.4 Empirical result on §5 step 7
+
+With the full six-patch chain (0001–0006) applied against pristine 1.9.0,
+`cargo check -p zenoh --no-default-features --target wasm32-wasip2` still fails, at
+**`socket2 0.5.10`**. socket2 is an unconditional dep in both:
+
+- `zenoh/Cargo.toml:106` — `socket2 = { workspace = true }` at the top level.
+- `io/zenoh-link-commons/Cargo.toml:61` — same.
+
+Neither is gated behind a `transport_*` feature; both are pulled in regardless of
+`--no-default-features`. That means socket2 is the next narrow patch. There will
+almost certainly be more crates in this shape (`mio`, `libc`, `pnet_datalink`, and any
+other native-only workspace dep unconditionally referenced from an always-pulled path)
+before step 7 is achievable.
+
+Full raw error at `audit/70-wasip2-zenoh-full-chain-v2.txt`.
+
+### 9.5 Toolchain drift observation
+
+Two of the M1c agents' worktrees initialized the `upstream/zenoh` submodule at `main`'s
+tip (`09ba4058ab`) instead of the recorded 1.9.0 pointer (`81c6c933b`), even though
+§8.3 already fixed `.gitmodules`. The `branch = main` line in `.gitmodules` is gone,
+but git-worktree-created checkouts still landed on `main`. This is a distinct hazard
+that is worth understanding before running more worktree-isolated subagents against
+upstream; the agents worked around it manually with `git reset` but it cost time. Root
+cause not yet fully investigated.
+
+### 9.6 What still holds from §5
+
+Steps 4, 5, 6, 7 of §5 remain open, with step 5 partially satisfied by patch 0002
+(zenoh-util is now wasm-portable for client-mode paths). Step 3 (`zenoh-shm`) remains a
+non-issue for the critical path — `shared-memory` is not in the default features of the
+top-level `zenoh` crate. The next narrow patch is socket2, whose shape is likely
+similar to M1a: target-cfg the dep line, cfg-gate any always-compiled call sites, add
+wasm stubs where necessary.
