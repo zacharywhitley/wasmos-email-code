@@ -5,6 +5,12 @@ export { createComponentRuntime } from "./component_runtime.mjs";
 export { createCoreEngine } from "./core_engine.mjs";
 export { createTransport } from "./transport.mjs";
 export {
+    createHostProvider,
+    createProviderRegistry,
+    normalizeMemoryContext,
+    STRING_ENCODINGS,
+} from "./host_providers.mjs";
+export {
     encodeFrame as encodeDispatchFrame,
     decodeFrame as decodeDispatchFrame,
     frameLayout as dispatchFrameLayout,
