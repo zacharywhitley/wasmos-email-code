@@ -1,0 +1,142 @@
+diff --git a/commons/zenoh-runtime/Cargo.toml b/commons/zenoh-runtime/Cargo.toml
+index a053dc22f..514d982aa 100644
+--- a/commons/zenoh-runtime/Cargo.toml
++++ b/commons/zenoh-runtime/Cargo.toml
+@@ -19,6 +19,13 @@ tracing-instrument = []
+ lazy_static = { workspace = true }
+ ron = { workspace = true }
+ serde = { workspace = true }
++tracing = { workspace = true }
++zenoh-macros = { workspace = true }
++zenoh-result = { workspace = true, features = ["std"] }
++
++# Native targets get the full tokio featureset Zenoh relies on for
++# multi-threaded task pools, filesystem I/O, and OS sockets.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ tokio = { workspace = true, features = [
+   "fs",
+   "io-util",
+@@ -28,9 +35,19 @@ tokio = { workspace = true, features = [
+   "sync",
+   "time",
+ ] }
+-tracing = { workspace = true }
+-zenoh-macros = { workspace = true }
+-zenoh-result = { workspace = true, features = ["std"] }
++
++# Wasm targets restrict tokio to the featureset it explicitly supports
++# on wasm: `sync, macros, io-util, rt, time`. See tokio/src/lib.rs which
++# errors at compile time on any other feature under
++# `cfg(target_family = "wasm")`.
++[target.'cfg(target_family = "wasm")'.dependencies]
++tokio = { workspace = true, features = [
++  "io-util",
++  "macros",
++  "rt",
++  "sync",
++  "time",
++] }
+ 
+ [package.metadata.cargo-machete]
+ ignored = ["ron"]
+diff --git a/commons/zenoh-runtime/src/lib.rs b/commons/zenoh-runtime/src/lib.rs
+index 3a3ac5910..a83e795dc 100644
+--- a/commons/zenoh-runtime/src/lib.rs
++++ b/commons/zenoh-runtime/src/lib.rs
+@@ -24,19 +24,17 @@ use std::{
+     env,
+     future::Future,
+     ops::Deref,
+-    sync::{
+-        atomic::{AtomicUsize, Ordering},
+-        OnceLock,
+-    },
++    sync::{atomic::AtomicUsize, OnceLock},
+     time::Duration,
+ };
++#[cfg(not(target_family = "wasm"))]
++use std::sync::atomic::Ordering;
+ 
+ use lazy_static::lazy_static;
+ use serde::Deserialize;
+-use tokio::{
+-    runtime::{Handle, Runtime, RuntimeFlavor},
+-    task::JoinHandle,
+-};
++use tokio::{runtime::Handle, runtime::Runtime, task::JoinHandle};
++#[cfg(not(target_family = "wasm"))]
++use tokio::runtime::RuntimeFlavor;
+ use zenoh_macros::{GenericRuntimeParam, RegisterParam};
+ use zenoh_result::ZResult as Result;
+ 
+@@ -65,6 +63,7 @@ impl Default for RuntimeParam {
+ }
+ 
+ impl RuntimeParam {
++    #[cfg(not(target_family = "wasm"))]
+     pub fn build(&self, zrt: ZRuntime) -> Result<Runtime> {
+         let rt = tokio::runtime::Builder::new_multi_thread()
+             .worker_threads(self.worker_threads)
+@@ -81,6 +80,19 @@ impl RuntimeParam {
+             .build()?;
+         Ok(rt)
+     }
++
++    // On wasm targets tokio only exposes the current-thread scheduler and the OS
++    // I/O driver (net/fs) is unavailable. Fall back to a single-threaded runtime
++    // with only the time driver enabled; `worker_threads` and
++    // `max_blocking_threads` are meaningless in this configuration but are kept
++    // in the shared `RuntimeParam` shape for API compatibility.
++    #[cfg(target_family = "wasm")]
++    pub fn build(&self, _zrt: ZRuntime) -> Result<Runtime> {
++        let rt = tokio::runtime::Builder::new_current_thread()
++            .enable_time()
++            .build()?;
++        Ok(rt)
++    }
+ }
+ 
+ /// [`ZRuntime`], the access point of manipulate runtimes within zenoh.
+@@ -139,6 +151,7 @@ impl ZRuntime {
+         self.deref().spawn(future)
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     pub fn block_in_place<F, R>(&self, f: F) -> R
+     where
+         F: Future<Output = R>,
+@@ -161,6 +174,22 @@ impl ZRuntime {
+ 
+         tokio::task::block_in_place(move || self.block_on(f))
+     }
++
++    // On wasm, tokio doesn't expose `block_in_place` (it lives behind
++    // `rt-multi-thread` because there is no worker-thread pool to yield the
++    // current worker back to). The wasm build uses a current-thread runtime
++    // whose `block_on` already provides the semantics callers rely on in a
++    // single-threaded context, so delegate to it directly.
++    #[cfg(target_family = "wasm")]
++    pub fn block_in_place<F, R>(&self, f: F) -> R
++    where
++        F: Future<Output = R>,
++    {
++        #[cfg(feature = "tracing-instrument")]
++        let f = tracing::Instrument::instrument(f, tracing::Span::current());
++
++        self.block_on(f)
++    }
+ }
+ 
+ impl Deref for ZRuntime {
+@@ -236,6 +265,11 @@ impl Drop for ZRuntimePool {
+     }
+ }
+ 
++// The block_in_place path this test exercises only exists on native targets
++// (see the cfg-gated impls above). On wasm targets `block_in_place` no longer
++// consults the runtime flavor because tokio only offers current-thread on wasm,
++// so this fail-test would not panic. Gate it out on wasm.
++#[cfg(not(target_family = "wasm"))]
+ #[should_panic(expected = "Zenoh runtime doesn't support")]
+ #[tokio::test]
+ async fn block_in_place_fail_test() {
