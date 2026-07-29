@@ -1177,6 +1177,47 @@ pub(crate) fn resolve_resource_slot(
                 TypeDef::Instance(b) => b,
                 _ => return None,
             };
+            // Build the instance-body's local type space so the
+            // `Export { ty: Type(Eq(K)) }` arm below can chase to
+            // an inline `Type(Resource)` sibling declaration.  The
+            // walk counts Type / Alias(sort=Type) / Export{ty:Type(bound)}
+            // decls positionally, matching the wire's
+            // `resolve_interface_func_slot`-style enumeration.
+            let mut local_types: alloc::vec::Vec<Option<TypeDef>> =
+                alloc::vec::Vec::new();
+            for decl in inst_body.decls.iter() {
+                match decl {
+                    InstanceTypeDecl::Type(body) => {
+                        local_types.push(Some((**body).clone()));
+                    }
+                    InstanceTypeDecl::Alias(
+                        Alias::InstanceExport {
+                            sort: SortTag::Type,
+                            ..
+                        }
+                        | Alias::Outer {
+                            sort: wasmcm_ir::OuterSortTag::Type,
+                            ..
+                        },
+                    ) => {
+                        local_types.push(None);
+                    }
+                    InstanceTypeDecl::Export {
+                        ty: wasmcm_ir::ComponentTypeExtern::Type(bound),
+                        ..
+                    } => match bound {
+                        wasmcm_ir::TypeBound::Eq(target) => {
+                            let inner =
+                                local_types.get(target.0 as usize).and_then(Clone::clone);
+                            local_types.push(inner);
+                        }
+                        wasmcm_ir::TypeBound::SubResource => {
+                            local_types.push(None);
+                        }
+                    },
+                    _ => {}
+                }
+            }
             for decl in inst_body.decls.iter() {
                 match decl {
                     InstanceTypeDecl::Export { name, ty }
@@ -1191,23 +1232,30 @@ pub(crate) fn resolve_resource_slot(
                                     source_name: wanted_name,
                                 });
                             }
-                            // `type (eq K)` — an alias to a sibling
-                            // typedef inside the same instance body.
-                            // Not chased at this milestone (would need
-                            // a per-instance-body local type-space
-                            // walk); return None so the runtime
-                            // reports UnknownResourceType until we
-                            // wire it. No concrete corpus hits this.
+                            wasmcm_ir::ComponentTypeExtern::Type(
+                                wasmcm_ir::TypeBound::Eq(target),
+                            ) => {
+                                // `type (eq K)` — chase K in the local
+                                // type space.  When it resolves to an
+                                // inline `Type(Resource)` sibling
+                                // (common wasi:io shape: inline
+                                // `Type(Resource)` at position K, then
+                                // `Export { name: "error", ty: Type(Eq(K)) }`),
+                                // return Some so the flatten walker
+                                // treats the projection as a handle.
+                                if let Some(Some(TypeDef::Resource(_))) =
+                                    local_types.get(target.0 as usize)
+                                {
+                                    return Some(ResourceSlot::Imported {
+                                        source_import: import_ordinal,
+                                        source_name: wanted_name,
+                                    });
+                                }
+                                return None;
+                            }
                             _ => return None,
                         }
                     }
-                    // Inline `Type(TypeDef::Resource(_))` declarations
-                    // are indexed positionally into the instance-body
-                    // type space and don't carry an export name in
-                    // this decl, so they can only be reached via a
-                    // subsequent Export decl with `Type(Eq(...))` —
-                    // covered by the (currently deferred) Eq arm
-                    // above.
                     _ => {}
                 }
             }
@@ -2381,13 +2429,86 @@ impl<E: HostEngine> Runtime<E> {
                                         }
                                         let canon_dump: alloc::string::String =
                                             canon_rows.into_iter().collect();
+                                        // Dump component.types_by_idx —
+                                        // each TypeIdx's origin + chased
+                                        // TypeDef body — so canons
+                                        // referencing TypeIdx (e.g.
+                                        // `TaskReturn { result: Some(Ref
+                                        // (TypeIdx(N))) }`) resolve to
+                                        // concrete DefValType records the
+                                        // operator can hand-flatten
+                                        // against CanonicalABI.
+                                        let mut ty_rows: alloc::vec::Vec<alloc::string::String> =
+                                            alloc::vec::Vec::new();
+                                        for (i, resolved) in component.types_by_idx.iter().enumerate() {
+                                            let chased = resolve_type_def_alias_ref(
+                                                &component,
+                                                wasmcm_ir::TypeIdx(i as u32),
+                                            );
+                                            match chased {
+                                                Some(td) => ty_rows.push(alloc::format!(
+                                                    "\n    #{i} origin={o:?} -> {td:?}",
+                                                    o = resolved.origin,
+                                                )),
+                                                None => ty_rows.push(alloc::format!(
+                                                    "\n    #{i} origin={o:?} -> <unresolvable>",
+                                                    o = resolved.origin,
+                                                )),
+                                            }
+                                        }
+                                        let types_dump: alloc::string::String =
+                                            ty_rows.into_iter().collect();
+                                        // Alias table — resolves
+                                        // `origin=Alias(N)` refs to
+                                        // concrete Alias variants (needed
+                                        // when the resolver returns
+                                        // `<unresolvable>` for
+                                        // InstanceExport aliases).
+                                        let mut alias_rows: alloc::vec::Vec<alloc::string::String> =
+                                            alloc::vec::Vec::new();
+                                        for (i, alias) in component.aliases.iter().enumerate() {
+                                            alias_rows.push(alloc::format!(
+                                                "\n    #{i} -> {alias:?}"
+                                            ));
+                                        }
+                                        let aliases_dump: alloc::string::String =
+                                            alias_rows.into_iter().collect();
+                                        // Direct flatten call for every
+                                        // TypeIdx — reveals which type's
+                                        // structural flatten is producing
+                                        // more slots than wit-bindgen
+                                        // expects.  This turned the
+                                        // Endive M12c-adjacent smoke's
+                                        // off-by-one from "somewhere in
+                                        // the flatten walker" into
+                                        // "TypeIdx(20)'s alias-projected
+                                        // resource body flattens to 5
+                                        // slots when it should be 1".
+                                        let mut flat_rows: alloc::vec::Vec<alloc::string::String> =
+                                            alloc::vec::Vec::new();
+                                        for i in 0..component.types_by_idx.len() {
+                                            let idx = wasmcm_ir::TypeIdx(i as u32);
+                                            let vt = wasmcm_ir::ValType::Ref(idx);
+                                            match marshal::flatten_vt_local(&component, None, &vt) {
+                                                Ok(f) => flat_rows.push(alloc::format!(
+                                                    "\n    #{i}.flat = {f:?} ({} slot(s))",
+                                                    f.len(),
+                                                )),
+                                                Err(e) => flat_rows.push(alloc::format!(
+                                                    "\n    #{i}.flat = <err: {e}>",
+                                                )),
+                                            }
+                                        }
+                                        let flats_dump: alloc::string::String =
+                                            flat_rows.into_iter().collect();
                                         return Err(RuntimeError::Unsupported(alloc::format!(
                                             "core-instance #{ci_idx} import #{iidx} \
                                              ({module}::{name}): declared FuncType {expected:?} \
                                              but the bag-of-exports source picked a CoreFunc \
                                              handle whose stored FuncType is {actual:?}. \
                                              {bag_dump}\nModule imports (target):{module_dump}\n\
-                                             Canon space:{canon_dump}",
+                                             Canon space:{canon_dump}\nTypes:{types_dump}\n\
+                                             Aliases:{aliases_dump}\nFlats:{flats_dump}",
                                             iidx = ext_imports.len(),
                                             module = key.module,
                                             name = key.name,
