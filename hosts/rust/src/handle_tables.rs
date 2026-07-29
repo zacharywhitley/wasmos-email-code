@@ -110,6 +110,31 @@ impl<T> HandleTable<T> {
         let inner = self.inner.lock().expect("handle table mutex poisoned");
         inner.slots.iter().skip(1).filter(|s| s.is_some()).count()
     }
+
+    /// Replace the value at `handle` in-place. Returns `false` when the
+    /// handle is null, freed, or out of range — the previous value is
+    /// left untouched in that case. On success the prior value is
+    /// dropped and the new one takes its slot without rotating the
+    /// handle. Analogous to a `slice[i] = new_value` on a live slot.
+    ///
+    /// Used by [`crate::primitives::HostState::attach_provider_memory`]
+    /// to update a `ProviderEntry`'s memory slot without minting a
+    /// fresh handle (Holdout-3.5).
+    ///
+    /// # Panics
+    /// Panics if the internal mutex is poisoned by a prior panic.
+    pub fn replace(&self, handle: Handle, value: T) -> bool {
+        if handle == NULL_HANDLE {
+            return false;
+        }
+        let mut inner = self.inner.lock().expect("handle table mutex poisoned");
+        let slot = handle as usize;
+        if slot >= inner.slots.len() || inner.slots[slot].is_none() {
+            return false;
+        }
+        inner.slots[slot] = Some(value);
+        true
+    }
 }
 
 #[cfg(test)]
@@ -144,5 +169,23 @@ mod tests {
         assert_eq!(t.get(h), None);
         assert_eq!(t.get(999), None);
         assert_eq!(t.get(NULL_HANDLE), None);
+    }
+
+    #[test]
+    fn replace_updates_live_slot_in_place() {
+        let t: HandleTable<u32> = HandleTable::new();
+        let h = t.insert(10);
+        assert!(t.replace(h, 99));
+        assert_eq!(t.get(h), Some(99));
+    }
+
+    #[test]
+    fn replace_returns_false_on_null_freed_or_out_of_range() {
+        let t: HandleTable<u32> = HandleTable::new();
+        let h = t.insert(1);
+        t.remove(h);
+        assert!(!t.replace(h, 2));
+        assert!(!t.replace(NULL_HANDLE, 3));
+        assert!(!t.replace(9_999, 4));
     }
 }

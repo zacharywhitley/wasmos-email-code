@@ -55,7 +55,10 @@ pub use errors::{
     HOST_VT_FUNCREF, HOST_VT_I32, HOST_VT_I64, HOST_VT_V128,
 };
 pub use handle_tables::{Handle, HandleTable, NULL_HANDLE};
-pub use primitives::{install_primitives, FuncRec, HostState, ModuleRec, KNOWN_HOST_IMPORTS};
+pub use primitives::{
+    install_primitives, FuncRec, HostState, ModuleRec, ProviderEntry, ProviderMemoryContext,
+    StringEncoding, KNOWN_HOST_IMPORTS,
+};
 
 use wasmtime::{Engine, Instance, Linker, Module, Store};
 
