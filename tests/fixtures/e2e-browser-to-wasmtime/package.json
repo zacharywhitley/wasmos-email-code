@@ -1,0 +1,18 @@
+{
+  "name": "e2e-browser-to-wasmtime-source",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Fixture: browser (chromium) source side of the Phase 4 cross-runtime freeze/restore demo. Boots the raw wasmcm_runtime_guest.wasm via the browser's built-in WebAssembly (same pattern as the sibling Node fixture — jco NOT used, runtime-guest IS the portable CM executor per ADR-009). Registers continuity + KV host providers backed by @tegmentum/wasmos-host-js/browser, drives the counter guest to a known value, freezes, and POSTs the envelope to the Wasmtime destination over the wasm-continuity HTTP transport. Bundled with esbuild for the browser; page + Playwright test wired by the Rust orchestrator (tests/e2e_browser_to_wasmtime.rs).",
+  "scripts": {
+    "build": "node src/build.mjs",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-host-js": "file:../../../../wasmos-host-js"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.2",
+    "esbuild": "^0.24.0"
+  }
+}

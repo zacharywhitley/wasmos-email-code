@@ -87,3 +87,24 @@ clean-adapter-wasm-cm:
     rm -f {{TARGET_DIR}}/adapter_wasm_cm.component.wasm
     rm -f {{DIST_DIR}}/adapter-wasm-cm.component.wasm
     rm -f {{DIST_DIR}}/adapter-wasm-cm.slots.json
+
+# Continuity counter guest — cargo-component build of the WIT counter
+# workload in examples/guest-continuity-counter/. Exports
+# wasmos:continuity/{safe-point, freeze, restore, counter}; imports
+# wasmos:continuity/{types, substrate, kv}. Produces:
+#
+#   examples/guest-continuity-counter/target/wasm32-unknown-unknown/release/guest_continuity_counter.wasm
+#
+# Built from inside the crate directory so its .cargo/config.toml —
+# which pins wasm32-unknown-unknown to avoid the WASI-preview1 clash
+# the sibling guest-demo-* examples all document — takes effect.
+build-continuity-counter:
+    cd examples/guest-continuity-counter && cargo component build --release
+    @echo "artefact under \${CARGO_TARGET_DIR:-examples/guest-continuity-counter/target}/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"
+
+# Validate the counter component and print its advertised WIT so drift
+# in the exported / imported continuity interfaces is visible in the
+# recipe log.
+validate-continuity-counter: build-continuity-counter
+    @out="${CARGO_TARGET_DIR:-examples/guest-continuity-counter/target}/wasm32-unknown-unknown/release/guest_continuity_counter.wasm"; \
+    wasm-tools validate "$out" && wasm-tools component wit "$out" | head -60

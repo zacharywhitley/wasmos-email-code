@@ -111,9 +111,29 @@ object_store = { version = "0.14", features = ["aws"] }
 # draining `list()` results, `stream::once + .boxed()` for the
 # object-safe `delete_stream` fallback.
 futures = "0.3"
+# Cross-repo path deps supplying the Rust semantic model backing the
+# `wasmos:host/kv` primitive (`wasm-continuity-kv-backend`) and the
+# `wasmos:continuity/{substrate,kv}` profile surface (`wasm-continuity`,
+# `wasm-continuity-driver`, `wasm-continuity-fencing`,
+# `wasm-continuity-kv`). Same `../<sibling>/...` shape the wasm-cm
+# path deps above use.
+wasm-continuity = { path = "../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity/crates/wasm-continuity-fencing" }
+wasm-continuity-kv = { path = "../wasm-continuity/crates/wasm-continuity-kv" }
+wasm-continuity-kv-backend = { path = "../wasm-continuity/crates/wasm-continuity-kv-backend" }
+# UUID construction for the WIT `workload-id` <-> Rust `WorkloadId`
+# round-trip in `continuity.rs`. Matches wasm-continuity's own pin so
+# a single Uuid type flows through the boundary.
+uuid = { version = "1", features = ["v4", "v7"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
+# Phase-4 finale (`tests/e2e_node_to_wasmtime.rs`) — HTTP transport for
+# the cross-runtime handoff. Uses `HttpServer::serve_one` to accept the
+# envelope a Node source subprocess POSTs at /handoff. Test-only, so
+# kept in `dev-dependencies`.
+wasm-continuity-transport-http = { path = "../wasm-continuity/crates/wasm-continuity-transport-http" }
 # Tiny hyper server used by `tests/e2e_wasmos_host.rs` to serve a canned
 # response on 127.0.0.1 — keeps the wasmos:host/http test offline and
 # deterministic. `tests/e2e_wasmos_host_streaming.rs` reuses the same

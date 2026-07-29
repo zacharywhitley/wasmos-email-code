@@ -1,0 +1,32 @@
+package wasmos:continuity@0.1.0;
+
+/// Demo domain interface for the counter workload. Kept trivial on
+/// purpose — the point of the demo is exercising freeze / restore /
+/// substrate / kv, not counter semantics.
+interface counter {
+    /// Increment the counter by one and return the new value.
+    /// String error to keep the demo's error path independent of
+    /// `continuity-error` — a domain call failing is not necessarily
+    /// a continuity failure.
+    increment: func() -> result<u64, string>;
+
+    /// Current value of the counter. Never fails — a fresh counter
+    /// reads as `0`.
+    value: func() -> u64;
+}
+
+/// Concrete world the demo counter component targets. Same
+/// continuity wiring as the base `workload` world, plus the
+/// `counter` domain export. Kept as a separate world (rather than
+/// modifying `workload`) so `workload` stays the reusable base a
+/// non-counter demo can also include.
+world counter-workload {
+    import types;
+    import substrate;
+    import kv;
+
+    export safe-point;
+    export freeze;
+    export restore;
+    export counter;
+}

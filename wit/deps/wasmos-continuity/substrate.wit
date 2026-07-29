@@ -1,0 +1,55 @@
+package wasmos:continuity@0.1.0;
+
+// ---------------------------------------------------------------------------
+// Temporary demo simplification — host-import RETURN types replaced with
+// `u32` / `u64` status codes to sidestep an upstream wasm-cm limitation.
+//
+// The natural WIT for these host imports would return aggregate
+// `result<T, E>` / `option<T>` shapes over the aliased records defined in
+// `types.wit`. wasm-cm's runtime-guest CM interpreter cannot yet handle
+// the "memfull-result store" path for this type graph (aliased type refs
+// across interfaces + nested records), so returns funnel through the
+// simpler primitive path instead. Envelope-body types and function
+// parameters are unchanged — only the host-import return signatures are
+// collapsed. Restoring the natural signatures is a mechanical revert once
+// wasm-cm handles memfull results for the counter-workload type graph.
+// ---------------------------------------------------------------------------
+
+/// Host-imported substrate surface. The guest calls into these
+/// functions to interact with the continuity substrate itself —
+/// emitting audit events and confirming it has not been fenced.
+///
+/// Deliberately narrow: transport, envelope storage, destination
+/// selection, and preflight all live above this interface (in the
+/// substrate implementation, not in the guest). Growing this
+/// surface should require an ADR — every function here becomes a
+/// contract every backend has to satisfy.
+interface substrate {
+    use types.{continuity-event, continuity-error, generation};
+
+    /// Record a lifecycle transition for audit. The substrate
+    /// forwards the event to whichever audit / secure-log sink the
+    /// deployment wires up (`wasmos-bootstrap-log` in WasmOS; stderr
+    /// or a channel in isolation). Fire-and-forget from the guest's
+    /// perspective — the call returns immediately and the substrate
+    /// is responsible for durability.
+    emit-audit-event: func(event: continuity-event);
+
+    /// Fence check.
+    ///
+    /// Simplified return: real API would return
+    /// `result<generation, continuity-error>` but wasm-cm memfull-result
+    /// store doesn't yet handle aliased type refs. Return code semantics:
+    ///   0        = not-active (fenced OR quiescing — the guest treats
+    ///              both as "cease side effects and surrender control")
+    ///   non-zero = the currently-active generation's `value` (u64)
+    ///
+    /// Guests SHOULD call this before performing any observable side
+    /// effect after a handoff, and after any pause long enough to
+    /// have been overtaken by a competing restore. A guest that
+    /// receives `0` MUST cease side effects and surrender control.
+    /// The distinction between `not-at-safe-point`, `generation-regression`
+    /// and `internal` is lost at this boundary; callers that need the
+    /// richer variant must wait for the natural signature to be restored.
+    verify-active: func() -> u64;
+}

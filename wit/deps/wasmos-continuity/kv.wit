@@ -1,0 +1,160 @@
+package wasmos:continuity@0.1.0;
+
+// ---------------------------------------------------------------------------
+// Temporary demo simplification — host-import RETURN types replaced with
+// `u32` status codes to sidestep an upstream wasm-cm limitation.
+//
+// The natural WIT for these host imports would return aggregate
+// `result<kv-op-outcome, kv-error>` / `option<kv-op-outcome>` shapes over
+// the aliased records defined in this file. wasm-cm's runtime-guest CM
+// interpreter cannot yet handle the "memfull-result store" path for this
+// type graph (aliased type refs, nested records with option<list<u8>>),
+// so returns funnel through the simpler primitive path instead.
+//
+// The `kv-op-outcome` / `kv-error` / record variants defined in this file
+// are RETAINED — they are still part of the guest's own envelope-body
+// contents via `effect-state.*`, so removing them would cascade widely.
+// The collapse only touches the RETURN signatures of the three host
+// imports at the bottom of this file. Restoring the natural signatures
+// is a mechanical revert once wasm-cm handles memfull results here.
+//
+// KNOWN INFO LOSS from this simplification:
+//   * `apply` drops the `previous: option<list<u8>>` a `Committed`
+//     outcome would carry. The counter workload does not read it; if a
+//     future workload needs it, restore the natural signature first.
+//   * `apply` collapses `KvError::unknown-namespace` and
+//     `KvError::internal` into a single `3 = error` status. Callers
+//     needing to distinguish them likewise must wait for the natural
+//     signature.
+// ---------------------------------------------------------------------------
+
+/// Continuity-KV *profile* interface — the abstraction the guest
+/// speaks to record KV effects into the continuity envelope.
+///
+/// DISTINCT from `wasmos:host/kv`. That is the Layer-1 uniform host
+/// primitive (thin native wrapper over the backing store) that this
+/// interface's Layer-2 implementation sits on top of.
+///
+/// The profile layer is the piece that turns an `uncertain` outcome
+/// from the underlying primitive into an
+/// `effect-status::indeterminate` entry on the continuity envelope,
+/// and turns a replay-time `lookup-op` into an `effect-reconciled`
+/// audit event. The guest sees a single `apply(kv-op)` call and does
+/// not need to know which failure mode occurred at the substrate.
+interface kv {
+    /// Errors surfaced by the continuity-KV profile. Narrower than
+    /// the host primitive's error surface — a `key-not-found` from
+    /// the primitive maps to `kv-op-outcome::committed { previous:
+    /// none }` at this layer (a legitimate outcome, not an error).
+    variant kv-error {
+        unknown-namespace(string),
+        internal(string),
+    }
+
+    /// One request against the store. `id` is the reconciliation
+    /// handle — stable across the caller's retries; the profile
+    /// journals this and answers replays without re-mutating. See
+    /// `kv-op-outcome::uncertain` for why journalling is required.
+    ///
+    /// `idempotency-key` is opaque metadata the profile echoes into
+    /// the corresponding `effect-state.idempotency-key` on freeze.
+    record kv-op {
+        id: string,
+        idempotency-key: option<string>,
+        kind: kv-op-kind,
+    }
+
+    /// The three ops the profile understands. Payloads are named
+    /// records because WIT variant arms carry a single type each.
+    variant kv-op-kind {
+        get(kv-get-args),
+        put(kv-put-args),
+        delete(kv-delete-args),
+    }
+
+    record kv-get-args {
+        namespace: string,
+        key: string,
+    }
+
+    record kv-put-args {
+        namespace: string,
+        key: string,
+        value: list<u8>,
+    }
+
+    record kv-delete-args {
+        namespace: string,
+        key: string,
+    }
+
+    /// Outcome the profile records for a `kv-op`. Shape parity with
+    /// Rust `KvOpOutcome`:
+    ///
+    ///   - `committed` — the op was applied (or, for `get`, the
+    ///     store was consulted); `previous` carries the value
+    ///     observed before the op (for `get`, the value at read
+    ///     time), or `none` for a miss.
+    ///   - `rejected` — the op was refused by profile-defined
+    ///     policy.
+    ///   - `uncertain` — the profile cannot prove whether the
+    ///     mutation took. The caller MUST treat this as
+    ///     `effect-status::indeterminate` and let handoff-time
+    ///     reconciliation resolve it.
+    variant kv-op-outcome {
+        committed(kv-committed),
+        rejected(kv-rejected),
+        uncertain,
+    }
+
+    record kv-committed {
+        previous: option<list<u8>>,
+    }
+
+    record kv-rejected {
+        reason: string,
+    }
+
+    /// Declare a namespace. Idempotent. Ops targeting a namespace
+    /// that was never declared fail with `unknown-namespace`.
+    ///
+    /// Simplified return: real API would return `result<_, kv-error>`
+    /// but wasm-cm memfull-result store doesn't yet handle aliased type
+    /// refs. Return code semantics:
+    ///   0 = ok
+    ///   1 = unknown-namespace (never fires from a `create` — retained
+    ///       for future revert to the natural signature)
+    ///   2 = internal
+    create-namespace: func(namespace: string) -> u32;
+
+    /// Apply `op`. Replays of a previously-seen `op.id` return the
+    /// journalled outcome without touching the store.
+    ///
+    /// Simplified return: real API would return
+    /// `result<kv-op-outcome, kv-error>` but wasm-cm memfull-result
+    /// store doesn't yet handle aliased type refs. Return code semantics:
+    ///   0 = Committed
+    ///   1 = Rejected
+    ///   2 = Uncertain
+    ///   3 = error (unknown-namespace OR internal — collapsed)
+    ///
+    /// LOSSY: drops `previous: option<list<u8>>` from Committed and the
+    /// `reason: string` from Rejected. The counter workload does not
+    /// read these; a future workload that needs either must restore the
+    /// natural signature first.
+    apply: func(op: kv-op) -> u32;
+
+    /// Return the recorded outcome of a previously-applied op, if
+    /// the profile still has it.
+    ///
+    /// Simplified return: real API would return `option<kv-op-outcome>`
+    /// but wasm-cm memfull-result store doesn't yet handle aliased type
+    /// refs. Return code semantics:
+    ///   0 = none (no record of the id — never issued or pruned)
+    ///   1 = Committed
+    ///   2 = Rejected
+    ///   3 = Uncertain
+    ///
+    /// LOSSY: drops `previous` / `reason` payloads (see `apply`).
+    lookup-op: func(op-id: string) -> u32;
+}

@@ -1,0 +1,29 @@
+package wasmos:continuity@0.1.0;
+
+/// Base world every continuity-capable guest component targets. It
+/// wires the substrate + profile imports the workload calls into,
+/// and declares the lifecycle exports the substrate calls back.
+///
+/// Concrete workloads INCLUDE this world in their own world
+/// declaration (see `counter-workload` in this package) and add
+/// their domain interface as an additional export. There is no
+/// generic "domain" export in this world itself — the domain
+/// surface is workload-specific and belongs in the workload's own
+/// world.
+///
+/// # Layer note
+///
+/// Only the *profile-level* KV interface (`wasmos:continuity/kv`)
+/// is imported here. `wasmos:host/kv` is the Layer-1 uniform host
+/// primitive the profile implementation sits on; the workload
+/// itself does not import it. If a workload ever needs the raw
+/// primitive it can add the import in its own world.
+world workload {
+    import types;
+    import substrate;
+    import kv;
+
+    export safe-point;
+    export freeze;
+    export restore;
+}

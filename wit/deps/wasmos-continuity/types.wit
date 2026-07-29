@@ -1,0 +1,386 @@
+package wasmos:continuity@0.1.0;
+
+/// Shared type universe for the continuity substrate.
+///
+/// Every other interface in this package (`safe-point`, `freeze`,
+/// `restore`, `substrate`, `kv`) reaches for names defined here. The
+/// shape mirrors the Rust semantic model in `wasm-continuity` — a
+/// round-trip WIT → Rust → WIT preserves every field.
+///
+/// # Numeric width vs JS
+///
+/// `u64` fields (`generation.value`, `workload-id.high`/`low`,
+/// operation-payload sizes) exceed JavaScript's safe integer range.
+/// JS bindings MUST surface them as `BigInt`, never `Number`. No
+/// JS-safe alternative exists: continuity generation is monotonic
+/// over the workload's whole lifetime and cannot be capped at 2^53.
+///
+/// # Payload encoding
+///
+/// Logical bytes are `list<u8>`; the substrate never inspects them.
+/// Anything the WIT layer would otherwise treat as untyped structured
+/// data (capability claims especially) is passed as a
+/// caller-serialised JSON string. WIT has no untyped-JSON primitive
+/// and inventing one would drag every backend into JSON-tree
+/// marshalling.
+interface types {
+    // ------------------------------------------------------------------
+    // Identity
+    // ------------------------------------------------------------------
+
+    /// Opaque, portable identity of a logical workload. Backed by a
+    /// UUID (v7 in the reference substrate; scheme is
+    /// substrate-defined). Encoded as two `u64` halves so the wire
+    /// shape is exact 128 bits without a runtime length check.
+    /// Convention: `high` is the leading 8 bytes, `low` the trailing
+    /// 8 bytes, both big-endian relative to the UUID's canonical
+    /// textual form.
+    record workload-id {
+        high: u64,
+        low: u64,
+    }
+
+    /// Monotonic freeze/restore counter. The source is at
+    /// `generation.value = n`; a successful restore on the
+    /// destination activates `generation.value = n + 1`. Fencing
+    /// rejects any operation whose generation is older than the
+    /// destination's active generation.
+    record generation {
+        value: u64,
+    }
+
+    /// Content hash of a component binary. Carried as a variant so a
+    /// future replacement algorithm can coexist with historical
+    /// envelopes. `blake3` payload is exactly 32 bytes; guests and
+    /// hosts MUST reject other lengths as malformed.
+    variant component-digest {
+        blake3(list<u8>),
+    }
+
+    /// Identity of the wasm component code the workload is running.
+    /// `name` + `version` are advisory; `digest` is the load-bearing
+    /// identity. Two components with identical `name`/`version` but
+    /// different `digest` are NOT interchangeable.
+    record component-identity {
+        name: string,
+        version: string,
+        digest: component-digest,
+    }
+
+    // ------------------------------------------------------------------
+    // Logical state
+    // ------------------------------------------------------------------
+
+    /// Advisory tag naming how `logical-state.bytes` is encoded. The
+    /// substrate never decodes the bytes — this tag exists so the
+    /// workload's own restore path can reject envelopes it does not
+    /// understand.
+    variant logical-encoding {
+        opaque,
+        json,
+        postcard,
+        bincode,
+        cbor,
+        /// A workload-specific format identified by a stable string.
+        custom(string),
+    }
+
+    /// Opaque, workload-defined logical state. The continuity
+    /// substrate moves it and hashes it for integrity but never
+    /// inspects the bytes.
+    record logical-state {
+        encoding: logical-encoding,
+        bytes: list<u8>,
+    }
+
+    // ------------------------------------------------------------------
+    // Resource state
+    // ------------------------------------------------------------------
+
+    /// What the destination is expected to do with a resource on
+    /// restore. Mirrors the State Continuity Profile dispositions
+    /// (`revalidate` / `recreate` / `reconnect` / `reject`) with the
+    /// addition of `reauthorize` for capability-bearing resources
+    /// whose portable identity survives but whose authority must be
+    /// reissued at the destination.
+    enum disposition {
+        revalidate,
+        recreate,
+        reconnect,
+        reject,
+        reauthorize,
+    }
+
+    /// One continuity-capable resource the workload holds.
+    ///
+    /// `logical-id` is meaningful to `profile`; `disposition` tells
+    /// the destination how to reconstruct it; `profile-state` is
+    /// profile-defined bytes such as a KV cursor or a file position.
+    record resource-state {
+        profile: string,
+        logical-id: string,
+        disposition: disposition,
+        profile-state: list<u8>,
+    }
+
+    // ------------------------------------------------------------------
+    // Effect state
+    // ------------------------------------------------------------------
+
+    /// Whether a side effect completed before freeze. `indeterminate`
+    /// is a first-class outcome: the source cannot always prove
+    /// completion after a hard failure. Restoration policy must
+    /// reconcile via the resource profile.
+    enum effect-status {
+        not-started,
+        in-flight,
+        completed,
+        failed,
+        indeterminate,
+    }
+
+    /// How the destination is allowed to re-drive an effect the
+    /// source could not confirm.
+    ///
+    ///   - `idempotent` — reissue verbatim; the resource profile
+    ///     deduplicates via `effect-state.idempotency-key`.
+    ///   - `query` — do not reissue; ask the resource whether the
+    ///     effect completed.
+    ///   - `compensate` — issue a compensating operation before any
+    ///     retry.
+    ///   - `never` — do not replay; treat as failed and let the
+    ///     workload react.
+    enum replay-policy {
+        idempotent,
+        query,
+        compensate,
+        never,
+    }
+
+    /// A side effect whose completion crossed a semantic boundary
+    /// during freeze. See `effect-status` for the reconciliation
+    /// contract.
+    record effect-state {
+        operation-id: string,
+        profile: string,
+        /// Logical id of the resource the effect targets. Matches
+        /// `resource-state.logical-id` for the corresponding
+        /// resource. Named `resource-id` (not `resource`) because
+        /// `resource` is a WIT keyword.
+        resource-id: string,
+        status: effect-status,
+        idempotency-key: option<string>,
+        replay-policy: replay-policy,
+        payload: list<u8>,
+    }
+
+    // ------------------------------------------------------------------
+    // Capability & compatibility
+    // ------------------------------------------------------------------
+
+    /// Portable requirement for authority the destination must
+    /// (re)acquire. The raw capability handle never travels — only
+    /// the requirement does. `claims-json` is caller-serialised JSON
+    /// because WIT has no untyped-JSON primitive; consumers MUST
+    /// treat malformed JSON as a rejected envelope.
+    record capability-requirement {
+        name: string,
+        scope: option<string>,
+        claims-json: string,
+    }
+
+    /// A single compatibility bar the destination must clear before
+    /// restoration is allowed to activate.
+    record compatibility-requirement {
+        feature: string,
+        minimum-version: option<string>,
+        reason: option<string>,
+    }
+
+    // ------------------------------------------------------------------
+    // Envelope
+    // ------------------------------------------------------------------
+
+    /// Version of the resource-profile semantics the envelope was
+    /// produced against. Independent of `envelope-body.envelope-
+    /// version` because profile evolution and envelope-shape
+    /// evolution move at different rates.
+    record profile-version {
+        value: u32,
+    }
+
+    /// Everything a destination must interpret to restore the
+    /// workload. Mirrors Rust `EnvelopeBody` field-for-field.
+    record envelope-body {
+        envelope-version: u32,
+        profile-version: profile-version,
+        workload-id: workload-id,
+        source-generation: generation,
+        component: component-identity,
+        graph-id: option<string>,
+        logical-state: logical-state,
+        resource-state: list<resource-state>,
+        effect-state: list<effect-state>,
+        capability-requirements: list<capability-requirement>,
+        compatibility-requirements: list<compatibility-requirement>,
+    }
+
+    /// Content digest over an `envelope-body`'s canonical bytes.
+    /// The canonical form is JSON with sorted object keys — same
+    /// contract as the Rust `canonical_bytes` implementation.
+    /// `blake3` payload is exactly 32 bytes.
+    variant integrity {
+        blake3(list<u8>),
+    }
+
+    /// Sealed continuity envelope — body plus integrity digest.
+    record continuity-envelope {
+        body: envelope-body,
+        integrity: integrity,
+    }
+
+    // ------------------------------------------------------------------
+    // Errors — collapsed guest-visible surface
+    // ------------------------------------------------------------------
+
+    /// Payload for `continuity-error::unsupported-version`. `found`
+    /// is the envelope-version the source produced; `supported` is
+    /// the envelope-version the destination understands.
+    record unsupported-version-info {
+        found: u32,
+        supported: u32,
+    }
+
+    /// Payload for `continuity-error::generation-regression`.
+    record generation-regression-info {
+        envelope: generation,
+        destination: generation,
+    }
+
+    /// Collapsed guest-visible error surface. The Rust semantic model
+    /// splits errors across `FreezeError`, `RestoreError`,
+    /// `EnvelopeError`, and profile-defined error types; at the WIT
+    /// boundary they fold into one variant so guests do not have to
+    /// pattern-match on a package-per-call basis.
+    variant continuity-error {
+        /// Freeze was invoked while the workload was not at a safe
+        /// point. Callers must reach a safe point first.
+        not-at-safe-point,
+        /// The envelope's integrity digest did not match a fresh
+        /// canonical encoding of the body.
+        envelope-integrity-mismatch,
+        /// The envelope's `envelope-version` is one the destination
+        /// does not recognise.
+        unsupported-version(unsupported-version-info),
+        /// Destination is at an equal-or-later generation than the
+        /// envelope claims — accepting would be a step backward.
+        generation-regression(generation-regression-info),
+        /// Destination preflight or profile-defined restoration
+        /// policy rejected the envelope. Payload is a diagnostic
+        /// reason.
+        rejected(string),
+        /// A referenced entity (workload, operation, resource) was
+        /// not found. Payload names the missing entity.
+        not-found(string),
+        /// A compatibility requirement could not be satisfied at the
+        /// destination. Payload names the feature.
+        incompatible(string),
+        /// Authority for a capability requirement was denied.
+        /// Payload names the capability.
+        authority-denied(string),
+        /// Anything else — a diagnostic string the caller SHOULD NOT
+        /// branch on.
+        internal(string),
+    }
+
+    // ------------------------------------------------------------------
+    // Audit
+    // ------------------------------------------------------------------
+
+    /// The outcome of reconciling an `indeterminate` effect against
+    /// its resource profile after a handoff.
+    enum reconciliation-outcome {
+        succeeded,
+        failed,
+        indeterminate,
+        compensated,
+        ignored,
+    }
+
+    // Payloads for `continuity-event` variants. WIT variant arms
+    // carry a single type each, so each event's field bundle is a
+    // named record.
+
+    record freeze-requested-event {
+        workload-id: workload-id,
+        source-generation: generation,
+        reason: option<string>,
+    }
+
+    record safe-point-reached-event {
+        workload-id: workload-id,
+        source-generation: generation,
+    }
+
+    record snapshot-generated-event {
+        workload-id: workload-id,
+        source-generation: generation,
+        envelope-bytes: u64,
+    }
+
+    record handoff-initiated-event {
+        workload-id: workload-id,
+        source-generation: generation,
+        destination: string,
+    }
+
+    record destination-accepted-event {
+        workload-id: workload-id,
+        source-generation: generation,
+    }
+
+    record source-fenced-event {
+        workload-id: workload-id,
+        fenced-at: generation,
+    }
+
+    record destination-activated-event {
+        workload-id: workload-id,
+        activated-generation: generation,
+    }
+
+    record resource-rebound-event {
+        workload-id: workload-id,
+        profile: string,
+        logical-id: string,
+    }
+
+    record effect-reconciled-event {
+        workload-id: workload-id,
+        operation-id: string,
+        outcome: reconciliation-outcome,
+    }
+
+    record migration-rejected-event {
+        workload-id: workload-id,
+        source-generation: generation,
+        reason: string,
+    }
+
+    /// Significant lifecycle transition surfaced for audit. Mirrors
+    /// Rust `ContinuityEvent` variant-for-variant. Emitted by the
+    /// guest via `substrate.emit-audit-event`; the substrate hands
+    /// them off to the platform's audit / secure-log sink.
+    variant continuity-event {
+        freeze-requested(freeze-requested-event),
+        safe-point-reached(safe-point-reached-event),
+        snapshot-generated(snapshot-generated-event),
+        handoff-initiated(handoff-initiated-event),
+        destination-accepted(destination-accepted-event),
+        source-fenced(source-fenced-event),
+        destination-activated(destination-activated-event),
+        resource-rebound(resource-rebound-event),
+        effect-reconciled(effect-reconciled-event),
+        migration-rejected(migration-rejected-event),
+    }
+}

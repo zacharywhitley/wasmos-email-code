@@ -1,0 +1,16 @@
+package guest:continuity-counter;
+
+/// Wraps `wasmos:continuity/counter-workload` as the local world
+/// cargo-component targets. The world's contents are identical — this
+/// wrapper exists only because `[package.metadata.component.target]`
+/// points at a directory `guest:continuity-counter` owns.
+world counter-guest {
+    import wasmos:continuity/types@0.1.0;
+    import wasmos:continuity/substrate@0.1.0;
+    import wasmos:continuity/kv@0.1.0;
+
+    export wasmos:continuity/safe-point@0.1.0;
+    export wasmos:continuity/freeze@0.1.0;
+    export wasmos:continuity/restore@0.1.0;
+    export wasmos:continuity/counter@0.1.0;
+}

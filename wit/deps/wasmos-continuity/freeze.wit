@@ -1,0 +1,30 @@
+package wasmos:continuity@0.1.0;
+
+/// Guest-exported freeze — the workload packages its logical state
+/// into a continuity envelope on the substrate's request.
+///
+/// The substrate MUST verify `safe-point.at-safe-point` returns
+/// `true` before calling `freeze`. Implementations MAY still
+/// double-check and return `continuity-error::not-at-safe-point` if
+/// the precondition is violated.
+interface freeze {
+    use types.{continuity-envelope, continuity-error};
+
+    /// Substrate-provided context handed to a workload's freeze
+    /// implementation. Kept minimal so later phases can attach a
+    /// transport budget, cancellation, and an audit sink without
+    /// breaking existing implementors. Record shape (rather than a
+    /// bare `option<string>`) leaves the growth room explicit.
+    record freeze-context {
+        /// Free-form reason the substrate is requesting the freeze —
+        /// surfaced in audit events. Profile-defined values may be
+        /// introduced later.
+        reason: option<string>,
+    }
+
+    /// Package the workload's current logical state into a sealed
+    /// `continuity-envelope`. On success the envelope is
+    /// integrity-verified and ready for handoff; the substrate is
+    /// responsible for transport.
+    freeze: func(ctx: freeze-context) -> result<continuity-envelope, continuity-error>;
+}

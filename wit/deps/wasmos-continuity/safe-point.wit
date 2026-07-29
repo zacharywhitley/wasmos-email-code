@@ -1,0 +1,23 @@
+package wasmos:continuity@0.1.0;
+
+/// Guest-exported safe-point cooperation.
+///
+/// Safe points are the *only* moments freezing is allowed. A
+/// workload that never returns `true` from `at-safe-point` cannot
+/// be migrated — a legitimate design choice for workloads that hold
+/// state a snapshot could not represent.
+///
+/// The substrate calls `request-safe-point` when it wants to
+/// freeze, then polls `at-safe-point` until it returns `true` or
+/// the substrate's deadline elapses.
+interface safe-point {
+    /// Non-blocking: is the workload currently at a safe point?
+    /// Idempotent; no side effects.
+    at-safe-point: func() -> bool;
+
+    /// Advisory hint that a freeze has been requested. The workload
+    /// should steer toward a safe point promptly. The substrate does
+    /// NOT block on this call; it polls `at-safe-point` separately
+    /// to confirm arrival.
+    request-safe-point: func();
+}

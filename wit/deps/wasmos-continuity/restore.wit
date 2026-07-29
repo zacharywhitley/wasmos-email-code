@@ -1,0 +1,33 @@
+package wasmos:continuity@0.1.0;
+
+/// Guest-exported restore — the workload rehydrates from a
+/// continuity envelope produced by (an earlier generation of) its
+/// own component code.
+///
+/// The substrate is responsible for verifying envelope integrity,
+/// running destination preflight, reacquiring capabilities, and
+/// fencing the source *before* calling `restore`. Implementations
+/// may still perform workload-specific validation and return
+/// `continuity-error::rejected` if profile-defined restoration
+/// policy fails.
+///
+/// The workload's own `workload-id` is derivable from
+/// `envelope.body.workload-id`, so only the activated generation is
+/// a separate parameter. The substrate stamps `activated-generation`
+/// explicitly (rather than making the workload recompute
+/// `source-generation.next()`) so a future generation policy can
+/// diverge from `+1` without changing the guest surface.
+interface restore {
+    use types.{continuity-envelope, continuity-error, generation};
+
+    /// Rehydrate from `envelope`, activating at
+    /// `activated-generation`. Returns `ok` when the workload has
+    /// accepted the envelope and is running; the substrate then
+    /// releases traffic to it. On error, the destination MUST NOT
+    /// become active — the substrate rolls back to a clean
+    /// no-workload state.
+    restore: func(
+        envelope: continuity-envelope,
+        activated-generation: generation,
+    ) -> result<_, continuity-error>;
+}

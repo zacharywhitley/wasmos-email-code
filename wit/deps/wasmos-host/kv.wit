@@ -1,0 +1,165 @@
+package wasmos:host@0.1.0;
+
+/// Uniform Layer-1 host primitive for a key-value store with
+/// per-operation reconciliation evidence.
+///
+/// Every wasm-cm host (wasmtime, WAMR, JVM, JS runtimes, ...)
+/// implements this interface natively — thin wrappers over the local
+/// KV substrate (an in-memory BTreeMap, workerd's KV / Durable Object
+/// storage, RocksDB, LMDB, foundation-DB, ...). Small buffered
+/// payloads (JSON envelopes, byte values); streaming is a follow-up
+/// capability sibling if a real large-value caller surfaces.
+///
+/// Consumed by adapter-wasm-cm's Layer-2 continuity-profile
+/// implementation (the ONE wasm implementation of the continuity KV
+/// resource profile that materialises `EffectStatus::Indeterminate`
+/// out of the primitive's `uncertain` outcome). Also consumed by any
+/// opt-in native adapter that exists as a performance specialization.
+///
+/// Per ADR-0004: capability logic lives in wasm; native code is a
+/// minimal per-host primitive at the substrate boundary. See
+/// docs/adr/0004-portable-adapter-owns-capability-semantics.md.
+///
+/// # Reconciliation contract
+///
+/// The host owns two pieces of state per namespace: a data map and an
+/// operation journal keyed by `operation-id`. The journal is what
+/// makes handoff-time reconciliation possible: after a hard failure
+/// between commit and acknowledgement, the caller (or its successor
+/// after a handoff) can call `lookup-op` with the same
+/// `operation-id` and learn what actually happened.
+///
+/// Every mutating call MUST pass a caller-chosen `operation-id`
+/// stable across retries. Replaying the same `operation-id` returns
+/// the recorded outcome without re-mutating the store. This is what
+/// lets a continuity envelope carry `effect-state` entries the
+/// destination can resolve deterministically after handoff.
+///
+/// `idempotency-key` is a *separate* string carried alongside so a
+/// profile layer can echo it into an `effect-state` entry without a
+/// second lookup; the primitive itself does not deduplicate on this
+/// field.
+///
+/// # Snapshot / restore
+///
+/// `snapshot-namespace` returns an opaque byte blob the guest does
+/// NOT inspect — the internal encoding is host-defined. The blob
+/// contains both the data map and the operation journal so a
+/// destination that receives it via `restore-namespace` can answer
+/// `lookup-op` for operations applied before the snapshot.
+///
+/// Hosts without KV support return an error with
+/// `kv-error::internal("kv substrate unavailable")` on the first
+/// call.
+interface kv {
+    /// Errors surfaced across every operation on this interface.
+    /// Distinguishes the three cases callers act on differently:
+    ///
+    ///   - `unknown-namespace` — the namespace was never declared via
+    ///     `create-namespace`. Caller declares it and retries.
+    ///   - `key-not-found` — a `get` targeted a key that does not
+    ///     exist. Distinct from a `null` value so profile code can
+    ///     decide whether to synthesise a default.
+    ///   - `internal` — anything else (host substrate failure,
+    ///     malformed snapshot bytes, out-of-space, ...). The payload
+    ///     is a diagnostic string; callers SHOULD NOT branch on its
+    ///     content.
+    variant kv-error {
+        unknown-namespace(string),
+        key-not-found(string),
+        internal(string),
+    }
+
+    /// The recorded outcome of a single operation. Semantically
+    /// identical shape across `get` / `put` / `delete` and to the
+    /// value the journal returns from `lookup-op`.
+    ///
+    ///   - `committed` — the operation was applied (or, for `get`,
+    ///     the store was consulted). `previous` is the value observed
+    ///     before the operation (for `get`, the current value at the
+    ///     time of the call), or `none` for a miss.
+    ///   - `rejected` — the host refused the operation by policy.
+    ///     `reason` is a free-form diagnostic. Reserved for future
+    ///     rejection paths; a stock implementation returns
+    ///     `kv-error` instead.
+    ///   - `uncertain` — the host cannot prove whether the mutation
+    ///     took. The store MAY have applied it. Callers MUST treat
+    ///     this as `effect-status::indeterminate` and reconcile via
+    ///     `lookup-op` after any handoff.
+    variant kv-op-outcome {
+        committed(committed-outcome),
+        rejected(rejected-outcome),
+        uncertain,
+    }
+
+    /// Committed-arm payload for `kv-op-outcome`. `previous` is the
+    /// value observed before the operation, or `none` for a miss.
+    record committed-outcome {
+        previous: option<list<u8>>,
+    }
+
+    /// Rejected-arm payload for `kv-op-outcome`.
+    record rejected-outcome {
+        reason: string,
+    }
+
+    /// Declare a namespace. Operations targeting a namespace that was
+    /// never declared fail with `kv-error::unknown-namespace`.
+    /// Idempotent: redeclaring an existing namespace is a no-op.
+    create-namespace: func(namespace: string) -> result<_, kv-error>;
+
+    /// Read `key` from `namespace`. The `operation-id` is journalled
+    /// so a replay returns the same recorded outcome; reads are
+    /// journalled so a caller can reconcile a `get` whose response
+    /// was lost. `idempotency-key` is opaque metadata echoed into the
+    /// journal.
+    get: func(
+        namespace: string,
+        key: string,
+        operation-id: string,
+        idempotency-key: option<string>,
+    ) -> result<kv-op-outcome, kv-error>;
+
+    /// Write `value` at `key` in `namespace`. See `get` for the
+    /// role of `operation-id` and `idempotency-key`. Returns the
+    /// previous value under `committed.previous` (or `none` if the
+    /// key was unset).
+    put: func(
+        namespace: string,
+        key: string,
+        value: list<u8>,
+        operation-id: string,
+        idempotency-key: option<string>,
+    ) -> result<kv-op-outcome, kv-error>;
+
+    /// Delete `key` from `namespace`. See `get` for the role of
+    /// `operation-id` and `idempotency-key`. Returns the value that
+    /// was removed under `committed.previous` (or `none` if the key
+    /// was unset).
+    delete: func(
+        namespace: string,
+        key: string,
+        operation-id: string,
+        idempotency-key: option<string>,
+    ) -> result<kv-op-outcome, kv-error>;
+
+    /// Look up the recorded outcome of a previously-issued operation
+    /// by `operation-id`. Returns `none` if the host has no record
+    /// of that id — either it was never issued or the journal has
+    /// been pruned. Used by profile code to reconcile
+    /// `effect-status::indeterminate` after a handoff.
+    lookup-op: func(operation-id: string) -> option<kv-op-outcome>;
+
+    /// Snapshot `namespace` (data map + operation journal) to an
+    /// opaque byte blob. The encoding is host-defined; guests MUST
+    /// treat the bytes as opaque and never inspect them. Handed
+    /// back to `restore-namespace` on a destination host to reproduce
+    /// the source state.
+    snapshot-namespace: func(namespace: string) -> result<list<u8>, kv-error>;
+
+    /// Restore `namespace` from `snapshot` bytes previously produced
+    /// by `snapshot-namespace`. Overwrites any existing data + journal
+    /// for that namespace. Returns `kv-error::internal` if the bytes
+    /// are malformed or encode a schema this host does not recognise.
+    restore-namespace: func(namespace: string, snapshot: list<u8>) -> result<_, kv-error>;
+}

@@ -43,6 +43,19 @@ pub mod boot;
 /// split and the composition rationale.
 pub mod zerofs;
 
+/// Layer-1 `wasmos:host/kv` primitive backed by
+/// `wasm_continuity_kv_backend::KvStore`. Registered on the linker
+/// via [`caps::host_kv`]; the store lives on
+/// [`HostState::host_kv`].
+pub mod host_kv;
+
+/// Layer-2 continuity surface — host impls of
+/// `wasmos:continuity/substrate` and `wasmos:continuity/kv`. Backed
+/// by [`continuity::ContinuityCtx`], which itself wraps
+/// `wasm-continuity`'s substrate driver, KV profile, fence guard,
+/// and audit sink. Registered via [`caps::continuity`].
+pub mod continuity;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
@@ -510,6 +523,17 @@ pub struct HostState {
     /// separate from the other tables so borrow-check works when a
     /// wasmcm-host op runs alongside other host ops.
     pub wasmcm_table: ResourceTable,
+    /// Continuity substrate wiring surfaced through
+    /// `wasmos:continuity/substrate` + `wasmos:continuity/kv`.
+    /// `None` when the embedder hasn't opted in — the linker
+    /// registrations in [`caps::continuity`] still succeed, they just
+    /// return an `internal` error on first call. Populate via
+    /// [`HostState::with_continuity`].
+    pub continuity: Option<continuity::ContinuityCtx>,
+    /// Layer-1 KV primitive backing `wasmos:host/kv`. Same opt-in
+    /// story as `continuity` — populate via [`HostState::with_host_kv`]
+    /// (or its default via [`HostState::with_default_host_kv`]).
+    pub host_kv: Option<host_kv::HostKvCtx>,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -637,7 +661,34 @@ impl HostState {
             wasmcm_runtime_guest: None,
             wasmcm_dispatchers: None,
             wasmcm_table: ResourceTable::new(),
+            continuity: None,
+            host_kv: None,
         }
+    }
+
+    /// Attach a continuity context. Required before
+    /// [`caps::continuity`] host impls surface real behaviour — the
+    /// linker registration itself always succeeds, but calls to
+    /// `substrate.verify-active` / `kv.apply` etc. return `internal`
+    /// while this field is `None`.
+    #[must_use]
+    pub fn with_continuity(mut self, ctx: continuity::ContinuityCtx) -> Self {
+        self.continuity = Some(ctx);
+        self
+    }
+
+    /// Attach a pre-built [`host_kv::HostKvCtx`]. Same opt-in story
+    /// as [`with_continuity`](Self::with_continuity).
+    #[must_use]
+    pub fn with_host_kv(mut self, ctx: host_kv::HostKvCtx) -> Self {
+        self.host_kv = Some(ctx);
+        self
+    }
+
+    /// Convenience — attach a default (empty) KV primitive context.
+    #[must_use]
+    pub fn with_default_host_kv(self) -> Self {
+        self.with_host_kv(host_kv::HostKvCtx::new())
     }
 
     /// Attach a wasmtime Engine so the wasmcm-host linker registrations
@@ -782,11 +833,23 @@ pub fn add_to_linker<T: Send + 'static>(
 /// gets I/O, disk cache, nested components, host logger access, and
 /// everything else. Use only when the guest is fully trusted; prefer
 /// [`add_to_linker`] plus specific [`caps`] otherwise.
+///
+/// Also wires the continuity + Layer-1 KV surfaces
+/// (`wasmos:host/kv`, `wasmos:continuity/substrate`,
+/// `wasmos:continuity/kv`) because they live outside the
+/// `runtime-host` world and would otherwise be missed by a caller
+/// intending "full trust". The impls degrade to an `internal` error
+/// when the corresponding ctx has not been attached via
+/// [`HostState::with_continuity`] / [`HostState::with_host_kv`], so
+/// existing embedders that don't wire the new fields are unaffected.
 pub fn add_all_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     getter: fn(&mut T) -> &mut HostState,
 ) -> wasmtime::Result<()> {
-    RuntimeHost::add_to_linker::<T, HostData>(linker, getter)
+    RuntimeHost::add_to_linker::<T, HostData>(linker, getter)?;
+    caps::host_kv(linker, getter)?;
+    caps::continuity(linker, getter)?;
+    Ok(())
 }
 
 /// One `add_*_to_linker` per interface. Compose these to grant exactly the
@@ -1047,6 +1110,33 @@ pub mod caps {
         g: fn(&mut T) -> &mut HostState,
     ) -> wasmtime::Result<()> {
         super::wasmos::host::websocket::add_to_linker::<T, HostData>(l, g)
+    }
+
+    /// Layer-1 `wasmos:host/kv` primitive backed by
+    /// [`crate::host_kv::HostKvCtx`] on `HostState`. Real behaviour
+    /// requires the embedder to call
+    /// [`HostState::with_host_kv`](super::HostState::with_host_kv)
+    /// before instantiation; without it every op returns an
+    /// `internal` `kv-error`.
+    pub fn host_kv<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::host_kv::add_to_linker(l, g)
+    }
+
+    /// Layer-2 `wasmos:continuity/substrate` +
+    /// `wasmos:continuity/kv` profile surface. Real behaviour
+    /// requires the embedder to call
+    /// [`HostState::with_continuity`](super::HostState::with_continuity)
+    /// before instantiation; without it `verify-active` and
+    /// `kv.apply` return `internal` errors and `emit-audit-event` is
+    /// a no-op (matching the fire-and-forget WIT contract).
+    pub fn continuity<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::continuity::add_to_linker(l, g)
     }
 
     /// **NOT a `host:wasmtime` interface** — this registers upstream

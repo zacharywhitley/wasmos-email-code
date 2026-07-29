@@ -1,0 +1,23 @@
+[package]
+name = "wasmos-continuity-provider"
+version = "0.1.0"
+edition = "2021"
+description = "Continuity capability provider for WasmOS. Registers wasmos:continuity/{safe-point, freeze, restore, substrate, kv} and wasmos:host/kv as capabilities in the WasmOS ProviderRegistry, backed by the standalone wasm-continuity substrate (semantic model, driver, KV profile, and fence guard). No Wasmtime or WAMR wiring — this crate is runtime-agnostic; the concrete host bindings live in the wasmos-runtime lib and each adapter."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasmos-capability = { path = "../wasmos-capability" }
+wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-driver = { path = "../../../wasm-continuity/crates/wasm-continuity-driver" }
+wasm-continuity-kv = { path = "../../../wasm-continuity/crates/wasm-continuity-kv" }
+wasm-continuity-fencing = { path = "../../../wasm-continuity/crates/wasm-continuity-fencing" }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose deliberately uses WasmOS / WasmCM / WebAssembly as
+# brand nouns rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
