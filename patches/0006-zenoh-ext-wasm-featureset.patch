@@ -1,0 +1,42 @@
+diff --git a/zenoh-ext/Cargo.toml b/zenoh-ext/Cargo.toml
+index 6e7ee5d73..65d2fa402 100644
+--- a/zenoh-ext/Cargo.toml
++++ b/zenoh-ext/Cargo.toml
+@@ -38,6 +38,15 @@ flume = { workspace = true }
+ futures = { workspace = true }
+ leb128 = { workspace = true }
+ serde = { workspace = true, features = ["default"] }
++tracing = { workspace = true }
++uhlc = { workspace = true }
++zenoh = { workspace = true, default-features = false }
++zenoh-macros = { workspace = true }
++zenoh-util = { workspace = true }
++
++# Native targets keep the original tokio featureset, including `io-std`
++# (stdin/stdout adapters) for example plumbing.
++[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ tokio = { workspace = true, features = [
+   "io-std",
+   "macros",
+@@ -45,11 +54,16 @@ tokio = { workspace = true, features = [
+   "sync",
+   "time",
+ ] }
+-tracing = { workspace = true }
+-uhlc = { workspace = true }
+-zenoh = { workspace = true, default-features = false }
+-zenoh-macros = { workspace = true }
+-zenoh-util = { workspace = true }
++
++# Wasm targets drop `io-std` (refused by tokio's compile_error at
++# tokio/src/lib.rs) and keep the remaining wasm-supported features.
++[target.'cfg(target_family = "wasm")'.dependencies]
++tokio = { workspace = true, features = [
++  "macros",
++  "rt",
++  "sync",
++  "time",
++] }
+ 
+ [dev-dependencies]
+ rand = { workspace = true }
