@@ -1,0 +1,23 @@
+# -----------------------------------------------------------------------------
+# Workspace-level cargo config for zenoh-wasm.
+#
+# Milestone 1b, audit sec 5 step 1 (Bucket H — randomness).
+#
+# The wasm32-unknown-unknown target has no built-in random source. Getrandom
+# 0.3 requires callers to pick a backend explicitly; the "wasm_js" backend is
+# the browser-appropriate one (calls Web Crypto's `getRandomValues`). Selecting
+# a backend takes TWO things:
+#
+#   1. This rustflag, which turns on the cfg gate inside getrandom's own code.
+#   2. A cargo feature (`wasm_js` for 0.3, `js` for 0.2) that pulls the
+#      wasm-bindgen glue crates into the dependency graph.
+#
+# Item (1) is workspace-wide and lives here. Item (2) must be requested per
+# crate — see the [patch.crates-io] block in the workspace root Cargo.toml
+# for how we plan to unify it once we depend on upstream zenoh crates.
+#
+# wasm32-wasip1 and wasm32-wasip2 do NOT need this flag: WASI provides
+# `random_get` (Preview 1) / `wasi:random` (Preview 2) natively and getrandom
+# uses those automatically.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

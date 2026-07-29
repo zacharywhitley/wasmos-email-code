@@ -1,0 +1,71 @@
+#
+# Copyright (c) 2026 ZettaScale Technology
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
+# which is available at https://www.apache.org/licenses/LICENSE-2.0.
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Workspace root for the zenoh-wasm project.
+#
+# The upstream/zenoh/ submodule is intentionally NOT a member of this
+# workspace: it is pinned at tag 1.9.0 and its own rust-toolchain.toml
+# (1.93.0) overrides ours whenever cargo runs from inside that directory.
+# Our own crates live in crates/ and use the outer default toolchain
+# (currently Rust 1.97.1 stable).
+#
+# Milestone 1b scope: five placeholder crates only. Real content lands in
+# later milestones per docs/wasm-portability-audit.md sec 5.
+
+[workspace]
+resolver = "2"
+members = [
+  "crates/zenoh-wasm",
+  "crates/zenoh-wasm-runtime",
+  "crates/zenoh-wasm-link",
+  "crates/zenoh-wasm-link-memory",
+  "crates/zenoh-wasm-test",
+]
+
+[workspace.package]
+# Match upstream Zenoh 1.9.0's declared MSRV so that once we start
+# depending on upstream/zenoh crates we do not accidentally require a
+# newer compiler than upstream itself does.
+rust-version = "1.75.0"
+edition = "2021"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+# ---------------------------------------------------------------------------
+# getrandom cargo-feature unification (audit sec 5 step 1, Bucket H)
+# ---------------------------------------------------------------------------
+#
+# The rustflag in .cargo/config.toml (--cfg getrandom_backend="wasm_js") is
+# necessary but NOT sufficient. getrandom also requires a cargo feature to
+# be active on the crate itself:
+#   - getrandom 0.3 needs the "wasm_js" feature
+#   - getrandom 0.2 needs the "js" feature
+#
+# Our five stub crates do not (yet) depend on getrandom, so nothing here
+# needs unifying right now. Once we start pulling in zenoh-* crates from
+# upstream/zenoh/, ahash / rand / rand_core will transitively pull in
+# getrandom and we will need to force those features on globally. Two
+# common tactics:
+#
+#   (1) [patch.crates-io] to a fork that turns the feature on by default;
+#   (2) a direct workspace dep like
+#         getrandom = { version = "0.3", default-features = false, features = ["wasm_js"] }
+#         getrandom = { version = "0.2", default-features = false, features = ["js"] }
+#       so cargo's feature unifier merges them into every consumer.
+#
+# Preferred: try (2) first; fall back to (1) if the additive feature
+# resolution does not reach all sites. Location is preserved here so the
+# fix lands in one obvious place.
+[patch.crates-io]
+# TODO(milestone-1c): add getrandom feature-unification patches or direct
+# workspace dependencies here once we depend on zenoh-* crates that pull
+# ahash / rand transitively. See comment block above.

@@ -1,0 +1,19 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Placeholder crate for the future top-level `zenoh-wasm` facade.
+# Real content lands in a later milestone; see docs/wasm-portability-audit.md.
+
+[package]
+name = "zenoh-wasm"
+version = "0.0.0"
+description = "WebAssembly build of Zenoh (placeholder)"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lib]
+path = "src/lib.rs"
