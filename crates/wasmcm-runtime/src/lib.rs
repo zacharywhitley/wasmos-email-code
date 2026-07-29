@@ -3566,10 +3566,12 @@ impl<E: HostEngine> Runtime<E> {
             // M12c Async-task minimal.  See per-op synthesis-notes on
             // `synthesize_task_return_trampoline` / `synthesize_context_*` /
             // `synthesize_backpressure_*` for the trampoline shapes.
-            Canon::TaskReturn { result, opts: _ } => {
+            Canon::TaskReturn { result, opts } => {
                 return self.synthesize_task_return_trampoline(
                     component,
                     result.clone(),
+                    opts,
+                    core_instances,
                     resources,
                 );
             }
@@ -6066,8 +6068,48 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: &Arc<Component>,
         result: Option<wasmcm_ir::ValType>,
+        opts: &wasmcm_ir::CanonOpts,
+        core_instances: &[RuntimeCoreInstance],
         resources: &SharedResourceRegistry,
     ) -> Result<FuncHandle, RuntimeError> {
+        // M12c memory-mode follow-up: derive HostCallbackMemory from
+        // the task.return's own canonical opts, adapted from the
+        // `synthesize_canon_lower_func` pattern at commit 61da105.
+        //
+        // task.return is a LIFT-only site — the guest already spilled
+        // its returned `string` / `list<T>` / aggregate into `(memory
+        // M)` before invoking the trampoline; the trampoline reads
+        // those bytes and never writes.  Concretely, wit-bindgen emits
+        // `canon task.return (memory M) string-encoding=E` (no
+        // `realloc R`) for the common cases because there is nothing
+        // to allocate on the lift path.  Accept `memory`-only opts;
+        // synthesize a null-slot `FuncHandle` for `realloc` — the
+        // memfull-lift walker below never touches it (that field is
+        // only relevant on lower paths).  Refuse when even `memory`
+        // is missing.
+        let opts_derived_memory: Option<HostCallbackMemory> =
+            match opts.memory {
+                Some(mem_idx) => {
+                    let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
+                    let realloc = match opts.realloc {
+                        Some(realloc_idx) => {
+                            self.resolve_core_func(component, realloc_idx, core_instances)?
+                        }
+                        // Null-sentinel slot 0: task.return's lift path
+                        // never dereferences `realloc`. If a future
+                        // caller adds a lower-side task.* op that reuses
+                        // this trampoline shape, it must reject a
+                        // null-sentinel realloc explicitly.
+                        None => wasmcm_host_api::FuncHandle::new(0, 0),
+                    };
+                    Some(HostCallbackMemory {
+                        memory,
+                        realloc,
+                        string_encoding: opts.string_encoding,
+                    })
+                }
+                None => None,
+            };
         // Classify the result type into a param-shape / flat-length
         // pair.  `None` collapses to zero params — a same-task guest
         // whose async body returns unit still calls task.return with
@@ -6079,23 +6121,28 @@ impl<E: HostEngine> Runtime<E> {
                 let flat_len = match &shape {
                     ValShape::Scalar(_) => 1usize,
                     ValShape::Aggregate { flat, .. } => flat.len(),
-                    ValShape::MemoryMode { .. } => {
-                        // M12c minimal: memory-mode results (string /
-                        // list<T> / aggregates transitively carrying
-                        // them) refuse at synthesis time — same
-                        // architectural boundary as Holdout-3's initial
-                        // canon-lower refusal. The M12c task.return
-                        // trampoline runs from a bare `HostFuncCallback`
-                        // which has no engine handle to lift/lower
-                        // through guest memory.
-                        return Err(RuntimeError::Unsupported(alloc::format!(
-                            "canon task.return trampoline (M12c): memory-mode result \
-                             types (string / list<T> / aggregates with those leaves) \
-                             refuse at synthesis time — the callback surface has no \
-                             engine access to lift the payload from guest memory. See \
-                             docs/holdout-1-async-cm-scoping.md §M12c and the memory-\
-                             mode task-return follow-up."
-                        )));
+                    ValShape::MemoryMode { flat, .. } => {
+                        // M12c memory-mode follow-up: accept the shape
+                        // when the task.return's opts named the guest's
+                        // `(memory M)` — the callback body below lifts
+                        // via `lift_flat_component_value_memfull` through
+                        // the `HostCallbackMemory`. `realloc` is not
+                        // required (task.return is a lift-only site);
+                        // see the derivation above for the null-sentinel
+                        // rationale. Refuse when even `memory` is missing.
+                        if opts_derived_memory.is_none() {
+                            return Err(RuntimeError::Unsupported(alloc::format!(
+                                "canon task.return trampoline (M12c): memory-mode result \
+                                 type requires (memory M) canonical opt for the lift path, \
+                                 but this task.return has memory={m:?}. Callers producing \
+                                 string / list<T> / aggregate results must emit the memory \
+                                 opt on the task.return canon so the trampoline can lift \
+                                 the payload from guest memory. See \
+                                 docs/holdout-1-async-cm-scoping.md §M12c.",
+                                m = opts.memory,
+                            )));
+                        }
+                        flat.len()
                     }
                 };
                 (Some(shape), flat_len)
@@ -6112,8 +6159,10 @@ impl<E: HostEngine> Runtime<E> {
                     params.push(*f);
                 }
             }
-            Some(ValShape::MemoryMode { .. }) => {
-                unreachable!("memory-mode shapes refused above at synthesis time")
+            Some(ValShape::MemoryMode { flat, .. }) => {
+                for f in flat {
+                    params.push(*f);
+                }
             }
         }
         let core_ty = wasmcm_host_api::FuncType {
@@ -6123,8 +6172,16 @@ impl<E: HostEngine> Runtime<E> {
         let registry = Arc::clone(resources);
         let component_captured: Arc<Component> = Arc::clone(component);
         let result_shape_captured = result_shape;
-        let callback: HostFuncCallback = Arc::new(
-            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+        // The MemoryMode branch reaches for `&dyn HostEngine` to
+        // pipe memory reads through the host — Scalar/Aggregate paths
+        // ignore the engine binding.  Route through the Ext callback
+        // surface uniformly so a single closure covers every shape;
+        // the extra `_engine` bind on the memfree arms is a no-op.
+        let mem_ctx_captured = opts_derived_memory;
+        let callback: wasmcm_host_api::HostFuncCallbackExt = Arc::new(
+            move |engine_dyn: &dyn wasmcm_host_api::HostEngine,
+                  args: &[Value]|
+                  -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Lift the flat wire into an owned ComponentValue.
                 // Unit collapses to an empty tuple sentinel so the
                 // host-facing take path can distinguish "task returned
@@ -6189,10 +6246,52 @@ impl<E: HostEngine> Runtime<E> {
                         drop(reg_guard);
                         v
                     }
-                    Some(ValShape::MemoryMode { .. }) => {
-                        unreachable!(
-                            "memory-mode shapes refused at synthesis time (M12c)"
+                    Some(ValShape::MemoryMode { vt, flat }) => {
+                        if args.len() != flat.len() {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline (memfull): memory-mode \
+                                 result expects {want} flat slots, got {got}",
+                                want = flat.len(),
+                                got = args.len(),
+                            )));
+                        }
+                        let mem_ctx = mem_ctx_captured.as_ref().expect(
+                            "MemoryMode task.return synthesized without \
+                             HostCallbackMemory — synthesis-time refusal \
+                             should have caught this",
+                        );
+                        let mut reg_guard = registry.lock();
+                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        let mut resources_ctx = marshal::ResourceCtx {
+                            tables: &mut reg.tables,
+                            type_idx_to_id: &reg.type_idx_to_id,
+                            owner: reg.owner,
+                        };
+                        let core_vals = marshal::from_host_values(args).map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline (memfull): \
+                                 from_host_values: {e}"
+                            ))
+                        })?;
+                        let mut cursor = 0usize;
+                        let v = marshal::lift_flat_component_value_memfull(
+                            engine_dyn,
+                            mem_ctx.memory,
+                            mem_ctx.string_encoding,
+                            &component_captured,
+                            None,
+                            vt,
+                            &core_vals,
+                            &mut cursor,
+                            &mut resources_ctx,
                         )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "canon task.return trampoline (memfull): lift: {e}"
+                            ))
+                        })?;
+                        drop(reg_guard);
+                        v
                     }
                 };
                 let mut reg = registry.lock();
@@ -6205,7 +6304,7 @@ impl<E: HostEngine> Runtime<E> {
             },
         );
         self.engine
-            .create_host_func(core_ty, callback)
+            .create_host_func_ext(core_ty, callback)
             .map_err(RuntimeError::Engine)
     }
 
