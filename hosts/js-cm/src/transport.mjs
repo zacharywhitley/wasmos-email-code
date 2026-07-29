@@ -52,6 +52,7 @@
 // guest via `cabi_realloc(0, 0, align, size)`.
 
 import { makeHandleTable, errors } from "@tegmentum/wasmcm-host-shim";
+import { normalizeMemoryContext } from "./host_providers.mjs";
 
 const {
     HOST_ERR_INVALID,
@@ -86,6 +87,12 @@ const WIT_MODULE_EMBEDDER_CALLBACKS = "wasmos:host/embedder-callbacks@0.1.0";
  *             "wasmos:host/embedder-callbacks@0.1.0": {...} },
  *     attach(instance): wire the guest's memory + cabi_realloc,
  *     registerHostCallback(providerHandle, dispatcher): wire callbacks,
+ *     attachMemory(providerHandle, memoryContext): Holdout-3.5 memory-mode
+ *       setter — returns `true` on success, `false` if the handle is
+ *       not registered (parity with runtime-guest's
+ *       `attach_memory_on_unknown_handle_returns_false` semantics),
+ *     getProviderMemory(providerHandle): read the currently-attached
+ *       memory context (or `null`) — surface for tests,
  *     _internal: { tables, ... }
  *   }
  *
@@ -106,8 +113,13 @@ export function createTransport(options = {}) {
     // Populated by attach(instance).
     const guest = { memory: null, cabiRealloc: null };
 
-    // Wall-3 callback dispatchers — keyed by provider-handle. Same
-    // shape as the JVM lane's `hostCallbacks` map.
+    // Wall-3 callback dispatchers — keyed by provider-handle. Each
+    // slot is `{dispatcher, memory}`: the runtime looks up
+    // `dispatcher` from `embedder-callbacks::host-call` and the
+    // Holdout-3.5 canon-lower trampoline reads `memory` (an
+    // optional `{memory, realloc, stringEncoding}` context populated
+    // by `attachMemory(handle, ctx)`). Same shape as the JVM lane's
+    // `hostCallbacks` map post-`attach-memory` landing.
     const hostCallbacks = new Map();
 
     // ----- guest-memory helpers -------------------------------------------
@@ -891,7 +903,8 @@ export function createTransport(options = {}) {
     // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr);
     // ret 12B — disc@0, body@4 (list ptr+len)
     function embedderCallbacksHostCall(providerHandle, funcIdx, argsPtr, argsLen, retPtr) {
-        const dispatcher = hostCallbacks.get(providerHandle >>> 0)
+        const slot = hostCallbacks.get(providerHandle >>> 0);
+        const dispatcher = slot?.dispatcher
             ?? (providerRegistry
                 ? providerRegistry.getDispatcher?.(providerHandle >>> 0)
                 : null);
@@ -1127,15 +1140,57 @@ export function createTransport(options = {}) {
     }
 
     function registerHostCallback(providerHandle, dispatcher) {
-        hostCallbacks.set(providerHandle >>> 0, dispatcher);
+        const key = providerHandle >>> 0;
+        const existing = hostCallbacks.get(key);
+        // Preserve any memory context an earlier `attachMemory(...)`
+        // stashed on the slot — same replace-vs-additive discipline
+        // as `RuntimeState::attach_host_provider_memory` in
+        // crates/wasmcm-runtime-guest.
+        hostCallbacks.set(key, {
+            dispatcher,
+            memory: existing?.memory ?? null,
+        });
+    }
+
+    /**
+     * Attach a Holdout-3.5 memory-mode context to an already-registered
+     * host-provider slot. Companion to
+     * `wasmos:host/embedder-api.host-provider.attach-memory` on the
+     * WIT surface (and to `wasmcm_host_provider_attach_memory` on the
+     * raw-extern wire): stashes `{memory, realloc, stringEncoding}` on
+     * the provider slot so the guest-side canon-lower trampoline can
+     * reach it when no opts-derived context is available.
+     *
+     * Returns `true` on success, `false` if `providerHandle` is not
+     * registered — mirrors the runtime-guest's
+     * `attach_memory_on_unknown_handle_returns_false` semantics.
+     * `ctx` is normalised via `normalizeMemoryContext` — pass a plain
+     * object `{memory, realloc, stringEncoding}` with `bigint`
+     * (or safe-integer `number`) handles.
+     */
+    function attachMemory(providerHandle, ctx) {
+        const key = providerHandle >>> 0;
+        const slot = hostCallbacks.get(key);
+        if (!slot) return false;
+        slot.memory = normalizeMemoryContext(ctx);
+        return true;
+    }
+
+    /** Read the currently-attached memory context (or `null`). */
+    function getProviderMemory(providerHandle) {
+        const slot = hostCallbacks.get(providerHandle >>> 0);
+        return slot?.memory ?? null;
     }
 
     return {
         bags,
         attach,
         registerHostCallback,
+        attachMemory,
+        getProviderMemory,
         _internal: {
             tables: { modules, instances, funcs, memories, tables: tablesTbl, globals },
+            hostCallbacks,
             guestBox: guest,
         },
     };
