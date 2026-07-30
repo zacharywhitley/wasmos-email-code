@@ -54,6 +54,10 @@ pub enum HostError {
     Io(String),
     /// Anything the adapter cannot classify.
     Internal(String),
+    /// Non-blocking op has no data / room right now; caller polls +
+    /// retries. Only appears from ops specified as non-blocking (the
+    /// socket surface); fs / stdio / dns leaves never return this.
+    WouldBlock,
 }
 
 impl HostError {
@@ -69,6 +73,7 @@ impl HostError {
             HostError::InvalidArgument => -3,
             HostError::Io(_) => -4,
             HostError::Internal(_) => -5,
+            HostError::WouldBlock => -6,
         }
     }
 
@@ -84,6 +89,7 @@ impl HostError {
             -2 => HostError::PermissionDenied,
             -3 => HostError::InvalidArgument,
             -4 => HostError::Io(String::new()),
+            -6 => HostError::WouldBlock,
             _ => HostError::Internal(String::new()),
         }
     }

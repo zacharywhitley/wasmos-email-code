@@ -60,6 +60,11 @@ interface primitives {
         /// Anything the adapter cannot classify; guest treats as a
         /// generic failure.
         internal(string),
+        /// The non-blocking operation is not ready yet. Callers should
+        /// poll (`net-poll` etc.) and retry. Only surfaces from ops
+        /// that are specified as non-blocking; blocking ops (fs-*,
+        /// stdio-*, dns-*) never return this arm.
+        would-block,
     }
 
     // -----------------------------------------------------------------

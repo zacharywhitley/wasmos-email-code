@@ -143,6 +143,14 @@ enum CabiRet {
     U64,
     /// `i32` — used for `result<...>` returns (negative = error).
     I32,
+    /// `i64` — used for `result<option<u32>, host-error>`.  Wire:
+    /// negative → error code (host-error, i32-cast); non-negative →
+    /// bit 32 (`1 << 32`) is the present flag (1 = Some, 0 = None)
+    /// and bits 0..32 carry the u32 value.  Unambiguous because
+    /// error codes are small negatives and the max positive value
+    /// with only low 32 bits set (`0x_FFFF_FFFF`) still fits below
+    /// the present flag.
+    I64,
     /// `!` — used for `proc-exit`.
     NoReturn,
 }
@@ -402,6 +410,28 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
                     doc: docs,
                     params: java_params,
                     ret: JavaType::ByteArray,
+                },
+            });
+        }
+        // result<option<u32>, host-error> → single i64. See
+        // CabiRet::I64 doc for the encoding.
+        if is_option_of_u32(ok, resolve) {
+            return Ok(CompiledFn {
+                wit_name: name.to_string(),
+                docs: docs.clone(),
+                cabi: vec![CabiFn {
+                    name: rust_name,
+                    doc: "Wire: negative → host-error code; \
+                         non-negative → `bit32 = present flag`, \
+                         `low32 = value` when present.".into(),
+                    params: cabi_params,
+                    ret: CabiRet::I64,
+                }],
+                java: JavaMethod {
+                    name: java_name,
+                    doc: docs,
+                    params: java_params,
+                    ret: JavaType::Long,
                 },
             });
         }
@@ -711,6 +741,11 @@ fn is_list_of_u8(ty: &Type, resolve: &Resolve) -> bool {
     matches!(&resolve.types[*id].kind, TypeDefKind::List(Type::U8))
 }
 
+fn is_option_of_u32(ty: &Type, resolve: &Resolve) -> bool {
+    let Type::Id(id) = ty else { return false };
+    matches!(&resolve.types[*id].kind, TypeDefKind::Option(Type::U32))
+}
+
 fn as_result(ty: &Type, resolve: &Resolve) -> Option<Result_> {
     let Type::Id(id) = ty else { return None };
     if let TypeDefKind::Result(r) = &resolve.types[*id].kind {
@@ -860,6 +895,7 @@ fn cabi_ret_to_rust(r: &CabiRet) -> &'static str {
         CabiRet::U32 => " -> u32",
         CabiRet::U64 => " -> u64",
         CabiRet::I32 => " -> i32",
+        CabiRet::I64 => " -> i64",
         CabiRet::NoReturn => " -> !",
     }
 }

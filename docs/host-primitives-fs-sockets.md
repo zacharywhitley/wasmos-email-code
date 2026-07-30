@@ -354,3 +354,33 @@ Each step is one PR. No step needs the next.
 No other code shipped: adapters already implement every primitive
 that exists today. Progress requires WIT extension, and that lands
 per §4.
+
+## 6. Codegen extensions landed since
+
+Filesystem step-2/3 rollout drove three general-purpose codegen
+extensions that unblock most of §3.2 sockets primitives too:
+
+- **`Type::Bool` params** — lower to `u32` (0/1) on the C ABI,
+  `boolean` on Java.  Used by `fs-link-at.follow-symlinks`,
+  `fs-set-times-at.follow-symlinks`, `fs-stat-at.follow-symlinks`.
+- **`result<string, host-error>` returns** — split into
+  `_len(i32) + _read(u32)` with the negative-i32 host-error sentinel
+  on the length side.  Used by `fs-readlink-at`.
+
+For sockets specifically, two additional shapes are now supported:
+
+- **`would-block` arm on `host-error`** — code `-6`; only surfaces
+  from non-blocking primitives.  `HostErrorCode.WOULD_BLOCK` on Java,
+  `HostError::WouldBlock` on Rust.
+- **`result<option<u32>, host-error>` returns** — encoded as a single
+  `i64`: negative → host-error code, non-negative uses bit 32 as the
+  present flag (`1 = Some`, `0 = None`) with the u32 value in bits
+  0..32.  Enables `net-tcp-accept`.
+
+Still needed for the full §3.2 surface: a `record` return shape
+(`net-endpoint` for local-addr / remote-addr), a `list<record>` shape
+(DNS resolve), and the `option<net-endpoint>` on the UDP send/recv
+tuple.  Rolling out the sockets primitives that don't need those
+(create / bind / listen / connect / connect-finish / accept / send /
+recv / shutdown / close / poll as u32-bitmask / getsockopt / setsockopt)
+is now a matter of adding the WIT declarations and adapter wire.
