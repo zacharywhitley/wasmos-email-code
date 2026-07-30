@@ -670,6 +670,86 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
     }
 }
 
+/// ADR-015 D-3: `caller_mediated_call` flipped to `true` on the WAMR
+/// backend now that `wamr_dispatch_trampoline` builds a per-call
+/// `WamrCallerEngine` view and hands it to Ext / Async callbacks.
+/// This smoke drives a guest→host callback whose Ext closure samples
+/// `engine.engine_capabilities()` on the view it received and returns
+/// `caller_mediated_call as i32`.  Success = the view says `true`
+/// (the whole point of the view existing) AND `false` was what the
+/// closure would have observed if we'd been handed the outer engine
+/// by mistake.  Locks the caller-mediated wire in.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_ext_callback_sees_caller_mediated_view() {
+    use std::sync::Arc;
+    use wasmcm_host_api::engine::HostFuncCallbackExt;
+    use wasmcm_host_api::{
+        ExternBinding, ExternImport, FuncType, HostEngine, ImportKey, ValType, Value,
+    };
+
+    let engine = WamrEngine::new();
+    // Guest imports env.probe() -> i32, exports driver() -> i32 that
+    // calls probe and returns whatever it hands back.  The Ext
+    // closure returns 1 iff the caller-mediated bit is true on the
+    // engine handed to it.
+    let wat = br#"
+        (module
+          (import "env" "probe" (func $probe (result i32)))
+          (func (export "driver") (result i32)
+            call $probe))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    let ty = FuncType {
+        params: Vec::new(),
+        results: vec![ValType::I32],
+    };
+    let cb: HostFuncCallbackExt = Arc::new(|eng: &dyn HostEngine, _args: &[Value]| {
+        let caps = eng.engine_capabilities();
+        Ok(vec![Value::I32(i32::from(caps.caller_mediated_call))])
+    });
+    let cb_handle = engine.create_host_func_ext(ty, cb).expect("create_host_func_ext");
+
+    let module = engine.compile(&bytes).expect("compile");
+    let imports = [ExternImport {
+        key: ImportKey {
+            module: "env".to_string(),
+            name: "probe".to_string(),
+        },
+        binding: ExternBinding::CoreFunc(cb_handle),
+    }];
+    let instance = engine.instantiate(module, &imports).expect("instantiate");
+    let driver = engine
+        .instance_export_func(instance, "driver")
+        .expect("instance_export_func")
+        .expect("driver export present");
+    let out = engine.call(driver, &[]).expect("call driver");
+    match out.as_slice() {
+        [Value::I32(1)] => (),
+        [Value::I32(0)] => panic!(
+            "Ext closure was handed a non-caller-mediated view — the trampoline should \
+             be constructing a WamrCallerEngine per ADR-015 D-3"
+        ),
+        other => panic!("unexpected result: {other:?}"),
+    }
+}
+
+/// The outer `WamrEngine::engine_capabilities` also advertises
+/// `caller_mediated_call: true` now that the trampoline wire is in
+/// place.  Locks the flip in — a regression that reverts to `false`
+/// would silently make the `wasmcm-runtime` INV-3 async-callback
+/// trampoline stop binding against the WAMR backend.
+#[test]
+fn wamr_outer_engine_caps_advertise_caller_mediated_true() {
+    let engine = WamrEngine::new();
+    let caps = engine.engine_capabilities();
+    assert!(
+        caps.caller_mediated_call,
+        "WAMR outer engine should advertise caller_mediated_call=true post-ADR-015 D-3 wire"
+    );
+}
+
 /// SIMD is documented WAMR-limitation for our target: WAMR's own
 /// `doc/build_wamr.md` states SIMD is "only supported in AOT mode
 /// x86-64 target" — the classic + fast interpreters both reject
