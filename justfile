@@ -80,6 +80,46 @@ dist-adapter-wasm-cm: build-adapter-wasm-cm
     @echo "dist:"
     @ls -la {{DIST_DIR}}/adapter-wasm-cm.component.wasm {{DIST_DIR}}/adapter-wasm-cm.slots.json
 
+# Build + componentize the sibling adapters that share the ADR-0004
+# Layer-2 pattern.  All three use the same two-step recipe as
+# `build-adapter-wasm-cm`: bare `cargo build` (bypasses
+# cargo-component 0.21.1's too-old wit-component embed — see the
+# comment on build-adapter-wasm-cm) followed by `wasm-tools
+# component new` to attach the component-model wrapper.
+
+build-adapter-wamr:
+    cargo build -p adapter-wamr --target {{WASM_TARGET}} --release
+    wasm-tools component new \
+        {{TARGET_DIR}}/adapter_wamr.wasm \
+        -o {{TARGET_DIR}}/adapter_wamr.component.wasm
+    @echo "adapter-wamr componentized:"
+    @ls -la {{TARGET_DIR}}/adapter_wamr.component.wasm
+
+build-adapter-endive:
+    cargo build -p adapter-endive --target {{WASM_TARGET}} --release
+    wasm-tools component new \
+        {{TARGET_DIR}}/adapter_endive.wasm \
+        -o {{TARGET_DIR}}/adapter_endive.component.wasm
+    @echo "adapter-endive componentized:"
+    @ls -la {{TARGET_DIR}}/adapter_endive.component.wasm
+
+build-adapter-js:
+    cargo build -p adapter-js --target {{WASM_TARGET}} --release
+    wasm-tools component new \
+        {{TARGET_DIR}}/adapter_js.wasm \
+        -o {{TARGET_DIR}}/adapter_js.component.wasm
+    @echo "adapter-js componentized:"
+    @ls -la {{TARGET_DIR}}/adapter_js.component.wasm
+
+# Cross-backend validation — builds all four adapters then runs the
+# `adapter_cross_backend_smoke` test suite that verifies each
+# artefact parses as a valid component + advertises expected exports.
+# Covers the "adapter-wasm-cm cross-backend validation on JS/WAMR"
+# item on the wasip3 punchlist without needing the sibling
+# wasmos-host-{js,wamr} repos to be checked out.
+build-all-adapters: build-adapter-wasm-cm build-adapter-wamr build-adapter-endive build-adapter-js
+    cargo test --test adapter_cross_backend_smoke
+
 # Clean the adapter's build artefacts only (leaves the rest of the
 # workspace's target dir alone).
 clean-adapter-wasm-cm:
