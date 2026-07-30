@@ -186,10 +186,26 @@ surface the demo touches:
   — inserts into the map. Overwrites any existing entry silently
   (documented behavior; callers wanting warn-on-collision must check
   first).
+- `.register_endpoint(&self, endpoint: &EndPoint, link: Arc<...>)`
+  (added by patch 0013) — the ergonomic path for callers who already
+  own a typed `EndPoint`. Internally computes the canonical key via
+  `canonical_key(endpoint)` before inserting, so the lookup performed
+  by `LinkManagerUnicastExternal::new_link` (also `canonical_key`-
+  based) is guaranteed to hit. Also `.register_locator(&Locator, ...)`
+  for symmetry. Motivated by an ergonomic gap discovered while landing
+  M4a: the original `.register(&str, ...)` required a caller to
+  hand-copy the internal lookup formula
+  (`endpoint.to_locator().to_string()`) — see §7 open question #2.
 - `.take(&self, endpoint: &str) -> Option<Arc<dyn LinkUnicastTrait>>`
   — `pub(crate)`, used only by `LinkManagerUnicastExternal::new_link`.
   Consuming semantics: opening the same endpoint twice with only one
   registration is an error.
+- `canonical_key(&EndPoint) -> String` /
+  `canonical_key_from_locator(&Locator) -> String` (patch 0013) — free
+  functions exposing the *exact* formula the internal lookup uses. Use
+  these when the ergonomic `register_endpoint` /
+  `register_locator` don't fit (e.g. debugging a lookup miss, or
+  keying an outer-workspace side-table).
 
 Callers wanting isolation across sessions construct their own
 `ExternalLinkRegistry::new()` and thread it through
@@ -277,6 +293,16 @@ the same Cargo 1.97.1 reason as `zenoh-native-link-adapter` and
    post-process the map on lookup or split the endpoint at the last
    `/` and use the tail as the key. Deferred — no shipping consumer
    needs it.
+
+   **Ergonomic follow-up (patch 0013, landed).** A related sub-issue —
+   the fact that key matching is byte-exact, so a caller who registers
+   under `"ext/pair-42"` but ends up dispatching a config-decorated
+   form (`"ext/pair-42#reliability=reliable"`) silently misses — was
+   closed by patch 0013's `canonical_key` helper and the
+   `ExternalLinkRegistry::register_endpoint` /
+   `::register_locator` convenience methods. Callers that route
+   through these can no longer diverge from the internal lookup
+   formula. The glob/namespace piece above remains deferred.
 
 3. **`session.close()` diagnostic noise.** On success the demo's
    `session.close().await` returns Ok, but the surrounding zenoh log
