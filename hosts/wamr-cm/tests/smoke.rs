@@ -613,15 +613,94 @@ fn wamr_memory_size_pages_reports_real_count() {
     assert_eq!(prev, initial, "grow snapshot matches current query");
 }
 
-/// `HostEngine::table_grow` / `table_set` refuse a non-null
-/// `Value::FuncRef(Some(_))` init cleanly on the WAMR backend
-/// per ADR-016 §6 (deferral kept until a first consumer appears —
-/// zero real callers workspace-wide at commit 61c3efe).  The
-/// refusal wording should stay stable so a future consumer sees a
-/// clear diagnostic pointing at ADR-016.
+/// ADR-016 non-null init round-trip: a FuncHandle sourced from
+/// `HostEngine::table_get` on a given table can be passed back as
+/// `Value::FuncRef(Some(_))` to `table_grow` / `table_set` on the
+/// SAME table.  Uses the `_grow_at_` / `_set_at_` proxies (added
+/// in the injector post-a77088c) that source the funcref via
+/// `table.get $t src_slot`.  Cross-table + create_host_func-minted
+/// FuncHandles still refuse — see the sibling smoke.
 #[test]
 #[cfg(feature = "wamr")]
-fn wamr_table_grow_with_non_null_funcref_init_refused() {
+fn wamr_table_grow_and_set_with_same_table_funcref_init() {
+    use wasmcm_host_api::Value;
+
+    let engine = WamrEngine::new();
+    // Two elem slots so table_get(slot 0) gives us a valid funcref
+    // to reproject via ADR-016's _grow_at_ / _set_at_.
+    let wat = br#"
+        (module
+          (func $forty_two (result i32) i32.const 42)
+          (func $ninety_nine (result i32) i32.const 99)
+          (table (export "t") 2 4 funcref)
+          (elem (i32.const 0) $forty_two)
+          (elem (i32.const 1) $ninety_nine))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    // Sourced-from-same-table FuncHandle (slot 0 → $forty_two).
+    let Value::FuncRef(Some(fh_forty_two)) =
+        engine.table_get(tbl, 0).expect("table_get slot 0")
+    else {
+        panic!("expected non-null FuncRef at slot 0");
+    };
+
+    // Grow by 1 initializing new slot with $forty_two.  Proxy
+    // routing detects the same-table origin + routes through the
+    // ADR-016 `_grow_at_` proxy with src_slot = 0.
+    let prev = engine
+        .table_grow(tbl, 1, Value::FuncRef(Some(fh_forty_two)))
+        .expect("table_grow with same-table FuncRef(Some) init");
+    assert_eq!(prev, 2, "pre-grow size = 2 (elem slots 0..2)");
+    assert_eq!(engine.table_size(tbl), 3);
+
+    // Verify: slot 2 now points at $forty_two.  Cross-check via
+    // table_get + call.
+    let Value::FuncRef(Some(fh_grown)) =
+        engine.table_get(tbl, 2).expect("table_get slot 2")
+    else {
+        panic!("expected non-null FuncRef at freshly-grown slot 2");
+    };
+    match engine.call(fh_grown, &[]).expect("call grown slot's func") {
+        v if matches!(v.as_slice(), [Value::I32(42)]) => (),
+        other => panic!("expected 42 from same-table-init grown slot, got {other:?}"),
+    }
+
+    // Also try table_set with a same-table FuncHandle: overwrite
+    // slot 2 with $ninety_nine (source slot 1).
+    let Value::FuncRef(Some(fh_ninety_nine)) =
+        engine.table_get(tbl, 1).expect("table_get slot 1")
+    else {
+        panic!("expected non-null FuncRef at slot 1");
+    };
+    engine
+        .table_set(tbl, 2, Value::FuncRef(Some(fh_ninety_nine)))
+        .expect("table_set with same-table FuncRef(Some)");
+    let Value::FuncRef(Some(fh_slot2)) =
+        engine.table_get(tbl, 2).expect("table_get slot 2 after set")
+    else {
+        panic!("expected non-null FuncRef at overwritten slot 2");
+    };
+    match engine.call(fh_slot2, &[]).expect("call overwritten slot") {
+        v if matches!(v.as_slice(), [Value::I32(99)]) => (),
+        other => panic!("expected 99 after ADR-016 set_at reprojection, got {other:?}"),
+    }
+}
+
+/// A FuncHandle from `create_host_func` has no table-slot origin,
+/// so `table_grow` / `table_set` with `Value::FuncRef(Some(fh))`
+/// still refuses per ADR-016 §6 — no way to inject a
+/// host-synthesized closure into a guest-visible funcref namespace
+/// through the raw-natives ABI on WAMR.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_grow_with_host_synthesized_funcref_refused() {
     use wasmcm_host_api::{FuncType, HostFuncCallback, Value};
 
     let engine = WamrEngine::new();
@@ -632,17 +711,14 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
           (elem (i32.const 0) $noop))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
-    let module = engine
-        .compile_with_proxies(&bytes)
-        .expect("compile_with_proxies");
+    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
     let instance = engine.instantiate(module, &[]).expect("instantiate");
     let tbl = engine
         .instance_export_table(instance, "t")
         .expect("instance_export_table")
         .expect("table export present");
 
-    // Synthesize any FuncHandle — a host callback works; its
-    // handle's origin doesn't matter for the refusal path.
+    // create_host_func-minted FuncHandle — no origin.
     let ty = FuncType {
         params: Vec::new(),
         results: Vec::new(),
@@ -652,21 +728,24 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
 
     match engine.table_grow(tbl, 1, Value::FuncRef(Some(fh))) {
         Err(Error::UnsupportedFeature(msg)) => {
+            let msg_lower = msg.to_lowercase();
             assert!(
-                msg.contains("ADR-016") && msg.contains("null init"),
-                "diagnostic should reference ADR-016 §6 non-null init deferral: {msg}"
+                msg_lower.contains("adr-016") && msg_lower.contains("same table"),
+                "diagnostic should reference ADR-016 same-table restriction: {msg}"
             );
         }
-        other => panic!("expected UnsupportedFeature naming ADR-016 §6, got {other:?}"),
+        other => panic!(
+            "expected UnsupportedFeature naming ADR-016 same-table restriction, got {other:?}"
+        ),
     }
     match engine.table_set(tbl, 0, Value::FuncRef(Some(fh))) {
         Err(Error::UnsupportedFeature(msg)) => {
             assert!(
-                msg.contains("ADR-016") && msg.contains("null"),
-                "diagnostic should reference ADR-016 §6: {msg}"
+                msg.to_lowercase().contains("adr-016"),
+                "diagnostic should reference ADR-016: {msg}"
             );
         }
-        other => panic!("expected UnsupportedFeature naming ADR-016 §6, got {other:?}"),
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
     }
 }
 

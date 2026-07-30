@@ -105,6 +105,19 @@ pub const NULL_FUNCREF_SENTINEL: i32 = -1;
 /// table's export name.
 const GROW_PREFIX: &str = "__wasmcm_proxy__table_grow__";
 const SET_PREFIX: &str = "__wasmcm_proxy__table_set_funcref__";
+/// Prefix for the ADR-016 non-null-init grow proxy.  Signature
+/// `(delta_slots: i32, src_slot: i32) -> i32` — grow the table
+/// initializing every new slot from `src_slot` of the SAME table.
+/// Callers with a `FuncHandle` sourced from `table_get(t, src_slot)`
+/// on this table reproject through this proxy to satisfy
+/// `HostEngine::table_grow(t, delta, Value::FuncRef(Some(fh)))`
+/// per ADR-016 §6's non-null-init resolution.
+const GROW_AT_PREFIX: &str = "__wasmcm_proxy__table_grow_at__";
+/// Prefix for the ADR-016 non-null-init set proxy.  Signature
+/// `(dst_slot: i32, src_slot: i32) -> ()` — write `src_slot`'s
+/// funcref into `dst_slot`.  Same reprojection pattern as
+/// `GROW_AT_PREFIX` for `HostEngine::table_set(t, dst, Some(fh))`.
+const SET_AT_PREFIX: &str = "__wasmcm_proxy__table_set_at__";
 
 /// Rewrite `bytes` to add ADR-016 proxy exports for every
 /// funcref-typed exported table.  Returns the rewritten module.
@@ -135,39 +148,35 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
 
     // Collision check against existing export names.
     for target in &scan.table_targets {
-        let grow_name = format!("{GROW_PREFIX}{}", target.export_name);
-        let set_name = format!("{SET_PREFIX}{}", target.export_name);
-        if scan.existing_export_names.contains(&grow_name) {
-            return Err(InjectError::ExportCollision(grow_name));
-        }
-        if scan.existing_export_names.contains(&set_name) {
-            return Err(InjectError::ExportCollision(set_name));
+        for prefix in [GROW_PREFIX, SET_PREFIX, GROW_AT_PREFIX, SET_AT_PREFIX] {
+            let name = format!("{prefix}{}", target.export_name);
+            if scan.existing_export_names.contains(&name) {
+                return Err(InjectError::ExportCollision(name));
+            }
         }
     }
 
-    // Build the two proxy function bodies + type/func indices per
-    // target table.  Function indices are assigned linearly starting
-    // at (imported_funcs + defined_funcs) — same offset every proxy
-    // pair uses in append order.
-    let mut proxies = Vec::with_capacity(scan.table_targets.len() * 2);
+    // Build four proxy function bodies per target table.  Function
+    // indices are assigned linearly starting at (imported_funcs +
+    // defined_funcs) — same offset every proxy quartet uses in
+    // append order.
+    let mut proxies = Vec::with_capacity(scan.table_targets.len() * 4);
     let mut next_func_idx = scan.imported_funcs + scan.defined_funcs;
-    for target in &scan.table_targets {
+    let mut push = |kind: ProxyKind, prefix: &str, target: &TableTarget, next: &mut u32| {
         proxies.push(ProxyFunc {
-            name: format!("{GROW_PREFIX}{}", target.export_name),
+            name: format!("{prefix}{}", target.export_name),
             type_idx: 0, // filled in during rewrite when the type-section idx is known
-            func_idx: next_func_idx,
-            kind: ProxyKind::Grow,
+            func_idx: *next,
+            kind,
             table_idx: target.table_idx,
         });
-        next_func_idx += 1;
-        proxies.push(ProxyFunc {
-            name: format!("{SET_PREFIX}{}", target.export_name),
-            type_idx: 0,
-            func_idx: next_func_idx,
-            kind: ProxyKind::SetFuncref,
-            table_idx: target.table_idx,
-        });
-        next_func_idx += 1;
+        *next += 1;
+    };
+    for target in &scan.table_targets {
+        push(ProxyKind::Grow, GROW_PREFIX, target, &mut next_func_idx);
+        push(ProxyKind::SetFuncref, SET_PREFIX, target, &mut next_func_idx);
+        push(ProxyKind::GrowAt, GROW_AT_PREFIX, target, &mut next_func_idx);
+        push(ProxyKind::SetAt, SET_AT_PREFIX, target, &mut next_func_idx);
     }
 
     rewrite(bytes, &scan, &proxies)
@@ -341,8 +350,19 @@ fn convert_valtype(v: &wasmparser::ValType) -> Result<ValType, InjectError> {
 
 #[derive(Debug, Clone, Copy)]
 enum ProxyKind {
+    /// `_table_grow_` — null-init (i32 sentinel -1) or non-null via
+    /// same-table reprojection wrapped in a runtime branch.
     Grow,
+    /// `_table_set_funcref_` — same shape as Grow's null-init arm.
     SetFuncref,
+    /// `_table_grow_at_` — new-init sourced from `table.get $t
+    /// src_slot`; no null path.  Callers that already have a
+    /// FuncHandle originating from `table_get(t, src_slot)` pass
+    /// src_slot directly.
+    GrowAt,
+    /// `_table_set_at_` — write `src_slot`'s funcref into
+    /// `dst_slot`, same-table reprojection.
+    SetAt,
 }
 
 #[derive(Debug)]
@@ -373,29 +393,28 @@ fn rewrite(
     scan: &ScanResult,
     proxies: &[ProxyFunc],
 ) -> Result<Vec<u8>, InjectError> {
+    // Grow-family proxies (both `_grow` and `_grow_at_`) share the
+    // `(i32, i32) -> i32` signature; set-family share `(i32, i32) -> ()`.
+    // Reuse existing type-section entries when compatible, else
+    // append.
     let mut extended_types = scan.types.clone();
     let grow_type_idx = find_or_append(&mut extended_types, grow_sig());
     let set_type_idx = find_or_append(&mut extended_types, set_sig());
+    let type_for = |kind: ProxyKind| match kind {
+        ProxyKind::Grow | ProxyKind::GrowAt => grow_type_idx,
+        ProxyKind::SetFuncref | ProxyKind::SetAt => set_type_idx,
+    };
 
-    let mut proxies: Vec<ProxyFunc> = proxies
+    let proxies: Vec<ProxyFunc> = proxies
         .iter()
         .map(|p| ProxyFunc {
             name: p.name.clone(),
-            type_idx: match p.kind {
-                ProxyKind::Grow => grow_type_idx,
-                ProxyKind::SetFuncref => set_type_idx,
-            },
+            type_idx: type_for(p.kind),
             func_idx: p.func_idx,
             kind: p.kind,
             table_idx: p.table_idx,
         })
         .collect();
-    for p in &mut proxies {
-        p.type_idx = match p.kind {
-            ProxyKind::Grow => grow_type_idx,
-            ProxyKind::SetFuncref => set_type_idx,
-        };
-    }
 
     let mut module = Module::new();
     let mut saw_code_section = false;
@@ -555,6 +574,21 @@ fn emit_code_section(
 }
 
 fn build_proxy_body(p: &ProxyFunc) -> Function {
+    match p.kind {
+        ProxyKind::Grow | ProxyKind::SetFuncref => build_null_or_table_get_body(p),
+        ProxyKind::GrowAt | ProxyKind::SetAt => build_same_table_get_body(p),
+    }
+}
+
+/// Body shared by `_grow` and `_set_funcref` proxies:
+///
+/// ```wat
+/// local.get 1 i32.const -1 i32.eq
+/// if     (then ref.null func local.set $ref)
+///        (else local.get 1 table.get $t local.set $ref)
+/// <op>
+/// ```
+fn build_null_or_table_get_body(p: &ProxyFunc) -> Function {
     let locals = vec![(1u32, ValType::Ref(RefType::FUNCREF))];
     let mut f = Function::new(locals);
 
@@ -581,6 +615,47 @@ fn build_proxy_body(p: &ProxyFunc) -> Function {
             f.instruction(&Instruction::LocalGet(2));
             f.instruction(&Instruction::TableSet(p.table_idx));
         }
+        _ => unreachable!("build_null_or_table_get_body only handles Grow / SetFuncref"),
+    }
+
+    f.instruction(&Instruction::End);
+    f
+}
+
+/// Body shared by `_grow_at_` and `_set_at_` proxies:
+///
+/// ```wat
+/// ;; _grow_at_:
+/// local.get 1 table.get $t   ;; ref sourced from src_slot
+/// local.get 0                ;; delta
+/// table.grow $t
+///
+/// ;; _set_at_:
+/// local.get 0                ;; dst_slot
+/// local.get 1 table.get $t   ;; ref sourced from src_slot
+/// table.set $t
+/// ```
+///
+/// No null path — the caller wouldn't have reached this proxy
+/// without a valid same-table source slot.  If the caller wants
+/// null, they use `_grow` / `_set_funcref` with the `-1` sentinel.
+fn build_same_table_get_body(p: &ProxyFunc) -> Function {
+    let mut f = Function::new(vec![]);
+
+    match p.kind {
+        ProxyKind::GrowAt => {
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::TableGet(p.table_idx));
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::TableGrow(p.table_idx));
+        }
+        ProxyKind::SetAt => {
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::TableGet(p.table_idx));
+            f.instruction(&Instruction::TableSet(p.table_idx));
+        }
+        _ => unreachable!("build_same_table_get_body only handles GrowAt / SetAt"),
     }
 
     f.instruction(&Instruction::End);
@@ -620,25 +695,33 @@ mod tests {
         let out = inject_wamr_proxies(&bytes).expect("inject");
         wasmparser::Validator::new().validate_all(&out).expect("validate");
 
-        let mut grow_found = false;
-        let mut set_found = false;
+        // All four ADR-016 proxies (grow, set, grow_at, set_at) should
+        // land — grow_at + set_at added post-a77088c for non-null
+        // FuncRef init reprojection.
+        let expected = [
+            "__wasmcm_proxy__table_grow__t",
+            "__wasmcm_proxy__table_set_funcref__t",
+            "__wasmcm_proxy__table_grow_at__t",
+            "__wasmcm_proxy__table_set_at__t",
+        ];
+        let mut found: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for payload in Parser::new(0).parse_all(&out) {
             if let Payload::ExportSection(reader) = payload.unwrap() {
                 for exp in reader {
                     let exp = exp.unwrap();
-                    if exp.name == "__wasmcm_proxy__table_grow__t" {
+                    if let Some(name) = expected.iter().find(|n| **n == exp.name) {
                         assert_eq!(exp.kind, ExternalKind::Func);
-                        grow_found = true;
-                    }
-                    if exp.name == "__wasmcm_proxy__table_set_funcref__t" {
-                        assert_eq!(exp.kind, ExternalKind::Func);
-                        set_found = true;
+                        found.insert(name);
                     }
                 }
             }
         }
-        assert!(grow_found, "grow proxy export missing from rewritten module");
-        assert!(set_found, "set proxy export missing from rewritten module");
+        for name in expected {
+            assert!(
+                found.contains(name),
+                "proxy export {name} missing from rewritten module"
+            );
+        }
     }
 
     #[test]

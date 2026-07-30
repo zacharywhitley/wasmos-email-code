@@ -176,6 +176,16 @@ pub enum WamrFunctionRef {
         /// pointer.  Obtained via `wasm_runtime_lookup_function`;
         /// invalidated when the parent instance is dropped.
         func_inst: wamr_sys::wasm_function_inst_t,
+        /// If this Sdk row was minted by `HostEngine::table_get(t,
+        /// index)`, the provenance is preserved here so that a
+        /// subsequent `HostEngine::table_grow(t, delta, Value::
+        /// FuncRef(Some(fh)))` or `HostEngine::table_set(t, dst,
+        /// Value::FuncRef(Some(fh)))` on the SAME table can
+        /// reproject via the ADR-016 `_grow_at_` / `_set_at_`
+        /// proxies.  `None` for Sdk rows minted by
+        /// `instance_export_func` — those funcs don't have a
+        /// table-slot origin the proxy convention can use.
+        origin: Option<TableFuncRefOrigin>,
     },
     /// A callback-backed synthesized func. `slot` is the index into the
     /// engine's [`crate::dispatcher::DispatcherPool`] + matching
@@ -192,6 +202,23 @@ unsafe impl Send for WamrFunctionRef {}
 #[cfg(feature = "wamr")]
 // SAFETY: same reasoning as `Send`.
 unsafe impl Sync for WamrFunctionRef {}
+
+/// Provenance record for a `WamrFunctionRef::Sdk` row minted from a
+/// `HostEngine::table_get(table, index)` call.  ADR-016's non-null
+/// `Value::FuncRef(Some(fh))` init routing uses this to reproject the
+/// FuncHandle through the guest's `_grow_at_` / `_set_at_` proxies —
+/// the proxy takes an i32 source-slot rather than a funcref value
+/// (WASM's `ref.func` opcode takes an immediate, not a runtime
+/// value, so this is the only way to reference a funcref through
+/// the raw-natives ABI on WAMR).
+#[cfg(feature = "wamr")]
+#[derive(Debug, Clone, Copy)]
+pub struct TableFuncRefOrigin {
+    /// Handle of the source table `table_get` was called on.
+    pub source_table: wasmcm_host_api::TableHandle,
+    /// Slot index within that table.
+    pub source_index: u32,
+}
 
 /// Default-build placeholder — see [`WamrModule`]. Under the default
 /// build only the callback-backed arm is reachable (no SDK types are
@@ -268,6 +295,19 @@ pub struct WamrTableRef {
     /// semantics as `grow_proxy` but resolves to
     /// `__wasmcm_proxy__table_set_funcref__<export_name>`.
     pub(crate) set_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 non-null-init grow proxy —
+    /// `__wasmcm_proxy__table_grow_at__<export_name>(delta, src_slot)
+    /// -> prev_size`.  Used by `HostEngine::table_grow` when the
+    /// caller passes a `Value::FuncRef(Some(fh))` init whose
+    /// FuncHandle was minted from `table_get` on THIS table — the
+    /// FuncHandle's `origin.source_index` becomes the proxy's
+    /// `src_slot` arg.  See [`TableFuncRefOrigin`].
+    pub(crate) grow_at_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 non-null-value set proxy —
+    /// `__wasmcm_proxy__table_set_at__<export_name>(dst_slot,
+    /// src_slot)`.  Same shape as `grow_at_proxy` for
+    /// `HostEngine::table_set`.
+    pub(crate) set_at_proxy: Option<wasmcm_host_api::FuncHandle>,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.
