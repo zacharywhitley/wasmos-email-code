@@ -167,6 +167,42 @@ ci-check: codegen
         exit 1; \
     fi
 
+# Propagate top-level wit/host-primitives.wit into every -cm crate's
+# local wit/deps/wasip2-host/ copy.  wit-bindgen::generate! resolves
+# imports from the crate's own wit/deps/, not from workspace root, so
+# each -cm crate maintains its own copy — and drift is easy to accrue
+# when a new primitive lands but not every crate needs it immediately.
+# Run after any edit to wit/host-primitives.wit that other -cm crates
+# might want to see.  Idempotent — cp always overwrites.
+sync-wit-deps:
+    @for crate in \
+        wasi-p2-cli-cm \
+        wasi-p2-clocks-cm \
+        wasi-p2-filesystem-cm \
+        wasi-p2-io-cm \
+        wasi-p2-random-cm \
+        wasi-p3-cli-cm \
+        wasi-p3-clocks-cm \
+        wasi-p3-filesystem-cm \
+        wasi-p3-random-cm; do \
+        cp wit/host-primitives.wit crates/$crate/wit/deps/wasip2-host/host-primitives.wit; \
+        echo "synced $crate"; \
+    done
+
+# CI drift-check for the wit-deps sync: verifies every per-crate copy
+# matches the top-level wit/host-primitives.wit byte-for-byte.  Add
+# to CI alongside `ci-check` (the codegen freshness check) so a
+# top-level wit edit that skips the per-crate propagation is caught
+# before it lands.
+ci-check-wit-deps:
+    @just sync-wit-deps > /dev/null
+    @if ! git diff --exit-code -- crates/wasi-p2-*-cm/wit/deps/wasip2-host/host-primitives.wit \
+            crates/wasi-p3-*-cm/wit/deps/wasip2-host/host-primitives.wit; then \
+        echo "error: per-crate wit-deps copies are out of sync with wit/host-primitives.wit"; \
+        echo "hint: run 'just sync-wit-deps' and commit the diff." >&2; \
+        exit 1; \
+    fi
+
 # Regenerate the wit-js-bindgen TS/JS bindings for browser-wit under
 # adapters/browser/generated/. The generated files are committed —
 # a diff after `just wit-bindgen` shows shape drift explicitly.
