@@ -257,6 +257,17 @@ pub struct WamrTableRef {
     /// `HostEngine::call` can re-borrow the parent from the engine's
     /// HandleTable at dispatch time.
     pub(crate) parent_instance: wasmcm_host_api::InstanceHandle,
+    /// ADR-016 proxy for `table.grow` on this table, cached at
+    /// `instance_export_table` time via a best-effort lookup of the
+    /// `__wasmcm_proxy__table_grow__<export_name>` export.  `None`
+    /// means the guest didn't declare the proxy; `HostEngine::table_grow`
+    /// then returns `UnsupportedFeature` with a diagnostic naming the
+    /// missing symbol.
+    pub(crate) grow_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 proxy for `table.set` on this table.  Same shape /
+    /// semantics as `grow_proxy` but resolves to
+    /// `__wasmcm_proxy__table_set_funcref__<export_name>`.
+    pub(crate) set_proxy: Option<wasmcm_host_api::FuncHandle>,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.

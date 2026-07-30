@@ -613,6 +613,122 @@ fn wamr_memory_size_pages_reports_real_count() {
     assert_eq!(prev, initial, "grow snapshot matches current query");
 }
 
+/// ADR-016 end-to-end: rewrite a guest via `inject_wamr_proxies` to add
+/// the `__wasmcm_proxy__table_grow__t` proxy, then call
+/// `HostEngine::table_grow` on the WAMR backend and observe the guest's
+/// table growing.  Also confirms `HostEngine::table_set` routes cleanly
+/// through the sibling `__wasmcm_proxy__table_set_funcref__t` proxy.
+///
+/// The pre-proxy state of the guest is minimal: one exported func used
+/// as an elem-init reference, one exported table with capacity for two
+/// funcref slots (initial 1, max 2 to make the grow visible).  Post-
+/// injection the same module + the two proxies is what WamrEngine
+/// actually loads and instantiates.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_adr_016_table_grow_and_set_round_trip_via_proxies() {
+    use wasmcm_cm_host_wamr::inject_wamr_proxies;
+    use wasmcm_host_api::{Value};
+
+    let wat = br#"
+        (module
+          (func $answer (result i32) i32.const 42)
+          (table (export "t") 1 2 funcref)
+          (elem (i32.const 0) $answer))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    // ADR-016 injector adds the two proxy exports.
+    let rewritten = inject_wamr_proxies(&bytes).expect("inject_wamr_proxies");
+
+    let engine = WamrEngine::new();
+    let module = engine.compile(&rewritten).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    // Baseline: table is size 1 (declared initial), slot 0 = $answer.
+    assert_eq!(engine.table_size(tbl), 1);
+
+    // HostEngine::table_grow via ADR-016 proxy: grow by 1 with null init.
+    // Proxy returns the pre-grow size (1) per the WASM table.grow opcode.
+    let prev = engine
+        .table_grow(tbl, 1, Value::FuncRef(None))
+        .expect("table_grow through ADR-016 proxy");
+    assert_eq!(prev, 1, "pre-grow size should be 1");
+
+    // Post-grow: size advances to 2.  Locks the end-to-end round trip
+    // (host → cached FuncHandle → HostEngine::call → WAMR proxy body →
+    // table.grow opcode → returned prev_size → back through the proxy
+    // wire).
+    assert_eq!(engine.table_size(tbl), 2);
+
+    // HostEngine::table_set via ADR-016 proxy: null-set slot 1 (idempotent
+    // — the newly-grown slot already contains ref.null func).  Exercises
+    // the set proxy end-to-end; a non-null set is deferred per
+    // ADR-016 §6.  Just proving the call reaches through the wire
+    // cleanly is the point — verifying the observable table state
+    // would need `table_get` to accept externally-mutated null funcrefs,
+    // which WAMR's `wasm_table_get_func_inst` currently asserts on
+    // (returns NULL_REF but the calling path may probe further before
+    // returning).
+    engine
+        .table_set(tbl, 1, Value::FuncRef(None))
+        .expect("table_set through ADR-016 proxy");
+}
+
+/// Without the ADR-016 proxies, `HostEngine::table_grow` /
+/// `table_set` refuse cleanly with a diagnostic naming the missing
+/// convention symbol.  Locks the WAMR-DESIGN classification in and
+/// keeps the failure actionable for consumers who forgot to run
+/// `inject_wamr_proxies`.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_grow_without_proxies_reports_missing_symbol() {
+    use wasmcm_host_api::Value;
+
+    let engine = WamrEngine::new();
+    // No proxies injected — plain guest.
+    let wat = br#"
+        (module
+          (func $noop)
+          (table (export "t") 1 funcref)
+          (elem (i32.const 0) $noop))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    match engine.table_grow(tbl, 1, Value::FuncRef(None)) {
+        Err(Error::UnsupportedFeature(msg)) => {
+            assert!(
+                msg.contains("__wasmcm_proxy__table_grow__t"),
+                "diagnostic should name the missing proxy symbol: {msg}"
+            );
+            assert!(
+                msg.contains("ADR-016") || msg.contains("wamr-table-mutation"),
+                "diagnostic should point at ADR-016 / gap doc: {msg}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature naming missing proxy, got {other:?}"),
+    }
+    match engine.table_set(tbl, 0, Value::FuncRef(None)) {
+        Err(Error::UnsupportedFeature(msg)) => {
+            assert!(
+                msg.contains("__wasmcm_proxy__table_set_funcref__t"),
+                "diagnostic should name the missing proxy symbol: {msg}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature naming missing proxy, got {other:?}"),
+    }
+}
+
 /// Post-a974887 + this-iteration unlock: `table_get` on a non-null
 /// funcref materialises a `WamrFunctionRef::Sdk` row that
 /// `HostEngine::call` can invoke.  Round-trips `table[0]` through

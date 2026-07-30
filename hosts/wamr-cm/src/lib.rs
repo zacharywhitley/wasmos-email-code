@@ -1215,10 +1215,23 @@ impl HostEngine for WamrEngine {
         if !ok {
             return Ok(None);
         }
+        // ADR-016 best-effort proxy lookup.  The proxy exports (if
+        // present) are ordinary funcref-returning funcs the guest
+        // declared under our naming convention; `instance_export_func`
+        // already handles the SDK-wrapping.  Missing proxies aren't an
+        // error — they surface later as `HostEngine::table_grow` /
+        // `table_set` returning `UnsupportedFeature`.
+        let grow_name = format!("__wasmcm_proxy__table_grow__{name}");
+        let set_name = format!("__wasmcm_proxy__table_set_funcref__{name}");
+        let grow_proxy = self.instance_export_func(i, &grow_name).ok().flatten();
+        let set_proxy = self.instance_export_func(i, &set_name).ok().flatten();
+
         Ok(Some(self.tables.borrow_mut().tables.insert(WamrTableRef {
             instance_ptr,
             export_name: name.to_string(),
             parent_instance: i,
+            grow_proxy,
+            set_proxy,
         })))
     }
 
@@ -1757,18 +1770,69 @@ impl HostEngine for WamrEngine {
         0
     }
 
+    #[cfg(feature = "wamr")]
+    fn table_grow(&self, t: TableHandle, delta: u32, init: Value) -> Result<u32, Error> {
+        // ADR-016 routing: look up the cached grow_proxy on WamrTableRef.
+        // If present, invoke it via HostEngine::call with the (delta,
+        // init_funcref_idx) pair per ADR-016 §1.  Init funcref support
+        // is null-only in this landing (ADR-016 §6 deferred).
+        let (proxy, export_name) = {
+            let tables = self.tables.borrow();
+            let tr = tables.tables.get(t)?;
+            (tr.grow_proxy, tr.export_name.clone())
+        };
+        let Some(proxy) = proxy else {
+            return Err(unsupported(&format!(
+                "table_grow is a WAMR-DESIGN limitation (see \
+                 docs/wamr-table-mutation-upstream-gap.md).  The guest \
+                 does not export the ADR-016 proxy \
+                 `__wasmcm_proxy__table_grow__{export_name}` — apply \
+                 `inject_wamr_proxies(bytes)` before `WamrEngine::compile` \
+                 or add the export by hand.  See ADR-016 and \
+                 ffi::upstream_status::TABLE_GROW.",
+            )));
+        };
+        let init_arg = match init {
+            Value::FuncRef(None) => Value::I32(proxy_inject::NULL_FUNCREF_SENTINEL),
+            Value::FuncRef(Some(_)) => {
+                return Err(unsupported(
+                    "table_grow with a non-null FuncRef init is deferred per ADR-016 §6 — \
+                     the proxy currently accepts only null init (i32 == -1 sentinel).  \
+                     Grow with null init and populate via table_set afterwards.",
+                ));
+            }
+            other => {
+                return Err(Error::Invalid(format!(
+                    "table_grow init must be a FuncRef value; got {other:?}"
+                )));
+            }
+        };
+        let delta_arg = Value::I32(delta as i32);
+        let results = self.call(proxy, &[delta_arg, init_arg])?;
+        match results.as_slice() {
+            [Value::I32(prev)] => {
+                if *prev < 0 {
+                    Err(Error::Trap(TrapCode::Other(
+                        "ADR-016 table.grow proxy returned -1 (WASM table.grow refused)"
+                            .to_string(),
+                    )))
+                } else {
+                    Ok(*prev as u32)
+                }
+            }
+            other => Err(Error::Invalid(format!(
+                "ADR-016 table.grow proxy returned unexpected result shape: {other:?}"
+            ))),
+        }
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn table_grow(&self, _t: TableHandle, _delta: u32, _init: Value) -> Result<u32, Error> {
         Err(unsupported(
-            "table_grow is an intentional WAMR-DESIGN limitation, not an upstream-fixable \
-             gap.  WAMR maintainers have declined host-side table-grow for 5+ years \
-             (issues #646 + #1310, both open + stale-marked with maintainer no-plan \
-             statements) — wasm_c_api::wasm_table_grow LOG_WARNINGs and returns false BY \
-             DESIGN, and wasm_export.h has no equivalent BY DESIGN.  Do NOT file an \
-             upstream PR — the maintainer-blessed workaround is a guest-side proxy export: \
-             wrap the WASM `table.grow` opcode in a small guest-exported func, then invoke \
-             it from the host via `instance_export_func` + `HostEngine::call`.  See \
-             docs/wamr-table-mutation-upstream-gap.md for the concrete pattern + maintainer \
-             citations, and ffi::upstream_status::TABLE_GROW.",
+            "hosts/wamr-cm built without --features wamr; table_grow requires the WAMR SDK \
+             plus (per ADR-016) a guest-exported `__wasmcm_proxy__table_grow__<name>` \
+             function.  See docs/wamr-table-mutation-upstream-gap.md and \
+             ffi::upstream_status::TABLE_GROW.",
         ))
     }
 
@@ -1836,17 +1900,58 @@ impl HostEngine for WamrEngine {
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn table_set(&self, t: TableHandle, index: u32, v: Value) -> Result<(), Error> {
+        // ADR-016 routing — same shape as table_grow.  The `_funcref`
+        // suffix in the proxy name is a promise the proxy body operates
+        // on a funcref table; externref tables are not covered by this
+        // landing (ADR-016 §6 deferred).
+        let (proxy, export_name) = {
+            let tables = self.tables.borrow();
+            let tr = tables.tables.get(t)?;
+            (tr.set_proxy, tr.export_name.clone())
+        };
+        let Some(proxy) = proxy else {
+            return Err(unsupported(&format!(
+                "table_set is a WAMR-DESIGN limitation (see \
+                 docs/wamr-table-mutation-upstream-gap.md).  The guest \
+                 does not export the ADR-016 proxy \
+                 `__wasmcm_proxy__table_set_funcref__{export_name}` — \
+                 apply `inject_wamr_proxies(bytes)` before \
+                 `WamrEngine::compile` or add the export by hand.  See \
+                 ADR-016 and ffi::upstream_status::TABLE_SET.",
+            )));
+        };
+        let value_arg = match v {
+            Value::FuncRef(None) => Value::I32(proxy_inject::NULL_FUNCREF_SENTINEL),
+            Value::FuncRef(Some(_)) => {
+                return Err(unsupported(
+                    "table_set with a non-null FuncRef value is deferred per ADR-016 §6 — \
+                     the proxy currently accepts only null (i32 == -1 sentinel).",
+                ));
+            }
+            other => {
+                return Err(Error::Invalid(format!(
+                    "table_set value must be a FuncRef; got {other:?}"
+                )));
+            }
+        };
+        let index_arg = Value::I32(index as i32);
+        let results = self.call(proxy, &[index_arg, value_arg])?;
+        if !results.is_empty() {
+            return Err(Error::Invalid(format!(
+                "ADR-016 table.set proxy returned unexpected result: {results:?}"
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn table_set(&self, _t: TableHandle, _index: u32, _v: Value) -> Result<(), Error> {
         Err(unsupported(
-            "table_set is an intentional WAMR-DESIGN limitation — same rationale as \
-             table_grow.  WAMR maintainers have declined host-side table mutation; the \
-             wasm_c_api docs explicitly list it under the \"unsupported list\", and the \
-             public wasm_table_inst_t struct intentionally hides the elems layout so \
-             direct-write workarounds don't work (interpreter shadows, per-element \
-             metadata not reachable through the public struct).  Do NOT file an upstream \
-             PR — the maintainer-blessed workaround is a guest-side proxy export: wrap \
-             the WASM `table.set` opcode in a small guest-exported func, then invoke it \
-             from the host via `instance_export_func` + `HostEngine::call`.  See \
+            "hosts/wamr-cm built without --features wamr; table_set requires the WAMR SDK \
+             plus (per ADR-016) a guest-exported \
+             `__wasmcm_proxy__table_set_funcref__<name>` function.  See \
              docs/wamr-table-mutation-upstream-gap.md and \
              ffi::upstream_status::TABLE_SET.",
         ))
