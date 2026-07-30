@@ -145,24 +145,28 @@ pub struct WamrInstance {
 /// the SDK-backed variant would need `wamr-rust-sdk` types.
 #[cfg(feature = "wamr")]
 pub enum WamrFunctionRef {
-    /// SDK-owned `Function` + parent-instance handle.  In v1.0.0
-    /// neither `Instance` nor `Function` implements `Clone`, so:
-    /// * the `Function` is wrapped in `Arc` so `HostEngine::call` can
-    ///   share it across a lookup-and-invoke split without a real
-    ///   clone,
-    /// * the parent instance is stored as an engine-side
-    ///   [`wasmcm_host_api::InstanceHandle`] and re-borrowed from the
-    ///   engine's `instances` HandleTable at call time.
+    /// Raw `wasm_function_inst_t` + parent-instance handle.
+    ///
+    /// **Why raw, not the SDK's `Function`**: `wamr-rust-sdk` v1.0.0's
+    /// `Function::call` sizes the `argv` `Vec<u32>` to just `argc`
+    /// (parameter cell count).  For a function whose parameters
+    /// occupy fewer cells than its results, WAMR's
+    /// `wasm_runtime_call_wasm` writes the return value at
+    /// `argv[0]` — dereferencing a `Vec::new().as_mut_ptr()` for a
+    /// 0-arg / i32-result function SIGSEGVs.  Storing the raw
+    /// `wasm_function_inst_t` lets `HostEngine::call` drive
+    /// `wasm_runtime_call_wasm` directly with a properly-sized argv
+    /// buffer (`max(argc, result_slots)`).
     Sdk {
         /// Handle to the parent instance stored in the engine's
-        /// `instances` HandleTable.  `HostEngine::call` looks it up
-        /// on demand to satisfy `Function::call(&self, &Instance, ...)`.
+        /// `instances` HandleTable.  Looked up on demand at call
+        /// time for `wasm_runtime_get_exec_env_singleton` +
+        /// `wasm_runtime_get_exception`.
         parent_instance: wasmcm_host_api::InstanceHandle,
-        /// The exported function handle from `wamr-rust-sdk`, wrapped
-        /// in `Arc` so `call` can hold a clone across the
-        /// snapshot-then-dispatch split without requiring `Function:
-        /// Clone` (which the pinned v1.0.0 SDK does not provide).
-        func: std::sync::Arc<wamr_rust_sdk::function::Function>,
+        /// The exported function's raw `wasm_function_inst_t`
+        /// pointer.  Obtained via `wasm_runtime_lookup_function`;
+        /// invalidated when the parent instance is dropped.
+        func_inst: wamr_sys::wasm_function_inst_t,
     },
     /// A callback-backed synthesized func. `slot` is the index into the
     /// engine's [`crate::dispatcher::DispatcherPool`] + matching

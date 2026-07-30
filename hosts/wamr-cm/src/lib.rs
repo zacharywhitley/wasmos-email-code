@@ -550,20 +550,37 @@ impl HostEngine for WamrEngine {
         name: &str,
     ) -> Result<Option<FuncHandle>, Error> {
         resources::ensure_thread_env();
+        // Bypass `Function::find_export_func` / `Function::call` — see
+        // the doc-block on `WamrFunctionRef::Sdk` for the SIGSEGV
+        // rationale.  Use `wasm_runtime_lookup_function` directly and
+        // store the raw `wasm_function_inst_t` pointer.
+        let name_c = match std::ffi::CString::new(name) {
+            Ok(c) => c,
+            Err(_) => return Ok(None),
+        };
         let tables = self.tables.borrow();
         let inst_ref = tables.instances.get(i)?;
-        let func_result =
-            wamr_rust_sdk::function::Function::find_export_func(&inst_ref.inner, name);
+        // SAFETY: `get_inner_instance()` returns a live pointer for as
+        // long as `inst_ref` (borrowed from the engine's HandleTable)
+        // is not dropped.  The C call reads the name and returns a
+        // borrowed function pointer whose lifetime is bounded by the
+        // module instance's lifetime.
+        let func_inst = unsafe {
+            wamr_sys::wasm_runtime_lookup_function(
+                inst_ref.inner.get_inner_instance(),
+                name_c.as_ptr(),
+            )
+        };
         drop(tables);
-        match func_result {
-            Ok(func) => Ok(Some(self.tables.borrow_mut().funcs.insert(
-                WamrFunctionRef::Sdk {
-                    parent_instance: i,
-                    func: std::sync::Arc::new(func),
-                },
-            ))),
-            Err(_) => Ok(None),
+        if func_inst.is_null() {
+            return Ok(None);
         }
+        Ok(Some(self.tables.borrow_mut().funcs.insert(
+            WamrFunctionRef::Sdk {
+                parent_instance: i,
+                func_inst,
+            },
+        )))
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -678,21 +695,20 @@ impl HostEngine for WamrEngine {
 
     #[cfg(feature = "wamr")]
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
-        // Read the discriminant + minimal fields first so we release
-        // the immutable borrow before entering the Sdk branch, which
-        // needs a fresh borrow to look up the parent instance.
+        // Snapshot the discriminant + minimal fields so the borrow is
+        // released before either dispatch path executes.
         enum Snap {
             Sdk(
                 wasmcm_host_api::InstanceHandle,
-                std::sync::Arc<wamr_rust_sdk::function::Function>,
+                wamr_sys::wasm_function_inst_t,
             ),
             Callback(u32),
         }
         let snap: Snap = {
             let tables = self.tables.borrow();
             match tables.funcs.get(f)? {
-                WamrFunctionRef::Sdk { parent_instance, func } => {
-                    Snap::Sdk(*parent_instance, std::sync::Arc::clone(func))
+                WamrFunctionRef::Sdk { parent_instance, func_inst } => {
+                    Snap::Sdk(*parent_instance, *func_inst)
                 }
                 WamrFunctionRef::Callback { slot } => Snap::Callback(*slot),
             }
@@ -703,43 +719,143 @@ impl HostEngine for WamrEngine {
                 // Ext / Async arms receive `&self` as `&dyn HostEngine`.
                 self.callback_table.dispatch(slot as usize, self, args)
             }
-            Snap::Sdk(parent, func) => {
+            Snap::Sdk(parent, func_inst) => {
                 resources::ensure_thread_env();
-                let mut params: Vec<wamr_rust_sdk::value::WasmValue> =
-                    Vec::with_capacity(args.len());
+                // Build argv per WAMR's cell convention: each i32/f32
+                // param takes 1 u32 cell, i64/f64 takes 2.  argc =
+                // total cells consumed by params (NOT arg count).
+                let mut argv: Vec<u32> = Vec::new();
+                let mut argc_cells: u32 = 0;
                 for a in args {
-                    params.push(match *a {
-                        Value::I32(x) => wamr_rust_sdk::value::WasmValue::I32(x),
-                        Value::I64(x) => wamr_rust_sdk::value::WasmValue::I64(x),
-                        Value::F32(x) => wamr_rust_sdk::value::WasmValue::F32(x),
-                        Value::F64(x) => wamr_rust_sdk::value::WasmValue::F64(x),
-                        Value::V128(x) => wamr_rust_sdk::value::WasmValue::V128(x as i128),
-                        Value::FuncRef(_) | Value::ExternRef(_) => {
+                    match *a {
+                        Value::I32(x) => {
+                            argv.push(x as u32);
+                            argc_cells += 1;
+                        }
+                        Value::I64(x) => {
+                            argv.push((x as u64) as u32);
+                            argv.push(((x as u64) >> 32) as u32);
+                            argc_cells += 2;
+                        }
+                        Value::F32(x) => {
+                            argv.push(x.to_bits());
+                            argc_cells += 1;
+                        }
+                        Value::F64(x) => {
+                            let bits = x.to_bits();
+                            argv.push(bits as u32);
+                            argv.push((bits >> 32) as u32);
+                            argc_cells += 2;
+                        }
+                        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => {
                             return Err(unsupported(
-                                "funcref/externref values across the HostEngine boundary \
-                                 are not supported by the WAMR backend today",
+                                "v128 / funcref / externref values across the HostEngine \
+                                 boundary are not wired for the WAMR backend today",
                             ));
                         }
-                    });
+                    }
                 }
-                // Re-borrow to look up the parent instance for
-                // Function::call.  `Function::call` needs `&Instance`;
-                // the borrow lives only across the call, so an
-                // immutable Ref is fine.
+                // Re-borrow to reach the module_inst + fetch result
+                // metadata.  Then extend argv so the return-write is
+                // in-bounds: WAMR writes the return value at argv[0]
+                // and 64-bit results occupy 2 cells at argv[0..2].
                 let tables = self.tables.borrow();
                 let inst_ref = tables.instances.get(parent)?;
-                let results = func
-                    .call(&inst_ref.inner, &params)
-                    .map_err(|e| trap_err(format!("{e:?}")))?;
+                let module_inst = inst_ref.inner.get_inner_instance();
+                // SAFETY: raw C calls; module_inst + func_inst are
+                // live for the duration of this call because inst_ref
+                // is borrowed from the engine's HandleTable.
+                let result_count =
+                    unsafe { wamr_sys::wasm_func_get_result_count(func_inst, module_inst) };
+                let result_slots = if result_count == 0 {
+                    0
+                } else {
+                    let mut result_type: wamr_sys::wasm_valkind_t = 0;
+                    unsafe {
+                        wamr_sys::wasm_func_get_result_types(
+                            func_inst,
+                            module_inst,
+                            &mut result_type,
+                        );
+                    }
+                    match u32::from(result_type) {
+                        wamr_sys::wasm_valkind_enum_WASM_I64 => 2,
+                        wamr_sys::wasm_valkind_enum_WASM_F64 => 2,
+                        _ => 1,
+                    }
+                };
+                // Grow argv so [0..result_slots] is a valid write
+                // target for WAMR's return marshalling — this is the
+                // fix for the SDK v1.0.0 SIGSEGV where 0-arg /
+                // i32-result functions had an empty argv Vec whose
+                // as_mut_ptr() was dangling.
+                let needed = argc_cells.max(result_slots) as usize;
+                if argv.len() < needed {
+                    argv.resize(needed, 0);
+                }
+                let exec_env = unsafe {
+                    wamr_sys::wasm_runtime_get_exec_env_singleton(module_inst)
+                };
+                if exec_env.is_null() {
+                    return Err(trap_err(
+                        "wasm_runtime_get_exec_env_singleton returned NULL".to_string(),
+                    ));
+                }
+                let ok = unsafe {
+                    wamr_sys::wasm_runtime_call_wasm(
+                        exec_env,
+                        func_inst,
+                        argc_cells,
+                        argv.as_mut_ptr(),
+                    )
+                };
+                if !ok {
+                    let exc_ptr = unsafe { wamr_sys::wasm_runtime_get_exception(module_inst) };
+                    let exc = if exc_ptr.is_null() {
+                        "<no exception message>".to_string()
+                    } else {
+                        // SAFETY: WAMR guarantees a NUL-terminated
+                        // string when non-null.
+                        unsafe { std::ffi::CStr::from_ptr(exc_ptr) }
+                            .to_string_lossy()
+                            .into_owned()
+                    };
+                    return Err(trap_err(format!("wasm_runtime_call_wasm: {exc}")));
+                }
                 drop(tables);
-                Ok(vec![match results {
-                    wamr_rust_sdk::value::WasmValue::I32(x) => Value::I32(x),
-                    wamr_rust_sdk::value::WasmValue::I64(x) => Value::I64(x),
-                    wamr_rust_sdk::value::WasmValue::F32(x) => Value::F32(x),
-                    wamr_rust_sdk::value::WasmValue::F64(x) => Value::F64(x),
-                    wamr_rust_sdk::value::WasmValue::V128(v) => Value::V128(v as u128),
-                    wamr_rust_sdk::value::WasmValue::Void => return Ok(Vec::new()),
-                }])
+                if result_count == 0 {
+                    return Ok(Vec::new());
+                }
+                // Decode the return value from argv[0..result_slots].
+                let mut result_type: wamr_sys::wasm_valkind_t = 0;
+                {
+                    let tables = self.tables.borrow();
+                    let inst_ref = tables.instances.get(parent)?;
+                    let module_inst = inst_ref.inner.get_inner_instance();
+                    unsafe {
+                        wamr_sys::wasm_func_get_result_types(
+                            func_inst,
+                            module_inst,
+                            &mut result_type,
+                        );
+                    }
+                }
+                let out = match u32::from(result_type) {
+                    wamr_sys::wasm_valkind_enum_WASM_I64 => {
+                        let lo = u64::from(argv[0]);
+                        let hi = u64::from(argv[1]);
+                        Value::I64(((hi << 32) | lo) as i64)
+                    }
+                    wamr_sys::wasm_valkind_enum_WASM_F32 => Value::F32(f32::from_bits(argv[0])),
+                    wamr_sys::wasm_valkind_enum_WASM_F64 => {
+                        let lo = u64::from(argv[0]);
+                        let hi = u64::from(argv[1]);
+                        Value::F64(f64::from_bits((hi << 32) | lo))
+                    }
+                    // Default (including WASM_I32 = 0): treat as i32.
+                    _ => Value::I32(argv[0] as i32),
+                };
+                Ok(vec![out])
             }
         }
     }

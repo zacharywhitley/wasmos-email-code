@@ -253,8 +253,21 @@ fn engine_carries_dispatcher_pool_at_full_capacity() {
     assert!(pool.reserve(9999).is_err());
 }
 
+/// End-to-end smoke: real WAMR C-source runtime executes a trivial
+/// wat module through the ADR-014 `HostEngine` surface.
+///
+/// Requires `--features wamr` (pulls WAMR C sources; cmake toolchain
+/// needed) and the workspace `.cargo/config.toml` env
+/// `CMAKE_POLICY_VERSION_MINIMUM=3.5` (CMake 4.x compat, per the
+/// pinned WAMR's `cmake_minimum_required(VERSION 3.0)`).
+///
+/// Under the default build (`cargo test -p wasmcm-cm-host-wamr`
+/// without any features) this test does not compile in the first
+/// place — the `#[cfg(feature = "wamr")]` gate strips it from the
+/// test binary — so a fresh checkout without cmake still runs the
+/// rest of the crate's default-build assertions cleanly.
 #[test]
-#[ignore = "requires --features wamr and WAMR C sources built via cmake"]
+#[cfg(feature = "wamr")]
 fn wamr_compile_instantiate_call_answer() {
     let engine = WamrEngine::new();
     let wat = br#"
