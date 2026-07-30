@@ -36,8 +36,44 @@ async function main() {
         console.log(`[hello] received: key=${sample.keyExpr} payload="${payloadAsString(sample)}"`);
         break; // one message is enough for hello-world
     }
-
     await sub.close();
+    console.log('pub/sub roundtrip OK');
+
+    // --- Milestone 8: query/queryable round-trip on the same session.
+    // Sequential — matches the M7-get host driver's shape: get delivers
+    // the query into the local queryable's fifo synchronously, we
+    // pick it up, reply, then poll the reply-stream. Consolidation
+    // "none" is required on the single-session path (see
+    // docs/milestone-7-get-queryable.md §6).
+    const queryable = await sess.declareQueryable('demo/hello/query/*');
+    console.log('[hello] queryable declared on demo/hello/query/*');
+
+    const replies = await sess.get('demo/hello/query/answer', undefined, {
+        consolidation: 'none',
+    });
+    console.log('[hello] get issued on demo/hello/query/answer');
+
+    // Step 1: pick up the inbound query from the queryable and reply.
+    for await (const query of queryable) {
+        console.log(`[hello] queryable got query on ${query.keyExpr}`);
+        await query.reply('pong from node', 'text/plain');
+        query.finish();
+        break;
+    }
+
+    // Step 2: consume the reply from the reply-stream.
+    for await (const reply of replies) {
+        if (reply.ok) {
+            console.log(`[hello] reply: key=${reply.ok.keyExpr} payload="${payloadAsString(reply.ok)}"`);
+        } else if (reply.err) {
+            console.log(`[hello] reply err: ${reply.err}`);
+        }
+        break;
+    }
+    await replies.close();
+    await queryable.close();
+    console.log('query/queryable roundtrip OK');
+
     await sess.close();
     console.log('[hello] closed cleanly');
 }

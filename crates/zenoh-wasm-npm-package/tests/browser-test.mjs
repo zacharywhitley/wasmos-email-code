@@ -77,6 +77,62 @@ try {
 
     await sub.close();
     log('subscription closed');
+    log('pub/sub roundtrip OK');
+
+    // -----------------------------------------------------------------
+    // M8: query/queryable round-trip on the same session. Mirrors the
+    // M7-get host driver's shape — declare queryable, issue get,
+    // handle inbound query concurrently, consume the reply.
+    // -----------------------------------------------------------------
+    log('---- M8 query/queryable ----');
+    const Q_KEY = 'demo/m8/query/answer';
+    const Q_SEL = 'demo/m8/query/*';
+    const Q_PAYLOAD = 'pong-m8-browser';
+
+    const queryable = await sess.declareQueryable(Q_SEL);
+    log(`queryable declared on ${Q_SEL}`);
+
+    const replies = await sess.get(Q_KEY, undefined, { consolidation: 'none' });
+    log(`get issued on ${Q_KEY}`);
+
+    // Sequential — get delivers the query into the queryable's fifo
+    // synchronously; drain it, reply, then poll the reply-stream.
+    // Matches the M7-get host driver's step-8/9/10 pattern.
+    let queryHandled = false;
+    for await (const query of queryable) {
+        log(`queryable got query on ${query.keyExpr}`);
+        await query.reply(Q_PAYLOAD, 'text/plain');
+        query.finish();
+        queryHandled = true;
+        break;
+    }
+
+    let gotReply = null;
+    let rn = 0;
+    for await (const reply of replies) {
+        rn++;
+        if (reply.ok) {
+            log(`reply after ${rn - 1} yields: key=${reply.ok.keyExpr} bytes=${reply.ok.payload.length}`);
+            gotReply = reply.ok;
+            break;
+        } else if (reply.err) {
+            throw new Error(`unexpected reply error: ${reply.err}`);
+        }
+    }
+    if (!gotReply) throw new Error('no reply received');
+    if (!queryHandled) throw new Error('queryable never observed the query');
+    const echoedQ = payloadAsString(gotReply);
+    if (echoedQ !== Q_PAYLOAD) {
+        throw new Error(`reply payload mismatch: expected ${JSON.stringify(Q_PAYLOAD)}, got ${JSON.stringify(echoedQ)}`);
+    }
+    log('query/queryable payload matches');
+
+    await replies.close();
+    log('reply-stream closed');
+    await queryable.close();
+    log('queryable closed');
+    log('query/queryable roundtrip OK');
+
     await sess.close();
     log('session closed');
 

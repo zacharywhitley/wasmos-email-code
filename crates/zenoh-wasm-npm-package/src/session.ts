@@ -24,9 +24,11 @@
 //   * The `link-network::connect` semantics — the wrapper preconnects
 //     WebSockets and hands them to the guest via registerPreconnected.
 
-import { isRawConfig, serializeConfig, type SessionConfig, type RawConfig } from './config.js';
+import { isRawConfig, serializeConfig, type QueryConsolidation, type SessionConfig, type RawConfig } from './config.js';
 import { loadRaw, type RawSession } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
+import { Queryable, type QueryableOptions } from './queryable.js';
+import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
 import { wrapAsync, wrapSessionError, ZenohSessionError } from './errors.js';
 import { webSocketBinding, type WebSocketBinding, type WebSocketLike } from './host-impls/websocket-web.js';
 import { wsPackageBinding } from './host-impls/websocket-ws.js';
@@ -193,6 +195,77 @@ export class Session {
         }
         const rawSub = await wrapAsync(async () => await this.raw.subscribe(keyExpr));
         return new Subscription(rawSub, opts);
+    }
+
+    /**
+     * Declare a queryable on `keyExpr` (a possibly-wildcarded
+     * selector, e.g. `demo/query/*`). Returns a `Queryable` — see
+     * `Queryable` for the async-iterable API.
+     *
+     * The queryable will receive inbound queries matching `keyExpr`;
+     * respond to each via `query.reply(...)` on the yielded `Query`.
+     */
+    async declareQueryable(keyExpr: string, opts?: QueryableOptions): Promise<Queryable> {
+        if (this.closed) {
+            throw new ZenohSessionError('already-closed', 'session already closed', null);
+        }
+        const rawQ = await wrapAsync(async () => await this.raw.declareQueryable(keyExpr));
+        return new Queryable(rawQ, opts);
+    }
+
+    /**
+     * Issue a query against `selector` (a key expression, optionally
+     * with a `?params` suffix). Returns a `ReplyStream` yielding each
+     * matching queryable's reply (or reply-error).
+     *
+     * `payload` is optional — most queries are payloadless GETs. When
+     * provided, strings are UTF-8 encoded.
+     *
+     * `options.consolidation` picks the deduplication strategy:
+     *   * `'auto'` (default) — upstream's own default (behaves like
+     *     `'latest'` for parameterless queries).
+     *   * `'none'` — no deduplication; each reply is dispatched as it
+     *     arrives. Required for single-session round-trips (see
+     *     `docs/milestone-7-get-queryable.md` §6).
+     *   * `'monotonic'` — deduplicate by monotonic timestamps.
+     *   * `'latest'` — keep only the latest reply per key.
+     *
+     * @example
+     * ```ts
+     * const replies = await sess.get('demo/query/*', undefined, {
+     *     consolidation: 'none',
+     * });
+     * for await (const reply of replies) {
+     *     if (reply.ok) console.log(payloadAsString(reply.ok));
+     *     else if (reply.err) console.warn('err:', reply.err);
+     * }
+     * await replies.close();
+     * ```
+     */
+    async get(
+        selector: string,
+        payload?: Uint8Array | string,
+        options?: {
+            consolidation?: QueryConsolidation;
+        } & ReplyStreamOptions,
+    ): Promise<ReplyStream> {
+        if (this.closed) {
+            throw new ZenohSessionError('already-closed', 'session already closed', null);
+        }
+        const payloadBytes = payload === undefined
+            ? undefined
+            : typeof payload === 'string'
+                ? new TextEncoder().encode(payload)
+                : payload;
+        const mode = options?.consolidation ?? 'auto';
+        const rawStream = await wrapAsync(async () =>
+            await this.raw.get(selector, payloadBytes, { mode }),
+        );
+        const streamOpts: ReplyStreamOptions = {};
+        if (options?.pollIntervalMs !== undefined) {
+            streamOpts.pollIntervalMs = options.pollIntervalMs;
+        }
+        return new ReplyStream(rawStream, streamOpts);
     }
 
     /**

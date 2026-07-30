@@ -70,6 +70,24 @@
                 break;
             }
             await sub.close();
+
+            // M8: query/queryable round-trip on the same session
+            // (sequential — get delivers the query synchronously).
+            const queryable = await sess.declareQueryable('demo/hello/query/*');
+            const replies = await sess.get('demo/hello/query/answer', undefined, { consolidation: 'none' });
+            for await (const q of queryable) {
+                await q.reply('pong from browser', 'text/plain');
+                q.finish();
+                break;
+            }
+            for await (const r of replies) {
+                if (r.ok) log(`reply: ${r.ok.keyExpr} -> "${payloadAsString(r.ok)}"`);
+                else if (r.err) log(`reply err: ${r.err}`);
+                break;
+            }
+            await replies.close();
+            await queryable.close();
+
             await sess.close();
             log('closed cleanly');
             document.title = 'OK — session roundtrip';

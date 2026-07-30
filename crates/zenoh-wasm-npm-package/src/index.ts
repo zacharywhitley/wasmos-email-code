@@ -11,6 +11,13 @@
 
 export { Session, type OpenOptions, type WebSocketBindingChoice } from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
+export { Query } from './query.js';
+export { Queryable, type QueryableOptions } from './queryable.js';
+export {
+    ReplyStream,
+    type Reply,
+    type ReplyStreamOptions,
+} from './reply-stream.js';
 export {
     type Sample,
     type SourceInfo,
@@ -21,6 +28,7 @@ export {
     type SessionConfig,
     type SessionMode,
     type EndpointSet,
+    type QueryConsolidation,
     type RawConfig,
     serializeConfig,
     isRawConfig,
@@ -40,4 +48,14 @@ export { wsPackageBinding } from './host-impls/websocket-ws.js';
 // Advanced: escape hatch to the raw jco surface. Consumers who want to
 // drive the composed .wasm without any wrapper can `import { loadRaw }
 // from '@tegmentum/zenoh-wasm'` and call it directly.
-export { loadRaw, type RawSession, type RawSubscription, type RawSample } from './raw.js';
+export {
+    loadRaw,
+    type RawSession,
+    type RawSubscription,
+    type RawSample,
+    type RawQuery,
+    type RawQueryable,
+    type RawReplyStream,
+    type RawReplyResult,
+    type RawQueryConsolidation,
+} from './raw.js';

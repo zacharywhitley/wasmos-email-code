@@ -39,6 +39,7 @@ const sess = await Session.open({
     connect: { endpoints: ['ext/ws://127.0.0.1:7447'] },
 });
 
+// Pub/sub
 const sub = await sess.subscribe('demo/hello/**');
 await sess.put('demo/hello/world', 'hello!');
 
@@ -46,8 +47,28 @@ for await (const sample of sub) {
     console.log(sample.keyExpr, payloadAsString(sample));
     break;
 }
-
 await sub.close();
+
+// Query/queryable — sequential: declare the queryable, issue the
+// get (delivers the query to the local queryable synchronously),
+// drain one query, reply, then drain one reply.
+const queryable = await sess.declareQueryable('demo/query/*');
+const replies = await sess.get('demo/query/answer', undefined, {
+    consolidation: 'none',
+});
+for await (const q of queryable) {
+    await q.reply('pong', 'text/plain');
+    q.finish();
+    break;
+}
+for await (const r of replies) {
+    if (r.ok) console.log('reply:', payloadAsString(r.ok));
+    else if (r.err) console.warn('reply err:', r.err);
+    break;
+}
+await replies.close();
+await queryable.close();
+
 await sess.close();
 ```
 
@@ -64,7 +85,18 @@ Full runnable examples in [`examples/`](./examples).
   `Uint8Array | string` (strings are UTF-8-encoded).
 - `session.subscribe(keyExpr, options?)` → `Subscription` — an
   `AsyncIterable<Sample>`. Just `for await (const s of sub) { ... }`.
-- `subscription.close()` / `session.close()` — idempotent teardown.
+- `session.declareQueryable(keyExpr, options?)` → `Queryable` — an
+  `AsyncIterable<Query>`. Each `Query` has `keyExpr`, `parameters`,
+  `payload?`, `encoding?` fields and `reply(payload, encoding?)` /
+  `replyError(msg)` / `finish()` methods.
+- `session.get(selector, payload?, options?)` → `ReplyStream` — an
+  `AsyncIterable<Reply>` where each `Reply` is
+  `{ ok?: Sample, err?: string }`. `options.consolidation` is
+  `'auto' | 'none' | 'monotonic' | 'latest'` — use `'none'` for
+  single-session round-trips (see
+  [docs/milestone-7-get-queryable.md](../../docs/milestone-7-get-queryable.md#6-consolidation--single-session-routing)).
+- `subscription.close()` / `queryable.close()` / `replyStream.close()` /
+  `session.close()` — idempotent teardown.
 - `Sample` — `{ keyExpr, payload: Uint8Array, encoding, timestampNs?,
   sourceInfo? }`. Helpers: `payloadAsString(sample)`,
   `payloadAsJSON(sample)`.

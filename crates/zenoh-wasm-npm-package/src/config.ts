@@ -25,6 +25,26 @@
 export type SessionMode = 'client' | 'peer' | 'router';
 
 /**
+ * Query consolidation strategy — mirrors upstream Zenoh's
+ * `ConsolidationMode` enum:
+ *
+ *   * `'auto'` — upstream's own default (behaves like `'latest'`
+ *     for parameterless queries).
+ *   * `'none'` — no deduplication; each reply is dispatched as it
+ *     lands. Required for single-session round-trips (upstream
+ *     `nb_final=2` never decrements past 1 in that path — see
+ *     `docs/milestone-7-get-queryable.md` §6 for the analysis).
+ *   * `'monotonic'` — deduplicate using monotonic timestamps.
+ *   * `'latest'` — keep only the latest reply per key.
+ *
+ * The wrapper passes the string verbatim to the WIT
+ * `query-consolidation` record; unknown values fall back to `'auto'`
+ * on the guest side (stringly-typed for forward-compatibility with
+ * upstream additions such as `ConsolidationMode::Unique`).
+ */
+export type QueryConsolidation = 'auto' | 'none' | 'monotonic' | 'latest';
+
+/**
  * Endpoint sets used by `connect` and `listen`. In wasm hosts the
  * only currently supported scheme is `ext/<url>`, where the URL
  * portion is what the guest passes to `link-network::connect(url)` —

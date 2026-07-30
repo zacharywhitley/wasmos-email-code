@@ -43,12 +43,63 @@ export interface Sample {
   timestampNs?: bigint,
   sourceInfo?: SourceInfo,
 }
+export interface QueryConsolidation {
+  mode: string,
+}
+export interface Reply {
+  keyExpr: string,
+  payload: Uint8Array,
+  encoding: string,
+  timestampNs?: bigint,
+  sourceInfo?: SourceInfo,
+}
+export type ReplyResult = ReplyResultOk | ReplyResultErr;
+export interface ReplyResultOk {
+  tag: 'ok',
+  val: Reply,
+}
+export interface ReplyResultErr {
+  tag: 'err',
+  val: string,
+}
 
 export class Link {
   /**
    * This type does not have a public constructor.
    */
   private constructor();
+}
+
+export class Query {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  keyExpr(): string;
+  parameters(): string;
+  payload(): Uint8Array | undefined;
+  encoding(): string | undefined;
+  reply(keyExpr: string, payload: Uint8Array, encoding: string): void;
+  replyError(message: string): void;
+  finish(): void;
+}
+
+export class Queryable {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  nextQuery(): Query | undefined;
+  close(): void;
+}
+
+export class ReplyStream {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  nextReply(): ReplyResult | undefined;
+  close(): void;
 }
 
 export class Session {
@@ -58,6 +109,8 @@ export class Session {
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
   subscribe(keyExpr: string): Subscription;
+  declareQueryable(keyExpr: string): Queryable;
+  get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
   close(): void;
 }
 

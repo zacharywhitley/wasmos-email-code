@@ -34,6 +34,12 @@
 export interface RawSession {
     put(keyExpr: string, payload: Uint8Array): Promise<void>;
     subscribe(keyExpr: string): Promise<RawSubscription>;
+    declareQueryable(keyExpr: string): Promise<RawQueryable>;
+    get(
+        selector: string,
+        payload: Uint8Array | undefined,
+        consolidation: RawQueryConsolidation,
+    ): Promise<RawReplyStream>;
     close(): Promise<void>;
 }
 
@@ -52,7 +58,55 @@ export interface RawSample {
     sourceInfo?: { sourceId: string; sourceSn: bigint };
 }
 
-/** Raw jco-side session namespace (from `session-node.js`). */
+/**
+ * Raw jco-side query.
+ *
+ * Accessor methods (`keyExpr`, `parameters`, `payload`, `encoding`)
+ * are synchronous — the WIT methods have no `.await` and do no async
+ * work on the guest side, so jco emits them as sync methods
+ * returning the value directly. The wrapper's `Query.fromRaw` still
+ * `Promise.all`s them (`Promise.all` transparently wraps sync values
+ * in resolved promises) so a future WIT extension could promote any
+ * of them to async without breaking the wrapper.
+ *
+ * `reply` and `replyError` ARE Promise-returning — they hit
+ * `.await` on the guest side (upstream `Query::reply(...).await`) so
+ * `regen-runtime.sh` includes them in `--async-exports`. `finish` is
+ * sync (upstream `Query::Drop` is synchronous).
+ */
+export interface RawQuery {
+    keyExpr(): string;
+    parameters(): string;
+    payload(): Uint8Array | undefined;
+    encoding(): string | undefined;
+    reply(keyExpr: string, payload: Uint8Array, encoding: string): Promise<void>;
+    replyError(message: string): Promise<void>;
+    finish(): void;
+}
+
+/** Raw jco-side queryable. */
+export interface RawQueryable {
+    nextQuery(): Promise<RawQuery | undefined>;
+    close(): Promise<void>;
+}
+
+/** Raw jco-side reply stream. */
+export interface RawReplyStream {
+    nextReply(): Promise<RawReplyResult | undefined>;
+    close(): Promise<void>;
+}
+
+/** Raw jco-side query-consolidation record. */
+export interface RawQueryConsolidation {
+    mode: string;
+}
+
+/** Raw jco-side reply-result variant. Exactly one of the two tags. */
+export type RawReplyResult =
+    | { tag: 'ok'; val: RawSample }
+    | { tag: 'err'; val: string };
+
+/** Raw jco-side session namespace (from `session.js`). */
 export interface RawSessionNamespace {
     open(configJson5: string): Promise<RawSession>;
 }
