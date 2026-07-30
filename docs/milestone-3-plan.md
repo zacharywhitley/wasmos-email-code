@@ -405,17 +405,53 @@ workspace work:
   described in §5.1. New crate + Cargo.toml plumbing + ~9 match arms
   across `io/zenoh-link/src/lib.rs`. Independently useful; upstreamable.
 
-- **`patches/0008-socket2-and-scouting-wasm.patch`** — the follow-up
-  audit §9.4 blocker. Move `socket2 = { workspace = true }` from
-  `io/zenoh-link-commons/Cargo.toml:61` and `zenoh/Cargo.toml:106`
-  behind `[target.'cfg(not(target_family = "wasm"))'.dependencies]`,
-  and cfg-gate the socket2 usage sites: `orchestrator.rs:23` and its
-  callers in the multicast-scouting path (`bind_mcast_port`,
-  `bind_ucast_port`, `responder`, `send_scout`), plus the
-  `SocketAddr` uses in `orchestrator.rs` (target-cfg'd wholesale on
-  wasm since client-mode scouting-off Zenoh has no use for them).
-  Same shape as patch 0002. Estimated 60–90 LOC of source
-  gating + Cargo.toml edits.
+- **`patches/0008-socket2-wasm-cfg.patch` — LANDED.** Cargo.toml
+  gating of `socket2` in `io/zenoh-link-commons` and top-level
+  `zenoh`, plus cfg-gating of `set_dscp` and its ancillary imports in
+  `io/zenoh-link-commons/src/dscp.rs`, plus cfg-gating of
+  `pub mod tcp` in `io/zenoh-link-commons/src/lib.rs` (the tcp module
+  uses tokio::net + socket2 unconditionally and is only consumed by
+  the feature-gated `transport_tcp` / `transport_tls` link crates
+  downstream). 129 lines across 4 files. `zenoh-link-commons` now
+  cargo-check clean on `wasm32-wasip2` with `--no-default-features`
+  and native build unchanged. **Source-level cfg-gating of the
+  `orchestrator.rs` scouting path (`bind_mcast_port`, `bind_ucast_port`,
+  `responder`, `start_scout`, and the various `SocketAddr`/
+  `tokio::net::UdpSocket` use sites) is deferred to a follow-up patch
+  because doing it well is a bigger refactor than the M3 socket2 slice
+  needed.** The Cargo.toml gate covers the dependency; the source-level
+  gate is needed for a full top-level wasm build.
+
+- **`patches/0009-zenoh-sync-wasm-event-listener.patch` — NEW,
+  discovered during patch 0008 verification.** `event-listener` 5.4.1
+  cfg-gates its sync `wait`, `wait_deadline`, `wait_timeout` methods
+  behind `#[cfg(all(feature = "std", not(target_family = "wasm")))]`.
+  `commons/zenoh-sync/src/event.rs:264,293,324` calls those methods
+  unconditionally in `Waiter::{wait, wait_deadline, wait_timeout}`.
+  On `wasm32-wasip2` these fail with "no method named wait / wait_
+  deadline / wait_timeout found for EventListener." Downstream in
+  `zenoh-transport`, `common/pipeline.rs:91-92` and `unicast/universal/
+  tx.rs:164` call the sync waiter methods from sync fn bodies, so
+  simply removing them isn't a drop-in fix — the wasm branch needs
+  either (a) an async-only Waiter API on wasm with caller-side
+  adaptation in zenoh-transport, or (b) a blocking shim that
+  effectively `block_on`s the async variant (dangerous on
+  single-threaded wasm executors). Recommended path (a); estimated
+  100-200 LOC across zenoh-sync + zenoh-transport, plus new API
+  documentation. Blocks any wasm build that includes zenoh-transport
+  in its dep tree.
+
+- **`patches/0010-zenoh-orchestrator-scouting-wasm.patch` — NEW,
+  deferred from patch 0008.** The source-level cfg-gating of
+  `orchestrator.rs`'s scouting/multicast/listener-binding path,
+  originally the second half of what patch 0008 was going to cover.
+  Split out because (i) patch 0008's Cargo.toml + link-commons work
+  is independently valuable and reviewable, and (ii) the scouting
+  refactor is entangled with the `start_client`/`start_peer`/`start_
+  router` dispatch and deserves its own design pass. Not blocking
+  patch 0007 (link-external) — 0007 does not depend on any code path
+  in `orchestrator.rs` beyond the `open_transport_unicast` funnel
+  already documented in §2.
 
 M3 also requires the outer-workspace `zenoh-wasm-link-external`
 adapter crate (name TBD) that wraps our `Arc<dyn Link>` as an
