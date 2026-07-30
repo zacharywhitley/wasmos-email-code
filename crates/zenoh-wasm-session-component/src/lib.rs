@@ -75,20 +75,24 @@ mod sample_convert;
 use std::sync::{Arc, Mutex};
 
 use bindings::exports::zenoh::runtime::session::{
-    Guest as SessionGuest, GuestSession, GuestSubscription, Sample as WitSample,
+    Guest as SessionGuest, GuestQuery, GuestQueryable, GuestReplyStream, GuestSession,
+    GuestSubscription, Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
+    Queryable as QueryableResourceHandle, ReplyResult as WitReplyResult,
+    ReplyStream as ReplyStreamResourceHandle, Sample as WitSample,
     Session as SessionResourceHandle, SessionError, Subscription as SubscriptionResourceHandle,
 };
 
 use futures_executor::block_on;
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::pubsub::Subscriber;
+use zenoh::query::{ConsolidationMode, Query as ZenohQuery, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
 use zenoh::Session as ZenohSession;
 
 // Re-export the sample conversion helper the resource impls need to
 // name from `lib.rs`. The `source_info_to_wit` companion is used only
 // from inside `sample_convert::sample_to_wit`.
-use crate::sample_convert::sample_to_wit;
+use crate::sample_convert::{reply_to_wit, sample_to_wit};
 
 /// Zero-sized marker; wit-bindgen's `export!` needs a single type name
 /// implementing every `Guest` trait for the world. Session state lives
@@ -132,16 +136,77 @@ pub struct SubscriptionResource {
     inner: Mutex<Option<Subscriber<FifoChannelHandler<ZenohSample>>>>,
 }
 
+// -------------------------------------------------------------------
+// Milestone 7 — Get/Queryable resources.
+//
+// Shape mirrors `SubscriptionResource` above: an inner `Mutex<Option<
+// upstream-handle >>` gives us the same close/drop story and the same
+// try_recv poll model. The three new resources are:
+//
+//   * `QueryableResource`  — one live queryable, fifo handler
+//     surfaces inbound queries.
+//   * `ReplyStreamResource` — one outstanding `session.get(...)` call;
+//     fifo handler surfaces inbound replies.
+//   * `QueryResource`      — one inbound query, owned single-writer;
+//     `reply` / `reply-error` calls forward to the upstream `Query`.
+//
+// See docs/milestone-7-get-queryable.md for the design record.
+// -------------------------------------------------------------------
+
+/// The Rust type wrapped by the WIT `resource queryable`. Owns the
+/// upstream `Queryable<FifoChannelHandler<Query>>` and drains queries
+/// via the handler's `try_recv` (non-blocking, matches
+/// `next-query: option<query>`).
+pub struct QueryableResource {
+    /// The upstream queryable + its fifo channel handler. `Mutex<Option<
+    /// ... >>` so `close` can undeclare + drop early; drop of the
+    /// resource without close also undeclares via
+    /// `Queryable::Drop`.
+    inner: Mutex<Option<ZenohQueryable<FifoChannelHandler<ZenohQuery>>>>,
+}
+
+/// The Rust type wrapped by the WIT `resource reply-stream`. Owns the
+/// fifo receiver returned by `session.get(...).await`. Note the
+/// receiver isn't tied to a live subscriber-shape resource — dropping
+/// it just tears down the channel; the upstream query itself is
+/// oneshot and cancels when the last channel handle goes away.
+pub struct ReplyStreamResource {
+    inner: Mutex<Option<FifoChannelHandler<ZenohReply>>>,
+}
+
+/// The Rust type wrapped by the WIT `resource query`. Holds the
+/// upstream `Query`. `reply` / `reply-error` forward to the upstream
+/// Query and are permitted more than once (multi-reply queryables).
+/// `finish` and Drop are both fire-and-forget — upstream `Query::Drop`
+/// is a no-op when no replies were sent, which is a legitimate "no
+/// answer" outcome per the P4 doc's precedent for sub-resource drops.
+///
+/// The Mutex<Option<...>> mirrors the other resources' close story:
+/// after `finish` (or an explicit drop), the query handle is None and
+/// subsequent reply / reply-error calls surface `already-closed`. This
+/// is stricter than upstream (upstream lets you call `.reply(...)`
+/// after `.finish()` — Drop just marks the query as consumed) but the
+/// WIT contract is clearer with a monotonic close.
+pub struct QueryResource {
+    inner: Mutex<Option<ZenohQuery>>,
+}
+
 // ---------------------------------------------------------------------------
 // Guest impl for the `session` interface.
 // ---------------------------------------------------------------------------
 
 impl SessionGuest for Component {
-    // Two associated types — one per WIT resource declared inside
+    // Five associated types — one per WIT resource declared inside
     // `interface session`. wit-bindgen threads the concrete Rust
     // implementers through the exported vtable via these type aliases.
+    // The three added in Milestone 7 (Query / Queryable / ReplyStream)
+    // mirror the poll-model shape of Subscription — see the resource
+    // struct doc-blocks above for the layout rationale.
     type Session = SessionResource;
     type Subscription = SubscriptionResource;
+    type Queryable = QueryableResource;
+    type Query = QueryResource;
+    type ReplyStream = ReplyStreamResource;
 
     /// Top-level static function on `interface session`. Delegated to
     /// `open::open_session` for readability.
@@ -184,6 +249,69 @@ impl GuestSession for SessionResource {
         })?;
         Ok(SubscriptionResourceHandle::new(SubscriptionResource {
             inner: Mutex::new(Some(sub)),
+        }))
+    }
+
+    // -----------------------------------------------------------------
+    // Milestone 7 — declare-queryable + get.
+    // -----------------------------------------------------------------
+
+    fn declare_queryable(
+        &self,
+        key_expr: String,
+    ) -> Result<QueryableResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let queryable = block_on(async {
+            session
+                .declare_queryable(key_expr.as_str())
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-queryable failed: {e}")))
+        })?;
+        Ok(QueryableResourceHandle::new(QueryableResource {
+            inner: Mutex::new(Some(queryable)),
+        }))
+    }
+
+    fn get(
+        &self,
+        selector: String,
+        payload: Option<Vec<u8>>,
+        consolidation: WitQueryConsolidation,
+    ) -> Result<ReplyStreamResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        // Map the string-typed WIT consolidation onto the upstream enum.
+        // Unknown values fall back to Auto — matches upstream's own default
+        // and matches the "stringly-typed for forward compatibility" note
+        // in wit/session.wit's `query-consolidation` record.
+        let mode = match consolidation.mode.to_ascii_lowercase().as_str() {
+            "none" => ConsolidationMode::None,
+            "monotonic" => ConsolidationMode::Monotonic,
+            "latest" => ConsolidationMode::Latest,
+            _ => ConsolidationMode::Auto,
+        };
+        let replies = block_on(async {
+            // `session.get(sel)` returns a builder; conditionally add
+            // payload; then set consolidation; then `.await` to fire.
+            // Empty consolidation branch keeps upstream's default when
+            // the caller passes "auto".
+            let mut builder = session.get(selector.as_str()).consolidation(mode);
+            if let Some(p) = payload {
+                builder = builder.payload(p);
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("get failed: {e}")))
+        })?;
+        Ok(ReplyStreamResourceHandle::new(ReplyStreamResource {
+            inner: Mutex::new(Some(replies)),
         }))
     }
 
@@ -264,6 +392,156 @@ impl GuestSubscription for SubscriptionResource {
 }
 
 // ---------------------------------------------------------------------------
+// Guest impl for the `queryable` resource (Milestone 7).
+// ---------------------------------------------------------------------------
+
+impl GuestQueryable for QueryableResource {
+    fn next_query(&self) -> Option<QueryResourceHandle> {
+        let inner = self.inner.lock().unwrap();
+        let queryable = inner.as_ref()?;
+        // `Queryable` derefs to its handler — a
+        // `FifoChannelHandler<Query>`. try_recv is non-blocking; empty
+        // channel and disconnect both map to `None`, same as
+        // subscription. Callers observe close via a caller-defined
+        // deadline (documented on the WIT method).
+        match queryable.handler().try_recv() {
+            Ok(Some(query)) => Some(QueryResourceHandle::new(QueryResource {
+                inner: Mutex::new(Some(query)),
+            })),
+            Ok(None) => None,
+            Err(_) => None,
+        }
+    }
+
+    fn close(&self) {
+        // Same shape as SubscriptionResource::close — take the
+        // Queryable out, dropping it undeclares upstream. Idempotent.
+        if let Some(q) = self.inner.lock().unwrap().take() {
+            drop(q);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guest impl for the `reply-stream` resource (Milestone 7).
+// ---------------------------------------------------------------------------
+
+impl GuestReplyStream for ReplyStreamResource {
+    fn next_reply(&self) -> Option<WitReplyResult> {
+        let inner = self.inner.lock().unwrap();
+        let handler = inner.as_ref()?;
+        // Same try_recv poll model as subscription / queryable.
+        match handler.try_recv() {
+            Ok(Some(reply)) => Some(reply_to_wit(&reply)),
+            Ok(None) => None,
+            Err(_) => None,
+        }
+    }
+
+    fn close(&self) {
+        // Drop the channel handler; the upstream query completes when
+        // no more receivers remain. Idempotent.
+        if let Some(h) = self.inner.lock().unwrap().take() {
+            drop(h);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guest impl for the `query` resource (Milestone 7).
+// ---------------------------------------------------------------------------
+
+impl GuestQuery for QueryResource {
+    fn key_expr(&self) -> String {
+        // Return the CONCRETE key expression the querier addressed. See
+        // the wit/session.wit `resource query` doc — it may differ from
+        // the queryable's own glob.
+        match self.inner.lock().unwrap().as_ref() {
+            Some(q) => q.key_expr().as_str().to_string(),
+            // Post-close/finish: return empty rather than panic.
+            // Reflects "no query addressable" without complicating the
+            // WIT ABI with an error variant on a pure getter.
+            None => String::new(),
+        }
+    }
+
+    fn parameters(&self) -> String {
+        // Upstream `Parameters<'static>` Display impl produces the
+        // URL-querystring form ("k=v&k2=v2"). Match that shape.
+        match self.inner.lock().unwrap().as_ref() {
+            Some(q) => q.parameters().to_string(),
+            None => String::new(),
+        }
+    }
+
+    fn payload(&self) -> Option<Vec<u8>> {
+        let inner = self.inner.lock().unwrap();
+        let q = inner.as_ref()?;
+        q.payload().map(|zb| zb.to_bytes().into_owned())
+    }
+
+    fn encoding(&self) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        let q = inner.as_ref()?;
+        q.encoding().map(|e| e.to_string())
+    }
+
+    fn reply(
+        &self,
+        key_expr: String,
+        payload: Vec<u8>,
+        encoding: String,
+    ) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let query = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        // Upstream `Query::reply(key_expr, payload)` yields a
+        // ReplyBuilder. Its `.encoding(...)` inherent method is emitted
+        // by `#[zenoh_macros::internal_trait]` on the
+        // `EncodingBuilderTrait` impl in
+        // upstream/zenoh/zenoh/src/api/builders/reply.rs, so no trait
+        // import is needed at the call site. Empty encoding string ⇒
+        // upstream default (the initial `Encoding::default()` value
+        // ReplyBuilder starts with).
+        block_on(async {
+            let mut builder = query.reply(key_expr.as_str(), payload);
+            if !encoding.is_empty() {
+                builder = builder.encoding(encoding.as_str());
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::Other(format!("query.reply failed: {e}")))
+        })
+    }
+
+    fn reply_error(&self, message: String) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let query = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        block_on(async {
+            query
+                .reply_err(message.into_bytes())
+                .await
+                .map_err(|e| SessionError::Other(format!("query.reply_err failed: {e}")))
+        })
+    }
+
+    fn finish(&self) {
+        // Take the query out so subsequent reply / reply-error calls
+        // report `already-closed`. Upstream `Query::Drop` is a no-op
+        // in the "no replies sent" case; we don't need a separate
+        // signalling call for finish. Documented on the WIT method.
+        if let Some(q) = self.inner.lock().unwrap().take() {
+            drop(q);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Send/Sync assertion.
 //
 // Both resource types need Send + Sync so wit-bindgen can store them in
@@ -278,6 +556,9 @@ fn _assert_send_sync<T: Send + Sync>() {}
 fn _static_assertions() {
     _assert_send_sync::<SessionResource>();
     _assert_send_sync::<SubscriptionResource>();
+    _assert_send_sync::<QueryableResource>();
+    _assert_send_sync::<ReplyStreamResource>();
+    _assert_send_sync::<QueryResource>();
     _assert_send_sync::<Arc<SessionResource>>();
 }
 

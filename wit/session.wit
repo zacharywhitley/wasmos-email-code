@@ -136,6 +136,136 @@ interface session {
         close: func();
     }
 
+    // -----------------------------------------------------------------
+    // Get / Queryable / Reply (Milestone 7 — closes P2.3 from
+    // docs/milestone-5-p3-open-questions.md).
+    //
+    // Same poll-model as `subscription` above: the guest's channel
+    // handler buffers upstream messages, and the caller polls with
+    // `next-query` / `next-reply` from JSPI (jco) or wasmtime. All
+    // async work inside the guest runs under `futures_executor::block_on`
+    // for the same nested-block_on reasons documented above.
+    // -----------------------------------------------------------------
+
+    /// Query-consolidation strategy, mirrors upstream
+    /// `zenoh::query::ConsolidationMode` (Auto / None / Monotonic /
+    /// Latest). Stringly-typed so a caller doesn't have to import a
+    /// separate enum type just to pass "auto"; unknown values fall back
+    /// to Auto (which is upstream's own default).
+    record query-consolidation {
+        /// One of "auto" | "none" | "monotonic" | "latest"
+        /// (case-insensitive). Any other value is treated as "auto".
+        mode: string,
+    }
+
+    /// One Reply as delivered to the caller of `session.get(...)`.
+    ///
+    /// Shape overlaps the `sample` record above deliberately — upstream
+    /// `Reply::result()` yields `Result<&Sample, &ReplyError>` where the
+    /// Ok side IS a Sample. We keep a distinct WIT record because
+    /// (a) it lets the WIT signature carry reply-only metadata (e.g. a
+    /// future `replier-id`) without widening `sample`, and (b) it keeps
+    /// the caller mental model close to upstream's split. If we later
+    /// determine the fields never diverge, `reply` could be replaced
+    /// with `sample` in a @0.2.0 revision.
+    record reply {
+        /// Concrete key expression on which the queryable replied.
+        key-expr: string,
+        /// Reply payload bytes. Semantics application-defined.
+        payload: list<u8>,
+        /// Encoding the queryable advertised. Empty string when unset.
+        encoding: string,
+        /// Reply timestamp (Unix nanos) when the queryable attached one.
+        timestamp-ns: option<u64>,
+        /// Publisher-origin metadata for the queryable that produced
+        /// this reply, when present.
+        source-info: option<source-info>,
+    }
+
+    /// Envelope around one entry in the reply stream. Mirrors upstream
+    /// `zenoh::query::Reply::into_result()` returning
+    /// `Result<Sample, ReplyError>` — the `err` variant carries the
+    /// UTF-8-decoded reply-error payload as a string (encoding + raw
+    /// payload are not surfaced in Phase 3; a follow-up @0.2.0 could
+    /// promote to a record if a real consumer needs it).
+    variant reply-result {
+        ok(reply),
+        err(string),
+    }
+
+    /// One inbound query, delivered to a queryable. The resource owns
+    /// the upstream `Query` and forwards `reply` / `reply-error` calls
+    /// back to the querier. Multi-reply queryables call `reply` more
+    /// than once; single-reply queryables call it exactly once. Dropping
+    /// the resource without any reply is a valid "no answer" outcome
+    /// (upstream's own Query::Drop is a no-op in that case).
+    resource query {
+        /// The concrete key expression this query addresses. May differ
+        /// from the queryable's own key expression (which can be a glob).
+        key-expr: func() -> string;
+        /// Selector parameters (the querystring-shaped `?…` suffix of a
+        /// zenoh Selector, empty when none). Callers parse as URL-form.
+        parameters: func() -> string;
+        /// Query payload, if the querier attached one. Absent for
+        /// payloadless GETs (the common case for KV-shaped queries).
+        payload: func() -> option<list<u8>>;
+        /// Encoding of the payload the querier advertised. Absent when
+        /// the querier didn't set one OR the query has no payload.
+        encoding: func() -> option<string>;
+
+        /// Send one successful reply to the querier. Multiple calls
+        /// allowed; each becomes a separate `Reply` on the querier's
+        /// reply stream. The reply carries the queryable's own key
+        /// expression (upstream convention — see z_queryable.rs).
+        /// `encoding` follows the same mime-ish convention as `sample`
+        /// (empty string ⇒ upstream default).
+        reply: func(key-expr: string, payload: list<u8>, encoding: string) -> result<_, session-error>;
+
+        /// Send one error reply to the querier. The `message` is
+        /// UTF-8-encoded as the reply-error payload; encoding is left
+        /// at the upstream default (application/text-ish).
+        reply-error: func(message: string) -> result<_, session-error>;
+
+        /// Explicit finalization; also happens on Drop. Kept for
+        /// callers that want an explicit "no more replies coming"
+        /// signal; upstream's Query has no observable finalize step, so
+        /// this is a no-op today (documented so a future upstream
+        /// change can add real semantics without an ABI break).
+        finish: func();
+    }
+
+    /// A live queryable. Poll shape identical to `subscription`:
+    /// `next-query` drains the internal fifo non-blockingly.
+    resource queryable {
+        /// Take the next inbound query, if one is buffered. Returns
+        /// `None` when no query is ready; the caller yields and polls
+        /// again. Does NOT block. Returned `query` resources are
+        /// independent — the caller may reply on them out of order
+        /// (upstream's Query is Clone + Send + Sync).
+        next-query: func() -> option<query>;
+
+        /// Explicit close (undeclare) of the queryable. Idempotent.
+        /// Dropping the resource without calling `close` also
+        /// undeclares (via upstream's Queryable::Drop).
+        close: func();
+    }
+
+    /// The reply stream for a `session.get(...)` call. Poll shape
+    /// identical to `subscription`. A single-reply queryable yields
+    /// one entry then the stream stays empty (upstream considers the
+    /// call complete when the last responder closes the channel).
+    resource reply-stream {
+        /// Take the next reply or reply-error, if one is buffered.
+        /// Returns `None` when nothing is ready right now; the caller
+        /// yields and polls again. Does NOT block. Persistent `None`
+        /// past a caller-defined deadline signals "no more replies".
+        next-reply: func() -> option<reply-result>;
+
+        /// Explicit close of the reply stream. Idempotent. Dropping the
+        /// resource without calling `close` also closes.
+        close: func();
+    }
+
     /// A live Zenoh session. State — including the tokio runtime, the
     /// per-session `ExternalLinkRegistry` (patch 0019), and every open
     /// `subscription` — lives inside the resource; dropping it closes
@@ -153,9 +283,24 @@ interface session {
         /// for the poll model and backpressure trade-off.
         subscribe: func(key-expr: string) -> result<subscription, session-error>;
 
-        /// Close the session and every subscription declared on it.
-        /// Idempotent — a second call returns `already-closed`.
-        /// Dropping the resource without calling `close` also closes.
+        /// Declare a queryable on `key-expr` (a possibly-wildcarded
+        /// selector, e.g. `demo/query/*`). Returns a `queryable`
+        /// resource whose `next-query` yields incoming queries.
+        /// Milestone 7 — Get/Queryable functional completeness.
+        declare-queryable: func(key-expr: string) -> result<queryable, session-error>;
+
+        /// Issue a query against `selector` (key-expression + optional
+        /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +
+        /// consolidation strategy match upstream `Session::get(...)`.
+        /// Returns a `reply-stream` resource whose `next-reply` yields
+        /// each matching queryable's response (or reply-error).
+        /// Milestone 7 — Get/Queryable functional completeness.
+        get: func(selector: string, payload: option<list<u8>>, consolidation: query-consolidation) -> result<reply-stream, session-error>;
+
+        /// Close the session and every subscription / queryable /
+        /// reply-stream declared on it. Idempotent — a second call
+        /// returns `already-closed`. Dropping the resource without
+        /// calling `close` also closes.
         close: func() -> result<_, session-error>;
     }
 

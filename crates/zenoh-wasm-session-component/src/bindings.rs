@@ -1091,6 +1091,482 @@ pub mod exports {
                         }
                     }
                 }
+                /// -----------------------------------------------------------------
+                /// Get / Queryable / Reply (Milestone 7 — closes P2.3 from
+                /// docs/milestone-5-p3-open-questions.md).
+                ///
+                /// Same poll-model as `subscription` above: the guest's channel
+                /// handler buffers upstream messages, and the caller polls with
+                /// `next-query` / `next-reply` from JSPI (jco) or wasmtime. All
+                /// async work inside the guest runs under `futures_executor::block_on`
+                /// for the same nested-block_on reasons documented above.
+                /// -----------------------------------------------------------------
+                /// Query-consolidation strategy, mirrors upstream
+                /// `zenoh::query::ConsolidationMode` (Auto / None / Monotonic /
+                /// Latest). Stringly-typed so a caller doesn't have to import a
+                /// separate enum type just to pass "auto"; unknown values fall back
+                /// to Auto (which is upstream's own default).
+                #[derive(Clone)]
+                pub struct QueryConsolidation {
+                    /// One of "auto" | "none" | "monotonic" | "latest"
+                    /// (case-insensitive). Any other value is treated as "auto".
+                    pub mode: _rt::String,
+                }
+                impl ::core::fmt::Debug for QueryConsolidation {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("QueryConsolidation")
+                            .field("mode", &self.mode)
+                            .finish()
+                    }
+                }
+                /// One Reply as delivered to the caller of `session.get(...)`.
+                ///
+                /// Shape overlaps the `sample` record above deliberately — upstream
+                /// `Reply::result()` yields `Result<&Sample, &ReplyError>` where the
+                /// Ok side IS a Sample. We keep a distinct WIT record because
+                /// (a) it lets the WIT signature carry reply-only metadata (e.g. a
+                /// future `replier-id`) without widening `sample`, and (b) it keeps
+                /// the caller mental model close to upstream's split. If we later
+                /// determine the fields never diverge, `reply` could be replaced
+                /// with `sample` in a @0.2.0 revision.
+                #[derive(Clone)]
+                pub struct Reply {
+                    /// Concrete key expression on which the queryable replied.
+                    pub key_expr: _rt::String,
+                    /// Reply payload bytes. Semantics application-defined.
+                    pub payload: _rt::Vec<u8>,
+                    /// Encoding the queryable advertised. Empty string when unset.
+                    pub encoding: _rt::String,
+                    /// Reply timestamp (Unix nanos) when the queryable attached one.
+                    pub timestamp_ns: Option<u64>,
+                    /// Publisher-origin metadata for the queryable that produced
+                    /// this reply, when present.
+                    pub source_info: Option<SourceInfo>,
+                }
+                impl ::core::fmt::Debug for Reply {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("Reply")
+                            .field("key-expr", &self.key_expr)
+                            .field("payload", &self.payload)
+                            .field("encoding", &self.encoding)
+                            .field("timestamp-ns", &self.timestamp_ns)
+                            .field("source-info", &self.source_info)
+                            .finish()
+                    }
+                }
+                /// Envelope around one entry in the reply stream. Mirrors upstream
+                /// `zenoh::query::Reply::into_result()` returning
+                /// `Result<Sample, ReplyError>` — the `err` variant carries the
+                /// UTF-8-decoded reply-error payload as a string (encoding + raw
+                /// payload are not surfaced in Phase 3; a follow-up @0.2.0 could
+                /// promote to a record if a real consumer needs it).
+                #[derive(Clone)]
+                pub enum ReplyResult {
+                    Ok(Reply),
+                    Err(_rt::String),
+                }
+                impl ::core::fmt::Debug for ReplyResult {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            ReplyResult::Ok(e) => {
+                                f.debug_tuple("ReplyResult::Ok").field(e).finish()
+                            }
+                            ReplyResult::Err(e) => {
+                                f.debug_tuple("ReplyResult::Err").field(e).finish()
+                            }
+                        }
+                    }
+                }
+                /// One inbound query, delivered to a queryable. The resource owns
+                /// the upstream `Query` and forwards `reply` / `reply-error` calls
+                /// back to the querier. Multi-reply queryables call `reply` more
+                /// than once; single-reply queryables call it exactly once. Dropping
+                /// the resource without any reply is a valid "no answer" outcome
+                /// (upstream's own Query::Drop is a no-op in that case).
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct Query {
+                    handle: _rt::Resource<Query>,
+                }
+                type _QueryRep<T> = Option<T>;
+                impl Query {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `Query`.
+                    pub fn new<T: GuestQuery>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _QueryRep<T> = Some(val);
+                        let ptr: *mut _QueryRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestQuery>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestQuery>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestQuery>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _QueryRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestQuery>(&self) -> *mut _QueryRep<T> {
+                        Query::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`Query`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct QueryBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a Query>,
+                }
+                impl<'a> QueryBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestQuery>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _QueryRep<T> {
+                        Query::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for Query {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]query"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
+                /// A live queryable. Poll shape identical to `subscription`:
+                /// `next-query` drains the internal fifo non-blockingly.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct Queryable {
+                    handle: _rt::Resource<Queryable>,
+                }
+                type _QueryableRep<T> = Option<T>;
+                impl Queryable {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `Queryable`.
+                    pub fn new<T: GuestQueryable>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _QueryableRep<T> = Some(val);
+                        let ptr: *mut _QueryableRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestQueryable>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestQueryable>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestQueryable>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _QueryableRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestQueryable>(&self) -> *mut _QueryableRep<T> {
+                        Queryable::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`Queryable`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct QueryableBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a Queryable>,
+                }
+                impl<'a> QueryableBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestQueryable>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _QueryableRep<T> {
+                        Queryable::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for Queryable {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]queryable"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
+                /// The reply stream for a `session.get(...)` call. Poll shape
+                /// identical to `subscription`. A single-reply queryable yields
+                /// one entry then the stream stays empty (upstream considers the
+                /// call complete when the last responder closes the channel).
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct ReplyStream {
+                    handle: _rt::Resource<ReplyStream>,
+                }
+                type _ReplyStreamRep<T> = Option<T>;
+                impl ReplyStream {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `ReplyStream`.
+                    pub fn new<T: GuestReplyStream>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _ReplyStreamRep<T> = Some(val);
+                        let ptr: *mut _ReplyStreamRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestReplyStream>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestReplyStream>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestReplyStream>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _ReplyStreamRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestReplyStream>(&self) -> *mut _ReplyStreamRep<T> {
+                        ReplyStream::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`ReplyStream`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct ReplyStreamBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a ReplyStream>,
+                }
+                impl<'a> ReplyStreamBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestReplyStream>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _ReplyStreamRep<T> {
+                        ReplyStream::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for ReplyStream {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]reply-stream"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
                 /// A live Zenoh session. State — including the tokio runtime, the
                 /// per-session `ExternalLinkRegistry` (patch 0019), and every open
                 /// `subscription` — lives inside the resource; dropping it closes
@@ -1379,6 +1855,691 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_key_expr_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::key_expr(
+                        unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec2 = (result0.into_bytes()).into_boxed_slice();
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    ::core::mem::forget(vec2);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_query_key_expr<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l0, l1, 1);
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_parameters_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::parameters(
+                        unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec2 = (result0.into_bytes()).into_boxed_slice();
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    ::core::mem::forget(vec2);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_query_parameters<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l0, l1, 1);
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_payload_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::payload(
+                        unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Some(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            let vec2 = (e).into_boxed_slice();
+                            let ptr2 = vec2.as_ptr().cast::<u8>();
+                            let len2 = vec2.len();
+                            ::core::mem::forget(vec2);
+                            *ptr1
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len2;
+                            *ptr1
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr2.cast_mut();
+                        }
+                        None => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_query_payload<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base3 = l1;
+                            let len3 = l2;
+                            _rt::cabi_dealloc(base3, len3 * 1, 1);
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_encoding_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::encoding(
+                        unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Some(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            let vec2 = (e.into_bytes()).into_boxed_slice();
+                            let ptr2 = vec2.as_ptr().cast::<u8>();
+                            let len2 = vec2.len();
+                            ::core::mem::forget(vec2);
+                            *ptr1
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len2;
+                            *ptr1
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr2.cast_mut();
+                        }
+                        None => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_query_encoding<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = *arg0
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l2 = *arg0
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l1, l2, 1);
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_reply_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                    arg3: *mut u8,
+                    arg4: usize,
+                    arg5: *mut u8,
+                    arg6: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let len1 = arg4;
+                    let len2 = arg6;
+                    let bytes2 = _rt::Vec::from_raw_parts(arg5.cast(), len2, len2);
+                    let result3 = T::reply(
+                        unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                        _rt::Vec::from_raw_parts(arg3.cast(), len1, len1),
+                        _rt::string_lift(bytes2),
+                    );
+                    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result3 {
+                        Ok(_) => {
+                            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr4
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_query_reply<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_reply_error_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let result1 = T::reply_error(
+                        unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(_) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_query_reply_error<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_query_finish_cabi<T: GuestQuery>(
+                    arg0: *mut u8,
+                ) {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    T::finish(unsafe { QueryBorrow::lift(arg0 as u32 as usize) }.get());
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_queryable_next_query_cabi<
+                    T: GuestQueryable,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::next_query(
+                        unsafe { QueryableBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Some(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            *ptr1.add(4).cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        None => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_queryable_close_cabi<T: GuestQueryable>(
+                    arg0: *mut u8,
+                ) {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    T::close(
+                        unsafe { QueryableBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_reply_stream_next_reply_cabi<
+                    T: GuestReplyStream,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::next_reply(
+                        unsafe { ReplyStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Some(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                ReplyResult::Ok(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (0i32) as u8;
+                                    let Reply {
+                                        key_expr: key_expr2,
+                                        payload: payload2,
+                                        encoding: encoding2,
+                                        timestamp_ns: timestamp_ns2,
+                                        source_info: source_info2,
+                                    } = e;
+                                    let vec3 = (key_expr2.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr1
+                                        .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr1.add(16).cast::<*mut u8>() = ptr3.cast_mut();
+                                    let vec4 = (payload2).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr1
+                                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr1
+                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                    let vec5 = (encoding2.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr1
+                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr1
+                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                    match timestamp_ns2 {
+                                        Some(e) => {
+                                            *ptr1
+                                                .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            *ptr1
+                                                .add(24 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<i64>() = _rt::as_i64(e);
+                                        }
+                                        None => {
+                                            *ptr1
+                                                .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                    match source_info2 {
+                                        Some(e) => {
+                                            *ptr1
+                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (1i32) as u8;
+                                            let SourceInfo {
+                                                source_id: source_id6,
+                                                source_sn: source_sn6,
+                                            } = e;
+                                            let vec7 = (source_id6.into_bytes()).into_boxed_slice();
+                                            let ptr7 = vec7.as_ptr().cast::<u8>();
+                                            let len7 = vec7.len();
+                                            ::core::mem::forget(vec7);
+                                            *ptr1
+                                                .add(40 + 7 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>() = len7;
+                                            *ptr1
+                                                .add(40 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>() = ptr7.cast_mut();
+                                            *ptr1
+                                                .add(40 + 8 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<i64>() = _rt::as_i64(source_sn6);
+                                        }
+                                        None => {
+                                            *ptr1
+                                                .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<u8>() = (0i32) as u8;
+                                        }
+                                    };
+                                }
+                                ReplyResult::Err(e) => {
+                                    *ptr1.add(8).cast::<u8>() = (1i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr1
+                                        .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr1.add(16).cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                            }
+                        }
+                        None => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_reply_stream_next_reply<
+                    T: GuestReplyStream,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(*arg0.add(8).cast::<u8>());
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0.add(16).cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                    let l4 = *arg0
+                                        .add(16 + 2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let base6 = l4;
+                                    let len6 = l5;
+                                    _rt::cabi_dealloc(base6, len6 * 1, 1);
+                                    let l7 = *arg0
+                                        .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l8 = *arg0
+                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l7, l8, 1);
+                                    let l9 = i32::from(
+                                        *arg0
+                                            .add(32 + 6 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    match l9 {
+                                        0 => {}
+                                        _ => {
+                                            let l10 = *arg0
+                                                .add(40 + 6 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<*mut u8>();
+                                            let l11 = *arg0
+                                                .add(40 + 7 * ::core::mem::size_of::<*const u8>())
+                                                .cast::<usize>();
+                                            _rt::cabi_dealloc(l10, l11, 1);
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    let l12 = *arg0.add(16).cast::<*mut u8>();
+                                    let l13 = *arg0
+                                        .add(16 + 1 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l12, l13, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_reply_stream_close_cabi<
+                    T: GuestReplyStream,
+                >(arg0: *mut u8) {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    T::close(
+                        unsafe { ReplyStreamBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_session_put_cabi<T: GuestSession>(
                     arg0: *mut u8,
                     arg1: *mut u8,
@@ -1625,6 +2786,323 @@ pub mod exports {
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
                 pub unsafe fn __post_return_method_session_subscribe<T: GuestSession>(
+                    arg0: *mut u8,
+                ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_declare_queryable_cabi<
+                    T: GuestSession,
+                >(arg0: *mut u8, arg1: *mut u8, arg2: usize) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let result1 = T::declare_queryable(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(e) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr2
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_declare_queryable<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_get_cabi<T: GuestSession>(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                    arg3: i32,
+                    arg4: *mut u8,
+                    arg5: usize,
+                    arg6: *mut u8,
+                    arg7: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let len2 = arg7;
+                    let bytes2 = _rt::Vec::from_raw_parts(arg6.cast(), len2, len2);
+                    let result3 = T::get(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                        match arg3 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let len1 = arg5;
+                                    _rt::Vec::from_raw_parts(arg4.cast(), len1, len1)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        QueryConsolidation {
+                            mode: _rt::string_lift(bytes2),
+                        },
+                    );
+                    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result3 {
+                        Ok(e) => {
+                            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr4
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr4
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_get<T: GuestSession>(
                     arg0: *mut u8,
                 ) {
                     let l0 = i32::from(*arg0.add(0).cast::<u8>());
@@ -1962,6 +3440,9 @@ pub mod exports {
                 }
                 pub trait Guest {
                     type Subscription: GuestSubscription;
+                    type Query: GuestQuery;
+                    type Queryable: GuestQueryable;
+                    type ReplyStream: GuestReplyStream;
                     type Session: GuestSession;
                     /// Open a Zenoh session against the supplied JSON5 config string.
                     ///
@@ -2051,6 +3532,199 @@ pub mod exports {
                     /// here for callers that want an explicit teardown signal.
                     fn close(&self) -> ();
                 }
+                pub trait GuestQuery: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]query"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]query"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// The concrete key expression this query addresses. May differ
+                    /// from the queryable's own key expression (which can be a glob).
+                    fn key_expr(&self) -> _rt::String;
+                    /// Selector parameters (the querystring-shaped `?…` suffix of a
+                    /// zenoh Selector, empty when none). Callers parse as URL-form.
+                    fn parameters(&self) -> _rt::String;
+                    /// Query payload, if the querier attached one. Absent for
+                    /// payloadless GETs (the common case for KV-shaped queries).
+                    fn payload(&self) -> Option<_rt::Vec<u8>>;
+                    /// Encoding of the payload the querier advertised. Absent when
+                    /// the querier didn't set one OR the query has no payload.
+                    fn encoding(&self) -> Option<_rt::String>;
+                    /// Send one successful reply to the querier. Multiple calls
+                    /// allowed; each becomes a separate `Reply` on the querier's
+                    /// reply stream. The reply carries the queryable's own key
+                    /// expression (upstream convention — see z_queryable.rs).
+                    /// `encoding` follows the same mime-ish convention as `sample`
+                    /// (empty string ⇒ upstream default).
+                    fn reply(
+                        &self,
+                        key_expr: _rt::String,
+                        payload: _rt::Vec<u8>,
+                        encoding: _rt::String,
+                    ) -> Result<(), SessionError>;
+                    /// Send one error reply to the querier. The `message` is
+                    /// UTF-8-encoded as the reply-error payload; encoding is left
+                    /// at the upstream default (application/text-ish).
+                    fn reply_error(
+                        &self,
+                        message: _rt::String,
+                    ) -> Result<(), SessionError>;
+                    /// Explicit finalization; also happens on Drop. Kept for
+                    /// callers that want an explicit "no more replies coming"
+                    /// signal; upstream's Query has no observable finalize step, so
+                    /// this is a no-op today (documented so a future upstream
+                    /// change can add real semantics without an ABI break).
+                    fn finish(&self) -> ();
+                }
+                pub trait GuestQueryable: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]queryable"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]queryable"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Take the next inbound query, if one is buffered. Returns
+                    /// `None` when no query is ready; the caller yields and polls
+                    /// again. Does NOT block. Returned `query` resources are
+                    /// independent — the caller may reply on them out of order
+                    /// (upstream's Query is Clone + Send + Sync).
+                    fn next_query(&self) -> Option<Query>;
+                    /// Explicit close (undeclare) of the queryable. Idempotent.
+                    /// Dropping the resource without calling `close` also
+                    /// undeclares (via upstream's Queryable::Drop).
+                    fn close(&self) -> ();
+                }
+                pub trait GuestReplyStream: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]reply-stream"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]reply-stream"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Take the next reply or reply-error, if one is buffered.
+                    /// Returns `None` when nothing is ready right now; the caller
+                    /// yields and polls again. Does NOT block. Persistent `None`
+                    /// past a caller-defined deadline signals "no more replies".
+                    fn next_reply(&self) -> Option<ReplyResult>;
+                    /// Explicit close of the reply stream. Idempotent. Dropping the
+                    /// resource without calling `close` also closes.
+                    fn close(&self) -> ();
+                }
                 pub trait GuestSession: 'static {
                     #[doc(hidden)]
                     unsafe fn _resource_new(val: *mut u8) -> u32
@@ -2113,9 +3787,30 @@ pub mod exports {
                         &self,
                         key_expr: _rt::String,
                     ) -> Result<Subscription, SessionError>;
-                    /// Close the session and every subscription declared on it.
-                    /// Idempotent — a second call returns `already-closed`.
-                    /// Dropping the resource without calling `close` also closes.
+                    /// Declare a queryable on `key-expr` (a possibly-wildcarded
+                    /// selector, e.g. `demo/query/*`). Returns a `queryable`
+                    /// resource whose `next-query` yields incoming queries.
+                    /// Milestone 7 — Get/Queryable functional completeness.
+                    fn declare_queryable(
+                        &self,
+                        key_expr: _rt::String,
+                    ) -> Result<Queryable, SessionError>;
+                    /// Issue a query against `selector` (key-expression + optional
+                    /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +
+                    /// consolidation strategy match upstream `Session::get(...)`.
+                    /// Returns a `reply-stream` resource whose `next-reply` yields
+                    /// each matching queryable's response (or reply-error).
+                    /// Milestone 7 — Get/Queryable functional completeness.
+                    fn get(
+                        &self,
+                        selector: _rt::String,
+                        payload: Option<_rt::Vec<u8>>,
+                        consolidation: QueryConsolidation,
+                    ) -> Result<ReplyStream, SessionError>;
+                    /// Close the session and every subscription / queryable /
+                    /// reply-stream declared on it. Idempotent — a second call
+                    /// returns `already-closed`. Dropping the resource without
+                    /// calling `close` also closes.
                     fn close(&self) -> Result<(), SessionError>;
                 }
                 #[doc(hidden)]
@@ -2141,6 +3836,110 @@ pub mod exports {
                         _export_method_subscription_close_cabi::<<$ty as
                         $($path_to_types)*:: Guest >::Subscription > (arg0) } } #[unsafe
                         (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.key-expr")] unsafe
+                        extern "C" fn export_method_query_key_expr(arg0 : * mut u8,) -> *
+                        mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_query_key_expr_cabi::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]query.key-expr")]
+                        unsafe extern "C" fn _post_return_method_query_key_expr(arg0 : *
+                        mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_query_key_expr::<<$ty as
+                        $($path_to_types)*:: Guest >::Query > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.parameters")] unsafe
+                        extern "C" fn export_method_query_parameters(arg0 : * mut u8,) ->
+                        * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_query_parameters_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Query > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]query.parameters")]
+                        unsafe extern "C" fn _post_return_method_query_parameters(arg0 :
+                        * mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_query_parameters::<<$ty as
+                        $($path_to_types)*:: Guest >::Query > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.payload")] unsafe
+                        extern "C" fn export_method_query_payload(arg0 : * mut u8,) -> *
+                        mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_query_payload_cabi::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]query.payload")]
+                        unsafe extern "C" fn _post_return_method_query_payload(arg0 : *
+                        mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_query_payload::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.encoding")] unsafe
+                        extern "C" fn export_method_query_encoding(arg0 : * mut u8,) -> *
+                        mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_query_encoding_cabi::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]query.encoding")]
+                        unsafe extern "C" fn _post_return_method_query_encoding(arg0 : *
+                        mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_query_encoding::<<$ty as
+                        $($path_to_types)*:: Guest >::Query > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.reply")] unsafe extern
+                        "C" fn export_method_query_reply(arg0 : * mut u8, arg1 : * mut
+                        u8, arg2 : usize, arg3 : * mut u8, arg4 : usize, arg5 : * mut u8,
+                        arg6 : usize,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_query_reply_cabi::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0, arg1, arg2, arg3, arg4, arg5, arg6) } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]query.reply")]
+                        unsafe extern "C" fn _post_return_method_query_reply(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_query_reply::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.reply-error")] unsafe
+                        extern "C" fn export_method_query_reply_error(arg0 : * mut u8,
+                        arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_method_query_reply_error_cabi::<<$ty
+                        as $($path_to_types)*:: Guest >::Query > (arg0, arg1, arg2) } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]query.reply-error")]
+                        unsafe extern "C" fn _post_return_method_query_reply_error(arg0 :
+                        * mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_query_reply_error::<<$ty as
+                        $($path_to_types)*:: Guest >::Query > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]query.finish")] unsafe
+                        extern "C" fn export_method_query_finish(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        _export_method_query_finish_cabi::<<$ty as $($path_to_types)*::
+                        Guest >::Query > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]queryable.next-query")]
+                        unsafe extern "C" fn export_method_queryable_next_query(arg0 : *
+                        mut u8,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_queryable_next_query_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Queryable > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]queryable.close")] unsafe
+                        extern "C" fn export_method_queryable_close(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        _export_method_queryable_close_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Queryable > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply")]
+                        unsafe extern "C" fn export_method_reply_stream_next_reply(arg0 :
+                        * mut u8,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_reply_stream_next_reply_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::ReplyStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply")]
+                        unsafe extern "C" fn
+                        _post_return_method_reply_stream_next_reply(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_reply_stream_next_reply::<<$ty as
+                        $($path_to_types)*:: Guest >::ReplyStream > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]reply-stream.close")] unsafe
+                        extern "C" fn export_method_reply_stream_close(arg0 : * mut u8,)
+                        { unsafe { $($path_to_types)*::
+                        _export_method_reply_stream_close_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::ReplyStream > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.put")] unsafe extern
                         "C" fn export_method_session_put(arg0 : * mut u8, arg1 : * mut
                         u8, arg2 : usize, arg3 : * mut u8, arg4 : usize,) -> * mut u8 {
@@ -2165,6 +3964,32 @@ pub mod exports {
                         __post_return_method_session_subscribe::<<$ty as
                         $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
                         (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.declare-queryable")]
+                        unsafe extern "C" fn export_method_session_declare_queryable(arg0
+                        : * mut u8, arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe
+                        { $($path_to_types)*::
+                        _export_method_session_declare_queryable_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2) } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.declare-queryable")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_declare_queryable(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_session_declare_queryable::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.get")] unsafe extern
+                        "C" fn export_method_session_get(arg0 : * mut u8, arg1 : * mut
+                        u8, arg2 : usize, arg3 : i32, arg4 : * mut u8, arg5 : usize, arg6
+                        : * mut u8, arg7 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_method_session_get_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2, arg3,
+                        arg4, arg5, arg6, arg7) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.get")]
+                        unsafe extern "C" fn _post_return_method_session_get(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_session_get::<<$ty as $($path_to_types)*::
+                        Guest >::Session > (arg0) } } #[unsafe (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.close")] unsafe
                         extern "C" fn export_method_session_close(arg0 : * mut u8,) -> *
                         mut u8 { unsafe { $($path_to_types)*::
@@ -2188,6 +4013,21 @@ pub mod exports {
                         u8) { unsafe { $($path_to_types)*:: Subscription::dtor::< <$ty as
                         $($path_to_types)*:: Guest >::Subscription > (rep) } } }; const _
                         : () = { #[doc(hidden)] #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[dtor]query")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: Query::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::Query > (rep) } } }; const _ : () =
+                        { #[doc(hidden)] #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[dtor]queryable")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: Queryable::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::Queryable > (rep) } } }; const _ :
+                        () = { #[doc(hidden)] #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[dtor]reply-stream")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: ReplyStream::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::ReplyStream > (rep) } } }; const _
+                        : () = { #[doc(hidden)] #[unsafe (export_name =
                         "zenoh:runtime/session@0.1.0#[dtor]session")]
                         #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
                         u8) { unsafe { $($path_to_types)*:: Session::dtor::< <$ty as
@@ -2200,10 +4040,10 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 40 + 8 * ::core::mem::size_of::<*const u8>()],
+                    >; 48 + 8 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 40
+                    [::core::mem::MaybeUninit::uninit(); 48
                         + 8 * ::core::mem::size_of::<*const u8>()],
                 );
             }
@@ -2436,8 +4276,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 1421] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x85\x0a\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2234] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb2\x10\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -2452,23 +4292,39 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B#\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
+-network@0.1.0\x05\x03\x01BQ\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
 \x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0econnec\
 t-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01s\0\
 \x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
 source-info\x03\0\x06\x01p}\x01kw\x01k\x07\x01r\x05\x08key-exprs\x07payload\x08\x08\
 encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0\
-\x0csubscription\x03\x01\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04\
-self\x0f\0\x10\x04\0\x20[method]subscription.next-sample\x01\x11\x01@\x01\x04sel\
-f\x0f\x01\0\x04\0\x1a[method]subscription.close\x01\x12\x01h\x0e\x01j\0\x01\x05\x01\
-@\x03\x04self\x13\x08key-exprs\x07payload\x08\0\x14\x04\0\x13[method]session.put\
-\x01\x15\x01i\x0d\x01j\x01\x16\x01\x05\x01@\x02\x04self\x13\x08key-exprs\0\x17\x04\
-\0\x19[method]session.subscribe\x01\x18\x01@\x01\x04self\x13\0\x14\x04\0\x15[met\
-hod]session.close\x01\x19\x01i\x0e\x01j\x01\x1a\x01\x05\x01@\x01\x0cconfig-json5\
-s\0\x1b\x04\0\x04open\x01\x1c\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0\
-%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\
-\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
-bindgen-rust\x060.41.0";
+\x0csubscription\x03\x01\x01r\x01\x04modes\x04\0\x13query-consolidation\x03\0\x0e\
+\x01r\x05\x08key-exprs\x07payload\x08\x08encodings\x0ctimestamp-ns\x09\x0bsource\
+-info\x0a\x04\0\x05reply\x03\0\x10\x01q\x02\x02ok\x01\x11\0\x03err\x01s\0\x04\0\x0c\
+reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
+reply-stream\x03\x01\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self\
+\x18\0\x19\x04\0\x20[method]subscription.next-sample\x01\x1a\x01@\x01\x04self\x18\
+\x01\0\x04\0\x1a[method]subscription.close\x01\x1b\x01h\x14\x01@\x01\x04self\x1c\
+\0s\x04\0\x16[method]query.key-expr\x01\x1d\x04\0\x18[method]query.parameters\x01\
+\x1d\x01k\x08\x01@\x01\x04self\x1c\0\x1e\x04\0\x15[method]query.payload\x01\x1f\x01\
+ks\x01@\x01\x04self\x1c\0\x20\x04\0\x16[method]query.encoding\x01!\x01j\0\x01\x05\
+\x01@\x04\x04self\x1c\x08key-exprs\x07payload\x08\x08encodings\0\"\x04\0\x13[met\
+hod]query.reply\x01#\x01@\x02\x04self\x1c\x07messages\0\"\x04\0\x19[method]query\
+.reply-error\x01$\x01@\x01\x04self\x1c\x01\0\x04\0\x14[method]query.finish\x01%\x01\
+h\x15\x01i\x14\x01k'\x01@\x01\x04self&\0(\x04\0\x1c[method]queryable.next-query\x01\
+)\x01@\x01\x04self&\x01\0\x04\0\x17[method]queryable.close\x01*\x01h\x16\x01k\x13\
+\x01@\x01\x04self+\0,\x04\0\x1f[method]reply-stream.next-reply\x01-\x01@\x01\x04\
+self+\x01\0\x04\0\x1a[method]reply-stream.close\x01.\x01h\x17\x01@\x03\x04self/\x08\
+key-exprs\x07payload\x08\0\"\x04\0\x13[method]session.put\x010\x01i\x0d\x01j\x01\
+1\x01\x05\x01@\x02\x04self/\x08key-exprs\02\x04\0\x19[method]session.subscribe\x01\
+3\x01i\x15\x01j\x014\x01\x05\x01@\x02\x04self/\x08key-exprs\05\x04\0![method]ses\
+sion.declare-queryable\x016\x01i\x16\x01j\x017\x01\x05\x01@\x04\x04self/\x08sele\
+ctors\x07payload\x1e\x0dconsolidation\x0f\08\x04\0\x13[method]session.get\x019\x01\
+@\x01\x04self/\0\"\x04\0\x15[method]session.close\x01:\x01i\x17\x01j\x01;\x01\x05\
+\x01@\x01\x0cconfig-json5s\0<\x04\0\x04open\x01=\x04\0\x1bzenoh:runtime/session@\
+0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11\
+session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-compone\
+nt\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

@@ -134,4 +134,20 @@ tail -40 "$HOST_LOG" || true
 echo "--- zenohd handshake events ---"
 grep -E "TCP connection|InitSyn|InitAck|OpenSyn|OpenAck|New transport opened|early eof" "$ZENOHD_LOG" || true
 
+if [[ $HOST_RC -eq 0 ]]; then
+  # Milestone 7 assertion: both round-trips must have completed. The
+  # host prints two OK lines (`session roundtrip OK` for pub/sub, then
+  # `get/queryable roundtrip OK` for milestone 7's get/queryable
+  # extension). Fail the script if either line is missing even when
+  # the host exited 0.
+  if ! grep -q "^session roundtrip OK$" "$HOST_LOG"; then
+    echo "[m5p4-e2e] host did NOT print 'session roundtrip OK'"
+    HOST_RC=3
+  fi
+  if ! grep -q "^get/queryable roundtrip OK$" "$HOST_LOG"; then
+    echo "[m5p4-e2e] host did NOT print 'get/queryable roundtrip OK' (milestone 7)"
+    HOST_RC=4
+  fi
+fi
+
 exit "$HOST_RC"

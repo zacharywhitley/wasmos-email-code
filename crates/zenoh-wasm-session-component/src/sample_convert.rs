@@ -7,10 +7,12 @@
 // source-info). This module produces that record by walking the
 // upstream Sample.
 
+use zenoh::query::Reply as ZenohReply;
 use zenoh::sample::{Sample as ZenohSample, SourceInfo as ZenohSourceInfo};
 
 use crate::bindings::exports::zenoh::runtime::session::{
-    Sample as WitSample, SourceInfo as WitSourceInfo,
+    Reply as WitReply, ReplyResult as WitReplyResult, Sample as WitSample,
+    SourceInfo as WitSourceInfo,
 };
 
 /// Lift an upstream `Sample` into the WIT-shaped record. Every field
@@ -66,4 +68,47 @@ pub fn source_info_to_wit(info: Option<&ZenohSourceInfo>) -> Option<WitSourceInf
         // resistant encodings without breaking the WIT ABI.
         source_sn: si.source_sn() as u64,
     })
+}
+
+/// Lift an upstream `Sample` into the WIT-shaped `reply` record.
+///
+/// The `reply` record duplicates `sample`'s field set today (see
+/// wit/session.wit for the "distinct record" rationale — leaves room
+/// for reply-only metadata like a future `replier-id` without widening
+/// the sample record). The conversion is therefore field-for-field
+/// identical to `sample_to_wit`, expressed via the same helpers so any
+/// future divergence stays localized.
+pub fn sample_to_wit_reply(sample: &ZenohSample) -> WitReply {
+    let s = sample_to_wit(sample);
+    WitReply {
+        key_expr: s.key_expr,
+        payload: s.payload,
+        encoding: s.encoding,
+        timestamp_ns: s.timestamp_ns,
+        source_info: s.source_info,
+    }
+}
+
+/// Lift an upstream `Reply` into the WIT-shaped `reply-result`.
+///
+/// - `Ok(sample)` → `WitReplyResult::Ok(reply_record)` via
+///   `sample_to_wit_reply`.
+/// - `Err(reply_error)` → `WitReplyResult::Err(utf8-decoded-payload)`.
+///   Upstream `ReplyError` carries a `ZBytes` payload + `Encoding`; we
+///   flatten to a UTF-8-decoded string per the Phase-3 WIT shape (see
+///   the `reply-result` variant doc in wit/session.wit). Non-UTF-8
+///   payloads fall back to a `<N bytes>` sentinel so the caller still
+///   gets a distinguishing message rather than a decode panic.
+pub fn reply_to_wit(reply: &ZenohReply) -> WitReplyResult {
+    match reply.result() {
+        Ok(sample) => WitReplyResult::Ok(sample_to_wit_reply(sample)),
+        Err(err) => {
+            let bytes = err.payload().to_bytes();
+            let msg = match std::str::from_utf8(&bytes) {
+                Ok(s) => s.to_string(),
+                Err(_) => format!("<{} bytes, non-utf8 payload>", bytes.len()),
+            };
+            WitReplyResult::Err(msg)
+        }
+    }
 }

@@ -23,8 +23,22 @@
 //      relies on.
 //   6. Poll `subscription.next-sample()` up to N times with a small
 //      sleep between; expect the echo within the budget.
-//   7. Call `subscription.close()`; call `session.close()`.
-//   8. Print `session roundtrip OK`, exit 0.
+//   7. Prints `session roundtrip OK` after step 6.
+//
+// Milestone 7 (Get/Queryable — extends this host per Option A of
+// docs/milestone-7-get-queryable.md):
+//   8. Declare a queryable on `demo/m7/query/*`.
+//   9. Issue a `get` on `demo/m7/query/answer` from the SAME session
+//      (zenohd routes locally-emitted queries back to the local
+//      queryable through the router loopback — same shape as the
+//      pub/sub echo above).
+//   10. Poll the queryable's `next-query`; when the query lands, call
+//       `query.reply("demo/m7/query/answer", b"pong", "text/plain")`.
+//   11. Poll the reply-stream's `next-reply`; verify payload = b"pong".
+//   12. Close the queryable + reply-stream, then close + drop the
+//       session.
+//   13. Print `get/queryable roundtrip OK` (in addition to the earlier
+//       `session roundtrip OK`), exit 0.
 //
 // Failures print `[m5p4] error: …` and exit 1.
 
@@ -69,6 +83,14 @@ const KEY_SEL: &str = "demo/m5p4/**";
 const PAYLOAD: &[u8] = b"hello-p4";
 const POLL_LIMIT: u32 = 200;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+// Milestone 7 additions (Get/Queryable). Kept as separate consts so
+// the pub/sub round-trip's semantics stay untouched.
+const M7_QUERYABLE_KEY: &str = "demo/m7/query/*";
+const M7_QUERY_SEL: &str = "demo/m7/query/answer";
+const M7_REPLY_KEY: &str = "demo/m7/query/answer";
+const M7_REPLY_PAYLOAD: &[u8] = b"pong";
+const M7_REPLY_ENCODING: &str = "text/plain";
 
 fn main() -> Result<()> {
     let addr = std::env::var("ZENOH_M5P4_ADDR").unwrap_or_else(|_| DEFAULT_ADDR.to_string());
@@ -204,12 +226,173 @@ fn main() -> Result<()> {
     eprintln!("[m5p4] payload matches");
 
     // -------------------------------------------------------------
-    // Step 5: teardown.
+    // Step 5: close subscription (pub/sub loop is done).
     // -------------------------------------------------------------
     subscription_ops.call_close(&mut store, subscription)?;
     subscription.resource_drop(&mut store)?;
     eprintln!("[m5p4] subscription closed + dropped");
 
+    println!("session roundtrip OK");
+
+    // -------------------------------------------------------------
+    // Milestone 7 — Get/Queryable round-trip on the SAME session.
+    // Rationale (see docs/milestone-7-get-queryable.md): the router
+    // loopback routes locally-emitted queries to a locally-declared
+    // queryable, same shape as the pub/sub echo above. Two-instance
+    // isolation is not required to prove the loop end-to-end and
+    // keeps the m5p4 host's structural template unchanged.
+    // -------------------------------------------------------------
+    eprintln!("[m5p4] ---- milestone 7: get/queryable ----");
+
+    // Step 7: declare queryable on demo/m7/query/*.
+    let queryable = match session_ops.call_declare_queryable(&mut store, session, M7_QUERYABLE_KEY)? {
+        Ok(q) => q,
+        Err(e) => bail!("[m5p4] declare-queryable failed: {e:?}"),
+    };
+    eprintln!("[m5p4] queryable declared on {M7_QUERYABLE_KEY}");
+
+    // Step 8: issue a get on demo/m7/query/answer.
+    //
+    // Consolidation "none" — see the P4 landing doc's follow-up note and
+    // milestone-7-get-queryable.md §"consolidation and single-session
+    // routing" for the full analysis. Short story: Locality::Any (the
+    // WIT default, matching upstream) sets `nb_final=2` in
+    // `session.query(...)` because upstream expects BOTH a local and a
+    // remote responder. On this single-session round-trip only the
+    // local responder fires; the router doesn't forward the query back
+    // to its source session, so `nb_final` never reaches 0. Consolidation
+    // modes Auto/Latest hold replies until `nb_final=0`, so they'd
+    // stall forever here. `None` fires each reply immediately as it
+    // lands — matches this test's semantics and is upstream-idiomatic
+    // for "small number of queryables, no dedup needed".
+    let consolidation = exports::zenoh::runtime::session::QueryConsolidation {
+        mode: "none".to_string(),
+    };
+    let reply_stream = match session_ops.call_get(
+        &mut store,
+        session,
+        M7_QUERY_SEL,
+        None, // no payload on this GET
+        &consolidation,
+    )? {
+        Ok(rs) => rs,
+        Err(e) => bail!("[m5p4] get failed: {e:?}"),
+    };
+    eprintln!("[m5p4] get issued on {M7_QUERY_SEL}");
+
+    // Step 9: poll the queryable for the inbound query, reply with pong.
+    let queryable_ops = session_iface.queryable();
+    let query_ops = session_iface.query();
+    let mut inbound_query = None;
+    for i in 0..POLL_LIMIT {
+        if let Some(q) = queryable_ops.call_next_query(&mut store, queryable)? {
+            eprintln!("[m5p4] queryable got query after {i} polls");
+            inbound_query = Some(q);
+            break;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    let query = match inbound_query {
+        Some(q) => q,
+        None => bail!(
+            "[m5p4] queryable saw no query after {} polls ({}s)",
+            POLL_LIMIT,
+            POLL_LIMIT as u64 * POLL_INTERVAL.as_millis() as u64 / 1000
+        ),
+    };
+
+    // Sanity: query.key-expr / parameters / payload / encoding
+    let q_key = query_ops.call_key_expr(&mut store, query)?;
+    let q_params = query_ops.call_parameters(&mut store, query)?;
+    let q_payload = query_ops.call_payload(&mut store, query)?;
+    let q_encoding = query_ops.call_encoding(&mut store, query)?;
+    eprintln!(
+        "[m5p4] query: key={q_key} params={q_params:?} payload={} encoding={q_encoding:?}",
+        q_payload.as_ref().map(|p| p.len()).unwrap_or(0)
+    );
+    if q_key != M7_QUERY_SEL {
+        bail!("[m5p4] query key mismatch: expected {M7_QUERY_SEL}, got {q_key}");
+    }
+
+    // Step 10: reply with pong.
+    match query_ops.call_reply(
+        &mut store,
+        query,
+        M7_REPLY_KEY,
+        M7_REPLY_PAYLOAD,
+        M7_REPLY_ENCODING,
+    )? {
+        Ok(()) => eprintln!(
+            "[m5p4] query.reply {} bytes on {M7_REPLY_KEY} ({M7_REPLY_ENCODING})",
+            M7_REPLY_PAYLOAD.len()
+        ),
+        Err(e) => bail!("[m5p4] query.reply failed: {e:?}"),
+    }
+
+    // Explicit finish + drop of the query resource.
+    query_ops.call_finish(&mut store, query)?;
+    query.resource_drop(&mut store)?;
+    eprintln!("[m5p4] query finished + dropped");
+
+    // Step 11: poll the reply-stream for the reply, verify payload.
+    let reply_stream_ops = session_iface.reply_stream();
+    let mut got_reply: Option<exports::zenoh::runtime::session::ReplyResult> = None;
+    for i in 0..POLL_LIMIT {
+        if let Some(rr) = reply_stream_ops.call_next_reply(&mut store, reply_stream)? {
+            eprintln!("[m5p4] reply-stream got entry after {i} polls");
+            got_reply = Some(rr);
+            break;
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    let reply_result = match got_reply {
+        Some(rr) => rr,
+        None => bail!(
+            "[m5p4] reply-stream saw no reply after {} polls ({}s)",
+            POLL_LIMIT,
+            POLL_LIMIT as u64 * POLL_INTERVAL.as_millis() as u64 / 1000
+        ),
+    };
+    match reply_result {
+        exports::zenoh::runtime::session::ReplyResult::Ok(reply) => {
+            eprintln!(
+                "[m5p4] reply ok: key={} payload_len={} encoding={:?}",
+                reply.key_expr,
+                reply.payload.len(),
+                reply.encoding
+            );
+            if reply.payload.as_slice() != M7_REPLY_PAYLOAD {
+                bail!(
+                    "[m5p4] reply payload mismatch: expected {:?}, got {:?}",
+                    M7_REPLY_PAYLOAD,
+                    reply.payload
+                );
+            }
+            if reply.key_expr != M7_REPLY_KEY {
+                bail!(
+                    "[m5p4] reply key mismatch: expected {M7_REPLY_KEY}, got {}",
+                    reply.key_expr
+                );
+            }
+            eprintln!("[m5p4] reply payload matches");
+        }
+        exports::zenoh::runtime::session::ReplyResult::Err(msg) => {
+            bail!("[m5p4] reply was reply-error: {msg}");
+        }
+    }
+
+    // Step 12: close reply-stream + queryable.
+    reply_stream_ops.call_close(&mut store, reply_stream)?;
+    reply_stream.resource_drop(&mut store)?;
+    eprintln!("[m5p4] reply-stream closed + dropped");
+
+    queryable_ops.call_close(&mut store, queryable)?;
+    queryable.resource_drop(&mut store)?;
+    eprintln!("[m5p4] queryable closed + dropped");
+
+    // -------------------------------------------------------------
+    // Step 13: session teardown.
+    // -------------------------------------------------------------
     match session_ops.call_close(&mut store, session)? {
         Ok(()) => eprintln!("[m5p4] session closed"),
         Err(e) => bail!("[m5p4] session close failed: {e:?}"),
@@ -217,6 +400,6 @@ fn main() -> Result<()> {
     session.resource_drop(&mut store)?;
     eprintln!("[m5p4] session dropped");
 
-    println!("session roundtrip OK");
+    println!("get/queryable roundtrip OK");
     Ok(())
 }
