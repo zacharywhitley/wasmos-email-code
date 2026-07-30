@@ -57,9 +57,13 @@ path = "src/lib.rs"
 # feature must be on. `lib.rs` surfaces a `compile_error!` if it isn't.
 #
 # `native` — enables the upstream deps (`zenoh-link-commons`,
-# `zenoh-protocol`, `zenoh-result`). Default on; wasm consumers opt out
-# via `--no-default-features --features send` and get an empty doc-only
-# lib. Upstream deps do not compile on wasm (audit sec 9.4 / M2c).
+# `zenoh-protocol`, `zenoh-result`). Default on. Historically was
+# incompatible with `target_family = "wasm"`; patches 0003 / 0007 /
+# 0008 taught the upstream deps to build on wasm, and `native` now
+# composes cleanly with both `wasm32-wasip2` and `wasm32-unknown-
+# unknown`. Consumers that still want the empty-doc-only shape can
+# opt out via `--no-default-features --features send`, but there is
+# no compile-time reason to do so.
 default = ["send", "native"]
 send = ["zenoh-wasm-link/send"]
 native = [

@@ -27,13 +27,18 @@
 //!   therefore requires that our portable `Link`'s futures also be
 //!   `Send`. The compile-error below fires if the combination is wrong.
 //!
-//! On any `target_family = "wasm"` build, consumers should disable the
-//! `native` feature and keep `send`:
-//! `default-features = false, features = ["send"]`. The crate then
-//! compiles as an empty doc-only lib, because upstream `zenoh-link-commons`
-//! pulls `socket2`, `tokio-util`, and `tokio`'s `net` feature
-//! unconditionally — none of which build on wasm (audit sec 9.4).
-//! This mirrors `zenoh-native-link-adapter`'s wasm behavior exactly.
+//! Historically, this crate refused to build with `native` on any
+//! `target_family = "wasm"` target because upstream `zenoh-link-commons`
+//! pulled `socket2`, `tokio-util`, and `tokio`'s `net` feature
+//! unconditionally — none of which built on wasm (audit sec 9.4).
+//! Patches `0003-zenoh-link-commons-wasm-featureset` (splits the wasm-
+//! toxic bits behind a `native` feature that's off on wasm),
+//! `0007-zenoh-link-external` (introduces the caller-supplied
+//! registry) and `0008-socket2-wasm-cfg` (drops the socket2 dep on
+//! wasm) removed that blocker. The crate now compiles with `native`
+//! on `wasm32-wasip2` and `wasm32-unknown-unknown` too, and is the
+//! canonical shape for reverse-adapter uses (see M4b §5 open question 2
+//! for the follow-up cleanup on `zenoh-wasm-m4b-demo`'s in-tree copy).
 //!
 //! # Direction of adaptation
 //!
@@ -69,17 +74,18 @@ compile_error!(
      feature (default) or turn `native` off on non-Send targets."
 );
 
-// Reject the combination of `native` + a wasm target early with a clear
-// message, rather than letting cargo fail deep inside `socket2` or
-// `tokio-util`. Wasm consumers should build with
-// `--no-default-features --features send`.
-#[cfg(all(feature = "native", target_family = "wasm"))]
-compile_error!(
-    "zenoh-wasm-link-external's `native` feature depends on upstream \
-     zenoh-link-commons, which does not compile on wasm (audit sec 9.4). \
-     Build this crate with `--no-default-features --features send` on \
-     wasm targets. The resulting lib is empty and safe to depend on."
-);
+// Historical note: an `#[cfg(all(feature = "native", target_family =
+// "wasm"))] compile_error!` used to sit here. Its premise — that
+// upstream `zenoh-link-commons` (and transitively `socket2` / `tokio-
+// util` / `tokio::net`) can't build on wasm — was true against pinned
+// 1.9.0 but is no longer true against 1.9.0 + our patches 0003
+// (link-commons wasm featureset), 0007 (external registry) and 0008
+// (socket2 wasm cfg). See `docs/milestone-4b-wasip2-tcp-interop.md`
+// §5 open question 2 for the removal decision. The crate now builds
+// with `native` on wasm32-wasip2 and wasm32-unknown-unknown; a
+// downstream that inherits the wasm build without configuring an
+// executor won't be able to use the resulting `PortableLink` at
+// runtime, but that's an application concern, not a fatal compile.
 
 #[cfg(feature = "native")]
 mod adapter;

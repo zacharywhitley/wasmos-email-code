@@ -89,9 +89,20 @@ Resolution here mirrors M2c:
 2. A `compile_error!` in `lib.rs` if `native` is on without `send` —
    the failure would otherwise land as an inscrutable "method signature
    does not match" error deep in the trait impl.
-3. On wasm targets the `native` feature *must* be off; consumers write
-   `default-features = false, features = ["send"]` and get an empty
-   doc-only lib. Another `compile_error!` catches the wrong shape early.
+3. A second `compile_error!` used to sit here that rejected
+   `native + target_family = "wasm"` outright. It was removed after
+   patches 0003 (`zenoh-link-commons` wasm featureset), 0007
+   (`zenoh-link-external`) and 0008 (`socket2` wasm cfg) made the
+   upstream dep set actually compile on `wasm32-wasip2` /
+   `wasm32-unknown-unknown`. The `native` feature now composes with
+   both wasm targets cleanly. Consumers that specifically want the
+   empty-doc-only shape can still write `default-features = false,
+   features = ["send"]`, but there is no compile-time reason to. See
+   `docs/milestone-4b-wasip2-tcp-interop.md` §5 open question 2, which
+   filed the removal follow-up; the in-tree copy of `PortableLink`
+   inside `zenoh-wasm-m4b-demo/src/portable_link.rs` can now collapse
+   back onto `zenoh_wasm_link_external::PortableLink` in a future
+   cleanup pass.
 
 The stored trait object is
 `Arc<dyn Link + Send + Sync + 'static>` — explicit bounds because our
@@ -149,8 +160,11 @@ Alternatives considered:
 
 Structurally identical: same standalone-workspace shape, same
 optional-dep + `native` feature workaround for cargo #14645, same
-compile-error rails on `native` + wasm and `native` + `!send`, same
-inline `#[cfg(test)]` test suite.
+compile-error rail on `native` + `!send`, same inline `#[cfg(test)]`
+test suite. The `native` + wasm compile_error M2c still carries has
+been removed here (see §2.3 above); M2c can follow suit whenever its
+own upstream deps (`zenoh-transport`) are similarly wasm-safe, but
+that's a separate audit and out of scope for the M3 crate.
 
 Differences, and why:
 
