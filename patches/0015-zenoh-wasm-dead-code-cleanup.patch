@@ -1,0 +1,255 @@
+diff --git a/commons/zenoh-sync/src/event.rs b/commons/zenoh-sync/src/event.rs
+index 34541bb39..3d1b10e92 100644
+--- a/commons/zenoh-sync/src/event.rs
++++ b/commons/zenoh-sync/src/event.rs
+@@ -20,7 +20,14 @@ use std::{
+     time::{Duration, Instant},
+ };
+ 
+-use event_listener::{Event as EventLib, Listener};
++use event_listener::Event as EventLib;
++// Wasm-dead: `event_listener::Listener` only supplies the sync
++// `wait` / `wait_deadline` / `wait_timeout` methods used from the
++// native-only `Waiter::wait{,_deadline,_timeout}` (see cfg gates
++// below). The wasm stubs return an error immediately without touching
++// the trait.
++#[cfg(not(target_family = "wasm"))]
++use event_listener::Listener;
+ 
+ // Error types
+ const WAIT_ERR_STR: &str = "No notifier available";
+diff --git a/plugins/zenoh-plugin-trait/src/manager.rs b/plugins/zenoh-plugin-trait/src/manager.rs
+index bb98b4df4..c8315b74b 100644
+--- a/plugins/zenoh-plugin-trait/src/manager.rs
++++ b/plugins/zenoh-plugin-trait/src/manager.rs
+@@ -109,6 +109,12 @@ impl<StartArgs: PluginStartArgs, Instance: PluginInstance> DeclaredPlugin<StartA
+ /// Plugins can be loaded from shared libraries using [`Self::declare_dynamic_plugin_by_name`] or [`Self::declare_dynamic_plugin_by_paths`], or added directly from the binary if available using [`Self::declare_static_plugin`].
+ pub struct PluginsManager<StartArgs: PluginStartArgs, Instance: PluginInstance> {
+     default_lib_prefix: String,
++    // On wasm the field is written by `dynamic()` / `static_plugins_only()`
++    // but never *read*: every reader (`declare_dynamic_plugin_by_name` and
++    // friends) is cfg-gated to native above. Suppressing rather than
++    // cfg-gating the field keeps both constructors compilable in the
++    // outer workspace without splitting the struct layout by target.
++    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+     loader: Option<LibLoader>,
+     plugins: Vec<PluginRecord<StartArgs, Instance>>,
+ }
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 327475f66..7c85139f7 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -38,7 +38,13 @@ use zenoh_config::{
+ };
+ #[cfg(feature = "unstable")]
+ use zenoh_config::{wrappers::EntityGlobalId, GenericConfig};
+-use zenoh_core::{zconfigurable, zread, Resolve, ResolveClosure, ResolveFuture, Wait};
++use zenoh_core::{zconfigurable, zread, Resolve, ResolveClosure, ResolveFuture};
++// Wasm-dead: `Wait` is only used by the native `impl Drop for Session`
++// (`self.close().wait()`). The wasm Drop impl spawns the close future
++// on the current tokio handle instead — see the block-on caveat in the
++// `#[cfg(target_family = "wasm")] impl Drop` below.
++#[cfg(not(target_family = "wasm"))]
++use zenoh_core::Wait;
+ use zenoh_keyexpr::keyexpr_tree::{IKeyExprTree, IKeyExprTreeNode, KeBoxTree};
+ use zenoh_protocol::{
+     core::{
+diff --git a/zenoh/src/net/common.rs b/zenoh/src/net/common.rs
+index 20b8190b5..e2db37727 100644
+--- a/zenoh/src/net/common.rs
++++ b/zenoh/src/net/common.rs
+@@ -13,6 +13,11 @@ pub(crate) struct AutoConnect {
+ 
+ impl AutoConnect {
+     /// Builds an `AutoConnect` from multicast config.
++    ///
++    /// Wasm-dead: only called from `Runtime::start_peer` /
++    /// `Runtime::start_router`, both native-only (patch 0011). Client
++    /// mode is the only supported wasm topology.
++    #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn multicast(config: &Config, what: WhatAmI, zid: ZenohIdProto) -> Self {
+         Self {
+             zid,
+@@ -49,6 +54,10 @@ impl AutoConnect {
+     }
+ 
+     /// Returns the autonnection matcher.
++    ///
++    /// Wasm-dead: only called from `Runtime::autoconnect_all`, which
++    /// is native-only.
++    #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn matcher(&self) -> WhatAmIMatcher {
+         self.matcher
+     }
+diff --git a/zenoh/src/net/routing/dispatcher/interests.rs b/zenoh/src/net/routing/dispatcher/interests.rs
+index 3c988cfdc..150e248b0 100644
+--- a/zenoh/src/net/routing/dispatcher/interests.rs
++++ b/zenoh/src/net/routing/dispatcher/interests.rs
+@@ -19,6 +19,10 @@ use std::{
+     time::Duration,
+ };
+ 
++// Wasm-dead: `async_trait` is only used for the `impl Timed for
++// CurrentInterestCleanup` further down, which is cfg-gated to native
++// because `Timed`'s wasm variant is not yet wired to a timer runtime.
++#[cfg(not(target_family = "wasm"))]
+ use async_trait::async_trait;
+ use tokio_util::sync::CancellationToken;
+ use zenoh_protocol::{
+diff --git a/zenoh/src/net/routing/dispatcher/queries.rs b/zenoh/src/net/routing/dispatcher/queries.rs
+index 26865bd1f..2e819f3f0 100644
+--- a/zenoh/src/net/routing/dispatcher/queries.rs
++++ b/zenoh/src/net/routing/dispatcher/queries.rs
+@@ -17,6 +17,9 @@ use std::{
+     time::Duration,
+ };
+ 
++// Wasm-dead: `async_trait` is only used for the `impl Timed for
++// QueryCleanup` further down, which is cfg-gated to native.
++#[cfg(not(target_family = "wasm"))]
+ use async_trait::async_trait;
+ use itertools::Itertools;
+ use tokio_util::sync::CancellationToken;
+diff --git a/zenoh/src/net/runtime/mod.rs b/zenoh/src/net/runtime/mod.rs
+index 371f611e7..49c010585 100644
+--- a/zenoh/src/net/runtime/mod.rs
++++ b/zenoh/src/net/runtime/mod.rs
+@@ -419,6 +419,11 @@ impl RuntimeState {
+ 
+     /// Spawns a task within runtime.
+     /// Upon runtime close the task will be automatically aborted.
++    ///
++    /// Wasm-dead: only called from `Runtime::spawn_abortable` (below),
++    /// whose callers (`start_client` / `start_scout` / `responder`)
++    /// are all native-only (patch 0011).
++    #[cfg(not(target_family = "wasm"))]
+     fn spawn_abortable<F, T>(&self, future: F) -> JoinHandle<Option<T>>
+     where
+         F: Future<Output = T> + Send + 'static,
+@@ -801,6 +806,10 @@ impl Runtime {
+ 
+     /// Spawns a task within runtime.
+     /// Upon runtime close the task will be automatically aborted.
++    ///
++    /// Wasm-dead: only called from the multicast scouting / listener
++    /// paths in `orchestrator.rs`, all native-only (patch 0011).
++    #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn spawn_abortable<F, T>(&self, future: F) -> JoinHandle<Option<T>>
+     where
+         F: Future<Output = T> + Send + 'static,
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+index fc3322db5..40a36e2e0 100644
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -13,11 +13,16 @@
+ //
+ use std::{
+     collections::{HashMap, HashSet},
+-    net::{IpAddr, Ipv6Addr, SocketAddr},
+     ops::DerefMut,
+     str::FromStr,
+     time::Duration,
+ };
++// Wasm-dead: `IpAddr`/`Ipv6Addr`/`SocketAddr` are only referenced from
++// `Runtime::get_interfaces` and the socket-binding helpers below, all
++// of which are cfg-gated to native (patch 0011). Split out and gate to
++// avoid a `warning: unused import` on wasm builds.
++#[cfg(not(target_family = "wasm"))]
++use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+ 
+ use futures::{prelude::*, stream::FuturesUnordered};
+ // Wasm-hostile imports. `socket2` is a native OS-socket wrapper (no
+@@ -31,32 +36,63 @@ use futures::{prelude::*, stream::FuturesUnordered};
+ use socket2::{Domain, Socket, Type};
+ #[cfg(not(target_family = "wasm"))]
+ use tokio::net::UdpSocket;
+-use tokio::sync::{futures::Notified, Mutex, Notify};
++use tokio::sync::{Mutex, Notify};
++// Wasm-dead: `Notified` is only used by `StartConditions::notified`,
++// which is gated below because its sole caller (`start_peer`) is
++// native-only.
++#[cfg(not(target_family = "wasm"))]
++use tokio::sync::futures::Notified;
+ use tokio_util::sync::CancellationToken;
++// Wasm-dead: `zenoh_buffers` reader/writer traits are only used by the
++// scout wire-encode/decode paths in `Runtime::scout` /
++// `Runtime::responder`, both native-only.
++#[cfg(not(target_family = "wasm"))]
+ use zenoh_buffers::{
+     reader::{DidntRead, HasReader},
+     writer::HasWriter,
+ };
++// Wasm-dead: `zenoh_codec` is only used to encode/decode
++// `ScoutingMessage` on the multicast socket path, which is native-only.
++#[cfg(not(target_family = "wasm"))]
+ use zenoh_codec::{RCodec, WCodec, Zenoh080};
+ use zenoh_config::{
+     get_global_connect_timeout, get_global_listener_timeout, unwrap_or_default,
+     ConnectionRetryPeriod, ModeDependent,
+ };
+ use zenoh_link::{Locator, LocatorInspector};
+-use zenoh_protocol::{
+-    core::{whatami::WhatAmIMatcher, EndPoint, Metadata, PriorityRange, WhatAmI, ZenohIdProto},
+-    scouting::{HelloProto, Scout, ScoutingBody, ScoutingMessage},
+-};
++use zenoh_protocol::core::{EndPoint, Metadata, PriorityRange, WhatAmI, ZenohIdProto};
++// Wasm-dead: `WhatAmIMatcher` is only consumed by `Runtime::scout` and
++// `Runtime::responder`, both native-only. Scouting message types
++// (`HelloProto`, `Scout`, `ScoutingBody`, `ScoutingMessage`) are only
++// used on the same multicast socket path.
++#[cfg(not(target_family = "wasm"))]
++use zenoh_protocol::core::whatami::WhatAmIMatcher;
++#[cfg(not(target_family = "wasm"))]
++use zenoh_protocol::scouting::{HelloProto, Scout, ScoutingBody, ScoutingMessage};
+ use zenoh_result::{bail, zerror, ZResult};
+ 
+ use super::{Runtime, RuntimeSession};
+-use crate::net::{common::AutoConnect, protocol::linkstate::LinkInfo};
++use crate::net::protocol::linkstate::LinkInfo;
++// Wasm-dead: `AutoConnect::multicast` and `AutoConnect::matcher` are
++// only called from the native-only `start_peer` / `start_router` and
++// `autoconnect_all`. Gossip-based `AutoConnect::gossip` is still used
++// by the hat routing code, so the type itself stays defined.
++#[cfg(not(target_family = "wasm"))]
++use crate::net::common::AutoConnect;
+ 
++// Wasm-dead: scouting/multicast tuning constants and control-flow
++// helper. Only consumed by `Runtime::scout` and `Runtime::responder`
++// (native-only, patch 0011).
++#[cfg(not(target_family = "wasm"))]
+ const RCV_BUF_SIZE: usize = u16::MAX as usize;
++#[cfg(not(target_family = "wasm"))]
+ const SCOUT_INITIAL_PERIOD: Duration = Duration::from_millis(1_000);
++#[cfg(not(target_family = "wasm"))]
+ const SCOUT_MAX_PERIOD: Duration = Duration::from_millis(8_000);
++#[cfg(not(target_family = "wasm"))]
+ const SCOUT_PERIOD_INCREASE_FACTOR: u32 = 2;
+ 
++#[cfg(not(target_family = "wasm"))]
+ pub enum Loop {
+     Continue,
+     Break,
+@@ -75,6 +111,11 @@ pub(crate) struct StartConditions {
+ }
+ 
+ impl StartConditions {
++    // Wasm-dead: sole caller is `start_peer`, which is native-only
++    // (patch 0011). The rest of `StartConditions` — `notify` handle,
++    // peer-connector bookkeeping, terminate/notify_one paths — is
++    // still reachable on wasm from `zenoh-transport`.
++    #[cfg(not(target_family = "wasm"))]
+     pub(crate) fn notified(&self) -> Notified<'_> {
+         self.notify.notified()
+     }
+@@ -629,6 +670,11 @@ impl Runtime {
+         }
+     }
+ 
++    // Wasm-dead: `zenoh_util::net::{get_multicast_interfaces,
++    // get_interface}` return empty on wasm (patch 0002 gates the
++    // interface-enumeration code to native). Only called from the
++    // native-only `start_client` / `start_scout`.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn get_interfaces(names: &str) -> Vec<IpAddr> {
+         if names == "auto" {
+             let ifaces = zenoh_util::net::get_multicast_interfaces();

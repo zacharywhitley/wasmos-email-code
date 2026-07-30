@@ -578,6 +578,58 @@ the shape); ~200 LOC.
   instead of tripping the scouting bail, moving the failure surface
   (against `nc -l 7447`) into the Init/Open handshake as expected.
 
+- **`patches/0015-zenoh-wasm-dead-code-cleanup.patch` — LANDED.**
+  Warnings-only cleanup: eliminates the ~20 `dead_code` /
+  `unused_imports` warnings that showed up on `cargo check -p zenoh
+  --no-default-features --features link-memory --target
+  wasm32-wasip2` after patches 0011/0012/0014 cfg-gated scouting,
+  socket-binding, and the native `Session::Drop` to native-only.
+  Cfg-gates on `not(target_family = "wasm")`:
+  – in `zenoh/src/net/runtime/orchestrator.rs`: the `net::{IpAddr,
+    Ipv6Addr, SocketAddr}` import, the `tokio::sync::futures::Notified`
+    import, the whole `zenoh_buffers::{reader, writer}` and
+    `zenoh_codec::{RCodec, WCodec, Zenoh080}` imports, the
+    `WhatAmIMatcher` and `scouting::{HelloProto, Scout, ScoutingBody,
+    ScoutingMessage}` imports, the `common::AutoConnect` import, the
+    four scouting-tuning constants (`RCV_BUF_SIZE`,
+    `SCOUT_INITIAL_PERIOD`, `SCOUT_MAX_PERIOD`,
+    `SCOUT_PERIOD_INCREASE_FACTOR`), the `pub enum Loop`,
+    `StartConditions::notified`, and `Runtime::get_interfaces`;
+  – in `zenoh/src/net/common.rs`: `AutoConnect::multicast` and
+    `AutoConnect::matcher` (gossip variant stays live for the
+    non-scouting hat routing);
+  – in `zenoh/src/net/runtime/mod.rs`: both `spawn_abortable` methods
+    (`RuntimeState` + `Runtime`) — the only callers are in the
+    native-only scouting/responder paths;
+  – in `zenoh/src/net/routing/dispatcher/{interests,queries}.rs`: the
+    `async_trait` import (only consumed by the cfg-gated
+    `impl Timed for {CurrentInterestCleanup,QueryCleanup}`);
+  – in `zenoh/src/api/session.rs`: the `zenoh_core::Wait` import
+    (only used by the native `impl Drop for Session`);
+  – in `commons/zenoh-sync/src/event.rs`: the `event_listener::Listener`
+    trait import (only used by the native `Waiter::wait{,_deadline,_timeout}`
+    variants; wasm stubs error immediately).
+  One item resists cfg-gating and takes `#[cfg_attr(target_family =
+  "wasm", allow(dead_code))]` instead:
+  `PluginsManager::loader: Option<LibLoader>` in
+  `plugins/zenoh-plugin-trait/src/manager.rs`. The field is *written*
+  by both `dynamic()` and `static_plugins_only()` on wasm (both
+  constructors are portable), but every *reader*
+  (`declare_dynamic_plugin_by_name` and friends) is cfg-gated to
+  native. Cfg-gating the field would force splitting the struct
+  layout by target and cfg-gating each constructor's initialisation
+  arm — churn out of proportion to the warning. `#[allow(dead_code)]`
+  is the surgical fix for a field that is genuinely used on one
+  target and dead-write-only on the other. Eight files, ~99 net LOC.
+  Verified: `cargo check -p zenoh --no-default-features --features
+  link-memory --target wasm32-wasip2 --manifest-path
+  upstream/zenoh/Cargo.toml` drops from 20 warnings to 0; `cargo
+  check -p zenoh --target aarch64-apple-darwin --manifest-path
+  upstream/zenoh/Cargo.toml` remains clean, no native regressions;
+  full 15-patch chain (0001–0015) applies clean to pristine `1.9.0`.
+  Zero behaviour change — every gated item was unreachable on wasm
+  before the patch and remains unreachable after.
+
 ---
 
 ## 6. Wasm/native compatibility strategy
