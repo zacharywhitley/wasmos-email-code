@@ -112,20 +112,35 @@ construction-time factory boundary.
 
 ## 6. Open questions
 
-1. **Cargo target-cfg + workspace inheritance interaction.** The
-   natural spelling
+1. **Cargo target-cfg + workspace inheritance interaction — already
+   known upstream as rust-lang/cargo#14645.** The natural spelling
    `[target.'cfg(not(target_family = "wasm"))'.dependencies] zenoh-
    link-commons = { path = "..." }` fails on cargo 1.97.1 to resolve
    upstream's `{ workspace = true }` inheritance, reporting
-   `workspace.package.version was not defined` and misdirecting to our
-   own workspace instead of upstream's — but only when the current
-   package is a standalone workspace root *and* also depends on any
-   member of a different sibling workspace via plain `[dependencies]`.
-   Minimal repro is in the crate's `Cargo.toml` header comment. Worth
-   reporting upstream. Workaround shipped: `optional = true` deps + a
-   `native` feature (default on); wasm consumers write
-   `default-features = false, features = ["send"]` — standard cargo
-   hygiene but worth naming.
+   `workspace.package.version was not defined` (or `.edition`, etc.)
+   and misdirecting to our own workspace instead of upstream's.
+
+   Post-M2 investigation (see audit sec 11) confirmed this is
+   [rust-lang/cargo#14645][14645] "Workspace inheritance reads from
+   wrong workspace when one is nested inside of another." Maintainer
+   @epage diagnosed in 2024-10 as *"our caching of parsed workspaces
+   isn't taking into account all of the workspace load rules"*; the
+   issue is OPEN and still reproduces on Cargo 1.97.1 (stable). The
+   original bug filing was against `[workspace.lints]`; our scenario
+   is fresh evidence that the same bug fires against
+   `[workspace.package]` too.
+
+   In-situ repro (temporarily edit `crates/zenoh-native-link-adapter/
+   Cargo.toml` to use the natural target-cfg spelling instead of the
+   optional-feature workaround) produces the exact error described in
+   the issue thread.
+
+   Workaround shipped: `optional = true` deps + a `native` feature
+   (default on); wasm consumers write `default-features = false,
+   features = ["send"]` — standard cargo hygiene, but worth naming.
+   The workaround can be removed once #14645 is fixed.
+
+   [14645]: https://github.com/rust-lang/cargo/issues/14645
 
 2. **wasm-with-defaults fails ugly.** With that workaround,
    `cargo check --target wasm32-wasip2` (defaults on) fails deep in

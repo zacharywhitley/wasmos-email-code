@@ -682,3 +682,142 @@ yet. Step 7 (top-level `zenoh` clean on both wasm targets with `client + link-me
 features) is now the natural next architectural work: expose a way for the top-level
 `zenoh` crate to accept a `Link` impl instead of hard-coding `zenoh-link-commons`.
 That's the shape of Milestone 3.
+
+---
+
+## 11. Root cause of the recurring worktree drift (§9.5, §10.4)
+
+Investigated after Milestone 2 landed. Supersedes the "not yet fully investigated"
+notes in §9.5 and §10.4.
+
+### 11.1 What the reflog shows
+
+Every agent worktree that landed at `main` tip (`09ba4058a`) instead of the recorded
+1.9.0 pointer (`81c6c933b`) had a branch reflog entry of the form:
+
+```
+09ba4058a worktree-agent-XXXXXXXXX@{0}: branch: Created from origin/main
+```
+
+The agent tool creates its isolation worktree by running `git worktree add` with
+`origin/main` as the base commit — not the current HEAD, not the superproject-
+recorded pointer. That is the entire mechanism.
+
+### 11.2 Why the worktree was in the submodule, not the outer repo
+
+When the agent tool creates a worktree, it operates on whichever git repository owns
+the current working directory. The outer `zenoh-wasm` repo and the `upstream/zenoh`
+submodule are two distinct git repositories sharing a filesystem path. If the parent
+session's CWD has drifted into `upstream/zenoh/` (typically via a `cd upstream/zenoh
+&& …` compound command earlier in the session — the Bash tool preserves CWD across
+calls), then git-related tooling launched from that CWD sees the submodule as its
+repo. The agent tool therefore created submodule worktrees under
+`upstream/zenoh/.claude/worktrees/agent-XXX` rather than outer worktrees.
+
+The `main`-tip drift and the wrong-repo drift compound. Even an outer worktree would
+have picked up `origin/main` for the outer repo — but the outer repo's `origin/main`
+already has the correct submodule pointer recorded, so `git submodule update --init`
+inside it would have restored 1.9.0 correctly (verified experimentally). The failure
+mode only manifests when both drifts fire together: (a) CWD is in the submodule, so
+worktrees are of the submodule; and (b) the worktree base is `origin/main` of that
+submodule, which is upstream Zenoh's `main` branch.
+
+### 11.3 The two-part fix
+
+1. **Session discipline (parent side).** Do not use `cd` in shell commands whose
+   effect on the working directory should not persist. The Bash tool preserves CWD
+   between calls, so a single `cd upstream/zenoh && cargo check` leaves every
+   subsequent command — including agent launches — running from inside the
+   submodule. Use `git -C <path>` / `cargo --manifest-path <path>` /
+   `cargo -p <crate> --manifest-path <workspace-root>` instead. This is now a hard
+   rule going forward.
+2. **Agent-side defense.** Every agent prompt that touches `upstream/zenoh` must
+   include a normalization step at the start:
+   ```sh
+   git -C upstream/zenoh checkout -- . 2>/dev/null || true
+   git submodule update --init --recursive upstream/zenoh
+   git -C upstream/zenoh describe --tags   # must print "1.9.0"; if not, fail loudly
+   ```
+   The last line is the check. If it prints anything other than `1.9.0`, the agent
+   should hard-reset with `git -C upstream/zenoh reset --hard <pinned-commit>` and
+   note the reset in its report so the parent can spot the drift immediately.
+
+The five earlier agents worked around this manually (typically `git reset --hard
+81c6c933b` inside the drift worktree). The two-part fix removes both the trigger
+and the failure mode.
+
+### 11.4 Cleanup
+
+Stray branches from the drifting agents (`worktree-agent-ac19d14438dd64501`,
+`worktree-agent-ac27a142ba56faf7b`, and stale worktree references) were pruned from
+`.git/modules/upstream/zenoh/`. `git worktree list` in both the outer repo and the
+submodule now shows only the intended entries.
+
+---
+
+## 12. Cargo workspace-inheritance bug identified as rust-lang/cargo#14645
+
+Investigated after Milestone 2 landed. Confirms and supersedes §10.3 (which noted
+"upstream Cargo issue worth filing").
+
+### 12.1 Attribution
+
+The bug M2c hit — misresolution of `{ workspace = true }` inheritance across
+different workspaces — is [rust-lang/cargo#14645][14645], "Workspace inheritance
+reads from wrong workspace when one is nested inside of another." Filed 2024-09;
+OPEN as of 2025-11 with maintainer diagnosis. Original filer's scenario was
+`[workspace.lints]`; our scenario extends the evidence to `[workspace.package]`
+and to Cargo 1.97.1 (theirs was 1.74–1.81).
+
+[14645]: https://github.com/rust-lang/cargo/issues/14645
+
+### 12.2 Maintainer's diagnosis
+
+@epage, Cargo team, 2024-10-07:
+
+> The bug appears to be that our caching of parsed workspaces isn't taking into
+> account all of the workspace load rules. This is a problem for all of workspace
+> inheritance. I'm assuming this hasn't been found before as workspaces aren't
+> usually nested but parallel to each other.
+
+Our layout — outer workspace at repo root; standalone workspace
+`crates/zenoh-native-link-adapter/`; path deps into a *third* workspace at
+`upstream/zenoh/` — is precisely the "nested, not parallel" shape that trips the
+caching. Cargo picks the wrong workspace root when resolving the dep-target's
+`workspace = true` fields.
+
+### 12.3 In-situ reproduction
+
+Temporarily switch `crates/zenoh-native-link-adapter/Cargo.toml` to the natural
+target-cfg spelling (delete the `native` feature and the `optional = true` flags;
+move the upstream deps into `[target.'cfg(not(target_family = "wasm"))'.dependencies]`
+directly). Then:
+
+```
+cargo check --manifest-path crates/zenoh-native-link-adapter/Cargo.toml \
+            --target aarch64-apple-darwin
+```
+
+produces:
+
+```
+error: failed to load manifest for dependency `zenoh-link-commons`
+Caused by: error inheriting `version` from workspace root manifest's
+           `workspace.package.version`
+Caused by: `workspace.package.version` was not defined
+```
+
+Restoring the shipped `optional = true` + `native` feature workaround clears the
+error.
+
+### 12.4 What this means for us
+
+- **No new upstream issue to file** — #14645 already covers the class.
+- **Workaround stays** until Cargo fixes the bug. When it does, we can remove the
+  `optional = true` / `native` feature scaffolding and use the natural target-cfg
+  spelling.
+- **Fresh-evidence comment on #14645 may be worth posting** — the original issue
+  was against `[workspace.lints]` on Cargo 1.74–1.81. Our repro extends coverage
+  to `[workspace.package]` on 1.97.1, showing the bug is still live and affects a
+  different subsystem. See `docs/milestone-2c-native-link-adapter.md` §6 for the
+  workaround shape a future reader can copy.
