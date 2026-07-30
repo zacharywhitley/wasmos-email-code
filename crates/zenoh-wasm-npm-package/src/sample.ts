@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Sample — one Zenoh Sample as delivered to a subscriber. Mirrors the
+// WIT `sample` record from wit/session.wit but with idiomatic TS
+// naming (keyExpr not key-expr — the jco output already handles that
+// transform).
+//
+// Payload shape: `Uint8Array`. The raw jco surface hands us a
+// `Uint8Array` too, so the wrapper's job here is mostly to expose a
+// public interface (the raw shape has a `private constructor` since
+// the type comes out of a WIT record; consumers should be able to
+// destructure it freely).
+
+/**
+ * Publisher-origin metadata attached to samples originating from a
+ * remote publisher. Absent on samples the local session generated
+ * itself (e.g. `session.put` echoing back to a local subscriber).
+ */
+export interface SourceInfo {
+    /** The publisher's Zenoh ID as a hex string. */
+    sourceId: string;
+    /** Sequence number assigned by the publisher's session for causal ordering. */
+    sourceSn: bigint;
+}
+
+/**
+ * One Zenoh Sample as delivered to a subscriber. Mirrors the WIT
+ * `sample` record.
+ */
+export interface Sample {
+    /**
+     * The concrete key expression this sample was published on. May
+     * be a subset of the subscriber's `keyExpr` (subscribers take a
+     * wildcard; samples arrive with the concrete key).
+     */
+    keyExpr: string;
+    /**
+     * The published payload as raw bytes. Interpretation is
+     * application-defined; see `encoding` for the advertised MIME.
+     */
+    payload: Uint8Array;
+    /**
+     * Encoding advertised by the publisher (mime-ish string, e.g.
+     * `"text/plain"`, `"application/json"`, `"application/octet-stream"`).
+     * Empty string when no encoding was set.
+     */
+    encoding: string;
+    /**
+     * Sample timestamp as nanoseconds since the Unix epoch, or
+     * `undefined` if the publisher did not attach one.
+     */
+    timestampNs?: bigint;
+    /**
+     * Publisher-origin metadata, or `undefined` for locally-generated
+     * samples.
+     */
+    sourceInfo?: SourceInfo;
+}
+
+const utf8Decoder = new TextDecoder('utf-8');
+
+/**
+ * Decode a sample's payload as a UTF-8 string. Convenience for the
+ * common "publisher put a text/plain payload" case; equivalent to
+ * `new TextDecoder(encoding).decode(sample.payload)`.
+ *
+ * Throws if the payload is not valid UTF-8 (`{ fatal: true }`).
+ */
+export function payloadAsString(sample: Sample, encoding = 'utf-8'): string {
+    if (encoding === 'utf-8') {
+        return utf8Decoder.decode(sample.payload);
+    }
+    return new TextDecoder(encoding, { fatal: true }).decode(sample.payload);
+}
+
+/**
+ * Decode a sample's payload as JSON. Convenience for the common
+ * "publisher put an application/json payload" case; equivalent to
+ * `JSON.parse(payloadAsString(sample))`. Uses UTF-8 by convention
+ * (RFC 8259).
+ */
+export function payloadAsJSON<T = unknown>(sample: Sample): T {
+    return JSON.parse(payloadAsString(sample, 'utf-8')) as T;
+}

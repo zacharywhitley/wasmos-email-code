@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Public API entry point for `@tegmentum/zenoh-wasm`.
+//
+// The API surface is deliberately small: `Session.open`, `Session.put`,
+// `Session.subscribe`, `Subscription` (async-iterable), `Sample`,
+// `ZenohSessionError`. Everything else (raw jco surface, host-impl
+// bindings, error taxonomy) is exported for advanced users but kept
+// under named exports so `import { Session } from '@tegmentum/zenoh-wasm'`
+// stays clean.
+
+export { Session, type OpenOptions, type WebSocketBindingChoice } from './session.js';
+export { Subscription, type SubscriptionOptions } from './subscription.js';
+export {
+    type Sample,
+    type SourceInfo,
+    payloadAsString,
+    payloadAsJSON,
+} from './sample.js';
+export {
+    type SessionConfig,
+    type SessionMode,
+    type EndpointSet,
+    type RawConfig,
+    serializeConfig,
+    isRawConfig,
+} from './config.js';
+export {
+    ZenohSessionError,
+    type SessionErrorTag,
+    wrapSessionError,
+} from './errors.js';
+export {
+    webSocketBinding,
+    type WebSocketBinding,
+    type WebSocketLike,
+} from './host-impls/websocket-web.js';
+export { wsPackageBinding } from './host-impls/websocket-ws.js';
+
+// Advanced: escape hatch to the raw jco surface. Consumers who want to
+// drive the composed .wasm without any wrapper can `import { loadRaw }
+// from '@tegmentum/zenoh-wasm'` and call it directly.
+export { loadRaw, type RawSession, type RawSubscription, type RawSample } from './raw.js';

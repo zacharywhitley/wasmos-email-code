@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Raw jco surface — the *unwrapped* API from the transpiled
+// session-component + ws-browser-component composition. Consumers
+// should NOT reach for this directly; use the `Session` class from
+// `./session` instead. It is exported at the package root as `raw`
+// for advanced users who want to bypass the wrapper (e.g. to
+// integrate with a bespoke async runtime or drive the guest from a
+// non-standard host).
+//
+// The composed .wasm ships under `runtime/wasm/session.js` alongside
+// this compiled module (both live inside the published package). The
+// import path resolves to `../runtime/wasm/session.js` from
+// `dist/raw.js` at runtime — package-published layout is
+// `dist/` and `runtime/` as siblings.
+//
+// Lazy import: the composed .wasm is ~7 MiB and the JSPI runtime
+// takes ~20 ms to warm up on first import. Deferring it until
+// `Session.open()` (rather than at package import) keeps the "hello
+// world" surface fast and gives consumers a chance to install the
+// `ws` binding before the raw module reaches for globalThis.WebSocket.
+//
+// Every raw method returns a Promise because jco's --async-mode jspi
+// wraps every export in `WebAssembly.promising`. The wrapper awaits
+// on every call.
+
+// Types mirrored from runtime/wasm/session.d.ts (jco-generated). We
+// duplicate them here rather than re-exporting because the jco .d.ts
+// exposes types with `private constructor()` (no way to construct one
+// from outside the WIT resource path) which TS handles poorly in
+// re-export chains.
+
+/** Raw jco-side session (opaque; wraps a WIT resource handle). */
+export interface RawSession {
+    put(keyExpr: string, payload: Uint8Array): Promise<void>;
+    subscribe(keyExpr: string): Promise<RawSubscription>;
+    close(): Promise<void>;
+}
+
+/** Raw jco-side subscription. */
+export interface RawSubscription {
+    nextSample(): Promise<RawSample | undefined>;
+    close(): Promise<void>;
+}
+
+/** Raw jco-side sample. */
+export interface RawSample {
+    keyExpr: string;
+    payload: Uint8Array;
+    encoding: string;
+    timestampNs?: bigint;
+    sourceInfo?: { sourceId: string; sourceSn: bigint };
+}
+
+/** Raw jco-side session namespace (from `session-node.js`). */
+export interface RawSessionNamespace {
+    open(configJson5: string): Promise<RawSession>;
+}
+
+let _cached: RawSessionNamespace | undefined;
+
+/**
+ * Lazy-import the jco-transpiled session module. Cached after first
+ * call. The import path is package-layout-relative:
+ * `dist/raw.js` → `../runtime/wasm/session.js`.
+ *
+ * Import failure modes:
+ *   * `WebAssembly.Suspending is not a constructor` — JSPI unavailable.
+ *     Node ≥ 22.4 has JSPI stable; older Node needs
+ *     --experimental-wasm-jspi. Browsers: Chrome 137+, Firefox 141+
+ *     with a pref, Safari not yet.
+ *   * `Cannot find package '@bytecodealliance/preview2-shim'` — the
+ *     WASI polyfill is a required runtime dep (declared in this
+ *     package's package.json).
+ *   * `Socket is not exported from ../host-impl/websocket.js` — the
+ *     package's vendored host-impl was not preserved during install.
+ */
+export async function loadRaw(): Promise<RawSessionNamespace> {
+    if (_cached) return _cached;
+    // The static import path is a package-published layout invariant:
+    // `dist/raw.js` sits next to `runtime/wasm/session.js` via `..`.
+    // Vitest / Node ESM both resolve this. Bundlers (Vite, Webpack)
+    // that want to tree-shake / rewrite must be told about the .wasm
+    // sibling files; see the README's "bundler integration" section.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mod = (await import('../runtime/wasm/session.js' as any)) as {
+        session: RawSessionNamespace;
+    };
+    _cached = mod.session;
+    return _cached;
+}

@@ -1,0 +1,211 @@
+# @tegmentum/zenoh-wasm
+
+Zenoh pub/sub over WebAssembly Components + [JSPI](https://github.com/WebAssembly/js-promise-integration).
+
+A friendly TypeScript surface around a jco-transpiled Zenoh session
+component. Runs in:
+
+- Chrome 137+ / Chromium Edge 137+ (JSPI stable)
+- Firefox 141+ (with `javascript.options.wasm_js_promise_integration=true`)
+- Node.js 22.4+ (built-in global `WebSocket`, stable JSPI)
+- Deno 2.0+ (V8-based, global `WebSocket`, stable JSPI)
+
+Not supported: Safari (JSPI not shipped yet), Bun (JavaScriptCore's
+JSPI is still landing).
+
+Self-contained: the package ships a pre-transpiled ~7 MiB wasm bundle
+plus JS glue. No `cargo`, `wasm-tools`, `jco`, or Rust toolchain
+required at install time.
+
+## Install
+
+```sh
+npm install @tegmentum/zenoh-wasm
+```
+
+Older Node (< 22.4)? Add the `ws` peer:
+
+```sh
+npm install @tegmentum/zenoh-wasm ws
+```
+
+## Hello world
+
+```ts
+import { Session, payloadAsString } from '@tegmentum/zenoh-wasm';
+
+const sess = await Session.open({
+    mode: 'client',
+    connect: { endpoints: ['ext/ws://127.0.0.1:7447'] },
+});
+
+const sub = await sess.subscribe('demo/hello/**');
+await sess.put('demo/hello/world', 'hello!');
+
+for await (const sample of sub) {
+    console.log(sample.keyExpr, payloadAsString(sample));
+    break;
+}
+
+await sub.close();
+await sess.close();
+```
+
+Full runnable examples in [`examples/`](./examples).
+
+## API surface
+
+- `Session.open(config, options?)` → open a session. `config` is a JS
+  object (typed as `SessionConfig`); the wrapper serializes it to
+  JSON5. `options.wsBinding` picks between `'auto'` (default), `'web'`
+  (`globalThis.WebSocket`), `'ws'` (npm `ws` package), or a custom
+  `WebSocketBinding`.
+- `session.put(keyExpr, payload)` — publish. `payload` is
+  `Uint8Array | string` (strings are UTF-8-encoded).
+- `session.subscribe(keyExpr, options?)` → `Subscription` — an
+  `AsyncIterable<Sample>`. Just `for await (const s of sub) { ... }`.
+- `subscription.close()` / `session.close()` — idempotent teardown.
+- `Sample` — `{ keyExpr, payload: Uint8Array, encoding, timestampNs?,
+  sourceInfo? }`. Helpers: `payloadAsString(sample)`,
+  `payloadAsJSON(sample)`.
+- `ZenohSessionError` — Error subclass with `.tag`
+  (`'config-parse' | 'connect-failed' | 'already-closed' |
+  'invalid-key-expr' | 'other'`).
+
+Advanced consumers can reach the raw jco surface via
+`import { loadRaw } from '@tegmentum/zenoh-wasm'` — see
+[`src/raw.ts`](./src/raw.ts).
+
+## Config
+
+Accepts an idiomatic JS object serialized to JSON5 via
+`JSON.stringify`. Only the fields the current session component
+recognizes are typed (`mode`, `connect.endpoints`,
+`listen.endpoints`, `id`); other upstream Zenoh knobs pass through
+via `[key: string]: unknown`.
+
+```ts
+const config: SessionConfig = {
+    mode: 'client',
+    connect: { endpoints: ['ext/ws://router.example.com:7447'] },
+    scouting: { multicast: { enabled: false } }, // arbitrary upstream key
+};
+```
+
+For hand-crafted JSON5 (comments, trailing commas) pass
+`{ configJson5: '...' }` instead.
+
+## Endpoints
+
+WebAssembly hosts currently support endpoints of the form
+`ext/<url>` — the guest's link factory hands the URL to the
+package's vendored WebSocket host-impl. For each such endpoint the
+wrapper preconnects a WebSocket, awaits its `open`, and registers it
+before `session.open()` runs — no consumer wiring required.
+
+## Bundle size
+
+Measured on the shipped v0.1.0-alpha.1 build (gzip -9):
+
+| Component | Uncompressed | Gzipped |
+|---|---|---|
+| Session .wasm (core3, main)      | 6.27 MiB | 1.50 MiB |
+| ws-browser .wasm (core, guest)   |   55 KiB |   20 KiB |
+| WASI adapters (core2, core4)     |   28 KiB |   12 KiB |
+| jco JS glue (session.js)         |  193 KiB |   25 KiB |
+| TypeScript wrapper (dist/)       |   27 KiB |   12 KiB |
+| Vendored host-impl (websocket.js)|    6 KiB |    2 KiB |
+| **Total shipped**                | **6.57 MiB** | **1.57 MiB** |
+
+Not currently `wasm-opt`-ed or `strip`-ed. Quick check with
+`wasm-strip` on the main core3 wasm shaves ~1.4 MiB uncompressed
+(→ 4.87 MiB / 1.34 MiB gzipped). Full `wasm-opt -Oz` pass is a
+future optimization (target: <3 MiB gzipped).
+
+## What's inside
+
+```
+@tegmentum/zenoh-wasm/
+├── dist/                              # TypeScript build output
+│   ├── index.{js,d.ts}                # public API entry
+│   ├── session.{js,d.ts}
+│   ├── subscription.{js,d.ts}
+│   ├── sample.{js,d.ts}
+│   ├── config.{js,d.ts}
+│   ├── errors.{js,d.ts}
+│   ├── raw.{js,d.ts}
+│   └── host-impls/
+├── runtime/
+│   ├── wasm/                          # jco-transpiled bundle
+│   │   ├── session.js
+│   │   ├── session.core.wasm          # 55 KiB — ws-browser guest
+│   │   ├── session.core2.wasm         # 12 KiB — WASI adapter
+│   │   ├── session.core3.wasm         # 6.27 MiB — session guest
+│   │   ├── session.core4.wasm         # 16 KiB — WASI adapter
+│   │   ├── session.d.ts
+│   │   └── interfaces/                # jco-generated .d.ts
+│   └── host-impl/
+│       └── websocket.js               # JSPI-aware Socket implementation
+├── examples/
+│   ├── node-hello.mjs
+│   ├── browser-hello.html
+│   └── README.md
+├── package.json
+└── README.md                          # you are here
+```
+
+## Bundler integration
+
+The transpiled bundle uses relative import paths to reach its
+`.core.wasm` sibling files (`new URL('./session.core.wasm',
+import.meta.url)`). Bundlers must be told to preserve this shape:
+
+- **Vite**: add `assetsInclude: ['**/*.wasm']` to `vite.config.ts`.
+- **Webpack**: use `asset/resource` for `.wasm` files (Webpack 5+).
+- **esbuild**: use the `--loader:.wasm=file` flag.
+- **Rollup**: use `@rollup/plugin-url` with `include: ['**/*.wasm']`.
+
+Or just do nothing — Node ESM and the browser's importmap example
+resolve the URLs natively via `import.meta.url`.
+
+## Wire it up manually (advanced)
+
+If you'd rather manage the WebSocket lifecycle yourself, import the
+raw surface:
+
+```ts
+import { loadRaw } from '@tegmentum/zenoh-wasm';
+// You'll also need to import the host-impl's registerPreconnected
+// from '@tegmentum/zenoh-wasm/runtime/host-impl/websocket.js'.
+```
+
+The raw namespace mirrors the jco-generated `.d.ts` at
+`runtime/wasm/session.d.ts`.
+
+## Runtime & host requirements
+
+- **JSPI**: WebAssembly.Suspending must be a constructor. Chrome
+  137+, Firefox 141+ (with pref), Node.js 22.4+ (stable, unflagged),
+  Node.js 22.0-22.3 (with `--experimental-wasm-jspi`).
+- **WHATWG WebSocket**: `globalThis.WebSocket` or the `ws` npm
+  package. Any implementation supporting `binaryType='arraybuffer'`,
+  `addEventListener`, numeric `readyState`, and `close(code)`.
+- **`@bytecodealliance/preview2-shim`**: transitive dep of the jco
+  transpile output — this package declares it as a required dep.
+
+## Related documentation
+
+- `docs/milestone-5-p4-session-component.md` — the session
+  component + WIT surface (raw shape).
+- `docs/milestone-5-p5-browser-session.md` — the browser reference
+  driver.
+- `docs/milestone-6-node-session.md` — the Node.js reference
+  driver.
+- `docs/milestone-7-npm-package.md` — this package's design record
+  (what the wrapper hides, and why).
+
+## License
+
+Dual-licensed under [EPL-2.0](https://www.eclipse.org/legal/epl-2.0/)
+or [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0), per
+upstream Zenoh.

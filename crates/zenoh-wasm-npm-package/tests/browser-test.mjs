@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Browser-side test driver for the npm package.
+//
+// Loaded by tests/browser-test.html — this module exercises the
+// SAME public API surface `examples/browser-hello.html` uses (the
+// package's exports), then reports the outcome by (a) updating
+// document.title and (b) POSTing /report to the ambient test HTTP
+// server (started by tests/orchestrator.mjs).
+//
+// The package under test lives at ../dist/index.js relative to
+// tests/browser-test.html — i.e. the HTTP server's docroot is the
+// package root.
+
+import { Session, payloadAsString } from '../dist/index.js';
+
+const logEl = document.getElementById('log');
+const lines = [];
+function log(msg) {
+    lines.push(`[${new Date().toISOString().slice(11, 23)}] ${msg}`);
+    if (logEl) logEl.textContent = lines.join('\n');
+    console.log(lines[lines.length - 1]);
+}
+
+async function reportResult(status, detail) {
+    try {
+        await fetch('/report', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ status, detail, log: lines.join('\n') }),
+        });
+    } catch (e) {
+        console.error('failed to POST /report:', e);
+    }
+}
+
+const params = new URLSearchParams(location.search);
+const WS_URL = params.get('ws') || 'ws://127.0.0.1:7447/';
+const KEY = 'demo/m7/echo';
+const SEL = 'demo/m7/**';
+const PAYLOAD = 'hello-m7-browser';
+
+try {
+    log(`ws url: ${WS_URL}`);
+    if (typeof WebAssembly.Suspending !== 'function') {
+        log('WARN: WebAssembly.Suspending not present — JSPI likely disabled');
+    } else {
+        log('WebAssembly.Suspending present — JSPI enabled');
+    }
+
+    log('Session.open …');
+    const sess = await Session.open({
+        mode: 'client',
+        connect: { endpoints: [`ext/${WS_URL}`] },
+    });
+    log('session opened');
+
+    const sub = await sess.subscribe(SEL);
+    log(`subscribed to ${SEL}`);
+
+    await sess.put(KEY, PAYLOAD);
+    log(`put "${PAYLOAD}" on ${KEY}`);
+
+    let got = null;
+    let n = 0;
+    for await (const sample of sub) {
+        got = sample;
+        log(`got sample after ${n} yields: key=${sample.keyExpr} bytes=${sample.payload.length}`);
+        break;
+    }
+    if (!got) throw new Error('no sample received');
+    const echoed = payloadAsString(got);
+    if (echoed !== PAYLOAD) {
+        throw new Error(`payload mismatch: expected ${JSON.stringify(PAYLOAD)}, got ${JSON.stringify(echoed)}`);
+    }
+    log('payload matches');
+
+    await sub.close();
+    log('subscription closed');
+    await sess.close();
+    log('session closed');
+
+    await reportResult('ok', 'npm package roundtrip OK');
+    document.title = 'OK — npm package roundtrip';
+    log('DONE — npm package roundtrip OK');
+} catch (err) {
+    const detail = err && err.stack ? err.stack : String(err);
+    log(`FAIL: ${detail}`);
+    document.title = `FAIL: ${err}`;
+    await reportResult('fail', detail);
+}
