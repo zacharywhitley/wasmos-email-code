@@ -1,27 +1,21 @@
 diff --git a/io/zenoh-link-commons/Cargo.toml b/io/zenoh-link-commons/Cargo.toml
-index 17a3d2ecb..4d14cf1ff 100644
+index b937a7499..4d14cf1ff 100644
 --- a/io/zenoh-link-commons/Cargo.toml
 +++ b/io/zenoh-link-commons/Cargo.toml
-@@ -58,15 +58,7 @@ rustls-pki-types = { workspace = true, optional = true }
+@@ -58,7 +58,6 @@ rustls-pki-types = { workspace = true, optional = true }
  rustls-webpki = { workspace = true, optional = true }
  secrecy = { workspace = true, optional = true }
  serde = { workspace = true, features = ["default"] }
 -socket2 = { workspace = true }
  time = { workspace = true }
--tokio = { workspace = true, features = [
--  "fs",
--  "io-util",
--  "net",
--  "sync",
--  "time",
--] }
  tokio-util = { workspace = true, features = ["rt"] }
  tracing = { workspace = true }
- webpki-roots = { workspace = true, optional = true }
-@@ -80,5 +72,31 @@ zenoh-result = { workspace = true }
+@@ -73,9 +72,15 @@ zenoh-result = { workspace = true }
  zenoh-runtime = { workspace = true }
  zenoh-util = { workspace = true }
  
+-# Native targets keep the full tokio featureset zenoh-link-commons needs for
+-# OS sockets and filesystem-backed link setup.
 +# Native-only dependencies:
 +#   * `socket2` wraps OS sockets and has no wasm backend. The only call
 +#     site (`set_dscp` in src/dscp.rs) is cfg-gated to native, and the
@@ -29,27 +23,11 @@ index 17a3d2ecb..4d14cf1ff 100644
 +#     cfg-gated in src/lib.rs.
 +#   * tokio's full featureset for OS sockets and filesystem-backed link
 +#     setup.
-+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+ [target.'cfg(not(target_family = "wasm"))'.dependencies]
 +socket2 = { workspace = true }
-+tokio = { workspace = true, features = [
-+  "fs",
-+  "io-util",
-+  "net",
-+  "sync",
-+  "time",
-+] }
-+
-+# Wasm targets drop `fs` and `net` (both refused by tokio's compile_error at
-+# tokio/src/lib.rs) and keep only io-util/sync/time which wasm supports.
-+[target.'cfg(target_family = "wasm")'.dependencies]
-+tokio = { workspace = true, features = [
-+  "io-util",
-+  "sync",
-+  "time",
-+] }
-+
- [package.metadata.cargo-machete]
- ignored = ["rustls-webpki"]
+ tokio = { workspace = true, features = [
+   "fs",
+   "io-util",
 diff --git a/io/zenoh-link-commons/src/dscp.rs b/io/zenoh-link-commons/src/dscp.rs
 index 3e26a6406..16bf60ef9 100644
 --- a/io/zenoh-link-commons/src/dscp.rs
@@ -99,7 +77,7 @@ index f658ec575..0b88582ea 100644
  #[cfg(feature = "tls")]
  pub mod tls;
 diff --git a/zenoh/Cargo.toml b/zenoh/Cargo.toml
-index 6593f7ee6..1e4c5b421 100644
+index 6593f7ee6..6943906c1 100644
 --- a/zenoh/Cargo.toml
 +++ b/zenoh/Cargo.toml
 @@ -103,7 +103,6 @@ phf = { workspace = true }
@@ -110,17 +88,15 @@ index 6593f7ee6..1e4c5b421 100644
  tokio = { workspace = true, features = ["macros", "rt", "time"] }
  tokio-util = { workspace = true }
  tracing = { workspace = true }
-@@ -129,6 +128,16 @@ zenoh-task = { workspace = true }
+@@ -129,6 +128,14 @@ zenoh-task = { workspace = true }
  zenoh-transport = { workspace = true }
  zenoh-util = { workspace = true }
  
 +# Native-only: `socket2` wraps OS sockets and has no wasm backend. The
 +# only call site (`use socket2::{Domain, Socket, Type}` in
 +# `zenoh/src/net/runtime/orchestrator.rs`) is in the UDP multicast
-+# scouting / listener-binding paths, all of which are behind runtime
-+# `whatami` / `scouting.enabled` branches — client-mode wasm builds
-+# reach none of them. Full source-level cfg-gating of the scouting
-+# path is patch 0009 (see docs/milestone-3-plan.md sec 5.4).
++# scouting / listener-binding paths. Full source-level cfg-gating of
++# the scouting path is patch 0010 (see docs/milestone-3-plan.md sec 5.4).
 +[target.'cfg(not(target_family = "wasm"))'.dependencies]
 +socket2 = { workspace = true }
 +

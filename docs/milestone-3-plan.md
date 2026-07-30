@@ -405,41 +405,40 @@ workspace work:
   described in §5.1. New crate + Cargo.toml plumbing + ~9 match arms
   across `io/zenoh-link/src/lib.rs`. Independently useful; upstreamable.
 
-- **`patches/0008-socket2-wasm-cfg.patch` — LANDED.** Cargo.toml
-  gating of `socket2` in `io/zenoh-link-commons` and top-level
-  `zenoh`, plus cfg-gating of `set_dscp` and its ancillary imports in
-  `io/zenoh-link-commons/src/dscp.rs`, plus cfg-gating of
-  `pub mod tcp` in `io/zenoh-link-commons/src/lib.rs` (the tcp module
-  uses tokio::net + socket2 unconditionally and is only consumed by
-  the feature-gated `transport_tcp` / `transport_tls` link crates
-  downstream). 129 lines across 4 files. `zenoh-link-commons` now
-  cargo-check clean on `wasm32-wasip2` with `--no-default-features`
-  and native build unchanged. **Source-level cfg-gating of the
-  `orchestrator.rs` scouting path (`bind_mcast_port`, `bind_ucast_port`,
-  `responder`, `start_scout`, and the various `SocketAddr`/
-  `tokio::net::UdpSocket` use sites) is deferred to a follow-up patch
-  because doing it well is a bigger refactor than the M3 socket2 slice
-  needed.** The Cargo.toml gate covers the dependency; the source-level
-  gate is needed for a full top-level wasm build.
+- **`patches/0008-socket2-wasm-cfg.patch` — LANDED (regenerated).**
+  Cargo.toml gating of `socket2` in `io/zenoh-link-commons` and
+  top-level `zenoh`, plus cfg-gating of `set_dscp` and its ancillary
+  imports in `io/zenoh-link-commons/src/dscp.rs`, plus cfg-gating of
+  `pub mod tcp` in `io/zenoh-link-commons/src/lib.rs`. 105 lines
+  across 4 files (regenerated as a proper delta against the 0001-0006
+  base commit — the first version was inadvertently a cumulative diff
+  from pristine 1.9.0). `zenoh-link-commons` cargo-check clean on
+  `wasm32-wasip2` with `--no-default-features`; native build unchanged.
 
-- **`patches/0009-zenoh-sync-wasm-event-listener.patch` — NEW,
-  discovered during patch 0008 verification.** `event-listener` 5.4.1
-  cfg-gates its sync `wait`, `wait_deadline`, `wait_timeout` methods
-  behind `#[cfg(all(feature = "std", not(target_family = "wasm")))]`.
-  `commons/zenoh-sync/src/event.rs:264,293,324` calls those methods
-  unconditionally in `Waiter::{wait, wait_deadline, wait_timeout}`.
-  On `wasm32-wasip2` these fail with "no method named wait / wait_
-  deadline / wait_timeout found for EventListener." Downstream in
-  `zenoh-transport`, `common/pipeline.rs:91-92` and `unicast/universal/
-  tx.rs:164` call the sync waiter methods from sync fn bodies, so
-  simply removing them isn't a drop-in fix — the wasm branch needs
-  either (a) an async-only Waiter API on wasm with caller-side
-  adaptation in zenoh-transport, or (b) a blocking shim that
-  effectively `block_on`s the async variant (dangerous on
-  single-threaded wasm executors). Recommended path (a); estimated
-  100-200 LOC across zenoh-sync + zenoh-transport, plus new API
-  documentation. Blocks any wasm build that includes zenoh-transport
-  in its dep tree.
+- **`patches/0009-zenoh-sync-wasm-event-listener.patch` — LANDED.**
+  `event-listener` 5.4.1 cfg-gates its sync `wait`, `wait_deadline`,
+  `wait_timeout` methods behind
+  `#[cfg(all(feature = "std", not(target_family = "wasm")))]`, so
+  `commons/zenoh-sync/src/event.rs` can't compile on wasm as-is.
+  Design decision: keep the sync methods on wasm as **stubs** that
+  return the "no notifier / deadline reached / timeout" error
+  immediately, rather than refactor every sync caller in zenoh-
+  transport to async. `Waiter::wait` returns `Err(WaitError)`;
+  `Waiter::wait_deadline` returns `Err(WaitDeadlineError::Deadline)`;
+  `Waiter::wait_timeout` returns `Err(WaitTimeoutError::Timeout)`.
+  Callers on wasm get error paths (typically "drop the message") which
+  is the correct semantics for a runtime that can't provide blocking
+  waits at all. Runtime-reachable wasm paths (`Session::open` client
+  mode) don't drive the zenoh-transport pipeline that uses these
+  methods, so this stubbing is dead-code-only.
+
+  Also cfg-gates `zenoh-transport`'s `TransportUnicastLowlatency::
+  get_links` and `get_auth_ids` (both use
+  `tokio::task::block_in_place` from a sync context, which is a
+  `rt-multi-thread` tokio feature unavailable on wasm). Wasm variants
+  return empty. 139 lines across 2 files. `zenoh-link-commons`,
+  `zenoh-sync`, and `zenoh-transport` all cargo-check clean on
+  `wasm32-wasip2` with `--no-default-features` after 0001-0009 apply.
 
 - **`patches/0010-zenoh-orchestrator-scouting-wasm.patch` — NEW,
   deferred from patch 0008.** The source-level cfg-gating of

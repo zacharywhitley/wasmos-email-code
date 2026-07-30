@@ -1,0 +1,139 @@
+diff --git a/commons/zenoh-sync/src/event.rs b/commons/zenoh-sync/src/event.rs
+index 3dea45670..34541bb39 100644
+--- a/commons/zenoh-sync/src/event.rs
++++ b/commons/zenoh-sync/src/event.rs
+@@ -239,6 +239,17 @@ impl Waiter {
+     }
+ 
+     /// Waits for the condition to be notified
++    ///
++    /// Native-only. `event_listener::EventListener::wait` is
++    /// `#[cfg(all(feature = "std", not(target_family = "wasm")))]` in
++    /// event-listener 5.x — the sync blocking wait relies on OS
++    /// thread-parking primitives that don't exist on wasm targets. Wasm
++    /// callers should use [`Waiter::wait_async`] instead. The sync entry
++    /// points remain on wasm as stubs (see the wasm variants below) that
++    /// error immediately so downstream sync consumers (e.g.
++    /// `zenoh-transport`'s pipeline dead-code paths) still compile;
++    /// wasm runtime paths must not depend on them.
++    #[cfg(not(target_family = "wasm"))]
+     #[inline]
+     pub fn wait(&self) -> Result<(), WaitError> {
+         // Wait until the flag is set.
+@@ -267,7 +278,19 @@ impl Waiter {
+         Ok(())
+     }
+ 
++    /// Wasm-only stub. Returns `Err(WaitError)` immediately so callers
++    /// in sync compile paths still compile; wasm runtime paths must use
++    /// [`Waiter::wait_async`].
++    #[cfg(target_family = "wasm")]
++    #[inline]
++    pub fn wait(&self) -> Result<(), WaitError> {
++        Err(WaitError)
++    }
++
+     /// Waits for the condition to be notified or returns an error when the deadline is reached
++    ///
++    /// Native-only for the same reason as [`Waiter::wait`].
++    #[cfg(not(target_family = "wasm"))]
+     #[inline]
+     pub fn wait_deadline(&self, deadline: Instant) -> Result<(), WaitDeadlineError> {
+         // Wait until the flag is set.
+@@ -298,7 +321,18 @@ impl Waiter {
+         Ok(())
+     }
+ 
++    /// Wasm-only stub. Returns `Err(WaitDeadlineError::Deadline)`
++    /// immediately (deadline reached without waiting).
++    #[cfg(target_family = "wasm")]
++    #[inline]
++    pub fn wait_deadline(&self, _deadline: Instant) -> Result<(), WaitDeadlineError> {
++        Err(WaitDeadlineError::Deadline)
++    }
++
+     /// Waits for the condition to be notified or returns an error when the timeout is expired
++    ///
++    /// Native-only for the same reason as [`Waiter::wait`].
++    #[cfg(not(target_family = "wasm"))]
+     #[inline]
+     pub fn wait_timeout(&self, timeout: Duration) -> Result<(), WaitTimeoutError> {
+         // Wait until the flag is set.
+@@ -328,6 +362,14 @@ impl Waiter {
+ 
+         Ok(())
+     }
++
++    /// Wasm-only stub. Returns `Err(WaitTimeoutError::Timeout)`
++    /// immediately.
++    #[cfg(target_family = "wasm")]
++    #[inline]
++    pub fn wait_timeout(&self, _timeout: Duration) -> Result<(), WaitTimeoutError> {
++        Err(WaitTimeoutError::Timeout)
++    }
+ }
+ 
+ impl Clone for Waiter {
+diff --git a/io/zenoh-transport/src/unicast/lowlatency/transport.rs b/io/zenoh-transport/src/unicast/lowlatency/transport.rs
+index 5fc3c9010..5d562cd7c 100644
+--- a/io/zenoh-transport/src/unicast/lowlatency/transport.rs
++++ b/io/zenoh-transport/src/unicast/lowlatency/transport.rs
+@@ -21,7 +21,9 @@ use std::{
+ use async_trait::async_trait;
+ use tokio::sync::{Mutex as AsyncMutex, MutexGuard as AsyncMutexGuard, RwLock};
+ use tokio_util::{sync::CancellationToken, task::TaskTracker};
+-use zenoh_core::{zasynclock, zasyncread, zasyncwrite, zread, zwrite};
++#[cfg(not(target_family = "wasm"))]
++use zenoh_core::zasyncread;
++use zenoh_core::{zasynclock, zasyncwrite, zread, zwrite};
+ use zenoh_link::Link;
+ use zenoh_protocol::{
+     core::{Bound, RegionName, WhatAmI, ZenohIdProto},
+@@ -186,6 +188,7 @@ impl TransportUnicastTrait for TransportUnicastLowlatency {
+         zasynclock!(self.status)
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     fn get_links(&self) -> Vec<Link> {
+         let handle = tokio::runtime::Handle::current();
+         let guard =
+@@ -193,10 +196,22 @@ impl TransportUnicastTrait for TransportUnicastLowlatency {
+         guard.as_ref().map(|l| vec![l.link()]).unwrap_or_default()
+     }
+ 
++    // Wasm-only stub. `tokio::task::block_in_place` is a
++    // `rt-multi-thread` feature not available on wasm targets, and the
++    // sync bridge over `zasyncread!` cannot be reproduced on a
++    // current-thread runtime without deadlock. Client-mode wasm builds
++    // do not call this introspection API on any live code path, so
++    // returning empty is safe.
++    #[cfg(target_family = "wasm")]
++    fn get_links(&self) -> Vec<Link> {
++        Vec::new()
++    }
++
+     fn get_zid(&self) -> ZenohIdProto {
+         self.config.zid
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     fn get_auth_ids(&self) -> TransportAuthId {
+         // Convert LinkUnicast auth id to AuthId
+         let mut transport_auth_id = TransportAuthId::new(self.get_zid());
+@@ -212,6 +227,16 @@ impl TransportUnicastTrait for TransportUnicastLowlatency {
+         transport_auth_id
+     }
+ 
++    // Wasm-only stub. Same rationale as `get_links` above.
++    #[cfg(target_family = "wasm")]
++    fn get_auth_ids(&self) -> TransportAuthId {
++        #[cfg_attr(not(feature = "auth_usrpwd"), allow(unused_mut))]
++        let mut transport_auth_id = TransportAuthId::new(self.get_zid());
++        #[cfg(feature = "auth_usrpwd")]
++        transport_auth_id.set_username(&self.config.auth_id);
++        transport_auth_id
++    }
++
+     fn get_whatami(&self) -> WhatAmI {
+         self.config.whatami
+     }
