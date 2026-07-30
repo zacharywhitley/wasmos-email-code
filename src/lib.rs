@@ -822,6 +822,13 @@ pub fn add_to_linker<T: Send + 'static>(
     // there.
     caps::host_timers(linker, getter)?;
     caps::host_http(linker, getter)?;
+    // ADR-0003 §Streaming Layer-1 — `wasmos:host/http-streaming`.
+    // Reqwest-async + `wasmtime::component::StreamReader/Producer/
+    // Consumer` pump.  Registered in the bootstrap set alongside
+    // buffered `http` so components that import either variant
+    // find their imports.  Nested-store lane is unsupported (see
+    // the impl-site ADR block).
+    caps::host_http_streaming(linker, getter)?;
     // ADR-0007 — WebSocket Layer-1. `tungstenite::connect` inside
     // `spawn_blocking` matches the reqwest-blocking pattern used for
     // wasmos:host/http; no async runtime is required.
@@ -1094,6 +1101,27 @@ pub mod caps {
         g: fn(&mut T) -> &mut HostState,
     ) -> wasmtime::Result<()> {
         super::wasmos::host::http::add_to_linker::<T, HostData>(l, g)
+    }
+
+    /// ADR-0003 §Streaming Layer-1 — `wasmos:host/http-streaming`.
+    /// Uniform streaming HTTP primitive backed by
+    /// `reqwest`-async + wasmtime 47's public
+    /// `wasmtime::component::{StreamReader, StreamProducer,
+    /// StreamConsumer}` surface (see
+    /// [`super::http_streaming`] for the request+response body
+    /// pumps and the trait impls at the bottom of `src/lib.rs`
+    /// under `wasmos::host::http_streaming`).  Registered so any
+    /// composed component that imports
+    /// `wasmos:host/http-streaming` (notably adapter-wasm-cm's
+    /// streaming Layer-2 impl) links cleanly on the outer
+    /// wasmtime store.  Nested `GuestData` lane returns
+    /// `unsupported` for now — see the ADR block above the impl
+    /// site for the concurrent-event-loop constraint.
+    pub fn host_http_streaming<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::wasmos::host::http_streaming::add_to_linker::<T, HostData>(l, g)
     }
 
     /// ADR-0007 Layer-1 — `wasmos:host/websocket`. Uniform WebSocket
@@ -4006,6 +4034,18 @@ impl w::component::HostComponentLinker for HostState {
             &mut linker,
             |s| s,
         );
+        // ADR-0003 §Streaming Layer-1 nested-store lane.  The real
+        // pump lives on the outer `HostData` (which has the wasmtime
+        // concurrent-event-loop the stream producers/consumers need);
+        // this nested registration wires the interface so nested
+        // components that import it link cleanly, and delegates each
+        // call to `http_streaming_unsupported_err()`.  See the
+        // `impl HostWithStore<T> for GuestData` block for the
+        // unsupported-return body.
+        let _ = crate::wasmos::host::http_streaming::add_to_linker::<
+            GuestStoreState,
+            GuestData,
+        >(&mut linker, |s| s);
         let _ = crate::wasmos::host::websocket::add_to_linker::<GuestStoreState, GuestData>(
             &mut linker,
             |s| s,

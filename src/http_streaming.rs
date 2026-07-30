@@ -11,27 +11,26 @@
 //!   result). It backs the eventual `wasmos::host::http_streaming::Host`
 //!   trait impl 1:1.
 //!
-//! - **WIT wiring: STUBBED.** The two WIT files
+//! - **WIT wiring: LANDED** (post the earlier stubbed-comment).
 //!   `wit/deps/wasmos-runtime/http-streaming.wit` and
-//!   `wit/deps/wasmos-host/http-streaming.wit` land the contract, but
-//!   they are NOT included in any `wit/world.wit` world today.
-//!   `wasmtime-internal-wit-bindgen` 47 emits
-//!   `wasmtime::component::HostStream<T>` / `HostFuture<T>` for
-//!   `stream<T>` / `future<T>` in imports, and neither type is
-//!   publicly exposed by wasmtime 47.0.2 (grep the crate — only the
-//!   internal `HostFutureState` exists). Wiring the WIT into a world
-//!   would emit code referencing non-existent types.
+//!   `wit/deps/wasmos-host/http-streaming.wit` are included in every
+//!   `runtime-host` / `runtime-actor` / `runtime-actor-adapted`
+//!   world in `wit/world.wit`.  wasmtime 47.0.2's public
+//!   `wasmtime::component::{StreamReader, StreamProducer,
+//!   StreamConsumer}` surface turned out to be sufficient (it was
+//!   the internal `HostStream<T>` / `HostFuture<T>` types that
+//!   weren't public; the concrete `StreamReader<u8>` shape that
+//!   `stream<u8>` bindgen'd to on the import side IS public).  The
+//!   host-side trait impls live at the bottom of `src/lib.rs` under
+//!   `wasmos::host::http_streaming`, and the linker registration
+//!   goes through `caps::host_http_streaming` (registered in the
+//!   bootstrap set alongside `host_http` / `host_websocket`).
 //!
-//!   Two forward paths, both bounded:
-//!   1. Wait for wasmtime to stabilise the public
-//!      `HostStream`/`HostFuture` API (tracked in wasmtime's async
-//!      component-model work — the `component-model-async` default
-//!      feature is on, but the host-facing surface is still evolving).
-//!   2. Add a resource-based Layer-1 shim
-//!      `wasmos:host/http-streaming-resource` that wraps this
-//!      primitive behind a `response-body` resource and thread that
-//!      into the world. Guest-side adapter would translate between
-//!      resource-shaped primitive and stream<u8>-shaped capability.
+//!   Nested `GuestData` lane returns `unsupported` — nested
+//!   wasmtime stores can't drive host-owned stream producers today
+//!   because the concurrent event loop lives on the outer store.
+//!   Matches the existing constraint on adapter-wasmtime nested
+//!   instantiation.
 //!
 //! - **Smoke test: LANDED.** `tests/e2e_wasmos_host_streaming.rs`
 //!   exercises this module against a hyper server that chunks a
