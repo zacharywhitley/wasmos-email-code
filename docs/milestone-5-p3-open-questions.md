@@ -24,6 +24,11 @@ those become P0 at that moment and get filed here.
 
 ## P1 — should resolve before shipping to real callers
 
+> **Resolution recorded 2026-07-30**: P1.1 → full sample fields
+> (encoding + timestamp + source-info); P1.2 → session invokes
+> `link-network::connect` internally (no `list<link>` on `open`);
+> P1.3 → ship patch 0019 (per-session registry) with Phase 3.
+
 ### P1.1 — Sample record: encoding, timestamp, source-info?
 
 The Phase 3 `sample` record is `{key-expr: string, payload: list<u8>}`
