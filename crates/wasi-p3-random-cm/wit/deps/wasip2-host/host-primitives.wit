@@ -226,6 +226,43 @@ interface primitives {
     /// `to-path` under `to-dir`. Backs
     /// wasi:filesystem/descriptor.rename-at.
     fs-rename-at: func(from-dir: u32, from-path: string, to-dir: u32, to-path: string) -> result<_, host-error>;
+
+    // -----------------------------------------------------------------
+    // Filesystem — positional I/O + symlinks + hardlinks (step 2 tail
+    // of the extension in docs/host-primitives-fs-sockets.md §3.1).
+    //
+    // Semantics identical to the current-position `fs-read` / `fs-write`
+    // and to POSIX `symlinkat` / `linkat` (with `follow-symlinks`
+    // dropped for now — every impl uses `AT_SYMLINK_FOLLOW = 0` /
+    // `LinkOption[]::empty()` as the default).  Adding the follow flag
+    // needs `bool` param support in the codegen tool which doesn't
+    // exist today; when it lands, extend `fs-link-at` in place.
+    // -----------------------------------------------------------------
+
+    /// Positional read: read up to `max-len` bytes from `fd` starting
+    /// at `offset`, without moving the descriptor's current position.
+    /// Empty vec means EOF.  Mirrors POSIX `pread`.
+    fs-pread: func(fd: u32, offset: u64, max-len: u32) -> result<list<u8>, host-error>;
+
+    /// Positional write: write `bytes` to `fd` starting at `offset`,
+    /// without moving the descriptor's current position.  Returns
+    /// the number of bytes accepted (may be less than `bytes.len()`;
+    /// callers loop).  Mirrors POSIX `pwrite`.
+    fs-pwrite: func(fd: u32, offset: u64, bytes: list<u8>) -> result<u32, host-error>;
+
+    /// Create a symbolic link at `link-path` under `dir`, pointing at
+    /// `target-path` (which is stored verbatim — no resolution).
+    /// Mirrors POSIX `symlinkat`.  Fails on backends without symlink
+    /// support (browser OPFS, WAMR without extended filesystem
+    /// support) with `unsupported`.
+    fs-symlink-at: func(dir: u32, target-path: string, link-path: string) -> result<_, host-error>;
+
+    /// Create a hard link at `to-path` under `to-dir` referring to
+    /// the same inode as `from-path` under `from-dir`.  Mirrors POSIX
+    /// `linkat` with `AT_SYMLINK_FOLLOW = 0` (never follows symlinks
+    /// in the source path).  A `bool` `follow-symlinks` param will
+    /// land once the codegen tool supports `Type::Bool` params.
+    fs-link-at: func(from-dir: u32, from-path: string, to-dir: u32, to-path: string) -> result<_, host-error>;
 }
 
 /// The world every wasi-p2-* Rust crate imports.

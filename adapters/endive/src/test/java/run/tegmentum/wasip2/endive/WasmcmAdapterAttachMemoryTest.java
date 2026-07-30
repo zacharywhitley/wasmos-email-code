@@ -27,20 +27,19 @@ import run.tegmentum.wasmcm.endive.WasmcmRuntimeGuestLoader;
  * <p>Split across both embedder lanes:
  *
  * <ul>
- *   <li>{@link Native} exercises the ADR-011 native-CM pass-through
- *       ({@link WasmtimeCmEmbedderRuntime}) — attach-memory records the context on the
- *       provider state; asserts round-trip via the package-private
- *       {@link WasmtimeCmEmbedderRuntime#attachedMemoryFor} accessor. No runtime-guest
- *       wasm needed, so this arm runs on every platform where wasmtime4j is available.
- *   <li>{@link Portable} exercises the portable-CM lane ({@link WasmcmEmbedderRuntime}) —
- *       drives the raw-extern {@code wasmcm_host_provider_attach_memory} export on the
- *       runtime-guest wasm. Requires the wasm blob (skips cleanly when missing, matching
- *       {@link WasmcmAdapterSmokeTest#connectorInstantiateSmoke}).
- *   <li>{@link BackwardsCompat} pins the load-bearing guarantee: providers that never
- *       call {@code attachMemory} keep working — construction succeeds, closing succeeds,
- *       and the memory context stays {@code null} (native lane) / {@code None} (portable
- *       lane, verified indirectly via successful instantiation in
- *       {@link WasmcmAdapterSmokeTest#connectorInstantiateSmoke}).
+ *   <li>{@link Native} exercises the ADR-011 native-CM pass-through ({@link
+ *       WasmtimeCmEmbedderRuntime}) — attach-memory records the context on the provider state;
+ *       asserts round-trip via the package-private {@link
+ *       WasmtimeCmEmbedderRuntime#attachedMemoryFor} accessor. No runtime-guest wasm needed, so
+ *       this arm runs on every platform where wasmtime4j is available.
+ *   <li>{@link Portable} exercises the portable-CM lane ({@link WasmcmEmbedderRuntime}) — drives
+ *       the raw-extern {@code wasmcm_host_provider_attach_memory} export on the runtime-guest wasm.
+ *       Requires the wasm blob (skips cleanly when missing, matching {@link
+ *       WasmcmAdapterSmokeTest#connectorInstantiateSmoke}).
+ *   <li>{@link BackwardsCompat} pins the load-bearing guarantee: providers that never call {@code
+ *       attachMemory} keep working — construction succeeds, closing succeeds, and the memory
+ *       context stays {@code null} (native lane) / {@code None} (portable lane, verified indirectly
+ *       via successful instantiation in {@link WasmcmAdapterSmokeTest#connectorInstantiateSmoke}).
  * </ul>
  */
 @DisplayName("host-provider.attach-memory adapter wiring (Holdout-3.5)")
@@ -76,9 +75,9 @@ final class WasmcmAdapterAttachMemoryTest {
   }
 
   /**
-   * Test-only reach-through: reflectively pull the concrete runtime out of
-   * {@link WasmosEmbedderConnector}. Kept package-private + reflection-based so
-   * production callers don't grow the habit of reaching around the SPI boundary.
+   * Test-only reach-through: reflectively pull the concrete runtime out of {@link
+   * WasmosEmbedderConnector}. Kept package-private + reflection-based so production callers don't
+   * grow the habit of reaching around the SPI boundary.
    */
   private static Object reflectRuntime(WasmosEmbedderConnector connector) {
     try {
@@ -170,8 +169,7 @@ final class WasmcmAdapterAttachMemoryTest {
                 IllegalStateException.class,
                 () ->
                     rt.hostProviderAttachMemory(
-                        0xFFFF_FFFFL,
-                        new HostProviderMemory(0L, 0L, StringEncoding.UTF8).toSpi()),
+                        0xFFFF_FFFFL, new HostProviderMemory(0L, 0L, StringEncoding.UTF8).toSpi()),
                 "attach-memory on unknown handle must surface a clean diagnostic");
         assertTrue(
             e.getMessage().contains("unknown provider handle"),
@@ -219,15 +217,13 @@ final class WasmcmAdapterAttachMemoryTest {
         // The u64 handles here are opaque to the guest -- it interprets them via
         // MemoryHandle::from_raw / FuncHandle::from_raw only on demand from a
         // canon-lower callback. Any value round-trips at attach time.
-        HostProviderMemory mem =
-            new HostProviderMemory(0x1234L, 0x5678L, StringEncoding.UTF8);
+        HostProviderMemory mem = new HostProviderMemory(0x1234L, 0x5678L, StringEncoding.UTF8);
         assertDoesNotThrow(
             () -> rt.attachMemory(provider, mem),
             "attach-memory to a live provider on the raw-extern lane must succeed");
         // Replace-semantics on the guest side too.
         assertDoesNotThrow(
-            () ->
-                rt.attachMemory(provider, new HostProviderMemory(9L, 10L, StringEncoding.UTF16)),
+            () -> rt.attachMemory(provider, new HostProviderMemory(9L, 10L, StringEncoding.UTF16)),
             "second attach must succeed (replace-semantics on the guest)");
       }
     }
@@ -246,8 +242,7 @@ final class WasmcmAdapterAttachMemoryTest {
                 IllegalStateException.class,
                 () ->
                     rt.hostProviderAttachMemory(
-                        0xDEAD_BEEFL,
-                        new HostProviderMemory(0L, 0L, StringEncoding.UTF8).toSpi()));
+                        0xDEAD_BEEFL, new HostProviderMemory(0L, 0L, StringEncoding.UTF8).toSpi()));
         assertTrue(
             e.getMessage().contains("wasmcm_host_provider_attach_memory returned 0")
                 || e.getMessage().contains("unknown provider handle"),

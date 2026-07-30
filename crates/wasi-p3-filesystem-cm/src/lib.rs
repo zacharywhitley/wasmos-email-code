@@ -96,18 +96,29 @@ mod component {
             let (mut w, r) = wit_stream::new::<u8>();
             let (fw, fr) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
             let fd = self.fd;
-            if offset != 0 {
-                let _ = fw.write(Err(ErrorCode::Unsupported));
-                return (r, fr);
-            }
+            // Step 2-tail: positional offset > 0 now routes through
+            // fs-pread instead of refusing.  offset == 0 stays on
+            // fs-read to preserve the current-position semantics
+            // callers expect for stream-style reads (the
+            // descriptor's position advances as chunks arrive).
             spawn_local(async move {
+                let mut cursor = offset;
                 loop {
-                    match host::fs_read(fd, CHUNK) {
+                    let chunk_result = if offset == 0 {
+                        host::fs_read(fd, CHUNK)
+                    } else {
+                        host::fs_pread(fd, cursor, CHUNK)
+                    };
+                    match chunk_result {
                         Ok(chunk) if chunk.is_empty() => break,
                         Ok(chunk) => {
+                            let n = chunk.len() as u64;
                             let leftover = w.write_all(chunk).await;
                             if !leftover.is_empty() {
                                 break;
+                            }
+                            if offset != 0 {
+                                cursor += n;
                             }
                         }
                         Err(e) => {
@@ -128,19 +139,27 @@ mod component {
         ) -> FutureReader<Result<(), ErrorCode>> {
             let (fw, fr) = wit_future::new::<Result<(), ErrorCode>>(|| Ok(()));
             let fd = self.fd;
-            if offset != 0 {
-                let _ = fw.write(Err(ErrorCode::Unsupported));
-                return fr;
-            }
+            // Step 2-tail: positional offset > 0 routes through
+            // fs-pwrite instead of refusing; offset == 0 stays on
+            // fs-write for the descriptor's current-position path.
             spawn_local(async move {
                 let mut reader = data;
                 let mut buf = Vec::with_capacity(CHUNK as usize);
+                let mut cursor = offset;
                 loop {
                     let (status, filled) = reader.read(buf).await;
                     if !filled.is_empty() {
-                        if let Err(e) = host::fs_write(fd, &filled) {
+                        let write_result = if offset == 0 {
+                            host::fs_write(fd, &filled)
+                        } else {
+                            host::fs_pwrite(fd, cursor, &filled)
+                        };
+                        if let Err(e) = write_result {
                             let _ = fw.write(Err(map_host_err(e))).await;
                             return;
+                        }
+                        if offset != 0 {
+                            cursor += filled.len() as u64;
                         }
                     }
                     match status {
@@ -285,6 +304,15 @@ mod component {
             _new_descriptor: DescriptorBorrow<'_>,
             _new_path: String,
         ) -> Result<(), ErrorCode> {
+            // Same cross-descriptor plumbing gap as `rename_at`
+            // below — `fs-link-at` primitive (step 2-tail) exists
+            // but takes a peer `to-dir` fd, which the wit-bindgen-
+            // generated `DescriptorBorrow` API doesn't expose to a
+            // sibling impl body.  Same-descriptor hardlink (from =
+            // to = self.fd) is possible via
+            // `wasi_p2_filesystem::link_at(self.fd, old_path,
+            // self.fd, new_path)`; extend this arm when the
+            // cross-descriptor accessor pattern is resolved.
             Err(ErrorCode::Unsupported)
         }
 
@@ -330,12 +358,17 @@ mod component {
             Err(ErrorCode::Unsupported)
         }
 
-        async fn symlink_at(&self, _old_path: String, _new_path: String) -> Result<(), ErrorCode> {
-            // Deferred: no `fs-symlink-at` primitive at step 1 (the
-            // §4 rollout skips symlinks — POSIX-only, no browser /
-            // OPFS analogue).  Will land alongside step 4 or later
-            // if a consumer needs it.
-            Err(ErrorCode::Unsupported)
+        async fn symlink_at(&self, old_path: String, new_path: String) -> Result<(), ErrorCode> {
+            // Wired via step 2-tail `fs-symlink-at` primitive.  Note
+            // wasi:filesystem's arg naming vs the primitive's naming:
+            //   * `old_path` (wasi) = target path (verbatim, stored
+            //     as the symlink's contents) → `target-path` (primitive).
+            //   * `new_path` (wasi) = the link path being created →
+            //     `link-path` (primitive).
+            // Fails on backends without symlink support with
+            // `ErrorCode::Io` (host-error's `internal` arm — no
+            // `unsupported` on host-error yet).
+            host::fs_symlink_at(self.fd, &old_path, &new_path).map_err(map_host_err)
         }
 
         async fn unlink_file_at(&self, path: String) -> Result<(), ErrorCode> {

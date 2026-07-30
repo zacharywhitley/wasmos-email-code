@@ -19,14 +19,14 @@ import org.junit.jupiter.api.Test;
  *
  * <ul>
  *   <li>Field-preservation under construction + accessor round-trip.
- *   <li>SPI-shape round-trip ({@code toSpi} then {@link HostProviderMemory#fromSpi})
- *       reconstructs an equal instance.
- *   <li>{@link StringEncoding} wire-tag matches the raw-extern
- *       {@code wasmcm_host_provider_attach_memory} contract (0=utf8, 1=utf16, 2=latin1+utf16).
- *   <li>{@link StringEncoding#fromSpi} handles all three variant classes and rejects
- *       unknown implementations with a clean diagnostic.
- *   <li>Defensive-arg checks reject nulls at the wasi-rs POJO layer, keeping the SPI
- *       surface single-source of truth for shape but wasi-rs-side ergonomic for callers.
+ *   <li>SPI-shape round-trip ({@code toSpi} then {@link HostProviderMemory#fromSpi}) reconstructs
+ *       an equal instance.
+ *   <li>{@link StringEncoding} wire-tag matches the raw-extern {@code
+ *       wasmcm_host_provider_attach_memory} contract (0=utf8, 1=utf16, 2=latin1+utf16).
+ *   <li>{@link StringEncoding#fromSpi} handles all three variant classes and rejects unknown
+ *       implementations with a clean diagnostic.
+ *   <li>Defensive-arg checks reject nulls at the wasi-rs POJO layer, keeping the SPI surface
+ *       single-source of truth for shape but wasi-rs-side ergonomic for callers.
  * </ul>
  */
 @DisplayName("HostProviderMemory + StringEncoding POJO round-trip")
@@ -45,8 +45,7 @@ final class HostProviderMemoryTest {
   @Test
   @DisplayName("toSpi round-trips through fromSpi")
   void toSpi_roundTrips() {
-    HostProviderMemory original =
-        new HostProviderMemory(42L, 7L, StringEncoding.LATIN1_OR_UTF16);
+    HostProviderMemory original = new HostProviderMemory(42L, 7L, StringEncoding.LATIN1_OR_UTF16);
     ai.tegmentum.wasmos.embedder.generated.HostProviderMemory spi = original.toSpi();
     assertNotNull(spi);
     assertEquals(42L, spi.memory());

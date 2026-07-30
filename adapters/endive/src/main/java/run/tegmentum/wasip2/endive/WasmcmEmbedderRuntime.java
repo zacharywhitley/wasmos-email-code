@@ -58,22 +58,21 @@ public final class WasmcmEmbedderRuntime implements EmbedderRuntime, AutoCloseab
   }
 
   /**
-   * Holdout-3.5 memory-mode setter (wasm-cm@9c2d606: {@code
-   * feat(runtime-guest): wire Holdout-3.5 memory-mode via host-provider.attach-memory}).
+   * Holdout-3.5 memory-mode setter (wasm-cm@9c2d606: {@code feat(runtime-guest): wire Holdout-3.5
+   * memory-mode via host-provider.attach-memory}).
    *
    * <p>Routes to the raw-extern export {@code wasmcm_host_provider_attach_memory} on the
-   * runtime-guest wasm. The guest folds the {@code (memory, realloc, string-encoding)}
-   * triple onto the provider entry's {@code HostCallbackMemory} slot; both
-   * {@code wasmcm_instantiate_with_imports_v2} sites then propagate it into
-   * {@code ImportedInstance::HostCallback.memory} so
-   * {@code wasmcm_runtime::synthesize_canon_lower_func} finds a memory context when its
-   * opts-derived slot is {@code None}. Backwards-compat: providers that never call this
-   * keep working exactly as before ({@code memory: None} on the guest side).
+   * runtime-guest wasm. The guest folds the {@code (memory, realloc, string-encoding)} triple onto
+   * the provider entry's {@code HostCallbackMemory} slot; both {@code
+   * wasmcm_instantiate_with_imports_v2} sites then propagate it into {@code
+   * ImportedInstance::HostCallback.memory} so {@code wasmcm_runtime::synthesize_canon_lower_func}
+   * finds a memory context when its opts-derived slot is {@code None}. Backwards-compat: providers
+   * that never call this keep working exactly as before ({@code memory: None} on the guest side).
    *
-   * <p>Passes {@code out_err_ptr = 0} to opt out of the guest's diagnostic-writeback slot;
-   * failure surfaces as {@code IllegalStateException} keyed on the guest's return code
-   * (0 = failure, 1 = success). A caller that needs the diagnostic tag can read the guest
-   * memory directly through the loader after allocating an error slot themselves.
+   * <p>Passes {@code out_err_ptr = 0} to opt out of the guest's diagnostic-writeback slot; failure
+   * surfaces as {@code IllegalStateException} keyed on the guest's return code (0 = failure, 1 =
+   * success). A caller that needs the diagnostic tag can read the guest memory directly through the
+   * loader after allocating an error slot themselves.
    */
   @Override
   public void hostProviderAttachMemory(
@@ -126,8 +125,8 @@ public final class WasmcmEmbedderRuntime implements EmbedderRuntime, AutoCloseab
   /**
    * Convenience: attach a memory-mode context to an existing {@link HostProvider} using the
    * wasi-rs-facing {@link run.tegmentum.wasip2.endive.HostProviderMemory} POJO. Equivalent to
-   * calling {@link HostProvider#attachMemory} with the SPI-shape derived from
-   * {@link run.tegmentum.wasip2.endive.HostProviderMemory#toSpi()}.
+   * calling {@link HostProvider#attachMemory} with the SPI-shape derived from {@link
+   * run.tegmentum.wasip2.endive.HostProviderMemory#toSpi()}.
    */
   public void attachMemory(
       HostProvider provider, run.tegmentum.wasip2.endive.HostProviderMemory mem) {

@@ -239,6 +239,72 @@ pub fn rename_at(
     if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
 }
 
+/// Positional read: read up to `max_len` bytes from `fd` starting at
+/// `offset`, without moving the descriptor's current position.
+/// Mirrors POSIX `pread`.  Added in step 2-tail of the fs primitives
+/// rollout (see `docs/host-primitives-fs-sockets.md` §3.1).
+pub fn pread(fd: u32, offset: u64, max_len: usize) -> Result<Vec<u8>, HostError> {
+    let mut buf: Vec<u8> = vec![0u8; max_len];
+    let rc = unsafe {
+        host_primitives::fs_pread(fd, offset, buf.as_mut_ptr(), max_len as u32)
+    };
+    if rc < 0 {
+        return Err(HostError::from_c_code(rc));
+    }
+    buf.truncate(rc as usize);
+    Ok(buf)
+}
+
+/// Positional write: write `bytes` to `fd` starting at `offset`,
+/// without moving the descriptor's current position.  Mirrors POSIX
+/// `pwrite`.  Returns the number of bytes accepted.
+pub fn pwrite(fd: u32, offset: u64, bytes: &[u8]) -> Result<u32, HostError> {
+    let rc = unsafe {
+        host_primitives::fs_pwrite(fd, offset, bytes.as_ptr(), bytes.len() as u32)
+    };
+    if rc >= 0 { Ok(rc as u32) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Create a symbolic link at `link_path` under `dir` pointing at
+/// `target_path` (stored verbatim — no resolution).  Mirrors POSIX
+/// `symlinkat`.  Fails on backends without symlink support with an
+/// `internal` host-error (no `unsupported` arm on host-error yet).
+pub fn symlink_at(dir: u32, target_path: &str, link_path: &str) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_symlink_at(
+            dir,
+            target_path.as_ptr(),
+            target_path.len() as u32,
+            link_path.as_ptr(),
+            link_path.len() as u32,
+        )
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Create a hard link at `(to_dir, to_path)` referring to the same
+/// inode as `(from_dir, from_path)`.  Mirrors POSIX `linkat` with
+/// `AT_SYMLINK_FOLLOW = 0`.  The `follow_symlinks` flag will land
+/// once the codegen tool supports `Type::Bool` params.
+pub fn link_at(
+    from_dir: u32,
+    from_path: &str,
+    to_dir: u32,
+    to_path: &str,
+) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_link_at(
+            from_dir,
+            from_path.as_ptr(),
+            from_path.len() as u32,
+            to_dir,
+            to_path.as_ptr(),
+            to_path.len() as u32,
+        )
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
 /// Stat the descriptor. Decodes the packed 24-byte payload the host
 /// writes into `out_ptr` into a friendly [`StatInfo`].
 pub fn stat(fd: u32) -> Result<StatInfo, HostError> {

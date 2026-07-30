@@ -398,6 +398,70 @@ public final class WasiP2EndiveShim {
               return new long[] {h.fsRenameAt(fromDir, fromPath, toDir, toPath)};
             });
 
+    // Step 2-tail fs primitives — positional I/O + symlink/hardlink.
+    // Same wire shape as their step-1 siblings; each returns
+    // negative HostErrorCode on failure or a scalar / byte-array on
+    // success.  See docs/host-primitives-fs-sockets.md §3.1.
+    m.put(
+        "fs_pread",
+        (h, mb) ->
+            (inst, args) -> {
+              // Mirrors the `fs_read` shim above: args are (fd,
+              // offset, out_ptr, out_cap).  Java impl allocates
+              // ByteBuffer of size min(maxLen, ...) so the returned
+              // byte[] length is bounded by out_cap.
+              int fd = (int) args[0];
+              long offset = args[1];
+              int outPtr = (int) args[2];
+              int outCap = (int) args[3];
+              byte[] bytes = h.fsPread(fd, offset, outCap);
+              if (bytes == null) {
+                return new long[] {HostErrorCode.IO.code()};
+              }
+              mb.get().write(outPtr, bytes);
+              return new long[] {bytes.length};
+            });
+    m.put(
+        "fs_pwrite",
+        (h, mb) ->
+            (inst, args) -> {
+              int fd = (int) args[0];
+              long offset = args[1];
+              int bytesPtr = (int) args[2];
+              int bytesLen = (int) args[3];
+              byte[] bytes = mb.get().readBytes(bytesPtr, bytesLen);
+              return new long[] {h.fsPwrite(fd, offset, bytes)};
+            });
+    m.put(
+        "fs_symlink_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int targetPtr = (int) args[1];
+              int targetLen = (int) args[2];
+              int linkPtr = (int) args[3];
+              int linkLen = (int) args[4];
+              Memory mem = mb.get();
+              byte[] target = mem.readBytes(targetPtr, targetLen);
+              byte[] link = mem.readBytes(linkPtr, linkLen);
+              return new long[] {h.fsSymlinkAt(dir, target, link)};
+            });
+    m.put(
+        "fs_link_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int fromDir = (int) args[0];
+              int fromPathPtr = (int) args[1];
+              int fromPathLen = (int) args[2];
+              int toDir = (int) args[3];
+              int toPathPtr = (int) args[4];
+              int toPathLen = (int) args[5];
+              Memory mem = mb.get();
+              byte[] fromPath = mem.readBytes(fromPathPtr, fromPathLen);
+              byte[] toPath = mem.readBytes(toPathPtr, toPathLen);
+              return new long[] {h.fsLinkAt(fromDir, fromPath, toDir, toPath)};
+            });
+
     return m;
   }
 

@@ -507,6 +507,117 @@ public final class JvmHostPrimitives implements HostPrimitives {
     }
   }
 
+  // ---------------------------------------------------------------
+  // Step 2-tail fs primitives (docs/host-primitives-fs-sockets.md §3.1)
+  //
+  // fs-pread / fs-pwrite mirror POSIX pread/pwrite via
+  // SeekableByteChannel.position() save/read/restore.  fs-symlink-at /
+  // fs-link-at use java.nio.file.Files.createSymbolicLink /
+  // createLink.  All follow the "resolve under a preopen or an
+  // open-fd's Path" pattern established by the earlier step-1
+  // primitives (fs-mkdir-at etc).
+  // ---------------------------------------------------------------
+
+  @Override
+  public byte[] fsPread(int fd, long offset, int maxLen) {
+    OpenFd f = openFds.get(fd);
+    if (f == null) {
+      return null;
+    }
+    java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(Math.max(0, maxLen));
+    try {
+      long saved = f.channel.position();
+      try {
+        f.channel.position(offset);
+        int n = f.channel.read(buf);
+        if (n <= 0) {
+          return new byte[0];
+        }
+        byte[] out = new byte[n];
+        buf.flip();
+        buf.get(out);
+        return out;
+      } finally {
+        // Restore the descriptor's current position — pread must
+        // NOT move it (POSIX semantics).
+        f.channel.position(saved);
+      }
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public int fsPwrite(int fd, long offset, byte[] bytes) {
+    OpenFd f = openFds.get(fd);
+    if (f == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      long saved = f.channel.position();
+      try {
+        f.channel.position(offset);
+        int n = f.channel.write(java.nio.ByteBuffer.wrap(bytes));
+        return n < 0 ? 0 : n;
+      } finally {
+        f.channel.position(saved);
+      }
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsSymlinkAt(int dir, byte[] targetPath, byte[] linkPath) {
+    Path link = resolveUnderPreopen(dir, linkPath);
+    if (link == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    // Target is stored verbatim — POSIX symlinkat semantics.  The
+    // target string is NOT resolved to a Path (relative targets stay
+    // relative to the link's containing directory at read time).
+    String targetStr = new String(targetPath, StandardCharsets.UTF_8);
+    try {
+      Files.createSymbolicLink(link, java.nio.file.Paths.get(targetStr));
+      return 0;
+    } catch (java.nio.file.FileAlreadyExistsException e) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    } catch (UnsupportedOperationException e) {
+      // Windows w/o developer mode + some sandbox jails.  No
+      // `unsupported` arm on host-error (yet) — surface as INTERNAL
+      // which the guest treats as a generic failure.  When
+      // `wouldblock` lands per §3.2 the same variant landing could
+      // add `unsupported` and this arm can move.
+      return HostErrorCode.INTERNAL.code();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsLinkAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath) {
+    Path src = resolveUnderPreopen(fromDir, fromPath);
+    Path dst = resolveUnderPreopen(toDir, toPath);
+    if (src == null || dst == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    try {
+      Files.createLink(dst, src);
+      return 0;
+    } catch (java.nio.file.FileAlreadyExistsException e) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    } catch (java.nio.file.NoSuchFileException e) {
+      return HostErrorCode.NOT_FOUND.code();
+    } catch (UnsupportedOperationException e) {
+      // Some filesystems (FAT/exFAT/CDFS) don't support hardlinks.
+      // Same "no unsupported arm on host-error yet" note as
+      // fsSymlinkAt above.
+      return HostErrorCode.INTERNAL.code();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
   private Path resolveUnderPreopen(int dir, byte[] pathBytes) {
     if (dir < 0 || dir >= preopens.size()) {
       return null;

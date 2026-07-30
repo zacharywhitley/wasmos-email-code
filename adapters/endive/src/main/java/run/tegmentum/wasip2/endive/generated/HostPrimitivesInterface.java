@@ -166,6 +166,41 @@ public interface HostPrimitivesInterface {
    */
   int fsRenameAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath);
 
+  /**
+   * Filesystem — positional I/O + symlinks + hardlinks (step 2 tail of the extension in
+   * docs/host-primitives-fs-sockets.md §3.1).
+   *
+   * <p>Semantics identical to the current-position `fs-read` / `fs-write` and to POSIX `symlinkat`
+   * / `linkat` (with `follow-symlinks` dropped for now — every impl uses `AT_SYMLINK_FOLLOW = 0` /
+   * `LinkOption[]::empty()` as the default). Adding the follow flag needs `bool` param support in
+   * the codegen tool which doesn't exist today; when it lands, extend `fs-link-at` in place.
+   * Positional read: read up to `max-len` bytes from `fd` starting at `offset`, without moving the
+   * descriptor's current position. Empty vec means EOF. Mirrors POSIX `pread`.
+   */
+  byte[] fsPread(int fd, long offset, int maxLen);
+
+  /**
+   * Positional write: write `bytes` to `fd` starting at `offset`, without moving the descriptor's
+   * current position. Returns the number of bytes accepted (may be less than `bytes.len()`; callers
+   * loop). Mirrors POSIX `pwrite`.
+   */
+  int fsPwrite(int fd, long offset, byte[] bytes);
+
+  /**
+   * Create a symbolic link at `link-path` under `dir`, pointing at `target-path` (which is stored
+   * verbatim — no resolution). Mirrors POSIX `symlinkat`. Fails on backends without symlink support
+   * (browser OPFS, WAMR without extended filesystem support) with `unsupported`.
+   */
+  int fsSymlinkAt(int dir, byte[] targetPath, byte[] linkPath);
+
+  /**
+   * Create a hard link at `to-path` under `to-dir` referring to the same inode as `from-path` under
+   * `from-dir`. Mirrors POSIX `linkat` with `AT_SYMLINK_FOLLOW = 0` (never follows symlinks in the
+   * source path). A `bool` `follow-symlinks` param will land once the codegen tool supports
+   * `Type::Bool` params.
+   */
+  int fsLinkAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath);
+
   /** File-kind discriminator. Matches the ordinal encoding used by the guest. */
   enum FsKind {
     REGULAR_FILE,

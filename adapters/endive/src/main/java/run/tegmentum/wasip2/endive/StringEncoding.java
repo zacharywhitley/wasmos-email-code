@@ -3,15 +3,15 @@ package run.tegmentum.wasip2.endive;
 /**
  * String encoding hint carried by a {@link HostProviderMemory} attachment.
  *
- * <p>Mirrors the {@code variant string-encoding { utf8, utf16, latin1-or-utf16 }} declaration
- * in {@code wasmos:host/embedder.wit} and matches {@code wasmcm_canonical::StringEncoding} on
- * the Rust side. The runtime-guest uses this hint when lowering / lifting {@code string} /
- * {@code list<char>} payloads across the memory-mode dispatch boundary — the string bytes
- * in provider memory need to be decoded with the same encoding they were emitted under.
+ * <p>Mirrors the {@code variant string-encoding { utf8, utf16, latin1-or-utf16 }} declaration in
+ * {@code wasmos:host/embedder.wit} and matches {@code wasmcm_canonical::StringEncoding} on the Rust
+ * side. The runtime-guest uses this hint when lowering / lifting {@code string} / {@code
+ * list<char>} payloads across the memory-mode dispatch boundary — the string bytes in provider
+ * memory need to be decoded with the same encoding they were emitted under.
  *
- * <p>Wire encoding (matches the raw-extern {@code wasmcm_host_provider_attach_memory}
- * {@code string_encoding_tag} argument): {@code 0 = UTF-8}, {@code 1 = UTF-16},
- * {@code 2 = LATIN-1-or-UTF-16}. Use {@link #wireTag()} to obtain the u32 the guest expects.
+ * <p>Wire encoding (matches the raw-extern {@code wasmcm_host_provider_attach_memory} {@code
+ * string_encoding_tag} argument): {@code 0 = UTF-8}, {@code 1 = UTF-16}, {@code 2 =
+ * LATIN-1-or-UTF-16}. Use {@link #wireTag()} to obtain the u32 the guest expects.
  */
 public enum StringEncoding {
   UTF8(0),
@@ -30,9 +30,9 @@ public enum StringEncoding {
   }
 
   /**
-   * Convert this wasi-rs-side value into the bindgen-generated SPI variant. The SPI ships
-   * a sealed-interface style with three nested no-arg concrete classes; we translate each
-   * enum constant to a fresh instance of the corresponding class.
+   * Convert this wasi-rs-side value into the bindgen-generated SPI variant. The SPI ships a
+   * sealed-interface style with three nested no-arg concrete classes; we translate each enum
+   * constant to a fresh instance of the corresponding class.
    */
   ai.tegmentum.wasmos.embedder.generated.StringEncoding toSpi() {
     switch (this) {
@@ -48,10 +48,10 @@ public enum StringEncoding {
   }
 
   /**
-   * Round-trip inverse of {@link #toSpi()}. Returns the wasi-rs constant matching the SPI
-   * variant instance. Any other {@code StringEncoding} implementation surfaces as an
-   * {@link IllegalArgumentException} — the SPI's sealed shape means no third-party
-   * implementations should exist.
+   * Round-trip inverse of {@link #toSpi()}. Returns the wasi-rs constant matching the SPI variant
+   * instance. Any other {@code StringEncoding} implementation surfaces as an {@link
+   * IllegalArgumentException} — the SPI's sealed shape means no third-party implementations should
+   * exist.
    */
   static StringEncoding fromSpi(ai.tegmentum.wasmos.embedder.generated.StringEncoding spi) {
     if (spi == null) {
