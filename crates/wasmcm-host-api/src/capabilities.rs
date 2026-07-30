@@ -62,6 +62,35 @@ pub struct EngineCapabilities {
     /// conservative answer for an adapter that has not made an explicit
     /// claim.
     pub caller_mediated_call: bool,
+    /// `true` when the backend can implement
+    /// [`crate::HostEngine::table_grow`] and
+    /// [`crate::HostEngine::table_set`] from native embedder code
+    /// without cooperation from the guest module (i.e. its C API has a
+    /// direct `Table::grow` / `Table::set` primitive).
+    ///
+    /// `false` when the backend has no such native path and must fall
+    /// back to guest-side proxy funcs per
+    /// [ADR-016](../../../docs/decisions/ADR-016-wamr-guest-proxy-convention.md).
+    /// The specific pathology motivating the field is WAMR — its
+    /// maintainers have publicly declined to expose host-side
+    /// table-mutation primitives ("we prefer another approach to
+    /// implement memory.grow: … export a function that uses
+    /// `__builtin_wasm_memory_grow` and invoke that from the host,
+    /// this should be safer than directly expose the wasm-c-api");
+    /// see `docs/wamr-table-mutation-upstream-gap.md`.
+    ///
+    /// A `false` here is a global-per-backend claim.  Whether a
+    /// specific instance can still satisfy `table_grow` / `table_set`
+    /// (via ADR-016 proxy exports it declared) is a per-instance
+    /// question: try the call and observe.  Callers that want to
+    /// pre-check without a call can look for the
+    /// `__wasmcm_proxy__table_grow__<export_name>` /
+    /// `__wasmcm_proxy__table_set_funcref__<export_name>` exports on
+    /// the instance.
+    ///
+    /// Default in [`EngineCapabilities::none`] is `false` — the
+    /// conservative answer.
+    pub host_side_table_mutation: bool,
 }
 
 impl EngineCapabilities {
@@ -83,6 +112,7 @@ impl EngineCapabilities {
             simd: false,
             tail_call: false,
             caller_mediated_call: false,
+            host_side_table_mutation: false,
         }
     }
 }
@@ -114,6 +144,7 @@ mod tests {
         assert!(!caps.simd);
         assert!(!caps.tail_call);
         assert!(!caps.caller_mediated_call);
+        assert!(!caps.host_side_table_mutation);
         assert_eq!(caps, EngineCapabilities::none());
     }
 }

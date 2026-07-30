@@ -141,6 +141,9 @@ impl HostEngine for WasmtimeCoreEngine {
             // async trampoline needs, so the outer engine advertises the
             // capability as available.
             caller_mediated_call: true,
+            // wasmtime's Table::grow / Table::set are native embedder
+            // APIs — no need for the ADR-016 proxy-export fallback.
+            host_side_table_mutation: true,
         }
     }
 
@@ -983,6 +986,9 @@ impl HostEngine for WasmtimeCallerEngine<'_, '_> {
             // than a fresh store borrow, so re-entering the engine from
             // inside a callback is exactly what the view exists for.
             caller_mediated_call: true,
+            // Same rationale as the outer engine — wasmtime's native
+            // Table::grow / Table::set satisfy ADR-014 directly.
+            host_side_table_mutation: true,
         }
     }
 

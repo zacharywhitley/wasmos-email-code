@@ -212,6 +212,9 @@ impl MockEngine {
                 // need to bind an async trampoline flip this via
                 // `set_capabilities` after wiring a suitable stand-in.
                 caller_mediated_call: false,
+                // Mock adapter's table state is fully in-memory Rust;
+                // no wasm engine gap forces us onto ADR-016 proxies.
+                host_side_table_mutation: true,
             }),
         }
     }

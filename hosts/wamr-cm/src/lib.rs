@@ -719,6 +719,14 @@ impl HostEngine for WamrEngine {
             // trampoline refuses to bind until the WAMR port lands its
             // caller-mediated surface (Blocker-2 follow-up).
             caller_mediated_call: false,
+            // ADR-016: WAMR's C embedder API has no host-side table
+            // grow / set (maintainer-declined, see
+            // docs/wamr-table-mutation-upstream-gap.md).  The trait
+            // methods fall back to the ADR-016 proxy-export convention
+            // when the guest cooperates; a `false` here is the
+            // conservative global claim (per-instance the trait method
+            // can still succeed if proxies are present).
+            host_side_table_mutation: false,
         }
     }
 
