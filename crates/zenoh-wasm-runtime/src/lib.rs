@@ -181,8 +181,11 @@ impl std::error::Error for RandomError {}
 /// it uses `tokio` for [`Runtime`] and [`Clock`], and `getrandom` for
 /// [`Random`]. See the design record sec 5.1 and 5.2.
 ///
-/// The browser (`wasm32-unknown-unknown`) implementation is deferred to
-/// a follow-up milestone — see design record sec 5.3.
+/// The `browser` submodule is present on `wasm32-unknown-unknown` only;
+/// it uses `wasm-bindgen-futures` for [`Runtime`], `performance.now()` /
+/// `setTimeout` for [`Clock`], and `crypto.getRandomValues` for
+/// [`Random`]. See the design record sec 5.5 (originally deferred in
+/// sec 5.3, landed in M4c-prep).
 pub mod impls {
     #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
     pub mod tokio_rt;
@@ -192,6 +195,15 @@ pub mod impls {
     // paths.
     #[cfg(any(not(target_family = "wasm"), target_os = "wasi"))]
     pub use tokio_rt::TokioRuntime;
+
+    #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
+    pub mod browser;
+
+    // Convenience re-export mirroring [`TokioRuntime`]: when the browser
+    // impl is compiled in, expose [`BrowserRuntime`] at
+    // `impls::BrowserRuntime` for shorter caller paths.
+    #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
+    pub use browser::BrowserRuntime;
 }
 
 // ---------------------------------------------------------------------------

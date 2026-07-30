@@ -201,11 +201,10 @@ tests themselves aren't run against wasip2 in this milestone —
 that requires a wasmtime harness that isn't part of the workspace
 yet.
 
-### 5.3 Browser (`wasm32-unknown-unknown`) — DEFERRED
+### 5.3 Browser (`wasm32-unknown-unknown`) — DEFERRED (superseded by 5.5)
 
-Not implemented in this milestone. A future milestone will add an
-`impls::browser` module gated on `cfg(all(target_family = "wasm",
-not(target_os = "wasi")))` that:
+Original deferral note kept for historical reference; the actual
+landed shape is documented in §5.5. What was originally deferred:
 
 - Spawns via `wasm_bindgen_futures::spawn_local` (a fire-and-forget
   API; the trait's `spawn` will need a small shim over a oneshot
@@ -222,7 +221,7 @@ in without touching them. `spawn`'s `Send` bound is dropped in
 the `!send` featureset (which the browser build will use), and the
 future itself doesn't need `Send`.
 
-The reason to defer: implementing browser bindings requires
+The reason to defer at M2b: implementing browser bindings requires
 pulling `wasm-bindgen`, `web-sys`, `wasm-bindgen-futures`, and
 their transitive JS glue into the workspace. That's a materially
 larger dependency surface than the three-trait definition itself
@@ -231,20 +230,115 @@ specifically to bring up browser interop (per the M2a decision
 record §5.3, the WebSocket link is in the same boat and will land
 in a follow-up).
 
-### 5.4 `wasm32-unknown-unknown` compile status today
+### 5.4 `wasm32-unknown-unknown` compile status at M2b landing
 
-`cargo check --target wasm32-unknown-unknown` on this crate
-succeeds because no impl is gated in for that target — the trait
-definitions themselves have no target-specific dependencies. This
-is the same posture the M2a link crate takes: the trait crate
+At the M2b landing point, `cargo check --target wasm32-unknown-unknown`
+on this crate succeeded with no impl gated in for that target — the
+trait definitions themselves have no target-specific dependencies.
+This was the same posture the M2a link crate took: the trait crate
 compiles everywhere; concrete impls are their own compile targets.
 
-Once the browser impl lands it will pull `getrandom` with the
-`wasm_js` feature. Per audit §8.2 the workspace-level feature
-unification (either `[patch.crates-io]` or a direct workspace dep)
-will need to land at the workspace root. The workspace root
-`Cargo.toml` already has a TODO for exactly this. Not blocking
-Milestone 2b.
+Once the browser impl landed (see §5.5) that posture changed: the
+browser target now has a concrete impl. `getrandom` was not, in the
+end, part of that impl — the browser build reads randomness directly
+through `web_sys::Crypto::get_random_values_with_u8_array`, bypassing
+the `getrandom` crate entirely and therefore not needing the
+`wasm_js` cargo feature dance the audit §8.2 describes. The
+workspace root `Cargo.toml`'s TODO for `getrandom` feature
+unification remains open for the *transitive* case (when we start
+pulling `ahash`/`rand` through upstream Zenoh crates); it is no
+longer blocked by our own crate's browser impl.
+
+### 5.5 Browser impl (landed in M4c-prep)
+
+Lives in `src/impls/browser.rs`, gated on
+`cfg(all(target_family = "wasm", not(target_os = "wasi")))` — i.e.
+browser wasm ONLY (wasip2 keeps using `TokioRuntime` per §5.2).
+Struct name: `BrowserRuntime`, re-exported as
+`impls::BrowserRuntime` to mirror `TokioRuntime`.
+
+Concrete backing:
+
+- **`Runtime::spawn`.** `wasm_bindgen_futures::spawn_local(fut)`
+  runs the user's future, with the output shuttled out through a
+  `futures_channel::oneshot` channel so the caller still gets a
+  joinable future. `spawn_local` returns `()`; the oneshot bridges
+  that back to the trait's "return a future that resolves to `T`"
+  shape without leaking wasm-bindgen types across the trait
+  boundary.
+- **`Clock::monotonic_now`.** `performance.now()` (from
+  `web_sys::Window::performance()`) with a per-instance baseline
+  captured at `BrowserRuntime::new()`. Returns a `Duration` at
+  millisecond resolution. Same caveat as `TokioRuntime`: two
+  instances report different absolute values.
+- **`Clock::sleep`.** Wraps `setTimeout` in a `js_sys::Promise`,
+  awaited via `wasm_bindgen_futures::JsFuture`, invoked inside a
+  `spawn_local` task (see the *Send handling* note below).
+  `Duration` → `i32` millisecond conversion rounds *up* so
+  sub-millisecond asks still honor the trait's "at least" contract,
+  and clamps to `i32::MAX` for huge asks.
+- **`Random::fill`.** `web_sys::Crypto::get_random_values_with_u8_array`,
+  chunking at 64KiB (the `QuotaExceededError` boundary MDN
+  documents for `getRandomValues`). Empty buffers short-circuit
+  to `Ok(())`.
+
+Deviations from the original §5.3 design note:
+
+1. **`Send`-featureset compatible.** §5.3 assumed the browser build
+   would compile with `--no-default-features` (i.e. `send` off).
+   The landed impl works under either featureset. The trick: every
+   `!Send` value (`JsFuture`, `js_sys::Promise`, closures capturing
+   JS `Function`s) lives *inside* a `spawn_local` task, and the
+   outer futures the trait returns only await a `futures_channel::oneshot`
+   receiver — which is `Send` whenever `T` is `Send`. No
+   `send_wrapper` or `unsafe impl Send` dependency. This lets the
+   default-features workspace `cargo check --target
+   wasm32-unknown-unknown` succeed without requiring browser
+   consumers to disable features.
+2. **`getrandom` not used.** §5.3 mentioned `getrandom` with the
+   `wasm_js` feature as an option. Landed choice: `web_sys::Crypto`
+   directly. Rationale: (a) no cargo-feature unification needed at
+   the workspace root for our own impl; (b) explicit control over
+   chunking around the 64KiB quota rather than relying on
+   `getrandom`'s undocumented behavior at that boundary; (c) fewer
+   transitive deps.
+3. **No `LazyLock` clock baseline.** §5.3 hinted at a `OnceCell` /
+   `LazyLock` first-observation baseline. Landed choice: the
+   baseline is a plain `f64` captured in `BrowserRuntime::new()`,
+   matching `TokioRuntime`'s `Instant`-in-`new` pattern for
+   consistency between the two impls. Callers who construct
+   multiple `BrowserRuntime`s see the same caveat noted in §7.5.
+
+Dev-dependency surface: `wasm-bindgen-test = "0.3"` under the
+browser-only cfg. Four tests live in `impls/browser.rs`:
+`monotonic_now_is_non_decreasing`, `sleep_advances_monotonic_clock`,
+`random_fill_produces_different_bytes`, and
+`random_fill_nonempty_is_not_all_zero` (plus `random_fill_empty_is_ok`).
+`Runtime::spawn` is intentionally not tested at the browser layer —
+the assertion would have to reconstruct the same oneshot the impl
+uses, which is tautological; the `TokioRuntime` tests already
+exercise the trait shape end-to-end. See the header comment in
+`impls/browser.rs` for the runner recipe.
+
+Running the browser tests requires:
+
+- `cargo install -f wasm-bindgen-cli --version <matches workspace resolved wasm-bindgen>`
+  (the runner's schema version must match the compiled artifact
+  exactly; the workspace currently resolves to `0.2.126`, and if
+  the local runner is older `cargo test --target
+  wasm32-unknown-unknown` bombs with `bindgen format` errors, not
+  test failures);
+- either `chromedriver` or `geckodriver` on `$PATH` and pointed at
+  by `CHROMEDRIVER` / `GECKODRIVER`;
+- a workspace `.cargo/config.toml` `runner =
+  ["wasm-bindgen-test-runner"]` entry for the target (not added in
+  this milestone because we don't run these tests in CI yet — the
+  compile-check catches the important drift).
+
+The wasip2 CI job continues to pass unchanged; the native CI job
+continues to pass unchanged; the browser test binary *compiles*
+under `cargo test -p zenoh-wasm-runtime --target wasm32-unknown-unknown
+--no-run` in this milestone, which is what M4c-prep commits to.
 
 ---
 
@@ -307,11 +401,12 @@ integer.
    the smallest sufficient surface, matching M2a's `LinkError`
    rationale.
 5. **`Clock::monotonic_now` base.** Captured at
-   `TokioRuntime::new()`, so two `TokioRuntime` instances in the
-   same process report different absolute values. This is fine for
-   duration arithmetic but could confuse tests that construct two
-   runtimes and expect comparable clocks. Documented as a caveat
-   on `TokioRuntime::new`.
+   `TokioRuntime::new()` / `BrowserRuntime::new()`, so two runtime
+   instances in the same process report different absolute values.
+   This is fine for duration arithmetic but could confuse tests
+   that construct two runtimes and expect comparable clocks.
+   Documented as a caveat on each impl's `new`. (Referenced from
+   §5.5 deviation 3.)
 6. **`RuntimeCapabilities` super-trait alias.** Not defined today.
    If a growing number of callers end up wanting `impl Runtime +
    Clock + Random` in one bound, add it then.

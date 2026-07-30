@@ -73,9 +73,26 @@ tokio = { version = "1", features = [
 ] }
 getrandom = { version = "0.3", default-features = false }
 
-# No wasm32-unknown-unknown deps yet — the browser impl is deferred
-# (see design doc sec 5.3). The trait-only compile there needs nothing
-# beyond async-trait, which is a family-wide dep above.
+# --- Browser (wasm32-unknown-unknown) impl deps ---------------------------
+# The browser impl (added in M4c-prep — see design doc sec 5.5) uses
+# wasm-bindgen-futures for spawn, web-sys for performance.now() +
+# setTimeout + crypto.getRandomValues, and js-sys for Promise/Function.
+# futures-channel supplies the oneshot the spawned-task shim uses to
+# bridge results back to the awaiter (spawn_local returns () — the
+# channel gives us the joinable shape the trait requires).
+#
+# Gate: `all(target_family = "wasm", not(target_os = "wasi"))` — browser
+# wasm ONLY. wasip2 keeps using TokioRuntime (its own dep block above).
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dependencies]
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = [
+  "Crypto",
+  "Performance",
+  "Window",
+] }
+futures-channel = "0.3"
 
 [dev-dependencies]
 # Test harness on native runs tokio directly. We only run tests on native
@@ -83,3 +100,11 @@ getrandom = { version = "0.3", default-features = false }
 # that is out of scope. The dep is dev-only so it doesn't pollute wasm
 # builds.
 tokio = { version = "1", features = ["rt", "macros", "time"] }
+
+# Browser-only dev deps: wasm-bindgen-test drives the tests in
+# `impls/browser.rs`. Running them requires a headless browser runner
+# (wasm-pack test --headless --chrome, or a manually-configured
+# wasm-bindgen-test-runner). Compilation alone is exercised by the
+# `cargo check --target wasm32-unknown-unknown` in CI.
+[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dev-dependencies]
+wasm-bindgen-test = "0.3"
