@@ -308,6 +308,14 @@ pub struct WamrTableRef {
     /// src_slot)`.  Same shape as `grow_at_proxy` for
     /// `HostEngine::table_set`.
     pub(crate) set_at_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 externref-null grow proxy —
+    /// `__wasmcm_proxy__table_grow_externref__<export_name>(delta)
+    /// -> prev_size`.  Present only for externref-typed tables;
+    /// funcref tables get the `_grow` + `_grow_at_` pair instead.
+    pub(crate) grow_externref_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 externref-null set proxy —
+    /// `__wasmcm_proxy__table_set_externref__<export_name>(dst_slot)`.
+    pub(crate) set_externref_proxy: Option<wasmcm_host_api::FuncHandle>,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.

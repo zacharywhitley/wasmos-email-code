@@ -118,6 +118,17 @@ const GROW_AT_PREFIX: &str = "__wasmcm_proxy__table_grow_at__";
 /// funcref into `dst_slot`.  Same reprojection pattern as
 /// `GROW_AT_PREFIX` for `HostEngine::table_set(t, dst, Some(fh))`.
 const SET_AT_PREFIX: &str = "__wasmcm_proxy__table_set_at__";
+/// Prefix for the ADR-016 externref-null grow proxy.  Signature
+/// `(delta: i32) -> i32` — grows the externref table initializing
+/// every new slot with `ref.null extern`.  Non-null externref
+/// init isn't reachable via this proxy family; injecting a
+/// specific externref requires host-side value marshaling that
+/// WAMR's `HostEngine::call` argv path doesn't wire today.
+const GROW_EXTERNREF_PREFIX: &str = "__wasmcm_proxy__table_grow_externref__";
+/// Prefix for the ADR-016 externref-null set proxy.  Signature
+/// `(dst_slot: i32) -> ()` — writes `ref.null extern` into
+/// `dst_slot`.  Same non-null limitation as the grow variant.
+const SET_EXTERNREF_PREFIX: &str = "__wasmcm_proxy__table_set_externref__";
 
 /// Rewrite `bytes` to add ADR-016 proxy exports for every
 /// funcref-typed exported table.  Returns the rewritten module.
@@ -139,15 +150,15 @@ const SET_AT_PREFIX: &str = "__wasmcm_proxy__table_set_at__";
 pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
     let scan = scan_module(bytes)?;
 
-    // If there are no funcref-typed exported tables to proxy for, still
+    // If there are no exported tables of any interesting kind, still
     // round-trip through wasm-encoder for consistency but skip all the
     // append work.
-    if scan.table_targets.is_empty() {
+    if scan.funcref_table_targets.is_empty() && scan.externref_table_targets.is_empty() {
         return rewrite(bytes, &scan, &[]);
     }
 
     // Collision check against existing export names.
-    for target in &scan.table_targets {
+    for target in &scan.funcref_table_targets {
         for prefix in [GROW_PREFIX, SET_PREFIX, GROW_AT_PREFIX, SET_AT_PREFIX] {
             let name = format!("{prefix}{}", target.export_name);
             if scan.existing_export_names.contains(&name) {
@@ -155,12 +166,22 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
             }
         }
     }
+    for target in &scan.externref_table_targets {
+        for prefix in [GROW_EXTERNREF_PREFIX, SET_EXTERNREF_PREFIX] {
+            let name = format!("{prefix}{}", target.export_name);
+            if scan.existing_export_names.contains(&name) {
+                return Err(InjectError::ExportCollision(name));
+            }
+        }
+    }
 
-    // Build four proxy function bodies per target table.  Function
-    // indices are assigned linearly starting at (imported_funcs +
-    // defined_funcs) — same offset every proxy quartet uses in
-    // append order.
-    let mut proxies = Vec::with_capacity(scan.table_targets.len() * 4);
+    // Build proxies.  Funcref tables get four (grow, set, grow_at,
+    // set_at); externref tables get two (grow_externref,
+    // set_externref — null-only).  Function indices are assigned
+    // linearly starting at (imported_funcs + defined_funcs).
+    let mut proxies = Vec::with_capacity(
+        scan.funcref_table_targets.len() * 4 + scan.externref_table_targets.len() * 2,
+    );
     let mut next_func_idx = scan.imported_funcs + scan.defined_funcs;
     let mut push = |kind: ProxyKind, prefix: &str, target: &TableTarget, next: &mut u32| {
         proxies.push(ProxyFunc {
@@ -172,11 +193,25 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
         });
         *next += 1;
     };
-    for target in &scan.table_targets {
+    for target in &scan.funcref_table_targets {
         push(ProxyKind::Grow, GROW_PREFIX, target, &mut next_func_idx);
         push(ProxyKind::SetFuncref, SET_PREFIX, target, &mut next_func_idx);
         push(ProxyKind::GrowAt, GROW_AT_PREFIX, target, &mut next_func_idx);
         push(ProxyKind::SetAt, SET_AT_PREFIX, target, &mut next_func_idx);
+    }
+    for target in &scan.externref_table_targets {
+        push(
+            ProxyKind::GrowExternref,
+            GROW_EXTERNREF_PREFIX,
+            target,
+            &mut next_func_idx,
+        );
+        push(
+            ProxyKind::SetExternref,
+            SET_EXTERNREF_PREFIX,
+            target,
+            &mut next_func_idx,
+        );
     }
 
     rewrite(bytes, &scan, &proxies)
@@ -196,9 +231,13 @@ struct ScanResult {
     /// Signatures of every type in the module's type section, in
     /// order — used to find or append the proxy signatures.
     types: Vec<FuncSig>,
-    /// Every table export whose element type is `funcref` — we skip
-    /// externref tables per ADR-016 §6.
-    table_targets: Vec<TableTarget>,
+    /// Every table export whose element type is `funcref` — gets the
+    /// four-proxy funcref quartet.
+    funcref_table_targets: Vec<TableTarget>,
+    /// Every table export whose element type is `externref` — gets
+    /// the two-proxy externref pair (null-init only; see the
+    /// `GROW_EXTERNREF_PREFIX` doc for the non-null limitation).
+    externref_table_targets: Vec<TableTarget>,
     /// Every existing export name — checked for collision before
     /// injecting new ones.
     existing_export_names: std::collections::HashSet<String>,
@@ -224,6 +263,8 @@ fn scan_module(bytes: &[u8]) -> Result<ScanResult, InjectError> {
     let mut defined_funcs = 0u32;
     let mut types: Vec<FuncSig> = Vec::new();
     let mut funcref_table_indices: std::collections::HashSet<u32> =
+        std::collections::HashSet::new();
+    let mut externref_table_indices: std::collections::HashSet<u32> =
         std::collections::HashSet::new();
     let mut existing_export_names: std::collections::HashSet<String> =
         std::collections::HashSet::new();
@@ -257,6 +298,8 @@ fn scan_module(bytes: &[u8]) -> Result<ScanResult, InjectError> {
                         TypeRef::Table(t) => {
                             if matches!(t.element_type, wasmparser::RefType::FUNCREF) {
                                 funcref_table_indices.insert(imported_tables);
+                            } else if matches!(t.element_type, wasmparser::RefType::EXTERNREF) {
+                                externref_table_indices.insert(imported_tables);
                             }
                             imported_tables += 1;
                         }
@@ -273,6 +316,8 @@ fn scan_module(bytes: &[u8]) -> Result<ScanResult, InjectError> {
                     let t = t?;
                     if matches!(t.ty.element_type, wasmparser::RefType::FUNCREF) {
                         funcref_table_indices.insert(defined_table_idx);
+                    } else if matches!(t.ty.element_type, wasmparser::RefType::EXTERNREF) {
+                        externref_table_indices.insert(defined_table_idx);
                     }
                     defined_table_idx += 1;
                 }
@@ -303,21 +348,29 @@ fn scan_module(bytes: &[u8]) -> Result<ScanResult, InjectError> {
         }
     }
 
-    // Filter table exports down to funcref-only.
-    let table_targets: Vec<TableTarget> = table_exports
-        .into_iter()
-        .filter(|(_, idx)| funcref_table_indices.contains(idx))
-        .map(|(export_name, table_idx)| TableTarget {
-            export_name,
-            table_idx,
-        })
-        .collect();
+    // Partition table exports by element kind.
+    let mut funcref_table_targets: Vec<TableTarget> = Vec::new();
+    let mut externref_table_targets: Vec<TableTarget> = Vec::new();
+    for (export_name, table_idx) in table_exports {
+        if funcref_table_indices.contains(&table_idx) {
+            funcref_table_targets.push(TableTarget {
+                export_name,
+                table_idx,
+            });
+        } else if externref_table_indices.contains(&table_idx) {
+            externref_table_targets.push(TableTarget {
+                export_name,
+                table_idx,
+            });
+        }
+    }
 
     Ok(ScanResult {
         imported_funcs,
         defined_funcs,
         types,
-        table_targets,
+        funcref_table_targets,
+        externref_table_targets,
         existing_export_names,
     })
 }
@@ -363,6 +416,17 @@ enum ProxyKind {
     /// `_table_set_at_` — write `src_slot`'s funcref into
     /// `dst_slot`, same-table reprojection.
     SetAt,
+    /// `_table_grow_externref_` — grow the externref table
+    /// initializing new slots with `ref.null extern`.  Null-init
+    /// only; non-null externref-init would require host-side value
+    /// marshaling of `Value::ExternRef(Some(u64))` into
+    /// `wasm_runtime_call_wasm`'s argv, which is not wired today.
+    /// Signature `(delta: i32) -> i32`.
+    GrowExternref,
+    /// `_table_set_externref_` — write `ref.null extern` into
+    /// `dst_slot`.  Same null-only limitation.
+    /// Signature `(dst_slot: i32) -> ()`.
+    SetExternref,
 }
 
 #[derive(Debug)]
@@ -388,6 +452,22 @@ fn set_sig() -> FuncSig {
     }
 }
 
+/// Single-i32-param + i32-result — externref grow (delta -> prev).
+fn grow_externref_sig() -> FuncSig {
+    FuncSig {
+        params: vec![ValType::I32],
+        results: vec![ValType::I32],
+    }
+}
+
+/// Single-i32-param — externref set (dst -> ()).
+fn set_externref_sig() -> FuncSig {
+    FuncSig {
+        params: vec![ValType::I32],
+        results: vec![],
+    }
+}
+
 fn rewrite(
     bytes: &[u8],
     scan: &ScanResult,
@@ -395,14 +475,18 @@ fn rewrite(
 ) -> Result<Vec<u8>, InjectError> {
     // Grow-family proxies (both `_grow` and `_grow_at_`) share the
     // `(i32, i32) -> i32` signature; set-family share `(i32, i32) -> ()`.
-    // Reuse existing type-section entries when compatible, else
-    // append.
+    // Externref proxies use the single-i32 signatures.  Reuse
+    // existing type-section entries when compatible, else append.
     let mut extended_types = scan.types.clone();
     let grow_type_idx = find_or_append(&mut extended_types, grow_sig());
     let set_type_idx = find_or_append(&mut extended_types, set_sig());
+    let grow_externref_type_idx = find_or_append(&mut extended_types, grow_externref_sig());
+    let set_externref_type_idx = find_or_append(&mut extended_types, set_externref_sig());
     let type_for = |kind: ProxyKind| match kind {
         ProxyKind::Grow | ProxyKind::GrowAt => grow_type_idx,
         ProxyKind::SetFuncref | ProxyKind::SetAt => set_type_idx,
+        ProxyKind::GrowExternref => grow_externref_type_idx,
+        ProxyKind::SetExternref => set_externref_type_idx,
     };
 
     let proxies: Vec<ProxyFunc> = proxies
@@ -416,108 +500,171 @@ fn rewrite(
         })
         .collect();
 
-    let mut module = Module::new();
-    let mut saw_code_section = false;
+    // Pass 2a: consume every payload into per-section state so we can
+    // emit in canonical order regardless of whether the original had
+    // every section.  Zero-function modules that grow proxies still
+    // need Function + Code sections synthesized even though the
+    // original never had those payloads.
+    let mut import_range: Option<std::ops::Range<usize>> = None;
+    let mut original_func_type_indices: Vec<u32> = Vec::new();
+    let mut table_range: Option<std::ops::Range<usize>> = None;
+    let mut memory_range: Option<std::ops::Range<usize>> = None;
+    let mut global_range: Option<std::ops::Range<usize>> = None;
+    let mut original_exports: Vec<(String, ExportKind, u32)> = Vec::new();
+    let mut start_func: Option<u32> = None;
+    let mut element_range: Option<std::ops::Range<usize>> = None;
+    let mut data_count: Option<u32> = None;
+    let mut original_code_ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut data_range: Option<std::ops::Range<usize>> = None;
+    let mut custom_sections: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut unknown_sections: Vec<(u8, Vec<u8>)> = Vec::new();
 
     for payload in Parser::new(0).parse_all(bytes) {
         match payload? {
-            Payload::Version { .. } | Payload::End(_) => {}
-            Payload::TypeSection(reader) => {
-                let mut section = TypeSection::new();
-                emit_types(&mut section, &extended_types);
-                let _ = reader;
-                module.section(&section);
-            }
-            Payload::ImportSection(reader) => {
-                let range = reader.range();
-                module.section(&RawSection {
-                    id: wasm_encoder::SectionId::Import as u8,
-                    data: &bytes[range.start..range.end],
-                });
-            }
+            Payload::Version { .. } | Payload::End(_) | Payload::TypeSection(_) => {}
+            Payload::ImportSection(reader) => import_range = Some(reader.range()),
             Payload::FunctionSection(reader) => {
-                let mut section = FunctionSection::new();
                 for f in reader {
-                    section.function(f?);
+                    original_func_type_indices.push(f?);
                 }
-                for p in &proxies {
-                    section.function(p.type_idx);
-                }
-                module.section(&section);
             }
-            Payload::TableSection(reader) => {
-                let range = reader.range();
-                module.section(&RawSection {
-                    id: wasm_encoder::SectionId::Table as u8,
-                    data: &bytes[range.start..range.end],
-                });
-            }
-            Payload::MemorySection(reader) => {
-                let range = reader.range();
-                module.section(&RawSection {
-                    id: wasm_encoder::SectionId::Memory as u8,
-                    data: &bytes[range.start..range.end],
-                });
-            }
-            Payload::GlobalSection(reader) => {
-                let range = reader.range();
-                module.section(&RawSection {
-                    id: wasm_encoder::SectionId::Global as u8,
-                    data: &bytes[range.start..range.end],
-                });
-            }
+            Payload::TableSection(reader) => table_range = Some(reader.range()),
+            Payload::MemorySection(reader) => memory_range = Some(reader.range()),
+            Payload::GlobalSection(reader) => global_range = Some(reader.range()),
             Payload::ExportSection(reader) => {
-                let mut section = ExportSection::new();
                 for exp in reader {
                     let exp = exp?;
-                    section.export(exp.name, export_kind(exp.kind), exp.index);
+                    original_exports.push((exp.name.to_string(), export_kind(exp.kind), exp.index));
                 }
-                for p in &proxies {
-                    section.export(&p.name, ExportKind::Func, p.func_idx);
-                }
-                module.section(&section);
             }
-            Payload::StartSection { func, .. } => {
-                module.section(&wasm_encoder::StartSection { function_index: func });
-            }
-            Payload::ElementSection(reader) => {
-                let range = reader.range();
-                module.section(&RawSection {
-                    id: wasm_encoder::SectionId::Element as u8,
-                    data: &bytes[range.start..range.end],
-                });
-            }
-            Payload::DataCountSection { count, .. } => {
-                module.section(&wasm_encoder::DataCountSection { count });
-            }
-            Payload::CodeSectionStart { .. } => {
-                emit_code_section(&mut module, bytes, &proxies, scan)?;
-                saw_code_section = true;
-            }
-            Payload::CodeSectionEntry(_) => {}
-            Payload::DataSection(reader) => {
-                let range = reader.range();
-                module.section(&RawSection {
-                    id: wasm_encoder::SectionId::Data as u8,
-                    data: &bytes[range.start..range.end],
-                });
-            }
+            Payload::StartSection { func, .. } => start_func = Some(func),
+            Payload::ElementSection(reader) => element_range = Some(reader.range()),
+            Payload::DataCountSection { count, .. } => data_count = Some(count),
+            Payload::CodeSectionStart { .. } => {}
+            Payload::CodeSectionEntry(entry) => original_code_ranges.push(entry.range()),
+            Payload::DataSection(reader) => data_range = Some(reader.range()),
             Payload::CustomSection(reader) => {
-                let section = wasm_encoder::CustomSection {
-                    name: reader.name().into(),
-                    data: reader.data().into(),
-                };
-                module.section(&section);
+                custom_sections.push((reader.name().to_string(), reader.data().to_vec()));
             }
             Payload::UnknownSection { id, contents, .. } => {
-                module.section(&RawSection { id, data: contents });
+                unknown_sections.push((id, contents.to_vec()));
             }
             _ => {}
         }
     }
 
-    if !saw_code_section && !proxies.is_empty() {
-        emit_code_section(&mut module, bytes, &proxies, scan)?;
+    // Pass 2b: emit in canonical WASM section order.  Sections
+    // present in the original are re-emitted from their raw range
+    // (verbatim); the four we extend are decoded + rewritten;
+    // synthesized Function + Code sections are emitted when the
+    // original had none but proxies need them.
+    let mut module = Module::new();
+
+    // Type section (always emit if we have any types, including
+    // proxy-added ones).
+    if !extended_types.is_empty() {
+        let mut section = TypeSection::new();
+        emit_types(&mut section, &extended_types);
+        module.section(&section);
+    }
+    // Import section (verbatim).
+    if let Some(range) = import_range {
+        module.section(&RawSection {
+            id: wasm_encoder::SectionId::Import as u8,
+            data: &bytes[range.start..range.end],
+        });
+    }
+    // Function section — original + proxy entries.  Emit even if the
+    // original had none, as long as we have proxies.
+    if !original_func_type_indices.is_empty() || !proxies.is_empty() {
+        let mut section = FunctionSection::new();
+        for &t in &original_func_type_indices {
+            section.function(t);
+        }
+        for p in &proxies {
+            section.function(p.type_idx);
+        }
+        module.section(&section);
+    }
+    // Table / Memory / Global (verbatim).
+    if let Some(range) = table_range {
+        module.section(&RawSection {
+            id: wasm_encoder::SectionId::Table as u8,
+            data: &bytes[range.start..range.end],
+        });
+    }
+    if let Some(range) = memory_range {
+        module.section(&RawSection {
+            id: wasm_encoder::SectionId::Memory as u8,
+            data: &bytes[range.start..range.end],
+        });
+    }
+    if let Some(range) = global_range {
+        module.section(&RawSection {
+            id: wasm_encoder::SectionId::Global as u8,
+            data: &bytes[range.start..range.end],
+        });
+    }
+    // Export section — original + proxy entries.
+    if !original_exports.is_empty() || !proxies.is_empty() {
+        let mut section = ExportSection::new();
+        for (name, kind, idx) in &original_exports {
+            section.export(name, *kind, *idx);
+        }
+        for p in &proxies {
+            section.export(&p.name, ExportKind::Func, p.func_idx);
+        }
+        module.section(&section);
+    }
+    // Start (verbatim).
+    if let Some(func) = start_func {
+        module.section(&wasm_encoder::StartSection { function_index: func });
+    }
+    // Element (verbatim).
+    if let Some(range) = element_range {
+        module.section(&RawSection {
+            id: wasm_encoder::SectionId::Element as u8,
+            data: &bytes[range.start..range.end],
+        });
+    }
+    // DataCount (verbatim, but transparent).
+    if let Some(count) = data_count {
+        module.section(&wasm_encoder::DataCountSection { count });
+    }
+    // Code section — original bodies + proxy bodies.  Emit if either
+    // list is non-empty; the Function-section emit above dictates
+    // when we need at least the proxy half.
+    if !original_code_ranges.is_empty() || !proxies.is_empty() {
+        let mut code = CodeSection::new();
+        for range in &original_code_ranges {
+            code.raw(&bytes[range.start..range.end]);
+        }
+        for p in &proxies {
+            code.function(&build_proxy_body(p));
+        }
+        module.section(&code);
+    }
+    // Data (verbatim).
+    if let Some(range) = data_range {
+        module.section(&RawSection {
+            id: wasm_encoder::SectionId::Data as u8,
+            data: &bytes[range.start..range.end],
+        });
+    }
+    // Custom sections (interspersed anywhere in the original; we
+    // group them at the tail since order among customs doesn't
+    // matter for correctness).
+    for (name, data) in &custom_sections {
+        module.section(&wasm_encoder::CustomSection {
+            name: name.as_str().into(),
+            data: data.as_slice().into(),
+        });
+    }
+    for (id, data) in &unknown_sections {
+        module.section(&RawSection {
+            id: *id,
+            data: data.as_slice(),
+        });
     }
 
     Ok(module.finish())
@@ -550,33 +697,11 @@ fn export_kind(k: ExternalKind) -> ExportKind {
     }
 }
 
-fn emit_code_section(
-    module: &mut Module,
-    bytes: &[u8],
-    proxies: &[ProxyFunc],
-    _scan: &ScanResult,
-) -> Result<(), InjectError> {
-    let mut code = CodeSection::new();
-
-    for payload in Parser::new(0).parse_all(bytes) {
-        if let Payload::CodeSectionEntry(entry) = payload? {
-            let range = entry.range();
-            code.raw(&bytes[range.start..range.end]);
-        }
-    }
-
-    for p in proxies {
-        code.function(&build_proxy_body(p));
-    }
-
-    module.section(&code);
-    Ok(())
-}
-
 fn build_proxy_body(p: &ProxyFunc) -> Function {
     match p.kind {
         ProxyKind::Grow | ProxyKind::SetFuncref => build_null_or_table_get_body(p),
         ProxyKind::GrowAt | ProxyKind::SetAt => build_same_table_get_body(p),
+        ProxyKind::GrowExternref | ProxyKind::SetExternref => build_externref_null_body(p),
     }
 }
 
@@ -662,6 +787,45 @@ fn build_same_table_get_body(p: &ProxyFunc) -> Function {
     f
 }
 
+/// Body shared by `_grow_externref_` and `_set_externref_`
+/// proxies:
+///
+/// ```wat
+/// ;; _grow_externref_:
+/// ref.null extern
+/// local.get 0        ;; delta
+/// table.grow $t
+///
+/// ;; _set_externref_:
+/// local.get 0        ;; dst_slot
+/// ref.null extern
+/// table.set $t
+/// ```
+///
+/// No non-null path — passing a specific externref value would
+/// need host-side value marshaling through `wasm_runtime_call_wasm`,
+/// which isn't wired today.
+fn build_externref_null_body(p: &ProxyFunc) -> Function {
+    let mut f = Function::new(vec![]);
+
+    match p.kind {
+        ProxyKind::GrowExternref => {
+            f.instruction(&Instruction::RefNull(wasm_encoder::HeapType::EXTERN));
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::TableGrow(p.table_idx));
+        }
+        ProxyKind::SetExternref => {
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::RefNull(wasm_encoder::HeapType::EXTERN));
+            f.instruction(&Instruction::TableSet(p.table_idx));
+        }
+        _ => unreachable!("build_externref_null_body only handles GrowExternref / SetExternref"),
+    }
+
+    f.instruction(&Instruction::End);
+    f
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -741,24 +905,44 @@ mod tests {
     }
 
     #[test]
-    fn skips_externref_tables() {
+    fn injects_externref_proxies_for_an_externref_table_export() {
         let bytes = wat_to_wasm(
             br#"(module
               (table (export "t") 1 externref))"#,
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
         wasmparser::Validator::new().validate_all(&out).expect("validate");
+        // Externref tables get the null-only proxy pair — no _grow /
+        // _set_funcref / _grow_at / _set_at (those are funcref-typed).
+        let expected = [
+            "__wasmcm_proxy__table_grow_externref__t",
+            "__wasmcm_proxy__table_set_externref__t",
+        ];
+        let unexpected = [
+            "__wasmcm_proxy__table_grow__t",
+            "__wasmcm_proxy__table_set_funcref__t",
+            "__wasmcm_proxy__table_grow_at__t",
+            "__wasmcm_proxy__table_set_at__t",
+        ];
+        let mut found: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for payload in Parser::new(0).parse_all(&out) {
             if let Payload::ExportSection(reader) = payload.unwrap() {
                 for exp in reader {
                     let exp = exp.unwrap();
-                    assert!(
-                        !exp.name.starts_with("__wasmcm_proxy__"),
-                        "unexpected proxy export for externref table: {}",
-                        exp.name
-                    );
+                    if let Some(n) = expected.iter().find(|n| **n == exp.name) {
+                        found.insert(n);
+                    }
+                    if unexpected.contains(&exp.name) {
+                        panic!("funcref proxy leaked onto externref table: {}", exp.name);
+                    }
                 }
             }
+        }
+        for name in expected {
+            assert!(
+                found.contains(name),
+                "externref proxy export {name} missing from rewritten module"
+            );
         }
     }
 }

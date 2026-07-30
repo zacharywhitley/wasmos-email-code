@@ -848,22 +848,20 @@ fn wamr_instance_export_memory_ignores_name_returns_default() {
     );
 }
 
-/// ADR-016 §6: externref-init `table_grow` / `table_set` refused
-/// cleanly on the WAMR backend.  Same "zero real workspace callers"
-/// deferral rationale as the FuncRef(Some) refusal — smoke locks the
-/// diagnostic wording so a future consumer sees an actionable message
-/// pointing back at ADR-016.
+/// ADR-016 externref-null: `table_grow` / `table_set` with a null
+/// `Value::ExternRef(None)` on an externref-typed table succeeds
+/// via the `_grow_externref_` / `_set_externref_` proxies.
+/// Non-null `Value::ExternRef(Some(_))` still refuses — see
+/// `wamr_table_set_externref_some_refused`.
 #[test]
 #[cfg(feature = "wamr")]
-fn wamr_table_set_externref_refused() {
+fn wamr_table_grow_and_set_null_externref_via_proxies() {
     use wasmcm_host_api::Value;
 
     let engine = WamrEngine::new();
     let wat = br#"
         (module
-          (func $noop)
-          (table (export "t") 1 funcref)
-          (elem (i32.const 0) $noop))
+          (table (export "t") 1 4 externref))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
     let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
@@ -871,28 +869,71 @@ fn wamr_table_set_externref_refused() {
     let tbl = engine
         .instance_export_table(instance, "t")
         .expect("instance_export_table")
-        .expect("table export present");
+        .expect("externref table export present");
 
-    // ExternRef value into a funcref table via table_set — the
-    // routing layer refuses at the "must be a FuncRef" arm.
+    assert_eq!(engine.table_size(tbl), 1);
+
+    // grow with null externref init — routes through
+    // _grow_externref_ proxy.  Pre-grow size = 1 (declared init).
+    let prev = engine
+        .table_grow(tbl, 2, Value::ExternRef(None))
+        .expect("table_grow with null externref init");
+    assert_eq!(prev, 1);
+    assert_eq!(engine.table_size(tbl), 3);
+
+    // set slot 0 to null externref — routes through
+    // _set_externref_ proxy.  Idempotent on a freshly-declared
+    // externref table (slot 0 was already null), just proves the
+    // wire reaches through.
+    engine
+        .table_set(tbl, 0, Value::ExternRef(None))
+        .expect("table_set with null externref value");
+}
+
+/// Non-null `Value::ExternRef(Some(_))` still refuses on the WAMR
+/// backend — `HostEngine::call` doesn't marshal externref values
+/// into `wasm_runtime_call_wasm`'s argv today, so the injector's
+/// externref proxies stay null-only per ADR-016 §6.  Locks the
+/// refusal wording so a future consumer sees an actionable message.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_set_externref_some_refused() {
+    use wasmcm_host_api::Value;
+
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (table (export "t") 1 externref))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("externref table export present");
+
     match engine.table_set(tbl, 0, Value::ExternRef(Some(0xdead_beef_1234_5678))) {
-        Err(Error::Invalid(msg)) => {
+        Err(Error::UnsupportedFeature(msg)) => {
             assert!(
-                msg.contains("FuncRef"),
-                "diagnostic should name FuncRef: {msg}"
+                msg.contains("non-null ExternRef") && msg.contains("marshal"),
+                "diagnostic should name the non-null externref refusal path: {msg}"
             );
         }
-        other => panic!("expected Invalid for externref-into-funcref-table: {other:?}"),
+        other => panic!(
+            "expected UnsupportedFeature for non-null externref value, got {other:?}"
+        ),
     }
-    // Same for table_grow with an externref init.
     match engine.table_grow(tbl, 1, Value::ExternRef(Some(0xdead_beef_1234_5678))) {
-        Err(Error::Invalid(msg)) => {
+        Err(Error::UnsupportedFeature(msg)) => {
             assert!(
-                msg.contains("FuncRef"),
-                "diagnostic should name FuncRef: {msg}"
+                msg.contains("non-null ExternRef"),
+                "diagnostic should name the non-null externref refusal path: {msg}"
             );
         }
-        other => panic!("expected Invalid for externref-into-funcref-table: {other:?}"),
+        other => panic!(
+            "expected UnsupportedFeature for non-null externref init, got {other:?}"
+        ),
     }
 }
 

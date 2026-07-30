@@ -1589,10 +1589,20 @@ impl HostEngine for WamrEngine {
         let set_name = format!("__wasmcm_proxy__table_set_funcref__{name}");
         let grow_at_name = format!("__wasmcm_proxy__table_grow_at__{name}");
         let set_at_name = format!("__wasmcm_proxy__table_set_at__{name}");
+        let grow_externref_name = format!("__wasmcm_proxy__table_grow_externref__{name}");
+        let set_externref_name = format!("__wasmcm_proxy__table_set_externref__{name}");
         let grow_proxy = self.instance_export_func(i, &grow_name).ok().flatten();
         let set_proxy = self.instance_export_func(i, &set_name).ok().flatten();
         let grow_at_proxy = self.instance_export_func(i, &grow_at_name).ok().flatten();
         let set_at_proxy = self.instance_export_func(i, &set_at_name).ok().flatten();
+        let grow_externref_proxy = self
+            .instance_export_func(i, &grow_externref_name)
+            .ok()
+            .flatten();
+        let set_externref_proxy = self
+            .instance_export_func(i, &set_externref_name)
+            .ok()
+            .flatten();
 
         Ok(Some(self.tables.borrow_mut().tables.insert(WamrTableRef {
             instance_ptr,
@@ -1602,6 +1612,8 @@ impl HostEngine for WamrEngine {
             set_proxy,
             grow_at_proxy,
             set_at_proxy,
+            grow_externref_proxy,
+            set_externref_proxy,
         })))
     }
 
@@ -2154,10 +2166,16 @@ impl HostEngine for WamrEngine {
         //     `instance_export_func` (no origin) → refuse: the raw-
         //     natives ABI has no channel to reproject a FuncHandle
         //     that isn't in the target table's namespace already.
-        let (grow_proxy, grow_at_proxy, target_table, export_name) = {
+        let (grow_proxy, grow_at_proxy, grow_externref_proxy, target_table, export_name) = {
             let tables = self.tables.borrow();
             let tr = tables.tables.get(t)?;
-            (tr.grow_proxy, tr.grow_at_proxy, t, tr.export_name.clone())
+            (
+                tr.grow_proxy,
+                tr.grow_at_proxy,
+                tr.grow_externref_proxy,
+                t,
+                tr.export_name.clone(),
+            )
         };
         // Decide which proxy + args based on the init value.
         enum Route {
@@ -2168,6 +2186,9 @@ impl HostEngine for WamrEngine {
             SameTableAt {
                 proxy: FuncHandle,
                 src_slot: u32,
+            },
+            ExternrefNull {
+                proxy: FuncHandle,
             },
         }
         let route = match init {
@@ -2222,20 +2243,40 @@ impl HostEngine for WamrEngine {
                     }
                 }
             }
+            Value::ExternRef(None) => {
+                let Some(proxy) = grow_externref_proxy else {
+                    return Err(unsupported(&format!(
+                        "table_grow with a null externref init needs the ADR-016 \
+                         `__wasmcm_proxy__table_grow_externref__{export_name}` proxy — \
+                         apply `inject_wamr_proxies(bytes)` before `WamrEngine::compile` \
+                         (proxy pair added for externref-typed tables post-db27a19).",
+                    )));
+                };
+                Route::ExternrefNull { proxy }
+            }
+            Value::ExternRef(Some(_)) => {
+                return Err(unsupported(
+                    "table_grow with a non-null ExternRef init is not wired on the WAMR \
+                     backend — WAMR's `HostEngine::call` argv path does not marshal \
+                     externref values into `wasm_runtime_call_wasm` today.  See \
+                     ADR-016 §6 externref-init deferral.",
+                ));
+            }
             other => {
                 return Err(Error::Invalid(format!(
-                    "table_grow init must be a FuncRef value; got {other:?}"
+                    "table_grow init must be a FuncRef or ExternRef value; got {other:?}"
                 )));
             }
         };
         let delta_arg = Value::I32(delta as i32);
-        let (proxy, args): (FuncHandle, [Value; 2]) = match route {
+        let (proxy, args): (FuncHandle, Vec<Value>) = match route {
             Route::NullOrSameTable { proxy, init_arg } => {
-                (proxy, [delta_arg, Value::I32(init_arg)])
+                (proxy, vec![delta_arg, Value::I32(init_arg)])
             }
             Route::SameTableAt { proxy, src_slot } => {
-                (proxy, [delta_arg, Value::I32(src_slot as i32)])
+                (proxy, vec![delta_arg, Value::I32(src_slot as i32)])
             }
+            Route::ExternrefNull { proxy } => (proxy, vec![delta_arg]),
         };
         let results = self.call(proxy, &args)?;
         match results.as_slice() {
@@ -2377,10 +2418,16 @@ impl HostEngine for WamrEngine {
         // ADR-016 routing — mirror of table_grow.  Same-table
         // reprojection path uses `_set_at_`; null path uses
         // `_set_funcref_` with the `-1` sentinel.
-        let (set_proxy, set_at_proxy, target_table, export_name) = {
+        let (set_proxy, set_at_proxy, set_externref_proxy, target_table, export_name) = {
             let tables = self.tables.borrow();
             let tr = tables.tables.get(t)?;
-            (tr.set_proxy, tr.set_at_proxy, t, tr.export_name.clone())
+            (
+                tr.set_proxy,
+                tr.set_at_proxy,
+                tr.set_externref_proxy,
+                t,
+                tr.export_name.clone(),
+            )
         };
         enum Route {
             NullOrSameTable {
@@ -2390,6 +2437,9 @@ impl HostEngine for WamrEngine {
             SameTableAt {
                 proxy: FuncHandle,
                 src_slot: u32,
+            },
+            ExternrefNull {
+                proxy: FuncHandle,
             },
         }
         let route = match v {
@@ -2443,20 +2493,40 @@ impl HostEngine for WamrEngine {
                     }
                 }
             }
+            Value::ExternRef(None) => {
+                let Some(proxy) = set_externref_proxy else {
+                    return Err(unsupported(&format!(
+                        "table_set with a null externref value needs the ADR-016 \
+                         `__wasmcm_proxy__table_set_externref__{export_name}` proxy — \
+                         apply `inject_wamr_proxies(bytes)` before `WamrEngine::compile` \
+                         (proxy pair added for externref-typed tables post-db27a19).",
+                    )));
+                };
+                Route::ExternrefNull { proxy }
+            }
+            Value::ExternRef(Some(_)) => {
+                return Err(unsupported(
+                    "table_set with a non-null ExternRef value is not wired on the WAMR \
+                     backend — WAMR's `HostEngine::call` argv path does not marshal \
+                     externref values into `wasm_runtime_call_wasm` today.  See \
+                     ADR-016 §6 externref-value deferral.",
+                ));
+            }
             other => {
                 return Err(Error::Invalid(format!(
-                    "table_set value must be a FuncRef; got {other:?}"
+                    "table_set value must be a FuncRef or ExternRef; got {other:?}"
                 )));
             }
         };
         let index_arg = Value::I32(index as i32);
-        let (proxy, args): (FuncHandle, [Value; 2]) = match route {
+        let (proxy, args): (FuncHandle, Vec<Value>) = match route {
             Route::NullOrSameTable { proxy, value_arg } => {
-                (proxy, [index_arg, Value::I32(value_arg)])
+                (proxy, vec![index_arg, Value::I32(value_arg)])
             }
             Route::SameTableAt { proxy, src_slot } => {
-                (proxy, [index_arg, Value::I32(src_slot as i32)])
+                (proxy, vec![index_arg, Value::I32(src_slot as i32)])
             }
+            Route::ExternrefNull { proxy } => (proxy, vec![index_arg]),
         };
         let results = self.call(proxy, &args)?;
         if !results.is_empty() {
