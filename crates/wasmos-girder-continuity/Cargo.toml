@@ -1,0 +1,60 @@
+[package]
+name = "wasmos-girder-continuity"
+version = "0.1.0"
+edition = "2021"
+description = "Continuity capability provider for Girder-hosted actor workloads. Registers `continuity.girder-mobility` in the WasmOS ProviderRegistry alongside the existing `execution.actors` and continuity providers. Ships a `MembershipPlacementPolicy` that consults `Runtime::monitor_membership` to keep destination candidates fresh — the reference bridge between our PlacementPolicy surface and Girder's live peer set. Cannot live inside `wasmos-girder-provider` because that crate is `#![no_std]` and this integration inherently depends on Girder + our runtime substrate."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Phase 4 capability model — this crate's whole reason to exist is to
+# add a Provider row for continuity.girder-mobility.
+wasmos-capability = { path = "../wasmos-capability" }
+
+# Continuity semantic model + the placement surface the wrapper
+# implements. Same cross-repo `../wasm-continuity/...` shape
+# wasmos-continuity-provider uses.
+wasm-continuity = { path = "../../../wasm-continuity/crates/wasm-continuity" }
+wasm-continuity-placement = { path = "../../../wasm-continuity/crates/wasm-continuity-placement" }
+
+# Girder runtime — the source of `NodeId`, `MembershipEvent`, and
+# `Runtime::monitor_membership`. Cross-repo path dep to the sibling
+# girder workspace.
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+
+# Tokio: `Runtime::monitor_membership` yields a `broadcast::Receiver`
+# which we consume in a background task to maintain a snapshot. Only
+# `rt` + `sync` needed here — the outer embedder brings its own
+# multi-thread runtime.
+tokio = { version = "1", features = ["rt", "sync", "macros"] }
+
+# NOTE — the parallel `wasm-continuity-girder` crate this integration
+# is *for* (the Rust adapter combining Girder's actor runtime with our
+# substrate) is still in-flight in the sibling repo (only its `wit/`
+# tree has landed; no `Cargo.toml` / `src/` yet). No type from that
+# crate crosses this API surface — we advertise its WIT contracts by
+# fully-qualified string and delegate lifecycle wiring to whoever
+# actually consumes the ProviderRegistry row — so we do not list it as
+# a Cargo dep for now. Add
+#   wasm-continuity-girder = { path = "../../../wasm-continuity/crates/wasm-continuity-girder" }
+# once that crate's manifest lands, if this crate ever needs a symbol
+# from it.
+
+[dev-dependencies]
+# Membership snapshots are maintained by a tokio-spawned background
+# task; the async unit tests need a runtime to drive them.
+tokio = { version = "1", features = ["rt", "sync", "macros", "time"] }
+# `Destination.metadata` on the placement surface is a
+# `serde_json::Value`; tests need to construct the null value directly.
+serde_json = "1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Consistent with sibling wasmos-* crates — brand nouns and by-design
+# module names are not rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
