@@ -245,6 +245,11 @@ pub struct WamrMemoryRef {
 pub struct WamrTableRef {
     /// Raw parent instance pointer — see [`WamrMemoryRef::instance_ptr`].
     pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
+    /// Export name used to re-fetch the `wasm_table_inst_t` on each
+    /// op via `wasm_runtime_get_export_table_inst`.  Retained here
+    /// because `wasm_table_inst_t` is a value struct (not a stable
+    /// pointer) — WAMR expects callers to re-fetch it as needed.
+    pub(crate) export_name: String,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.
@@ -264,6 +269,9 @@ pub struct WamrTableRef {
 pub struct WamrGlobalRef {
     /// Raw parent instance pointer — see [`WamrMemoryRef::instance_ptr`].
     pub(crate) instance_ptr: wamr_sys::wasm_module_inst_t,
+    /// Export name used to re-fetch the `wasm_global_inst_t` on each
+    /// op via `wasm_runtime_get_export_global_inst`.
+    pub(crate) export_name: String,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes global access.

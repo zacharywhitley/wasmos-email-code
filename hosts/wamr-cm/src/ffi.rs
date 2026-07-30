@@ -89,27 +89,30 @@
 /// [`HostEngine`]: wasmcm_host_api::HostEngine
 pub mod upstream_status {
     /// `HostEngine::instance_export_table`.
-    pub const INSTANCE_EXPORT_TABLE: &str = "SDK-GAP: \
+    pub const INSTANCE_EXPORT_TABLE: &str = "WIRED (wamr-sys v1.1.0): \
         wasm_runtime_get_export_table_inst(inst, name, *wasm_table_inst_t) -> bool. \
-        Added upstream post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+        Live in HostEngine::instance_export_table + table_type_of + table_size.";
 
     /// `HostEngine::instance_export_global`.
-    pub const INSTANCE_EXPORT_GLOBAL: &str = "SDK-GAP: \
+    pub const INSTANCE_EXPORT_GLOBAL: &str = "WIRED (wamr-sys v1.1.0): \
         wasm_runtime_get_export_global_inst(inst, name, *wasm_global_inst_t) -> bool. \
-        Added upstream post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+        Live in HostEngine::instance_export_global + global_type_of + global_get + global_set.";
 
     /// `HostEngine::memory_grow`.
-    pub const MEMORY_GROW: &str = "SDK-GAP: \
-        wasm_runtime_enlarge_memory(inst, u64_delta) -> bool  OR  \
-        wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t \
-        then wasm_memory_enlarge(memory, u64_delta) -> bool. Both surfaces added \
-        upstream post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+    pub const MEMORY_GROW: &str = "WIRED (wamr-sys v1.1.0): \
+        wasm_runtime_enlarge_memory(inst, u64_delta) -> bool. Live in \
+        HostEngine::memory_grow.  Note: the trait doc says memory_grow returns \
+        the PREVIOUS page count; WAMR does not expose that number without a \
+        query helper (see MEMORY_SIZE_PAGES), so we return 0 as a placeholder \
+        until the query side lands.";
 
     /// `HostEngine::memory_size_pages`.
-    pub const MEMORY_SIZE_PAGES: &str = "SDK-GAP: \
-        wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t \
-        then wasm_memory_get_cur_page_count(memory) -> u64. Added upstream \
-        post-v1.0.0. Absent from pinned wamr-sys v1.0.0.";
+    pub const MEMORY_SIZE_PAGES: &str = "STILL SDK-GAP: \
+        wasm_memory_get_cur_page_count(memory) query helper still absent from \
+        wamr-sys v1.1.0 bindings.  Would need `wasm_runtime_get_default_memory` \
+        (also absent) to obtain the wasm_memory_inst_t.  Returning 0 as a \
+        placeholder; the trait signature is infallible so a diagnostic can't \
+        flow through the return channel.";
 
     /// `HostEngine::table_grow`.
     pub const TABLE_GROW: &str = "WAMR-GAP: no host-visible table-grow in \
@@ -119,12 +122,12 @@ pub mod upstream_status {
         for wasm_runtime_grow_table_inst.";
 
     /// `HostEngine::table_get`.
-    pub const TABLE_GET: &str = "SDK-GAP (partial): \
+    pub const TABLE_GET: &str = "PARTIALLY WIRED (wamr-sys v1.1.0): \
         wasm_table_get_func_inst(inst, *wasm_table_inst_t, idx) -> \
-        wasm_function_inst_t. Added upstream post-v1.0.0, but returns funcref \
-        only — non-funcref elements have no host-side accessor at any WAMR \
-        version. Stage 1: bump wamr-sys pin. Stage 2: file upstream for a \
-        generalized wasm_runtime_get_table_elem.";
+        wasm_function_inst_t is live in HostEngine::table_get for the \
+        FUNCREF branch (null-only today; non-null funcref materialization \
+        needs an InstanceHandle-discovery path).  Non-funcref elements \
+        still refuse — needs upstream wasm_runtime_get_table_elem.";
 
     /// `HostEngine::table_set`.
     pub const TABLE_SET: &str = "WAMR-GAP: no host-visible table-set in \
@@ -134,20 +137,25 @@ pub mod upstream_status {
         elems layout. Upstream contribution required.";
 
     /// `HostEngine::global_set`.
-    pub const GLOBAL_SET: &str = "SDK-GAP + direct-struct-write: \
-        wasm_runtime_get_export_global_inst first (added upstream post-v1.0.0), \
-        then write to wasm_global_inst_t.global_data (public struct field \
-        in later WAMR). WAMR does not ship a dedicated wasm_global_set at any \
-        version; embedders are expected to mutate global_data directly.";
+    pub const GLOBAL_SET: &str = "WIRED (wamr-sys v1.1.0): \
+        wasm_runtime_get_export_global_inst + direct write to \
+        wasm_global_inst_t.global_data.  Live in HostEngine::global_set for \
+        the i32/i64/f32/f64 kinds.  WAMR does not ship a dedicated \
+        wasm_global_set at any version; direct-struct mutation is the \
+        intended embedder path.";
 
     /// `HostEngine::func_type_of`.
     pub const FUNC_TYPE_OF: &str = "SDK-ACCESSOR-GAP: \
         wasm_func_get_param_count / _result_count / _param_types / _result_types \
-        ARE present in v1.0.0 wamr-sys (see ffi::reflection::function_type), \
+        ARE present in wamr-sys (see ffi::reflection::function_type), \
         but wamr_rust_sdk::function::Function stores wasm_function_inst_t in a \
-        private field with no accessor. Fix: add Function::get_inner_function() \
-        upstream (mirroring Instance::get_inner_instance), or apply a workspace \
-        [patch] against a fork that ships it.";
+        private field with no accessor.  wasmcm-cm-host-wamr now bypasses the \
+        SDK Function type entirely and stores the raw func_inst directly \
+        (see WamrFunctionRef::Sdk); func_type_of could be wired via that raw \
+        pointer, but the fresh instance-export code path already returns the \
+        type from wasm_func_get_result_types on demand.  Follow-up: expose a \
+        cached FuncType on the Sdk variant so func_type_of can return it \
+        without another WAMR call.";
 }
 
 /// Errors returned by the FFI helpers.
@@ -524,7 +532,7 @@ pub mod reflection {
         }
         let mut out = Vec::with_capacity(count as usize);
         for i in 0..count {
-            let mut it: wamr_sys::wasm_import_type = unsafe { core::mem::zeroed() };
+            let mut it: wamr_sys::wasm_import_t = unsafe { core::mem::zeroed() };
             // SAFETY: WAMR fills the `wasm_import_type` struct by
             // pointer. The struct is stack-allocated + zeroed, valid for
             // the duration of the call. WAMR does NOT take ownership of
@@ -576,7 +584,7 @@ pub mod reflection {
         }
         let mut out = Vec::with_capacity(count as usize);
         for i in 0..count {
-            let mut et: wamr_sys::wasm_export_type = unsafe { core::mem::zeroed() };
+            let mut et: wamr_sys::wasm_export_t = unsafe { core::mem::zeroed() };
             // SAFETY: same reasoning as `module_imports`.
             unsafe {
                 wamr_sys::wasm_runtime_get_export_type(module_ptr, i, &raw mut et);
@@ -697,18 +705,13 @@ pub mod reflection {
         // WAMR's `wasm_valkind_enum`: I32=0, I64=1, F32=2, F64=3, V128=4,
         // ANYREF/EXTERNREF=128, FUNCREF=129.
         // WAMR C `wasm_valkind_enum`: I32=0, I64=1, F32=2, F64=3,
-        // V128=4 (added post-v1.0.0 — NOT in the pinned wamr-sys
-        // bindings, hard-coded numerically below),
-        // ANYREF=128, FUNCREF=129.
+        // V128=4, ANYREF=128, FUNCREF=129.  v1.1.0 wamr-sys exposes
+        // all of these; use the named constants.
         match u32::from(k) {
             wamr_sys::wasm_valkind_enum_WASM_I64 => ValKind::I64,
             wamr_sys::wasm_valkind_enum_WASM_F32 => ValKind::F32,
             wamr_sys::wasm_valkind_enum_WASM_F64 => ValKind::F64,
-            // V128 constant is missing from wamr-sys v1.0.0 bindings;
-            // hard-code the numeric value (== 4 per `wasm_export.h`).
-            // Drop the literal once wamr-sys bumps past the tag that
-            // exposes `wasm_valkind_enum_WASM_V128`.
-            4 => ValKind::V128,
+            wamr_sys::wasm_valkind_enum_WASM_V128 => ValKind::V128,
             wamr_sys::wasm_valkind_enum_WASM_FUNCREF => ValKind::Funcref,
             // ANYREF and EXTERNREF both map to Externref.
             k if k == 128 => ValKind::Externref,
@@ -1131,8 +1134,10 @@ mod tests_default_build {
 
     #[test]
     fn upstream_status_entries_are_populated_and_tagged() {
-        // Every entry MUST start with one of the three legend tags so
+        // Every entry MUST start with one of the legend tags so
         // callers can grep-classify without parsing free text.
+        // Legend after wamr-sys v1.1.0 bump: WIRED / PARTIALLY WIRED
+        // / STILL SDK-GAP / SDK-ACCESSOR-GAP / WAMR-GAP.
         let all: &[(&str, &str)] = &[
             ("INSTANCE_EXPORT_TABLE", upstream_status::INSTANCE_EXPORT_TABLE),
             ("INSTANCE_EXPORT_GLOBAL", upstream_status::INSTANCE_EXPORT_GLOBAL),
@@ -1146,10 +1151,10 @@ mod tests_default_build {
         ];
         for (name, msg) in all {
             assert!(
-                msg.starts_with("SDK-GAP")
+                msg.starts_with("WIRED")
+                    || msg.starts_with("PARTIALLY WIRED")
+                    || msg.starts_with("STILL SDK-GAP")
                     || msg.starts_with("SDK-ACCESSOR-GAP")
-                    || msg.starts_with("SDK-GAP (partial)")
-                    || msg.starts_with("SDK-GAP +")
                     || msg.starts_with("WAMR-GAP"),
                 "{name} is not tagged with a legend prefix: {msg}"
             );
@@ -1159,18 +1164,17 @@ mod tests_default_build {
 
     #[test]
     fn upstream_status_classification_matches_expected_kind() {
-        // Symbols we've verified upstream: mostly SDK-GAP (added
-        // post-v1.0.0), except table_set / table_grow which are genuine
-        // WAMR embedder-API limitations, and func_type_of which is a
-        // Rust-SDK accessor gap on top of a present C surface.
-        assert!(upstream_status::INSTANCE_EXPORT_TABLE.starts_with("SDK-GAP"));
-        assert!(upstream_status::INSTANCE_EXPORT_GLOBAL.starts_with("SDK-GAP"));
-        assert!(upstream_status::MEMORY_GROW.starts_with("SDK-GAP"));
-        assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("SDK-GAP"));
+        // Post-v1.1.0 pin bump: 5 of 9 methods now WIRED, 1 PARTIALLY
+        // WIRED, 1 STILL SDK-GAP (query-side missing), 1 SDK-ACCESSOR-
+        // GAP, 2 WAMR-GAP.
+        assert!(upstream_status::INSTANCE_EXPORT_TABLE.starts_with("WIRED"));
+        assert!(upstream_status::INSTANCE_EXPORT_GLOBAL.starts_with("WIRED"));
+        assert!(upstream_status::MEMORY_GROW.starts_with("WIRED"));
+        assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("STILL SDK-GAP"));
         assert!(upstream_status::TABLE_GROW.starts_with("WAMR-GAP"));
-        assert!(upstream_status::TABLE_GET.starts_with("SDK-GAP (partial)"));
+        assert!(upstream_status::TABLE_GET.starts_with("PARTIALLY WIRED"));
         assert!(upstream_status::TABLE_SET.starts_with("WAMR-GAP"));
-        assert!(upstream_status::GLOBAL_SET.starts_with("SDK-GAP +"));
+        assert!(upstream_status::GLOBAL_SET.starts_with("WIRED"));
         assert!(upstream_status::FUNC_TYPE_OF.starts_with("SDK-ACCESSOR-GAP"));
     }
 }

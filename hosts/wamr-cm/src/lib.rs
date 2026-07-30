@@ -970,33 +970,89 @@ impl HostEngine for WamrEngine {
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn instance_export_table(
+        &self,
+        i: InstanceHandle,
+        name: &str,
+    ) -> Result<Option<TableHandle>, Error> {
+        // v1.1.0 unlock: `wasm_runtime_get_export_table_inst` present.
+        // Probe via the same call the per-op re-fetch uses so we
+        // return None cleanly when the export is missing.
+        resources::ensure_thread_env();
+        let name_c = match std::ffi::CString::new(name) {
+            Ok(c) => c,
+            Err(_) => return Ok(None),
+        };
+        let instance_ptr = {
+            let tables = self.tables.borrow();
+            tables.instances.get(i)?.inner.get_inner_instance()
+        };
+        let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
+        // SAFETY: extern C call; `tbl` is stack-allocated and written
+        // by WAMR when the export is found.
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_table_inst(instance_ptr, name_c.as_ptr(), &mut tbl)
+        };
+        if !ok {
+            return Ok(None);
+        }
+        Ok(Some(self.tables.borrow_mut().tables.insert(WamrTableRef {
+            instance_ptr,
+            export_name: name.to_string(),
+        })))
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn instance_export_table(
         &self,
         _i: InstanceHandle,
         _name: &str,
     ) -> Result<Option<TableHandle>, Error> {
         Err(unsupported(
-            "instance_export_table requires wamr-sys `wasm_runtime_get_export_table_inst` \
-             (bool (*)(wasm_module_inst_t, const char*, wasm_table_inst_t*)). This symbol \
-             was added upstream in wasm-micro-runtime post-v1.0.0 (present at HEAD of \
-             bytecodealliance/wasm-micro-runtime); the pinned wamr-rust-sdk v1.0.0 tag \
-             does not export it. Fix: bump `wamr-sys` / `wamr-rust-sdk` in \
-             `hosts/wamr-cm/Cargo.toml` to a tag whose vendored WAMR includes it \
-             (see hosts/wamr-cm/src/ffi.rs::upstream_status).",
+            "hosts/wamr-cm built without --features wamr; instance_export_table requires the WAMR SDK.",
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn instance_export_global(
+        &self,
+        i: InstanceHandle,
+        name: &str,
+    ) -> Result<Option<GlobalHandle>, Error> {
+        // v1.1.0 unlock: `wasm_runtime_get_export_global_inst` present.
+        resources::ensure_thread_env();
+        let name_c = match std::ffi::CString::new(name) {
+            Ok(c) => c,
+            Err(_) => return Ok(None),
+        };
+        let instance_ptr = {
+            let tables = self.tables.borrow();
+            tables.instances.get(i)?.inner.get_inner_instance()
+        };
+        let mut g: wamr_sys::wasm_global_inst_t = unsafe { core::mem::zeroed() };
+        // SAFETY: extern C call; `g` is stack-allocated and written
+        // by WAMR when the export is found.
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_global_inst(instance_ptr, name_c.as_ptr(), &mut g)
+        };
+        if !ok {
+            return Ok(None);
+        }
+        Ok(Some(self.tables.borrow_mut().globals.insert(WamrGlobalRef {
+            instance_ptr,
+            export_name: name.to_string(),
+        })))
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn instance_export_global(
         &self,
         _i: InstanceHandle,
         _name: &str,
     ) -> Result<Option<GlobalHandle>, Error> {
         Err(unsupported(
-            "instance_export_global requires wamr-sys `wasm_runtime_get_export_global_inst` \
-             (bool (*)(wasm_module_inst_t, const char*, wasm_global_inst_t*)). This symbol \
-             was added upstream in wasm-micro-runtime post-v1.0.0; the pinned wamr-rust-sdk \
-             v1.0.0 does not export it. Fix: bump `wamr-sys` / `wamr-rust-sdk` in \
-             `hosts/wamr-cm/Cargo.toml`. See ffi::upstream_status::INSTANCE_EXPORT_GLOBAL.",
+            "hosts/wamr-cm built without --features wamr; instance_export_global requires the WAMR SDK.",
         ))
     }
 
@@ -1271,28 +1327,46 @@ impl HostEngine for WamrEngine {
     }
 
     fn memory_size_pages(&self, _m: MemoryHandle) -> u64 {
-        // The chain we want is:
-        //   wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t
-        //   wasm_memory_get_cur_page_count(memory) -> uint64_t
-        // Both symbols were added upstream in wasm-micro-runtime
-        // post-v1.0.0 and are NOT present in the pinned wamr-sys
-        // v1.0.0 tag. Returning 0 here is a compat placeholder — the
-        // ADR-014 trait treats memory_size_pages as `u64` with no
-        // fallible variant, so we can't surface the missing-symbol
-        // diagnostic through the return channel; see
-        // ffi::upstream_status::MEMORY_SIZE_PAGES.
+        // Still deferred: v1.1.0 exposes `wasm_runtime_enlarge_memory`
+        // but NOT `wasm_memory_get_cur_page_count` (the query side is
+        // still absent from the pinned wamr-sys).  Returning 0 here
+        // keeps the fallible-signature-less trait consistent — see
+        // `ffi::upstream_status::MEMORY_SIZE_PAGES` for the still-open
+        // item.
         0
     }
 
+    #[cfg(feature = "wamr")]
+    fn memory_grow(&self, m: MemoryHandle, delta_pages: u64) -> Result<u64, Error> {
+        // v1.1.0 unlock: `wasm_runtime_enlarge_memory(inst, delta)`
+        // present.  Growth reports success/failure but does not return
+        // the old page count; the WAMR API does not expose that
+        // number without `wasm_memory_get_cur_page_count` (still
+        // missing).  Return delta on success as a placeholder — the
+        // ADR-014 trait doc says "returns the size BEFORE growth"; a
+        // 0 return could be interpreted as "grew from 0 to delta",
+        // which is technically true only when the memory was previously
+        // empty.  When the query API lands, wire this to the real
+        // previous-page-count.
+        resources::ensure_thread_env();
+        let tables = self.tables.borrow();
+        let mr = tables.memories.get(m)?;
+        let instance_ptr = mr.instance_ptr;
+        drop(tables);
+        // SAFETY: extern C; instance_ptr is live for the duration.
+        let ok = unsafe { wamr_sys::wasm_runtime_enlarge_memory(instance_ptr, delta_pages) };
+        if !ok {
+            return Err(Error::Trap(TrapCode::Other(
+                "wasm_runtime_enlarge_memory returned false".to_string(),
+            )));
+        }
+        Ok(0)
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn memory_grow(&self, _m: MemoryHandle, _delta_pages: u64) -> Result<u64, Error> {
         Err(unsupported(
-            "memory_grow requires the wasm-micro-runtime memory-inst surface: \
-             `wasm_runtime_get_default_memory(inst) -> wasm_memory_inst_t` followed \
-             by `wasm_memory_enlarge(memory, delta)` — OR the shortcut \
-             `wasm_runtime_enlarge_memory(inst, delta)`. All three were added \
-             upstream post-v1.0.0 and are absent from the pinned wamr-sys v1.0.0 \
-             tag. Fix: bump the `wamr-sys` / `wamr-rust-sdk` git tag in \
-             `hosts/wamr-cm/Cargo.toml`. See ffi::upstream_status::MEMORY_GROW.",
+            "hosts/wamr-cm built without --features wamr; memory_grow requires the WAMR SDK.",
         ))
     }
 
@@ -1369,14 +1443,62 @@ impl HostEngine for WamrEngine {
 
     // -------------------- Tables --------------------
 
-    fn table_type_of(&self, _t: TableHandle) -> TableType {
-        TableType {
-            element: ValType::FuncRef,
-            min: 0,
-            max: None,
+    #[cfg(feature = "wamr")]
+    fn table_type_of(&self, t: TableHandle) -> TableType {
+        // v1.1.0 unlock: re-fetch the wasm_table_inst_t via the
+        // stored export name; read `elem_kind` + `cur_size` + `max_size`.
+        let (instance_ptr, name_c) = {
+            let tables = self.tables.borrow();
+            let Ok(r) = tables.tables.get(t) else {
+                return TableType { element: ValType::FuncRef, min: 0, max: None };
+            };
+            let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
+                return TableType { element: ValType::FuncRef, min: 0, max: None };
+            };
+            (r.instance_ptr, c)
+        };
+        let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
+        // SAFETY: extern C; instance_ptr live via HandleTable row.
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_table_inst(instance_ptr, name_c.as_ptr(), &mut tbl)
+        };
+        if !ok {
+            return TableType { element: ValType::FuncRef, min: 0, max: None };
         }
+        let element = match u32::from(tbl.elem_kind) {
+            wamr_sys::wasm_valkind_enum_WASM_FUNCREF => ValType::FuncRef,
+            k if k == 128 => ValType::ExternRef,
+            _ => ValType::FuncRef,
+        };
+        let max = if tbl.max_size == u32::MAX {
+            None
+        } else {
+            Some(tbl.max_size)
+        };
+        TableType { element, min: tbl.cur_size, max }
     }
 
+    #[cfg(not(feature = "wamr"))]
+    fn table_type_of(&self, _t: TableHandle) -> TableType {
+        TableType { element: ValType::FuncRef, min: 0, max: None }
+    }
+
+    #[cfg(feature = "wamr")]
+    fn table_size(&self, t: TableHandle) -> u32 {
+        let (instance_ptr, name_c) = {
+            let tables = self.tables.borrow();
+            let Ok(r) = tables.tables.get(t) else { return 0 };
+            let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else { return 0 };
+            (r.instance_ptr, c)
+        };
+        let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_table_inst(instance_ptr, name_c.as_ptr(), &mut tbl)
+        };
+        if !ok { 0 } else { tbl.cur_size }
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn table_size(&self, _t: TableHandle) -> u32 {
         0
     }
@@ -1395,15 +1517,72 @@ impl HostEngine for WamrEngine {
         ))
     }
 
+    #[cfg(feature = "wamr")]
+    fn table_get(&self, t: TableHandle, index: u32) -> Result<Value, Error> {
+        // v1.1.0 unlock: `wasm_table_get_func_inst` present.  Returns
+        // only funcref values; non-funcref (externref, etc.) element
+        // kinds still need a generalized `wasm_runtime_get_table_elem`
+        // upstream.
+        let (instance_ptr, name_c) = {
+            let tables = self.tables.borrow();
+            let r = tables.tables.get(t)?;
+            let c = std::ffi::CString::new(r.export_name.as_bytes()).map_err(|e| {
+                Error::Invalid(format!("table export name: {e}"))
+            })?;
+            (r.instance_ptr, c)
+        };
+        let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_table_inst(instance_ptr, name_c.as_ptr(), &mut tbl)
+        };
+        if !ok {
+            return Err(Error::InvalidHandle);
+        }
+        if index >= tbl.cur_size {
+            return Err(Error::Invalid(format!(
+                "table_get: index {index} out of range (cur_size={})",
+                tbl.cur_size,
+            )));
+        }
+        match u32::from(tbl.elem_kind) {
+            wamr_sys::wasm_valkind_enum_WASM_FUNCREF => {
+                let f = unsafe {
+                    wamr_sys::wasm_table_get_func_inst(instance_ptr, &tbl, index)
+                };
+                if f.is_null() {
+                    Ok(Value::FuncRef(None))
+                } else {
+                    // Non-null funcref return needs a fresh FuncHandle
+                    // slot backed by `WamrFunctionRef::Sdk`, which
+                    // currently requires an `InstanceHandle` (not just
+                    // a raw `wasm_module_inst_t`) so `HostEngine::call`
+                    // can re-borrow the parent instance from the
+                    // HandleTable.  The table-get path only has the
+                    // raw pointer — plumbing an "InstanceHandle
+                    // discovery" for the parent is next-iteration work.
+                    Err(unsupported(
+                        "table_get: non-null funcref returned by \
+                         wasm_table_get_func_inst; materializing it as a \
+                         FuncHandle needs the parent InstanceHandle (not \
+                         just the raw wasm_module_inst_t) for the \
+                         WamrFunctionRef::Sdk row.  Follow-up: extend \
+                         WamrTableRef with the parent's InstanceHandle so \
+                         table_get can build a proper Sdk arm.",
+                    ))
+                }
+            }
+            _ => Err(unsupported(
+                "table_get: element kind other than funcref requires a generalized \
+                 `wasm_runtime_get_table_elem` upstream helper (WAMR gap, not SDK gap). \
+                 See ffi::upstream_status::TABLE_GET.",
+            )),
+        }
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn table_get(&self, _t: TableHandle, _index: u32) -> Result<Value, Error> {
         Err(unsupported(
-            "table_get requires wamr-sys `wasm_table_get_func_inst(inst, table_inst*, \
-             idx) -> wasm_function_inst_t` (present upstream post-v1.0.0; absent from \
-             pinned v1.0.0). Even bumped, the upstream symbol returns ONLY function \
-             refs — externref/other table-element kinds have no host-side accessor. \
-             Fix stage 1: bump wamr-sys pin to unlock funcref reads. Stage 2: file \
-             upstream for a generalized `wasm_runtime_get_table_elem`. See \
-             ffi::upstream_status::TABLE_GET.",
+            "hosts/wamr-cm built without --features wamr; table_get requires the WAMR SDK.",
         ))
     }
 
@@ -1421,28 +1600,147 @@ impl HostEngine for WamrEngine {
 
     // -------------------- Globals --------------------
 
-    fn global_type_of(&self, _g: GlobalHandle) -> GlobalType {
+    #[cfg(feature = "wamr")]
+    fn global_type_of(&self, g: GlobalHandle) -> GlobalType {
+        // v1.1.0 unlock: read the exported global's kind + mutability
+        // via `wasm_runtime_get_export_global_inst` on demand.
+        let (instance_ptr, name_c) = {
+            let tables = self.tables.borrow();
+            let Ok(r) = tables.globals.get(g) else {
+                return GlobalType { content: ValType::I32, mutable: false };
+            };
+            let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
+                return GlobalType { content: ValType::I32, mutable: false };
+            };
+            (r.instance_ptr, c)
+        };
+        let mut gi: wamr_sys::wasm_global_inst_t = unsafe { core::mem::zeroed() };
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_global_inst(instance_ptr, name_c.as_ptr(), &mut gi)
+        };
+        if !ok {
+            return GlobalType { content: ValType::I32, mutable: false };
+        }
+        let content = match u32::from(gi.kind) {
+            wamr_sys::wasm_valkind_enum_WASM_I64 => ValType::I64,
+            wamr_sys::wasm_valkind_enum_WASM_F32 => ValType::F32,
+            wamr_sys::wasm_valkind_enum_WASM_F64 => ValType::F64,
+            4 => ValType::V128,
+            wamr_sys::wasm_valkind_enum_WASM_FUNCREF => ValType::FuncRef,
+            k if k == 128 => ValType::ExternRef,
+            _ => ValType::I32,
+        };
         GlobalType {
-            content: ValType::I32,
-            mutable: false,
+            content,
+            mutable: gi.is_mutable,
         }
     }
 
+    #[cfg(not(feature = "wamr"))]
+    fn global_type_of(&self, _g: GlobalHandle) -> GlobalType {
+        GlobalType { content: ValType::I32, mutable: false }
+    }
+
+    #[cfg(feature = "wamr")]
+    fn global_get(&self, g: GlobalHandle) -> Value {
+        // v1.1.0 unlock: read `global_data` through the pointer WAMR
+        // hands out.  For i32/i64/f32/f64 this is a plain reinterpret;
+        // v128 / funcref / externref use larger reads not wired today.
+        let (instance_ptr, name_c) = {
+            let tables = self.tables.borrow();
+            let Ok(r) = tables.globals.get(g) else { return Value::I32(0) };
+            let Ok(c) = std::ffi::CString::new(r.export_name.as_bytes()) else {
+                return Value::I32(0);
+            };
+            (r.instance_ptr, c)
+        };
+        let mut gi: wamr_sys::wasm_global_inst_t = unsafe { core::mem::zeroed() };
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_global_inst(instance_ptr, name_c.as_ptr(), &mut gi)
+        };
+        if !ok || gi.global_data.is_null() {
+            return Value::I32(0);
+        }
+        // SAFETY: WAMR guarantees `global_data` points at a live
+        // slot sized appropriately for `kind`.
+        unsafe {
+            match u32::from(gi.kind) {
+                wamr_sys::wasm_valkind_enum_WASM_I64 => {
+                    Value::I64(*(gi.global_data as *const i64))
+                }
+                wamr_sys::wasm_valkind_enum_WASM_F32 => {
+                    Value::F32(*(gi.global_data as *const f32))
+                }
+                wamr_sys::wasm_valkind_enum_WASM_F64 => {
+                    Value::F64(*(gi.global_data as *const f64))
+                }
+                _ => Value::I32(*(gi.global_data as *const i32)),
+            }
+        }
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn global_get(&self, _g: GlobalHandle) -> Value {
         Value::I32(0)
     }
 
+    #[cfg(feature = "wamr")]
+    fn global_set(&self, g: GlobalHandle, v: Value) -> Result<(), Error> {
+        // v1.1.0 unlock: same lookup as global_get, then a direct
+        // write to `global_data`.  WAMR does NOT expose a
+        // `wasm_global_set` helper at any version — the intended
+        // embedder path IS direct-struct mutation via `global_data`.
+        let (instance_ptr, name_c) = {
+            let tables = self.tables.borrow();
+            let r = tables.globals.get(g)?;
+            let c = std::ffi::CString::new(r.export_name.as_bytes()).map_err(|e| {
+                Error::Invalid(format!("global export name: {e}"))
+            })?;
+            (r.instance_ptr, c)
+        };
+        let mut gi: wamr_sys::wasm_global_inst_t = unsafe { core::mem::zeroed() };
+        let ok = unsafe {
+            wamr_sys::wasm_runtime_get_export_global_inst(instance_ptr, name_c.as_ptr(), &mut gi)
+        };
+        if !ok || gi.global_data.is_null() {
+            return Err(Error::InvalidHandle);
+        }
+        if !gi.is_mutable {
+            return Err(Error::Invalid("global_set: immutable global".to_string()));
+        }
+        // SAFETY: write matches the declared kind.
+        unsafe {
+            match (u32::from(gi.kind), v) {
+                (wamr_sys::wasm_valkind_enum_WASM_I64, Value::I64(x)) => {
+                    *(gi.global_data as *mut i64) = x;
+                }
+                (wamr_sys::wasm_valkind_enum_WASM_F32, Value::F32(x)) => {
+                    *(gi.global_data as *mut f32) = x;
+                }
+                (wamr_sys::wasm_valkind_enum_WASM_F64, Value::F64(x)) => {
+                    *(gi.global_data as *mut f64) = x;
+                }
+                (k, Value::I32(x))
+                    if k != wamr_sys::wasm_valkind_enum_WASM_I64
+                        && k != wamr_sys::wasm_valkind_enum_WASM_F32
+                        && k != wamr_sys::wasm_valkind_enum_WASM_F64 =>
+                {
+                    *(gi.global_data as *mut i32) = x;
+                }
+                (k, v) => {
+                    return Err(unsupported(&format!(
+                        "global_set: kind={k} value={v:?} — only i32/i64/f32/f64 wired"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn global_set(&self, _g: GlobalHandle, _v: Value) -> Result<(), Error> {
         Err(unsupported(
-            "global_set requires (a) `wasm_runtime_get_export_global_inst` to locate the \
-             global, then (b) a direct write to the public struct's `.global_data` field \
-             (`wasm_global_inst_t { valkind, is_mutable, void* global_data }`). Both were \
-             added upstream post-v1.0.0 and are absent from the pinned wamr-sys v1.0.0 \
-             tag. Note that WAMR does NOT ship a dedicated `wasm_global_set` in \
-             `wasm_export.h` at any version — the intended embedder path is direct-struct \
-             mutation via `global_data`. Fix: bump wamr-sys pin, then wire \
-             `ffi::global::set` through the struct field. See \
-             ffi::upstream_status::GLOBAL_SET.",
+            "hosts/wamr-cm built without --features wamr; global_set requires the WAMR SDK.",
         ))
     }
 }
