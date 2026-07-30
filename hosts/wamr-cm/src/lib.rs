@@ -45,7 +45,10 @@ use wasmcm_host_api::{
 
 pub mod dispatcher;
 pub mod ffi;
+pub mod proxy_inject;
 pub mod resources;
+
+pub use proxy_inject::{inject_wamr_proxies, InjectError};
 
 pub use dispatcher::{
     new_dispatcher_registry, ActiveDispatcher, CallbackEntry, CallbackTable, DispatcherPool,
