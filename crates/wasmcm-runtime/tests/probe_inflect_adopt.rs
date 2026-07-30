@@ -180,6 +180,28 @@ fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
                 "wall 2 regression — `validate_ref_imports` is still bounds-checking a \
                  producer-space `TypeIdx` against the nested consumer's type space:\n{msg}"
             );
+            // Wall 3: `resolve_instance_ordinal_to_nested_idx` used to
+            // refuse `Origin::Alias(_)` on instance-space ordinals with
+            // the "only Definition (via ComponentInstance::Instantiate)
+            // is wired at M7" diagnostic. The wac shim composition
+            // surfaces this whenever an outer component re-exports a
+            // nested interface via `alias export instance` — for the
+            // adopt fixture that hit at instance-space ordinal #8 /
+            // Alias(3). Post-fix the resolver follows the alias chain
+            // through the sibling's own instance-typed exports (via
+            // `resolve_instance_ordinal_to_nested_path`) and the
+            // `InstanceExportBinding` records the projection for
+            // `project_instance_export` to compose with the caller's
+            // inner name.
+            assert!(
+                !msg.contains(
+                    "only Definition (via ComponentInstance::Instantiate) is wired at M7"
+                ),
+                "wall 3 regression — `resolve_instance_ordinal_to_nested_idx` is still \
+                 refusing `Origin::Alias(_)` on instance-space ordinals; \
+                 `try_bind_instance_export` needs the path-aware resolver to bind aliased \
+                 instance-typed exports:\n{msg}"
+            );
         }
     }
 }

@@ -3250,7 +3250,17 @@ impl<E: HostEngine> Runtime<E> {
         instance_ordinal: u32,
         nested_instances: &[RuntimeInstance],
     ) -> Result<Option<(String, ExportBinding)>, RuntimeError> {
-        let nested_idx = resolve_instance_ordinal_to_nested_idx(component, instance_ordinal)?;
+        // Wall 3 (M7 alias follow-through): use the path-aware
+        // resolver so `alias export instance` chains project into the
+        // sibling's own instance-typed exports rather than tripping
+        // the direct-`Origin::Definition`-only refusal. The projection
+        // chain flows into `InstanceExportBinding` where
+        // `RuntimeInstance::project_instance_export` composes it with
+        // the caller's `<iface>.<inner>` request at call time.
+        let NestedInstancePath {
+            nested_idx,
+            projection,
+        } = resolve_instance_ordinal_to_nested_path(component, instance_ordinal)?;
         if nested_instances.get(nested_idx).is_none() {
             return Err(RuntimeError::Unsupported(alloc::format!(
                 "instance-typed export '{name}' references nested component instance \
@@ -3261,7 +3271,10 @@ impl<E: HostEngine> Runtime<E> {
         Ok(Some((
             export.name.name.to_string(),
             ExportBinding {
-                kind: ExportBindingKind::Instance(InstanceExportBinding { nested_idx }),
+                kind: ExportBindingKind::Instance(InstanceExportBinding {
+                    nested_idx,
+                    projection,
+                }),
             },
         )))
     }
@@ -11763,7 +11776,34 @@ impl RuntimeInstance {
                         // the nested has not bound (that in turn is a
                         // cleaner diagnostic than a
                         // `MissingExport(composite)` at the outer).
-                        return Some((inst_bind.nested_idx, inner.into()));
+                        //
+                        // Wall 3 (M7 alias follow-through): when the
+                        // binding carries a non-empty projection chain
+                        // (the outer instance-typed export was
+                        // introduced by `alias export instance` on a
+                        // sibling's own instance-typed exports),
+                        // prepend the chain to `inner` so the sibling's
+                        // recursive `project_instance_export` walks
+                        // through its own instance-typed exports to
+                        // the ultimate sub-instance. Joining with `.`
+                        // is safe because the sibling's projection
+                        // logic matches by prefix scan and accepts
+                        // both `.` and `#`.
+                        let composed = if inst_bind.projection.is_empty() {
+                            inner.into()
+                        } else {
+                            let mut acc = String::new();
+                            for step in &inst_bind.projection {
+                                if !acc.is_empty() {
+                                    acc.push('.');
+                                }
+                                acc.push_str(step);
+                            }
+                            acc.push('.');
+                            acc.push_str(inner);
+                            acc
+                        };
+                        return Some((inst_bind.nested_idx, composed));
                     }
                 }
             }
@@ -12289,12 +12329,28 @@ enum ExportBindingKind {
 /// the nested-instance ordinal so a future call path can project a
 /// named func out of the underlying [`RuntimeInstance`] without
 /// re-walking the outer component's export list.
+///
+/// Wall 3 (M7 alias-space follow-through): when the outer component
+/// re-exports an instance via `alias export instance`, the actual
+/// instance being projected lives *inside* one of the outer's
+/// materialised nested instances (`outer.nested_instances[nested_idx]`)
+/// under a chain of interface-typed exports. `projection` records that
+/// chain in application order (the first name is the outermost export
+/// on the sibling to project, the last is the innermost). An empty
+/// projection means the binding refers to the nested instance directly
+/// (the classic Wall 7b `Origin::Definition` shape).
 #[derive(Debug, Clone)]
 struct InstanceExportBinding {
     /// Ordinal into [`RuntimeInstance::nested_instances`] naming the
-    /// nested component instance being re-exported.
+    /// nested component instance being re-exported (or, for an aliased
+    /// chain, the sibling nested instance rooting the projection).
     #[allow(dead_code)]
     nested_idx: usize,
+    /// Chain of interface-export names to project through after
+    /// reaching `nested_instances[nested_idx]`. Empty for the direct
+    /// (non-aliased) case.
+    #[allow(dead_code)]
+    projection: Vec<String>,
 }
 
 /// The `ImportedFunc` flavour of [`ExportBindingKind`] (Wall 11).
@@ -13011,16 +13067,49 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
     }
 }
 
+/// Wall 3 (M7 alias-space follow-through): the outer component's
+/// instance-space may address a nested instance either directly (a
+/// definition slot) or via one or more `alias export instance` hops
+/// through a sibling nested instance's own instance-typed exports.
+/// [`NestedInstancePath`] carries both shapes uniformly: a
+/// [`Self::nested_idx`] into the outer's own
+/// [`RuntimeInstance::nested_instances`] plus a [`Self::projection`]
+/// chain of interface-export names to follow *inside* that sibling to
+/// reach the ultimately-projected instance.
+///
+/// An empty projection means the ordinal resolved to a direct
+/// definition slot — the classic pre-Wall-3 shape.
+#[derive(Debug, Clone)]
+struct NestedInstancePath {
+    /// Slot in the outer's [`RuntimeInstance::nested_instances`]. When
+    /// [`Self::projection`] is empty this is the ordinal of the
+    /// aliased-through target; when non-empty this is the ordinal of
+    /// the sibling that roots the projection chain.
+    nested_idx: usize,
+    /// Chain of interface-export names to follow through
+    /// instance-typed exports on `nested_instances[nested_idx]`. The
+    /// first name is projected first; each subsequent name is projected
+    /// off the previous step's resolved sub-instance. Empty for direct
+    /// (non-aliased) resolution.
+    projection: Vec<String>,
+}
+
 /// Translate a raw ordinal into `Component::instances_by_idx` to the
-/// matching position in `RuntimeInstance::nested_instances`. Both
-/// vectors preserve wire order; a component-instance-space entry with
-/// `Origin::Definition(k)` maps to `nested_instances[k]`. Any other
-/// origin (alias-introduced instance-space slots, etc.) is unsupported
-/// at M7 and surfaces with a clean diagnostic.
-fn resolve_instance_ordinal_to_nested_idx(
+/// matching position in `RuntimeInstance::nested_instances`, following
+/// `alias export instance` hops when the ordinal was introduced by an
+/// alias entry (Wall 3, M7 follow-through).
+///
+/// A component-instance-space entry with `Origin::Definition(k)` maps
+/// directly to `nested_instances[k]`. A slot with `Origin::Alias(k)`
+/// whose alias is `Alias::InstanceExport { sort: Instance, instance,
+/// name }` recursively resolves `instance` and appends `name` to the
+/// projection chain (the sibling's instance-typed export the alias
+/// picks out). Other origins — including outer-alias forms and non-
+/// `Instance` sort tags — surface as [`RuntimeError::Unsupported`].
+fn resolve_instance_ordinal_to_nested_path(
     outer: &Component,
     instance_ordinal: u32,
-) -> Result<usize, RuntimeError> {
+) -> Result<NestedInstancePath, RuntimeError> {
     let entry = outer
         .instances_by_idx
         .get(instance_ordinal as usize)
@@ -13031,12 +13120,88 @@ fn resolve_instance_ordinal_to_nested_idx(
             ))
         })?;
     match entry.origin {
-        Origin::Definition(k) => Ok(k as usize),
+        Origin::Definition(k) => Ok(NestedInstancePath {
+            nested_idx: k as usize,
+            projection: Vec::new(),
+        }),
+        Origin::Alias(alias_idx) => {
+            let alias = outer.aliases.get(alias_idx as usize).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "instance-space ordinal #{instance_ordinal} has Origin::Alias({alias_idx}) \
+                     but the alias ordinal is outside component.aliases"
+                ))
+            })?;
+            let (sort, inner_instance, name_id) = match alias {
+                Alias::InstanceExport {
+                    sort,
+                    instance,
+                    name,
+                } => (*sort, *instance, *name),
+                Alias::CoreInstanceExport { .. } => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "instance-space ordinal #{instance_ordinal} aliases through a \
+                         `core-instance` export — a component-level instance can only be \
+                         introduced by `alias export instance` on a component instance"
+                    )));
+                }
+                Alias::Outer { .. } => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "instance-space ordinal #{instance_ordinal} aliases through `alias \
+                         outer` — outer-alias projection of a component instance is not wired \
+                         at M7 (only `alias export instance` chains through sibling nested \
+                         instances are handled)"
+                    )));
+                }
+            };
+            if !matches!(sort, SortTag::Instance) {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "instance-space ordinal #{instance_ordinal}'s `alias export instance` \
+                     projects sort {sort:?} — expected Instance"
+                )));
+            }
+            let name_str = outer.strings.get(name_id).ok_or_else(|| {
+                RuntimeError::Unsupported(alloc::format!(
+                    "instance-space ordinal #{instance_ordinal} aliases a projection whose \
+                     name is missing from the string table"
+                ))
+            })?;
+            let mut inner = resolve_instance_ordinal_to_nested_path(outer, inner_instance)?;
+            inner.projection.push(name_str.into());
+            Ok(inner)
+        }
         other => Err(RuntimeError::Unsupported(alloc::format!(
             "instance-space ordinal #{instance_ordinal} has origin {other:?} — only \
-             Definition (via ComponentInstance::Instantiate) is wired at M7"
+             Definition (via ComponentInstance::Instantiate) and Alias (`alias export \
+             instance` chains through sibling nested instances) are wired at M7"
         ))),
     }
+}
+
+/// Translate a raw ordinal into `Component::instances_by_idx` to the
+/// matching position in `RuntimeInstance::nested_instances`. Both
+/// vectors preserve wire order; a component-instance-space entry with
+/// `Origin::Definition(k)` maps to `nested_instances[k]`. Alias
+/// entries that resolve to a chain (`alias export instance` picking a
+/// sub-instance out of a sibling's exports) refuse here because a
+/// bare `usize` cannot carry the projection chain — callers that need
+/// aliased-instance support go through
+/// [`resolve_instance_ordinal_to_nested_path`] directly and interpret
+/// the projection.
+fn resolve_instance_ordinal_to_nested_idx(
+    outer: &Component,
+    instance_ordinal: u32,
+) -> Result<usize, RuntimeError> {
+    let path = resolve_instance_ordinal_to_nested_path(outer, instance_ordinal)?;
+    if !path.projection.is_empty() {
+        return Err(RuntimeError::Unsupported(alloc::format!(
+            "instance-space ordinal #{instance_ordinal} resolves to an aliased sub-instance \
+             chain (projection depth {depth}) — this caller only accepts direct nested \
+             ordinals; the path-aware caller ({fn_name}) must be used instead",
+            depth = path.projection.len(),
+            fn_name = "resolve_instance_ordinal_to_nested_path",
+        )));
+    }
+    Ok(path.nested_idx)
 }
 
 fn feature_label(f: wasmcm_ir::Feature) -> &'static str {
