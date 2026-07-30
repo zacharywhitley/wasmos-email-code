@@ -1,0 +1,534 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index c649421c4..064baf5bb 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -204,6 +204,16 @@ uuid = { version = "1.18.1", default-features = false, features = [
+ ] } # Default features are disabled due to usage in no_std crates
+ validated_struct = "2.2.0"
+ vec_map = "0.8.2"
++# `web-time` provides a drop-in `Instant` (and `SystemTime`) for
++# `wasm32-unknown-unknown` where `std::time::Instant::now()` is unimplemented
++# and panics. On every other target it re-exports the `std::time` originals
++# unchanged, so it is a zero-overhead alias off the wasm-unknown critical
++# path. Introduced by patch 0018 (docs/milestone-4c-browser-run-follow-up.md)
++# to unblock the browser session-open path (ZRuntime::init, TimeoutTracker
++# construction, transmission-pipeline LOCAL_EPOCH / LazyDeadline) after
++# `commons/zenoh-runtime/src/lib.rs::RuntimeParam::build` drops
++# `.enable_time()` on wasm-unknown.
++web-time = "1.1.0"
+ webpki-roots = "1.0.4"
+ win-sys = "0.3"
+ winapi = { version = "0.3.9", features = ["iphlpapi", "memoryapi", "winerror"] }
+diff --git a/commons/zenoh-runtime/src/lib.rs b/commons/zenoh-runtime/src/lib.rs
+index a83e795dc..a9daa46e4 100644
+--- a/commons/zenoh-runtime/src/lib.rs
++++ b/commons/zenoh-runtime/src/lib.rs
+@@ -82,17 +82,45 @@ impl RuntimeParam {
+     }
+ 
+     // On wasm targets tokio only exposes the current-thread scheduler and the OS
+-    // I/O driver (net/fs) is unavailable. Fall back to a single-threaded runtime
+-    // with only the time driver enabled; `worker_threads` and
+-    // `max_blocking_threads` are meaningless in this configuration but are kept
+-    // in the shared `RuntimeParam` shape for API compatibility.
+-    #[cfg(target_family = "wasm")]
++    // I/O driver (net/fs) is unavailable. Fall back to a single-threaded runtime;
++    // `worker_threads` and `max_blocking_threads` are meaningless in this
++    // configuration but are kept in the shared `RuntimeParam` shape for API
++    // compatibility.
++    //
++    // Time-driver split:
++    // - On `wasip2`, `std::time::Instant::now()` is implemented via
++    //   `wasi:clocks/monotonic-clock`, so `.enable_time()` works and matches
++    //   the native behaviour that Zenoh relies on for `tokio::time::sleep`,
++    //   `tokio::time::timeout`, and the transport keep-alive timers.
++    // - On `wasm32-unknown-unknown` (browser) `std::time::Instant::now()`
++    //   panics with "time not implemented on this platform" — the browser
++    //   target has no monotonic-clock backend in `libstd`. Tokio's
++    //   `Driver::new` unconditionally calls `TimeSource::new(clock)` when
++    //   `.enable_time()` is set, which in turn calls
++    //   `std::time::Instant::now()` inside tokio itself.
++    //   See docs/milestone-4c-browser-run-follow-up.md (patch 0018).
++    //   The browser wasm build therefore drops `.enable_time()` here — the
++    //   downstream `tokio::time::sleep` / `tokio::time::timeout` callsites on
++    //   the browser client-mode session-open / put / subscribe path are
++    //   cfg-gated to no-op / bypass shims by the accompanying edits in the
++    //   same patch (see `io/zenoh-transport/src/unicast/manager.rs`,
++    //   `io/zenoh-transport/src/unicast/universal/link.rs`, and
++    //   `io/zenoh-transport/src/common/pipeline.rs`), and the `std::time::
++    //   Instant` uses on the same path are re-routed through the workspace's
++    //   `zenoh_wasm_time::Instant` shim (a `web-time`-shaped wrapper).
++    #[cfg(all(target_family = "wasm", target_os = "wasi"))]
+     pub fn build(&self, _zrt: ZRuntime) -> Result<Runtime> {
+         let rt = tokio::runtime::Builder::new_current_thread()
+             .enable_time()
+             .build()?;
+         Ok(rt)
+     }
++
++    #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++    pub fn build(&self, _zrt: ZRuntime) -> Result<Runtime> {
++        let rt = tokio::runtime::Builder::new_current_thread().build()?;
++        Ok(rt)
++    }
+ }
+ 
+ /// [`ZRuntime`], the access point of manipulate runtimes within zenoh.
+diff --git a/commons/zenoh-sync/Cargo.toml b/commons/zenoh-sync/Cargo.toml
+index 14686d6fe..37a6a7a9a 100644
+--- a/commons/zenoh-sync/Cargo.toml
++++ b/commons/zenoh-sync/Cargo.toml
+@@ -37,6 +37,16 @@ zenoh-buffers = { workspace = true }
+ zenoh-collections = { workspace = true, features = ["default"] }
+ zenoh-core = { workspace = true }
+ 
++# `wasm32-unknown-unknown` needs `web-time`'s `Instant` (backed by
++# `performance.now()`) because `std::time::Instant::now()` panics on that
++# target. `Waiter::wait_deadline`'s signature accepts an `Instant`, which
++# `zenoh-transport`'s pipeline builds from `web_time::Instant`; without this
++# dep the two `Instant` types diverge and the deadline argument fails
++# type-check. Patch 0018 —
++# docs/milestone-4c-browser-run-follow-up.md.
++[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dependencies]
++web-time = { workspace = true }
++
+ [dev-dependencies]
+ tokio = { workspace = true, features = [
+   "macros",
+diff --git a/commons/zenoh-sync/src/event.rs b/commons/zenoh-sync/src/event.rs
+index 3d1b10e92..5bfcadf95 100644
+--- a/commons/zenoh-sync/src/event.rs
++++ b/commons/zenoh-sync/src/event.rs
+@@ -17,8 +17,18 @@ use std::{
+         atomic::{AtomicU16, AtomicU8, Ordering},
+         Arc,
+     },
+-    time::{Duration, Instant},
++    time::Duration,
+ };
++// `Instant` selection: on native and wasip2, `std::time::Instant` is fine.
++// On `wasm32-unknown-unknown` (browser) `std::time::Instant::now()` panics,
++// so route through `web-time::Instant` — a drop-in that uses
++// `performance.now()` on the browser and re-exports `std::time::Instant`
++// verbatim elsewhere. See patch 0018 —
++// docs/milestone-4c-browser-run-follow-up.md.
++#[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++use std::time::Instant;
++#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++use web_time::Instant;
+ 
+ use event_listener::Event as EventLib;
+ // Wasm-dead: `event_listener::Listener` only supplies the sync
+diff --git a/io/zenoh-transport/Cargo.toml b/io/zenoh-transport/Cargo.toml
+index dbc253528..3f165c20b 100644
+--- a/io/zenoh-transport/Cargo.toml
++++ b/io/zenoh-transport/Cargo.toml
+@@ -107,6 +107,17 @@ tokio = { workspace = true, features = [
+   "time",
+ ] }
+ 
++# `wasm32-unknown-unknown` (browser) has no `std::time::Instant` backend. The
++# transmission pipeline (`common/pipeline.rs`) and universal-transport link
++# tasks (`unicast/universal/link.rs`) call `Instant::now()` on the hot path;
++# swap those callsites to `web-time::Instant`, which routes to
++# `js_sys::Date::now()` / `performance.now()` on browser and re-exports
++# `std::time::Instant` verbatim on every other target. Patch 0018 introduces
++# this dep for the browser M4c end-to-end demo; see
++# docs/milestone-4c-browser-run-follow-up.md.
++[target.'cfg(all(target_family = "wasm", not(target_os = "wasi")))'.dependencies]
++web-time = { workspace = true }
++
+ [dev-dependencies]
+ zenoh-protocol = { workspace = true, features = ["test"] }
+ zenoh-util = { workspace = true }
+diff --git a/io/zenoh-transport/src/common/pipeline.rs b/io/zenoh-transport/src/common/pipeline.rs
+index 1b31670fb..0dc9a9de2 100644
+--- a/io/zenoh-transport/src/common/pipeline.rs
++++ b/io/zenoh-transport/src/common/pipeline.rs
+@@ -18,8 +18,19 @@ use std::{
+         atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering},
+         Arc, Mutex, MutexGuard,
+     },
+-    time::{Duration, Instant},
++    time::Duration,
+ };
++// `Instant` selection: on every target except `wasm32-unknown-unknown` the
++// `std::time::Instant` backend is available. On the browser target it is
++// unimplemented in `libstd` and panics on every call; substitute `web-time`'s
++// `Instant`, a drop-in replacement backed by `performance.now()` /
++// `js_sys::Date::now()` on the browser and by `std::time::Instant` verbatim
++// on every other target. See `commons/zenoh-runtime/src/lib.rs` and
++// docs/milestone-4c-browser-run-follow-up.md (patch 0018).
++#[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++use std::time::Instant;
++#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++use web_time::Instant;
+ 
+ use crossbeam_utils::CachePadded;
+ use ringbuffer_spsc::{RingBuffer, RingBufferReader, RingBufferWriter};
+@@ -977,28 +988,57 @@ pub(crate) trait PipelineConsumer {
+             // spinning the current task indefinitely.
+             tokio::task::yield_now().await;
+ 
+-            // Wait for the backoff to expire or for a new message
+-            let backoff_wait = match backoff {
+-                Some(b) => {
+-                    tokio::time::timeout(
+-                        Duration::from_micros(b as u64),
+-                        self.n_out_r().wait_async(),
+-                    )
+-                    .await
+-                }
+-                None => Ok(self.n_out_r().wait_async().await),
+-            };
+-            match backoff_wait {
+-                Ok(Ok(())) => {
+-                    // We have received a notification from the channel that some bytes are available, retry to pull.
+-                }
+-                Ok(Err(_channel_error)) => {
+-                    // The channel is closed, we can't be notified anymore. Break the loop and return None.
+-                    break;
++            // Wait for the backoff to expire or for a new message.
++            //
++            // Native / wasip2: race the backoff duration against the tx
++            // notifier via `tokio::time::timeout`. Wasm-unknown: the tokio
++            // time driver is disabled here (see
++            // `commons/zenoh-runtime/src/lib.rs::RuntimeParam::build`) so
++            // `tokio::time::timeout` panics on first poll. Fall back to
++            // awaiting the notifier directly on the browser target — the
++            // backoff wheel is a throughput optimisation for large-fanout
++            // native peers and its absence just means we wake as soon as
++            // the notifier fires (which the M4c demo always does within a
++            // handful of microseconds, since the browser tx-loop is
++            // single-threaded and every put schedules exactly one wakeup).
++            // Patch 0018 — docs/milestone-4c-browser-run-follow-up.md.
++            #[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++            {
++                let backoff_wait = match backoff {
++                    Some(b) => {
++                        tokio::time::timeout(
++                            Duration::from_micros(b as u64),
++                            self.n_out_r().wait_async(),
++                        )
++                        .await
++                    }
++                    None => Ok(self.n_out_r().wait_async().await),
++                };
++                match backoff_wait {
++                    Ok(Ok(())) => {
++                        // We have received a notification from the channel that some bytes are available, retry to pull.
++                    }
++                    Ok(Err(_channel_error)) => {
++                        // The channel is closed, we can't be notified anymore. Break the loop and return None.
++                        break;
++                    }
++                    Err(_timeout) => {
++                        // The backoff timeout expired. Be aware that tokio timeout may not sleep for short duration since
++                        // it has time resolution of 1ms: https://docs.rs/tokio/latest/tokio/time/fn.sleep.html
++                    }
+                 }
+-                Err(_timeout) => {
+-                    // The backoff timeout expired. Be aware that tokio timeout may not sleep for short duration since
+-                    // it has time resolution of 1ms: https://docs.rs/tokio/latest/tokio/time/fn.sleep.html
++            }
++            #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++            {
++                let _ = backoff; // suppress dead-let on wasm (backoff wheel disabled).
++                match self.n_out_r().wait_async().await {
++                    Ok(()) => {
++                        // A notification arrived; retry pull.
++                    }
++                    Err(_channel_error) => {
++                        // Channel closed; end the pull loop.
++                        break;
++                    }
+                 }
+             }
+         }
+diff --git a/io/zenoh-transport/src/unicast/manager.rs b/io/zenoh-transport/src/unicast/manager.rs
+index 72d057a83..fa3db5d0a 100644
+--- a/io/zenoh-transport/src/unicast/manager.rs
++++ b/io/zenoh-transport/src/unicast/manager.rs
+@@ -840,15 +840,42 @@ impl TransportManager {
+             )?;
+         };
+ 
+-        // Open the link
+-        tokio::time::timeout(self.config.unicast.open_timeout, async {
++        // Open the link.
++        //
++        // Native / wasip2: wrap the open FSM in `tokio::time::timeout` so a
++        // hung peer eventually errors out.
++        //
++        // wasm-unknown (browser): the tokio time driver is disabled (see
++        // `commons/zenoh-runtime/src/lib.rs::RuntimeParam::build`) because
++        // `std::time::Instant::now()` panics on `wasm32-unknown-unknown`
++        // with "time not implemented on this platform" — tokio's
++        // `Driver::new` unconditionally calls it via `TimeSource::new`
++        // when `.enable_time()` is set, and downstream `tokio::time::*`
++        // calls all route through `tokio::time::Instant::now` which does
++        // the same. Drop the timeout wrapper on browser — the outer test
++        // harness (`wasm-bindgen-test-runner`) enforces its own per-test
++        // deadline that swallows this case, and the browser's own
++        // WebSocket close handling surfaces peer failures via
++        // `BrowserWsLink` write/read errors within the same round-trip.
++        // See docs/milestone-4c-browser-run-follow-up.md (patch 0018).
++        #[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++        {
++            tokio::time::timeout(self.config.unicast.open_timeout, async {
++                match manager.new_link(endpoint.clone()).await {
++                    Ok(link) => super::establishment::open::open_link(endpoint, link, self).await,
++                    Err(e) => Err(e),
++                }
++            })
++            .await
++            .map_err(|e| zerror!("{e}"))?
++        }
++        #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++        {
+             match manager.new_link(endpoint.clone()).await {
+                 Ok(link) => super::establishment::open::open_link(endpoint, link, self).await,
+                 Err(e) => Err(e),
+             }
+-        })
+-        .await
+-        .map_err(|e| zerror!("{e}"))?
++        }
+     }
+ 
+     pub async fn get_transport_unicast(&self, peer: &ZenohIdProto) -> Option<TransportUnicast> {
+diff --git a/io/zenoh-transport/src/unicast/universal/link.rs b/io/zenoh-transport/src/unicast/universal/link.rs
+index 1322cc502..cdabeae4b 100644
+--- a/io/zenoh-transport/src/unicast/universal/link.rs
++++ b/io/zenoh-transport/src/unicast/universal/link.rs
+@@ -18,8 +18,18 @@ use std::{
+         Arc, Mutex, OnceLock,
+     },
+     task::Poll,
+-    time::{Duration, Instant},
++    time::Duration,
+ };
++// `Instant` selection: mirrors `common/pipeline.rs`. On
++// `wasm32-unknown-unknown` `std::time::Instant::now()` panics with "time not
++// implemented on this platform"; `web-time` supplies a drop-in replacement
++// backed by `performance.now()` on the browser and re-exports
++// `std::time::Instant` verbatim on every other target. Patch 0018 —
++// docs/milestone-4c-browser-run-follow-up.md.
++#[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++use std::time::Instant;
++#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++use web_time::Instant;
+ 
+ use futures::{future::select_all, task::AtomicWaker};
+ use tokio::task::JoinHandle;
+@@ -29,7 +39,14 @@ use zenoh_protocol::{
+     core::Priority,
+     transport::{KeepAlive, TransportMessage},
+ };
+-use zenoh_result::{bail, zerror, ZResult};
++use zenoh_result::{bail, ZResult};
++// `zerror!` is only referenced by the tokio-time-driven drain-timeout on
++// native / wasip2. On `wasm32-unknown-unknown` that path is cfg-gated out
++// (see `write_loop` drain block below) and importing the macro would surface
++// as an unused-import warning under `-D warnings`. Gate the import to the
++// non-wasm-unknown target so both worlds stay clean.
++#[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++use zenoh_result::zerror;
+ use zenoh_sync::RecyclingObjectPool;
+ #[cfg(feature = "unstable")]
+ use zenoh_sync::{event, Notifier, Waiter};
+@@ -325,9 +342,16 @@ async fn write_loop(
+         result?;
+     }
+ 
+-    // Drain the transmission pipeline and write remaining bytes on the wire
++    // Drain the transmission pipeline and write remaining bytes on the wire.
++    // Native / wasip2: wrap the per-batch flush in `tokio::time::timeout` so a
++    // stuck link cannot hang shutdown. wasm-unknown: the tokio time driver is
++    // disabled (see `commons/zenoh-runtime/src/lib.rs::RuntimeParam::build`)
++    // and `tokio::time::timeout` would panic on first poll; drop the wrapper
++    // — the browser demo's teardown is bounded by the tab lifetime and by
++    // the outer `wasm-bindgen-test-runner` per-test deadline (patch 0018).
+     let mut batches = pipeline.drain();
+     for (mut b, _) in batches.drain(..) {
++        #[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
+         tokio::time::timeout(
+             keep_alive_tracker.timeout(),
+             link.send_batch(&mut b, write_priority),
+@@ -340,6 +364,9 @@ async fn write_loop(
+             )
+         })??;
+ 
++        #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++        link.send_batch(&mut b, write_priority).await?;
++
+         #[cfg(feature = "stats")]
+         {
+             stats.inc_bytes(zenoh_stats::Tx, b.len() as u64);
+@@ -455,6 +482,16 @@ struct TimeoutTrackerInner {
+     timeout: Duration,
+     waker: AtomicWaker,
+     has_timed_out: AtomicBool,
++    // `latest_reset` is read by the background reset-detection task the
++    // native / wasip2 `TimeoutTracker::new` spawns. On
++    // `wasm32-unknown-unknown` no such task is spawned (see the wasm-unknown
++    // branch below), so on that target the field is present only to keep
++    // the struct layout identical to the native shape. Suppress the
++    // resulting `dead_code` warning to preserve the `-D warnings` policy.
++    #[cfg_attr(
++        all(target_family = "wasm", not(target_os = "wasi")),
++        allow(dead_code)
++    )]
+     latest_reset: Mutex<Instant>,
+     task: OnceLock<JoinHandle<()>>,
+ }
+@@ -463,6 +500,11 @@ struct TimeoutTrackerInner {
+ struct TimeoutTracker(Arc<TimeoutTrackerInner>);
+ 
+ impl TimeoutTracker {
++    // Native / wasip2: spawn a background tokio task that fires
++    // `has_timed_out` whenever `timeout` elapses without a `reset()` call.
++    // The write loop drives keep-alive frames off of this (line 306) and the
++    // read loop drives lease-expiry bail-outs off of it (line 447).
++    #[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
+     fn new(timeout: Duration) -> TimeoutTracker {
+         let now = Instant::now();
+         let inner = Arc::new(TimeoutTrackerInner {
+@@ -493,14 +535,46 @@ impl TimeoutTracker {
+         Self(inner)
+     }
+ 
++    // Browser wasm: `.enable_time()` is off (see
++    // `commons/zenoh-runtime/src/lib.rs::RuntimeParam::build`), so
++    // `tokio::time::sleep_until` cannot be polled here — its handle is `None`
++    // and it panics on first poll. Additionally, `Instant::now()` would still
++    // work through the `web-time` shim, but sending keep-alive frames off a
++    // background timer on the browser is orthogonal to the short-lived M4c
++    // demo: the tab lifetime bounds the session tighter than any keep-alive.
++    // Fall back to a stub tracker whose `wait_if` future is always `Pending`
++    // — never fires — and whose `reset` is a no-op. See patch 0018 and
++    // docs/milestone-4c-browser-run-follow-up.md.
++    #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++    fn new(timeout: Duration) -> TimeoutTracker {
++        let inner = Arc::new(TimeoutTrackerInner {
++            timeout,
++            waker: AtomicWaker::new(),
++            has_timed_out: AtomicBool::new(false),
++            // `latest_reset` is never read on wasm (the background task that
++            // would consult it is not spawned) but the struct field is
++            // required to keep the type identical to the native shape. Use a
++            // sentinel that doesn't touch `Instant::now()`.
++            latest_reset: Mutex::new(Instant::now()),
++            task: OnceLock::new(),
++        });
++        Self(inner)
++    }
++
+     fn timeout(&self) -> Duration {
+         self.0.timeout
+     }
+ 
++    #[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
+     fn reset(&self) {
+         *self.0.latest_reset.lock().unwrap() = Instant::now();
+     }
+ 
++    // Browser wasm: no background task consumes `latest_reset`; keep this a
++    // no-op so hot-path callers don't touch `Instant::now()` unnecessarily.
++    #[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++    fn reset(&self) {}
++
+     async fn wait_if(&self, predicate: bool) {
+         poll_fn(|cx| {
+             if !predicate {
+@@ -519,6 +593,11 @@ impl TimeoutTracker {
+ 
+ impl Drop for TimeoutTracker {
+     fn drop(&mut self) {
+-        self.0.task.get().unwrap().abort();
++        // On browser wasm the background task is never spawned (see the
++        // wasm-unknown branch of `TimeoutTracker::new`). Guard the abort so
++        // this Drop stays valid on the target that skipped construction.
++        if let Some(task) = self.0.task.get() {
++            task.abort();
++        }
+     }
+ }
+diff --git a/zenoh/src/api/builders/session.rs b/zenoh/src/api/builders/session.rs
+index 55e4ff91e..134459aeb 100644
+--- a/zenoh/src/api/builders/session.rs
++++ b/zenoh/src/api/builders/session.rs
+@@ -12,7 +12,11 @@
+ //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+ //
+ 
+-use std::future::{IntoFuture, Ready};
++use std::future::IntoFuture;
++#[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
++use std::future::Ready;
++#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++use std::{future::Future, pin::Pin};
+ #[cfg(feature = "shared-memory")]
+ use std::sync::Arc;
+ 
+@@ -101,6 +105,13 @@ where
+     }
+ }
+ 
++// Native / wasip2: preserve the original `IntoFuture` implementation, which
++// resolves the outer future to `Ready(wait())` — i.e. the whole
++// `OpenBuilder → Session::new` chain runs synchronously behind
++// `ZRuntime::Application.block_in_place(...)`. This matches every
++// non-wasm-unknown caller's assumption that `.await` on the outer builder is
++// zero-cost (see `commons/zenoh-core/src/lib.rs::ResolveFuture::wait`).
++#[cfg(not(all(target_family = "wasm", not(target_os = "wasi"))))]
+ impl<TryIntoConfig> IntoFuture for OpenBuilder<TryIntoConfig>
+ where
+     TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
+@@ -114,6 +125,46 @@ where
+     }
+ }
+ 
++// Browser wasm: `.wait()` calls `ZRuntime::Application.block_in_place(fut)`,
++// which patch 0001 aliases to `Handle::block_on(fut)`. On
++// `wasm32-unknown-unknown` `Handle::block_on` can neither park the current
++// thread (no threads) nor drive a Pending future to completion (the browser
++// event loop is single-threaded and cooperative). The whole call panics on
++// the first inner `.await` with either "unreachable executed" (std condvar
++// on the no-threads shim) or "cannot recursively acquire mutex" (tokio
++// park/unpark mutex, same root cause).
++//
++// Fix: return the actual inner async future so `.await` on the outer
++// `OpenBuilder` yields to the browser microtask queue on every inner
++// suspension, letting the JS event loop drive the `BrowserWsLink` message
++// pump (patch 0018 — docs/milestone-4c-browser-run-follow-up.md).
++#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]
++impl<TryIntoConfig> IntoFuture for OpenBuilder<TryIntoConfig>
++where
++    TryIntoConfig: std::convert::TryInto<crate::config::Config> + Send + 'static,
++    <TryIntoConfig as std::convert::TryInto<crate::config::Config>>::Error: std::fmt::Debug,
++{
++    type Output = <Self as Resolvable>::To;
++    // Box the inner future — `Session::new`'s return type is an opaque
++    // `impl Resolve<...>` we can't name here.
++    type IntoFuture = Pin<Box<dyn Future<Output = Self::Output> + Send>>;
++
++    fn into_future(self) -> Self::IntoFuture {
++        Box::pin(async move {
++            let config: crate::config::Config = self
++                .config
++                .try_into()
++                .map_err(|e| zenoh_result::zerror!("Invalid Zenoh configuration {:?}", &e))?;
++            Session::new(
++                config,
++                #[cfg(feature = "shared-memory")]
++                self.shm_clients,
++            )
++            .await
++        })
++    }
++}
++
+ /// Initialize a Session with an existing Runtime.
+ /// This operation is used by the plugins to share the same Runtime as the router.
+ #[zenoh_macros::internal]

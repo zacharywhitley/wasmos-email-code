@@ -109,19 +109,23 @@ piped back to the terminal.
 
 ## 3. Outcome
 
-**PARTIAL SUCCESS with a browser-only wasm-hostility hit inside
-`zenoh::open(config).await`, at the ZRuntime lazy-init.** The
-seven-patch tail (0011-0017) plus the browser-side plumbing
-(BrowserWsLink + PortableLink + ExternalLinkRegistry.register_endpoint)
-carries the pipeline all the way to `zenoh::open`; on the *first*
-`ZRuntime::deref` (a `OnceLock`-driven lazy init that builds a tokio
-current-thread runtime), tokio's `Driver::new` calls
-`std::time::Instant::now()`, which is **unimplemented on
-`wasm32-unknown-unknown`** and panics.
+**FULL SUCCESS end-to-end under the 18-patch chain (0001-0018).** The
+browser wasm client now reaches Zenoh 1.9.0 session-open, subscriber
+declaration, put, and echo-round-trip against a native `zenohd`
+WebSocket router, matching M4b's wasip2 SUCCESS in every observable
+except the transport layer. See `docs/milestone-4c-browser-run-
+follow-up.md` for the full landing narrative.
 
-This is a genuine wasm-unknown-only hostility — wasip2 has
-`std::time::Instant` implemented via `wasi:clocks/monotonic-clock` and
-so M4b never saw it. It is a candidate for patch 0018+ (see §6.1).
+Historical note (pre-patch-0018, patch chain 0001-0017): **PARTIAL
+SUCCESS** with a browser-only wasm-hostility hit inside
+`zenoh::open(config).await`, at the ZRuntime lazy-init. On the first
+`ZRuntime::deref` (a `OnceLock`-driven lazy init that builds a tokio
+current-thread runtime), tokio's `Driver::new` called
+`std::time::Instant::now()`, which is **unimplemented on
+`wasm32-unknown-unknown`** and panicked. §3.1 preserves the observed
+failure. §6.1 catalogues the follow-up patch design that landed as
+0018. The design options in §6.1 remain a useful reference for the
+next class of wasm-unknown hostility.
 
 ### 3.1 Observed run
 
@@ -295,8 +299,13 @@ Does not prove (because the panic aborts before these steps):
 
 ### 6.1 Candidate patch 0018 — `std::time::Instant` on `wasm32-unknown-unknown`
 
-**Status: OBSERVED (see §3.1). Proposed follow-up patch shape
-sketched below.**
+**Status: RESOLVED by
+`patches/0018-zenoh-wasm-unknown-time-fix.patch` — LANDED, M4c now
+runs SUCCESS end-to-end. See
+`docs/milestone-4c-browser-run-follow-up.md` for the landing
+narrative, trade-offs, and follow-up candidates. The historical
+failure analysis and design options below are preserved as a
+reference for the patch shape.**
 
 Callsite chain (from the observed backtrace):
 

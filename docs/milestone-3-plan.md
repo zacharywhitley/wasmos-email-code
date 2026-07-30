@@ -670,6 +670,80 @@ the shape); ~200 LOC.
   `docs/milestone-4b-nested-block-on-audit.md` §4.2/5 and left to a
   proposed follow-up patch 0017.
 
+- **`patches/0018-zenoh-wasm-unknown-time-fix.patch` — LANDED.**
+  Closes the browser-only (`wasm32-unknown-unknown`) closeout of the
+  M4c end-to-end demo — the symmetric target-family partner of M4b's
+  wasip2 SUCCESS. Delivers a layered fix for the interlocking failure
+  chain that `docs/milestone-4c-browser-websocket-run.md` §6.1
+  catalogued: (a) `std::time::Instant::now()` panics on
+  `wasm32-unknown-unknown` with "time not implemented on this
+  platform" (libstd's no-backend shim), (b) tokio's `Driver::new`
+  transitively calls `Instant::now()` via `TimeSource::new(clock)`
+  whenever `.enable_time()` is set on the builder, (c) even with the
+  time driver disabled every `tokio::time::{sleep,timeout,
+  sleep_until,Instant}` callsite panics at first poll because the
+  time handle is `None`, (d) `ResolveFuture::wait` funnels through
+  `ZRuntime::Application.block_in_place` which patch 0001 aliases to
+  `Handle::block_on` — on the browser this cannot park the single
+  no-threads shim thread, so `.await` on the outer `OpenBuilder`
+  panics inside `CachedParkThread::park` with "unreachable executed"
+  (std condvar) and "cannot recursively acquire mutex" (tokio
+  park/unpark). Five source edits under
+  `#[cfg(all(target_family = "wasm", not(target_os = "wasi")))]`:
+  (1) `commons/zenoh-runtime/src/lib.rs::RuntimeParam::build` drops
+  `.enable_time()` on wasm-unknown; wasip2 keeps the time driver;
+  (2) `io/zenoh-transport/src/unicast/manager.rs::
+  open_transport_unicast` drops the outer `tokio::time::timeout`
+  wrapper (test-runner deadline / browser tab lifetime already
+  bound it); (3) `io/zenoh-transport/src/common/pipeline.rs` swaps
+  `std::time::Instant` for `web_time::Instant` (drop-in, backed by
+  `performance.now()` on the browser and re-exported from
+  `std::time` verbatim on every other target) and drops the
+  backoff-wheel `tokio::time::timeout` around the tx notifier;
+  (4) `io/zenoh-transport/src/unicast/universal/link.rs` mirrors
+  the `web-time::Instant` swap and stubs `TimeoutTracker::new /
+  reset / Drop` on browser wasm so the background keep-alive /
+  lease task (which uses `tokio::time::sleep_until`) is never
+  spawned — the M4c demo lifetime is bounded by the tab and by
+  the test-runner deadline, both tighter than any keep-alive;
+  (5) `zenoh/src/api/builders/session.rs::IntoFuture for
+  OpenBuilder` returns the real inner async future
+  (`Pin<Box<dyn Future>>`) on browser wasm instead of
+  `Ready(self.wait())`, so `.await` on `zenoh::open(config)`
+  yields to the browser microtask queue on every inner suspension.
+  Native / wasip2 paths preserve the `Ready(self.wait())`
+  behaviour byte-for-byte. Also adds `web-time = "1.1.0"` as a
+  workspace dep and wires it in as a wasm-unknown-only
+  `[target.'cfg(...)'.dependencies]` entry on `zenoh-transport`
+  and `zenoh-sync`. Nine files, 534 patch-file lines. Companion
+  script fix: `scripts/m4c-e2e.sh` now forces
+  `CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-
+  runner` and passes `--test browser_e2e` explicitly, because
+  cargo config discovery walks upward from CWD (repo root here),
+  not from the manifest directory — so the crate-local
+  `.cargo/config.toml` at `crates/zenoh-wasm-m4c-demo/.cargo/
+  config.toml` was silently missed and the lib-test's `.wasm`
+  binary was `exec`'d directly (exit 126). Verified: `cargo
+  check --target aarch64-apple-darwin` clean (native semantics
+  unchanged); `RUSTFLAGS='-D warnings' cargo check --target
+  wasm32-wasip2 -p zenoh-wasm-m4b-demo --no-default-features
+  --features link-memory` clean; `RUSTFLAGS='-D warnings' cargo
+  check --target wasm32-unknown-unknown --manifest-path
+  crates/zenoh-wasm-m4c-demo/Cargo.toml` clean; full 18-patch
+  chain (0001-0018) applies clean to pristine `1.9.0`;
+  `scripts/m4b-e2e.sh` still SUCCEEDs (no wasip2 regression).
+  **M4c live re-test now SUCCESS**: demo exits 0, prints
+  `[m4c] zenoh::open succeeded; session ready` through `[m4c]
+  echo received on demo/m4c/echo: 41 bytes, payload matches` /
+  `[m4c] demo complete: PASS`, and the router logs the full
+  Init/Open FSM (`Establishment Accept InitSyn/InitAck/OpenSyn/
+  OpenAck` and `New transport opened between <router-zid> and
+  <client-zid>` at `zenoh_transport::unicast::manager`). See
+  `docs/milestone-4c-browser-run-follow-up.md` for the full
+  bring-up narrative, trade-offs, and follow-up candidates.
+  Milestone 4c closed end-to-end — browser wasm target reaches
+  live-run parity with native (M4a) and wasip2 (M4b).
+
 - **`patches/0017-zenoh-spawn-blocking-wasm-fix.patch` — LANDED.**
   Cfg-splits the two `tokio::task::spawn_blocking(move || callback.
   <method>(link)).await?` sites reachable from the M4b wasm client

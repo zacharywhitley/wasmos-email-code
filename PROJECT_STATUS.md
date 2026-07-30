@@ -5,10 +5,12 @@ follow-ups are. Kept factual; every claim points at a doc, a patch, or
 a crate. Updated post-Milestone 4.
 
 - **Baseline**: upstream Zenoh 1.9.0 (`upstream/zenoh @ 81c6c933b`).
-- **Patch chain**: 17 patches, all landed, apply clean to pristine
+- **Patch chain**: 18 patches, all landed, apply clean to pristine
   1.9.0.
-- **Live-verified target**: `wasm32-wasip2` end-to-end against a native
-  `zenohd`.
+- **Live-verified targets**: `wasm32-wasip2` end-to-end against a
+  native `zenohd` (M4b), and `wasm32-unknown-unknown` (browser)
+  end-to-end via `wasm-bindgen-test-runner` + geckodriver + Firefox
+  against a native `zenohd` WebSocket router (M4c).
 
 ## Target support matrix
 
@@ -20,8 +22,8 @@ blocker.
 | Target | `cargo check -p zenoh` clean | Live end-to-end witness | Smallest known blocker |
 |---|---|---|---|
 | `aarch64-apple-darwin` (also x86_64-linux) | ✅ (no patches needed; default features) | ✅ M4a: outer binary opens session via `transport_external` path against `zenohd`, subscribe/put/echo (`docs/milestone-4a-native-zenohd-interop.md` §6) | — |
-| `wasm32-wasip2` | ✅ `--no-default-features --features link-memory` (patches 0001–0017) | ✅ M4b: wasip2 guest under `wasmtime` opens Zenoh session over `wasi:sockets/tcp`, subscribe/put/echo (`docs/milestone-4b-end-to-end-run.md` §3.3) | Router/peer modes untested; `spawn_blocking` still panics in feature-gated paths (`docs/milestone-4b-spawn-blocking-audit.md` §2 rows 3–4) |
-| `wasm32-unknown-unknown` | ✅ workspace-level (crates/*/); top-level `zenoh` never tried on this target | 🔴 no browser interop witness yet | Browser `Link` impl compile-clean (M4c), but no runner or interop demo built; `getrandom` `wasm_js` feature/rustflag not yet unified for zenoh-* transitive consumers (audit §5 step 1) |
+| `wasm32-wasip2` | ✅ `--no-default-features --features link-memory` (patches 0001–0018) | ✅ M4b: wasip2 guest under `wasmtime` opens Zenoh session over `wasi:sockets/tcp`, subscribe/put/echo (`docs/milestone-4b-end-to-end-run.md` §3.3) | Router/peer modes untested; `spawn_blocking` still panics in feature-gated paths (`docs/milestone-4b-spawn-blocking-audit.md` §2 rows 3–4) |
+| `wasm32-unknown-unknown` | ✅ `--no-default-features --features link-memory` (patches 0001–0018) | ✅ M4c: browser wasm guest under `wasm-bindgen-test-runner` + Firefox opens Zenoh session over `web_sys::WebSocket` against native `zenohd` `ws/…` listener, subscribe/put/echo (`docs/milestone-4c-browser-run-follow-up.md` §4) | No keep-alive / lease-timeout on browser wasm (patch 0018 trade-off — safe for demos, revisit for long-running sessions); WSS (TLS-over-WS) not yet tested; router/peer modes not applicable |
 
 Notes: wasip2 top-level `zenoh` builds with the audit's own exit
 invocation, `--features client,link-memory` (`client` is a marker
@@ -40,24 +42,25 @@ end-to-end; 🔴 = not attempted.
 
 | Capability | Native (aarch64-apple-darwin) | `wasm32-wasip2` | `wasm32-unknown-unknown` |
 |---|---|---|---|
-| `zenoh::open` (client mode) | ✅ (upstream default) | ✅ M4b live: `docs/milestone-4b-end-to-end-run.md` §3.3 | 🔴 not attempted (browser demo runner is M4c follow-up) |
-| Publish/Subscribe | ✅ (M4a exercises `put` + `subscribe.recv_async`) | ✅ M4b live: 33-byte echo through router | 🔴 not attempted |
-| Query/Reply | 🟡 upstream default; not directly exercised in the demos | 🟡 compiles; not exercised in M4b demo | 🔴 not attempted |
-| Liveliness | 🟡 upstream default; untouched | 🟡 wasm branch untested; potential wasm-hostility latent | 🔴 not attempted |
-| Admin space | 🟡 upstream default (off by default in config) | 🔴 latent hazard: `local_data` still uses `block_in_place` (`docs/milestone-4b-nested-block-on-audit.md` §2 row 10) | 🔴 not attempted |
+| `zenoh::open` (client mode) | ✅ (upstream default) | ✅ M4b live: `docs/milestone-4b-end-to-end-run.md` §3.3 | ✅ M4c live: `docs/milestone-4c-browser-run-follow-up.md` §4 |
+| Publish/Subscribe | ✅ (M4a exercises `put` + `subscribe.recv_async`) | ✅ M4b live: 33-byte echo through router | ✅ M4c live: 41-byte echo through router |
+| Query/Reply | 🟡 upstream default; not directly exercised in the demos | 🟡 compiles; not exercised in M4b demo | 🟡 compiles; not exercised in M4c demo |
+| Liveliness | 🟡 upstream default; untouched | 🟡 wasm branch untested; potential wasm-hostility latent | 🟡 wasm branch untested; potential wasm-hostility latent |
+| Admin space | 🟡 upstream default (off by default in config) | 🔴 latent hazard: `local_data` still uses `block_in_place` (`docs/milestone-4b-nested-block-on-audit.md` §2 row 10) | 🔴 same latent hazard as wasip2 |
 | Shared memory | ✅ upstream default off-by-default | 🔴 not portable — audit §3 bucket J; opt-out via feature | 🔴 not portable |
 | Multicast scouting | ✅ upstream default (behind `--no-multicast-scouting` flag in demos) | 🔴 no capability (patches 0011/0014 cfg-gate the scouting code path to native) | 🔴 no capability |
-| WebSocket link (`ws:` / `wss:`) | ✅ upstream native (`transport_ws`) | 🟡 M4b uses `wasi:sockets/tcp`; no WS impl for wasip2 yet | 🟡 M4c browser Link impl compiles; interop demo pending |
+| WebSocket link (`ws:` / `wss:`) | ✅ upstream native (`transport_ws`) | 🟡 M4b uses `wasi:sockets/tcp`; no WS impl for wasip2 yet | ✅ M4c live: `web_sys::WebSocket` via `BrowserWsLink` (`ws://` only; `wss://` untested) |
 | TCP link | ✅ upstream native | ✅ M4b live over `wasi:sockets/tcp` via `WasiTcpLink` | 🔴 no TCP in browser |
-| Session clean-close on drop | ✅ upstream native | 🟡 patch 0012 is fire-and-forget on wasm; callers must invoke `session.close().await` explicitly for a clean-close guarantee | 🔴 not applicable yet |
+| Session clean-close on drop | ✅ upstream native | 🟡 patch 0012 is fire-and-forget on wasm; callers must invoke `session.close().await` explicitly for a clean-close guarantee | 🟡 same fire-and-forget shape as wasip2 |
+| Keep-alive / lease-timeout on client links | ✅ upstream native | ✅ M4b upstream default | 🟡 patch 0018 stubs `TimeoutTracker` on browser wasm — no keep-alive frames, no lease-timeout detection; safe for short-lived demos, revisit for long-running sessions (`docs/milestone-4c-browser-run-follow-up.md` §3) |
 
 ## Patch chain status
 
-All 17 patches are **landed** and apply clean to pristine
+All 18 patches are **landed** and apply clean to pristine
 `upstream/zenoh @ 1.9.0`. Every patch preserves native semantics
 bit-for-bit — native halves are unchanged except where a cfg-split
 requires a straightforward mirror. Per-patch verification is in
-`docs/milestone-3-plan.md` §5.4/§5.5 and the M4b audits.
+`docs/milestone-3-plan.md` §5.4/§5.5 and the M4b / M4c audits.
 
 - **0001 zenoh-runtime-wasm-featureset** — tokio featureset split
   (`rt-multi-thread`/`net`/`fs` → `rt`/`sync`/`macros`/`io-util`/`time`);
@@ -113,6 +116,19 @@ requires a straightforward mirror. Per-patch verification is in
   wasm branch inlines the sync `TransportPeerEventHandler` callback.
   Delivers **M4b live end-to-end success**. See
   `docs/milestone-4b-spawn-blocking-audit.md`.
+- **0018 zenoh-wasm-unknown-time-fix** — closes the browser-only
+  (`wasm32-unknown-unknown`) closeout of M4c. Drops `.enable_time()`
+  on the wasm-unknown branch of `RuntimeParam::build`; adds `web-
+  time = "1.1.0"` as a wasm-unknown-only shim for
+  `std::time::Instant`; cfg-gates every `tokio::time::*` site on the
+  browser client-mode path (`open_transport_unicast` timeout,
+  pipeline pull backoff, per-batch drain deadline, keep-alive /
+  lease `TimeoutTracker`); cfg-splits `IntoFuture for OpenBuilder`
+  so `.await` on `zenoh::open` yields to the browser microtask
+  queue instead of `block_on`-ing the single no-threads shim
+  thread. Also fixes `scripts/m4c-e2e.sh`'s runner discovery.
+  Delivers **M4c live end-to-end success**. See
+  `docs/milestone-4c-browser-run-follow-up.md`.
 
 Nothing in the chain has been rejected, deprecated, or superseded.
 
@@ -120,11 +136,22 @@ Nothing in the chain has been rejected, deprecated, or superseded.
 
 Ordered by imminence.
 
-- **Browser (M4c) end-to-end demo runner.** `BrowserWsLink` compiles;
-  no in-tree runner or interop demo against `zenohd --listen ws/…`.
-  Recipe in `docs/milestone-4c-browser-websocket-link.md` §5;
-  subprotocol negotiation (§6 open question 3) needs verifying
-  against upstream `zenoh-link-ws` before real interop.
+- ~~**Browser (M4c) end-to-end demo runner.**~~ **Done** — patch
+  0018 closed M4c end-to-end. `scripts/m4c-e2e.sh` runs the demo
+  under `wasm-bindgen-test-runner` + geckodriver + Firefox against
+  a native `zenohd ws/…` router and verifies subscribe/put/echo.
+  See `docs/milestone-4c-browser-run-follow-up.md`. Remaining
+  browser-target concerns tracked below as follow-ups:
+  - **Restore keep-alive / lease-tracker on browser wasm.** Patch
+    0018 stubs `TimeoutTracker` (never fires) so browser sessions
+    don't send keep-alives or detect expired leases. Fine for
+    demos; long-running production sessions want proper timers via
+    e.g. `gloo_timers` + `web_time::Instant`.
+  - **WSS (TLS-over-WS) from browser wasm.** Demo speaks `ws://`
+    loopback only.
+  - **Cross-origin browser page with strict CSP.**
+    `wasm-bindgen-test-runner` serves same-origin; production
+    embeds will hit `connect-src` restrictions.
 - **Cargo [#14645](https://github.com/rust-lang/cargo/issues/14645)
   upstream fix.** Blocks folding `zenoh-native-link-adapter`,
   `zenoh-wasm-link-external`, `zenoh-wasm-m4a-demo`,

@@ -105,9 +105,20 @@ if ! grep -q "Zenoh can be reached at" "$ZENOHD_LOG"; then
 fi
 
 echo "[m4c-e2e] running browser demo under wasm-bindgen-test-runner..."
+# NOTE: cargo config discovery walks upward from CWD, not from the manifest
+# directory, so `cargo test --manifest-path crates/…/Cargo.toml` invoked
+# from the repo root does NOT pick up `crates/zenoh-wasm-m4c-demo/.cargo/
+# config.toml` and misses the `runner = "wasm-bindgen-test-runner"` line
+# there. Result: cargo tries to `exec` the `.wasm` unit-test binary directly,
+# which returns exit 126 ("cannot execute binary file") before the
+# `#[wasm_bindgen_test]` in `tests/browser_e2e.rs` even runs.
+# Force the runner via the env var (which cargo honours regardless of config
+# discovery). See docs/milestone-4c-browser-run-follow-up.md (patch 0018).
 set +e
-cargo test --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
-  --target wasm32-unknown-unknown --release -- --nocapture \
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
+  cargo test --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
+  --target wasm32-unknown-unknown --release --test browser_e2e \
+  -- --nocapture \
   > "$DEMO_LOG" 2>&1
 DEMO_RC=$?
 set -e
