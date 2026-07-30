@@ -1,0 +1,542 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7b5d8ed54..c649421c4 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -33,6 +33,7 @@ members = [
+   "examples",
+   "io/zenoh-link",
+   "io/zenoh-link-commons",
++  "io/zenoh-links/zenoh-link-external/",
+   "io/zenoh-links/zenoh-link-quic/",
+   "io/zenoh-links/zenoh-link-quic_datagram/",
+   "io/zenoh-links/zenoh-link-serial",
+@@ -225,6 +226,7 @@ zenoh-ext = { version = "=1.9.0", path = "zenoh-ext", default-features = false }
+ zenoh-keyexpr = { version = "=1.9.0", path = "commons/zenoh-keyexpr", default-features = false }
+ zenoh-link = { version = "=1.9.0", path = "io/zenoh-link" }
+ zenoh-link-commons = { version = "=1.9.0", path = "io/zenoh-link-commons" }
++zenoh-link-external = { version = "=1.9.0", path = "io/zenoh-links/zenoh-link-external" }
+ zenoh-link-quic = { version = "=1.9.0", path = "io/zenoh-links/zenoh-link-quic" }
+ zenoh-link-quic_datagram = { version = "=1.9.0", path = "io/zenoh-links/zenoh-link-quic_datagram" }
+ zenoh-link-serial = { version = "=1.9.0", path = "io/zenoh-links/zenoh-link-serial" }
+diff --git a/io/zenoh-link/Cargo.toml b/io/zenoh-link/Cargo.toml
+index 51d5dc1da..4fa295474 100644
+--- a/io/zenoh-link/Cargo.toml
++++ b/io/zenoh-link/Cargo.toml
+@@ -25,6 +25,7 @@ version = { workspace = true }
+ # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+ 
+ [features]
++transport_external = ["zenoh-link-external"]
+ transport_quic = ["zenoh-link-quic"]
+ transport_quic_datagram = ["zenoh-link-quic_datagram"]
+ transport_serial = ["zenoh-link-serial"]
+@@ -42,6 +43,7 @@ transport_ws = ["zenoh-link-ws"]
+ [dependencies]
+ zenoh-config = { workspace = true }
+ zenoh-link-commons = { workspace = true }
++zenoh-link-external = { workspace = true, optional = true }
+ zenoh-link-quic = { workspace = true, optional = true }
+ zenoh-link-quic_datagram = { workspace = true, optional = true }
+ zenoh-link-serial = { workspace = true, optional = true }
+diff --git a/io/zenoh-link/src/lib.rs b/io/zenoh-link/src/lib.rs
+index d1273e9a2..c03a7a3f7 100644
+--- a/io/zenoh-link/src/lib.rs
++++ b/io/zenoh-link/src/lib.rs
+@@ -21,6 +21,12 @@ use std::collections::HashMap;
+ 
+ use zenoh_config::Config;
+ pub use zenoh_link_commons::*;
++#[cfg(feature = "transport_external")]
++pub use zenoh_link_external as external;
++#[cfg(feature = "transport_external")]
++use zenoh_link_external::{
++    ExternalLocatorInspector, LinkManagerUnicastExternal, EXTERNAL_LOCATOR_PREFIX,
++};
+ #[cfg(feature = "transport_quic")]
+ pub use zenoh_link_quic as quic;
+ #[cfg(feature = "transport_quic")]
+@@ -83,6 +89,8 @@ use zenoh_result::{bail, ZResult};
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+ pub enum LinkKind {
++    #[cfg(feature = "transport_external")]
++    External,
+     Quic,
+     QuicDatagram,
+     Serial,
+@@ -126,6 +134,8 @@ impl LinkKind {
+                 UNIXPIPE_LOCATOR_PREFIX => supported_links.push(LinkKind::Unixpipe),
+                 #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+                 VSOCK_LOCATOR_PREFIX => supported_links.push(LinkKind::Vscock),
++                #[cfg(feature = "transport_external")]
++                EXTERNAL_LOCATOR_PREFIX => supported_links.push(LinkKind::External),
+                 _ => {}
+             }
+         }
+@@ -180,6 +190,8 @@ impl TryFrom<&Locator> for LinkKind {
+             UNIXPIPE_LOCATOR_PREFIX => Ok(LinkKind::Unixpipe),
+             #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+             VSOCK_LOCATOR_PREFIX => Ok(LinkKind::Vscock),
++            #[cfg(feature = "transport_external")]
++            EXTERNAL_LOCATOR_PREFIX => Ok(LinkKind::External),
+             _ => bail!(
+                 "Unicast not supported for {} protocol",
+                 locator.protocol().as_str()
+@@ -217,6 +229,8 @@ pub const ALL_SUPPORTED_LINKS: &[LinkKind] = &[
+     LinkKind::Unixpipe,
+     #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+     LinkKind::Vscock,
++    #[cfg(feature = "transport_external")]
++    LinkKind::External,
+ ];
+ 
+ #[derive(Default, Clone)]
+@@ -241,6 +255,8 @@ pub struct LocatorInspector {
+     unixpipe_inspector: UnixPipeLocatorInspector,
+     #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+     vsock_inspector: VsockLocatorInspector,
++    #[cfg(feature = "transport_external")]
++    external_inspector: ExternalLocatorInspector,
+ }
+ impl LocatorInspector {
+     pub fn is_reliable(&self, locator: &Locator) -> ZResult<bool> {
+@@ -267,6 +283,8 @@ impl LocatorInspector {
+             LinkKind::Unixpipe => self.unixpipe_inspector.is_reliable(locator),
+             #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+             LinkKind::Vscock => self.vsock_inspector.is_reliable(locator),
++            #[cfg(feature = "transport_external")]
++            LinkKind::External => self.external_inspector.is_reliable(locator),
+             #[allow(unreachable_patterns)]
+             _ => unreachable!(),
+         }
+@@ -296,6 +314,8 @@ impl LocatorInspector {
+             LinkKind::Unixpipe => self.unixpipe_inspector.is_multicast(locator).await,
+             #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+             LinkKind::Vscock => self.vsock_inspector.is_multicast(locator).await,
++            #[cfg(feature = "transport_external")]
++            LinkKind::External => self.external_inspector.is_multicast(locator).await,
+             #[allow(unreachable_patterns)]
+             _ => unreachable!(),
+         }
+@@ -402,6 +422,10 @@ impl LinkManagerBuilderUnicast {
+             LinkKind::Unixpipe => Ok(std::sync::Arc::new(LinkManagerUnicastPipe::new(_manager))),
+             #[cfg(all(feature = "transport_vsock", target_os = "linux"))]
+             LinkKind::Vscock => Ok(std::sync::Arc::new(LinkManagerUnicastVsock::new(_manager))),
++            #[cfg(feature = "transport_external")]
++            LinkKind::External => Ok(std::sync::Arc::new(LinkManagerUnicastExternal::new(
++                _manager,
++            ))),
+             #[allow(unreachable_patterns)]
+             _ => unreachable!(),
+         }
+diff --git a/io/zenoh-links/zenoh-link-external/Cargo.toml b/io/zenoh-links/zenoh-link-external/Cargo.toml
+new file mode 100644
+index 000000000..354d4cd61
+--- /dev/null
++++ b/io/zenoh-links/zenoh-link-external/Cargo.toml
+@@ -0,0 +1,35 @@
++#
++# Copyright (c) 2023 ZettaScale Technology
++#
++# This program and the accompanying materials are made available under the
++# terms of the Eclipse Public License 2.0 which is available at
++# http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++# which is available at https://www.apache.org/licenses/LICENSE-2.0.
++#
++# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++#
++# Contributors:
++#   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++#
++[package]
++authors = { workspace = true }
++categories = { workspace = true }
++description = "Internal crate for zenoh."
++edition = { workspace = true }
++homepage = { workspace = true }
++license = { workspace = true }
++name = "zenoh-link-external"
++repository = { workspace = true }
++rust-version = { workspace = true }
++version = { workspace = true }
++# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
++
++[dependencies]
++async-trait = { workspace = true }
++flume = { workspace = true }
++tracing = { workspace = true }
++zenoh-core = { workspace = true }
++zenoh-link-commons = { workspace = true }
++zenoh-protocol = { workspace = true }
++zenoh-result = { workspace = true }
++zenoh-runtime = { workspace = true }
+diff --git a/io/zenoh-links/zenoh-link-external/src/lib.rs b/io/zenoh-links/zenoh-link-external/src/lib.rs
+new file mode 100644
+index 000000000..41754b4b4
+--- /dev/null
++++ b/io/zenoh-links/zenoh-link-external/src/lib.rs
+@@ -0,0 +1,326 @@
++//
++// Copyright (c) 2023 ZettaScale Technology
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++// which is available at https://www.apache.org/licenses/LICENSE-2.0.
++//
++// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++//
++// Contributors:
++//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++//
++
++//! # ⚠️ WARNING ⚠️
++//!
++//! This crate is intended for Zenoh's internal use.
++//!
++//! [Click here for Zenoh's documentation](https://docs.rs/zenoh/latest/zenoh)
++//!
++//! # `zenoh-link-external`
++//!
++//! Injection point for caller-supplied [`LinkUnicastTrait`] implementations.
++//! The scheme is `ext/…`; each locator string doubles as a registry key.
++//!
++//! This crate exists so that consumers who own an `Arc<dyn LinkUnicastTrait>`
++//! from outside the upstream link-manager tree — e.g. an adapter that wraps
++//! a portable `zenoh_wasm_link::Link` (browser WebSocket, WASI-sockets TCP,
++//! or an in-process memory pair) — can plumb their link through the
++//! session-open call graph without changes to `Session`, `TransportManager`,
++//! or `open_link`. Everything above the [`LinkManagerUnicastTrait`] boundary
++//! is opaque to the transport type.
++//!
++//! # Usage pattern
++//!
++//! Before calling `zenoh::open(config)`, the caller registers a link under
++//! the endpoint URI they will place in `config.connect.endpoints`:
++//!
++//! ```ignore
++//! use std::sync::Arc;
++//! use zenoh_link_commons::LinkUnicastTrait;
++//! use zenoh_link_external::ExternalLinkRegistry;
++//!
++//! # fn plumb(link: Arc<dyn LinkUnicastTrait>) {
++//! ExternalLinkRegistry::shared().register("ext/pair-42", link);
++//! # }
++//! ```
++//!
++//! On session open, [`LinkManagerUnicastExternal::new_link`] takes the
++//! registered link (removing it from the registry) and hands it to the
++//! transport manager as a [`LinkUnicast(NewLink::Single(...))`].
++//!
++//! # Semantics
++//!
++//! * A registered link is consumed on first lookup: opening the same
++//!   endpoint twice with only one registration is an error, since the
++//!   registry hands ownership to the transport. Callers wanting reconnect
++//!   semantics must re-register on each attempt (or supply a link that
++//!   itself reconnects transparently).
++//! * The registry is a `Mutex<HashMap<…>>` — synchronous, because
++//!   registration is a one-shot operation before `open`, never contended
++//!   on the hot path.
++//! * The shared/default registry is process-wide via a [`OnceLock`]. This
++//!   fits the single-session-per-guest wasm shape. Callers wanting
++//!   isolation (multi-session native tests, e.g.) construct their own via
++//!   [`ExternalLinkRegistry::new`] and thread it through a per-instance
++//!   [`LinkManagerUnicastExternal`] rather than the shared singleton.
++//! * `ExternalLinkRegistry` is a shallow `Arc` wrapper, so `Clone`
++//!   duplicates the handle — all clones observe the same map.
++//! * External links do not participate in listening. `new_listener`,
++//!   `del_listener`, `get_listeners`, `get_locators` all report empty /
++//!   error paths.
++//!
++//! [`LinkUnicastTrait`]: zenoh_link_commons::LinkUnicastTrait
++//! [`LinkManagerUnicastTrait`]: zenoh_link_commons::LinkManagerUnicastTrait
++//! [`LinkUnicast(NewLink::Single(...))`]: zenoh_link_commons::LinkUnicast
++//! [`OnceLock`]: std::sync::OnceLock
++
++#![deny(missing_docs)]
++
++use std::{
++    collections::HashMap,
++    sync::{Arc, Mutex, OnceLock},
++};
++
++use async_trait::async_trait;
++use zenoh_link_commons::{
++    ConstructibleLinkManagerUnicast, LinkManagerUnicastTrait, LinkUnicast, LinkUnicastTrait,
++    LocatorInspector, NewLinkChannelSender,
++};
++use zenoh_protocol::core::{EndPoint, Locator};
++use zenoh_result::{bail, ZResult};
++
++/// Locator scheme owned by this crate. Endpoint URIs like `ext/pair-42`
++/// route through [`LinkManagerUnicastExternal`] and are looked up verbatim
++/// (including the leading `ext/`) in the [`ExternalLinkRegistry`].
++pub const EXTERNAL_LOCATOR_PREFIX: &str = "ext";
++
++// ---------------------------------------------------------------------------
++// LocatorInspector
++// ---------------------------------------------------------------------------
++
++/// Inspector for `ext/…` locators. Reports [`is_reliable`] = `true` and
++/// [`is_multicast`] = `false` as the external-scheme default.
++///
++/// **The reported reliability is *not* the reliability of the underlying
++/// link** — the actual reliability is a property of whatever
++/// [`LinkUnicastTrait`] the caller registered, and is observable via
++/// [`LinkUnicastTrait::is_reliable`] on the registered link itself. The
++/// inspector's contract is a locator-shape decision, and Zenoh's session-
++/// open call graph currently only permits one answer per scheme; we pick
++/// `reliable` because that is the shape of every planned first-round
++/// consumer (in-process memory pair, WASI-sockets TCP, WebSocket).
++///
++/// A future non-reliable external transport can either mint a distinct
++/// scheme or (preferably) motivate splitting this into a paired
++/// reliable/best-effort inspector as `quic` and `quic_datagram` do.
++///
++/// [`is_reliable`]: LocatorInspector::is_reliable
++/// [`is_multicast`]: LocatorInspector::is_multicast
++/// [`LinkUnicastTrait`]: zenoh_link_commons::LinkUnicastTrait
++#[derive(Default, Clone, Copy)]
++pub struct ExternalLocatorInspector;
++
++#[async_trait]
++impl LocatorInspector for ExternalLocatorInspector {
++    fn protocol(&self) -> &str {
++        EXTERNAL_LOCATOR_PREFIX
++    }
++
++    async fn is_multicast(&self, _locator: &Locator) -> ZResult<bool> {
++        Ok(false)
++    }
++
++    fn is_reliable(&self, _locator: &Locator) -> ZResult<bool> {
++        Ok(true)
++    }
++}
++
++// ---------------------------------------------------------------------------
++// ExternalLinkRegistry
++// ---------------------------------------------------------------------------
++
++/// Process- or session-scoped store of pre-constructed
++/// [`LinkUnicastTrait`] handles keyed by endpoint URI (`ext/…`).
++///
++/// Cloning is shallow: every clone observes the same underlying map. Two
++/// scopes are supported:
++///
++/// * [`ExternalLinkRegistry::shared`] returns a handle to the process-wide
++///   singleton, initialized lazily on first call. This is the shape
++///   [`LinkManagerUnicastExternal`] uses by default. Single-session guests
++///   (browser/wasm) will typically use only this.
++/// * [`ExternalLinkRegistry::new`] returns a fresh, isolated registry.
++///   Callers running multiple sessions in one process — e.g. native
++///   integration tests — construct one of these and thread it through the
++///   corresponding [`LinkManagerUnicastExternal::with_registry`]. The two
++///   sessions then observe disjoint namespaces.
++///
++/// Registration is a one-shot synchronous operation performed before
++/// `zenoh::open` — never on the hot path — hence a plain [`Mutex`] rather
++/// than an async lock.
++///
++/// [`LinkUnicastTrait`]: zenoh_link_commons::LinkUnicastTrait
++/// [`Mutex`]: std::sync::Mutex
++#[derive(Clone, Default)]
++pub struct ExternalLinkRegistry {
++    inner: Arc<Mutex<HashMap<String, Arc<dyn LinkUnicastTrait>>>>,
++}
++
++// Process-wide singleton for `ExternalLinkRegistry::shared`. Initialised on
++// first call; every subsequent call returns a clone of the same handle so
++// all callers observe the same map.
++static SHARED_REGISTRY: OnceLock<ExternalLinkRegistry> = OnceLock::new();
++
++impl ExternalLinkRegistry {
++    /// Construct a fresh, isolated registry. Two independent registries
++    /// share nothing.
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// Handle to the process-wide singleton, lazily initialised on first
++    /// call. Clones observe the same underlying map.
++    pub fn shared() -> Self {
++        SHARED_REGISTRY
++            .get_or_init(ExternalLinkRegistry::new)
++            .clone()
++    }
++
++    /// Insert a pre-constructed link at the given endpoint. Overwrites any
++    /// existing entry for the same key; if a caller wants replace-with-
++    /// warning semantics they should check first.
++    ///
++    /// A registered link is *consumed* by the first matching
++    /// [`LinkManagerUnicastExternal::new_link`] call — see
++    /// [`take`](Self::take) — so callers wanting reconnect semantics must
++    /// re-register on each attempt (or supply a link that reconnects
++    /// transparently).
++    pub fn register(&self, endpoint: &str, link: Arc<dyn LinkUnicastTrait>) {
++        // Mutex poisoning is treated as a hard error: any subsequent op is
++        // suspect. We panic here rather than swallowing the poison because
++        // registration is out of the hot path and a poisoned registry
++        // indicates a logic bug the caller must see.
++        let mut map = self
++            .inner
++            .lock()
++            .expect("ExternalLinkRegistry mutex poisoned");
++        map.insert(endpoint.to_string(), link);
++    }
++
++    /// Remove and return the link registered at `endpoint`, or `None` if
++    /// none is registered.
++    ///
++    /// Intentionally consuming: the transport manager takes ownership of
++    /// the link once the session-open path reaches it, and re-issuing the
++    /// same `Arc` from a stale registry entry would create two
++    /// transport-manager-visible handles to the same underlying
++    /// bytestream — a class of bug our simpler consume-on-lookup rule
++    /// forbids by construction.
++    pub(crate) fn take(&self, endpoint: &str) -> Option<Arc<dyn LinkUnicastTrait>> {
++        let mut map = self
++            .inner
++            .lock()
++            .expect("ExternalLinkRegistry mutex poisoned");
++        map.remove(endpoint)
++    }
++}
++
++// ---------------------------------------------------------------------------
++// LinkManagerUnicastExternal
++// ---------------------------------------------------------------------------
++
++/// [`LinkManagerUnicastTrait`] implementation that looks up caller-supplied
++/// links from an [`ExternalLinkRegistry`] rather than opening sockets.
++///
++/// Constructed by upstream's `LinkManagerBuilderUnicast::make` when the
++/// endpoint's scheme is `ext`. The default constructor
++/// ([`LinkManagerUnicastExternal::new`]) binds to
++/// [`ExternalLinkRegistry::shared`]; the escape-hatch
++/// [`with_registry`](Self::with_registry) accepts an isolated registry for
++/// multi-session native tests.
++///
++/// # Listener semantics
++///
++/// External links cannot listen: the whole point of the abstraction is
++/// that a link has already been constructed by the caller. `new_listener`
++/// / `del_listener` therefore [`bail!`]; `get_listeners` /
++/// `get_locators` return empty vectors.
++///
++/// # Field usage
++///
++/// * `registry` — where `new_link(endpoint)` looks up the link.
++/// * `_sender` — the [`NewLinkChannelSender`] handed to us by the
++///   transport manager for accepted-listener notifications. External
++///   links never accept, so this field is dead weight — held only to
++///   satisfy the [`ConstructibleLinkManagerUnicast<()>`] contract shared
++///   with every other scheme's manager.
++///
++/// [`bail!`]: zenoh_result::bail
++pub struct LinkManagerUnicastExternal {
++    registry: ExternalLinkRegistry,
++    _sender: NewLinkChannelSender,
++}
++
++impl LinkManagerUnicastExternal {
++    /// Construct with the process-wide shared registry (the default).
++    pub fn new(sender: NewLinkChannelSender) -> Self {
++        Self::with_registry(sender, ExternalLinkRegistry::shared())
++    }
++
++    /// Construct with a caller-supplied registry (for isolation).
++    pub fn with_registry(sender: NewLinkChannelSender, registry: ExternalLinkRegistry) -> Self {
++        Self {
++            registry,
++            _sender: sender,
++        }
++    }
++}
++
++#[async_trait]
++impl LinkManagerUnicastTrait for LinkManagerUnicastExternal {
++    async fn new_link(&self, endpoint: EndPoint) -> ZResult<LinkUnicast> {
++        // Look up under the full locator string (e.g. "ext/pair-42"),
++        // matching what callers registered. Using the locator rather than
++        // just the address allows a caller to encode routing information
++        // in the URI without forcing us to parse it.
++        let locator = endpoint.to_locator();
++        let key = locator.to_string();
++        match self.registry.take(&key) {
++            Some(link) => {
++                tracing::trace!("External link taken from registry for {}", key);
++                Ok(LinkUnicast::from(link))
++            }
++            None => bail!("no external link registered for {}", key),
++        }
++    }
++
++    async fn new_listener(&self, endpoint: EndPoint) -> ZResult<Locator> {
++        bail!(
++            "External links do not support listeners (endpoint {})",
++            endpoint
++        )
++    }
++
++    async fn del_listener(&self, endpoint: &EndPoint) -> ZResult<()> {
++        bail!(
++            "External links do not support listeners (endpoint {})",
++            endpoint
++        )
++    }
++
++    async fn get_listeners(&self) -> Vec<EndPoint> {
++        Vec::new()
++    }
++
++    async fn get_locators(&self) -> Vec<Locator> {
++        Vec::new()
++    }
++}
++
++impl ConstructibleLinkManagerUnicast<()> for LinkManagerUnicastExternal {
++    fn new(new_link_sender: NewLinkChannelSender, _: ()) -> ZResult<Self> {
++        Ok(Self::new(new_link_sender))
++    }
++}
+diff --git a/io/zenoh-transport/Cargo.toml b/io/zenoh-transport/Cargo.toml
+index 38cdbbfa3..dbc253528 100644
+--- a/io/zenoh-transport/Cargo.toml
++++ b/io/zenoh-transport/Cargo.toml
+@@ -39,6 +39,7 @@ stats = ["zenoh-stats"]
+ test = []
+ transport_auth = []
+ transport_compression = []
++transport_external = ["zenoh-link/transport_external"]
+ transport_multilink = ["auth_pubkey"]
+ transport_quic = ["zenoh-link/transport_quic"]
+ transport_quic_datagram = ["zenoh-link/transport_quic_datagram"]
+diff --git a/zenoh/Cargo.toml b/zenoh/Cargo.toml
+index 6593f7ee6..4e23a49a9 100644
+--- a/zenoh/Cargo.toml
++++ b/zenoh/Cargo.toml
+@@ -50,6 +50,13 @@ internal = [
+   "zenoh-protocol/internal",
+ ]
+ internal_config = []
++# `link-memory` is the user-facing convenience feature described in
++# `docs/milestone-3-plan.md` §5.2: it turns on `transport_external` so the
++# top-level `zenoh` crate compiles with the `ext/` scheme dispatch wired up.
++# The actual memory-link implementation lives in our outer workspace, not
++# upstream — the caller registers it under an `ext/…` locator via
++# `zenoh_link_external::ExternalLinkRegistry::shared()` before `zenoh::open`.
++link-memory = ["transport_external"]
+ plugins = []
+ runtime_plugins = ["plugins"]
+ shared-memory = [
+@@ -65,6 +72,7 @@ tracing-instrument = [
+   "zenoh-task/tracing-instrument",
+ ]
+ transport_compression = ["zenoh-transport/transport_compression"]
++transport_external = ["zenoh-transport/transport_external"]
+ transport_multilink = ["zenoh-transport/transport_multilink"]
+ transport_quic = ["zenoh-transport/transport_quic"]
+ transport_quic_datagram = ["zenoh-transport/transport_quic_datagram"]

@@ -401,9 +401,32 @@ Composition summary:
 M3 requires *two* patches to `upstream/zenoh/` alongside the outer-
 workspace work:
 
-- **`patches/0007-zenoh-link-external.patch`** — the scheme addition
-  described in §5.1. New crate + Cargo.toml plumbing + ~9 match arms
-  across `io/zenoh-link/src/lib.rs`. Independently useful; upstreamable.
+- **`patches/0007-zenoh-link-external.patch` — LANDED.** The scheme
+  addition described in §5.1. 542 lines across 7 files: new crate
+  `io/zenoh-links/zenoh-link-external/` (`Cargo.toml` + `src/lib.rs`
+  hosting `EXTERNAL_LOCATOR_PREFIX = "ext"`, `ExternalLocatorInspector`,
+  `ExternalLinkRegistry` with `new`/`shared`/`register`/`take`, and
+  `LinkManagerUnicastExternal` implementing `LinkManagerUnicastTrait` +
+  `ConstructibleLinkManagerUnicast<()>`); the ~9 match arms across
+  `io/zenoh-link/src/lib.rs` (new `LinkKind::External` variant + arms in
+  `new_supported_links`, `TryFrom<&Locator>`, `ALL_SUPPORTED_LINKS`,
+  `LocatorInspector` struct field + `is_reliable` + `is_multicast`, and
+  `LinkManagerBuilderUnicast::make`); feature plumbing in
+  `io/zenoh-link/Cargo.toml` (`transport_external = ["zenoh-link-external"]`
+  and matching optional dep), `io/zenoh-transport/Cargo.toml`
+  (`transport_external = ["zenoh-link/transport_external"]`),
+  `zenoh/Cargo.toml` (adds `transport_external` and user-facing
+  `link-memory = ["transport_external"]`), and workspace-root
+  `Cargo.toml` (new member + `[workspace.dependencies]` entry).
+  Verifications (0001-0011 chain applied, plus 0007 chain-inserted): `cargo
+  check -p zenoh-link-external` clean on both `aarch64-apple-darwin` and
+  `wasm32-wasip2`; `cargo check -p zenoh --no-default-features --features
+  transport_external --target aarch64-apple-darwin` clean; `cargo check
+  -p zenoh --no-default-features --features link-memory --target
+  wasm32-wasip2` clean (warnings only, no errors — the audit's §5 step 7
+  exit criterion for `client,link-memory` is now met on wasip2 modulo the
+  `client` marker feature the plan defers). Independently useful;
+  upstreamable.
 
 - **`patches/0008-socket2-wasm-cfg.patch` — LANDED (regenerated).**
   Cargo.toml gating of `socket2` in `io/zenoh-link-commons` and
