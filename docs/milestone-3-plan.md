@@ -548,6 +548,36 @@ the shape); ~200 LOC.
   guarantee on wasm must invoke `session.close().await` explicitly
   before the last strong reference drops.
 
+- **`patches/0014-zenoh-orchestrator-scouting-bail-refinement.patch`
+  — LANDED.** Refines patch 0011's wasm `start_client` to mirror
+  native's else-branch semantics more closely. Patch 0011 was
+  over-eager: it bailed on `scouting == true` before checking whether
+  the caller had supplied explicit `connect.endpoints`, so the
+  default `scouting.multicast.enabled = true` in `Config::default()`
+  killed every wasm session even when the caller had done everything
+  right (registered an External link, set `connect.endpoints =
+  ["ext/…"]`, mode Client). Patch 0014 reorders the branches:
+  peers-non-empty is the primary path (`connect_peers(&peers, true)`,
+  with a `tracing::warn!` when scouting was also enabled — surfacing
+  the config-vs-target mismatch without failing); peers-empty +
+  scouting-enabled bails with a clearer message naming
+  `connect.endpoints`; peers-empty + scouting-disabled reuses
+  native's exact wording ("No peer specified and multicast scouting
+  deactivated!"). One file (`zenoh/src/net/runtime/orchestrator.rs`),
+  ~20 net LOC. Discovered live during M4b bring-up after patch 0012
+  removed the `Session::drop` panic and exposed the underlying
+  scouting bail. Verified: `cargo check -p zenoh --target
+  aarch64-apple-darwin` clean, native semantics unchanged (the
+  patch touches only the `#[cfg(target_family = "wasm")]`
+  variant); `cargo check -p zenoh --no-default-features --features
+  link-memory --target wasm32-wasip2` clean; full 14-patch chain
+  applies clean to pristine `1.9.0`. M4b demo path: with an
+  explicit `ext/zenohd-wasi-tcp` endpoint the wasm `start_client`
+  now flows into `connect_peers → peer_connector →
+  open_transport_unicast → LinkManagerUnicastExternal::new_link`
+  instead of tripping the scouting bail, moving the failure surface
+  (against `nc -l 7447`) into the Init/Open handshake as expected.
+
 ---
 
 ## 6. Wasm/native compatibility strategy
