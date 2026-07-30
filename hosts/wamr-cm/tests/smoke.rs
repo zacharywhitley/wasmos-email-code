@@ -670,6 +670,72 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
     }
 }
 
+/// `HostEngine::table_get` on a freshly-grown null slot returns
+/// `Value::FuncRef(None)` cleanly, working around the WAMR upstream
+/// bug documented in `docs/wamr-table-grow-null-init-bug.md`:
+/// `WASM_OP_TABLE_GROW` sign-extends `POP_I32()`'s `int32` return
+/// into the `uintptr_t` init slot, so `ref.null func`'s NULL_REF
+/// (`0xFFFFFFFF`) becomes `u64::MAX` in the actual table slot instead
+/// of `0x00000000_FFFFFFFF`.  Without the client-side pre-check in
+/// `HostEngine::table_get`, WAMR's own `wasm_table_get_func_inst`
+/// would abort (Debug) or return a garbage pointer (Release).  This
+/// smoke locks the shim in place until the upstream fix lands.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_get_on_freshly_grown_null_slot_short_circuits() {
+    use wasmcm_host_api::Value;
+
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (func $answer (result i32) i32.const 42)
+          (table (export "t") 1 2 funcref)
+          (elem (i32.const 0) $answer))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    // Grow by 1 with null init — proxy pushes ref.null func + delta,
+    // WAMR's buggy sign-extension writes u64::MAX into slot 1.
+    engine
+        .table_grow(tbl, 1, Value::FuncRef(None))
+        .expect("grow through ADR-016 proxy");
+
+    // Without the shim in HostEngine::table_get, this would abort with
+    // `bh_assert(func_idx < function_count)` at
+    // wasm_runtime_common.c:2147.  With the shim it observes the
+    // slot's u64::MAX and short-circuits to Value::FuncRef(None).
+    match engine.table_get(tbl, 1).expect("table_get slot 1") {
+        Value::FuncRef(None) => (),
+        other => panic!(
+            "expected FuncRef(None) for freshly-grown null slot \
+             (WAMR upstream bug workaround should have short-circuited); \
+             got {other:?}"
+        ),
+    }
+
+    // Original slot 0 (initialized via elem section) should still
+    // resolve to a valid funcref pointing at $answer.  Confirms the
+    // shim doesn't corrupt real values.
+    match engine.table_get(tbl, 0).expect("table_get slot 0") {
+        Value::FuncRef(Some(fh)) => {
+            let out = engine.call(fh, &[]).expect("call slot 0's $answer");
+            match out.as_slice() {
+                [Value::I32(42)] => (),
+                other => panic!("expected 42, got {other:?}"),
+            }
+        }
+        other => panic!("expected non-null FuncRef in slot 0, got {other:?}"),
+    }
+}
+
 /// `WamrEngine::compile_with_proxies` collapses the two-call
 /// `inject_wamr_proxies(bytes)` + `engine.compile(&rewritten)` pattern
 /// into one convenience wrapper per ADR-016 §5.  Behavioural parity
@@ -759,18 +825,22 @@ fn wamr_adr_016_table_grow_and_set_round_trip_via_proxies() {
     // wire).
     assert_eq!(engine.table_size(tbl), 2);
 
-    // HostEngine::table_set via ADR-016 proxy: null-set slot 1 (idempotent
-    // — the newly-grown slot already contains ref.null func).  Exercises
-    // the set proxy end-to-end; a non-null set is deferred per
-    // ADR-016 §6.  Just proving the call reaches through the wire
-    // cleanly is the point — verifying the observable table state
-    // would need `table_get` to accept externally-mutated null funcrefs,
-    // which WAMR's `wasm_table_get_func_inst` currently asserts on
-    // (returns NULL_REF but the calling path may probe further before
-    // returning).
+    // HostEngine::table_set via ADR-016 proxy: null-set slot 1
+    // (idempotent — the newly-grown slot already contains
+    // ref.null func).  Exercises the set proxy end-to-end; a
+    // non-null set is deferred per ADR-016 §6.
     engine
         .table_set(tbl, 1, Value::FuncRef(None))
         .expect("table_set through ADR-016 proxy");
+
+    // Post-set: table_get returns None thanks to the
+    // freshly-grown-slot workaround (see
+    // `docs/wamr-table-grow-null-init-bug.md`).  Also verifies the
+    // ADR-016 set proxy didn't corrupt any adjacent state.
+    match engine.table_get(tbl, 1).expect("table_get after set") {
+        Value::FuncRef(None) => (),
+        other => panic!("expected null after null-set, got {other:?}"),
+    }
 }
 
 /// Without the ADR-016 proxies, `HostEngine::table_grow` /

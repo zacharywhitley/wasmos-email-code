@@ -1903,6 +1903,37 @@ impl HostEngine for WamrEngine {
         }
         match u32::from(tbl.elem_kind) {
             wamr_sys::wasm_valkind_enum_WASM_FUNCREF => {
+                // Workaround for WAMR upstream bug: `table.grow` with
+                // `ref.null func` init sign-extends `POP_I32()` (int32
+                // = -1) into the uintptr_t `table_elem_type_t` slot,
+                // producing u64::MAX (0xFFFFFFFF_FFFFFFFF) instead of
+                // the intended 0x00000000_FFFFFFFF NULL_REF value.
+                // WAMR's own `wasm_table_get_func_inst` then compares
+                // that u64 to `NULL_REF` (a u32 literal → 0x00000000_
+                // FFFFFFFF after promotion), mismatches, falls through
+                // to `bh_assert(func_idx < function_count)` — which
+                // aborts in Debug builds and silently returns garbage
+                // in Release.  Pre-check the raw slot for either the
+                // spec-correct NULL_REF pattern or the buggy sign-
+                // extended one and short-circuit to
+                // `Value::FuncRef(None)` before invoking WAMR's C
+                // accessor.  See `docs/wamr-table-grow-null-init-bug.md`
+                // for the full analysis + minimal repro + suggested
+                // upstream fix (`init_val = (uint32)POP_I32()` in
+                // `wasm_interp_classic.c::WASM_OP_TABLE_GROW`).
+                if !tbl.elems.is_null() {
+                    // SAFETY: table_elem_type_t on 64-bit is uintptr_t;
+                    // `tbl.elems` was populated by WAMR's
+                    // `wasm_runtime_get_export_table_inst` above and is
+                    // valid for `tbl.cur_size` slots.  `index` is
+                    // bounds-checked earlier in this function.
+                    let elems_u64 = tbl.elems.cast::<u64>();
+                    let raw = unsafe { *elems_u64.add(index as usize) };
+                    const NULL_REF_U32: u64 = 0xFFFF_FFFF;
+                    if raw == NULL_REF_U32 || raw == u64::MAX {
+                        return Ok(Value::FuncRef(None));
+                    }
+                }
                 let f = unsafe {
                     wamr_sys::wasm_table_get_func_inst(instance_ptr, &tbl, index)
                 };
