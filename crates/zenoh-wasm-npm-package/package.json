@@ -2,15 +2,29 @@
     "name": "@tegmentum/zenoh-wasm",
     "version": "0.1.0-alpha.1",
     "description": "Zenoh pub/sub over WASM Components + JSPI. Ergonomic TypeScript surface around a jco-transpiled session component; runs in browsers (Chrome 137+, Firefox 141+ with pref), Node.js 22.4+, and Deno 2+. Ships a ~7 MiB self-contained wasm artifact — no cargo/wasm-tools/jco toolchain needed at install time.",
-    "keywords": ["zenoh", "wasm", "pubsub", "iot", "webassembly", "component-model", "jspi", "typescript"],
+    "keywords": [
+        "zenoh",
+        "wasm",
+        "pubsub",
+        "iot",
+        "webassembly",
+        "component-model",
+        "jspi",
+        "typescript"
+    ],
     "author": "zenoh-wasm authors",
     "license": "(EPL-2.0 OR Apache-2.0)",
     "repository": {
         "type": "git",
-        "url": "https://github.com/eclipse-zenoh/zenoh",
+        "url": "git+https://github.com/tegmentum/zenoh-wasm.git",
         "directory": "crates/zenoh-wasm-npm-package"
     },
+    "homepage": "https://github.com/tegmentum/zenoh-wasm/tree/main/crates/zenoh-wasm-npm-package#readme",
+    "bugs": {
+        "url": "https://github.com/tegmentum/zenoh-wasm/issues"
+    },
     "type": "module",
+    "sideEffects": false,
     "main": "./dist/index.js",
     "types": "./dist/index.d.ts",
     "exports": {
@@ -27,16 +41,22 @@
     "files": [
         "dist/",
         "runtime/",
+        "CHANGELOG.md",
         "README.md",
         "LICENSE"
     ],
     "engines": {
         "node": ">=22.4.0"
     },
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    },
     "scripts": {
         "build": "tsc -p tsconfig.json",
         "clean": "rm -rf dist",
         "prepack": "npm run build",
+        "test:package": "cd ../.. && bash scripts/m7-npm-package-e2e.sh",
         "example:node": "node examples/node-hello.mjs",
         "regen-runtime": "bash scripts/regen-runtime.sh",
         "test:size": "node scripts/size-report.mjs"
