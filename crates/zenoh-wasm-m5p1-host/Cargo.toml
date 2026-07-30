@@ -1,0 +1,40 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 1 — round-trip host that drives the link component.
+#
+# Loads target/wasm32-wasip1/release/zenoh_wasm_link_component.wasm and
+# exercises the exported `zenoh:runtime@0.1.0/link` interface via the
+# `wasmtime::component::bindgen!` generated bindings. On success it prints
+# "link roundtrip OK" and exits 0; on any mismatch it panics with the
+# assertion diagnostic.
+#
+# NOT a workspace member (empty `[workspace]` below): the outer workspace
+# is portable-only and shouldn't pull in wasmtime.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-m5p1-host"
+version = "0.0.0"
+description = "Milestone 5 Phase 1 — wasmtime host that round-trips the zenoh:runtime/link component"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[[bin]]
+name = "zenoh-wasm-m5p1-host"
+path = "src/main.rs"
+
+[dependencies]
+# The `component` and `runtime` features enable the component-model APIs
+# we use (`Component::from_file`, `Linker::new`, `bindgen!`). WASI 0.2
+# host bindings come via `wasmtime-wasi`.
+wasmtime = { version = "47", features = ["component-model", "runtime", "cranelift"] }
+wasmtime-wasi = "47"
+# wasmtime v47 uses its own `wasmtime::Error` (not anyhow's `Error`), and
+# re-exports `bail!` / `format_err!` / `Context`. That's why anyhow isn't
+# in this dep list — we compose errors through wasmtime's macros.

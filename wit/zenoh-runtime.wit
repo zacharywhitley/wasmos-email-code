@@ -1,0 +1,131 @@
+// Copyright (c) 2026 ZettaScale Technology
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// zenoh:runtime@0.1.0 — the WIT surface for zenoh-wasm's capability
+// boundary. See docs/milestone-5-plan.md §3 for the design rationale and
+// docs/milestone-5-p1-link-wit-round-trip.md for the Phase 1 landing shape.
+//
+// Phase 1 scope: only `interface link` is shipped, with a two-way divergence
+// from the plan-doc §3.1 sketch:
+//   1. Byte flow uses direct `list<u8>` payloads, not `wasi:io/streams`.
+//      Phase 2 or 3 upgrades to stream halves once the wasi:io dependency
+//      is worth the boilerplate; Phase 1's job is to prove the WIT
+//      round-trip and settle the resource-lifetime question, and inlined
+//      lists keep that surface small.
+//   2. A `create-pair` interface function is added, returning two paired
+//      link resources. Memory links only exist as pairs — the plan-doc
+//      `connect(address)` shape makes sense once a real transport is
+//      packaged, but wouldn't exercise anything for a pure memory link.
+//      `connect` is still declared so consumers can bind it, but Phase 1's
+//      component implementation returns `link-error::other` unless the
+//      address is `mem://pair-N/a` produced by a previous `create-pair`.
+//
+// clock, random, and session (§3.2–§3.4) are deferred to Phase 2/3.
+
+package zenoh:runtime@0.1.0;
+
+interface link {
+    /// Errors reported by a link operation. Mirrors
+    /// `zenoh_wasm_link::LinkError` in structure and semantics.
+    variant link-error {
+        /// Peer closed the link, or this side closed and the peer's
+        /// buffered bytes drained. Distinct from `io` so callers can
+        /// treat end-of-stream as non-fatal.
+        closed,
+        /// Socket-level or transport-level I/O failure. String payload
+        /// mirrors the Rust trait's `LinkError::Io(String)` — a
+        /// human-readable description, not an actionable code.
+        io(string),
+        /// Anything else: protocol-shim errors, memory-impl invariant
+        /// violations. Mirrors `LinkError::Other(String)`.
+        other(string),
+    }
+
+    /// Reliability advertisement (mirrors `Link::is_reliable`).
+    enum reliability {
+        reliable,
+        best-effort,
+    }
+
+    /// Framing advertisement (mirrors `Link::is_streamed`, inverted for
+    /// clarity: `streamed` means byte boundaries MAY split or merge on
+    /// the receive side; `preserved` means they are 1:1 with the peer's
+    /// writes).
+    enum framing {
+        streamed,
+        preserved,
+    }
+
+    /// A bidirectional byte-pipe link between two Zenoh endpoints. One
+    /// resource represents one direction-agnostic link handle; dropping
+    /// the resource closes the link. See the Phase 1 design record for
+    /// the resource-lifetime landing decision (§9 open question 1).
+    resource link {
+        /// Maximum useful chunk size for a single `write`, matching
+        /// upstream's `BatchSize` (a `u16`). Larger writes should be split
+        /// across multiple calls; the link is not obliged to honour writes
+        /// larger than this. Phase 1 memory link advertises `u16::MAX`.
+        mtu: func() -> u16;
+
+        /// Opaque, impl-defined local address. Callers must not parse it.
+        /// Mirrors `Link::local_addr`.
+        local-address: func() -> string;
+
+        /// Opaque, impl-defined remote address. Callers must not parse it.
+        /// Mirrors `Link::remote_addr`.
+        remote-address: func() -> string;
+
+        /// Reliability advertisement.
+        reliability: func() -> reliability;
+
+        /// Framing advertisement.
+        framing: func() -> framing;
+
+        /// Write `payload` in a single call. Returns the number of bytes
+        /// accepted (≤ payload length). Mirrors `Link::write`.
+        ///
+        /// Divergence from plan-doc §3.1: this replaces the
+        /// `writable: func() -> result<output-stream, link-error>`
+        /// stream-acquisition shape for Phase 1 simplicity. See the
+        /// Phase 1 record for why.
+        write: func(payload: list<u8>) -> result<u32, link-error>;
+
+        /// Read up to `max-bytes`. Returns whatever is available (≥ 1
+        /// byte, ≤ `max-bytes`) or `link-error::closed` if the peer has
+        /// closed and no data remains. Mirrors `Link::read`.
+        ///
+        /// Divergence from plan-doc §3.1: this replaces the
+        /// `readable: func() -> result<input-stream, link-error>`
+        /// stream-acquisition shape for Phase 1 simplicity.
+        read: func(max-bytes: u32) -> result<list<u8>, link-error>;
+
+        /// Explicit close. Idempotent. Dropping the resource without
+        /// calling `close` still closes; `close` is here for callers that
+        /// want to observe close-time errors without waiting for the drop.
+        close: func() -> result<_, link-error>;
+    }
+
+    /// Open a link to a caller-supplied address string. The address
+    /// grammar is impl-defined; hosts document what they accept. Mirrors
+    /// the shape of `Link::connect(addr)` on each impl.
+    ///
+    /// Phase 1's memory-link component: `connect` accepts only addresses
+    /// previously handed out by `create-pair` and re-binds an already-
+    /// paired endpoint; any other address returns `link-error::other`.
+    connect: func(address: string) -> result<link, link-error>;
+
+    /// Create a fresh in-memory link pair. Returns two connected
+    /// endpoints; writes on the first are readable on the second and
+    /// vice versa. Not part of the plan-doc §3.1 sketch — added in
+    /// Phase 1 so the round-trip can be exercised without a real
+    /// transport. Real transports won't expose this; they'll expose
+    /// `connect` and a Phase-2-defined `listen` companion instead.
+    create-pair: func() -> tuple<link, link>;
+}
+
+/// Phase 1 world: exports the `link` interface. The Phase 1 component
+/// implementing this world wraps `zenoh-wasm-link-memory::MemoryLink`.
+/// Phase 3's `zenoh-session` world will `import link` instead.
+world link-component {
+    export link;
+}

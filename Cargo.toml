@@ -58,6 +58,18 @@ exclude = [
   #   cargo check --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
   #       --target wasm32-unknown-unknown --no-default-features --features link-memory
   "crates/zenoh-wasm-m4c-demo",
+  # M5 Phase 1 — WIT round-trip component + native host. Both crates are
+  # standalone workspaces (`[workspace]` table in their own Cargo.toml).
+  # The component crate is driven by cargo-component (its own build
+  # tooling and wasm32-wasip2 target); the host crate depends on wasmtime
+  # (a heavy dep the outer workspace's portable-only crates shouldn't pull
+  # transitively). Check them via:
+  #   cargo component build --release --manifest-path \
+  #     crates/zenoh-wasm-link-component/Cargo.toml
+  #   cargo run --release --manifest-path \
+  #     crates/zenoh-wasm-m5p1-host/Cargo.toml
+  "crates/zenoh-wasm-link-component",
+  "crates/zenoh-wasm-m5p1-host",
 ]
 
 [workspace.package]
