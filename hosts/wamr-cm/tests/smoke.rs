@@ -370,3 +370,72 @@ fn wamr_guest_calls_host_add_via_native_symbol() {
         other => panic!("unexpected return: {other:?}"),
     }
 }
+
+/// Post-a974887 unlock: `func_type_of` returns the actual FuncType
+/// via `ffi::reflection::function_type` — the raw
+/// `wasm_function_inst_t` stored on `WamrFunctionRef::Sdk` bypasses
+/// the SDK's private-field accessor gap.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_func_type_of_returns_real_signature() {
+    use wasmcm_host_api::ValType;
+
+    let engine = WamrEngine::new();
+    // `mul(i32, i64) -> f64` — mixed-kind params + a distinct-kind
+    // result so a mis-decoded valkind byte would show up.
+    let wat = br#"
+        (module
+          (func (export "mul") (param i32) (param i64) (result f64)
+            local.get 0
+            f64.convert_i32_s
+            local.get 1
+            f64.convert_i64_s
+            f64.mul))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let func = engine
+        .instance_export_func(instance, "mul")
+        .expect("instance_export_func")
+        .expect("export present");
+    let ty = engine.func_type_of(func);
+    assert_eq!(ty.params, vec![ValType::I32, ValType::I64]);
+    assert_eq!(ty.results, vec![ValType::F64]);
+}
+
+/// Post-a974887 + this-iteration unlock: `table_get` on a non-null
+/// funcref materialises a `WamrFunctionRef::Sdk` row that
+/// `HostEngine::call` can invoke.  Round-trips `table[0]` through
+/// the ADR-014 HostEngine surface.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_get_non_null_funcref_round_trips() {
+    let engine = WamrEngine::new();
+    // Table with a single funcref pointing at `answer() -> i32 = 42`.
+    let wat = br#"
+        (module
+          (func $answer (result i32) i32.const 42)
+          (table (export "t") 1 funcref)
+          (elem (i32.const 0) $answer))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+    let v = engine.table_get(tbl, 0).expect("table_get slot 0");
+    match v {
+        wasmcm_host_api::Value::FuncRef(Some(fh)) => {
+            let results = engine.call(fh, &[]).expect("call table[0]");
+            assert_eq!(results.len(), 1);
+            match results[0] {
+                wasmcm_host_api::Value::I32(x) => assert_eq!(x, 42),
+                other => panic!("unexpected return: {other:?}"),
+            }
+        }
+        other => panic!("expected non-null FuncRef, got {other:?}"),
+    }
+}

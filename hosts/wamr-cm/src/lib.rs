@@ -241,6 +241,25 @@ fn wamr_signature_of(ty: &FuncType) -> Result<std::ffi::CString, Error> {
     })
 }
 
+/// Convert `ffi::reflection::ValKind` (wamr-side) to ADR-014 `ValType`.
+///
+/// Used by `HostEngine::func_type_of` to translate the raw
+/// `wasm_valkind_t` bytes wamr-sys hands back into the trait-facing
+/// value types.  Mirrors the `decode_valkind` inline in
+/// `ffi::reflection` but on the outer type surface.
+#[cfg(feature = "wamr")]
+fn valkind_to_valtype(k: ffi::reflection::ValKind) -> ValType {
+    match k {
+        ffi::reflection::ValKind::I32 => ValType::I32,
+        ffi::reflection::ValKind::I64 => ValType::I64,
+        ffi::reflection::ValKind::F32 => ValType::F32,
+        ffi::reflection::ValKind::F64 => ValType::F64,
+        ffi::reflection::ValKind::V128 => ValType::V128,
+        ffi::reflection::ValKind::Funcref => ValType::FuncRef,
+        ffi::reflection::ValKind::Externref => ValType::ExternRef,
+    }
+}
+
 #[cfg(feature = "wamr")]
 fn wamr_sig_letter(vt: ValType) -> Result<char, Error> {
     Ok(match vt {
@@ -1000,6 +1019,7 @@ impl HostEngine for WamrEngine {
         Ok(Some(self.tables.borrow_mut().tables.insert(WamrTableRef {
             instance_ptr,
             export_name: name.to_string(),
+            parent_instance: i,
         })))
     }
 
@@ -1058,24 +1078,53 @@ impl HostEngine for WamrEngine {
 
     // -------------------- Functions --------------------
 
+    #[cfg(feature = "wamr")]
+    fn func_type_of(&self, f: FuncHandle) -> FuncType {
+        // Post-a974887 unlock: `WamrFunctionRef::Sdk` stores the raw
+        // `wasm_function_inst_t` directly, so we can call
+        // `ffi::reflection::function_type` without needing the SDK's
+        // (still-private) `Function::get_inner_function()` accessor.
+        //
+        // The trait is infallible; on any lookup or reflection failure
+        // we return an empty FuncType (matches the historical
+        // placeholder-behaviour so callers that grep for empty as a
+        // sentinel stay working).
+        let empty = FuncType { params: Vec::new(), results: Vec::new() };
+        let tables = self.tables.borrow();
+        let entry = match tables.funcs.get(f) {
+            Ok(e) => e,
+            Err(_) => return empty,
+        };
+        match entry {
+            WamrFunctionRef::Callback { slot } => {
+                let slot = *slot as usize;
+                drop(tables);
+                match self.callback_table.get(slot) {
+                    Ok(e) => e.func_type().clone(),
+                    Err(_) => empty,
+                }
+            }
+            WamrFunctionRef::Sdk { parent_instance, func_inst } => {
+                let func_inst = *func_inst;
+                let parent = *parent_instance;
+                let instance_ptr = match tables.instances.get(parent) {
+                    Ok(inst) => inst.inner.get_inner_instance(),
+                    Err(_) => return empty,
+                };
+                drop(tables);
+                match ffi::reflection::function_type(func_inst, instance_ptr) {
+                    Ok((params, results)) => FuncType {
+                        params: params.into_iter().map(valkind_to_valtype).collect(),
+                        results: results.into_iter().map(valkind_to_valtype).collect(),
+                    },
+                    Err(_) => empty,
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn func_type_of(&self, _f: FuncHandle) -> FuncType {
-        // The pinned `wamr-rust-sdk::function::Function` stores its
-        // `wasm_function_inst_t` in a `pub(crate)`-invisible field with
-        // no accessor. `ffi::reflection::function_type` — which wraps
-        // `wasm_func_get_param_count / _result_count / _param_types /
-        // _result_types` (all present in v1.0.0 `wamr-sys`) — is ready
-        // to use as soon as we can reach the raw pointer.
-        //
-        // Fix requires ONE of:
-        //   (a) an upstream SDK PR adding `Function::get_inner_function()`
-        //       (mirroring the existing `Instance::get_inner_instance()`);
-        //   (b) a `[patch]` in `Cargo.toml` swapping in a fork that
-        //       exposes the field or ships that accessor.
-        //
-        // Until then, `func_type_of` returns an empty FuncType — the
-        // ADR-014 CoreRuntime treats func-type reflection as advisory,
-        // so downstream callers fall back to their own module-parse
-        // path (`ffi::reflection::module_exports`).
         FuncType {
             params: Vec::new(),
             results: Vec::new(),
@@ -1523,13 +1572,13 @@ impl HostEngine for WamrEngine {
         // only funcref values; non-funcref (externref, etc.) element
         // kinds still need a generalized `wasm_runtime_get_table_elem`
         // upstream.
-        let (instance_ptr, name_c) = {
+        let (instance_ptr, name_c, parent_instance) = {
             let tables = self.tables.borrow();
             let r = tables.tables.get(t)?;
             let c = std::ffi::CString::new(r.export_name.as_bytes()).map_err(|e| {
                 Error::Invalid(format!("table export name: {e}"))
             })?;
-            (r.instance_ptr, c)
+            (r.instance_ptr, c, r.parent_instance)
         };
         let mut tbl: wamr_sys::wasm_table_inst_t = unsafe { core::mem::zeroed() };
         let ok = unsafe {
@@ -1552,23 +1601,18 @@ impl HostEngine for WamrEngine {
                 if f.is_null() {
                     Ok(Value::FuncRef(None))
                 } else {
-                    // Non-null funcref return needs a fresh FuncHandle
-                    // slot backed by `WamrFunctionRef::Sdk`, which
-                    // currently requires an `InstanceHandle` (not just
-                    // a raw `wasm_module_inst_t`) so `HostEngine::call`
-                    // can re-borrow the parent instance from the
-                    // HandleTable.  The table-get path only has the
-                    // raw pointer — plumbing an "InstanceHandle
-                    // discovery" for the parent is next-iteration work.
-                    Err(unsupported(
-                        "table_get: non-null funcref returned by \
-                         wasm_table_get_func_inst; materializing it as a \
-                         FuncHandle needs the parent InstanceHandle (not \
-                         just the raw wasm_module_inst_t) for the \
-                         WamrFunctionRef::Sdk row.  Follow-up: extend \
-                         WamrTableRef with the parent's InstanceHandle so \
-                         table_get can build a proper Sdk arm.",
-                    ))
+                    // Materialise the raw `wasm_function_inst_t` as a
+                    // fresh `WamrFunctionRef::Sdk` row.  The parent
+                    // instance was captured in the WamrTableRef at
+                    // instance_export_table time; `HostEngine::call`
+                    // re-borrows it via the InstanceHandle at dispatch.
+                    let fh = self.tables.borrow_mut().funcs.insert(
+                        WamrFunctionRef::Sdk {
+                            parent_instance,
+                            func_inst: f,
+                        },
+                    );
+                    Ok(Value::FuncRef(Some(fh)))
                 }
             }
             _ => Err(unsupported(

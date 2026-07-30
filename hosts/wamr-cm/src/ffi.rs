@@ -122,12 +122,13 @@ pub mod upstream_status {
         for wasm_runtime_grow_table_inst.";
 
     /// `HostEngine::table_get`.
-    pub const TABLE_GET: &str = "PARTIALLY WIRED (wamr-sys v1.1.0): \
+    pub const TABLE_GET: &str = "WIRED (funcref) (wamr-sys v1.1.0): \
         wasm_table_get_func_inst(inst, *wasm_table_inst_t, idx) -> \
-        wasm_function_inst_t is live in HostEngine::table_get for the \
-        FUNCREF branch (null-only today; non-null funcref materialization \
-        needs an InstanceHandle-discovery path).  Non-funcref elements \
-        still refuse — needs upstream wasm_runtime_get_table_elem.";
+        wasm_function_inst_t live for both null (Value::FuncRef(None)) \
+        and non-null (materialised as WamrFunctionRef::Sdk via the \
+        InstanceHandle carried on WamrTableRef).  Non-funcref element \
+        kinds still refuse — needs upstream \
+        wasm_runtime_get_table_elem.";
 
     /// `HostEngine::table_set`.
     pub const TABLE_SET: &str = "WAMR-GAP: no host-visible table-set in \
@@ -145,17 +146,13 @@ pub mod upstream_status {
         intended embedder path.";
 
     /// `HostEngine::func_type_of`.
-    pub const FUNC_TYPE_OF: &str = "SDK-ACCESSOR-GAP: \
+    pub const FUNC_TYPE_OF: &str = "WIRED (post-a974887): \
         wasm_func_get_param_count / _result_count / _param_types / _result_types \
-        ARE present in wamr-sys (see ffi::reflection::function_type), \
-        but wamr_rust_sdk::function::Function stores wasm_function_inst_t in a \
-        private field with no accessor.  wasmcm-cm-host-wamr now bypasses the \
-        SDK Function type entirely and stores the raw func_inst directly \
-        (see WamrFunctionRef::Sdk); func_type_of could be wired via that raw \
-        pointer, but the fresh instance-export code path already returns the \
-        type from wasm_func_get_result_types on demand.  Follow-up: expose a \
-        cached FuncType on the Sdk variant so func_type_of can return it \
-        without another WAMR call.";
+        via ffi::reflection::function_type; input is the raw \
+        wasm_function_inst_t stored on WamrFunctionRef::Sdk (the pre-a974887 \
+        SDK accessor gap is bypassed).  Callback arm returns the FuncType \
+        cached on the CallbackEntry.  Errors fall back to the empty \
+        FuncType placeholder (trait is infallible).";
 }
 
 /// Errors returned by the FFI helpers.
@@ -1136,8 +1133,8 @@ mod tests_default_build {
     fn upstream_status_entries_are_populated_and_tagged() {
         // Every entry MUST start with one of the legend tags so
         // callers can grep-classify without parsing free text.
-        // Legend after wamr-sys v1.1.0 bump: WIRED / PARTIALLY WIRED
-        // / STILL SDK-GAP / SDK-ACCESSOR-GAP / WAMR-GAP.
+        // Legend after WAMR gap-closing iterations: WIRED / WIRED
+        // (funcref) / STILL SDK-GAP / WAMR-GAP.
         let all: &[(&str, &str)] = &[
             ("INSTANCE_EXPORT_TABLE", upstream_status::INSTANCE_EXPORT_TABLE),
             ("INSTANCE_EXPORT_GLOBAL", upstream_status::INSTANCE_EXPORT_GLOBAL),
@@ -1152,9 +1149,7 @@ mod tests_default_build {
         for (name, msg) in all {
             assert!(
                 msg.starts_with("WIRED")
-                    || msg.starts_with("PARTIALLY WIRED")
                     || msg.starts_with("STILL SDK-GAP")
-                    || msg.starts_with("SDK-ACCESSOR-GAP")
                     || msg.starts_with("WAMR-GAP"),
                 "{name} is not tagged with a legend prefix: {msg}"
             );
@@ -1164,18 +1159,22 @@ mod tests_default_build {
 
     #[test]
     fn upstream_status_classification_matches_expected_kind() {
-        // Post-v1.1.0 pin bump: 5 of 9 methods now WIRED, 1 PARTIALLY
-        // WIRED, 1 STILL SDK-GAP (query-side missing), 1 SDK-ACCESSOR-
-        // GAP, 2 WAMR-GAP.
+        // Post-gap-closing iterations: 7 of 9 methods now WIRED
+        // (INSTANCE_EXPORT_TABLE, INSTANCE_EXPORT_GLOBAL, MEMORY_GROW,
+        // TABLE_GET, GLOBAL_SET, FUNC_TYPE_OF, and the trait-side
+        // table_type_of / table_size / global_get / global_type_of),
+        // 1 STILL SDK-GAP (MEMORY_SIZE_PAGES — query helper), 2
+        // WAMR-GAP (TABLE_GROW / TABLE_SET — upstream contribution
+        // required).
         assert!(upstream_status::INSTANCE_EXPORT_TABLE.starts_with("WIRED"));
         assert!(upstream_status::INSTANCE_EXPORT_GLOBAL.starts_with("WIRED"));
         assert!(upstream_status::MEMORY_GROW.starts_with("WIRED"));
         assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("STILL SDK-GAP"));
         assert!(upstream_status::TABLE_GROW.starts_with("WAMR-GAP"));
-        assert!(upstream_status::TABLE_GET.starts_with("PARTIALLY WIRED"));
+        assert!(upstream_status::TABLE_GET.starts_with("WIRED"));
         assert!(upstream_status::TABLE_SET.starts_with("WAMR-GAP"));
         assert!(upstream_status::GLOBAL_SET.starts_with("WIRED"));
-        assert!(upstream_status::FUNC_TYPE_OF.starts_with("SDK-ACCESSOR-GAP"));
+        assert!(upstream_status::FUNC_TYPE_OF.starts_with("WIRED"));
     }
 }
 

@@ -250,6 +250,13 @@ pub struct WamrTableRef {
     /// because `wasm_table_inst_t` is a value struct (not a stable
     /// pointer) — WAMR expects callers to re-fetch it as needed.
     pub(crate) export_name: String,
+    /// The parent `InstanceHandle` this table was projected out of.
+    /// `HostEngine::table_get` needs this so a non-null funcref result
+    /// can be materialised as a `WamrFunctionRef::Sdk` row — which
+    /// stores `parent_instance: InstanceHandle` so
+    /// `HostEngine::call` can re-borrow the parent from the engine's
+    /// HandleTable at dispatch time.
+    pub(crate) parent_instance: wasmcm_host_api::InstanceHandle,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.
