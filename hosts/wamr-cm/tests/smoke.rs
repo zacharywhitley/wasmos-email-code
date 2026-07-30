@@ -670,6 +670,142 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
     }
 }
 
+/// `HostEngine::instance_export_memory` behaviour on the WAMR backend:
+/// ignores the `name` arg and returns a handle to the module's
+/// default memory unconditionally.  See
+/// `ffi::upstream_status::MULTI_MEMORY` — WAMR interpreter mode
+/// doesn't implement multi-memory and wamr-sys exposes no
+/// name-lookup accessor, so the arg has no meaningful use.  This
+/// smoke locks the "any name resolves + memory ops work" contract:
+/// callers can pass "" or the export's declared name interchangeably.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_instance_export_memory_ignores_name_returns_default() {
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (memory (export "m") 1))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+
+    // Every lookup succeeds: the declared name, empty string, and an
+    // entirely made-up name all resolve to the default memory.
+    let by_declared = engine
+        .instance_export_memory(instance, "m")
+        .expect("instance_export_memory declared name")
+        .expect("memory present");
+    let by_empty = engine
+        .instance_export_memory(instance, "")
+        .expect("instance_export_memory empty name")
+        .expect("memory present");
+    let by_fake = engine
+        .instance_export_memory(instance, "nonexistent")
+        .expect("instance_export_memory fake name")
+        .expect("memory present");
+
+    // All three handles read + write the same underlying default
+    // memory — write via one, observe via another.
+    engine
+        .memory_write(by_declared, 0, &[0xAB, 0xCD, 0xEF, 0x12])
+        .expect("write via declared-name handle");
+    assert_eq!(
+        engine.memory_read(by_empty, 0, 4).expect("read via empty-name handle"),
+        vec![0xAB, 0xCD, 0xEF, 0x12],
+        "empty-name handle should see the same memory"
+    );
+    assert_eq!(
+        engine.memory_read(by_fake, 0, 4).expect("read via fake-name handle"),
+        vec![0xAB, 0xCD, 0xEF, 0x12],
+        "fake-name handle should see the same memory"
+    );
+}
+
+/// ADR-016 §6: externref-init `table_grow` / `table_set` refused
+/// cleanly on the WAMR backend.  Same "zero real workspace callers"
+/// deferral rationale as the FuncRef(Some) refusal — smoke locks the
+/// diagnostic wording so a future consumer sees an actionable message
+/// pointing back at ADR-016.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_set_externref_refused() {
+    use wasmcm_host_api::Value;
+
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (func $noop)
+          (table (export "t") 1 funcref)
+          (elem (i32.const 0) $noop))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    // ExternRef value into a funcref table via table_set — the
+    // routing layer refuses at the "must be a FuncRef" arm.
+    match engine.table_set(tbl, 0, Value::ExternRef(Some(0xdead_beef_1234_5678))) {
+        Err(Error::Invalid(msg)) => {
+            assert!(
+                msg.contains("FuncRef"),
+                "diagnostic should name FuncRef: {msg}"
+            );
+        }
+        other => panic!("expected Invalid for externref-into-funcref-table: {other:?}"),
+    }
+    // Same for table_grow with an externref init.
+    match engine.table_grow(tbl, 1, Value::ExternRef(Some(0xdead_beef_1234_5678))) {
+        Err(Error::Invalid(msg)) => {
+            assert!(
+                msg.contains("FuncRef"),
+                "diagnostic should name FuncRef: {msg}"
+            );
+        }
+        other => panic!("expected Invalid for externref-into-funcref-table: {other:?}"),
+    }
+}
+
+/// `HostEngine::table_get` on an externref-typed exported table
+/// refuses cleanly per `ffi::upstream_status::TABLE_GET` — wamr-sys /
+/// upstream `wasm_export.h` expose only `wasm_table_get_func_inst`, no
+/// generalized `wasm_runtime_get_table_elem`, so non-funcref element
+/// kinds cannot be read from the host side.  Related to ADR-016 §6.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_get_on_externref_table_refuses() {
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (table (export "t") 1 externref))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    match engine.table_get(tbl, 0) {
+        Err(Error::UnsupportedFeature(msg)) => {
+            assert!(
+                msg.contains("wasm_runtime_get_table_elem"),
+                "diagnostic should name the missing upstream helper: {msg}"
+            );
+            assert!(
+                msg.contains("TABLE_GET") || msg.contains("upstream"),
+                "diagnostic should point at the WAMR-GAP classification: {msg}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature for externref table_get: {other:?}"),
+    }
+}
+
 /// ADR-015 D-3: `caller_mediated_call` flipped to `true` on the WAMR
 /// backend now that `wamr_dispatch_trampoline` builds a per-call
 /// `WamrCallerEngine` view and hands it to Ext / Async callbacks.

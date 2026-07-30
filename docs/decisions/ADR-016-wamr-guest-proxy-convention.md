@@ -253,7 +253,19 @@ directly — the injector is only for after-the-fact rewriting.
   in `hosts/wamr-cm/tests/smoke.rs` locks the refusal wording in the
   meantime.
 - **Externref proxies:** the sibling `_table_set_externref_` proxy
-  mentioned in §1 is not part of this ADR's landing.
+  mentioned in §1 is not part of this ADR's landing.  **Deferral cost
+  today is zero:** a workspace-wide grep at commit 1b16302 shows no
+  callers pass `Value::ExternRef(Some(_))` to `HostEngine::table_grow`
+  or `table_set` — the same "no CM composer generates non-null-init
+  calls today" finding that closed the FuncRef(Some) deferral.  Will
+  reopen when a first consumer appears; smoke
+  `wamr_table_set_externref_refused` locks the refusal wording.
+  Related but separate: `HostEngine::table_get` on non-funcref-typed
+  tables (e.g. an exported `(table 1 externref)`) refuses because
+  wamr-sys / upstream `wasm_export.h` exposes only
+  `wasm_table_get_func_inst` — a generalized
+  `wasm_runtime_get_table_elem` would need to land upstream first.
+  Smoke `wamr_table_get_on_externref_table_refuses` locks that path.
 - **Cross-backend proxy uniformity:** if a JS backend needs the
   same escape hatch, the convention should be identical there — no
   per-backend prefix. This ADR's naming was chosen with that in

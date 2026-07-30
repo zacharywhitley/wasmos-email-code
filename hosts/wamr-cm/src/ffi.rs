@@ -159,6 +159,28 @@ pub mod upstream_status {
         wasm_global_set at any version; direct-struct mutation is the \
         intended embedder path.";
 
+    /// `HostEngine::instance_export_memory` name-based lookup.
+    pub const MULTI_MEMORY: &str = "WAMR-GAP: WAMR (interpreter mode as \
+        we build it) does not implement the multi-memory proposal.  \
+        `WASM_FEATURE_MULTI_MEMORY` is defined only in the AoT runtime \
+        (aot_runtime.h:29) as a feature-flag bit, no interpreter branch \
+        implements the corresponding opcodes, and wamr-sys v1.1.0 exposes \
+        no `wasm_runtime_get_memory(inst, name)` / `wasm_memory_inst_t` \
+        surface at all — only the implicit \"default memory\" reachable \
+        through `wasm_runtime_addr_app_to_native(inst, 0)`.  \
+        `HostEngine::instance_export_memory` therefore ignores the `name` \
+        arg and returns a handle to the default memory unconditionally.  \
+        Every guest this workspace ships (adapter-wasm-cm, wasi-p2 crates, \
+        the ADR-016 injector's target guests) declares at most one memory, \
+        so the behaviour matches the trait contract for those callers.  \
+        Multi-memory support requires both (a) a wamr-sys build with \
+        multi-memory-capable interpreter branches (upstream WAMR gap — \
+        `WAMR_BUILD_MULTI_MEMORY` isn't even a cmake option) AND (b) an \
+        embedder-API accessor for named memories.  Both would be sizable \
+        upstream contributions.  See smoke \
+        `wamr_instance_export_memory_ignores_name_returns_default` in \
+        `hosts/wamr-cm/tests/smoke.rs`.";
+
     /// V128 params / results across the guest→host callback
     /// trampoline (`wamr_dispatch_trampoline` +
     /// `wamr_sig_letter`).
@@ -1253,6 +1275,7 @@ mod tests_default_build {
             ("FUNC_TYPE_OF", upstream_status::FUNC_TYPE_OF),
             ("NATIVE_SYMBOL_LIFECYCLE", upstream_status::NATIVE_SYMBOL_LIFECYCLE),
             ("V128_NATIVE_SYMBOL", upstream_status::V128_NATIVE_SYMBOL),
+            ("MULTI_MEMORY", upstream_status::MULTI_MEMORY),
         ];
         for (name, msg) in all {
             assert!(
@@ -1288,6 +1311,7 @@ mod tests_default_build {
         assert!(upstream_status::FUNC_TYPE_OF.starts_with("WIRED"));
         assert!(upstream_status::NATIVE_SYMBOL_LIFECYCLE.starts_with("WIRED"));
         assert!(upstream_status::V128_NATIVE_SYMBOL.starts_with("WAMR-GAP"));
+        assert!(upstream_status::MULTI_MEMORY.starts_with("WAMR-GAP"));
     }
 }
 
