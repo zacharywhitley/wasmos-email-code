@@ -196,7 +196,9 @@ mod component {
         }
 
         async fn sync_data(&self) -> Result<(), ErrorCode> {
-            Ok(())
+            // Real primitive from step 1 of the fs rollout — replaces
+            // the earlier no-op that returned Ok(()) regardless.
+            host::fs_sync_data(self.fd).map_err(map_host_err)
         }
 
         async fn get_flags(&self) -> Result<DescriptorFlags, ErrorCode> {
@@ -208,8 +210,9 @@ mod component {
             Ok(map_kind(s.kind))
         }
 
-        async fn set_size(&self, _size: Filesize) -> Result<(), ErrorCode> {
-            Err(ErrorCode::Unsupported)
+        async fn set_size(&self, size: Filesize) -> Result<(), ErrorCode> {
+            // Wired via step-1 `fs-truncate` primitive.
+            host::fs_truncate(self.fd, size).map_err(map_host_err)
         }
 
         async fn set_times(
@@ -233,11 +236,16 @@ mod component {
         }
 
         async fn sync(&self) -> Result<(), ErrorCode> {
-            Ok(())
+            // Wired via step-1 `fs-sync` primitive — full sync (data
+            // + metadata), mirrors POSIX `fsync`.  `sync_data` above
+            // uses `fs-sync-data` for the data-only variant.
+            host::fs_sync(self.fd).map_err(map_host_err)
         }
 
-        async fn create_directory_at(&self, _path: String) -> Result<(), ErrorCode> {
-            Err(ErrorCode::Unsupported)
+        async fn create_directory_at(&self, path: String) -> Result<(), ErrorCode> {
+            // Wired via step-1 `fs-mkdir-at` primitive.  `self.fd` is
+            // the parent-directory descriptor.
+            host::fs_mkdir_at(self.fd, &path).map_err(map_host_err)
         }
 
         async fn stat(&self) -> Result<DescriptorStat, ErrorCode> {
@@ -296,8 +304,11 @@ mod component {
             Err(ErrorCode::Unsupported)
         }
 
-        async fn remove_directory_at(&self, _path: String) -> Result<(), ErrorCode> {
-            Err(ErrorCode::Unsupported)
+        async fn remove_directory_at(&self, path: String) -> Result<(), ErrorCode> {
+            // Wired via step-1 `fs-rmdir-at` primitive.  Fails when
+            // the directory isn't empty or `path` isn't a directory
+            // (host's POSIX-shaped rmdir semantics).
+            host::fs_rmdir_at(self.fd, &path).map_err(map_host_err)
         }
 
         async fn rename_at(
@@ -306,15 +317,32 @@ mod component {
             _new_descriptor: DescriptorBorrow<'_>,
             _new_path: String,
         ) -> Result<(), ErrorCode> {
+            // Deferred: cross-directory rename needs the peer
+            // `DescriptorBorrow`'s underlying u32 fd, and the
+            // wit-bindgen-generated `DescriptorBorrow` API doesn't
+            // expose the inner impl handle to a sibling impl body.
+            // Same-directory rename (from = to = self.fd) via the
+            // `fs-rename-at` primitive is possible in principle;
+            // callers with a same-directory rename should use
+            // `unlink_file_at + open_at + write` for now.  Track as
+            // a §4 step-3-tail item until the descriptor-borrow
+            // accessor pattern is resolved.
             Err(ErrorCode::Unsupported)
         }
 
         async fn symlink_at(&self, _old_path: String, _new_path: String) -> Result<(), ErrorCode> {
+            // Deferred: no `fs-symlink-at` primitive at step 1 (the
+            // §4 rollout skips symlinks — POSIX-only, no browser /
+            // OPFS analogue).  Will land alongside step 4 or later
+            // if a consumer needs it.
             Err(ErrorCode::Unsupported)
         }
 
-        async fn unlink_file_at(&self, _path: String) -> Result<(), ErrorCode> {
-            Err(ErrorCode::Unsupported)
+        async fn unlink_file_at(&self, path: String) -> Result<(), ErrorCode> {
+            // Wired via step-1 `fs-unlink-at` primitive.  Fails when
+            // `path` is a directory (use `remove_directory_at`) or
+            // doesn't exist.
+            host::fs_unlink_at(self.fd, &path).map_err(map_host_err)
         }
 
         async fn is_same_object(&self, _other: DescriptorBorrow<'_>) -> bool {

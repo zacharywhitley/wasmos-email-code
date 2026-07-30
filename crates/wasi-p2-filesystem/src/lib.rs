@@ -164,6 +164,81 @@ pub fn close(fd: u32) -> Result<(), HostError> {
     }
 }
 
+/// Flush pending writes for `fd` to durable storage (data + metadata).
+/// Mirrors POSIX `fsync`.  Added in step 1 of the fs primitives
+/// rollout (see `docs/host-primitives-fs-sockets.md` §3.1).
+pub fn sync(fd: u32) -> Result<(), HostError> {
+    let rc = unsafe { host_primitives::fs_sync(fd) };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Flush pending writes for `fd` — data only, metadata skipped.
+/// Mirrors POSIX `fdatasync`.
+pub fn sync_data(fd: u32) -> Result<(), HostError> {
+    let rc = unsafe { host_primitives::fs_sync_data(fd) };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Set the length of `fd` to `size` bytes.  Extends with zero bytes
+/// when `size` exceeds the current length; truncates otherwise.
+/// Mirrors POSIX `ftruncate`.
+pub fn truncate(fd: u32, size: u64) -> Result<(), HostError> {
+    let rc = unsafe { host_primitives::fs_truncate(fd, size) };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Create a directory at `path` under preopened directory `dir`.
+/// Mirrors POSIX `mkdirat`.  Fails if `path` already exists (any
+/// kind — file, directory, symlink).
+pub fn mkdir_at(dir: u32, path: &str) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_mkdir_at(dir, path.as_ptr(), path.len() as u32)
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Remove a file at `path` under `dir`.  Mirrors POSIX `unlinkat`
+/// with `flag == 0`.  Fails if `path` is a directory (use
+/// [`rmdir_at`] instead) or doesn't exist.
+pub fn unlink_at(dir: u32, path: &str) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_unlink_at(dir, path.as_ptr(), path.len() as u32)
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Remove a directory at `path` under `dir`.  Mirrors POSIX
+/// `unlinkat` with `AT_REMOVEDIR`.  Fails if the directory is
+/// non-empty or `path` isn't a directory.
+pub fn rmdir_at(dir: u32, path: &str) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_rmdir_at(dir, path.as_ptr(), path.len() as u32)
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Rename an entry from `(from_dir, from_path)` to `(to_dir, to_path)`.
+/// Mirrors POSIX `renameat`.  Behaviour when `to_path` exists is
+/// host-defined (some hosts atomically replace, others fail).
+pub fn rename_at(
+    from_dir: u32,
+    from_path: &str,
+    to_dir: u32,
+    to_path: &str,
+) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_rename_at(
+            from_dir,
+            from_path.as_ptr(),
+            from_path.len() as u32,
+            to_dir,
+            to_path.as_ptr(),
+            to_path.len() as u32,
+        )
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
 /// Stat the descriptor. Decodes the packed 24-byte payload the host
 /// writes into `out_ptr` into a friendly [`StatInfo`].
 pub fn stat(fd: u32) -> Result<StatInfo, HostError> {
