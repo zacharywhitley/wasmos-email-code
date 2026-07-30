@@ -16,13 +16,6 @@
     target_family = "wasm",
     target_os = "wasi"
 ))]
-mod portable_link;
-
-#[cfg(all(
-    feature = "wasip2",
-    target_family = "wasm",
-    target_os = "wasi"
-))]
 mod wasip2_main;
 
 #[cfg(not(all(

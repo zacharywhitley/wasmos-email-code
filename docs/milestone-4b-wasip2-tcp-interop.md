@@ -93,19 +93,34 @@ launching wasmtime.
 
 ## 3. Design decisions specific to M4b
 
-**3.1 In-crate `PortableLink` mirror.** M3-outer's
-`zenoh_wasm_link_external::PortableLink` is exactly the reverse adapter
-this milestone needs, but its `src/lib.rs` fires a `compile_error!` for
-`all(feature = "native", target_family = "wasm")` — a guard written before
-patches 0007–0009 taught upstream `zenoh-link-commons` /
-`zenoh-transport` to compile on `wasm32-wasip2`. Post-patch, that guard
-is over-restrictive: on wasip2 we *do* want `PortableLink` compiled in,
-and the upstream deps it needs now build cleanly there. Milestone 4b was
-instructed not to modify existing crates, so `src/portable_link.rs`
-re-derives the adapter locally. Same locator scheme (`ext/…`), same
-error mapping (`Closed → BrokenPipe io::Error`), same static
-`LinkAuthId::Tcp`. Follow-up: relax M3-outer's compile-error so the two
-copies collapse.
+**3.1 `PortableLink` sourced from the shared M3-outer crate.**
+*(Cleanup landed — the local re-derivation is gone.)*
+
+Originally, M3-outer's `zenoh_wasm_link_external::PortableLink` was
+exactly the reverse adapter this milestone needed, but its `src/lib.rs`
+fired a `compile_error!` for `all(feature = "native", target_family =
+"wasm")` — a guard written before patches 0007–0009 taught upstream
+`zenoh-link-commons` / `zenoh-transport` to compile on `wasm32-wasip2`.
+Post-patch, that guard was over-restrictive: on wasip2 we *do* want
+`PortableLink` compiled in, and the upstream deps it needs now build
+cleanly there. Milestone 4b was originally instructed not to modify
+existing crates, so `src/portable_link.rs` re-derived the adapter
+locally (~150 LOC, same locator scheme `ext/…`, same error mapping
+`Closed → BrokenPipe io::Error`, same static `LinkAuthId::Tcp` — a
+line-for-line mirror kept intentionally so the collapse would be
+behaviour-preserving).
+
+The compile-error guard has since been relaxed in the M4-fu batch that
+preceded this cleanup (see `crates/zenoh-wasm-link-external/src/lib.rs`
+around the historical-note comment; only the `native + !send` guard
+remains). This crate now imports `PortableLink` directly from
+`zenoh-wasm-link-external` under `default-features = false,
+features = ["native", "send"]`, and `src/portable_link.rs` has been
+deleted. The `optional = true` + `wasip2`-feature-gate pattern is
+preserved on the new dep so the Cargo 1.97.1 workspace-inheritance bug
+(§3.4) does not re-fire. No behavioural change (locator scheme, error
+mapping, auth id, and priority-drop semantics are identical because
+the local file was a verbatim mirror).
 
 **3.2 M2d sync-in-async bridge, meet zenoh-transport.**
 `docs/milestone-2d-wasi-tcp-link.md` §2/§3 chose "perform the blocking
@@ -183,7 +198,25 @@ feature. See `docs/wasm-portability-audit.md` §12 for the bug analysis.
   Client mode with explicit connect endpoints. Follow-up: gate the
   scouting call on the current runtime configuration so pure-client
   wasm configurations bypass it. The `Session::drop` panic itself is
-  resolved.
+  resolved. *(Follow-up: addressed by patch 0014 — see below.)*
+- **`zenoh::open` past scouting** — with `patches/0014-zenoh-
+  orchestrator-scouting-bail-refinement.patch` applied on top of
+  0011+0012, the wasm `start_client` no longer bails on the default
+  `scouting.multicast.enabled = true` when the caller has already
+  supplied explicit `connect.endpoints`. It mirrors native's
+  else-branch semantics: peers-non-empty is the primary path (scouting
+  is only a fallback that isn't available on wasm), so an explicit
+  `ext/zenohd-wasi-tcp` endpoint now flows into `connect_peers →
+  peer_connector → open_transport_unicast →
+  LinkManagerUnicastExternal::new_link` without ever tripping the
+  scouting bail. Against `nc -l 7447` the failure surface moves
+  deeper into the Zenoh Init/Open FSM (expected — `nc` will never
+  reply with a valid `Init` frame); against a real `zenohd` the
+  handshake proceeds. Only the peers-empty + scouting-enabled
+  configuration still bails (with a clearer diagnostic naming
+  `connect.endpoints`), and the peers-empty + scouting-disabled path
+  reuses native's exact wording ("No peer specified and multicast
+  scouting deactivated!").
 
 ---
 

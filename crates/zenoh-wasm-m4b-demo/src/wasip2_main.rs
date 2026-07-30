@@ -10,8 +10,10 @@
 //   2. Open a wasi:sockets/tcp connection via
 //      `WasiTcpLink::connect(addr)` — a *sync* call producing our
 //      portable `Link`.
-//   3. Wrap the resulting link via the in-crate `PortableLink` (mirror of
-//      M3-outer's crate — see `src/portable_link.rs` for the provenance).
+//   3. Wrap the resulting link via `zenoh_wasm_link_external::PortableLink`
+//      (M3-outer's reverse adapter, imported directly now that its
+//      wasm-blocking `compile_error!` has been relaxed — see
+//      `docs/milestone-4b-wasip2-tcp-interop.md` §3.1).
 //   4. Register the wrapped `Arc<dyn LinkUnicastTrait>` with
 //      `zenoh_link_external::ExternalLinkRegistry::shared()` under the
 //      key `ext/zenohd-wasi-tcp`.
@@ -42,9 +44,8 @@ use zenoh::Config;
 use zenoh_link_commons::LinkUnicastTrait;
 use zenoh_link_external::ExternalLinkRegistry;
 use zenoh_wasm_link::Link;
+use zenoh_wasm_link_external::PortableLink;
 use zenoh_wasm_link_wasi_tcp::WasiTcpLink;
-
-use crate::portable_link::PortableLink;
 
 // Deliberate: use `zenoh::Config`'s stable public API only (no `zenoh`
 // `unstable` feature). `insert_json5` accepts JSON5 path/value pairs on
@@ -148,8 +149,9 @@ async fn run(addr: &str) -> i32 {
             eprintln!(
                 "[m4b] hint: this usually means the wasi:sockets/tcp \
                  local_addr or remote_addr contained a `?` or `#` — see \
-                 `crates/zenoh-wasm-m4b-demo/src/portable_link.rs` for \
-                 the Locator constraint."
+                 `crates/zenoh-wasm-link-external/src/adapter.rs` for \
+                 the Locator constraint (upstream `Locator::new` rejects \
+                 those characters as metadata / config separators)."
             );
             return 1;
         }

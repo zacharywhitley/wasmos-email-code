@@ -7,9 +7,10 @@
 #   1. Opens a real `wasi:sockets/tcp` connection to a native `zenohd` via
 #      `zenoh_wasm_link_wasi_tcp::WasiTcpLink::connect(addr)`.
 #   2. Wraps the resulting portable `Link` as an upstream `LinkUnicastTrait`
-#      via an in-crate `PortableLink` (mirror of
-#      `zenoh_wasm_link_external::PortableLink`; see below for why the M3
-#      outer adapter cannot be used directly on wasip2 today).
+#      via `zenoh_wasm_link_external::PortableLink` (M3-outer reverse
+#      adapter; imported directly now that its `native + wasm` compile_error
+#      guard has been relaxed — see `docs/milestone-4b-wasip2-tcp-interop.md`
+#      §3.1 for the collapse history).
 #   3. Registers the wrapped link in `zenoh_link_external::
 #      ExternalLinkRegistry::shared()` under `ext/zenohd-wasi-tcp`.
 #   4. Constructs `zenoh::Config` (client mode, connect endpoint =
@@ -19,23 +20,6 @@
 #
 # Compile target: `wasm32-wasip2`. Runner: `wasmtime run -S inherit-network
 # -S tcp --` (see `.cargo/config.toml` in this crate).
-#
-# ---------------------------------------------------------------------------
-# Why an in-crate `PortableLink` instead of `zenoh-wasm-link-external`'s
-# ---------------------------------------------------------------------------
-# `crates/zenoh-wasm-link-external/src/lib.rs` fires a `compile_error!` for
-# `all(feature = "native", target_family = "wasm")`. That guard was written
-# before patches 0007–0009 taught upstream `zenoh-link-commons` /
-# `zenoh-sync` / `zenoh-transport` to compile on `wasm32-wasip2`. With those
-# patches applied the compile_error is over-restrictive: on wasip2 we DO
-# want `PortableLink`'s LinkUnicastTrait impl compiled in, and the
-# underlying upstream deps now build cleanly there. M4b was told not to
-# modify existing crates, so we re-derive the adapter locally under
-# `src/portable_link.rs`. The shape is intentionally identical (same
-# `Locator::new("ext", …)` scheme, same `map_link_err` shape) so a future
-# session that relaxes M3-outer's compile-error can drop the local copy in
-# favor of the shared one without behavioural churn. See
-# `docs/milestone-4b-wasip2-tcp-interop.md` §3 for the coordination note.
 #
 # ---------------------------------------------------------------------------
 # Cargo 1.97.1 workspace-inheritance bug (rust-lang/cargo#14645) workaround
@@ -86,14 +70,12 @@ path = "src/main.rs"
 # the feature toggle is a belt-and-braces guard.
 default = ["wasip2"]
 wasip2 = [
-    "dep:async-trait",
     "dep:futures-executor",
     "dep:zenoh",
     "dep:zenoh-link-commons",
     "dep:zenoh-link-external",
-    "dep:zenoh-protocol",
-    "dep:zenoh-result",
     "dep:zenoh-wasm-link",
+    "dep:zenoh-wasm-link-external",
     "dep:zenoh-wasm-link-wasi-tcp",
 ]
 # `link-memory` is a name-alias for `wasip2`, matching the upstream
@@ -105,31 +87,41 @@ link-memory = ["wasip2"]
 
 [dependencies]
 # All optional; enabled only through the `wasip2` feature above so cargo's
-# workspace-inheritance bug never fires unless we intentionally opt in.
-async-trait = { version = "0.1", optional = true }
+# workspace-inheritance bug (rust-lang/cargo#14645) never fires unless we
+# intentionally opt in.
 
-# Portable link trait and the WASI-TCP impl. Both live in the outer
-# workspace and are M2a/M2d respectively. `default-features = false` on
-# both because we pass `send` through explicitly (see `wasip2` feature
-# above — `zenoh-wasm-link/send` is on by default and inherits here).
-# `send` is on so `#[async_trait]`-produced futures satisfy the Send
-# bound required by upstream's `LinkUnicastTrait`. Wasip2 std::net's
-# TcpStream is Send + Sync, so `WasiTcpLink` produces Send futures under
-# this feature — see `crates/zenoh-wasm-link-wasi-tcp/src/wasi_impl.rs`
-# comments on `impl Read/Write for &TcpStream` for the mechanics.
+# Portable link trait, the WASI-TCP impl, and the shared reverse adapter.
+# All three live in the outer workspace (M2a / M2d / M3-outer respectively).
+# `default-features = false` on `zenoh-wasm-link` and `-wasi-tcp` because we
+# pass `send` through explicitly. `send` is on so `#[async_trait]`-produced
+# futures satisfy the Send bound required by upstream's `LinkUnicastTrait`.
+# Wasip2 std::net's TcpStream is Send + Sync, so `WasiTcpLink` produces
+# Send futures under this feature — see
+# `crates/zenoh-wasm-link-wasi-tcp/src/wasi_impl.rs` comments on
+# `impl Read/Write for &TcpStream` for the mechanics.
+#
+# `zenoh-wasm-link-external` provides the `PortableLink` reverse adapter
+# (M3). Its `native` feature pulls in `zenoh-link-commons` / `zenoh-protocol`
+# / `zenoh-result` from upstream; `send` forwards to `zenoh-wasm-link/send`.
+# Since M4b was originally instructed not to touch existing crates, this
+# crate re-derived PortableLink locally under `src/portable_link.rs` — that
+# local copy has been collapsed onto the shared crate now that the
+# `native + wasm` compile_error guard in M3-outer's `lib.rs` has been
+# relaxed (see `docs/milestone-4b-wasip2-tcp-interop.md` §3.1).
 zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false, features = ["send"], optional = true }
+zenoh-wasm-link-external = { path = "../zenoh-wasm-link-external", default-features = false, features = ["native", "send"], optional = true }
 zenoh-wasm-link-wasi-tcp = { path = "../zenoh-wasm-link-wasi-tcp", default-features = false, features = ["send"], optional = true }
 
 # Upstream (patched) crates. `zenoh` at the top-level (session/publisher/
 # subscriber surface), `zenoh-link-external` for the ExternalLinkRegistry,
-# `zenoh-link-commons` / `zenoh-protocol` / `zenoh-result` because our
-# local `PortableLink` adapter needs the LinkUnicastTrait, Locator, and
-# error-conversion vocabulary.
+# `zenoh-link-commons` because `wasip2_main.rs` names `LinkUnicastTrait`
+# directly in the `Arc<dyn LinkUnicastTrait>` coercion. `zenoh-protocol`
+# and `zenoh-result` are no longer needed here — the shared
+# `zenoh-wasm-link-external` crate owns the Locator / ZResult vocabulary
+# internally and re-exports only `PortableLink` / `map_link_err`.
 zenoh = { path = "../../upstream/zenoh/zenoh", default-features = false, features = ["link-memory"], optional = true }
 zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
 zenoh-link-external = { path = "../../upstream/zenoh/io/zenoh-links/zenoh-link-external", optional = true }
-zenoh-protocol = { path = "../../upstream/zenoh/commons/zenoh-protocol", optional = true }
-zenoh-result = { path = "../../upstream/zenoh/commons/zenoh-result", optional = true }
 
 # `futures_executor::block_on` drives our top-level async body without
 # establishing a tokio runtime context. This matters on wasm: zenoh's
