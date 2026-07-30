@@ -109,6 +109,27 @@ exclude = [
   "crates/zenoh-wasm-session-component",
   "crates/zenoh-wasm-wit-link-adapter",
   "crates/zenoh-wasm-m5p4-session-host",
+  # M5 Phase 5 — browser session round-trip demo. NOT a Rust crate at
+  # all (no Cargo.toml): just a JS harness + host-impl copy + jco
+  # transpile output directory. Listed here for discoverability only —
+  # cargo's workspace scan doesn't reach it because the "members" list
+  # above is explicit and there is no manifest to pick up transitively.
+  # Contents:
+  #   * host-impl/websocket.js — JSPI-aware impl of zenoh:host/websocket
+  #     (Phase 4 forewarning (c) resolution — the Phase 2b-ws host-impl
+  #     returns sync `None`, which upstream Zenoh reads as a transport
+  #     failure; this impl returns a Promise that suspends the wasm
+  #     via WebAssembly.Suspending until data arrives).
+  #   * harness/{index.html, driver.js, orchestrator.mjs, vendor/} —
+  #     the Firefox-headless test harness that drives the composed
+  #     session ↔ ws-browser artifact through a full pub/sub round-trip
+  #     against a live zenohd on a ws/ locator.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m5p5-browser-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m5p5-browser-session-e2e.sh
+  # See docs/milestone-5-p5-browser-session.md for the landing record.
+  "crates/zenoh-wasm-m5p5-browser-session-demo",
 ]
 
 [workspace.package]
