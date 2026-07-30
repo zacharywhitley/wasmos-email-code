@@ -334,21 +334,18 @@ mod component {
 
         async fn link_at(
             &self,
-            _old_path_flags: PathFlags,
-            _old_path: String,
-            _new_descriptor: DescriptorBorrow<'_>,
-            _new_path: String,
+            old_path_flags: PathFlags,
+            old_path: String,
+            new_descriptor: DescriptorBorrow<'_>,
+            new_path: String,
         ) -> Result<(), ErrorCode> {
-            // Same cross-descriptor plumbing gap as `rename_at`
-            // below — `fs-link-at` primitive (step 2-tail) exists
-            // but takes a peer `to-dir` fd, which the wit-bindgen-
-            // generated `DescriptorBorrow` API doesn't expose to a
-            // sibling impl body.  Same-descriptor hardlink (from =
-            // to = self.fd) is possible via
-            // `wasi_p2_filesystem::link_at(self.fd, old_path,
-            // self.fd, new_path)`; extend this arm when the
-            // cross-descriptor accessor pattern is resolved.
-            Err(ErrorCode::Unsupported)
+            // `DescriptorBorrow::get::<DescriptorImpl>()` returns
+            // `&DescriptorImpl`, exposing the peer's host fd.  The
+            // `SYMLINK_FOLLOW` bit on old_path_flags maps to the
+            // host primitive's `follow-symlinks` arg.
+            let follow = old_path_flags.contains(PathFlags::SYMLINK_FOLLOW);
+            let to_fd = new_descriptor.get::<DescriptorImpl>().fd;
+            host::fs_link_at(self.fd, &old_path, follow, to_fd, &new_path).map_err(map_host_err)
         }
 
         async fn open_at(
@@ -379,21 +376,14 @@ mod component {
 
         async fn rename_at(
             &self,
-            _old_path: String,
-            _new_descriptor: DescriptorBorrow<'_>,
-            _new_path: String,
+            old_path: String,
+            new_descriptor: DescriptorBorrow<'_>,
+            new_path: String,
         ) -> Result<(), ErrorCode> {
-            // Deferred: cross-directory rename needs the peer
-            // `DescriptorBorrow`'s underlying u32 fd, and the
-            // wit-bindgen-generated `DescriptorBorrow` API doesn't
-            // expose the inner impl handle to a sibling impl body.
-            // Same-directory rename (from = to = self.fd) via the
-            // `fs-rename-at` primitive is possible in principle;
-            // callers with a same-directory rename should use
-            // `unlink_file_at + open_at + write` for now.  Track as
-            // a §4 step-3-tail item until the descriptor-borrow
-            // accessor pattern is resolved.
-            Err(ErrorCode::Unsupported)
+            // Reach the peer fd via `DescriptorBorrow::get::<T>()`
+            // and route through the `fs-rename-at` primitive.
+            let to_fd = new_descriptor.get::<DescriptorImpl>().fd;
+            host::fs_rename_at(self.fd, &old_path, to_fd, &new_path).map_err(map_host_err)
         }
 
         async fn symlink_at(&self, old_path: String, new_path: String) -> Result<(), ErrorCode> {
@@ -416,8 +406,11 @@ mod component {
             host::fs_unlink_at(self.fd, &path).map_err(map_host_err)
         }
 
-        async fn is_same_object(&self, _other: DescriptorBorrow<'_>) -> bool {
-            false
+        async fn is_same_object(&self, other: DescriptorBorrow<'_>) -> bool {
+            // Same-object iff the two descriptors wrap the same
+            // host-side u32 fd.  With `DescriptorBorrow::get::<T>()`
+            // now accessible, this becomes a cheap fd compare.
+            other.get::<DescriptorImpl>().fd == self.fd
         }
 
         async fn metadata_hash(&self) -> Result<MetadataHashValue, ErrorCode> {
