@@ -569,6 +569,44 @@ impl WamrEngine {
         self.dispatcher_registry.clone()
     }
 
+    /// Compile `bytes` after injecting the ADR-016 proxy exports for
+    /// every funcref-typed exported table.  Convenience wrapper for
+    /// [`inject_wamr_proxies`] + [`HostEngine::compile`] per ADR-016
+    /// §5 — one call replaces the two-call pattern most consumers
+    /// otherwise need.
+    ///
+    /// Guests that already export the proxies (either hand-authored
+    /// or emitted by a wasmcm-aware guest crate) can use
+    /// [`HostEngine::compile`] directly; the injector's
+    /// `ExportCollision` guard would otherwise trip.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::Compile`] wrapping the underlying [`InjectError`]
+    ///   detail when the injector rejects the input.  The compile
+    ///   itself uses the same error mapping as [`HostEngine::compile`].
+    #[cfg(feature = "wamr")]
+    pub fn compile_with_proxies(
+        &self,
+        bytes: &[u8],
+    ) -> Result<wasmcm_host_api::ModuleHandle, Error> {
+        let rewritten = crate::proxy_inject::inject_wamr_proxies(bytes)
+            .map_err(|e| Error::Compile(format!("ADR-016 proxy injection failed: {e}")))?;
+        <Self as HostEngine>::compile(self, &rewritten)
+    }
+
+    /// Default-build stub for [`compile_with_proxies`].
+    #[cfg(not(feature = "wamr"))]
+    pub fn compile_with_proxies(
+        &self,
+        _bytes: &[u8],
+    ) -> Result<wasmcm_host_api::ModuleHandle, Error> {
+        Err(unsupported(
+            "hosts/wamr-cm built without --features wamr; compile_with_proxies requires \
+             the WAMR SDK.  Enable the `wamr` feature and rebuild.",
+        ))
+    }
+
     // -----------------------------------------------------------------
     // Internal helper — the shared body of the three create_host_func*
     // trait methods.

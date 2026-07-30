@@ -242,8 +242,16 @@ directly — the injector is only for after-the-fact rewriting.
   the host's `FuncHandle` back to a guest-side table index that
   identifies the same funcref — no straightforward way to do this
   without extending the convention (e.g. a `__wasmcm_proxy__table_
-  register_funcref__<name>` that returns an index). Deferred to
-  when a consumer needs it.
+  register_funcref__<name>` that returns an index). **Deferral cost
+  today is zero:** a workspace-wide grep (`grep -rn '\.table_grow.*
+  FuncRef(Some\|\.table_set.*FuncRef(Some' crates/ adapters/ hosts/
+  tests/`) at commit 61c3efe returns no hits, and the
+  `wasmcm-runtime-guest::host_engine::{table_grow, table_set}` WIT
+  surface passes `Value` through verbatim — no CM composer generates
+  non-null-init calls today.  Will reopen when a first consumer
+  appears; smoke `wamr_table_grow_with_non_null_funcref_init_refused`
+  in `hosts/wamr-cm/tests/smoke.rs` locks the refusal wording in the
+  meantime.
 - **Externref proxies:** the sibling `_table_set_externref_` proxy
   mentioned in §1 is not part of this ADR's landing.
 - **Cross-backend proxy uniformity:** if a JS backend needs the

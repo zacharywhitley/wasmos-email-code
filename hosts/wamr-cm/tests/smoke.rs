@@ -613,6 +613,100 @@ fn wamr_memory_size_pages_reports_real_count() {
     assert_eq!(prev, initial, "grow snapshot matches current query");
 }
 
+/// `HostEngine::table_grow` / `table_set` refuse a non-null
+/// `Value::FuncRef(Some(_))` init cleanly on the WAMR backend
+/// per ADR-016 §6 (deferral kept until a first consumer appears —
+/// zero real callers workspace-wide at commit 61c3efe).  The
+/// refusal wording should stay stable so a future consumer sees a
+/// clear diagnostic pointing at ADR-016.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_table_grow_with_non_null_funcref_init_refused() {
+    use wasmcm_host_api::{FuncType, HostFuncCallback, Value};
+
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (func $noop)
+          (table (export "t") 1 funcref)
+          (elem (i32.const 0) $noop))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    // Synthesize any FuncHandle — a host callback works; its
+    // handle's origin doesn't matter for the refusal path.
+    let ty = FuncType {
+        params: Vec::new(),
+        results: Vec::new(),
+    };
+    let cb: HostFuncCallback = std::sync::Arc::new(|_| Ok(Vec::new()));
+    let fh = engine.create_host_func(ty, cb).expect("create_host_func");
+
+    match engine.table_grow(tbl, 1, Value::FuncRef(Some(fh))) {
+        Err(Error::UnsupportedFeature(msg)) => {
+            assert!(
+                msg.contains("ADR-016") && msg.contains("null init"),
+                "diagnostic should reference ADR-016 §6 non-null init deferral: {msg}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature naming ADR-016 §6, got {other:?}"),
+    }
+    match engine.table_set(tbl, 0, Value::FuncRef(Some(fh))) {
+        Err(Error::UnsupportedFeature(msg)) => {
+            assert!(
+                msg.contains("ADR-016") && msg.contains("null"),
+                "diagnostic should reference ADR-016 §6: {msg}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature naming ADR-016 §6, got {other:?}"),
+    }
+}
+
+/// `WamrEngine::compile_with_proxies` collapses the two-call
+/// `inject_wamr_proxies(bytes)` + `engine.compile(&rewritten)` pattern
+/// into one convenience wrapper per ADR-016 §5.  Behavioural parity
+/// with the two-call form is what matters — the underlying wire is
+/// already exercised by the round-trip smoke below.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_compile_with_proxies_matches_two_call_pattern() {
+    use wasmcm_host_api::Value;
+
+    let wat = br#"
+        (module
+          (func $answer (result i32) i32.const 42)
+          (table (export "t") 1 2 funcref)
+          (elem (i32.const 0) $answer))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    let engine = WamrEngine::new();
+    // One-call compile — injector runs inline, then compile.
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let tbl = engine
+        .instance_export_table(instance, "t")
+        .expect("instance_export_table")
+        .expect("table export present");
+
+    // Proxies are wired; table_grow succeeds.
+    let prev = engine
+        .table_grow(tbl, 1, Value::FuncRef(None))
+        .expect("table_grow through compile_with_proxies-injected proxies");
+    assert_eq!(prev, 1);
+    assert_eq!(engine.table_size(tbl), 2);
+}
+
 /// ADR-016 end-to-end: rewrite a guest via `inject_wamr_proxies` to add
 /// the `__wasmcm_proxy__table_grow__t` proxy, then call
 /// `HostEngine::table_grow` on the WAMR backend and observe the guest's
