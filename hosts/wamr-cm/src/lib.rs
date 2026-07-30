@@ -1212,6 +1212,17 @@ impl HostEngine for WamrEngine {
         // unwired — it needs a per-import FuncBinding.callback_id +
         // registry lookup path this crate doesn't yet keep.  Reject
         // it early with a clear diagnostic.
+        //
+        // Consistency across backends: `adapters/wasmtime-core` also
+        // stubs its `import_trampoline` to trap on the same pattern
+        // (see `adapters/wasmtime-core/src/dispatcher.rs::import_trampoline`
+        // — `GUEST_DISPATCH_TRAP_UNIMPLEMENTED`).  The only backend
+        // that has a real body is the mock adapter, exercised only in
+        // tests.  A workspace-wide grep for non-test constructors of
+        // `ExternBinding::Func(...)` at commit b92d419 shows just the
+        // WIT-marshaling shims in `wasmcm-runtime-guest/src/host_engine.rs`
+        // (which encode/decode the enum but don't produce it as a real
+        // consumer).  Refuse cleanly until a first consumer appears.
         let has_dispatcher_binding = imports
             .iter()
             .any(|i| matches!(i.binding, ExternBinding::Func(_)));
@@ -1219,8 +1230,9 @@ impl HostEngine for WamrEngine {
             return Err(unsupported(
                 "instantiate with `ExternBinding::Func` (dispatcher-callback pattern) \
                  requires a per-import FuncBinding.callback_id lookup path this \
-                 HostEngine does not yet keep. Use `create_host_func` + \
-                 `ExternBinding::CoreFunc` instead.",
+                 HostEngine does not yet keep. wasmtime-core traps on the same pattern \
+                 today (adapters/wasmtime-core/src/dispatcher.rs::import_trampoline). \
+                 Use `create_host_func` + `ExternBinding::CoreFunc` instead.",
             ));
         }
 

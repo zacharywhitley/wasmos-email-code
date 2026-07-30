@@ -670,6 +670,53 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
     }
 }
 
+/// `HostEngine::instantiate` refuses `ExternBinding::Func` (the
+/// dispatcher-callback pattern) cleanly on the WAMR backend.  Same
+/// deferral as `adapters/wasmtime-core` — both refuse until a real
+/// consumer wires the callback_id → guest dispatch export lookup.
+/// Callers use `ExternBinding::CoreFunc(create_host_func(...))`
+/// instead per the diagnostic.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_instantiate_refuses_extern_binding_func() {
+    use wasmcm_host_api::extern_import::FuncBinding;
+    use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType};
+
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (import "env" "foo" (func $foo (result i32))))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let imports = [ExternImport {
+        key: ImportKey {
+            module: "env".to_string(),
+            name: "foo".to_string(),
+        },
+        binding: ExternBinding::Func(FuncBinding {
+            ty: FuncType {
+                params: Vec::new(),
+                results: vec![ValType::I32],
+            },
+            callback_id: 42,
+        }),
+    }];
+    match engine.instantiate(module, &imports) {
+        Err(Error::UnsupportedFeature(msg)) => {
+            assert!(
+                msg.contains("ExternBinding::Func"),
+                "diagnostic should name the refused binding: {msg}"
+            );
+            assert!(
+                msg.contains("CoreFunc"),
+                "diagnostic should point at the CoreFunc workaround: {msg}"
+            );
+        }
+        other => panic!("expected UnsupportedFeature for ExternBinding::Func: {other:?}"),
+    }
+}
+
 /// `HostEngine::instance_export_memory` behaviour on the WAMR backend:
 /// ignores the `name` arg and returns a handle to the module's
 /// default memory unconditionally.  See

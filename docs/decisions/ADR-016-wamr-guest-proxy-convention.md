@@ -273,7 +273,12 @@ directly — the injector is only for after-the-fact rewriting.
 - **Standard-library integration:** a future `wasmcm-runtime-guest`
   build-time helper could auto-inject the proxies for every table
   the crate declares, so end users get the WAMR-compat for free.
-  Not part of this ADR — track separately.
+  Not part of this ADR — see
+  [`docs/wamr-proxy-auto-injection-scoping.md`](../wamr-proxy-auto-injection-scoping.md)
+  for the four candidate paths (build.rs recursion, opt-in
+  `build.rs` helper crate, proc-macro, link-time export hint) and
+  why the current landing keeps this deferred until a first
+  consumer motivates Path B (the opt-in helper crate).
 
 ## Consequences
 
