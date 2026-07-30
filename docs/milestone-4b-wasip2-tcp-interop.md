@@ -172,30 +172,51 @@ feature. See `docs/wasm-portability-audit.md` §12 for the bug analysis.
   end-to-end up to that call.
 - **`zenoh::open` completion** — the demo does not reach the
   subscriber-declare step against either `nc` (as expected: no handshake
-  peer) or `zenohd v1.9.0` (unexpected: see §5 open question 1). The
-  wasm binary panics inside `Session::drop`'s
-  `CloseBuilder::wait → Handle::block_on` when the outer
-  `Session::new::wait → ZRuntime.block_on` scope has not yet unwound
-  and the intermediate `session` local is dropped after
-  `runtime.start().await?` returns Err. This is a pre-existing
-  wasm-portability issue in upstream `Session::new`, not something M4b
-  introduces.
+  peer) or `zenohd v1.9.0` (unexpected: see §5 open question 1). With
+  patch 0012 applied (see §5.1) the `Session::drop` nested-block_on
+  panic is gone — the demo now exits cleanly with the underlying
+  `bail!` from patch 0011's scouting stub surfacing as the diagnostic
+  ("Multicast scouting is not available on wasm targets"). That
+  scouting-stub error is itself a wasm portability follow-up: on wasm
+  we cannot participate in the multicast SCOUT/HELLO exchange, but
+  `runtime.start()` currently reaches the scouting path even in
+  Client mode with explicit connect endpoints. Follow-up: gate the
+  scouting call on the current runtime configuration so pure-client
+  wasm configurations bypass it. The `Session::drop` panic itself is
+  resolved.
 
 ---
 
 ## 5. Open questions
 
-1. **`Session::drop`'s nested `block_on`.** The demo demonstrates every
-   step through `zenoh::open` but bumps into an upstream-side wasm bug
-   in the error path: `Session::drop` unconditionally calls
-   `self.close().wait()`, which on wasm delegates to
-   `Handle::block_on`. If the session drop happens inside another
-   `Handle::block_on` scope (which it does when `Session::new`'s inner
-   `runtime.start().await?` fails), the nested block_on panics. Fixing
-   this is a patch beyond M4b's scope — either move `close().wait()` to
-   a `try_close()` shape that tolerates the wasm nested-runtime case,
-   or cfg-gate the drop path to skip the wait on wasm. Filing under
-   M4-followup.
+1. **`Session::drop`'s nested `block_on`.** *(Resolved — landed as
+   patch 0012.)* The demo demonstrated every step through `zenoh::open`
+   but bumped into an upstream-side wasm bug in the error path:
+   `Session::drop` unconditionally called `self.close().wait()`, which
+   on wasm delegates to `Handle::block_on` (patch 0001 taught
+   `ZRuntime::block_in_place` — the funnel `CloseBuilder::wait` sits
+   on top of — to fall back to `block_on` because tokio's
+   `block_in_place` is `rt-multi-thread`-only). If the session drop
+   happened inside another `Handle::block_on` scope (which it does when
+   `Session::new`'s inner `runtime.start().await?` fails), the nested
+   block_on panicked with "Cannot start a runtime from within a
+   runtime". Fix in `patches/0012-zenoh-session-drop-wasm-fix.patch`:
+   cfg-split `impl Drop for Session` — native impl is unchanged; wasm
+   impl checks `tokio::runtime::Handle::try_current()` and, on `Ok`,
+   spawns the close future as fire-and-forget on the current handle
+   (the outer `block_on` keeps the runtime alive long enough for the
+   task to make progress; the `ZRuntimePool` keeps the task
+   addressable afterwards). On `Err`, log a warning and skip — callers
+   who need a clean close on wasm must invoke `session.close().await`
+   explicitly before the last strong reference is dropped. Verified
+   with `nc -l 7447` as the "handshake never completes" peer: the
+   demo now surfaces the real underlying error (patch 0011's scouting
+   stub `bail!` propagates cleanly) and exits `1` via
+   `std::process::exit`, instead of trapping in
+   `Session::drop`. Chose option (a) from the design menu; option (b)
+   was not needed because `CloseBuilder` already implements
+   `IntoFuture`, so the future can be extracted without any upstream
+   refactor.
 
 2. **Compile-error relaxation on `zenoh-wasm-link-external`.** With
    patches 0007–0009 landed, upstream `zenoh-link-commons` compiles

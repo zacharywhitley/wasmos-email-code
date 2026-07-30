@@ -331,6 +331,35 @@ load-bearing for compilation rather than for capability.
   LinkUnicastTrait>)` and `pub fn shared() -> ExternalLinkRegistry`
   (a `LazyLock`-backed process-wide default) — plus a
   `ExternalLinkRegistry::new()` for callers wanting isolation.
+- **`canonical_key` helper (patch 0013).** The registry lookup inside
+  `LinkManagerUnicastExternal::new_link` is a byte-exact `HashMap`
+  probe — no stripping, no normalisation. Patch 0007's original API
+  forced the caller to hand-code the lookup formula
+  (`endpoint.to_locator().to_string()`) at registration time and pray
+  it never drifted from upstream's internal computation. Patch 0013
+  closes that gap by adding:
+  - `pub fn canonical_key(endpoint: &EndPoint) -> String` —
+    single source of truth. `new_link` calls it on lookup, so any
+    caller that also routes through `canonical_key` at registration is
+    guaranteed to hit.
+  - `pub fn canonical_key_from_locator(locator: &Locator) -> String` —
+    same, starting from a `Locator`.
+  - `ExternalLinkRegistry::register_endpoint(&EndPoint, Arc<...>)` and
+    `::register_locator(&Locator, Arc<...>)` — convenience wrappers
+    that compute the key internally. Prefer these when the caller
+    already owns a typed `EndPoint` / `Locator`; fall back to raw
+    `.register(&str, ...)` only when the caller genuinely starts from
+    a `&str` (e.g. an unparsed config-file entry).
+
+  In concrete terms, `canonical_key` strips the `#…` config tail (the
+  `From<EndPoint> for Locator` chain truncates at `CONFIG_SEPARATOR`)
+  but preserves protocol, address, and `?key=value;…` metadata. So a
+  caller registering under `"ext/pair-42"` and dispatching through
+  `"ext/pair-42#reliability=reliable"` now lands correctly. The M4a
+  demo (`crates/zenoh-wasm-m4a-demo/`) and M4b's forthcoming
+  `wasi:sockets/tcp` variant both benefit — they parse endpoints via
+  `EndPoint::from_str` or `Config`, so `register_endpoint` gives them
+  hit-first-time semantics without hand-copying the formula.
 - **`io/zenoh-link/src/lib.rs`.** New variant `LinkKind::External` at
   `:85-96` (cfg-gated on `transport_external`); new match arm in
   `new_supported_links` at `:98-134`; new arm in `TryFrom<&Locator>`
@@ -357,10 +386,14 @@ load-bearing for compilation rather than for capability.
   let (a, b) = MemoryLink::pair();
   let upstream_a: Arc<dyn LinkUnicastTrait> =
       Arc::new(zenoh_wasm_native_link_adapter_reverse::from_portable(a));
+  let endpoint: EndPoint = "ext/pair-42".parse()?;
+  // register_endpoint (patch 0013) canonicalises for us — the key here
+  // matches whatever endpoint.to_locator().to_string() would produce
+  // inside LinkManagerUnicastExternal::new_link on the lookup side.
   zenoh_link_external::ExternalLinkRegistry::shared()
-      .register("ext/pair-42", upstream_a);
+      .register_endpoint(&endpoint, upstream_a);
   let mut config = zenoh::Config::default();
-  config.connect.endpoints.set(vec!["ext/pair-42".parse()?]);
+  config.connect.endpoints.set(vec![endpoint]);
   config.set_mode(WhatAmI::Client);
   let session = zenoh::open(config).await?;
   // `b` is now the peer-side; hand to a mock router or a test peer.
@@ -480,6 +513,40 @@ adapter crate (name TBD) that wraps our `Arc<dyn Link>` as an
 `Arc<dyn LinkUnicastTrait>`. Mirror `zenoh-native-link-adapter`'s
 structure (see `crates/zenoh-native-link-adapter/src/adapter.rs` for
 the shape); ~200 LOC.
+
+---
+
+### 5.5 M4-followup patches (landed post-M4)
+
+- **`patches/0012-zenoh-session-drop-wasm-fix.patch` — LANDED.** Cfg-
+  splits `impl Drop for Session` in
+  `zenoh/src/api/session.rs`. Native impl unchanged. Wasm impl
+  detects an active tokio runtime with
+  `tokio::runtime::Handle::try_current()`; on `Ok(handle)` it extracts
+  the close future via `CloseBuilder::into_future()` and spawns it
+  fire-and-forget on the current handle; on `Err(_)` it logs a
+  warning and skips. Motivation: the native `close().wait()` path
+  funnels through `ZRuntime::block_in_place`, which patch 0001
+  redirects to `Handle::block_on` on wasm because tokio's
+  `block_in_place` lives behind `rt-multi-thread`. When
+  `Session::new`'s `runtime.start().await?` fails inside a
+  `Handle::block_on` scope (established by
+  `ResolveFuture::wait → ZRuntime::Application.block_in_place`), the
+  intermediate `session` local drops while still inside that scope,
+  and `Session::drop`'s inner `Handle::block_on` panics with "Cannot
+  start a runtime from within a runtime". Discovered live during M4b
+  bring-up (see `docs/milestone-4b-wasip2-tcp-interop.md` §5 open
+  question 1, now marked Resolved). 74 lines, single file. Verifies
+  clean on `cargo check -p zenoh --target aarch64-apple-darwin`,
+  `cargo check -p zenoh --no-default-features --target
+  wasm32-wasip2`, and `cargo check -p zenoh --no-default-features
+  --features link-memory --target wasm32-wasip2`. M4b demo against a
+  `nc -l 7447` peer now exits `1` via the demo's own
+  `std::process::exit` (surfacing patch 0011's scouting `bail!` as
+  the underlying diagnostic) instead of trapping. Caveat:
+  fire-and-forget on wasm means callers who want a clean-close
+  guarantee on wasm must invoke `session.close().await` explicitly
+  before the last strong reference drops.
 
 ---
 

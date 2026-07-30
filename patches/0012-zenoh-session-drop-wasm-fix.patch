@@ -1,0 +1,74 @@
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 571479c86..327475f66 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -774,6 +774,7 @@ impl Clone for Session {
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ impl Drop for Session {
+     fn drop(&mut self) {
+         if self.0.strong_counter.fetch_sub(1, Ordering::Relaxed) == 1 {
+@@ -784,6 +785,61 @@ impl Drop for Session {
+     }
+ }
+ 
++// On wasm, `tokio::task::block_in_place` is not available (there is no
++// multi-thread worker pool on wasm targets to yield the current worker
++// back to), so `ZRuntime::block_in_place` — which the native
++// `CloseBuilder::wait` funnels through — is patched (patch 0001) to
++// delegate to `Handle::block_on`. Calling `self.close().wait()` from
++// `Drop` therefore invokes a nested `Handle::block_on`, which panics
++// with "Cannot start a runtime from within a runtime" whenever the
++// outer scope is itself a `Handle::block_on`.
++//
++// That is exactly what happens on the M4b failure path: the caller
++// `.await`s `zenoh::open(...)`, which via `OpenBuilder::into_future`
++// synchronously enters `ResolveFuture::wait` — i.e.
++// `ZRuntime::Application.block_in_place(session_new_future)` — and
++// inside that block_on, `Session::new`'s `runtime.start().await?`
++// returns Err. The intermediate `session` local goes out of scope
++// while still inside the outer `Handle::block_on`, `Session::drop`
++// tries to run `self.close().wait()`, and the nested block_on panics
++// before the outer error return ever unwinds. See
++// `docs/milestone-4b-wasip2-tcp-interop.md` open question 1.
++//
++// Fix: on wasm, do not block. If we are inside a tokio runtime, spawn
++// the close future as fire-and-forget on the current handle so the
++// close message gets a chance to be driven while the outer block_on is
++// still alive (the same runtime pool keeps the task addressable
++// afterwards, per `ZRuntimePool`). If we are not inside a runtime, we
++// cannot safely block on the wasm current-thread runtime, so log a
++// warning and skip. Callers who need a clean close on wasm must invoke
++// `session.close().await` explicitly before the last strong reference
++// is dropped — a documented caveat, not a behavioural regression.
++#[cfg(target_family = "wasm")]
++impl Drop for Session {
++    fn drop(&mut self) {
++        use std::future::IntoFuture;
++        if self.0.strong_counter.fetch_sub(1, Ordering::Relaxed) == 1 {
++            match tokio::runtime::Handle::try_current() {
++                Ok(handle) => {
++                    let close_future = self.close().into_future();
++                    handle.spawn(async move {
++                        if let Err(error) = close_future.await {
++                            tracing::error!(%error, "Session close (wasm, spawned from Drop) failed");
++                        }
++                    });
++                }
++                Err(_) => {
++                    tracing::warn!(
++                        "Session dropped outside a tokio runtime on wasm; `close()` \
++                         skipped to avoid a nested block_on panic. Call \
++                         `session.close().await` explicitly for a clean shutdown."
++                    );
++                }
++            }
++        }
++    }
++}
++
+ /// A weak reference to the session.
+ // `WeakSession` provides a weak-like semantic to the arc-like session, without using [`Weak`].
+ // Notably, it allows establishing reference cycles inside the session for the primitive
