@@ -1,0 +1,49 @@
+package zenoh:runtime@0.1.0;
+
+// Sibling file to zenoh-runtime.wit — WIT allows one package to be
+// split across multiple files in one directory. Only zenoh-runtime.wit
+// carries the canonical package-level doc-comment block; this file's
+// `package` line is bare (comments must not immediately precede it) so
+// wasm-tools does not see two competing package-level docs. See
+// docs/milestone-5-p2b-wit-split.md for the Phase 2b design record.
+// SPDX: EPL-2.0 OR Apache-2.0.
+
+/// In-process `link` pair factory. Memory-style transports export this
+/// (Phase 1's memory component today; any future in-process
+/// virtio-vsock-style transport tomorrow). `create-pair` mints two
+/// pre-connected `link` resources in a single call — the same
+/// `resource link` type declared in `interface link`, imported here
+/// via `use link.{link}`.
+///
+/// Kept as its own interface — rather than living on `interface link`
+/// alongside the per-endpoint methods — so a network-transport
+/// component can export `interface link` without also having to
+/// declare `create-pair` and *trap* on it (`tuple<link, link>` has no
+/// error-return channel, so the honest signal for
+/// "this transport can't mint an in-process pair" was a wasm trap in
+/// the merged shape). Eliminating that trap-stub is the point of the
+/// Phase 2b WIT split — see docs/milestone-5-p2b-wit-split.md §2.
+interface link-memory {
+    use link.{link};
+
+    /// Create a fresh in-memory link pair. Returns two connected
+    /// endpoints; writes on the first are readable on the second and
+    /// vice versa. Not part of the plan-doc §3.1 sketch — added in
+    /// Phase 1 so the round-trip could be exercised without a real
+    /// transport. Only in-process transports expose this; network
+    /// transports export `interface link-network` (with a `connect`
+    /// function) and, in a later phase, a `listen` companion.
+    create-pair: func() -> tuple<link, link>;
+}
+
+/// Composite world for in-process link components. Exports the shared
+/// `interface link` (so callers get the resource type + method set)
+/// and the pair-mint factory `interface link-memory`. The Phase 1
+/// memory component targets this world. There is no address-based
+/// `connect` in this world because memory links have no address
+/// grammar; downstream consumers that need address-dialing must
+/// instantiate a `link-network-component` instead.
+world link-memory-component {
+    export link;
+    export link-memory;
+}

@@ -1,24 +1,38 @@
 // SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 //
-// Milestone 5 Phase 1 — wasmtime host that round-trips the link component.
-// See docs/milestone-5-p1-link-wit-round-trip.md.
+// Milestone 5 Phase 1 — wasmtime host that round-trips the memory link
+// component. Retargeted at the Phase 2b `link-memory-component` world
+// (see docs/milestone-5-p2b-wit-split.md); no longer probes the
+// removed `connect` stub because the WIT split means the memory
+// component's world does not declare `connect` at all.
+// See docs/milestone-5-p1-link-wit-round-trip.md for the original
+// design record.
 
-//! Loads the Phase 1 link component and drives its exported
-//! `zenoh:runtime@0.1.0/link` interface end-to-end.
+//! Loads the memory link component and drives its exported
+//! `zenoh:runtime@0.1.0/link` + `.../link-memory` interfaces
+//! end-to-end.
 //!
 //! Scenario:
 //!
 //! 1. Instantiate the component in a fresh `wasmtime::Store` with a WASI
 //!    context (the component was built for `wasm32-wasip2` and imports
 //!    some `wasi:cli` interfaces incidentally).
-//! 2. Call `link.create-pair` to mint two paired link resources `(a, b)`.
+//! 2. Call `link-memory.create-pair` to mint two paired link resources
+//!    `(a, b)`.
 //! 3. Probe metadata on both resources — MTU, reliability, framing, and
 //!    the address-symmetry invariant (`a.local == b.remote`).
 //! 4. Round-trip bytes through the pair in both directions.
 //! 5. Test end-of-stream semantics by dropping / closing one end and
 //!    verifying the peer sees `link-error::closed`.
-//! 6. Confirm `connect(...)` returns `link-error::other` (Phase 1 memory
-//!    component doesn't do peer discovery).
+//! 6. Drop the resources cleanly.
+//!
+//! Prior to the Phase 2b WIT split (see
+//! docs/milestone-5-p2b-wit-split.md) this host also probed
+//! `connect(...) -> link-error::other`. That branch is gone because
+//! the memory component's `link-memory-component` world does not
+//! declare a `connect` at all — the call site would fail to compile
+//! rather than round-trip an error. That's the whole point of the
+//! split.
 //!
 //! On success the binary prints `link roundtrip OK` and exits 0.
 
@@ -27,12 +41,16 @@ use wasmtime::error::Context;
 use wasmtime::{bail, Config, Engine, Result, Store};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-// Generate bindings for the exported interface. Points at the same WIT
+// Generate bindings for the exported world. Points at the same WIT
 // package the component was compiled against, so the generated types
-// match byte-for-byte.
+// match byte-for-byte. `world: "link-memory-component"` selects the
+// world that combines `interface link` (the shared resource type +
+// methods) and `interface link-memory` (`create-pair`). The generated
+// `LinkMemoryComponent` binding exposes both interfaces via distinct
+// accessor methods; see the call sites below.
 wasmtime::component::bindgen!({
     path: "../../wit",
-    world: "link-component",
+    world: "link-memory-component",
 });
 
 /// Wasmtime store data — holds the WASI context so the component's
@@ -109,14 +127,19 @@ fn main() -> Result<()> {
         },
     );
 
-    let bindings = LinkComponent::instantiate(&mut store, &component, &linker)
-        .context("instantiate link-component")?;
+    let bindings = LinkMemoryComponent::instantiate(&mut store, &component, &linker)
+        .context("instantiate link-memory-component")?;
 
     // -----------------------------------------------------------------
-    // 2. Mint a pair.
+    // 2. Mint a pair. Post-split, `create-pair` lives on the sibling
+    //    interface `link-memory`; the generated bindings expose it via
+    //    `zenoh_runtime_link_memory()` rather than the old
+    //    `zenoh_runtime_link()`. The per-endpoint methods still live on
+    //    `zenoh_runtime_link()` — same resource type, same ABI.
     // -----------------------------------------------------------------
-    let iface = bindings.zenoh_runtime_link();
-    let (a, b) = iface
+    let link_iface = bindings.zenoh_runtime_link();
+    let link_memory_iface = bindings.zenoh_runtime_link_memory();
+    let (a, b) = link_memory_iface
         .call_create_pair(&mut store)
         .context("create-pair failed")?;
 
@@ -128,7 +151,7 @@ fn main() -> Result<()> {
     // Use the resource-method entry points on the generated `GuestLink`
     // proxy. Each of these is a call through the WIT canonical ABI to the
     // component's `GuestLink` methods, returning normal Rust types.
-    let link_ops = iface.link();
+    let link_ops = link_iface.link();
 
     let a_local = link_ops.call_local_address(&mut store, a)?;
     let a_remote = link_ops.call_remote_address(&mut store, a)?;
@@ -217,15 +240,11 @@ fn main() -> Result<()> {
     resource_drop(&mut store, a)?;
     resource_drop(&mut store, b)?;
 
-    // -----------------------------------------------------------------
-    // 7. connect(...) returns link-error::other for the memory component.
-    // -----------------------------------------------------------------
-    match iface.call_connect(&mut store, "mem://bogus")? {
-        Err(exports::zenoh::runtime::link::LinkError::Other(msg)) => {
-            println!("[host] connect() correctly refused: {msg}");
-        }
-        other => bail!("expected link-error::other from connect, got {other:?}"),
-    }
+    // No connect() probe post-split — the memory component's world
+    // does not declare `connect` at all, so there is no stub to
+    // exercise. That's the whole point of the Phase 2b WIT split; the
+    // trap-stub and error-stub anti-patterns are gone. See
+    // docs/milestone-5-p2b-wit-split.md.
 
     println!("link roundtrip OK");
     Ok(())

@@ -6,6 +6,15 @@
 pub mod exports {
     pub mod zenoh {
         pub mod runtime {
+            /// The shared link type surface. Every backing link component — memory
+            /// (Phase 1), wasi-tcp (Phase 2a), browser-ws (future) — exports this
+            /// interface, so a consumer that speaks "any link" gets the same
+            /// resource type and method set across implementations. Phase-neutral
+            /// factories live in sibling interfaces (`link-network` for address-
+            /// dial transports, `link-memory` for in-process pair mint transports)
+            /// and re-use this interface's `link` and `link-error` types via WIT
+            /// `use link.{...}` so the resource is genuinely the same across
+            /// components at the ABI level.
             #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
             pub mod link {
                 #[used]
@@ -654,129 +663,8 @@ pub mod exports {
                         }
                     }
                 }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
-                pub unsafe fn _export_connect_cabi<T: Guest>(
-                    arg0: *mut u8,
-                    arg1: usize,
-                ) -> *mut u8 {
-                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let len0 = arg1;
-                    let bytes0 = _rt::Vec::from_raw_parts(arg0.cast(), len0, len0);
-                    let result1 = T::connect(_rt::string_lift(bytes0));
-                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    match result1 {
-                        Ok(e) => {
-                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
-                            *ptr2
-                                .add(::core::mem::size_of::<*const u8>())
-                                .cast::<i32>() = (e).take_handle() as i32;
-                        }
-                        Err(e) => {
-                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
-                            match e {
-                                LinkError::Closed => {
-                                    *ptr2
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (0i32) as u8;
-                                }
-                                LinkError::Io(e) => {
-                                    *ptr2
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (1i32) as u8;
-                                    let vec3 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr3 = vec3.as_ptr().cast::<u8>();
-                                    let len3 = vec3.len();
-                                    ::core::mem::forget(vec3);
-                                    *ptr2
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len3;
-                                    *ptr2
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr3.cast_mut();
-                                }
-                                LinkError::Other(e) => {
-                                    *ptr2
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (2i32) as u8;
-                                    let vec4 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr4 = vec4.as_ptr().cast::<u8>();
-                                    let len4 = vec4.len();
-                                    ::core::mem::forget(vec4);
-                                    *ptr2
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len4;
-                                    *ptr2
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr4.cast_mut();
-                                }
-                            }
-                        }
-                    };
-                    ptr2
-                }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
-                pub unsafe fn __post_return_connect<T: Guest>(arg0: *mut u8) {
-                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
-                    match l0 {
-                        0 => {}
-                        _ => {
-                            let l1 = i32::from(
-                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
-                            );
-                            match l1 {
-                                0 => {}
-                                1 => {
-                                    let l2 = *arg0
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l3 = *arg0
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    _rt::cabi_dealloc(l2, l3, 1);
-                                }
-                                _ => {
-                                    let l4 = *arg0
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>();
-                                    let l5 = *arg0
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>();
-                                    _rt::cabi_dealloc(l4, l5, 1);
-                                }
-                            }
-                        }
-                    }
-                }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
-                pub unsafe fn _export_create_pair_cabi<T: Guest>() -> *mut u8 {
-                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let result0 = T::create_pair();
-                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    let (t2_0, t2_1) = result0;
-                    *ptr1.add(0).cast::<i32>() = (t2_0).take_handle() as i32;
-                    *ptr1.add(4).cast::<i32>() = (t2_1).take_handle() as i32;
-                    ptr1
-                }
                 pub trait Guest {
                     type Link: GuestLink;
-                    /// Open a link to a caller-supplied address string. The address
-                    /// grammar is impl-defined; hosts document what they accept. Mirrors
-                    /// the shape of `Link::connect(addr)` on each impl.
-                    ///
-                    /// Phase 1's memory-link component: `connect` accepts only addresses
-                    /// previously handed out by `create-pair` and re-binds an already-
-                    /// paired endpoint; any other address returns `link-error::other`.
-                    fn connect(address: _rt::String) -> Result<Link, LinkError>;
-                    /// Create a fresh in-memory link pair. Returns two connected
-                    /// endpoints; writes on the first are readable on the second and
-                    /// vice versa. Not part of the plan-doc §3.1 sketch — added in
-                    /// Phase 1 so the round-trip can be exercised without a real
-                    /// transport. Real transports won't expose this; they'll expose
-                    /// `connect` and a Phase-2-defined `listen` companion instead.
-                    fn create_pair() -> (Link, Link);
                 }
                 pub trait GuestLink: 'static {
                     #[doc(hidden)]
@@ -931,22 +819,11 @@ pub mod exports {
                         extern "C" fn _post_return_method_link_close(arg0 : * mut u8,) {
                         unsafe { $($path_to_types)*::
                         __post_return_method_link_close::<<$ty as $($path_to_types)*::
-                        Guest >::Link > (arg0) } } #[unsafe (export_name =
-                        "zenoh:runtime/link@0.1.0#connect")] unsafe extern "C" fn
-                        export_connect(arg0 : * mut u8, arg1 : usize,) -> * mut u8 {
-                        unsafe { $($path_to_types)*:: _export_connect_cabi::<$ty > (arg0,
-                        arg1) } } #[unsafe (export_name =
-                        "cabi_post_zenoh:runtime/link@0.1.0#connect")] unsafe extern "C"
-                        fn _post_return_connect(arg0 : * mut u8,) { unsafe {
-                        $($path_to_types)*:: __post_return_connect::<$ty > (arg0) } }
-                        #[unsafe (export_name = "zenoh:runtime/link@0.1.0#create-pair")]
-                        unsafe extern "C" fn export_create_pair() -> * mut u8 { unsafe {
-                        $($path_to_types)*:: _export_create_pair_cabi::<$ty > () } }
-                        const _ : () = { #[doc(hidden)] #[unsafe (export_name =
-                        "zenoh:runtime/link@0.1.0#[dtor]link")] #[allow(non_snake_case)]
-                        unsafe extern "C" fn dtor(rep : * mut u8) { unsafe {
-                        $($path_to_types)*:: Link::dtor::< <$ty as $($path_to_types)*::
-                        Guest >::Link > (rep) } } }; };
+                        Guest >::Link > (arg0) } } const _ : () = { #[doc(hidden)]
+                        #[unsafe (export_name = "zenoh:runtime/link@0.1.0#[dtor]link")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: Link::dtor::< <$ty as
+                        $($path_to_types)*:: Guest >::Link > (rep) } } }; };
                     };
                 }
                 #[doc(hidden)]
@@ -961,6 +838,76 @@ pub mod exports {
                 static mut _RET_AREA: _RetArea = _RetArea(
                     [::core::mem::MaybeUninit::uninit(); 4
                         * ::core::mem::size_of::<*const u8>()],
+                );
+            }
+            /// Sibling file to zenoh-runtime.wit — WIT allows one package to be
+            /// split across multiple files in one directory. Only zenoh-runtime.wit
+            /// carries the canonical package-level doc-comment block; this file's
+            /// `package` line is bare (comments must not immediately precede it) so
+            /// wasm-tools does not see two competing package-level docs. See
+            /// docs/milestone-5-p2b-wit-split.md for the Phase 2b design record.
+            /// SPDX: EPL-2.0 OR Apache-2.0.
+            /// In-process `link` pair factory. Memory-style transports export this
+            /// (Phase 1's memory component today; any future in-process
+            /// virtio-vsock-style transport tomorrow). `create-pair` mints two
+            /// pre-connected `link` resources in a single call — the same
+            /// `resource link` type declared in `interface link`, imported here
+            /// via `use link.{link}`.
+            ///
+            /// Kept as its own interface — rather than living on `interface link`
+            /// alongside the per-endpoint methods — so a network-transport
+            /// component can export `interface link` without also having to
+            /// declare `create-pair` and *trap* on it (`tuple<link, link>` has no
+            /// error-return channel, so the honest signal for
+            /// "this transport can't mint an in-process pair" was a wasm trap in
+            /// the merged shape). Eliminating that trap-stub is the point of the
+            /// Phase 2b WIT split — see docs/milestone-5-p2b-wit-split.md §2.
+            #[allow(dead_code, async_fn_in_trait, unused_imports, clippy::all)]
+            pub mod link_memory {
+                #[used]
+                #[doc(hidden)]
+                static __FORCE_SECTION_REF: fn() = super::super::super::super::__link_custom_section_describing_imports;
+                use super::super::super::super::_rt;
+                pub type Link = super::super::super::super::exports::zenoh::runtime::link::Link;
+                pub type LinkBorrow<'a> = super::super::super::super::exports::zenoh::runtime::link::LinkBorrow<
+                    'a,
+                >;
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_create_pair_cabi<T: Guest>() -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::create_pair();
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let (t2_0, t2_1) = result0;
+                    *ptr1.add(0).cast::<i32>() = (t2_0).take_handle() as i32;
+                    *ptr1.add(4).cast::<i32>() = (t2_1).take_handle() as i32;
+                    ptr1
+                }
+                pub trait Guest {
+                    /// Create a fresh in-memory link pair. Returns two connected
+                    /// endpoints; writes on the first are readable on the second and
+                    /// vice versa. Not part of the plan-doc §3.1 sketch — added in
+                    /// Phase 1 so the round-trip could be exercised without a real
+                    /// transport. Only in-process transports expose this; network
+                    /// transports export `interface link-network` (with a `connect`
+                    /// function) and, in a later phase, a `listen` companion.
+                    fn create_pair() -> (Link, Link);
+                }
+                #[doc(hidden)]
+                macro_rules! __export_zenoh_runtime_link_memory_0_1_0_cabi {
+                    ($ty:ident with_types_in $($path_to_types:tt)*) => {
+                        const _ : () = { #[unsafe (export_name =
+                        "zenoh:runtime/link-memory@0.1.0#create-pair")] unsafe extern "C"
+                        fn export_create_pair() -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_create_pair_cabi::<$ty > () } } };
+                    };
+                }
+                #[doc(hidden)]
+                pub(crate) use __export_zenoh_runtime_link_memory_0_1_0_cabi;
+                #[repr(align(4))]
+                struct _RetArea([::core::mem::MaybeUninit<u8>; 8]);
+                static mut _RET_AREA: _RetArea = _RetArea(
+                    [::core::mem::MaybeUninit::uninit(); 8],
                 );
             }
         }
@@ -1116,13 +1063,6 @@ mod _rt {
         alloc::dealloc(ptr, layout);
     }
     pub use alloc_crate::vec::Vec;
-    pub unsafe fn string_lift(bytes: Vec<u8>) -> String {
-        if cfg!(debug_assertions) {
-            String::from_utf8(bytes).unwrap()
-        } else {
-            String::from_utf8_unchecked(bytes)
-        }
-    }
     extern crate alloc as alloc_crate;
     pub use alloc_crate::alloc;
 }
@@ -1144,7 +1084,7 @@ mod _rt {
 /// ```
 #[allow(unused_macros)]
 #[doc(hidden)]
-macro_rules! __export_link_component_impl {
+macro_rules! __export_link_memory_component_impl {
     ($ty:ident) => {
         self::export!($ty with_types_in self);
     };
@@ -1152,33 +1092,37 @@ macro_rules! __export_link_component_impl {
         $($path_to_types_root)*::
         exports::zenoh::runtime::link::__export_zenoh_runtime_link_0_1_0_cabi!($ty
         with_types_in $($path_to_types_root)*:: exports::zenoh::runtime::link);
+        $($path_to_types_root)*::
+        exports::zenoh::runtime::link_memory::__export_zenoh_runtime_link_memory_0_1_0_cabi!($ty
+        with_types_in $($path_to_types_root)*:: exports::zenoh::runtime::link_memory);
     };
 }
 #[doc(inline)]
-pub(crate) use __export_link_component_impl as export;
+pub(crate) use __export_link_memory_component_impl as export;
 #[cfg(target_arch = "wasm32")]
 #[unsafe(
-    link_section = "component-type:wit-bindgen:0.41.0:zenoh:runtime@0.1.0:link-component:encoded world"
+    link_section = "component-type:wit-bindgen:0.41.0:zenoh:runtime@0.1.0:link-memory-component:encoded world"
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 725] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd0\x04\x01A\x02\x01\
-A\x02\x01B\"\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-e\
-rror\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
-m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
-h\x06\x01@\x01\x04self\x07\0{\x04\0\x10[method]link.mtu\x01\x08\x01@\x01\x04self\
-\x07\0s\x04\0\x1a[method]link.local-address\x01\x09\x04\0\x1b[method]link.remote\
--address\x01\x09\x01@\x01\x04self\x07\0\x03\x04\0\x18[method]link.reliability\x01\
-\x0a\x01@\x01\x04self\x07\0\x05\x04\0\x14[method]link.framing\x01\x0b\x01p}\x01j\
-\x01y\x01\x01\x01@\x02\x04self\x07\x07payload\x0c\0\x0d\x04\0\x12[method]link.wr\
-ite\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x04\0\x11\
-[method]link.read\x01\x10\x01j\0\x01\x01\x01@\x01\x04self\x07\0\x11\x04\0\x12[me\
-thod]link.close\x01\x12\x01i\x06\x01j\x01\x13\x01\x01\x01@\x01\x07addresss\0\x14\
-\x04\0\x07connect\x01\x15\x01o\x02\x13\x13\x01@\0\0\x16\x04\0\x0bcreate-pair\x01\
-\x17\x04\0\x18zenoh:runtime/link@0.1.0\x05\0\x04\0\"zenoh:runtime/link-component\
-@0.1.0\x04\0\x0b\x14\x01\0\x0elink-component\x03\0\0\0G\x09producers\x01\x0cproc\
-essed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 770] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf6\x04\x01A\x02\x01\
+A\x05\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
+-error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
+\x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
+\x01h\x06\x01@\x01\x04self\x07\0{\x04\0\x10[method]link.mtu\x01\x08\x01@\x01\x04\
+self\x07\0s\x04\0\x1a[method]link.local-address\x01\x09\x04\0\x1b[method]link.re\
+mote-address\x01\x09\x01@\x01\x04self\x07\0\x03\x04\0\x18[method]link.reliabilit\
+y\x01\x0a\x01@\x01\x04self\x07\0\x05\x04\0\x14[method]link.framing\x01\x0b\x01p}\
+\x01j\x01y\x01\x01\x01@\x02\x04self\x07\x07payload\x0c\0\x0d\x04\0\x12[method]li\
+nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x04\
+\0\x11[method]link.read\x01\x10\x01j\0\x01\x01\x01@\x01\x04self\x07\0\x11\x04\0\x12\
+[method]link.close\x01\x12\x04\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04\
+link\x01B\x06\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x01i\x01\x01o\x02\x02\x02\
+\x01@\0\0\x03\x04\0\x0bcreate-pair\x01\x04\x04\0\x1fzenoh:runtime/link-memory@0.\
+1.0\x05\x02\x04\0)zenoh:runtime/link-memory-component@0.1.0\x04\0\x0b\x1b\x01\0\x15\
+link-memory-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-com\
+ponent\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

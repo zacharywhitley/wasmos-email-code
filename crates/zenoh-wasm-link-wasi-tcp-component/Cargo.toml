@@ -52,18 +52,23 @@ wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
 futures-executor = { version = "0.3", default-features = false, features = ["std"] }
 
 [package.metadata.component]
-# The `world` we implement. `link-component` is defined in
-# ../../wit/zenoh-runtime.wit and exports the `link` interface. This is
-# the same world Phase 1's memory-backed component implements — two
-# distinct components with different backing transports exporting the
-# same WIT surface is the whole point of Milestone 5's WIT boundary.
+# The `world` we implement. `link-network-component` is defined in
+# ../../wit/link-network.wit and exports the shared `interface link`
+# plus the address-based factory `interface link-network`. See
+# docs/milestone-5-p2b-wit-split.md for why memory and network are
+# split into distinct factory interfaces (and distinct worlds); the
+# short version is that the merged Phase-1 world forced this crate to
+# trap on `create-pair` for lack of an error channel, which the split
+# eliminates. A future browser-ws component would target this same
+# world unchanged — that portability is the whole reason
+# `interface link-network` is its own interface.
 package = "zenoh:runtime"
 
 [package.metadata.component.target]
 # Point at the workspace-root WIT package. Every downstream component
-# consuming zenoh:runtime — memory (Phase 1), wasi-tcp (Phase 2a, this
-# crate), clock / random / session in later phases — resolves against
-# the same directory. Never modified from a component crate; this crate
-# is a *consumer* of that WIT.
+# consuming zenoh:runtime — memory, wasi-tcp (this crate),
+# clock / random / session in later phases — resolves against the same
+# directory. The package spans multiple .wit files; cargo-component
+# picks the world named below out of the combined package view.
 path = "../../wit"
-world = "link-component"
+world = "link-network-component"

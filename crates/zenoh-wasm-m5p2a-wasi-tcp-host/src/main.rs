@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 //
 // Milestone 5 Phase 2a — wasmtime host that round-trips the wasi-tcp
-// link component. See docs/milestone-5-p2a-wasi-tcp-component.md.
+// link component. Retargeted at the Phase 2b `link-network-component`
+// world (see docs/milestone-5-p2b-wit-split.md); no longer probes the
+// removed `create-pair` trap because the WIT split means the
+// wasi-tcp component's world does not declare `create-pair` at all.
+// See docs/milestone-5-p2a-wasi-tcp-component.md for the Phase 2a
+// design record.
 
-//! Loads the Phase 2a wasi-tcp link component and drives its exported
-//! `zenoh:runtime@0.1.0/link` interface end-to-end.
+//! Loads the wasi-tcp link component and drives its exported
+//! `zenoh:runtime@0.1.0/link` + `.../link-network` interfaces
+//! end-to-end.
 //!
 //! Scenario:
 //!
@@ -13,8 +19,8 @@
 //!    echoes back whatever bytes arrive, and closes.
 //! 2. Instantiate the wasi-tcp component in a fresh `wasmtime::Store`
 //!    with a WASI context that grants network / TCP / DNS access.
-//! 3. Call `link.connect("127.0.0.1:<port>")` — the component dials the
-//!    peer via the wasip2 `wasi:sockets/tcp` interface.
+//! 3. Call `link-network.connect("127.0.0.1:<port>")` — the component
+//!    dials the peer via the wasip2 `wasi:sockets/tcp` interface.
 //! 4. Probe metadata (`mtu`, `reliability`, `framing`, both address
 //!    strings). Assert reliable + streamed + `u16::MAX` MTU + non-empty
 //!    address strings on both ends.
@@ -23,10 +29,16 @@
 //! 6. Close the link; verify a subsequent read reports
 //!    `link-error::closed`.
 //! 7. Drop the resource.
-//! 8. Confirm `create-pair()` traps — the wasi-tcp component's declared
-//!    limitation.
 //!
-//! On success the binary prints `wasi-tcp link roundtrip OK` and exits 0.
+//! Prior to the Phase 2b WIT split (see
+//! docs/milestone-5-p2b-wit-split.md) this host also probed
+//! `create-pair()` and asserted it trapped. That branch is gone
+//! because the wasi-tcp component's `link-network-component` world
+//! does not declare `create-pair` at all — the call site would fail
+//! to compile rather than trap. That's the whole point of the split.
+//!
+//! On success the binary prints `wasi-tcp link roundtrip OK` and
+//! exits 0.
 //!
 //! ## Why an in-process echo server rather than probing zenohd?
 //!
@@ -54,12 +66,16 @@ use wasmtime::error::Context;
 use wasmtime::{bail, Config, Engine, Result, Store};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
-// Generate bindings for the exported interface. Points at the same WIT
+// Generate bindings for the exported world. Points at the same WIT
 // package the component was compiled against, so the generated types
-// match byte-for-byte. Same shape as the Phase 1 host.
+// match byte-for-byte. `world: "link-network-component"` selects the
+// world that combines `interface link` (the shared resource type +
+// methods) and `interface link-network` (`connect`). The generated
+// `LinkNetworkComponent` binding exposes both interfaces via distinct
+// accessor methods; see the call sites below.
 wasmtime::component::bindgen!({
     path: "../../wit",
-    world: "link-component",
+    world: "link-network-component",
 });
 
 /// Wasmtime store data — holds the WASI context so the component's
@@ -247,14 +263,20 @@ fn main() -> Result<()> {
         },
     );
 
-    let bindings = LinkComponent::instantiate(&mut store, &component, &linker)
-        .context("instantiate wasi-tcp link-component")?;
+    let bindings = LinkNetworkComponent::instantiate(&mut store, &component, &linker)
+        .context("instantiate wasi-tcp link-network-component")?;
 
     // -----------------------------------------------------------------
-    // 4. Dial the peer through the exported `connect(...)`.
+    // 4. Dial the peer through the exported `connect(...)`. Post-split,
+    //    `connect` lives on the sibling interface `link-network`; the
+    //    generated bindings expose it via `zenoh_runtime_link_network()`
+    //    rather than the old `zenoh_runtime_link()`. The per-endpoint
+    //    methods still live on `zenoh_runtime_link()` — same resource
+    //    type, same ABI.
     // -----------------------------------------------------------------
-    let iface = bindings.zenoh_runtime_link();
-    let link = iface
+    let link_iface = bindings.zenoh_runtime_link();
+    let link_network_iface = bindings.zenoh_runtime_link_network();
+    let link = link_network_iface
         .call_connect(&mut store, &peer_addr)?
         .map_err(|e| wasmtime::format_err!("connect({peer_addr}) failed: {e:?}"))?;
     println!("[host] connect() -> link resource dialed");
@@ -263,7 +285,7 @@ fn main() -> Result<()> {
     // 5. Metadata invariants. Reliable + streamed + u16::MAX MTU +
     //    address strings match what the underlying WasiTcpLink returns.
     // -----------------------------------------------------------------
-    let link_ops = iface.link();
+    let link_ops = link_iface.link();
     let local = link_ops.call_local_address(&mut store, link)?;
     let remote = link_ops.call_remote_address(&mut store, link)?;
     assert!(!local.is_empty(), "local address must be non-empty");
@@ -382,32 +404,11 @@ fn main() -> Result<()> {
     link.resource_drop(&mut store)
         .context("resource_drop link")?;
 
-    // -----------------------------------------------------------------
-    // 9. Confirm `create-pair()` traps for the wasi-tcp component.
-    //    The component panics with an explanatory message because the
-    //    WIT signature `create-pair: func() -> tuple<link, link>` has
-    //    no error return channel and TCP has no in-process pair story.
-    //
-    //    A wasm trap surfaces to the host as an `Err(_)` from
-    //    `call_create_pair`. We verify that shape and print the
-    //    diagnostic so a reader can see the message.
-    //
-    //    Note: after a trap the component instance is unusable, so
-    //    this must be the last thing we call.
-    // -----------------------------------------------------------------
-    match iface.call_create_pair(&mut store) {
-        Err(err) => {
-            let msg = format!("{err}");
-            println!("[host] create-pair() correctly refused (trap): {msg}");
-            if !msg.contains("wasi-tcp") && !msg.contains("create-pair") {
-                // Sanity check on the diagnostic — if the trap has no
-                // message, something's wrong (maybe we're catching an
-                // unrelated abort).
-                bail!("create-pair trap message unexpectedly bare: {msg}");
-            }
-        }
-        Ok(_) => bail!("expected create-pair to trap, but it returned successfully"),
-    }
+    // No create-pair() probe post-split — the wasi-tcp component's
+    // world does not declare `create-pair` at all, so there is no
+    // trap to observe. That's the whole point of the Phase 2b WIT
+    // split; the trap-stub and error-stub anti-patterns are gone.
+    // See docs/milestone-5-p2b-wit-split.md.
 
     println!("wasi-tcp link roundtrip OK");
     Ok(())

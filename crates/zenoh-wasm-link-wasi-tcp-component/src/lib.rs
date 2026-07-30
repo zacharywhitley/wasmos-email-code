@@ -1,32 +1,38 @@
 // SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 //
 // Milestone 5 Phase 2a — component-model wrapping of WasiTcpLink.
-// See docs/milestone-5-p2a-wasi-tcp-component.md for the design record
-// and docs/milestone-5-p1-link-wit-round-trip.md for the Phase 1
-// memory-backed template this mirrors.
+// Milestone 5 Phase 2b — retargeted at `link-network-component` world
+// after the WIT split (three interfaces + two worlds). See
+// docs/milestone-5-p2a-wasi-tcp-component.md for the Phase 2a design
+// record and docs/milestone-5-p2b-wit-split.md for the split rationale.
 
-//! WASI 0.2 component that exports `zenoh:runtime@0.1.0/link`, backed by
+//! WASI 0.2 component that exports the `zenoh:runtime@0.1.0`
+//! `link-network-component` world, backed by
 //! [`zenoh_wasm_link_wasi_tcp::WasiTcpLink`].
 //!
-//! Phase 2a is the second concrete `link` component. Where Phase 1's
-//! memory component proved the WIT round-trip on a purely in-process
-//! transport, Phase 2a proves the same round-trip on a real transport —
-//! the wasip2 `wasi:sockets/tcp` surface reached through the guest's
-//! `std::net::TcpStream`.
+//! The world combines two interfaces from the same package:
 //!
-//! The component:
+//! * `interface link` — the shared `resource link` type and its methods
+//!   (`mtu`, `local-address`, ..., `write`, `read`, `close`). Same
+//!   surface every backing link component exports.
+//! * `interface link-network` — the address-based factory. Exports
+//!   `connect(address: string) -> result<link, link-error>`. The
+//!   `link` and `link-error` types in that signature are imported
+//!   from `interface link` via `use link.{link, link-error}`, so at
+//!   the canonical-ABI level the returned resource is indistinguishable
+//!   from any other link the caller might hold — including one minted
+//!   by the memory component in a hypothetical composition where both
+//!   are wired into the same session component.
 //!
-//! 1. Implements the WIT `resource link` methods (`mtu`, `local-address`,
-//!    ..., `write`, `read`, `close`) by delegating to the trait methods
-//!    on an internally-held [`WasiTcpLink`].
-//! 2. Implements `connect(address)` as the *live* factory — this is the
-//!    inversion from Phase 1: memory links have no discovery story so
-//!    they stubbed `connect`; TCP links have no in-process pair story so
-//!    they stub `create-pair`.
-//! 3. Stubs out `create-pair()` — a TCP transport with no accompanying
-//!    listener resource in the WIT surface cannot produce a paired
-//!    endpoint in a single call. `create-pair` traps with an explanatory
-//!    diagnostic. See the design record §"create-pair decision".
+//! The component does NOT declare or export `interface link-memory`.
+//! Under the Phase 2b split (see docs/milestone-5-p2b-wit-split.md §2)
+//! this is the whole point: TCP has no in-process pair story, so the
+//! wasi-tcp component belongs to `world link-network-component` and
+//! is absent from `world link-memory-component` entirely. This
+//! deletes the Phase 2a `create-pair` trap — which was the least-bad
+//! signal for "this transport can't do that" while the WIT tuple
+//! return had no error channel, but was still ceremony the caller
+//! could crash on.
 //!
 //! ## Async-to-sync bridge
 //!
@@ -56,15 +62,18 @@
 //! peer's next read sees `Closed`) is satisfied by the underlying
 //! socket shutdown, both on explicit `close` and on drop.
 
-// cargo-component generates bindings for the `link-component` world into
-// this module. See ../wit/zenoh-runtime.wit and ../Cargo.toml
-// [package.metadata.component.target].
+// cargo-component generates bindings for the `link-network-component`
+// world into this module. See ../wit/link-network.wit and the
+// [package.metadata.component.target] entry in ../Cargo.toml.
 #[allow(warnings)]
 mod bindings;
 
+// Two `Guest` traits now — one per exported interface. Aliased at the
+// `use` line so the impls below don't have to fully-qualify them.
 use bindings::exports::zenoh::runtime::link::{
-    Framing, Guest, GuestLink, Link as LinkResource, LinkError, Reliability,
+    Framing, Guest as LinkGuest, GuestLink, Link as LinkResource, LinkError, Reliability,
 };
+use bindings::exports::zenoh::runtime::link_network::Guest as LinkNetworkGuest;
 
 use futures_executor::block_on;
 use zenoh_wasm_link::Link as _;
@@ -72,7 +81,11 @@ use zenoh_wasm_link_wasi_tcp::WasiTcpLink;
 
 /// Zero-sized marker; wit-bindgen's `export!` needs a single type name
 /// implementing every `Guest` trait for the world. All state lives on
-/// [`WasiTcpLinkResource`], the type behind the resource handle.
+/// [`WasiTcpLinkResource`], the type behind the resource handle. With
+/// the Phase 2b split this type now implements two `Guest` traits
+/// (one per exported interface) instead of one; the trait bodies
+/// below are separate `impl` blocks — Rust namespaces them by the
+/// generated module path so there's no method-name ambiguity.
 struct Component;
 
 /// The concrete Rust type wrapped by the WIT `resource link`. Owns
@@ -109,13 +122,28 @@ impl WasiTcpLinkResource {
     }
 }
 
-impl Guest for Component {
+/// Wire up the shared `interface link` — the resource-type binding.
+/// The per-endpoint methods live on [`GuestLink`] below.
+impl LinkGuest for Component {
     // Ties the WIT `resource link` to our Rust type. wit-bindgen
-    // generates the resource-handle marshalling around this.
+    // generates the resource-handle marshalling around this. Same
+    // marshalling on both interfaces (`link` and `link-network`)
+    // because the `use link.{link, link-error}` re-export makes them
+    // the same canonical-ABI resource.
     type Link = WasiTcpLinkResource;
+}
 
-    /// The Phase 2a workhorse: dial a wasip2 TCP peer at the given
-    /// address and hand a live link resource back to the caller.
+/// Wire up `interface link-network` — the address-based factory.
+///
+/// The Phase 2b split moves `connect` from the shared `interface link`
+/// into its own `interface link-network`, so the memory component no
+/// longer has to return `link-error::other` from a stub `connect`.
+/// Nothing about the *implementation* changes here: `WasiTcpLink::
+/// connect` still dials, and we still hand the live link back as a
+/// WIT resource. Only the trait the method lives on changes.
+impl LinkNetworkGuest for Component {
+    /// Dial a wasip2 TCP peer at the given address and hand a live
+    /// link resource back to the caller.
     ///
     /// Address format matches `std::net::ToSocketAddrs`: `host:port`
     /// (e.g. `127.0.0.1:7447`, `[::1]:7447`). The host must have been
@@ -134,49 +162,6 @@ impl Guest for Component {
             Ok(link) => Ok(LinkResource::new(WasiTcpLinkResource::new(link))),
             Err(err) => Err(WasiTcpLinkResource::map_err(err)),
         }
-    }
-
-    /// TCP has no in-process paired-endpoint story: a real listener
-    /// (bound to an ephemeral port) plus a client connect would be
-    /// needed to synthesise a pair, and the current WIT surface has
-    /// no `listener` resource to accept the second endpoint through.
-    ///
-    /// Rather than paper over that with a bind-in-the-guest hack —
-    /// which would silently commit us to a listen-inside-connect
-    /// grammar that a future `listen` interface would need to unwind —
-    /// this trap-shaped stub matches Phase 1's `connect` stub: return
-    /// a clearly-worded `link-error::other` naming the actual missing
-    /// piece (a `listen` WIT function, deferred per plan-doc §7 open
-    /// question 2). Downstream this teaches consumers that
-    /// `create-pair` is a memory-transport affordance, not a
-    /// portable primitive.
-    ///
-    /// The WIT signature `create-pair: func() -> tuple<link, link>`
-    /// doesn't carry a `result` return, so we can't surface the error
-    /// through the return type. Instead we produce a pair whose *first*
-    /// endpoint is a live loopback link (dialed against 127.0.0.1:0 —
-    /// which will fail, harmlessly) and whose second is... no, that
-    /// doesn't work either: we'd trap on the connect. The only
-    /// available shape is to panic with an explanatory message —
-    /// which the component-model runtime surfaces to the host as an
-    /// instantiation trap. Callers that want to know whether a
-    /// component supports `create-pair` must probe via a
-    /// try-and-recover pattern, but this component's contract is
-    /// documented at the interface level: TCP does not implement it.
-    fn create_pair() -> (LinkResource, LinkResource) {
-        // Trap with a diagnostic message. The wasm trap surfaces to
-        // the host as an error and the message is visible in the
-        // component's stderr. See the Phase 2a record for why a trap
-        // is the honest shape here rather than a silently-broken
-        // pair — the WIT tuple return leaves no room to signal
-        // failure.
-        panic!(
-            "wasi-tcp link component does not support create-pair(); \
-             TCP requires a listener + connect. Use connect(\"host:port\") \
-             against a live listener instead. See \
-             docs/milestone-5-p2a-wasi-tcp-component.md for the \
-             `create-pair` design decision."
-        );
     }
 }
 
@@ -250,5 +235,7 @@ impl GuestLink for WasiTcpLinkResource {
 }
 
 // wit-bindgen `export!` wires the traits above into the WIT world's
-// canonical ABI exports.
+// canonical ABI exports. The macro discovers both `Guest` impls on
+// `Component` — one per interface in the world — from its
+// `with_types_in` module scan.
 bindings::export!(Component with_types_in bindings);

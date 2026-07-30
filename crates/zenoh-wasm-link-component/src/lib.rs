@@ -1,22 +1,34 @@
 // SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 //
 // Milestone 5 Phase 1 — component-model wrapping of MemoryLink.
-// See docs/milestone-5-p1-link-wit-round-trip.md for the design record.
+// Milestone 5 Phase 2b — retargeted at `link-memory-component` world
+// after the WIT split (three interfaces + two worlds). See
+// docs/milestone-5-p1-link-wit-round-trip.md for the original design
+// record and docs/milestone-5-p2b-wit-split.md for the split rationale.
 
-//! WASI 0.2 component that exports `zenoh:runtime@0.1.0/link`, backed by
+//! WASI 0.2 component that exports the `zenoh:runtime@0.1.0`
+//! `link-memory-component` world, backed by
 //! [`zenoh_wasm_link_memory::MemoryLink`].
 //!
-//! Phase 1's goal is to prove that the WIT surface for the portable `Link`
-//! trait round-trips through the component model. The component:
+//! The world combines two interfaces from the same package:
 //!
-//! 1. Implements the WIT `resource link` methods (`mtu`, `local-address`,
-//!    ..., `write`, `read`, `close`) by delegating to the trait methods on
-//!    an internally-held `MemoryLink`.
-//! 2. Provides the interface-level function `create-pair()` which returns
-//!    two paired `link` resources by calling `MemoryLink::pair()`.
-//! 3. Stubs out `connect(address)` — memory links have no peer-discovery
-//!    story, so this returns `link-error::other`. Real transports (Phase
-//!    2's wasi-tcp component, browser ws component) will implement it.
+//! * `interface link` — the shared `resource link` type and its methods
+//!   (`mtu`, `local-address`, ..., `write`, `read`, `close`). Same
+//!   surface every backing link component exports, so a consumer that
+//!   speaks "any link" gets one resource type across implementations.
+//! * `interface link-memory` — the in-process pair factory. Exports
+//!   `create-pair() -> tuple<link, link>`. The `link` type in that
+//!   signature is imported from `interface link` via `use link.{link}`,
+//!   so at the canonical-ABI level the returned resources are
+//!   indistinguishable from any other link the caller might hold.
+//!
+//! The component does NOT declare or export `interface link-network`.
+//! Under the Phase 2b split (see docs/milestone-5-p2b-wit-split.md
+//! §2), that's the whole point: memory-transport components have no
+//! address grammar, so they belong to `world link-memory-component`
+//! and are absent from `world link-network-component` entirely. This
+//! deletes the Phase 1 `connect(...) -> link-error::other` stub —
+//! which was pure ceremony, since callers now can't ask.
 //!
 //! ## Async-to-sync bridge
 //!
@@ -39,15 +51,18 @@
 //! why (b) fits Phase 1 and where (a)'s multi-owner semantics would
 //! resurface.
 
-// cargo-component generates bindings for the `link-component` world into
-// this module. See ../wit/zenoh-runtime.wit and ../Cargo.toml
-// [package.metadata.component.target].
+// cargo-component generates bindings for the `link-memory-component`
+// world into this module. See ../wit/link-memory.wit and the
+// [package.metadata.component.target] entry in ../Cargo.toml.
 #[allow(warnings)]
 mod bindings;
 
+// Two `Guest` traits now — one per exported interface. Aliased at the
+// `use` line so the impls below don't have to fully-qualify them.
 use bindings::exports::zenoh::runtime::link::{
-    Framing, Guest, GuestLink, Link as LinkResource, LinkError, Reliability,
+    Framing, Guest as LinkGuest, GuestLink, Link as LinkResource, LinkError, Reliability,
 };
+use bindings::exports::zenoh::runtime::link_memory::Guest as LinkMemoryGuest;
 
 use futures_executor::block_on;
 use zenoh_wasm_link::Link as _;
@@ -55,7 +70,11 @@ use zenoh_wasm_link_memory::MemoryLink;
 
 /// Zero-sized marker; wit-bindgen's `export!` needs a single type name
 /// implementing every `Guest` trait for the world. All state lives on
-/// [`MemoryLinkResource`], the type behind the resource handle.
+/// [`MemoryLinkResource`], the type behind the resource handle. With
+/// the Phase 2b split this type now implements two `Guest` traits
+/// (one per exported interface) instead of one; the trait bodies
+/// below are separate `impl` blocks — Rust namespaces them by the
+/// generated module path so there's no method-name ambiguity.
 struct Component;
 
 /// The concrete Rust type wrapped by the WIT `resource link`. Owns exactly
@@ -88,24 +107,29 @@ impl MemoryLinkResource {
     }
 }
 
-impl Guest for Component {
-    // Ties the WIT `resource link` to our Rust type. wit-bindgen generates
-    // the resource-handle marshalling around this.
+/// Wire up the shared `interface link` — the resource-type binding.
+/// The per-endpoint methods live on [`GuestLink`] below.
+impl LinkGuest for Component {
+    // Ties the WIT `resource link` to our Rust type. wit-bindgen
+    // generates the resource-handle marshalling around this. Same
+    // marshalling on both interfaces (`link` and `link-memory`)
+    // because the `use link.{link}` re-export makes them the same
+    // canonical-ABI resource.
     type Link = MemoryLinkResource;
+}
 
-    /// Memory links have no peer-discovery story — pairs come from
-    /// `create-pair`. Real transports (Phase 2 wasi-tcp, browser ws) will
-    /// implement `connect` properly. Return `other` (not `io`) because
-    /// this isn't a transport-level failure, it's an unsupported request.
-    fn connect(address: String) -> Result<LinkResource, LinkError> {
-        Err(LinkError::Other(format!(
-            "memory link component does not support connect(\"{address}\"); \
-             use create-pair() to get a bidirectional pair"
-        )))
-    }
-
-    /// The Phase 1 workhorse: mint a new MemoryLink pair and hand both
-    /// endpoints back to the caller as WIT resources.
+/// Wire up `interface link-memory` — the in-process pair factory.
+///
+/// The Phase 2b split moves `create-pair` from the shared `interface
+/// link` into its own `interface link-memory`, so the network
+/// component (wasi-tcp) no longer has to trap on it. Nothing about
+/// the *implementation* changes here: `MemoryLink::pair()` still
+/// returns two connected endpoints, and we still hand both back as
+/// WIT resources. Only the trait the method lives on changes.
+impl LinkMemoryGuest for Component {
+    /// Mint a new MemoryLink pair and hand both endpoints back to the
+    /// caller as WIT resources. Same body as Phase 1; only the trait
+    /// it lives on changes.
     fn create_pair() -> (LinkResource, LinkResource) {
         let (a, b) = MemoryLink::pair();
         (
@@ -175,5 +199,7 @@ impl GuestLink for MemoryLinkResource {
 }
 
 // wit-bindgen `export!` wires the traits above into the WIT world's
-// canonical ABI exports.
+// canonical ABI exports. The macro discovers both `Guest` impls on
+// `Component` — one per interface in the world — from its `with_types_in`
+// module scan.
 bindings::export!(Component with_types_in bindings);

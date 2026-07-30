@@ -3,27 +3,72 @@
 //
 // zenoh:runtime@0.1.0 — the WIT surface for zenoh-wasm's capability
 // boundary. See docs/milestone-5-plan.md §3 for the design rationale and
-// docs/milestone-5-p1-link-wit-round-trip.md for the Phase 1 landing shape.
+// docs/milestone-5-p1-link-wit-round-trip.md for the Phase 1 landing
+// shape. This file is the canonical package-doc carrier: sibling files
+// (clock.wit, random.wit, link-network.wit, link-memory.wit) hold their
+// own interfaces but only this file carries the top-of-file doc-comment
+// block, because wit-parser (as of wasm-tools 1.254) treats any line
+// comment immediately preceding a `package` declaration as a doc
+// comment attached to the package, and two files each attaching
+// doc comments to the same package is a parse error.
 //
-// Phase 1 scope: only `interface link` is shipped, with a two-way divergence
-// from the plan-doc §3.1 sketch:
-//   1. Byte flow uses direct `list<u8>` payloads, not `wasi:io/streams`.
-//      Phase 2 or 3 upgrades to stream halves once the wasi:io dependency
-//      is worth the boilerplate; Phase 1's job is to prove the WIT
-//      round-trip and settle the resource-lifetime question, and inlined
-//      lists keep that surface small.
-//   2. A `create-pair` interface function is added, returning two paired
-//      link resources. Memory links only exist as pairs — the plan-doc
-//      `connect(address)` shape makes sense once a real transport is
-//      packaged, but wouldn't exercise anything for a pure memory link.
-//      `connect` is still declared so consumers can bind it, but Phase 1's
-//      component implementation returns `link-error::other` unless the
-//      address is `mem://pair-N/a` produced by a previous `create-pair`.
+// ## Phase 2b link-interface split (see
+// docs/milestone-5-p2b-wit-split.md)
 //
-// clock, random, and session (§3.2–§3.4) are deferred to Phase 2/3.
+// Phase 2a's landing surfaced the anti-pattern the Phase 1 record §7
+// open question 2 anticipated: a merged `interface link` that named
+// both `connect(address)` and `create-pair()` forced every backing
+// component to include a stub for the factory it did NOT support. The
+// wasi-tcp component had to *trap* on `create-pair` because the
+// `tuple<link, link>` return has no error channel; the memory
+// component had to return `link-error::other` from `connect(...)`
+// because memory links have no address grammar.
+//
+// The split adopted here matches option (b) from the Phase 1 §7 open
+// question 2: three interfaces (one shared type surface + two
+// transport-shaped factories) and two composite worlds (one per
+// factory shape). A concrete link component now picks the world its
+// backing transport actually implements, and does not have to declare
+// (much less stub) the other factory:
+//
+//   * `interface link` — the shared surface: `link-error`, `reliability`,
+//     `framing`, and `resource link` with its per-endpoint methods
+//     (`mtu`, `read`, `write`, `close`, ...). Every link component
+//     exports this so consumers of "any link" get one type.
+//   * `interface link-network` — the address-based factory. Exports
+//     `connect(address: string) -> result<link, link-error>`. Uses
+//     the `link` type from `interface link` via `use link.{link,
+//     link-error}` so the resource is the same across components.
+//     Network-style transports (wasi-tcp, browser-ws) export this.
+//   * `interface link-memory` — the in-process pair factory. Exports
+//     `create-pair() -> tuple<link, link>`. Uses `link` from
+//     `interface link`. In-process transports (memory) export this.
+//   * `world link-network-component` — exports `link` + `link-network`.
+//   * `world link-memory-component` — exports `link` + `link-memory`.
+//
+// The `interface link-network` and `interface link-memory` bodies plus
+// their worlds live in the sibling files `wit/link-network.wit` and
+// `wit/link-memory.wit`. Keeping them separate mirrors the
+// clock.wit / random.wit convention already in this package and keeps
+// this file's byte-diff against the Phase 1 landing minimal.
+//
+// ## Deferred to Phase 3+
+//
+// clock, random, and session (§3.2–§3.4) — session is deferred, clock
+// and random are Phase 2a components already living in their own
+// sibling .wit files in this same directory.
 
 package zenoh:runtime@0.1.0;
 
+/// The shared link type surface. Every backing link component — memory
+/// (Phase 1), wasi-tcp (Phase 2a), browser-ws (future) — exports this
+/// interface, so a consumer that speaks "any link" gets the same
+/// resource type and method set across implementations. Phase-neutral
+/// factories live in sibling interfaces (`link-network` for address-
+/// dial transports, `link-memory` for in-process pair mint transports)
+/// and re-use this interface's `link` and `link-error` types via WIT
+/// `use link.{...}` so the resource is genuinely the same across
+/// components at the ABI level.
 interface link {
     /// Errors reported by a link operation. Mirrors
     /// `zenoh_wasm_link::LinkError` in structure and semantics.
@@ -104,28 +149,4 @@ interface link {
         /// want to observe close-time errors without waiting for the drop.
         close: func() -> result<_, link-error>;
     }
-
-    /// Open a link to a caller-supplied address string. The address
-    /// grammar is impl-defined; hosts document what they accept. Mirrors
-    /// the shape of `Link::connect(addr)` on each impl.
-    ///
-    /// Phase 1's memory-link component: `connect` accepts only addresses
-    /// previously handed out by `create-pair` and re-binds an already-
-    /// paired endpoint; any other address returns `link-error::other`.
-    connect: func(address: string) -> result<link, link-error>;
-
-    /// Create a fresh in-memory link pair. Returns two connected
-    /// endpoints; writes on the first are readable on the second and
-    /// vice versa. Not part of the plan-doc §3.1 sketch — added in
-    /// Phase 1 so the round-trip can be exercised without a real
-    /// transport. Real transports won't expose this; they'll expose
-    /// `connect` and a Phase-2-defined `listen` companion instead.
-    create-pair: func() -> tuple<link, link>;
-}
-
-/// Phase 1 world: exports the `link` interface. The Phase 1 component
-/// implementing this world wraps `zenoh-wasm-link-memory::MemoryLink`.
-/// Phase 3's `zenoh-session` world will `import link` instead.
-world link-component {
-    export link;
 }
