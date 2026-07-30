@@ -25,6 +25,17 @@ wamr = ["dep:wamr-rust-sdk", "dep:wamr-sys"]
 # trait. No wasmtime, no wit-bindgen shim; the CM composition lives in
 # `wasmcm-runtime` running over any `HostEngine` (this one included).
 wasmcm-host-api = { workspace = true }
+# ADR-014 Phase 5 integration — the `ComponentRuntime` boundary the
+# `WamrPortableRuntime` wrapper below satisfies.  Provider-selection
+# layer (`wasmcm-selector`) picks this crate's `WamrPortableRuntime`
+# via its own `wamr-portable` feature.
+wasmcm-runtime-api = { workspace = true }
+# `WamrPortableRuntime` composes `Runtime<WamrEngine>` (portable-CM
+# semantics live in `wasmcm-runtime`) with this crate's `WamrEngine`
+# HostEngine impl.  `default-features = false` matches the workspace
+# dep declaration so the guest `wasm32-unknown-unknown` build never
+# pulls the corosensei scheduler.
+wasmcm-runtime = { workspace = true }
 thiserror.workspace = true
 # Aligned with `wasmos/crates/host-wamr` — same git rev on both SDK
 # crates so they reference the SAME vendored WAMR C sources.

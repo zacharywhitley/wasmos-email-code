@@ -2164,6 +2164,8 @@ dependencies = [
  "wamr-rust-sdk",
  "wamr-sys",
  "wasmcm-host-api",
+ "wasmcm-runtime",
+ "wasmcm-runtime-api",
  "wat",
 ]
 
@@ -2176,6 +2178,7 @@ dependencies = [
  "wasmcm-adapter-mock",
  "wasmcm-adapter-wasmtime-core",
  "wasmcm-canonical",
+ "wasmcm-cm-host-wamr",
  "wasmcm-host-api",
  "wasmcm-host-wasmtime-core",
  "wasmcm-host-wasmtime-native",
@@ -2307,6 +2310,7 @@ dependencies = [
 name = "wasmcm-selector"
 version = "0.0.1"
 dependencies = [
+ "wasmcm-cm-host-wamr",
  "wasmcm-host-wasmtime-core",
  "wasmcm-host-wasmtime-native",
  "wasmcm-runtime-api",

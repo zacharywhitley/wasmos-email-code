@@ -38,6 +38,16 @@ wasmcm-host-wasmtime-core = { path = "../../hosts/wasmtime-core", version = "0.0
 # `wasmtime-native` feature below.
 wasmcm-host-wasmtime-native = { path = "../../hosts/wasmtime-native", version = "0.0.1", optional = true }
 
+# The ADR-014 WAMR portable provider crate (`hosts/wamr-cm/`) —
+# `WamrPortableRuntime` wraps `Runtime<WamrEngine>` behind the
+# `ComponentRuntime` trait. The concrete HostEngine method surface is
+# feature-gated inside `hosts/wamr-cm` on `wamr` (which pulls the
+# real WAMR C sources); the wrapper compiles either way, so this
+# selector feature does NOT forward to WAMR's `wamr` feature —
+# consumers who need the real HostEngine turn it on separately
+# (see `hosts/wamr-cm/README.md`).
+wasmcm-cm-host-wamr = { path = "../../hosts/wamr-cm", version = "0.0.1", optional = true }
+
 [features]
 default = []
 
@@ -50,6 +60,15 @@ wasmtime-core = ["dep:wasmcm-host-wasmtime-core"]
 # `wasmcm-host-wasmtime-native` (the ADR-014 Phase-4 thin
 # wasmtime::component::* delegating provider).
 wasmtime-native = ["dep:wasmcm-host-wasmtime-native"]
+
+# Enable the Portable WAMR provider variant. Pulls in
+# `wasmcm-cm-host-wamr` (which exposes `WamrPortableRuntime`
+# wrapping `Runtime<WamrEngine>`). The wrapper compiles even with
+# default WAMR features (no WAMR C sources); every HostEngine method
+# returns `UnsupportedFeature` in that case, so `select().call()`
+# surfaces a clean diagnostic. Consumers who need real WAMR execution
+# additionally enable `wamr` on `wasmcm-cm-host-wamr`.
+wamr-portable = ["dep:wasmcm-cm-host-wamr"]
 
 [lints]
 workspace = true

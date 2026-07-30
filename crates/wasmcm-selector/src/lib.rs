@@ -50,7 +50,7 @@ use core::fmt;
 // (each provider variant delegates `describe()` to its underlying
 // impl). Import it conditionally to keep the default-features build
 // free of unused-import warnings.
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native"))]
+#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable"))]
 use wasmcm_runtime_api::ComponentRuntime;
 use wasmcm_runtime_api::{ProviderInfo, ProviderKind};
 
@@ -133,6 +133,16 @@ pub enum SelectionResult {
     /// over `wasmtime::component::*`.
     #[cfg(feature = "wasmtime-native")]
     WasmtimeNative(wasmcm_host_wasmtime_native::WasmtimeNativeComponentRuntime),
+
+    /// The ADR-014 Portable WAMR provider — WasmCM CM semantics
+    /// composed over WAMR treated as a Core Wasm engine.  The wrapper
+    /// compiles even with default WAMR features (no C sources); every
+    /// HostEngine method returns `UnsupportedFeature` in that case, so
+    /// `describe()` still works but `compile()` / `call()` surface a
+    /// clean diagnostic. See `hosts/wamr-cm/README.md` for the
+    /// `wamr` feature that flips on the real C-source path.
+    #[cfg(feature = "wamr-portable")]
+    WamrPortable(wasmcm_cm_host_wamr::WamrPortableRuntime),
 }
 
 // The `SelectionResult` impls below are gated on at least one
@@ -143,7 +153,7 @@ pub enum SelectionResult {
 // that configuration keeps the `match self { … }` bodies from
 // tripping E0004 ("non-exhaustive patterns" on the reference form of
 // an uninhabited-by-value enum).
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native"))]
+#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable"))]
 impl SelectionResult {
     /// Uniform [`ProviderInfo`] view of the resolved provider.
     ///
@@ -157,6 +167,8 @@ impl SelectionResult {
             SelectionResult::WasmtimeCore(r) => r.describe(),
             #[cfg(feature = "wasmtime-native")]
             SelectionResult::WasmtimeNative(r) => r.describe(),
+            #[cfg(feature = "wamr-portable")]
+            SelectionResult::WamrPortable(r) => r.describe(),
         }
     }
 
@@ -174,7 +186,7 @@ impl SelectionResult {
     }
 }
 
-#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native"))]
+#[cfg(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable"))]
 impl fmt::Debug for SelectionResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SelectionResult")
@@ -188,7 +200,7 @@ impl fmt::Debug for SelectionResult {
 // `Debug` impl is unreachable in practice; provide a static one so
 // downstream generic code (e.g. `Result<SelectionResult,
 // SelectionError>: Debug`) still type-checks.
-#[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native")))]
+#[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable")))]
 impl fmt::Debug for SelectionResult {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Match on the by-value form — legal for a truly uninhabited
@@ -238,6 +250,15 @@ static REGISTRY: &[RegistryEntry] = &[
             name: "wasmtime-core",
             kind: ProviderKind::Portable,
             core_runtime: Some("wasmtime"),
+            wit_version: wasmcm_runtime_api::COMPONENT_RUNTIME_WIT_VERSION,
+        },
+    },
+    #[cfg(feature = "wamr-portable")]
+    RegistryEntry {
+        info: ProviderInfo {
+            name: "wamr-portable",
+            kind: ProviderKind::Portable,
+            core_runtime: Some("wamr"),
             wit_version: wasmcm_runtime_api::COMPONENT_RUNTIME_WIT_VERSION,
         },
     },
@@ -344,6 +365,15 @@ fn build(name: &'static str) -> Option<SelectionResult> {
         }
     }
 
+    #[cfg(feature = "wamr-portable")]
+    {
+        if name == "wamr-portable" {
+            return wasmcm_cm_host_wamr::WamrPortableRuntime::new()
+                .ok()
+                .map(SelectionResult::WamrPortable);
+        }
+    }
+
     // The `_ = name` line keeps `name` "used" on default-feature
     // builds where every `cfg` block above is stripped and the
     // parameter would otherwise trigger an `unused_variables` lint.
@@ -446,7 +476,7 @@ mod tests {
     use super::*;
 
     // 1. Default-feature build: no providers registered.
-    #[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native")))]
+    #[cfg(not(any(feature = "wasmtime-core", feature = "wasmtime-native", feature = "wamr-portable")))]
     #[test]
     fn select_native_with_no_native_provider_errors_clearly() {
         let err = select(SelectionConfig::new(SelectionMode::Native))
@@ -591,6 +621,60 @@ mod tests {
         assert!(
             providers.iter().any(|p| p.name == "wasmtime-core"),
             "wasmtime-core must appear in the registry, got {providers:?}"
+        );
+    }
+
+    // ---- ADR-014 wamr-portable provider (this crate's feature) ----
+
+    // 8. Portable selection under `wamr-portable` (and only wamr-portable).
+    //    Gated `not(feature = "wasmtime-core")` so it doesn't collide
+    //    with test #2 which claims Portable → wasmtime-core; registry
+    //    order (wasmtime-core listed first for Portable) means the
+    //    wasmtime-core arm wins when both are enabled.
+    #[cfg(all(feature = "wamr-portable", not(feature = "wasmtime-core")))]
+    #[test]
+    fn select_portable_returns_wamr_portable_when_only_wamr_available() {
+        let result = select(SelectionConfig::new(SelectionMode::Portable))
+            .expect("Portable selection with wamr-portable available must succeed");
+        assert_eq!(result.name(), "wamr-portable");
+        assert_eq!(result.kind(), ProviderKind::Portable);
+        assert!(matches!(result, SelectionResult::WamrPortable(_)));
+    }
+
+    // 8b. Preference pin selects wamr-portable specifically.
+    #[cfg(feature = "wamr-portable")]
+    #[test]
+    fn select_prefer_wamr_portable_by_name_selects_wamr_variant() {
+        let config = SelectionConfig::new(SelectionMode::Auto)
+            .with_preference("wamr-portable");
+        let result = select(config)
+            .expect("preference for wamr-portable must succeed when the feature is on");
+        assert_eq!(result.name(), "wamr-portable");
+        assert_eq!(result.kind(), ProviderKind::Portable);
+        assert!(matches!(result, SelectionResult::WamrPortable(_)));
+    }
+
+    // 8c. describe() for wamr-portable reports the WAMR core runtime.
+    #[cfg(feature = "wamr-portable")]
+    #[test]
+    fn wamr_portable_describe_reports_wamr_core_runtime() {
+        let config = SelectionConfig::new(SelectionMode::Auto)
+            .with_preference("wamr-portable");
+        let result = select(config).expect("wamr-portable selection must succeed");
+        let info = result.describe();
+        assert_eq!(info.name, "wamr-portable");
+        assert_eq!(info.kind, ProviderKind::Portable);
+        assert_eq!(info.core_runtime, Some("wamr"));
+    }
+
+    // 8d. wamr-portable appears in the registry when compiled in.
+    #[cfg(feature = "wamr-portable")]
+    #[test]
+    fn registered_providers_lists_wamr_portable_when_enabled() {
+        let providers = registered_providers();
+        assert!(
+            providers.iter().any(|p| p.name == "wamr-portable"),
+            "wamr-portable must appear in the registry, got {providers:?}"
         );
     }
 }

@@ -51,12 +51,20 @@ thiserror = { workspace = true }
 # - `mock`         : adapters/mock via `Runtime<MockEngine>` (a
 #                    `ComponentRuntime` impl arrives on `Runtime<E>` via
 #                    `wasmcm-runtime::provider`).
-# - `wamr`         : reserved for hosts/wamr-cm once the ADR-013 → ADR-014
-#                    redirect lands and the crate builds under cmake-compat.
+# - `wamr`         : hosts/wamr-cm `WamrPortableRuntime` — the ADR-014
+#                    Portable WAMR provider (Runtime<WamrEngine>
+#                    wrapped as ComponentRuntime).  Default-features
+#                    only — the real WAMR C sources still gate on
+#                    the sibling `wamr` feature on `hosts/wamr-cm`,
+#                    left OFF here so the differential harness builds
+#                    without cmake and every HostEngine call surfaces
+#                    UnsupportedFeature (`compile()` → Unsupported,
+#                    `describe()` remains real).
 wasmcm-runtime-api = { workspace = true }
 wasmcm-host-wasmtime-core = { path = "../../hosts/wasmtime-core", version = "0.0.1", optional = true }
 wasmcm-host-wasmtime-native = { path = "../../hosts/wasmtime-native", version = "0.0.1", optional = true }
 wasmcm-adapter-mock = { path = "../../adapters/mock", version = "0.0.1", optional = true }
+wasmcm-cm-host-wamr = { path = "../../hosts/wamr-cm", version = "0.0.1", optional = true }
 
 [features]
 default = []
@@ -71,12 +79,14 @@ wasmtime-native = ["dep:wasmcm-host-wasmtime-native"]
 # The `Runtime<MockEngine>` provider — deterministic test double.
 mock = ["dep:wasmcm-adapter-mock"]
 
-# Reserved: hosts/wamr-cm ADR-014 redirect (behind cmake-compat blocker
-# per docs/phase-1-provider-inventory.md §1.2). Enabling this feature
-# today does nothing because the dep line is not yet wired — leaving
-# the feature name reserved so callers can list it without a rename
-# once the crate is ready.
-wamr = []
+# The ADR-014 Portable WAMR provider (`hosts/wamr-cm`'s
+# `WamrPortableRuntime`).  Compiles even without WAMR C sources — the
+# `hosts/wamr-cm` `wamr` feature (which pulls the C sources) is NOT
+# forwarded from here; the harness exercises the trait shape +
+# describe() end-to-end and gets Unsupported diagnostics on the
+# operational methods, which is the intended default posture per
+# ADR-014 (real WAMR execution is enabled separately by the consumer).
+wamr = ["dep:wasmcm-cm-host-wamr"]
 
 [lints]
 workspace = true
