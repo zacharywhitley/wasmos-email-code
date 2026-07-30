@@ -162,6 +162,24 @@ fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
                  walking the OUTER component's resource slot instead of the \
                  interface body's local type override:\n{msg}"
             );
+            // Wall 2: `validate_ref_imports` used to bounds-check a
+            // producer-space `TypeIdx` against the *nested consumer's*
+            // unrelated `types_by_idx`, spuriously refusing valid
+            // outer ordinals with "is satisfied by a type ordinal
+            // #<n> that is outside the enclosing component's type
+            // space". The wac composition surfaces this on the
+            // `import-type-input-stream` slot at outer type #37.
+            // Post-fix, the check runs against the producer's type
+            // space (carried on the `RefImportSource::Type` variant),
+            // so this specific refusal no longer appears.
+            assert!(
+                !msg.contains(
+                    "is satisfied by a type ordinal #37 that is outside the enclosing \
+                     component's type space"
+                ),
+                "wall 2 regression — `validate_ref_imports` is still bounds-checking a \
+                 producer-space `TypeIdx` against the nested consumer's type space:\n{msg}"
+            );
         }
     }
 }

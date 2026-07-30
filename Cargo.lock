@@ -1616,6 +1616,7 @@ dependencies = [
  "wasmcm-host-api",
  "wasmcm-runtime",
  "wasmcm-runtime-api",
+ "wasmcm-wamr-proxy",
  "wat",
 ]
 
@@ -1803,6 +1804,16 @@ dependencies = [
  "thiserror",
  "wasmcm-loc",
  "wasmparser 0.254.0",
+]
+
+[[package]]
+name = "wasmcm-wamr-proxy"
+version = "0.0.1"
+dependencies = [
+ "thiserror",
+ "wasm-encoder 0.252.0",
+ "wasmparser 0.254.0",
+ "wat",
 ]
 
 [[package]]

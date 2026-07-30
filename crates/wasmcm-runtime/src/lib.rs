@@ -2888,7 +2888,7 @@ impl<E: HostEngine> Runtime<E> {
                     dispatch: alloc::sync::Arc::clone(dispatch),
                     memory: memory.clone(),
                 },
-                Some(RefImportSource::Type(type_idx)) => ImportSource::Type(*type_idx),
+                Some(RefImportSource::Type { type_idx, .. }) => ImportSource::Type(*type_idx),
                 Some(RefImportSource::Func { handle, .. }) => ImportSource::Func(*handle),
                 None => {
                     // validate_ref_imports would have rejected this
@@ -3028,25 +3028,40 @@ impl<E: HostEngine> Runtime<E> {
                     // is available (or needed) — the callback owns
                     // the shape opaquely.
                 }
-                (RefImportSource::Type(type_idx), ExternType::Type(_)) => {
+                (
+                    RefImportSource::Type {
+                        type_idx,
+                        enclosing_type_space_len,
+                    },
+                    ExternType::Type(_),
+                ) => {
                     // Wall 7a: the shim-component pattern imports
                     // types (e.g. `import type-pollable (sub
                     // resource)`) that a nested-component
                     // Instantiate satisfies with a
                     // `SortIdx::Type(_)` arg. Identity check only —
-                    // confirm the passed ordinal is in the outer's
-                    // type-space. A full subtype check against the
-                    // declared TypeBound belongs to the same round
-                    // that lands cross-component type equality.
-                    if component.types_by_idx.get(type_idx.0 as usize).is_none() {
+                    // confirm the passed ordinal is in the *producer's*
+                    // (outer's) type space. The nested component's own
+                    // `types_by_idx` is an unrelated space: bounds-
+                    // checking against it spuriously rejects valid
+                    // outer ordinals whenever the outer's type space
+                    // extends beyond the nested's (e.g. the multi-
+                    // shim wac composition surfacing
+                    // `import-type-input-stream`). A full subtype
+                    // check against the declared TypeBound belongs to
+                    // the same round that lands cross-component type
+                    // equality.
+                    if type_idx.0 as usize >= *enclosing_type_space_len {
                         return Err(RuntimeError::Unsupported(alloc::format!(
                             "component-level import '{name}' is satisfied by a type ordinal \
-                             #{tix} that is outside the enclosing component's type space",
+                             #{tix} that is outside the producer (outer) component's \
+                             type space (len = {producer_len})",
                             tix = type_idx.0,
+                            producer_len = enclosing_type_space_len,
                         )));
                     }
                 }
-                (RefImportSource::Type(_), _) => {
+                (RefImportSource::Type { .. }, _) => {
                     return Err(RuntimeError::Unsupported(alloc::format!(
                         "component-level import '{name}' has extern-type ({:?}) but is \
                          satisfied by a Type ordinal — Type sources only satisfy Type \
@@ -3216,7 +3231,7 @@ impl<E: HostEngine> Runtime<E> {
             ))),
             RefImportSource::HostCallback { .. }
             | RefImportSource::Instance(_)
-            | RefImportSource::Type(_) => Ok(None),
+            | RefImportSource::Type { .. } => Ok(None),
         }
     }
 
@@ -4193,7 +4208,7 @@ impl<E: HostEngine> Runtime<E> {
                      re-export shape does not match Wall 11's supported arm"
                 )));
             }
-            Some(RefImportSource::Type(_)) => {
+            Some(RefImportSource::Type { .. }) => {
                 return Err(RuntimeError::Unsupported(alloc::format!(
                     "canon-lower target import '{import_name}' is satisfied by a Type \
                      ordinal — a type-typed import can never back a canon-lower (which \
@@ -8491,7 +8506,19 @@ enum RefImportSource<'a> {
     /// nested component's declared import must itself be
     /// [`ExternType::Type`]; a full subtype check against the declared
     /// bound is out of scope for this wall.
-    Type(TypeIdx),
+    ///
+    /// `type_idx` is an ordinal in the *producer's* (outer) type
+    /// space — NOT the nested consumer's. `enclosing_type_space_len`
+    /// carries `outer.types_by_idx.len()` so
+    /// [`Runtime::validate_ref_imports`] can bounds-check against the
+    /// correct space (the nested component's `types_by_idx` is
+    /// unrelated and would spuriously reject valid outer ordinals —
+    /// see the multi-shim wac composition that surfaces
+    /// `import-type-input-stream`).
+    Type {
+        type_idx: TypeIdx,
+        enclosing_type_space_len: usize,
+    },
     /// Wall 11: satisfy a func-typed import from a concrete callable
     /// [`FuncHandle`]. Produced by
     /// [`resolve_component_arg_source`] when the outer's
@@ -12839,7 +12866,15 @@ fn resolve_component_arg_source<'a>(
                     tix = type_idx.0,
                 )));
             }
-            Ok(RefImportSource::Type(type_idx))
+            // The ordinal is authoritative in the *outer's* type
+            // space. Carry the space's length so the eventual
+            // `validate_ref_imports` on the nested component can
+            // bounds-check against the producer's space rather than
+            // the nested consumer's unrelated `types_by_idx`.
+            Ok(RefImportSource::Type {
+                type_idx,
+                enclosing_type_space_len: outer.types_by_idx.len(),
+            })
         }
         _ => Err(RuntimeError::Unsupported(alloc::format!(
             "component-instantiate arg targets sort {target:?} — only Func / Instance / Type \
@@ -12962,7 +12997,13 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
             dispatch: alloc::sync::Arc::clone(dispatch),
             memory: memory.clone(),
         },
-        RefImportSource::Type(idx) => RefImportSource::Type(*idx),
+        RefImportSource::Type {
+            type_idx,
+            enclosing_type_space_len,
+        } => RefImportSource::Type {
+            type_idx: *type_idx,
+            enclosing_type_space_len: *enclosing_type_space_len,
+        },
         RefImportSource::Func { handle, func_ty } => RefImportSource::Func {
             handle: *handle,
             func_ty: func_ty.clone(),
