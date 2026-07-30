@@ -1,0 +1,52 @@
+diff --git a/plugins/zenoh-plugin-trait/src/manager.rs b/plugins/zenoh-plugin-trait/src/manager.rs
+index b2e39348b..bb98b4df4 100644
+--- a/plugins/zenoh-plugin-trait/src/manager.rs
++++ b/plugins/zenoh-plugin-trait/src/manager.rs
+@@ -10,6 +10,13 @@
+ // Contributors:
+ //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+ //
++// Dynamic plugins load OS shared libraries via `libloading` and
++// `zenoh_util::LibLoader::{search_and_load, load_file}` — both cfg-
++// gated to native by patch 0002 (see docs/wasm-portability-audit.md
++// sec 8 for the client-mode-should-not-need-fs argument). The whole
++// dynamic-plugin path is native-only; on wasm the plugin manager
++// still exists but only accepts static plugins.
++#[cfg(not(target_family = "wasm"))]
+ mod dynamic_plugin;
+ mod static_plugin;
+ 
+@@ -17,10 +24,9 @@ use zenoh_keyexpr::keyexpr;
+ use zenoh_result::ZResult;
+ use zenoh_util::LibLoader;
+ 
+-use self::{
+-    dynamic_plugin::{DynamicPlugin, DynamicPluginSource},
+-    static_plugin::StaticPlugin,
+-};
++#[cfg(not(target_family = "wasm"))]
++use self::dynamic_plugin::{DynamicPlugin, DynamicPluginSource};
++use self::static_plugin::StaticPlugin;
+ use crate::*;
+ 
+ pub trait DeclaredPlugin<StartArgs, Instance>: PluginStatus {
+@@ -155,6 +161,9 @@ impl<StartArgs: PluginStartArgs + 'static, Instance: PluginInstance + 'static>
+     }
+ 
+     /// Add dynamic plugin to the manager by name, automatically prepending the default library prefix
++    ///
++    /// Native-only. Wasm targets have no dynamic-library loader.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn declare_dynamic_plugin_by_name<S: Into<String>>(
+         &mut self,
+         id: S,
+@@ -191,6 +200,9 @@ impl<StartArgs: PluginStartArgs + 'static, Instance: PluginInstance + 'static>
+     }
+ 
+     /// Add first available dynamic plugin from the list of paths to the plugin files
++    ///
++    /// Native-only. Wasm targets have no dynamic-library loader.
++    #[cfg(not(target_family = "wasm"))]
+     pub fn declare_dynamic_plugin_by_paths<S: Into<String>, P: AsRef<str> + std::fmt::Debug>(
+         &mut self,
+         name: S,
