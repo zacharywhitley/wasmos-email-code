@@ -711,7 +711,99 @@ public final class WasiP2EndiveShim {
     m.put("net_udp_local_addr", endpointBinder(HostPrimitives::netUdpLocalAddr));
     m.put("net_udp_remote_addr", endpointBinder(HostPrimitives::netUdpRemoteAddr));
 
+    // ------------- Sockets — unconnected UDP + DNS -------------
+    m.put(
+        "net_udp_send_to",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int bytesPtr = (int) args[1];
+              int bytesLen = (int) args[2];
+              int remoteFamily = (int) args[3];
+              int remotePort = (int) args[4];
+              int remoteAddrPtr = (int) args[5];
+              int remoteAddrLen = (int) args[6];
+              int remoteScope = (int) args[7];
+              int remoteFlow = (int) args[8];
+              Memory mem = mb.get();
+              byte[] bytes = mem.readBytes(bytesPtr, bytesLen);
+              byte[] addr = mem.readBytes(remoteAddrPtr, remoteAddrLen);
+              HostPrimitives.NetEndpoint remote =
+                  new HostPrimitives.NetEndpoint(
+                      remoteFamily, remotePort, addr, remoteScope, remoteFlow);
+              return new long[] {h.netUdpSendTo(sock, bytes, remote)};
+            });
+    m.put(
+        "net_udp_recv_from",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int maxLen = (int) args[1];
+              int outBufPtr = (int) args[2];
+              int outBufCap = (int) args[3];
+              int outEpPtr = (int) args[4];
+              HostPrimitives.RecvFrom rf = h.netUdpRecvFrom(sock, maxLen);
+              if (rf == null) {
+                return new long[] {HostErrorCode.WOULD_BLOCK.code()};
+              }
+              Memory mem = mb.get();
+              byte[] bytes = rf.bytes();
+              int n = Math.min(bytes.length, outBufCap);
+              if (n > 0) {
+                mem.write(outBufPtr, n == bytes.length ? bytes : java.util.Arrays.copyOf(bytes, n));
+              }
+              writeEndpointPayload(mem, outEpPtr, rf.from());
+              return new long[] {n};
+            });
+    m.put(
+        "net_dns_resolve_len",
+        (h, mb) ->
+            (inst, args) -> {
+              int namePtr = (int) args[0];
+              int nameLen = (int) args[1];
+              byte[] name = mb.get().readBytes(namePtr, nameLen);
+              HostPrimitives.NetEndpoint[] list = h.netDnsResolve(name);
+              if (list == null) {
+                return new long[] {HostErrorCode.NOT_FOUND.code()};
+              }
+              return new long[] {list.length};
+            });
+    m.put(
+        "net_dns_resolve_get",
+        (h, mb) ->
+            (inst, args) -> {
+              int namePtr = (int) args[0];
+              int nameLen = (int) args[1];
+              int index = (int) args[2];
+              int outPtr = (int) args[3];
+              byte[] name = mb.get().readBytes(namePtr, nameLen);
+              HostPrimitives.NetEndpoint[] list = h.netDnsResolve(name);
+              if (list == null) {
+                return new long[] {HostErrorCode.NOT_FOUND.code()};
+              }
+              if (index < 0 || index >= list.length) {
+                return new long[] {HostErrorCode.INVALID_ARGUMENT.code()};
+              }
+              writeEndpointPayload(mb.get(), outPtr, list[index]);
+              return new long[] {0};
+            });
+
     return m;
+  }
+
+  /** Writes the shared 36-byte net-endpoint payload at `outPtr`. */
+  private static void writeEndpointPayload(Memory mem, int outPtr, HostPrimitives.NetEndpoint ep) {
+    mem.writeI32(outPtr, ep.family());
+    mem.writeI32(outPtr + 4, ep.port());
+    byte[] addr = ep.addr();
+    int addrLen = addr == null ? 0 : addr.length;
+    mem.writeI32(outPtr + 8, addrLen);
+    if (addrLen > 0) {
+      int n = Math.min(addrLen, 16);
+      mem.write(outPtr + 12, n == addr.length ? addr : java.util.Arrays.copyOf(addr, n));
+    }
+    mem.writeI32(outPtr + 28, ep.scopeId());
+    mem.writeI32(outPtr + 32, ep.flowInfo());
   }
 
   /** Common binder for the four `net-*-addr` primitives: `(sock, out_ptr) -> i32`. */
@@ -724,21 +816,7 @@ public final class WasiP2EndiveShim {
           if (ep == null) {
             return new long[] {HostErrorCode.INVALID_ARGUMENT.code()};
           }
-          Memory mem = mb.get();
-          mem.writeI32(outPtr, ep.family());
-          mem.writeI32(outPtr + 4, ep.port());
-          byte[] addr = ep.addr();
-          int addrLen = addr == null ? 0 : addr.length;
-          mem.writeI32(outPtr + 8, addrLen);
-          if (addrLen > 0) {
-            // The layout reserves a 16-byte slot; IPv4 uses only the
-            // first 4 bytes. Copy up to 16 to avoid oversized writes
-            // if a caller ever supplies a longer buffer.
-            int n = Math.min(addrLen, 16);
-            mem.write(outPtr + 12, n == addr.length ? addr : java.util.Arrays.copyOf(addr, n));
-          }
-          mem.writeI32(outPtr + 28, ep.scopeId());
-          mem.writeI32(outPtr + 32, ep.flowInfo());
+          writeEndpointPayload(mb.get(), outPtr, ep);
           return new long[] {0};
         };
   }

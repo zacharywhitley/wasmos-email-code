@@ -351,6 +351,85 @@ addr_getter!(pub fn udp_local_addr(net_udp_local_addr) => "Local endpoint of a b
 addr_getter!(pub fn udp_remote_addr(net_udp_remote_addr) => "Peer endpoint of a UDP socket connected via [`udp_connect`].");
 
 // -------------------------------------------------------------------
+// Unconnected UDP + DNS.
+// -------------------------------------------------------------------
+
+/// Non-blocking unconnected UDP send.  Returns bytes accepted
+/// (equal to `bytes.len()` on success; UDP writes are atomic);
+/// `WouldBlock` when the send buffer is full.
+pub fn udp_send_to(sock: u32, bytes: &[u8], remote: &Endpoint) -> Result<u32, HostError> {
+    let rc = unsafe {
+        host_primitives::net_udp_send_to(
+            sock,
+            bytes.as_ptr(),
+            bytes.len() as u32,
+            remote.family,
+            u32::from(remote.port),
+            remote.addr.as_ptr(),
+            remote.addr.len() as u32,
+            remote.scope_id,
+            remote.flow_info,
+        )
+    };
+    if rc >= 0 { Ok(rc as u32) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Non-blocking unconnected UDP recv.  `Ok((bytes, from))` on
+/// success; `WouldBlock` when no datagram is available.  An empty
+/// datagram surfaces as `(vec![], from)`.
+pub fn udp_recv_from(sock: u32, max_len: usize) -> Result<(Vec<u8>, Endpoint), HostError> {
+    let mut buf: Vec<u8> = vec![0u8; max_len];
+    let mut ep: MaybeUninit<[u8; 36]> = MaybeUninit::uninit();
+    let rc = unsafe {
+        host_primitives::net_udp_recv_from(
+            sock,
+            max_len as u32,
+            buf.as_mut_ptr(),
+            max_len as u32,
+            ep.as_mut_ptr().cast::<u8>(),
+        )
+    };
+    if rc < 0 {
+        return Err(HostError::from_c_code(rc));
+    }
+    buf.truncate(rc as usize);
+    let ep = unsafe { ep.assume_init() };
+    Ok((buf, decode_endpoint(&ep)))
+}
+
+/// Resolve `name` to a list of endpoints.  Blocking-and-single-call;
+/// see the WIT doc for the two-fn wire (`_len` + `_get`).  Callers
+/// pair each returned endpoint with a service-level port before use
+/// (the resolver returns `port = 0`).
+pub fn dns_resolve(name: &str) -> Result<Vec<Endpoint>, HostError> {
+    let count_rc = unsafe {
+        host_primitives::net_dns_resolve_len(name.as_ptr(), name.len() as u32)
+    };
+    if count_rc < 0 {
+        return Err(HostError::from_c_code(count_rc));
+    }
+    let count = count_rc as usize;
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut ep: MaybeUninit<[u8; 36]> = MaybeUninit::uninit();
+        let rc = unsafe {
+            host_primitives::net_dns_resolve_get(
+                name.as_ptr(),
+                name.len() as u32,
+                i as u32,
+                ep.as_mut_ptr().cast::<u8>(),
+            )
+        };
+        if rc < 0 {
+            return Err(HostError::from_c_code(rc));
+        }
+        let raw = unsafe { ep.assume_init() };
+        out.push(decode_endpoint(&raw));
+    }
+    Ok(out)
+}
+
+// -------------------------------------------------------------------
 // Poll.
 // -------------------------------------------------------------------
 

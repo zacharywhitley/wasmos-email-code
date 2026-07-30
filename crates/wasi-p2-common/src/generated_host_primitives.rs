@@ -482,26 +482,91 @@ extern "C" {
     /// Local (bound) endpoint of a TCP socket.  Fails with
     /// `invalid-argument` before the socket has been bound.
     /// (from WIT `net-tcp-local-addr`)
-    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    /// Writes 36 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
     pub fn net_tcp_local_addr(sock: u32, out_ptr: *mut u8) -> i32;
 
     /// Remote (peer) endpoint of a connected TCP socket.  Fails with
     /// `invalid-argument` before the socket has been connected /
     /// accepted.
     /// (from WIT `net-tcp-remote-addr`)
-    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    /// Writes 36 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
     pub fn net_tcp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32;
 
     /// Local (bound) endpoint of a UDP socket.
     /// (from WIT `net-udp-local-addr`)
-    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    /// Writes 36 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
     pub fn net_udp_local_addr(sock: u32, out_ptr: *mut u8) -> i32;
 
     /// Remote (peer) endpoint of a UDP socket connected via
     /// `net-udp-connect`.
     /// (from WIT `net-udp-remote-addr`)
-    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    /// Writes 36 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
     pub fn net_udp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32;
+
+    /// Sockets — DNS + unconnected UDP.
+    /// 
+    /// Bespoke codegen slots handle the list-of-record and
+    /// record-in-param shapes needed here (see
+    /// `tools/host-primitives-codegen/src/main.rs`).  Any future
+    /// caller-visible surface that resembles `list<record>` /
+    /// `record` params can adopt the same pattern.
+    /// Non-blocking unconnected UDP send.  `bytes` is written as a
+    /// single datagram to the remote endpoint described by the
+    /// flattened `remote-*` fields.  Returns bytes accepted (equal
+    /// to `bytes.len()` on success; UDP writes are atomic per
+    /// datagram); `would-block` when the send buffer is full.
+    /// 
+    /// The endpoint fields are lowered as scalars + a `list<u8>`
+    /// address by the bespoke codegen slot; they mirror the layout
+    /// of `net-endpoint`.
+    /// (from WIT `net-udp-send-to`)
+    /// Endpoint fields (family / port / addr / scope_id / flow_info) are flattened into the extern signature; see `net-endpoint`.
+    pub fn net_udp_send_to(sock: u32, bytes_ptr: *const u8, bytes_len: u32, remote_family: u32, remote_port: u32, remote_addr_ptr: *const u8, remote_addr_len: u32, remote_scope_id: u32, remote_flow_info: u32) -> i32;
+
+    /// Non-blocking unconnected UDP recv.  On success fills the
+    /// bespoke-caller's byte buffer with the datagram payload and
+    /// its endpoint carrier with the sender's address; returns the
+    /// number of bytes received (0 on an empty datagram) or a
+    /// `would-block` error when no datagram is available.
+    /// 
+    /// Because this returns a compound `(bytes, endpoint)` value,
+    /// the bespoke codegen slot takes two out-pointers instead of
+    /// stuffing a `tuple<list<u8>, net-endpoint>` through the wire.
+    /// (from WIT `net-udp-recv-from`)
+    /// Fills `out_buf_ptr` with datagram payload and `out_ep_ptr` with a 36-byte endpoint carrier.  Returns bytes received or a negative host-error code (including would-block).
+    pub fn net_udp_recv_from(sock: u32, max_len: u32, out_buf_ptr: *mut u8, out_buf_cap: u32, out_ep_ptr: *mut u8) -> i32;
+
+    /// Resolve `name` to a list of endpoints.  Blocking-and-single-
+    /// call by design: the host may fan out to an async resolver
+    /// internally, but the primitive presents a synchronous face.
+    /// Returns at least one endpoint on success (matches
+    /// wasi:sockets/ip-name-lookup); literal IPv4/IPv6 addresses are
+    /// handled in the guest and never reach this primitive.
+    /// 
+    /// The bespoke codegen slot splits the return into
+    /// `_len(name) -> i32` (count of endpoints, negative for error)
+    /// and `_get(name, index, out_ptr) -> i32` (fills 36-byte payload
+    /// at `out_ptr` for the endpoint at `index`).  Callers loop from
+    /// 0..count.
+    /// (from WIT `net-dns-resolve`)
+    /// Count of endpoints for `name`; negative host-error code on failure.
+    pub fn net_dns_resolve_len(name_ptr: *const u8, name_len: u32) -> i32;
+
+    /// Resolve `name` to a list of endpoints.  Blocking-and-single-
+    /// call by design: the host may fan out to an async resolver
+    /// internally, but the primitive presents a synchronous face.
+    /// Returns at least one endpoint on success (matches
+    /// wasi:sockets/ip-name-lookup); literal IPv4/IPv6 addresses are
+    /// handled in the guest and never reach this primitive.
+    /// 
+    /// The bespoke codegen slot splits the return into
+    /// `_len(name) -> i32` (count of endpoints, negative for error)
+    /// and `_get(name, index, out_ptr) -> i32` (fills 36-byte payload
+    /// at `out_ptr` for the endpoint at `index`).  Callers loop from
+    /// 0..count.
+    /// (from WIT `net-dns-resolve`)
+    /// Fills the 36-byte endpoint at `index` into `out_ptr`.
+    pub fn net_dns_resolve_get(name_ptr: *const u8, name_len: u32, index: u32, out_ptr: *mut u8) -> i32;
 
 }
 
@@ -785,6 +850,22 @@ mod stubs {
 
     pub unsafe extern "C" fn net_udp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32 {
         unimplemented!(concat!(stringify!(net_udp_remote_addr), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_send_to(sock: u32, bytes_ptr: *const u8, bytes_len: u32, remote_family: u32, remote_port: u32, remote_addr_ptr: *const u8, remote_addr_len: u32, remote_scope_id: u32, remote_flow_info: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_send_to), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_recv_from(sock: u32, max_len: u32, out_buf_ptr: *mut u8, out_buf_cap: u32, out_ep_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_recv_from), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_dns_resolve_len(name_ptr: *const u8, name_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_dns_resolve_len), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_dns_resolve_get(name_ptr: *const u8, name_len: u32, index: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_dns_resolve_get), " is only defined on wasm targets"))
     }
 
 }

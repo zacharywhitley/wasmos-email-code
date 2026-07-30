@@ -192,6 +192,11 @@ enum JavaType {
     FsStat,
     /// `NetEndpoint` — used for `result<net-endpoint, host-error>`.
     NetEndpoint,
+    /// `RecvFrom` — used for `net-udp-recv-from`.  Carries the
+    /// datagram bytes plus the sender endpoint.
+    RecvFrom,
+    /// `NetEndpoint[]` — used for `net-dns-resolve`.
+    NetEndpointList,
 }
 
 // -------------------------------------------------------------------
@@ -227,6 +232,15 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
         "net-tcp-local-addr" | "net-tcp-remote-addr" | "net-udp-local-addr" | "net-udp-remote-addr"
     ) {
         return Ok(compile_net_endpoint_return(name, &docs));
+    }
+    if name == "net-udp-send-to" {
+        return Ok(compile_net_udp_send_to(&docs));
+    }
+    if name == "net-udp-recv-from" {
+        return Ok(compile_net_udp_recv_from(&docs));
+    }
+    if name == "net-dns-resolve" {
+        return Ok(compile_net_dns_resolve(&docs));
     }
 
     // General patterns.
@@ -662,6 +676,125 @@ fn compile_fs_stat_at(docs: &str) -> CompiledFn {
     }
 }
 
+/// `net_udp_send_to(sock, bytes_ptr, bytes_len, family, port,
+/// addr_ptr, addr_len, scope_id, flow_info) -> i32` — a plain param
+/// flattening of the `net-endpoint` record.  Returns bytes accepted
+/// or a negative host-error.
+fn compile_net_udp_send_to(docs: &str) -> CompiledFn {
+    CompiledFn {
+        wit_name: "net-udp-send-to".into(),
+        docs: docs.to_owned(),
+        cabi: vec![CabiFn {
+            name: "net_udp_send_to".into(),
+            doc: "Endpoint fields (family / port / addr / scope_id / flow_info) \
+                 are flattened into the extern signature; see `net-endpoint`.".into(),
+            params: vec![
+                CabiParam { name: "sock".into(), ty: CabiType::U32 },
+                CabiParam { name: "bytes_ptr".into(), ty: CabiType::ConstU8Ptr },
+                CabiParam { name: "bytes_len".into(), ty: CabiType::U32 },
+                CabiParam { name: "remote_family".into(), ty: CabiType::U32 },
+                CabiParam { name: "remote_port".into(), ty: CabiType::U32 },
+                CabiParam { name: "remote_addr_ptr".into(), ty: CabiType::ConstU8Ptr },
+                CabiParam { name: "remote_addr_len".into(), ty: CabiType::U32 },
+                CabiParam { name: "remote_scope_id".into(), ty: CabiType::U32 },
+                CabiParam { name: "remote_flow_info".into(), ty: CabiType::U32 },
+            ],
+            ret: CabiRet::I32,
+        }],
+        java: JavaMethod {
+            name: "netUdpSendTo".into(),
+            doc: docs.to_owned(),
+            params: vec![
+                JavaParam { name: "sock".into(), ty: JavaType::Int },
+                JavaParam { name: "bytes".into(), ty: JavaType::ByteArray },
+                JavaParam { name: "remote".into(), ty: JavaType::NetEndpoint },
+            ],
+            ret: JavaType::Int,
+        },
+    }
+}
+
+/// `net_udp_recv_from(sock, max_len, out_buf_ptr, out_buf_cap,
+/// out_ep_ptr) -> i32` — on success fills `out_buf_ptr[..bytes_recv]`
+/// and writes the sender's `net-endpoint` (36 bytes) to `out_ep_ptr`,
+/// returning bytes received.  Negative i32 = host-error code
+/// (including `would-block` when no datagram is available).  Empty
+/// datagrams surface as `0`.
+fn compile_net_udp_recv_from(docs: &str) -> CompiledFn {
+    CompiledFn {
+        wit_name: "net-udp-recv-from".into(),
+        docs: docs.to_owned(),
+        cabi: vec![CabiFn {
+            name: "net_udp_recv_from".into(),
+            doc: "Fills `out_buf_ptr` with datagram payload and \
+                 `out_ep_ptr` with a 36-byte endpoint carrier.  Returns \
+                 bytes received or a negative host-error code (including \
+                 would-block).".into(),
+            params: vec![
+                CabiParam { name: "sock".into(), ty: CabiType::U32 },
+                CabiParam { name: "max_len".into(), ty: CabiType::U32 },
+                CabiParam { name: "out_buf_ptr".into(), ty: CabiType::MutU8Ptr },
+                CabiParam { name: "out_buf_cap".into(), ty: CabiType::U32 },
+                CabiParam { name: "out_ep_ptr".into(), ty: CabiType::MutU8Ptr },
+            ],
+            ret: CabiRet::I32,
+        }],
+        java: JavaMethod {
+            name: "netUdpRecvFrom".into(),
+            doc: docs.to_owned(),
+            params: vec![
+                JavaParam { name: "sock".into(), ty: JavaType::Int },
+                JavaParam { name: "maxLen".into(), ty: JavaType::Int },
+            ],
+            // Return is a bespoke Java carrier (bytes + endpoint) —
+            // easiest is a byte[] payload; the shim also fills the
+            // endpoint out_ptr from a paired call.  See the Java
+            // side.  We surface it as `RecvFrom` (bespoke carrier).
+            ret: JavaType::RecvFrom,
+        },
+    }
+}
+
+/// `net_dns_resolve_len(name_ptr, name_len) -> i32` returns the number
+/// of endpoints (negative for host-error), and `net_dns_resolve_get(
+/// name_ptr, name_len, index, out_ptr) -> i32` fills a 36-byte
+/// endpoint at `out_ptr`.  Callers loop 0..count.
+fn compile_net_dns_resolve(docs: &str) -> CompiledFn {
+    let base_params = vec![
+        CabiParam { name: "name_ptr".into(), ty: CabiType::ConstU8Ptr },
+        CabiParam { name: "name_len".into(), ty: CabiType::U32 },
+    ];
+    let mut get_params = base_params.clone_v();
+    get_params.push(CabiParam { name: "index".into(), ty: CabiType::U32 });
+    get_params.push(CabiParam { name: "out_ptr".into(), ty: CabiType::MutU8Ptr });
+    CompiledFn {
+        wit_name: "net-dns-resolve".into(),
+        docs: docs.to_owned(),
+        cabi: vec![
+            CabiFn {
+                name: "net_dns_resolve_len".into(),
+                doc: "Count of endpoints for `name`; negative host-error code on failure.".into(),
+                params: base_params,
+                ret: CabiRet::I32,
+            },
+            CabiFn {
+                name: "net_dns_resolve_get".into(),
+                doc: "Fills the 36-byte endpoint at `index` into `out_ptr`.".into(),
+                params: get_params,
+                ret: CabiRet::I32,
+            },
+        ],
+        java: JavaMethod {
+            name: "netDnsResolve".into(),
+            doc: docs.to_owned(),
+            params: vec![JavaParam { name: "name".into(), ty: JavaType::ByteArray }],
+            // List<NetEndpoint> — represented as a distinct Java type
+            // so the shim's dispatch can iterate it.
+            ret: JavaType::NetEndpointList,
+        },
+    }
+}
+
 /// `net_*_addr(sock: u32, out_ptr: *mut u8) -> i32` — writes a
 /// fixed 36-byte payload: `u32 family | u32 port | u32 addr_len |
 /// 16-byte addr | u32 scope_id | u32 flow_info`.  The 16-byte addr
@@ -1063,6 +1196,19 @@ fn emit_java(compiled: &[CompiledFn]) -> String {
     out.push_str("        public int flowInfo() { return flowInfo; }\n");
     out.push_str("    }\n");
 
+    // RecvFrom carrier — returned from net-udp-recv-from.
+    out.push_str("\n    /** Datagram + sender endpoint carrier for netUdpRecvFrom. */\n");
+    out.push_str("    final class RecvFrom {\n");
+    out.push_str("        private final byte[] bytes;\n");
+    out.push_str("        private final NetEndpoint from;\n\n");
+    out.push_str("        public RecvFrom(byte[] bytes, NetEndpoint from) {\n");
+    out.push_str("            this.bytes = bytes;\n");
+    out.push_str("            this.from = from;\n");
+    out.push_str("        }\n\n");
+    out.push_str("        public byte[] bytes() { return bytes; }\n");
+    out.push_str("        public NetEndpoint from() { return from; }\n");
+    out.push_str("    }\n");
+
     out.push_str("}\n");
     out
 }
@@ -1106,6 +1252,8 @@ fn java_ty(t: &JavaType) -> &'static str {
         JavaType::Boolean => "boolean",
         JavaType::FsStat => "FsStat",
         JavaType::NetEndpoint => "NetEndpoint",
+        JavaType::RecvFrom => "RecvFrom",
+        JavaType::NetEndpointList => "NetEndpoint[]",
     }
 }
 

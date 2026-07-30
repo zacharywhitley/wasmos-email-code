@@ -368,6 +368,43 @@ public interface HostPrimitivesInterface {
   /** Remote (peer) endpoint of a UDP socket connected via `net-udp-connect`. */
   NetEndpoint netUdpRemoteAddr(int sock);
 
+  /**
+   * Sockets — DNS + unconnected UDP.
+   *
+   * <p>Bespoke codegen slots handle the list-of-record and record-in-param shapes needed here (see
+   * `tools/host-primitives-codegen/src/main.rs`). Any future caller-visible surface that resembles
+   * `list<record>` / `record` params can adopt the same pattern. Non-blocking unconnected UDP send.
+   * `bytes` is written as a single datagram to the remote endpoint described by the flattened
+   * `remote-*` fields. Returns bytes accepted (equal to `bytes.len()` on success; UDP writes are
+   * atomic per datagram); `would-block` when the send buffer is full.
+   *
+   * <p>The endpoint fields are lowered as scalars + a `list<u8>` address by the bespoke codegen
+   * slot; they mirror the layout of `net-endpoint`.
+   */
+  int netUdpSendTo(int sock, byte[] bytes, NetEndpoint remote);
+
+  /**
+   * Non-blocking unconnected UDP recv. On success fills the bespoke-caller's byte buffer with the
+   * datagram payload and its endpoint carrier with the sender's address; returns the number of
+   * bytes received (0 on an empty datagram) or a `would-block` error when no datagram is available.
+   *
+   * <p>Because this returns a compound `(bytes, endpoint)` value, the bespoke codegen slot takes
+   * two out-pointers instead of stuffing a `tuple<list<u8>, net-endpoint>` through the wire.
+   */
+  RecvFrom netUdpRecvFrom(int sock, int maxLen);
+
+  /**
+   * Resolve `name` to a list of endpoints. Blocking-and-single- call by design: the host may fan
+   * out to an async resolver internally, but the primitive presents a synchronous face. Returns at
+   * least one endpoint on success (matches wasi:sockets/ip-name-lookup); literal IPv4/IPv6
+   * addresses are handled in the guest and never reach this primitive.
+   *
+   * <p>The bespoke codegen slot splits the return into `_len(name) -> i32` (count of endpoints,
+   * negative for error) and `_get(name, index, out_ptr) -> i32` (fills 36-byte payload at `out_ptr`
+   * for the endpoint at `index`). Callers loop from 0..count.
+   */
+  NetEndpoint[] netDnsResolve(byte[] name);
+
   /** File-kind discriminator. Matches the ordinal encoding used by the guest. */
   enum FsKind {
     REGULAR_FILE,
@@ -435,6 +472,25 @@ public interface HostPrimitivesInterface {
 
     public int flowInfo() {
       return flowInfo;
+    }
+  }
+
+  /** Datagram + sender endpoint carrier for netUdpRecvFrom. */
+  final class RecvFrom {
+    private final byte[] bytes;
+    private final NetEndpoint from;
+
+    public RecvFrom(byte[] bytes, NetEndpoint from) {
+      this.bytes = bytes;
+      this.from = from;
+    }
+
+    public byte[] bytes() {
+      return bytes;
+    }
+
+    public NetEndpoint from() {
+      return from;
     }
   }
 }

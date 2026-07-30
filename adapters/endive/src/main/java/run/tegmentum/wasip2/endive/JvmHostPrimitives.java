@@ -1372,6 +1372,88 @@ public final class JvmHostPrimitives implements HostPrimitives {
     }
   }
 
+  // -------------------- Unconnected UDP + DNS --------------------
+
+  @Override
+  public int netUdpSendTo(int sock, byte[] bytes, HostPrimitives.NetEndpoint remote) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    UdpSocket us = (UdpSocket) st;
+    if (us.ch.isConnected()) {
+      // Unconnected send on a connected socket is a caller mistake;
+      // use net-udp-send-connected instead.
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      java.net.InetSocketAddress dst = endpointOf(remote.family(), remote.port(), remote.addr());
+      int n = us.ch.send(java.nio.ByteBuffer.wrap(bytes), dst);
+      if (n == 0 && bytes.length > 0) {
+        return HostErrorCode.WOULD_BLOCK.code();
+      }
+      return n;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public HostPrimitives.RecvFrom netUdpRecvFrom(int sock, int maxLen) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return null;
+    }
+    UdpSocket us = (UdpSocket) st;
+    java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(Math.max(1, maxLen));
+    try {
+      java.net.SocketAddress src = us.ch.receive(buf);
+      if (src == null) {
+        return null; // WOULD_BLOCK; shim maps null -> -6.
+      }
+      buf.flip();
+      byte[] out = new byte[buf.remaining()];
+      buf.get(out);
+      if (!(src instanceof java.net.InetSocketAddress)) {
+        // Non-INET peer shouldn't happen on a DatagramChannel; treat as IO.
+        return null;
+      }
+      java.net.InetSocketAddress isa = (java.net.InetSocketAddress) src;
+      java.net.InetAddress ia = isa.getAddress();
+      byte[] raw = ia.getAddress();
+      int family = raw.length == 16 ? 1 : 0;
+      int scope =
+          ia instanceof java.net.Inet6Address ? ((java.net.Inet6Address) ia).getScopeId() : 0;
+      HostPrimitives.NetEndpoint ep =
+          new HostPrimitives.NetEndpoint(family, isa.getPort(), raw, scope, 0);
+      return new HostPrimitives.RecvFrom(out, ep);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public HostPrimitives.NetEndpoint[] netDnsResolve(byte[] name) {
+    String host = new String(name, StandardCharsets.UTF_8);
+    try {
+      java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(host);
+      HostPrimitives.NetEndpoint[] out = new HostPrimitives.NetEndpoint[addrs.length];
+      for (int i = 0; i < addrs.length; i++) {
+        java.net.InetAddress a = addrs[i];
+        byte[] raw = a.getAddress();
+        int family = raw.length == 16 ? 1 : 0;
+        int scope =
+            a instanceof java.net.Inet6Address ? ((java.net.Inet6Address) a).getScopeId() : 0;
+        // Port is unspecified at DNS resolution time; caller pairs
+        // it with a service-level port.  Report 0.
+        out[i] = new HostPrimitives.NetEndpoint(family, 0, raw, scope, 0);
+      }
+      return out;
+    } catch (java.net.UnknownHostException e) {
+      return null; // shim maps null -> NOT_FOUND for DNS.
+    }
+  }
+
   private int closeSocket(int sock) {
     SocketState st = openSockets.remove(sock);
     if (st == null) {

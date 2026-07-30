@@ -394,9 +394,29 @@ And, added with the net-endpoint slot:
   addr`, `net-tcp-remote-addr`, `net-udp-local-addr`, `net-udp-
   remote-addr`.
 
-Still needed for the full §3.2 surface: `list<net-endpoint>` (DNS
-resolve) and `option<net-endpoint>` on the UDP send/recv tuple
-(needed for unconnected sendto / recvfrom).  Everything else — the
-16 currently-supported-shape primitives plus the 4 address getters —
-is wired end-to-end (WIT → codegen → Rust wrappers → Endive Java
-via java.nio.channels).
+And the last three shapes closed the §3.2 host surface:
+
+- **Record-in-param** — `net-endpoint` as a `func(..., remote: net-endpoint, ...)`
+  parameter, lowered by the `net-udp-send-to` bespoke slot into
+  a plain flattening: `remote_family, remote_port, remote_addr_ptr,
+  remote_addr_len, remote_scope_id, remote_flow_info`.  Any future
+  primitive that would take a record-typed param can adopt the
+  same flattening approach.
+- **Compound `(bytes, endpoint)` return** — `net-udp-recv-from`
+  writes to two out-pointers (buf + endpoint) instead of trying
+  to smuggle a `tuple<list<u8>, net-endpoint>` through a single
+  scalar return.  Cleanly avoids ever needing tuple-return
+  support at the primitive layer.
+- **`list<net-endpoint>` return** — `net-dns-resolve` splits into
+  `_len(name) -> i32 count` and `_get(name, index, out_ptr) -> i32`,
+  callers iterate 0..count.  Same two-fn pattern as the existing
+  string-return case.
+
+Every §3.2 primitive is now wired end-to-end (WIT → codegen →
+`wasi-p2-sockets` Rust wrappers → Endive Java via java.nio).
+Follow-up work moves to the guest side: `wasi-p3-sockets-cm` needs
+to bridge these non-blocking + `_len` / `_get` primitives into the
+p3 async surface (stream<u8> for send/recv, futures for connect,
+resource lifetimes for socket handles, poll integration for the
+executor).  That's a design chunk of its own and is intentionally
+not attempted at this layer.
