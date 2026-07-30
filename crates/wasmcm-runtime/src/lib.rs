@@ -4084,6 +4084,22 @@ impl<E: HostEngine> Runtime<E> {
         // memory + realloc when the interface's flat signature carries
         // any memory-mode leaf, so the opts-derived branch is the one
         // that actually fires for adapter-wasm-cm & friends.
+        //
+        // M7 wall #5: accept `(memory M)`-only opts (no `(realloc R)`)
+        // and synthesize a null-sentinel realloc handle. wit-bindgen
+        // omits `(realloc R)` from a canon-lower whenever the
+        // interface's flat signature never invokes guest-side
+        // allocation — the common shape is a results-spill retptr that
+        // holds only fixed-size discriminant + handle bytes (e.g.
+        // `wasi:cli/terminal-stdin.get-terminal-stdin() ->
+        // option<terminal-input>` — the ValShape is `Aggregate` and
+        // `store_value_at_dyn` writes an [i32,i32] discriminant/handle
+        // pair without touching realloc). If a subsequent lift/lower
+        // path DOES reach `call_realloc_dyn` against the null-sentinel
+        // FuncHandle the engine will surface a clean trap rather than
+        // silently corrupt guest state. Mirrors the memory-only pattern
+        // already used by [`Self::synthesize_task_return_trampoline`]
+        // for the M12c `canon task.return (memory M)` lift-only site.
         let opts_derived_memory: Option<HostCallbackMemory> =
             match (opts.memory, opts.realloc) {
                 (Some(mem_idx), Some(realloc_idx)) => {
@@ -4093,6 +4109,14 @@ impl<E: HostEngine> Runtime<E> {
                     Some(HostCallbackMemory {
                         memory,
                         realloc,
+                        string_encoding: opts.string_encoding,
+                    })
+                }
+                (Some(mem_idx), None) => {
+                    let memory = self.resolve_core_mem(component, mem_idx, core_instances)?;
+                    Some(HostCallbackMemory {
+                        memory,
+                        realloc: wasmcm_host_api::FuncHandle::new(0, 0),
                         string_encoding: opts.string_encoding,
                     })
                 }
