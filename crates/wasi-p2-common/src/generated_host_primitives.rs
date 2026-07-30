@@ -523,15 +523,15 @@ extern "C" {
     /// Endpoint fields (family / port / addr / scope_id / flow_info) are flattened into the extern signature; see `net-endpoint`.
     pub fn net_udp_send_to(sock: u32, bytes_ptr: *const u8, bytes_len: u32, remote_family: u32, remote_port: u32, remote_addr_ptr: *const u8, remote_addr_len: u32, remote_scope_id: u32, remote_flow_info: u32) -> i32;
 
-    /// Non-blocking unconnected UDP recv.  On success fills the
-    /// bespoke-caller's byte buffer with the datagram payload and
-    /// its endpoint carrier with the sender's address; returns the
-    /// number of bytes received (0 on an empty datagram) or a
-    /// `would-block` error when no datagram is available.
+    /// Non-blocking unconnected UDP recv.  Returns `(bytes, sender-
+    /// endpoint)` on success; `would-block` error when no datagram
+    /// is available.  Empty datagrams surface as `(vec![], from)`.
     /// 
-    /// Because this returns a compound `(bytes, endpoint)` value,
-    /// the bespoke codegen slot takes two out-pointers instead of
-    /// stuffing a `tuple<list<u8>, net-endpoint>` through the wire.
+    /// The bespoke codegen slot for `wasip2_host.*` lowers the
+    /// tuple return to two out-pointers (out_buf_ptr + out_ep_ptr)
+    /// instead of stuffing the compound value through a single
+    /// scalar; the wit-bindgen canonical-ABI path sees the tuple
+    /// directly.
     /// (from WIT `net-udp-recv-from`)
     /// Fills `out_buf_ptr` with datagram payload and `out_ep_ptr` with a 36-byte endpoint carrier.  Returns bytes received or a negative host-error code (including would-block).
     pub fn net_udp_recv_from(sock: u32, max_len: u32, out_buf_ptr: *mut u8, out_buf_cap: u32, out_ep_ptr: *mut u8) -> i32;

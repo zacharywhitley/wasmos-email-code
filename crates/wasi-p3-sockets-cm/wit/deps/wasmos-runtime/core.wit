@@ -1,0 +1,89 @@
+package wasmos:runtime@0.2.0;
+
+/// Core-Wasm engine surface. Every wasmos:runtime adapter MUST
+/// implement this. Provides compile/instantiate/invoke for core wasm
+/// modules — no Component Model semantics.
+///
+/// Engines that ALSO support the Component Model additionally
+/// implement `component-model`; that's optional and advertised via
+/// info.supports("component-model").
+///
+/// The `runtime` resource declared here is shared with
+/// `component-model` via `use core.{runtime}` — a single isolation
+/// boundary hosts both plain modules and (if the adapter supports it)
+/// components.
+interface core {
+    use types.{value, capability, resource-limits, error};
+
+    /// A WASM runtime instance. One process may host many runtimes
+    /// with different capability profiles, resource limits, or
+    /// backend adapters.
+    ///
+    /// Runtime scope defines the isolation boundary — every module
+    /// or component loaded into a runtime shares its resource pool
+    /// and cap set. Cross-runtime calls are not modeled here.
+    resource runtime {
+        /// Create a fresh runtime with the given resource caps.
+        /// Cannot fail — invalid limits are clamped or ignored by
+        /// the adapter with a note.
+        constructor(limits: resource-limits);
+    }
+
+    /// A compiled, validated core-Wasm module. Sharing a module
+    /// across multiple instantiations amortizes compile cost.
+    resource module {
+        /// Compile a core-Wasm module from its binary encoding.
+        from-bytes: static func(runtime: borrow<runtime>, bytes: list<u8>) -> result<module, error>;
+
+        /// Introspection: names of the module's exports. Kept minimal
+        /// at MVP — richer typed introspection lives on the sibling
+        /// `host:wasmtime` interface for adapters that need it.
+        export-names: func() -> list<string>;
+    }
+
+    /// A live core-Wasm instance. Owns its resources for its
+    /// lifetime. Drop unroots and frees.
+    ///
+    /// The `read-memory` / `write-memory` primitives let portable
+    /// wasm-driving adapters (e.g. adapter-wasm-cm, which drives
+    /// wasm-cm's runtime-guest via its C ABI) shuttle byte payloads
+    /// across the WIT boundary without needing a host-language
+    /// escape hatch. Callers pair these with `invoke` to alloc a
+    /// buffer via the module's exports, populate it with
+    /// `write-memory`, invoke a function that reads from it, and
+    /// `read-memory` back any results.
+    resource core-instance {
+        /// Instantiate a compiled module with a specific cap set.
+        /// The adapter enforces that caps not in the granted set fail
+        /// at instantiate-time (not at first-use), so misconfiguration
+        /// surfaces early.
+        from-module: static func(
+            runtime: borrow<runtime>,
+            module: borrow<module>,
+            caps: list<capability>,
+        ) -> result<core-instance, error>;
+
+        /// Invoke a core-Wasm export by name. Argument and result
+        /// types are the module's declared core-Wasm types, projected
+        /// through the runtime-agnostic `value` shape (see types.wit).
+        /// Values that don't fit a core-Wasm signature (v-string,
+        /// v-bytes) trap at the boundary.
+        invoke: func(export-name: string, args: list<value>) -> result<list<value>, error>;
+
+        /// Read `len` bytes from linear memory (index 0) starting at
+        /// `offset`. Traps at the boundary if the range is out of bounds
+        /// or if the instance has no linear memory.
+        ///
+        /// Multi-memory (proposal): reads memory 0 only for MVP. Grow the
+        /// signature to take a memory index if a use case requires it.
+        read-memory: func(offset: u32, len: u32) -> result<list<u8>, error>;
+
+        /// Write bytes into linear memory (index 0) starting at
+        /// `offset`. Returns the number of bytes written. Traps at the
+        /// boundary if the range is out of bounds or if the instance
+        /// has no linear memory.
+        ///
+        /// Multi-memory: writes memory 0 only for MVP.
+        write-memory: func(offset: u32, bytes: list<u8>) -> result<u32, error>;
+    }
+}

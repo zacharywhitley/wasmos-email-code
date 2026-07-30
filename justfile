@@ -184,7 +184,8 @@ sync-wit-deps:
         wasi-p3-cli-cm \
         wasi-p3-clocks-cm \
         wasi-p3-filesystem-cm \
-        wasi-p3-random-cm; do \
+        wasi-p3-random-cm \
+        wasi-p3-sockets-cm; do \
         cp wit/host-primitives.wit crates/$crate/wit/deps/wasip2-host/host-primitives.wit; \
         echo "synced $crate"; \
     done

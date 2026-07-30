@@ -413,10 +413,17 @@ And the last three shapes closed the §3.2 host surface:
   string-return case.
 
 Every §3.2 primitive is now wired end-to-end (WIT → codegen →
-`wasi-p2-sockets` Rust wrappers → Endive Java via java.nio).
-Follow-up work moves to the guest side: `wasi-p3-sockets-cm` needs
-to bridge these non-blocking + `_len` / `_get` primitives into the
-p3 async surface (stream<u8> for send/recv, futures for connect,
-resource lifetimes for socket handles, poll integration for the
-executor).  That's a design chunk of its own and is intentionally
-not attempted at this layer.
+`wasi-p2-sockets` Rust wrappers → Endive Java via java.nio → the
+componentized `wasi-p3-sockets-cm` adapter).
+
+The `wasi-p3-sockets-cm` guest wire (landed 2026-07-30) uses the
+wit-bindgen canonical ABI directly rather than the scalar-only
+`wasip2_host.*` module the `wasi-p2-sockets` crate targets; both
+call the same WIT interface but two different lowerings coexist
+(scalar-only for core-Wasm hosts like Endive; wit-bindgen canonical
+for Component Model hosts like wasmtime).  Async surfaces
+(tcp.connect, tcp.send stream drainer, tcp.receive stream producer,
+tcp.listen accept-stream, udp.send/receive) yield via
+`wasmos:runtime/timers.wait-for-nanos` on `would-block`; a real
+wasm-native poll surface can replace the sleep-and-retry pattern
+later.

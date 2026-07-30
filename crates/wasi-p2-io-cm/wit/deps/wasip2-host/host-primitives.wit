@@ -490,16 +490,16 @@ interface primitives {
         remote: net-endpoint,
     ) -> result<u32, host-error>;
 
-    /// Non-blocking unconnected UDP recv.  On success fills the
-    /// bespoke-caller's byte buffer with the datagram payload and
-    /// its endpoint carrier with the sender's address; returns the
-    /// number of bytes received (0 on an empty datagram) or a
-    /// `would-block` error when no datagram is available.
+    /// Non-blocking unconnected UDP recv.  Returns `(bytes, sender-
+    /// endpoint)` on success; `would-block` error when no datagram
+    /// is available.  Empty datagrams surface as `(vec![], from)`.
     ///
-    /// Because this returns a compound `(bytes, endpoint)` value,
-    /// the bespoke codegen slot takes two out-pointers instead of
-    /// stuffing a `tuple<list<u8>, net-endpoint>` through the wire.
-    net-udp-recv-from: func(sock: u32, max-len: u32) -> result<u32, host-error>;
+    /// The bespoke codegen slot for `wasip2_host.*` lowers the
+    /// tuple return to two out-pointers (out_buf_ptr + out_ep_ptr)
+    /// instead of stuffing the compound value through a single
+    /// scalar; the wit-bindgen canonical-ABI path sees the tuple
+    /// directly.
+    net-udp-recv-from: func(sock: u32, max-len: u32) -> result<tuple<list<u8>, net-endpoint>, host-error>;
 
     /// Resolve `name` to a list of endpoints.  Blocking-and-single-
     /// call by design: the host may fan out to an async resolver
