@@ -26,12 +26,13 @@
 //! the diagnostic wording.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use wasmcm_adapter_mock::MockEngine;
-use wasmcm_canonical::ComponentValue;
+use wasmcm_adapter_mock::{MockEngine, ModuleDescriptor};
+use wasmcm_canonical::{ComponentValue, StringEncoding};
 use wasmcm_host_api::engine::HostEngine;
-use wasmcm_host_api::Value;
+use wasmcm_host_api::value::{FuncType as CoreFuncType, MemoryType, ValType as CoreValType, Value};
+use wasmcm_host_api::TrapCode;
 use wasmcm_ir::instances::{Origin, ResolvedRef};
 use wasmcm_ir::{
     Alias, Canon, CanonOpts, Component, ComponentTypeExtern, CoreFuncIdx, CoreInlineExport,
@@ -39,7 +40,61 @@ use wasmcm_ir::{
     InstanceTypeBody, InstanceTypeDecl, PrimValType, RecordField, SortIdx, SortTag, TypeDef,
     TypeIdx, ValType,
 };
-use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
+use wasmcm_runtime::{
+    HostCallbackDispatch, HostCallbackMemory, HostProviderId, ImportedInstance, Runtime,
+};
+
+/// Instantiate a scratch mock module and return its memory + realloc
+/// handles. Mirror of the helper in
+/// `tests/holdout3_memory_mode.rs`; kept local so the two suites do
+/// not couple.
+fn scratch_memory_and_realloc(
+    rt: &mut Runtime<MockEngine>,
+) -> (wasmcm_host_api::MemoryHandle, wasmcm_host_api::FuncHandle) {
+    let bump: Arc<Mutex<u32>> = Arc::new(Mutex::new(16));
+    let bump_cb = Arc::clone(&bump);
+    let descriptor = ModuleDescriptor::builder()
+        .export_memory(
+            "memory",
+            MemoryType {
+                is64: false,
+                shared: false,
+                min_pages: 1,
+                max_pages: Some(4),
+            },
+        )
+        .export_func(
+            "cabi_realloc",
+            CoreFuncType {
+                params: vec![CoreValType::I32, CoreValType::I32, CoreValType::I32, CoreValType::I32],
+                results: vec![CoreValType::I32],
+            },
+            move |_ctx, args| {
+                let size = match args[3] {
+                    Value::I32(v) => v as u32,
+                    _ => return Err(TrapCode::Other("realloc: bad size arg".into())),
+                };
+                let align = match args[2] {
+                    Value::I32(v) => v as u32,
+                    _ => return Err(TrapCode::Other("realloc: bad align arg".into())),
+                };
+                let mut b = bump_cb.lock().unwrap();
+                let mask = align - 1;
+                *b = (*b + mask) & !mask;
+                let ptr = *b;
+                *b = ptr + size;
+                Ok(vec![Value::I32(ptr as i32)])
+            },
+        )
+        .build();
+    rt.engine_mut()
+        .register_module(b"scratch.wasm".to_vec(), descriptor);
+    let module = rt.engine_mut().compile(b"scratch.wasm").unwrap();
+    let inst = rt.engine_mut().instantiate(module, &[]).unwrap();
+    let mem = rt.engine_mut().instance_export_memory(inst, "memory").unwrap().unwrap();
+    let realloc = rt.engine_mut().instance_export_func(inst, "cabi_realloc").unwrap().unwrap();
+    (mem, realloc)
+}
 
 // -----------------------------------------------------------------------------
 // Round-trip #1 — record param + scalar return.
@@ -116,7 +171,13 @@ fn aggregate_record_param_scalar_return_roundtrips() {
 //
 // `result<T, E>` is despecialized into a variant `{ ok(T), err(E) }`,
 // whose flat form on this shape is `[i32 discriminant, i32 payload]`
-// (a joined slot). Pins the lower-side variant path.
+// — 2 slots exceeds `MAX_FLAT_RESULTS = 1`, so per the canonical-ABI
+// `flatten_functype(opts, ft, 'lower')` spill rule the results move
+// off the flat wire onto a synthetic `i32` retptr appended to
+// params.  The trampoline body writes the discriminant + payload
+// into guest memory at that address, and the return list is empty.
+// Pins the lower-side variant path through the retptr protocol
+// (M7 wall #1).
 // -----------------------------------------------------------------------------
 
 #[test]
@@ -124,6 +185,7 @@ fn aggregate_result_return_roundtrips_ok_arm() {
     let (component, provider) = build_result_return_component();
     let engine = MockEngine::new();
     let mut rt = Runtime::new(engine);
+    let (memory, realloc) = scratch_memory_and_realloc(&mut rt);
     let dispatch: HostCallbackDispatch = Arc::new(|_func_idx, args| {
         assert_eq!(args.len(), 1);
         let n = match args[0] {
@@ -148,34 +210,52 @@ fn aggregate_result_return_roundtrips_ok_arm() {
             provider_id: HostProviderId(1),
             num_funcs: 1,
             dispatch,
-        memory: None,
+            memory: Some(HostCallbackMemory {
+                memory,
+                realloc,
+                string_encoding: StringEncoding::Utf8,
+            }),
         },
     );
     let inst = rt
         .instantiate_with_imports(Arc::new(component), imports)
         .expect(
             "holdout-3: canon-lower with u32 -> result<u32, u32> must \
-             instantiate cleanly",
+             instantiate cleanly with HostCallbackMemory supplied (spec-mode \
+             retptr protocol per M7 wall #1)",
         );
     let handle = inst
         .inline_core_func_handle_for_probe("run-lowered")
         .expect("run-lowered must be bound");
 
-    // ok arm — n=10 => Ok(30). Flat form is [i32 discrim=0, i32
-    // payload=30].
+    // Layout of result<u32, u32>: 1-byte discriminant + 3 bytes pad +
+    // 4-byte payload = 8 bytes total, align 4. Reserve two disjoint
+    // retptr slots so the ok- / err-arm calls don't clobber each
+    // other.
+    let ok_retptr: u32 = 1024;
+    let err_retptr: u32 = 1032;
+
+    // ok arm — n=10 => Ok(30). At retptr: discrim byte = 0, payload = 30.
     let out_ok = rt
         .engine_mut()
-        .call(handle, &[Value::I32(10)])
+        .call(handle, &[Value::I32(10), Value::I32(ok_retptr as i32)])
         .expect("call ok arm");
-    assert_eq!(out_ok, vec![Value::I32(0), Value::I32(30)]);
+    assert!(out_ok.is_empty(), "results-spill: core return must be empty");
+    let discrim_ok = rt.engine_mut().memory_read_u8(memory, u64::from(ok_retptr)).unwrap();
+    let payload_ok = rt.engine_mut().memory_read_u32(memory, u64::from(ok_retptr + 4)).unwrap();
+    assert_eq!(discrim_ok, 0, "ok discriminant");
+    assert_eq!(payload_ok, 30, "ok payload");
 
-    // err arm — n=200 => Err(200). Flat form is [i32 discrim=1, i32
-    // payload=200].
+    // err arm — n=200 => Err(200). At retptr: discrim byte = 1, payload = 200.
     let out_err = rt
         .engine_mut()
-        .call(handle, &[Value::I32(200)])
+        .call(handle, &[Value::I32(200), Value::I32(err_retptr as i32)])
         .expect("call err arm");
-    assert_eq!(out_err, vec![Value::I32(1), Value::I32(200)]);
+    assert!(out_err.is_empty(), "results-spill: core return must be empty");
+    let discrim_err = rt.engine_mut().memory_read_u8(memory, u64::from(err_retptr)).unwrap();
+    let payload_err = rt.engine_mut().memory_read_u32(memory, u64::from(err_retptr + 4)).unwrap();
+    assert_eq!(discrim_err, 1, "err discriminant");
+    assert_eq!(payload_err, 200, "err payload");
 }
 
 // -----------------------------------------------------------------------------

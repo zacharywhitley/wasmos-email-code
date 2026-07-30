@@ -168,7 +168,14 @@ fn list_u8_echo_roundtrip() {
         .memory_write(memory, u64::from(ptr), &payload)
         .expect("write payload");
 
-    // Call trampoline with [ptr, len].
+    // Reserve an 8-byte, 4-aligned retptr slot for the list result
+    // header (ptr + count). Per the canonical-ABI
+    // `flatten_functype(opts, ft, 'lower')` spill rule, the
+    // `list<u8>` result (flat len 2 > MAX_FLAT_RESULTS = 1) is
+    // reported through this synthetic retptr appended to the params
+    // — not on the flat return list (M7 wall #1).
+    let retptr: u32 = 1088;
+    // Call trampoline with [in_ptr, in_len, retptr].
     let out = rt
         .engine_mut()
         .call(
@@ -176,20 +183,16 @@ fn list_u8_echo_roundtrip() {
             &[
                 Value::I32(ptr as i32),
                 Value::I32(payload.len() as i32),
+                Value::I32(retptr as i32),
             ],
         )
         .expect("holdout-3 memory-mode: list<u8> echo trampoline call must succeed");
 
-    // Result is a `(out_ptr, out_len)` pair returned in the flat wire.
-    assert_eq!(out.len(), 2);
-    let out_ptr = match out[0] {
-        Value::I32(p) => p as u32,
-        ref v => panic!("expected I32 ptr, got {v:?}"),
-    };
-    let out_len = match out[1] {
-        Value::I32(l) => l as u32,
-        ref v => panic!("expected I32 len, got {v:?}"),
-    };
+    // Results-spill: core return list is empty; read the list header
+    // from guest memory at retptr instead.
+    assert!(out.is_empty(), "results-spill: core return must be empty");
+    let out_ptr = rt.engine_mut().memory_read_u32(memory, u64::from(retptr)).unwrap();
+    let out_len = rt.engine_mut().memory_read_u32(memory, u64::from(retptr + 4)).unwrap();
     assert_eq!(out_len as usize, payload.len());
     let back = rt
         .engine_mut()
@@ -290,26 +293,26 @@ fn record_with_string_and_list_roundtrips() {
     // Flat wire for the record:
     //   name: [i32 ptr, i32 tagged]  (2 slots)
     //   values: [i32 ptr, i32 count] (2 slots)
+    // Result is `string` — flat len 2 > MAX_FLAT_RESULTS = 1 → spill
+    // rule appends a synthetic i32 retptr; the callee writes the
+    // returned string's (ptr, tagged_len) header into guest memory
+    // at that address (M7 wall #1).
+    let retptr: u32 = 4096;
     let args = [
         Value::I32(name_ptr as i32),
         Value::I32(name_bytes.len() as i32),
         Value::I32(list_ptr as i32),
         Value::I32(values.len() as i32),
+        Value::I32(retptr as i32),
     ];
     let out = rt
         .engine_mut()
         .call(handle, &args)
         .expect("holdout-3 memory-mode: record roundtrip trampoline call must succeed");
 
-    assert_eq!(out.len(), 2);
-    let out_ptr = match out[0] {
-        Value::I32(p) => p as u32,
-        ref v => panic!("expected I32 ptr, got {v:?}"),
-    };
-    let out_len = match out[1] {
-        Value::I32(l) => l as u32,
-        ref v => panic!("expected I32 len, got {v:?}"),
-    };
+    assert!(out.is_empty(), "results-spill: core return must be empty");
+    let out_ptr = rt.engine_mut().memory_read_u32(memory, u64::from(retptr)).unwrap();
+    let out_len = rt.engine_mut().memory_read_u32(memory, u64::from(retptr + 4)).unwrap();
     let bytes = rt
         .engine_mut()
         .memory_read(memory, u64::from(out_ptr), u64::from(out_len))

@@ -4381,12 +4381,23 @@ impl<E: HostEngine> Runtime<E> {
         }
         // Build the wasmcm-host-api core FuncType from the CM func
         // signature.  Aggregate types transitively containing
-        // `string` / `list<T>` still refuse — see the holdout-3 note
-        // on [`Self::mint_host_callback_handle_with_local`].
+        // `string` / `list<T>` route through
+        // [`Self::mint_host_callback_handle_memfull`] (see the
+        // memory-mode holdout-3 follow-up).  The returned
+        // [`LowerCoreSignature`] already applies the canonical
+        // `flatten_functype(opts, ft, 'lower')` spill rules — a
+        // memory-mode-classified result whose flat form exceeds
+        // `MAX_FLAT_RESULTS` has been moved off the wire and reported
+        // through a trailing `i32` retptr on `core_ty.params`.
         let local_types_opt: Option<&[Option<TypeDef>]> =
             if local_types.is_empty() { None } else { Some(local_types) };
-        let (core_ty, param_shapes, result_shape) =
-            component_func_ty_to_core(component, local_types_opt, func_ty)?;
+        let LowerCoreSignature {
+            core_ty,
+            param_shapes,
+            result_shape,
+            params_spilled,
+            results_spilled,
+        } = component_func_ty_to_core(component, local_types_opt, func_ty)?;
         // M12e-beta.3 async-callback dispatch: if the canon-lower
         // declared `opts.callback = Some(F)`, route through the
         // async-callback path — the trampoline body fires the
@@ -4404,12 +4415,13 @@ impl<E: HostEngine> Runtime<E> {
             let needs_memory = any_shape_needs_memory(
                 param_shapes.iter().chain(result_shape.iter()),
             );
-            if needs_memory {
+            if needs_memory || params_spilled || results_spilled {
                 return Err(RuntimeError::Unsupported(
                     "canon-lower with opts.callback = Some(_) contains a memory-mode \
-                     leaf in its signature — the async + memory-mode combination is \
-                     deferred; the async trampoline currently supports only \
-                     signatures that classify to scalar / memfree-aggregate shapes"
+                     leaf or a params/results-spill retptr in its signature — the async + \
+                     memory-mode / retptr combination is deferred; the async trampoline \
+                     currently supports only signatures that classify to scalar / \
+                     memfree-aggregate shapes without spilling"
                         .into(),
                 ));
             }
@@ -4426,28 +4438,43 @@ impl<E: HostEngine> Runtime<E> {
             );
         }
         // Holdout-3 memory-mode dispatch: if any param / result
-        // classifies to `ValShape::MemoryMode`, the trampoline needs
-        // engine + memory + realloc at call time.  Delegate to the
-        // ext-callback path when a `HostCallbackMemory` is available,
-        // otherwise refuse cleanly with a diagnostic pointing at the
-        // missing field on the `ImportedInstance::HostCallback` slot.
+        // classifies to `ValShape::MemoryMode`, OR the canon-lower
+        // spill rule moved results off the flat wire onto a retptr,
+        // OR the params-side flat form exceeds `MAX_FLAT_PARAMS`, the
+        // trampoline needs engine + memory + realloc at call time.
+        // Delegate to the ext-callback path when a
+        // `HostCallbackMemory` is available, otherwise refuse cleanly
+        // with a diagnostic naming the offending leaf / spill.
         let needs_memory = any_shape_needs_memory(
             param_shapes.iter().chain(result_shape.iter()),
         );
-        if needs_memory {
+        if needs_memory || params_spilled || results_spilled {
             let Some(mem_ctx) = memory_ctx else {
-                let offender = param_shapes
-                    .iter()
-                    .chain(result_shape.iter())
-                    .find(|s| matches!(s, ValShape::MemoryMode { .. }))
-                    .expect("needs_memory implies at least one memory-mode shape");
+                let offender_desc: String = if params_spilled {
+                    "params flat sequence exceeds MAX_FLAT_PARAMS — the \
+                     canon-lower spill rule collapses all params into a single \
+                     i32 retptr into guest memory".to_string()
+                } else if results_spilled {
+                    "results flat sequence exceeds MAX_FLAT_RESULTS — the \
+                     canon-lower spill rule appends a synthetic i32 retptr to \
+                     params and writes results into guest memory".to_string()
+                } else {
+                    let offender = param_shapes
+                        .iter()
+                        .chain(result_shape.iter())
+                        .find(|s| matches!(s, ValShape::MemoryMode { .. }))
+                        .expect("needs_memory implies at least one memory-mode shape");
+                    alloc::format!("memory-mode leaf: {offender:?}")
+                };
                 return Err(RuntimeError::Unsupported(alloc::format!(
-                    "canon-lower trampoline signature contains a memory-mode leaf \
-                     ({offender:?}) but the satisfying `ImportedInstance::HostCallback` \
-                     slot did not supply a `HostCallbackMemory` context — populate the \
-                     `memory` field with `Some(HostCallbackMemory {{ engine, memory, \
-                     realloc, string_encoding }})` to enable the memory-mode trampoline \
-                     path (holdout-3 memory-mode follow-up)"
+                    "canon-lower trampoline signature needs guest-memory + realloc \
+                     access ({offender_desc}) but the satisfying \
+                     `ImportedInstance::HostCallback` slot did not supply a \
+                     `HostCallbackMemory` context — populate the `memory` field \
+                     with `Some(HostCallbackMemory {{ memory, realloc, \
+                     string_encoding }})` to enable the memory-mode / retptr \
+                     trampoline path (holdout-3 memory-mode follow-up + M7 wall \
+                     #1 retptr protocol)"
                 )));
             };
             return self.mint_host_callback_handle_memfull(
@@ -4460,6 +4487,8 @@ impl<E: HostEngine> Runtime<E> {
                 resources,
                 local_types,
                 mem_ctx,
+                params_spilled,
+                results_spilled,
             );
         }
         let param_flat_lens: Vec<usize> = param_shapes
@@ -4658,10 +4687,25 @@ impl<E: HostEngine> Runtime<E> {
     /// [`Self::mint_host_callback_handle_with_local`] — used when the
     /// signature classifies at least one param / result to
     /// [`ValShape::MemoryMode`] (`string`, `list<T>`, or nested
-    /// aggregate).  Threads engine + memory + realloc through the
-    /// widened [`HostFuncCallbackExt`] surface so the closure body
-    /// can dereference `(ptr, len)` pairs against guest memory + drive
+    /// aggregate), or when the canon-lower spill rules move params /
+    /// results onto a retptr into guest memory.  Threads engine +
+    /// memory + realloc through the widened [`HostFuncCallbackExt`]
+    /// surface so the closure body can dereference `(ptr, len)`
+    /// pairs / retptr addresses against guest memory + drive
     /// `cabi_realloc` for outbound lowers.
+    ///
+    /// M7 wall #1: when `results_spilled` is true, the incoming
+    /// `core_ty` already lists a trailing `i32` retptr on `params`
+    /// (per `flatten_functype(opts, ft, 'lower')` in
+    /// `CanonicalABI.md`). The trampoline body reads that pointer off
+    /// the last flat slot and, after the host dispatch returns the
+    /// CM-level [`ComponentValue`], calls
+    /// [`marshal::store_value_at_dyn`] to write it into guest memory
+    /// at that address; the core return list is empty. When
+    /// `params_spilled` is true (all params collapse to a single
+    /// `[i32]` retptr into a tuple in guest memory), the current
+    /// walker refuses cleanly — that case has not tripped in any live
+    /// probe yet.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn mint_host_callback_handle_memfull(
         &mut self,
@@ -4674,7 +4718,25 @@ impl<E: HostEngine> Runtime<E> {
         resources: &SharedResourceRegistry,
         local_types: &[Option<TypeDef>],
         mem_ctx: HostCallbackMemory,
+        params_spilled: bool,
+        results_spilled: bool,
     ) -> Result<FuncHandle, RuntimeError> {
+        // Params-spill (all params collapse into a single i32 retptr
+        // into a tuple in guest memory) requires a per-param
+        // `load_value_at_dyn` walk that the current trampoline body
+        // does not yet do — refuse cleanly at synth time rather than
+        // trap opaquely at call time.
+        if params_spilled {
+            return Err(RuntimeError::Unsupported(
+                "canon-lower trampoline: the CM func's flat params exceed \
+                 MAX_FLAT_PARAMS — the canonical-ABI spill rule collapses \
+                 all params into a single i32 retptr into a tuple in \
+                 guest memory, and the memfull trampoline body does not \
+                 yet implement the per-param `load_value_at_dyn` walk \
+                 that shape requires (M7 wall #1 landing wired the \
+                 mirror results-spill path first)".into(),
+            ));
+        }
         let param_flat_lens: Vec<usize> = param_shapes
             .iter()
             .map(|s| match s {
@@ -4683,12 +4745,24 @@ impl<E: HostEngine> Runtime<E> {
                 ValShape::MemoryMode { flat, .. } => flat.len(),
             })
             .collect();
-        let expected_arg_count: usize = param_flat_lens.iter().sum();
-        let result_flat_len: usize = match &result_shape {
-            None => 0,
-            Some(ValShape::Scalar(_)) => 1,
-            Some(ValShape::Aggregate { flat, .. }) => flat.len(),
-            Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
+        let sum_param_flat: usize = param_flat_lens.iter().sum();
+        // The wire receives `sum_param_flat` slots for the CM-level
+        // params plus (when results spill) one trailing `i32` retptr.
+        let expected_arg_count: usize =
+            sum_param_flat + usize::from(results_spilled);
+        // On the return side, the wire receives the full flat form
+        // of the result — unless results spilled, in which case the
+        // return list is empty (results have been written into guest
+        // memory at the retptr instead).
+        let result_flat_len: usize = if results_spilled {
+            0
+        } else {
+            match &result_shape {
+                None => 0,
+                Some(ValShape::Scalar(_)) => 1,
+                Some(ValShape::Aggregate { flat, .. }) => flat.len(),
+                Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
+            }
         };
         // Capture what the trampoline needs at call time.
         let dispatch_captured = dispatch;
@@ -4725,6 +4799,28 @@ impl<E: HostEngine> Runtime<E> {
                 } else {
                     Some(&local_types_captured)
                 };
+                // Carve the results-spill retptr off the tail so the
+                // per-param walker sees only the CM-level flat slots
+                // (`sum_param_flat` of them). The retptr itself is
+                // consumed after the dispatch.
+                let (param_args, result_retptr) = if results_spilled {
+                    let last = args.len() - 1;
+                    let ptr = match args[last] {
+                        Value::I32(p) => {
+                            #[allow(clippy::cast_sign_loss)]
+                            (p as u32)
+                        }
+                        other => {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (memfull): result retptr \
+                                 arg #{last} must be I32, got {other:?}",
+                            )));
+                        }
+                    };
+                    (&args[..last], Some(ptr))
+                } else {
+                    (args, None)
+                };
                 let cm_args: Vec<ComponentValue> = {
                     let mut reg_guard = resources_captured.lock();
                     let reg: &mut CanonResourceRegistry = &mut reg_guard;
@@ -4742,12 +4838,12 @@ impl<E: HostEngine> Runtime<E> {
                         match shape {
                             ValShape::Scalar(k) => {
                                 out.push(
-                                    scalar_value_to_component(args[off], *k)
+                                    scalar_value_to_component(param_args[off], *k)
                                         .map_err(wasmcm_host_api::Error::Invalid)?,
                                 );
                             }
                             ValShape::Aggregate { vt, .. } => {
-                                let slice = &args[off..off + *slot_count];
+                                let slice = &param_args[off..off + *slot_count];
                                 let core_vals = marshal::from_host_values(slice).map_err(
                                     |e| {
                                         wasmcm_host_api::Error::Invalid(alloc::format!(
@@ -4774,7 +4870,7 @@ impl<E: HostEngine> Runtime<E> {
                                 out.push(v);
                             }
                             ValShape::MemoryMode { vt, .. } => {
-                                let slice = &args[off..off + *slot_count];
+                                let slice = &param_args[off..off + *slot_count];
                                 let core_vals = marshal::from_host_values(slice).map_err(
                                     |e| {
                                         wasmcm_host_api::Error::Invalid(alloc::format!(
@@ -4816,6 +4912,71 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     )),
                 )?;
+                // Results-spill path (retptr protocol): write the CM
+                // result into guest memory at the retptr we carved
+                // off `args` above, then return an empty flat vector
+                // — the core sig declares `results = []`.
+                if let Some(retptr) = result_retptr {
+                    let (vt, produced) = match (&result_shape_captured, cm_out.len()) {
+                        (Some(shape), 1) => {
+                            let vt = match shape {
+                                ValShape::Scalar(_) => {
+                                    // Scalars never spill (flat len = 1
+                                    // ≤ MAX_FLAT_RESULTS), so
+                                    // `results_spilled = true` cannot
+                                    // co-occur here.
+                                    return Err(wasmcm_host_api::Error::Invalid(
+                                        "wasmcm canon-lower trampoline (memfull): \
+                                         results_spilled=true but result_shape is Scalar — \
+                                         internal invariant violation".into(),
+                                    ));
+                                }
+                                ValShape::Aggregate { vt, .. }
+                                | ValShape::MemoryMode { vt, .. } => vt.clone(),
+                            };
+                            (vt, &cm_out[0])
+                        }
+                        (None, _) => {
+                            return Err(wasmcm_host_api::Error::Invalid(
+                                "wasmcm canon-lower trampoline (memfull): \
+                                 results_spilled=true but result_shape is None — \
+                                 internal invariant violation".into(),
+                            ));
+                        }
+                        (Some(_), n) => {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm canon-lower trampoline (memfull): interface declared \
+                                 one result but dispatcher returned {n} values",
+                            )));
+                        }
+                    };
+                    let mut reg_guard = resources_captured.lock();
+                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        tables: &mut reg.tables,
+                        type_idx_to_id: &reg.type_idx_to_id,
+                        owner: reg.owner,
+                    };
+                    marshal::store_value_at_dyn(
+                        engine_dyn,
+                        &component_captured,
+                        local_ref,
+                        &vt,
+                        produced,
+                        memory,
+                        retptr,
+                        realloc,
+                        encoding,
+                        &mut resources_ctx,
+                    )
+                    .map_err(|e| {
+                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm canon-lower trampoline (memfull): store result at \
+                             retptr={retptr:#x}: {e}"
+                        ))
+                    })?;
+                    return Ok(Vec::new());
+                }
                 let out = match (&result_shape_captured, cm_out.len()) {
                     (None, 0) => Vec::new(),
                     (Some(ValShape::Scalar(k)), 1) => {
@@ -7451,13 +7612,31 @@ const fn core_flat_to_host_valtype(
 /// variants / options / results / enums / flags / own / borrow) also
 /// flow through, with each aggregate contributing its full flat
 /// sequence to the emitted [`wasmcm_host_api::FuncType`].  `string` /
-/// `list<T>` / any aggregate holding one still refuse — see
-/// [`val_shape_of`] for the memory-mode gap.
+/// `list<T>` / any aggregate holding one is classified as
+/// [`ValShape::MemoryMode`] and rides the widened memfull trampoline.
+///
+/// M7 wall #1 (retptr protocol): the emitted core signature honours
+/// the canonical-ABI `flatten_functype(opts, ft, 'lower')` spill rule.
+/// When the concatenated result flat sequence exceeds
+/// [`wasmcm_canonical::MAX_FLAT_RESULTS`] the results are moved out
+/// of the return-value list and reported through a synthetic `i32`
+/// retptr appended to the params, matching the shim shape wit-
+/// component / wit-bindgen emit for a canon-lowered import whose
+/// result does not fit into a single flat slot. The
+/// [`LowerCoreSignature::results_spilled`] flag tells the trampoline
+/// body to write the returned [`ComponentValue`] into guest memory
+/// at the caller-supplied retptr rather than onto the flat wire.
+///
+/// The mirror rule for a params-side overflow (all params collapse
+/// into a single `[i32]` retptr into a tuple in guest memory) is
+/// classified with [`LowerCoreSignature::params_spilled`]; the
+/// current memfull trampoline body refuses that shape with a clean
+/// diagnostic — result-spill is the immediate M7 unblock.
 fn component_func_ty_to_core(
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
     ty: &wasmcm_ir::FuncType,
-) -> Result<(wasmcm_host_api::FuncType, Vec<ValShape>, Option<ValShape>), RuntimeError> {
+) -> Result<LowerCoreSignature, RuntimeError> {
     let mut params_flat = Vec::with_capacity(ty.params.len());
     let mut param_shapes = Vec::with_capacity(ty.params.len());
     for (_, vt) in &ty.params {
@@ -7483,14 +7662,55 @@ fn component_func_ty_to_core(
             (flat, Some(shape))
         }
     };
-    Ok((
-        wasmcm_host_api::FuncType {
-            params: params_flat,
-            results: results_flat,
+    // Canonical-ABI `flatten_functype(opts, ft, 'lower')` spill rules
+    // (`CanonicalABI.md` §Flattening):
+    //   if len(flat_params)  > MAX_FLAT_PARAMS:  flat_params  = [i32]
+    //   if len(flat_results) > MAX_FLAT_RESULTS: flat_params += [i32]
+    //                                            flat_results = []
+    // Both retptrs are `i32` pointers into the caller's linear memory;
+    // the memfull trampoline body dereferences them against
+    // `HostCallbackMemory::memory` at call time.
+    let params_spilled = params_flat.len() > wasmcm_canonical::MAX_FLAT_PARAMS;
+    let results_spilled = results_flat.len() > MAX_FLAT_RESULTS;
+    let (core_params, core_results) = {
+        let mut cp: Vec<wasmcm_host_api::ValType> = if params_spilled {
+            alloc::vec![wasmcm_host_api::ValType::I32]
+        } else {
+            params_flat
+        };
+        let cr: Vec<wasmcm_host_api::ValType> = if results_spilled {
+            cp.push(wasmcm_host_api::ValType::I32);
+            Vec::new()
+        } else {
+            results_flat
+        };
+        (cp, cr)
+    };
+    Ok(LowerCoreSignature {
+        core_ty: wasmcm_host_api::FuncType {
+            params: core_params,
+            results: core_results,
         },
         param_shapes,
         result_shape,
-    ))
+        params_spilled,
+        results_spilled,
+    })
+}
+
+/// Return shape of [`component_func_ty_to_core`]. The `core_ty` is
+/// what the engine sees on the wire (already retptr-adjusted per the
+/// canon-lower spill rules); `param_shapes` / `result_shape` describe
+/// the CM-level view the trampoline body needs to lift/lower against.
+/// The `*_spilled` flags identify which retptr(s) are appended to
+/// `core_ty.params`, so the trampoline can carve them off before
+/// walking the per-param shape list.
+struct LowerCoreSignature {
+    core_ty: wasmcm_host_api::FuncType,
+    param_shapes: Vec<ValShape>,
+    result_shape: Option<ValShape>,
+    params_spilled: bool,
+    results_spilled: bool,
 }
 
 /// Does any [`ValShape`] in this iterator require guest memory

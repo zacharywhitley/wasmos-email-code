@@ -3336,7 +3336,7 @@ fn load_string_dyn(
 /// (records / tuples / variants / options / results / enums / flags
 /// / own / borrow / lists / strings / scalars).
 #[allow(clippy::too_many_arguments)]
-fn load_value_at_dyn(
+pub(crate) fn load_value_at_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,
@@ -3748,7 +3748,7 @@ fn read_discriminant_dyn(
 
 /// Symmetric store — used by the memory-mode lower walker below.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn store_value_at_dyn(
+pub(crate) fn store_value_at_dyn(
     engine: &dyn HostEngine,
     component: &Component,
     local_types: Option<&[Option<TypeDef>]>,

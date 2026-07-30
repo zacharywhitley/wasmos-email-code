@@ -143,6 +143,10 @@ fn wasmtime_list_u8_echo_roundtrip() {
         .memory_write(memory, u64::from(ptr), &payload)
         .expect("write payload");
 
+    // Per the canonical-ABI spill rule the `list<u8>` result rides a
+    // synthetic retptr appended to the params (M7 wall #1). Reserve
+    // an 8-byte 4-aligned area for the list header.
+    let retptr: u32 = 1088;
     let out = rt
         .engine_mut()
         .call(
@@ -150,19 +154,14 @@ fn wasmtime_list_u8_echo_roundtrip() {
             &[
                 Value::I32(ptr as i32),
                 Value::I32(payload.len() as i32),
+                Value::I32(retptr as i32),
             ],
         )
         .expect("list<u8> echo trampoline call must succeed on wasmtime");
 
-    assert_eq!(out.len(), 2);
-    let out_ptr = match out[0] {
-        Value::I32(p) => p as u32,
-        ref v => panic!("expected I32 ptr, got {v:?}"),
-    };
-    let out_len = match out[1] {
-        Value::I32(l) => l as u32,
-        ref v => panic!("expected I32 len, got {v:?}"),
-    };
+    assert!(out.is_empty(), "results-spill: core return must be empty");
+    let out_ptr = rt.engine_mut().memory_read_u32(memory, u64::from(retptr)).unwrap();
+    let out_len = rt.engine_mut().memory_read_u32(memory, u64::from(retptr + 4)).unwrap();
     assert_eq!(out_len as usize, payload.len());
     let back = rt
         .engine_mut()
@@ -255,26 +254,24 @@ fn wasmtime_record_with_string_and_list_roundtrips() {
             .expect("write list element");
     }
 
+    // `string` result spills per M7 wall #1 — reserve an 8-byte
+    // retptr slot for the (ptr, tagged_len) header.
+    let retptr: u32 = 4096;
     let args = [
         Value::I32(name_ptr as i32),
         Value::I32(name_bytes.len() as i32),
         Value::I32(list_ptr as i32),
         Value::I32(values.len() as i32),
+        Value::I32(retptr as i32),
     ];
     let out = rt
         .engine_mut()
         .call(handle, &args)
         .expect("record roundtrip trampoline call must succeed on wasmtime");
 
-    assert_eq!(out.len(), 2);
-    let out_ptr = match out[0] {
-        Value::I32(p) => p as u32,
-        ref v => panic!("expected I32 ptr, got {v:?}"),
-    };
-    let out_len = match out[1] {
-        Value::I32(l) => l as u32,
-        ref v => panic!("expected I32 len, got {v:?}"),
-    };
+    assert!(out.is_empty(), "results-spill: core return must be empty");
+    let out_ptr = rt.engine_mut().memory_read_u32(memory, u64::from(retptr)).unwrap();
+    let out_len = rt.engine_mut().memory_read_u32(memory, u64::from(retptr + 4)).unwrap();
     let bytes = rt
         .engine_mut()
         .memory_read(memory, u64::from(out_ptr), u64::from(out_len))
