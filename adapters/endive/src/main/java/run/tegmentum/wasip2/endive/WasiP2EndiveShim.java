@@ -705,7 +705,47 @@ public final class WasiP2EndiveShim {
     // ------------- Sockets — Poll -------------
     m.put("net_poll", (h, mb) -> (inst, args) -> new long[] {h.netPoll((int) args[0])});
 
+    // ------------- Sockets — address introspection -------------
+    m.put("net_tcp_local_addr", endpointBinder(HostPrimitives::netTcpLocalAddr));
+    m.put("net_tcp_remote_addr", endpointBinder(HostPrimitives::netTcpRemoteAddr));
+    m.put("net_udp_local_addr", endpointBinder(HostPrimitives::netUdpLocalAddr));
+    m.put("net_udp_remote_addr", endpointBinder(HostPrimitives::netUdpRemoteAddr));
+
     return m;
+  }
+
+  /** Common binder for the four `net-*-addr` primitives: `(sock, out_ptr) -> i32`. */
+  private static ImportBinder endpointBinder(EndpointFetcher fetcher) {
+    return (h, mb) ->
+        (inst, args) -> {
+          int sock = (int) args[0];
+          int outPtr = (int) args[1];
+          HostPrimitives.NetEndpoint ep = fetcher.apply(h, sock);
+          if (ep == null) {
+            return new long[] {HostErrorCode.INVALID_ARGUMENT.code()};
+          }
+          Memory mem = mb.get();
+          mem.writeI32(outPtr, ep.family());
+          mem.writeI32(outPtr + 4, ep.port());
+          byte[] addr = ep.addr();
+          int addrLen = addr == null ? 0 : addr.length;
+          mem.writeI32(outPtr + 8, addrLen);
+          if (addrLen > 0) {
+            // The layout reserves a 16-byte slot; IPv4 uses only the
+            // first 4 bytes. Copy up to 16 to avoid oversized writes
+            // if a caller ever supplies a longer buffer.
+            int n = Math.min(addrLen, 16);
+            mem.write(outPtr + 12, n == addr.length ? addr : java.util.Arrays.copyOf(addr, n));
+          }
+          mem.writeI32(outPtr + 28, ep.scopeId());
+          mem.writeI32(outPtr + 32, ep.flowInfo());
+          return new long[] {0};
+        };
+  }
+
+  @FunctionalInterface
+  private interface EndpointFetcher {
+    HostPrimitives.NetEndpoint apply(HostPrimitives host, int sock);
   }
 
   // ------------------------------------------------------------------

@@ -67,6 +67,24 @@ impl Readiness {
     }
 }
 
+/// Endpoint carrier for the `net-*-addr` primitives.  `addr` is the
+/// raw byte sequence — 4 bytes for IPv4, 16 for IPv6.  `scope_id` /
+/// `flow_info` default to 0 on IPv4 and on backends that don't
+/// surface them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Endpoint {
+    /// IP family (0 = IPv4, 1 = IPv6).
+    pub family: u32,
+    /// Port in host byte order.
+    pub port: u16,
+    /// Network-order address bytes (4 or 16).
+    pub addr: Vec<u8>,
+    /// IPv6 scope id (0 elsewhere).
+    pub scope_id: u32,
+    /// IPv6 flow-info (0 elsewhere).
+    pub flow_info: u32,
+}
+
 /// Shutdown direction for [`tcp_shutdown`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShutdownHow {
@@ -292,6 +310,45 @@ pub fn udp_setsockopt(sock: u32, opt: u32, value: u64) -> Result<(), HostError> 
     let rc = unsafe { host_primitives::net_udp_setsockopt(sock, opt, value) };
     if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
 }
+
+// -------------------------------------------------------------------
+// Address introspection.
+// -------------------------------------------------------------------
+
+use core::mem::MaybeUninit;
+
+fn decode_endpoint(raw: &[u8; 36]) -> Endpoint {
+    let family = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let port = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    let addr_len = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+    let mut addr = Vec::with_capacity(addr_len);
+    for i in 0..addr_len.min(16) {
+        addr.push(raw[12 + i]);
+    }
+    let scope_id = u32::from_le_bytes([raw[28], raw[29], raw[30], raw[31]]);
+    let flow_info = u32::from_le_bytes([raw[32], raw[33], raw[34], raw[35]]);
+    Endpoint { family, port: port as u16, addr, scope_id, flow_info }
+}
+
+macro_rules! addr_getter {
+    ($vis:vis fn $name:ident($host_fn:ident) => $doc:literal) => {
+        #[doc = $doc]
+        $vis fn $name(sock: u32) -> Result<Endpoint, HostError> {
+            let mut raw: MaybeUninit<[u8; 36]> = MaybeUninit::uninit();
+            let rc = unsafe { host_primitives::$host_fn(sock, raw.as_mut_ptr().cast::<u8>()) };
+            if rc < 0 {
+                return Err(HostError::from_c_code(rc));
+            }
+            let raw = unsafe { raw.assume_init() };
+            Ok(decode_endpoint(&raw))
+        }
+    };
+}
+
+addr_getter!(pub fn tcp_local_addr(net_tcp_local_addr) => "Local endpoint of a bound TCP socket.");
+addr_getter!(pub fn tcp_remote_addr(net_tcp_remote_addr) => "Peer endpoint of a connected TCP socket.");
+addr_getter!(pub fn udp_local_addr(net_udp_local_addr) => "Local endpoint of a bound UDP socket.");
+addr_getter!(pub fn udp_remote_addr(net_udp_remote_addr) => "Peer endpoint of a UDP socket connected via [`udp_connect`].");
 
 // -------------------------------------------------------------------
 // Poll.

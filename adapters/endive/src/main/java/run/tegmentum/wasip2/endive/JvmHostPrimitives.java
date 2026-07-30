@@ -1289,6 +1289,89 @@ public final class JvmHostPrimitives implements HostPrimitives {
     return mask;
   }
 
+  // -------------------- Address introspection --------------------
+
+  private HostPrimitives.NetEndpoint endpointOfChannel(
+      java.nio.channels.NetworkChannel nc, boolean remote) throws IOException {
+    java.net.SocketAddress a = remote ? peerAddressOf(nc) : nc.getLocalAddress();
+    if (!(a instanceof java.net.InetSocketAddress)) {
+      return null;
+    }
+    java.net.InetSocketAddress isa = (java.net.InetSocketAddress) a;
+    java.net.InetAddress ia = isa.getAddress();
+    byte[] raw = ia.getAddress();
+    int family = raw.length == 16 ? 1 : 0;
+    int scope = 0;
+    int flow = 0;
+    if (ia instanceof java.net.Inet6Address) {
+      scope = ((java.net.Inet6Address) ia).getScopeId();
+    }
+    return new HostPrimitives.NetEndpoint(family, isa.getPort(), raw, scope, flow);
+  }
+
+  private java.net.SocketAddress peerAddressOf(java.nio.channels.NetworkChannel nc)
+      throws IOException {
+    if (nc instanceof java.nio.channels.SocketChannel) {
+      return ((java.nio.channels.SocketChannel) nc).getRemoteAddress();
+    }
+    if (nc instanceof java.nio.channels.DatagramChannel) {
+      return ((java.nio.channels.DatagramChannel) nc).getRemoteAddress();
+    }
+    return null;
+  }
+
+  @Override
+  public HostPrimitives.NetEndpoint netTcpLocalAddr(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (st == null) {
+      return null;
+    }
+    try {
+      return endpointOfChannel((java.nio.channels.NetworkChannel) st.channel(), false);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public HostPrimitives.NetEndpoint netTcpRemoteAddr(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return null;
+    }
+    try {
+      return endpointOfChannel(((TcpClient) st).ch, true);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public HostPrimitives.NetEndpoint netUdpLocalAddr(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return null;
+    }
+    try {
+      return endpointOfChannel(((UdpSocket) st).ch, false);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public HostPrimitives.NetEndpoint netUdpRemoteAddr(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return null;
+    }
+    try {
+      return endpointOfChannel(((UdpSocket) st).ch, true);
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
   private int closeSocket(int sock) {
     SocketState st = openSockets.remove(sock);
     if (st == null) {

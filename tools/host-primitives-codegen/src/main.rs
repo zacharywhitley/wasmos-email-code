@@ -190,6 +190,8 @@ enum JavaType {
     Boolean,
     /// `FsStat` — used for `result<fs-stat-result, host-error>`.
     FsStat,
+    /// `NetEndpoint` — used for `result<net-endpoint, host-error>`.
+    NetEndpoint,
 }
 
 // -------------------------------------------------------------------
@@ -219,6 +221,12 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
     }
     if name == "fs-stat-at" {
         return Ok(compile_fs_stat_at(&docs));
+    }
+    if matches!(
+        name,
+        "net-tcp-local-addr" | "net-tcp-remote-addr" | "net-udp-local-addr" | "net-udp-remote-addr"
+    ) {
+        return Ok(compile_net_endpoint_return(name, &docs));
     }
 
     // General patterns.
@@ -654,6 +662,37 @@ fn compile_fs_stat_at(docs: &str) -> CompiledFn {
     }
 }
 
+/// `net_*_addr(sock: u32, out_ptr: *mut u8) -> i32` — writes a
+/// fixed 36-byte payload: `u32 family | u32 port | u32 addr_len |
+/// 16-byte addr | u32 scope_id | u32 flow_info`.  The 16-byte addr
+/// slot is sized for IPv6; IPv4 uses the first 4 bytes and reports
+/// `addr_len = 4`.
+fn compile_net_endpoint_return(name: &str, docs: &str) -> CompiledFn {
+    let rust_name = kebab_to_snake(name);
+    let java_name = kebab_to_camel(name);
+    CompiledFn {
+        wit_name: name.to_string(),
+        docs: docs.to_owned(),
+        cabi: vec![CabiFn {
+            name: rust_name,
+            doc: "Writes 36 bytes little-endian to `out_ptr` on success: \
+                 u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, \
+                 u32 flow_info. Returns 0 or a negative host-error code.".into(),
+            params: vec![
+                CabiParam { name: "sock".into(), ty: CabiType::U32 },
+                CabiParam { name: "out_ptr".into(), ty: CabiType::MutU8Ptr },
+            ],
+            ret: CabiRet::I32,
+        }],
+        java: JavaMethod {
+            name: java_name,
+            doc: docs.to_owned(),
+            params: vec![JavaParam { name: "sock".into(), ty: JavaType::Int }],
+            ret: JavaType::NetEndpoint,
+        },
+    }
+}
+
 /// `fs_stat(fd: u32, out_ptr: *mut u8) -> i32` (writes 24 bytes).
 fn compile_fs_stat(docs: &str) -> CompiledFn {
     CompiledFn {
@@ -1001,6 +1040,29 @@ fn emit_java(compiled: &[CompiledFn]) -> String {
     out.push_str("        public long mtimeNs() { return mtimeNs; }\n");
     out.push_str("    }\n");
 
+    // NetEndpoint carrier — returned from net-tcp-local-addr /
+    // net-tcp-remote-addr / net-udp-local-addr / net-udp-remote-addr.
+    out.push_str("\n    /** Address carrier for the net-*-addr primitives. */\n");
+    out.push_str("    final class NetEndpoint {\n");
+    out.push_str("        private final int family;\n");
+    out.push_str("        private final int port;\n");
+    out.push_str("        private final byte[] addr;\n");
+    out.push_str("        private final int scopeId;\n");
+    out.push_str("        private final int flowInfo;\n\n");
+    out.push_str("        public NetEndpoint(int family, int port, byte[] addr, int scopeId, int flowInfo) {\n");
+    out.push_str("            this.family = family;\n");
+    out.push_str("            this.port = port;\n");
+    out.push_str("            this.addr = addr;\n");
+    out.push_str("            this.scopeId = scopeId;\n");
+    out.push_str("            this.flowInfo = flowInfo;\n");
+    out.push_str("        }\n\n");
+    out.push_str("        public int family() { return family; }\n");
+    out.push_str("        public int port() { return port; }\n");
+    out.push_str("        public byte[] addr() { return addr; }\n");
+    out.push_str("        public int scopeId() { return scopeId; }\n");
+    out.push_str("        public int flowInfo() { return flowInfo; }\n");
+    out.push_str("    }\n");
+
     out.push_str("}\n");
     out
 }
@@ -1043,6 +1105,7 @@ fn java_ty(t: &JavaType) -> &'static str {
         JavaType::ByteArray => "byte[]",
         JavaType::Boolean => "boolean",
         JavaType::FsStat => "FsStat",
+        JavaType::NetEndpoint => "NetEndpoint",
     }
 }
 

@@ -425,6 +425,45 @@ interface primitives {
     /// tick; when `wasm-cm` grows a wasm-native poll surface it can
     /// replace this bitmask read with an epoll-shaped one.
     net-poll: func(sock: u32) -> result<u32, host-error>;
+
+    // -----------------------------------------------------------------
+    // Sockets — address introspection.
+    //
+    // net-endpoint is the first WIT record surfacing here; codegen
+    // handles the four `local-addr` / `remote-addr` variants with a
+    // bespoke `compile_net_endpoint_return` slot that writes a fixed
+    // 32-byte payload:
+    //     u32 family | u32 port | u32 addr_len | 16-byte addr
+    //     u32 scope_id | u32 flow_info
+    // The 16-byte addr field is sized for IPv6; IPv4 uses the first
+    // 4 bytes and reports addr_len=4.  Scope-id / flow-info default
+    // to 0 on IPv4 and on backends that don't surface them.
+    // -----------------------------------------------------------------
+
+    /// The endpoint the socket is bound / connected to locally.
+    record net-endpoint {
+        family: u32,
+        port: u32,
+        addr: list<u8>,
+        scope-id: u32,
+        flow-info: u32,
+    }
+
+    /// Local (bound) endpoint of a TCP socket.  Fails with
+    /// `invalid-argument` before the socket has been bound.
+    net-tcp-local-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    /// Remote (peer) endpoint of a connected TCP socket.  Fails with
+    /// `invalid-argument` before the socket has been connected /
+    /// accepted.
+    net-tcp-remote-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    /// Local (bound) endpoint of a UDP socket.
+    net-udp-local-addr: func(sock: u32) -> result<net-endpoint, host-error>;
+
+    /// Remote (peer) endpoint of a UDP socket connected via
+    /// `net-udp-connect`.
+    net-udp-remote-addr: func(sock: u32) -> result<net-endpoint, host-error>;
 }
 
 /// The world every wasi-p2-* Rust crate imports.

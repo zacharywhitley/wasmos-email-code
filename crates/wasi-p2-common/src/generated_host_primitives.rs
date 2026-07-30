@@ -479,6 +479,30 @@ extern "C" {
     /// (from WIT `net-poll`)
     pub fn net_poll(sock: u32) -> i32;
 
+    /// Local (bound) endpoint of a TCP socket.  Fails with
+    /// `invalid-argument` before the socket has been bound.
+    /// (from WIT `net-tcp-local-addr`)
+    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    pub fn net_tcp_local_addr(sock: u32, out_ptr: *mut u8) -> i32;
+
+    /// Remote (peer) endpoint of a connected TCP socket.  Fails with
+    /// `invalid-argument` before the socket has been connected /
+    /// accepted.
+    /// (from WIT `net-tcp-remote-addr`)
+    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    pub fn net_tcp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32;
+
+    /// Local (bound) endpoint of a UDP socket.
+    /// (from WIT `net-udp-local-addr`)
+    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    pub fn net_udp_local_addr(sock: u32, out_ptr: *mut u8) -> i32;
+
+    /// Remote (peer) endpoint of a UDP socket connected via
+    /// `net-udp-connect`.
+    /// (from WIT `net-udp-remote-addr`)
+    /// Writes 40 bytes little-endian to `out_ptr` on success: u32 family, u32 port, u32 addr_len, 16-byte addr, u32 scope_id, u32 flow_info. Returns 0 or a negative host-error code.
+    pub fn net_udp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32;
+
 }
 
 // -----------------------------------------------------------------------------
@@ -745,6 +769,22 @@ mod stubs {
 
     pub unsafe extern "C" fn net_poll(sock: u32) -> i32 {
         unimplemented!(concat!(stringify!(net_poll), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_local_addr(sock: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_local_addr), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_remote_addr), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_local_addr(sock: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_local_addr), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_remote_addr(sock: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_remote_addr), " is only defined on wasm targets"))
     }
 
 }

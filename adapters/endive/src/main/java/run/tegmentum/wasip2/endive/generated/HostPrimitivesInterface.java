@@ -350,6 +350,24 @@ public interface HostPrimitivesInterface {
    */
   int netPoll(int sock);
 
+  /**
+   * Local (bound) endpoint of a TCP socket. Fails with `invalid-argument` before the socket has
+   * been bound.
+   */
+  NetEndpoint netTcpLocalAddr(int sock);
+
+  /**
+   * Remote (peer) endpoint of a connected TCP socket. Fails with `invalid-argument` before the
+   * socket has been connected / accepted.
+   */
+  NetEndpoint netTcpRemoteAddr(int sock);
+
+  /** Local (bound) endpoint of a UDP socket. */
+  NetEndpoint netUdpLocalAddr(int sock);
+
+  /** Remote (peer) endpoint of a UDP socket connected via `net-udp-connect`. */
+  NetEndpoint netUdpRemoteAddr(int sock);
+
   /** File-kind discriminator. Matches the ordinal encoding used by the guest. */
   enum FsKind {
     REGULAR_FILE,
@@ -380,6 +398,43 @@ public interface HostPrimitivesInterface {
 
     public long mtimeNs() {
       return mtimeNs;
+    }
+  }
+
+  /** Address carrier for the net-*-addr primitives. */
+  final class NetEndpoint {
+    private final int family;
+    private final int port;
+    private final byte[] addr;
+    private final int scopeId;
+    private final int flowInfo;
+
+    public NetEndpoint(int family, int port, byte[] addr, int scopeId, int flowInfo) {
+      this.family = family;
+      this.port = port;
+      this.addr = addr;
+      this.scopeId = scopeId;
+      this.flowInfo = flowInfo;
+    }
+
+    public int family() {
+      return family;
+    }
+
+    public int port() {
+      return port;
+    }
+
+    public byte[] addr() {
+      return addr;
+    }
+
+    public int scopeId() {
+      return scopeId;
+    }
+
+    public int flowInfo() {
+      return flowInfo;
     }
   }
 }

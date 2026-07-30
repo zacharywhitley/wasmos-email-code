@@ -377,10 +377,26 @@ For sockets specifically, two additional shapes are now supported:
   present flag (`1 = Some`, `0 = None`) with the u32 value in bits
   0..32.  Enables `net-tcp-accept`.
 
-Still needed for the full §3.2 surface: a `record` return shape
-(`net-endpoint` for local-addr / remote-addr), a `list<record>` shape
-(DNS resolve), and the `option<net-endpoint>` on the UDP send/recv
-tuple.  Rolling out the sockets primitives that don't need those
-(create / bind / listen / connect / connect-finish / accept / send /
-recv / shutdown / close / poll as u32-bitmask / getsockopt / setsockopt)
-is now a matter of adding the WIT declarations and adapter wire.
+A third shape landed alongside the initial sockets rollout:
+
+- **`result<u64, host-error>` returns** — writes 8 bytes little-endian
+  to an `out_ptr`, returns i32 status. Needed for TCP/UDP sockopt
+  getters where the raw value already occupies the full u64 range
+  and there's no room to smuggle an error tag alongside it.
+
+And, added with the net-endpoint slot:
+
+- **`result<net-endpoint, host-error>` returns** — bespoke compile
+  (like `fs-stat`) writing a fixed 36-byte payload: `u32 family |
+  u32 port | u32 addr_len | 16-byte addr | u32 scope_id | u32
+  flow_info`. The 16-byte slot is sized for IPv6; IPv4 uses the
+  first 4 bytes and reports `addr_len = 4`. Enables `net-tcp-local-
+  addr`, `net-tcp-remote-addr`, `net-udp-local-addr`, `net-udp-
+  remote-addr`.
+
+Still needed for the full §3.2 surface: `list<net-endpoint>` (DNS
+resolve) and `option<net-endpoint>` on the UDP send/recv tuple
+(needed for unconnected sendto / recvfrom).  Everything else — the
+16 currently-supported-shape primitives plus the 4 address getters —
+is wired end-to-end (WIT → codegen → Rust wrappers → Endive Java
+via java.nio.channels).
