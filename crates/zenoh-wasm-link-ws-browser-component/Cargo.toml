@@ -1,0 +1,103 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 2b-ws — browser WebSocket-backed link component.
+#
+# This crate compiles to a `wasm32-wasip2` component that exports the
+# `zenoh:runtime@0.1.0/link` + `zenoh:runtime@0.1.0/link-network`
+# interfaces, backed by an imported `zenoh:host@0.1.0/websocket`
+# capability the JS host satisfies at jco transpile / instantiate
+# time. See docs/milestone-5-p2b-ws-browser-component.md for the
+# design record.
+#
+# The wasi-tcp component (Phase 2a) is the structural template — same
+# `Guest` / `GuestLink` shape, same `LinkResource::new(...)`,
+# same map-err funnel. The differences are:
+#
+#   * `world = "link-network-ws-browser-component"` (adds
+#     `import zenoh:host/websocket@0.1.0`).
+#   * No dependency on `zenoh-wasm-link-ws-browser`. That crate targets
+#     `wasm32-unknown-unknown` and reaches `web_sys::WebSocket`
+#     directly — which the component cannot do because it lives on
+#     wasm32-wasip2 and can only see the world through WIT imports.
+#     Instead this crate delegates to the imported
+#     `zenoh:host/websocket` and reimplements the small state machine
+#     (recv → leftover buffer, would-block → err::other) internally.
+#   * No `futures-executor` dep. The imported host calls are already
+#     synchronous WIT calls (the async lives on the JS driver side,
+#     between guest invocations); there is no async fn to block_on.
+#
+# NOT a workspace member: cargo-component drives its own build; keeping
+# it out of the outer workspace matches the same pattern the Phase 1
+# memory-backed component and Phase 2a wasi-tcp component use. Empty
+# `[workspace]` below claims this manifest as its own workspace root.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-link-ws-browser-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/link + link-network, backed by an imported zenoh:host/websocket (Milestone 5 Phase 2b-ws)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# Component-model bindings runtime. cargo-component emits code against this.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+# The `world` we implement — `link-network-ws-browser-component` — is
+# defined in wit/link-network-ws-browser.wit under the local package
+# `zenoh:link-ws-browser@0.1.0`. That package DEPENDS on
+# `zenoh:runtime@0.1.0` (for the shared `link` + `link-network`
+# interfaces) and on `zenoh:host@0.1.0` (for the bespoke browser
+# WebSocket import); both mappings live under
+# [package.metadata.component.target.dependencies] below. See
+# docs/milestone-5-p2b-ws-browser-component.md §2 for why this is a
+# distinct world from wasi-tcp's `link-network-component` rather than
+# an addition to it.
+package = "zenoh:link-ws-browser"
+
+[package.metadata.component.target]
+# Point at THIS crate's local WIT directory. The workspace-root
+# `wit/` was the natural home for the ws-browser world file but the
+# other components (memory, wasi-tcp, clock, random) all pass
+# `path = "../../wit"` to their own cargo-component target block —
+# and cargo-component's WIT loader tries to parse every .wit file
+# it finds, failing if one references a package the crate doesn't
+# know about.
+#
+# Solution: keep the shared type surface (interface link,
+# link-network, link-memory, clock, random) in the workspace-root
+# `wit/` where every component consumes it identically; put the
+# bespoke ws-browser world in this crate's local `wit/`, and reach
+# the shared package via `[target.dependencies]` below. That keeps
+# both the workspace-root `wit/` untouched from the other
+# components' point of view AND the ws-browser world colocated with
+# the code that uses it.
+path = "wit"
+world = "link-network-ws-browser-component"
+
+[package.metadata.component.target.dependencies]
+# `zenoh:runtime@0.1.0` — the shared package the world exports
+# interfaces from. Same directory the other components target directly;
+# cargo-component's dependency loader parses only the packages it's
+# told to, so pointing at ../../wit here does NOT pull in this crate's
+# own world back through the dep chain.
+"zenoh:runtime" = { path = "../../wit" }
+# `zenoh:host@0.1.0` — the bespoke host WIT. Lives under
+# ../../wit/deps/host and defines the WebSocket capability the JS
+# host satisfies at jco transpile / instantiate time. Kept in the
+# shared tree (rather than this crate) so a future non-ws host
+# capability can live alongside — and to keep the on-disk layout
+# discoverable via `wasm-tools component wit wit/`, which recognises
+# `deps/<pkg>/*.wit` as WIT sub-packages of the tree at wit/.
+"zenoh:host" = { path = "../../wit/deps/host" }

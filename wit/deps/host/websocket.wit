@@ -1,0 +1,156 @@
+// Copyright (c) 2026 ZettaScale Technology
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Milestone 5 Phase 2b-ws — bespoke host interface for browser
+// WebSocket, satisfied by a JS reference impl at jco transpile time.
+// See docs/milestone-5-p2b-ws-browser-component.md for the design
+// record.
+//
+// ## Why a separate `zenoh:host@0.1.0` package
+//
+// `zenoh:runtime@0.1.0` is the guest-facing capability surface — every
+// concrete link/clock/random component in Milestone 5 exports pieces of
+// it. The imports side is different: the ws-browser link component
+// imports one specific host capability (a browser-supplied WebSocket
+// object) that has no WASI analog and only exists on JS hosts. Keeping
+// that in a separate `zenoh:host@0.1.0` package makes the naming honest
+// — the interface is "what the guest expects the host to provide",
+// not "what the guest exports". It also lets future host-bespoke
+// capabilities (indexed-db, message-port, shared-array-buffer) land in
+// the same package without churn to `zenoh:runtime`.
+//
+// ## Sync-in-JS design
+//
+// Browser WebSocket is fundamentally callback-driven — onopen,
+// onmessage, onclose, onerror fire from the JS event loop. But WIT 0.2
+// interface methods are synchronous from the guest's point of view.
+// Reconciling those without JSPI (which is browser-behind-a-flag today)
+// requires one of:
+//
+//   (a) Full async imports via `jco transpile --async-mode jspi`.
+//       Requires JSPI to be enabled in the target browser; deferred
+//       until JSPI ships unflagged.
+//   (b) Split async work across multiple sync guest calls: the JS
+//       driver runs the JS event loop between calls, so callbacks
+//       fire between the guest's polls. The host interface exposes
+//       `recv` as a non-blocking poll (`Option<list<u8>>` — None if
+//       no message ready) and the guest surfaces "no data yet" as a
+//       transient error the driver retries on.
+//
+// This interface takes shape (b). It's the smallest surface that
+// works today, and it matches the "sync-in-async on Rust guests" trick
+// Phase 1 (memory) and Phase 2a (wasi-tcp) used inside the guest —
+// only now the async live *outside* the WIT boundary, in the JS
+// driver's `await new Promise(r => setTimeout(r, ...))` between
+// guest calls.
+//
+// ## Preconnect-by-URL contract
+//
+// `Socket::connect(url)` looks up an already-open WebSocket the JS
+// driver preregistered under that URL. It does NOT initiate a new
+// WebSocket handshake — that would need `connect` to block until the
+// browser fires onopen, and shape (b) forbids blocking in the host.
+// The driver is expected to:
+//
+//   1. Construct a `new WebSocket(url)`;
+//   2. `await` its `onopen` event;
+//   3. Register the open socket under the URL;
+//   4. Instantiate the guest component;
+//   5. Call the guest's `link-network::connect(url)` — which reaches
+//      through to `Socket::connect(url)`, finds the registered socket
+//      immediately, and hands the guest a live link.
+//
+// This is deliberately a demo-shape: a real deployment either uses
+// JSPI (shape (a)) or extends this interface with an async-friendly
+// `connect-async` variant returning a "connecting" resource the guest
+// polls to completion. See design doc §3 for the fuller options.
+
+package zenoh:host@0.1.0;
+
+/// Browser-supplied WebSocket capability. The JS reference impl at
+/// `crates/zenoh-wasm-link-ws-browser-component/host-impl/websocket.js`
+/// satisfies this import when the guest is instantiated under jco.
+interface websocket {
+    /// Errors reported by a WebSocket operation. Distinct from
+    /// `zenoh:runtime/link.link-error` because this interface is the
+    /// browser-facing side — the guest maps these into `link-error`
+    /// on its own. `would-block` is not modeled here as an error;
+    /// instead `recv` returns `option<list<u8>>` and `None` is the
+    /// "no data ready right now" signal.
+    variant ws-error {
+        /// Peer closed the socket, or this side closed and no further
+        /// data will arrive.
+        closed,
+        /// I/O-level failure (network, TLS handshake, etc.).
+        io(string),
+        /// The socket is not in a state that permits the requested
+        /// operation (e.g. `send` before `open`).
+        invalid-state(string),
+        /// Everything else — construction failed, unexpected event
+        /// shape, etc.
+        other(string),
+    }
+
+    /// Mirrors `WebSocket.readyState` on the JS side (WHATWG WebSocket
+    /// §4.7.3). Exposed so the guest can gate `send` on "actually
+    /// open" and so the JS driver can report state transitions to the
+    /// test harness.
+    enum ready-state {
+        connecting,
+        open,
+        closing,
+        closed,
+    }
+
+    /// A single WebSocket connection. Owned single-handle; dropping
+    /// the resource does NOT close the underlying JS `WebSocket` (the
+    /// driver may still hold a reference for teardown) — call `close`
+    /// explicitly to shut it down.
+    resource socket {
+        /// Look up a preregistered WebSocket by URL. See package-level
+        /// preconnect-by-URL contract for the calling protocol. This
+        /// does NOT initiate a new handshake — a socket must have
+        /// been registered by the JS driver first.
+        ///
+        /// Returns `Err(invalid-state("no preregistered socket for
+        /// <url>"))` if the driver has not registered a socket under
+        /// `url`, or the driver registered one but subsequently
+        /// unregistered it.
+        connect: static func(url: string) -> result<socket, ws-error>;
+
+        /// Current WebSocket readyState. Useful for the guest to gate
+        /// send on "actually open" and for the driver to sanity-check
+        /// the handshake before hitting the guest.
+        ready-state: func() -> ready-state;
+
+        /// Send `payload` as a single binary WebSocket message.
+        /// Returns `Err(invalid-state)` if readyState != OPEN.
+        /// Returns `Err(io)` if the JS side rejects (typically only
+        /// during a race with a concurrent close).
+        ///
+        /// WebSocket preserves message boundaries: the peer sees one
+        /// `onmessage` event per `send` call.
+        send: func(payload: list<u8>) -> result<_, ws-error>;
+
+        /// Try to pop the next inbound message from the JS-side queue.
+        ///
+        /// Returns:
+        ///   * `Ok(Some(bytes))` — the next queued message.
+        ///   * `Ok(None)` — the queue is empty but the socket is not
+        ///     closed; try again after the JS event loop has had a
+        ///     chance to fire onmessage callbacks. The guest surfaces
+        ///     this as a `link-error::other("would-block")` to the
+        ///     outer world, and the JS driver treats that as a signal
+        ///     to `await new Promise(r => setTimeout(...))` and retry.
+        ///   * `Err(closed)` — the socket is closed and the queue is
+        ///     drained; no further data will arrive.
+        recv: func() -> result<option<list<u8>>, ws-error>;
+
+        /// Close the underlying WebSocket with the normal-closure code
+        /// (1000). Idempotent: calling twice returns Ok both times.
+        /// Does NOT wait for the peer's close ack — subsequent `recv`
+        /// calls surface `closed` immediately once the JS `onclose`
+        /// callback fires.
+        close: func() -> result<_, ws-error>;
+    }
+}

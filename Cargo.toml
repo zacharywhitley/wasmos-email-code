@@ -86,6 +86,16 @@ exclude = [
   "crates/zenoh-wasm-m5p2a-clock-host",
   "crates/zenoh-wasm-m5p2a-random-host",
   "crates/zenoh-wasm-m5p2a-wasi-tcp-host",
+  # M5 Phase 2b-ws — browser WebSocket link component, transpiled by
+  # jco and driven from a Firefox-headless harness rather than a
+  # wasmtime host. Same standalone-workspace shape as the Phase 2a
+  # components (its own `[workspace]` table + cargo-component tooling).
+  # Build via:
+  #   cargo component build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/zenoh-wasm-link-ws-browser-component/Cargo.toml
+  # Round-trip via:
+  #   scripts/m5p2b-ws-e2e.sh
+  "crates/zenoh-wasm-link-ws-browser-component",
 ]
 
 [workspace.package]
