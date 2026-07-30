@@ -696,11 +696,19 @@ pub mod reflection {
     fn decode_valkind(k: u8) -> ValKind {
         // WAMR's `wasm_valkind_enum`: I32=0, I64=1, F32=2, F64=3, V128=4,
         // ANYREF/EXTERNREF=128, FUNCREF=129.
+        // WAMR C `wasm_valkind_enum`: I32=0, I64=1, F32=2, F64=3,
+        // V128=4 (added post-v1.0.0 — NOT in the pinned wamr-sys
+        // bindings, hard-coded numerically below),
+        // ANYREF=128, FUNCREF=129.
         match u32::from(k) {
             wamr_sys::wasm_valkind_enum_WASM_I64 => ValKind::I64,
             wamr_sys::wasm_valkind_enum_WASM_F32 => ValKind::F32,
             wamr_sys::wasm_valkind_enum_WASM_F64 => ValKind::F64,
-            wamr_sys::wasm_valkind_enum_WASM_V128 => ValKind::V128,
+            // V128 constant is missing from wamr-sys v1.0.0 bindings;
+            // hard-code the numeric value (== 4 per `wasm_export.h`).
+            // Drop the literal once wamr-sys bumps past the tag that
+            // exposes `wasm_valkind_enum_WASM_V128`.
+            4 => ValKind::V128,
             wamr_sys::wasm_valkind_enum_WASM_FUNCREF => ValKind::Funcref,
             // ANYREF and EXTERNREF both map to Externref.
             k if k == 128 => ValKind::Externref,
@@ -1046,6 +1054,14 @@ mod tests_default_build {
 
     #[test]
     fn addr_translation_returns_not_built_under_default() {
+        // Under `--features wamr` the raw pointer types are the
+        // typed WAMR structs (`WASMModuleInstanceCommon`, etc.);
+        // under default they're `c_void` (the opaque-fallback used by
+        // the not-built path). Cast the null pointer to the type the
+        // helper actually expects.
+        #[cfg(feature = "wamr")]
+        let dummy = core::ptr::null_mut::<wamr_sys::WASMModuleInstanceCommon>();
+        #[cfg(not(feature = "wamr"))]
         let dummy: *mut core::ffi::c_void = core::ptr::null_mut();
         let r = addr::guest_ptr_to_host_ptr(dummy, 0, 0);
         #[cfg(not(feature = "wamr"))]
@@ -1058,6 +1074,9 @@ mod tests_default_build {
 
     #[test]
     fn reflection_returns_not_built_under_default() {
+        #[cfg(feature = "wamr")]
+        let dummy = core::ptr::null_mut::<wamr_sys::WASMModuleCommon>();
+        #[cfg(not(feature = "wamr"))]
         let dummy: *mut core::ffi::c_void = core::ptr::null_mut();
         let r = reflection::module_imports(dummy);
         #[cfg(not(feature = "wamr"))]

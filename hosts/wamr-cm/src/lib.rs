@@ -362,17 +362,14 @@ impl HostEngine for WamrEngine {
     fn compile(&self, bytes: &[u8]) -> Result<ModuleHandle, Error> {
         resources::ensure_thread_env();
         let rt = resources::wamr_runtime().map_err(compile_err)?;
-        // The SDK's Module holds a `&Runtime` lifetime; we launder it
-        // to `'static` because the runtime is a process singleton that
-        // cannot be dropped while any handle is live.
+        // v1.0.0 SDK: `Module::from_buf(&Runtime, buf, name)` — the
+        // Module type is not lifetime-parameterised (SDK holds the
+        // runtime as a raw wamr-sys handle internally); the returned
+        // `Module` is `Send + Sync`-compatible via `unsafe impl` on
+        // `WamrModule` above.
         let module =
-            wamr_rust_sdk::module::Module::from_vec(rt, bytes.to_vec(), "core-module")
+            wamr_rust_sdk::module::Module::from_buf(rt, bytes, "core-module")
                 .map_err(|e| compile_err(format!("{e:?}")))?;
-        // SAFETY: `module` borrows a `&'runtime Runtime`, but the
-        // runtime is a process-global `OnceLock` that never gets
-        // dropped. Casting the borrow to `'static` is sound.
-        let module: wamr_rust_sdk::module::Module<'static> =
-            unsafe { core::mem::transmute(module) };
         Ok(self
             .tables
             .borrow_mut()
@@ -515,9 +512,13 @@ impl HostEngine for WamrEngine {
         }
 
         resources::ensure_thread_env();
+        let rt = resources::wamr_runtime().map_err(uninstantiable_err)?;
         let tables = self.tables.borrow();
         let module = tables.modules.get(m)?;
+        // v1.0.0 `Instance::new_with_args(runtime, module, stack, heap)`
+        // — 4 args including the `&Runtime` prefix.
         let inst = wamr_rust_sdk::instance::Instance::new_with_args(
+            rt,
             &module.inner,
             /* stack_size */ 64 * 1024,
             /* heap_size  */ 64 * 1024,
@@ -549,19 +550,16 @@ impl HostEngine for WamrEngine {
         name: &str,
     ) -> Result<Option<FuncHandle>, Error> {
         resources::ensure_thread_env();
-        let inst_clone = {
-            let tables = self.tables.borrow();
-            let inst_ref = tables.instances.get(i)?;
-            // The SDK's `Function::find_export_func` borrows the
-            // Instance; we clone the SDK handle so the FunctionRef can
-            // own its own copy of the Instance for later `call`s.
-            inst_ref.inner.clone()
-        };
-        match wamr_rust_sdk::function::Function::find_export_func(&inst_clone, name) {
+        let tables = self.tables.borrow();
+        let inst_ref = tables.instances.get(i)?;
+        let func_result =
+            wamr_rust_sdk::function::Function::find_export_func(&inst_ref.inner, name);
+        drop(tables);
+        match func_result {
             Ok(func) => Ok(Some(self.tables.borrow_mut().funcs.insert(
                 WamrFunctionRef::Sdk {
-                    instance: inst_clone,
-                    func,
+                    parent_instance: i,
+                    func: std::sync::Arc::new(func),
                 },
             ))),
             Err(_) => Ok(None),
@@ -680,28 +678,32 @@ impl HostEngine for WamrEngine {
 
     #[cfg(feature = "wamr")]
     fn call(&self, f: FuncHandle, args: &[Value]) -> Result<Vec<Value>, Error> {
-        // Snapshot the ref out of the funcs table so we drop the
-        // borrow before entering either dispatch path — both may
-        // re-enter and need a fresh borrow themselves.
-        let ref_snapshot: WamrFunctionRef = {
+        // Read the discriminant + minimal fields first so we release
+        // the immutable borrow before entering the Sdk branch, which
+        // needs a fresh borrow to look up the parent instance.
+        enum Snap {
+            Sdk(
+                wasmcm_host_api::InstanceHandle,
+                std::sync::Arc<wamr_rust_sdk::function::Function>,
+            ),
+            Callback(u32),
+        }
+        let snap: Snap = {
             let tables = self.tables.borrow();
             match tables.funcs.get(f)? {
-                WamrFunctionRef::Sdk { instance, func } => WamrFunctionRef::Sdk {
-                    instance: instance.clone(),
-                    func: func.clone(),
-                },
-                WamrFunctionRef::Callback { slot } => {
-                    WamrFunctionRef::Callback { slot: *slot }
+                WamrFunctionRef::Sdk { parent_instance, func } => {
+                    Snap::Sdk(*parent_instance, std::sync::Arc::clone(func))
                 }
+                WamrFunctionRef::Callback { slot } => Snap::Callback(*slot),
             }
         };
-        match ref_snapshot {
-            WamrFunctionRef::Callback { slot } => {
+        match snap {
+            Snap::Callback(slot) => {
                 // Route directly through the engine's callback table.
                 // Ext / Async arms receive `&self` as `&dyn HostEngine`.
                 self.callback_table.dispatch(slot as usize, self, args)
             }
-            WamrFunctionRef::Sdk { instance, func } => {
+            Snap::Sdk(parent, func) => {
                 resources::ensure_thread_env();
                 let mut params: Vec<wamr_rust_sdk::value::WasmValue> =
                     Vec::with_capacity(args.len());
@@ -720,9 +722,16 @@ impl HostEngine for WamrEngine {
                         }
                     });
                 }
+                // Re-borrow to look up the parent instance for
+                // Function::call.  `Function::call` needs `&Instance`;
+                // the borrow lives only across the call, so an
+                // immutable Ref is fine.
+                let tables = self.tables.borrow();
+                let inst_ref = tables.instances.get(parent)?;
                 let results = func
-                    .call(&instance, &params)
+                    .call(&inst_ref.inner, &params)
                     .map_err(|e| trap_err(format!("{e:?}")))?;
+                drop(tables);
                 Ok(vec![match results {
                     wamr_rust_sdk::value::WasmValue::I32(x) => Value::I32(x),
                     wamr_rust_sdk::value::WasmValue::I64(x) => Value::I64(x),

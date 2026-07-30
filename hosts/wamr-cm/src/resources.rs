@@ -91,7 +91,7 @@ pub(crate) fn ensure_thread_env() {
 /// `wamr`; opaque marker under default.
 #[cfg(feature = "wamr")]
 pub struct WamrModule {
-    pub(crate) inner: wamr_rust_sdk::module::Module<'static>,
+    pub(crate) inner: wamr_rust_sdk::module::Module,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes Module access under thread-mgr.
@@ -145,16 +145,24 @@ pub struct WamrInstance {
 /// the SDK-backed variant would need `wamr-rust-sdk` types.
 #[cfg(feature = "wamr")]
 pub enum WamrFunctionRef {
-    /// SDK-owned `Function` + parent `Instance`. Populated by
-    /// `instance_export_func`. `call` dispatches through
-    /// `Function::call`.
+    /// SDK-owned `Function` + parent-instance handle.  In v1.0.0
+    /// neither `Instance` nor `Function` implements `Clone`, so:
+    /// * the `Function` is wrapped in `Arc` so `HostEngine::call` can
+    ///   share it across a lookup-and-invoke split without a real
+    ///   clone,
+    /// * the parent instance is stored as an engine-side
+    ///   [`wasmcm_host_api::InstanceHandle`] and re-borrowed from the
+    ///   engine's `instances` HandleTable at call time.
     Sdk {
-        /// The parent instance the function belongs to. `Function::call`
-        /// needs both — the SDK's `Function` holds a `wasm_function_inst_t`
-        /// pointer whose module-instance context comes in via this field.
-        instance: wamr_rust_sdk::instance::Instance,
-        /// The exported function handle from `wamr-rust-sdk`.
-        func: wamr_rust_sdk::function::Function,
+        /// Handle to the parent instance stored in the engine's
+        /// `instances` HandleTable.  `HostEngine::call` looks it up
+        /// on demand to satisfy `Function::call(&self, &Instance, ...)`.
+        parent_instance: wasmcm_host_api::InstanceHandle,
+        /// The exported function handle from `wamr-rust-sdk`, wrapped
+        /// in `Arc` so `call` can hold a clone across the
+        /// snapshot-then-dispatch split without requiring `Function:
+        /// Clone` (which the pinned v1.0.0 SDK does not provide).
+        func: std::sync::Arc<wamr_rust_sdk::function::Function>,
     },
     /// A callback-backed synthesized func. `slot` is the index into the
     /// engine's [`crate::dispatcher::DispatcherPool`] + matching
