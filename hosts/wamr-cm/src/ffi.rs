@@ -100,19 +100,18 @@ pub mod upstream_status {
 
     /// `HostEngine::memory_grow`.
     pub const MEMORY_GROW: &str = "WIRED (wamr-sys v1.1.0): \
-        wasm_runtime_enlarge_memory(inst, u64_delta) -> bool. Live in \
-        HostEngine::memory_grow.  Note: the trait doc says memory_grow returns \
-        the PREVIOUS page count; WAMR does not expose that number without a \
-        query helper (see MEMORY_SIZE_PAGES), so we return 0 as a placeholder \
-        until the query side lands.";
+        wasm_runtime_enlarge_memory(inst, u64_delta) -> bool.  Previous-page-count \
+        is snapshotted via ffi::memory_size_pages just before the grow so the \
+        trait's ADR-014-documented \"returns size BEFORE growth\" contract holds.";
 
     /// `HostEngine::memory_size_pages`.
-    pub const MEMORY_SIZE_PAGES: &str = "STILL SDK-GAP: \
-        wasm_memory_get_cur_page_count(memory) query helper still absent from \
-        wamr-sys v1.1.0 bindings.  Would need `wasm_runtime_get_default_memory` \
-        (also absent) to obtain the wasm_memory_inst_t.  Returning 0 as a \
-        placeholder; the trait signature is infallible so a diagnostic can't \
-        flow through the return channel.";
+    pub const MEMORY_SIZE_PAGES: &str = "WIRED (wamr-sys v1.1.0): \
+        wasm_runtime_addr_app_to_native(inst, 0) yields the native base of the \
+        default linear memory; wasm_runtime_get_native_addr_range(inst, base, \
+        &start, &end) fills the containing region's inclusive bounds.  Bytes \
+        divided by 65536 (WAMR page granularity) is the current page count.  \
+        Bypasses the still-internal wasm_get_default_memory / \
+        wasm_memory_get_cur_page_count pair — no private-header reach needed.";
 
     /// `HostEngine::table_grow`.
     pub const TABLE_GROW: &str = "WAMR-GAP: no host-visible table-grow in \
@@ -258,16 +257,65 @@ pub fn memory_write(
 
 /// Return the current linear-memory size in wasm pages (64 KiB each).
 ///
-/// The v1.0.0 `wamr-sys` tag does not export the memory-instance surface
-/// (`wasm_runtime_get_default_memory` + `wasm_memory_get_cur_page_count`)
-/// — see [`upstream_status::MEMORY_SIZE_PAGES`] and ADR-013 Blocker 1.
+/// Neither the pinned `wamr-sys` v1.1.0 nor upstream `wasm_export.h`
+/// exposes a `wasm_runtime_get_memory_page_count`-shaped accessor for a
+/// live module instance — the query side of the memory surface is
+/// documented as internal (`wasm_get_default_memory` in
+/// `core/iwasm/common/wasm_memory.c`).  Rather than reaching into that
+/// private header we synthesize the same answer through two public
+/// calls: `wasm_runtime_addr_app_to_native(inst, 0)` yields the native
+/// base pointer of the default linear memory, and
+/// `wasm_runtime_get_native_addr_range(inst, base, &start, &end)` fills
+/// in the containing region's inclusive start / exclusive end pointers.
+/// WAMR aligns the app-address space at page-granularity, so
+/// `(end - start) / 65536` is the current page count.
+///
+/// A zero-page memory (or an instance without a default memory —
+/// technically valid for a module that declared none) surfaces the base
+/// pointer as null; we treat that as `Ok(0)` per the WASM spec's
+/// implicit "no memory means zero pages" convention.
+///
+/// The trait-side caller (`HostEngine::memory_size_pages`) collapses any
+/// `Err` to `0` since the trait return is `u64` with no error channel;
+/// the richer diagnostic stays available through the FFI helper.
 #[cfg(feature = "wamr")]
-#[allow(unused_variables)]
 pub fn memory_size_pages(instance_ptr: wamr_sys::wasm_module_inst_t) -> Result<u64, FfiError> {
-    Err(FfiError::WamrCall {
-        call: "wasm_memory_get_cur_page_count (via wasm_runtime_get_default_memory)",
-        detail: upstream_status::MEMORY_SIZE_PAGES.into(),
-    })
+    if instance_ptr.is_null() {
+        return Err(FfiError::WamrCall {
+            call: "wasm_runtime_addr_app_to_native",
+            detail: "null instance pointer".into(),
+        });
+    }
+    // SAFETY: extern C; instance_ptr checked non-null.  A module without
+    // a default memory returns null here — treated as 0 pages.
+    let base = unsafe { wamr_sys::wasm_runtime_addr_app_to_native(instance_ptr, 0) };
+    if base.is_null() {
+        return Ok(0);
+    }
+    let mut start: *mut u8 = core::ptr::null_mut();
+    let mut end: *mut u8 = core::ptr::null_mut();
+    // SAFETY: extern C; `base` is a live pointer into the module's app
+    // address space, `start`/`end` are stack-allocated output slots.
+    let ok = unsafe {
+        wamr_sys::wasm_runtime_get_native_addr_range(
+            instance_ptr,
+            base.cast::<u8>(),
+            &raw mut start,
+            &raw mut end,
+        )
+    };
+    if !ok || start.is_null() || end.is_null() {
+        return Err(FfiError::WamrCall {
+            call: "wasm_runtime_get_native_addr_range",
+            detail: "returned false or produced null bounds".into(),
+        });
+    }
+    // Byte span → pages.  WAMR page granularity is fixed at 64 KiB
+    // (`DEFAULT_NUM_BYTES_PER_PAGE`); the SDK exposes no runtime
+    // accessor for a non-default page size and the upstream tree
+    // hard-codes 65536 in every embedder path we care about.
+    let bytes = unsafe { end.offset_from(start) } as u64;
+    Ok(bytes / 65536)
 }
 
 /// Default-build stub for [`memory_size_pages`].
@@ -1159,17 +1207,15 @@ mod tests_default_build {
 
     #[test]
     fn upstream_status_classification_matches_expected_kind() {
-        // Post-gap-closing iterations: 7 of 9 methods now WIRED
+        // Post-MEMORY_SIZE_PAGES landing: 7 of 9 methods now WIRED
         // (INSTANCE_EXPORT_TABLE, INSTANCE_EXPORT_GLOBAL, MEMORY_GROW,
-        // TABLE_GET, GLOBAL_SET, FUNC_TYPE_OF, and the trait-side
-        // table_type_of / table_size / global_get / global_type_of),
-        // 1 STILL SDK-GAP (MEMORY_SIZE_PAGES — query helper), 2
+        // MEMORY_SIZE_PAGES, TABLE_GET, GLOBAL_SET, FUNC_TYPE_OF), 2
         // WAMR-GAP (TABLE_GROW / TABLE_SET — upstream contribution
-        // required).
+        // required).  No more STILL SDK-GAP entries.
         assert!(upstream_status::INSTANCE_EXPORT_TABLE.starts_with("WIRED"));
         assert!(upstream_status::INSTANCE_EXPORT_GLOBAL.starts_with("WIRED"));
         assert!(upstream_status::MEMORY_GROW.starts_with("WIRED"));
-        assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("STILL SDK-GAP"));
+        assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("WIRED"));
         assert!(upstream_status::TABLE_GROW.starts_with("WAMR-GAP"));
         assert!(upstream_status::TABLE_GET.starts_with("WIRED"));
         assert!(upstream_status::TABLE_SET.starts_with("WAMR-GAP"));

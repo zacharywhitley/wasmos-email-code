@@ -404,6 +404,54 @@ fn wamr_func_type_of_returns_real_signature() {
     assert_eq!(ty.results, vec![ValType::F64]);
 }
 
+/// MEMORY_SIZE_PAGES unlock: query the current linear-memory size via
+/// the `wasm_runtime_addr_app_to_native` + `wasm_runtime_get_native_addr_range`
+/// pair.  Also verifies the pre-grow snapshot in `memory_grow` returns
+/// the real previous page count (the trait-doc contract "returns size
+/// BEFORE growth"), using the no-op `delta=0` path which WAMR's
+/// `wasm_enlarge_memory_internal` short-circuits to `return true`
+/// before touching the underlying mremap — that lets us prove the
+/// snapshot path without depending on host-initiated realloc behaviour.
+///
+/// Guest-side `memory.grow` is a separate concern already covered by
+/// spec conformance tests upstream; this smoke exists to lock the
+/// query wire, not to re-test WAMR's grow implementation.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_memory_size_pages_reports_real_count() {
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (memory (export "m") 1 10))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    let module = engine.compile(&bytes).expect("compile");
+    let instance = engine.instantiate(module, &[]).expect("instantiate");
+    let mem = engine
+        .instance_export_memory(instance, "m")
+        .expect("instance_export_memory")
+        .expect("memory export present");
+
+    // Declared `(memory 1 10)` — but `Instance::new_with_args(rt, module,
+    // stack=64K, heap=64K)` inserts one extra page for WAMR's "app heap"
+    // when heap_size > 0 (interpreter/wasm_runtime.c: `init_page_count
+    // += inc_page_count`).  `memory->cur_page_count` — and every
+    // WAMR-visible query — reflects that fold-in.  We match WAMR's own
+    // view: 1 declared + 1 heap = 2.  Get this wrong and every guest's
+    // `memory.size` opcode would also mismatch the HostEngine surface.
+    let initial = engine.memory_size_pages(mem);
+    assert_eq!(initial, 2, "declared 1 + WAMR app heap 1");
+
+    // `memory_grow(delta=0)` reaches `wasm_enlarge_memory_internal`'s
+    // early-return path (`if (inc_page_count <= 0) return true;`) without
+    // triggering realloc, but our host wrapper still snapshots the
+    // pre-grow page count first.  Confirms both the trait's "returns
+    // pre-grow size" contract and that the snapshot path uses the same
+    // FFI query as `memory_size_pages`.
+    let prev = engine.memory_grow(mem, 0).expect("memory_grow(0)");
+    assert_eq!(prev, initial, "grow snapshot matches current query");
+}
+
 /// Post-a974887 + this-iteration unlock: `table_get` on a non-null
 /// funcref materialises a `WamrFunctionRef::Sdk` row that
 /// `HostEngine::call` can invoke.  Round-trips `table[0]` through

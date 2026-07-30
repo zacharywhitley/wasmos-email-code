@@ -1375,33 +1375,39 @@ impl HostEngine for WamrEngine {
         }
     }
 
+    #[cfg(feature = "wamr")]
+    fn memory_size_pages(&self, m: MemoryHandle) -> u64 {
+        // Trait return is `u64` with no error channel; collapse any
+        // FFI-side failure to 0 (matches "no memory means zero pages"
+        // per the WASM spec convention).  Rich diagnostic still available
+        // through `ffi::memory_size_pages` for callers that want it.
+        let instance_ptr = {
+            let tables = self.tables.borrow();
+            let Ok(mr) = tables.memories.get(m) else { return 0 };
+            mr.instance_ptr
+        };
+        ffi::memory_size_pages(instance_ptr).unwrap_or(0)
+    }
+
+    #[cfg(not(feature = "wamr"))]
     fn memory_size_pages(&self, _m: MemoryHandle) -> u64 {
-        // Still deferred: v1.1.0 exposes `wasm_runtime_enlarge_memory`
-        // but NOT `wasm_memory_get_cur_page_count` (the query side is
-        // still absent from the pinned wamr-sys).  Returning 0 here
-        // keeps the fallible-signature-less trait consistent — see
-        // `ffi::upstream_status::MEMORY_SIZE_PAGES` for the still-open
-        // item.
         0
     }
 
     #[cfg(feature = "wamr")]
     fn memory_grow(&self, m: MemoryHandle, delta_pages: u64) -> Result<u64, Error> {
         // v1.1.0 unlock: `wasm_runtime_enlarge_memory(inst, delta)`
-        // present.  Growth reports success/failure but does not return
-        // the old page count; the WAMR API does not expose that
-        // number without `wasm_memory_get_cur_page_count` (still
-        // missing).  Return delta on success as a placeholder — the
-        // ADR-014 trait doc says "returns the size BEFORE growth"; a
-        // 0 return could be interpreted as "grew from 0 to delta",
-        // which is technically true only when the memory was previously
-        // empty.  When the query API lands, wire this to the real
-        // previous-page-count.
+        // present.  ADR-014 trait doc says memory_grow returns the size
+        // BEFORE growth.  WAMR doesn't return that on the grow call
+        // itself, but the address-range trick from `ffi::memory_size_pages`
+        // gives us the real previous-page-count via public API — snapshot
+        // it, grow, return the snapshot.
         resources::ensure_thread_env();
         let tables = self.tables.borrow();
         let mr = tables.memories.get(m)?;
         let instance_ptr = mr.instance_ptr;
         drop(tables);
+        let prev_pages = ffi::memory_size_pages(instance_ptr).unwrap_or(0);
         // SAFETY: extern C; instance_ptr is live for the duration.
         let ok = unsafe { wamr_sys::wasm_runtime_enlarge_memory(instance_ptr, delta_pages) };
         if !ok {
@@ -1409,7 +1415,7 @@ impl HostEngine for WamrEngine {
                 "wasm_runtime_enlarge_memory returned false".to_string(),
             )));
         }
-        Ok(0)
+        Ok(prev_pages)
     }
 
     #[cfg(not(feature = "wamr"))]
