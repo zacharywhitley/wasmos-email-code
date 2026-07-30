@@ -822,6 +822,48 @@ fn project_instance_body_type_export_inlined_inner(
         }
     }
     // Find the wanted export's TypeDef body in the source instance.
+    //
+    // Re-export short-circuit: when the export is `Type(Eq(target))`
+    // and the source-local slot for `target` has an outer preimage
+    // (source_local_to_outer[target] = Some(outer_idx)), the export is
+    // SEMANTICALLY IDENTICAL to that outer TypeIdx.  Return the outer
+    // preimage's body directly — chased through the alias — rather
+    // than the inlined-Refs copy the walk below would produce.
+    //
+    // Rationale: source_local's TypeDef bodies carry source-instance-
+    // local Refs (`Ref(TypeIdx(k))` bound to the SOURCE instance's
+    // local type space).  Copying them into the destination scope and
+    // rewriting via `inline_source_local_refs_in_def_val` walks
+    // each Ref through `source_local_to_outer[k]` — but for a body
+    // whose target IS a re-export (the source_local slot itself was
+    // built from a source-scope Alias/Eq to another slot), the
+    // rewriter substitutes destination-scope Refs that, when
+    // downstream `flatten_vt_local` re-projects them, produce
+    // structurally-larger flat forms than the semantically-identical
+    // outer preimage.
+    //
+    // Concrete case that surfaced this bug at the M12c-adjacent
+    // Endive smoke rung (2026-07-29):
+    // * TypeIdx(20) = `Alias::InstanceExport { instance: 1, name: "type" }`
+    // * Instance 1's decl 0 = `Alias::Outer { count: 1, index: 1 }` →
+    //   source_local[0] = resolve_through_aliases(TypeIdx(1)) =
+    //   `Record { Ref(local 1 = Enum), String }` (from instance 0's
+    //   projection).
+    // * Instance 1's decl 1 = `Export { name: "type", ty: Type(Eq(0)) }` →
+    //   source_local[1] = clone of local[0].
+    // * source_local_to_outer[0] = Some(TypeIdx(1)) (from the Alias::Outer
+    //   line), and [1] = clone.
+    // * Without this short-circuit: return the Record body, walker
+    //   flattens field `Ref(local 1 = Enum)` = 1 slot but the Ref
+    //   substitution rewrites to outer TypeIdx(1), whose downstream
+    //   flatten re-projects the same Record → 3 slot flat. Field sum
+    //   = 3 + 2 = 5 slots.
+    // * With this short-circuit: chase outer TypeIdx(1) directly →
+    //   flatten sees the outer body ONCE, produces 3 slot flat.
+    // Both TypeIdx(1) and TypeIdx(20) now flatten to 3 slots, and
+    // the enclosing Result{ok=4-slot Record, err=3-slot Record} flat
+    // = 1 + max(4, 3) = 5 slots — matches wit-bindgen's emit for
+    // slot .4 in the wasi:http adapter-wasm-cm.
     let mut wanted_body: Option<TypeDef> = None;
     for decl in &inst_body.decls {
         if let InstanceTypeDecl::Export {
@@ -834,6 +876,46 @@ fn project_instance_body_type_export_inlined_inner(
             }
             wanted_body = match bound {
                 wasmcm_ir::TypeBound::Eq(target) => {
+                    if let Some(Some(outer_preimage)) =
+                        source_local_to_outer.get(target.0 as usize)
+                    {
+                        // Alias to an outer TypeIdx. First try the
+                        // borrow-returning alias chase (Outer-count-0
+                        // hops through outer Definition slots).  If
+                        // that fails, the outer preimage is itself an
+                        // InstanceExport projection — recurse via the
+                        // full projection so the returned body chases
+                        // all the way through nested re-exports to a
+                        // scope-safe body.
+                        if let Some(td) =
+                            resolve_type_def_alias_ref(component, *outer_preimage)
+                        {
+                            return Some(td.clone());
+                        }
+                        if let Some(resolved) =
+                            component.types_by_idx.get(outer_preimage.0 as usize)
+                        {
+                            if let Origin::Alias(k) = resolved.origin {
+                                if let Some(Alias::InstanceExport {
+                                    sort: SortTag::Type,
+                                    instance: inner_instance,
+                                    name: inner_name,
+                                }) = component.aliases.get(k as usize)
+                                {
+                                    if let Some(td) =
+                                        project_instance_body_type_export_inlined(
+                                            component,
+                                            *inner_instance,
+                                            *inner_name,
+                                            visited,
+                                        )
+                                    {
+                                        return Some(td);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     source_local.get(target.0 as usize).and_then(Clone::clone)
                 }
                 wasmcm_ir::TypeBound::SubResource => None,
