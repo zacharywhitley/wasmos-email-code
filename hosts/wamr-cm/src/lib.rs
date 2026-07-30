@@ -45,10 +45,17 @@ use wasmcm_host_api::{
 
 pub mod dispatcher;
 pub mod ffi;
-pub mod proxy_inject;
 pub mod resources;
 
-pub use proxy_inject::{inject_wamr_proxies, InjectError};
+/// Re-export of the ADR-016 proxy injector, split into
+/// `wasmcm-wamr-proxy` so consumer `build.rs` scripts can pull it
+/// without dragging `wamr-sys` / cmake.  The runtime-side use in
+/// [`WamrEngine::compile_with_proxies`] uses the same fn.
+pub use wasmcm_wamr_proxy::{inject_wamr_proxies, InjectError};
+/// Re-export the module so lookups against `crate::proxy_inject::*`
+/// (e.g. the `NULL_FUNCREF_SENTINEL` constant used in
+/// `HostEngine::table_grow` / `table_set` routing) still resolve.
+pub use wasmcm_wamr_proxy as proxy_inject;
 
 pub use dispatcher::{
     new_dispatcher_registry, ActiveDispatcher, CallbackEntry, CallbackTable, DispatcherPool,

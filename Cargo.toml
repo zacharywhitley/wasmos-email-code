@@ -17,6 +17,7 @@ members = [
     "crates/wasmcm-cli",
     "crates/wasmcm-tools-core",
     "crates/wasmcm-transpile",
+    "crates/wasmcm-wamr-proxy",
     "hosts/rust",
     "hosts/rust-cm",
     "hosts/wamr-cm",
@@ -57,6 +58,12 @@ wasmcm-validator = { path = "crates/wasmcm-validator", version = "0.0.1" }
 wasmcm-linker    = { path = "crates/wasmcm-linker",    version = "0.0.1" }
 wasmcm-canonical = { path = "crates/wasmcm-canonical", version = "0.0.1" }
 wasmcm-adapter-gen = { path = "crates/wasmcm-adapter-gen", version = "0.0.1" }
+# ADR-016 proxy injector split out of hosts/wamr-cm so consumer
+# build.rs scripts can use it without pulling wamr-sys / cmake /
+# WAMR C sources.  hosts/wamr-cm re-exports the injector for
+# runtime-side use — most direct consumers should depend on the
+# thin crate.
+wasmcm-wamr-proxy = { path = "crates/wasmcm-wamr-proxy", version = "0.0.1" }
 wasmcm-resources = { path = "crates/wasmcm-resources", version = "0.0.1" }
 # `default-features = false` at the workspace level so the M12e-beta.1
 # `scheduler-fiber` default does NOT flow to every workspace dependent

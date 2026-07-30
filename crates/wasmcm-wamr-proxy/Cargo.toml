@@ -1,0 +1,24 @@
+[package]
+name = "wasmcm-wamr-proxy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "ADR-016 proxy injector for the WAMR backend — rewrites core wasm to add __wasmcm_proxy__table_* funcs so HostEngine::table_grow / table_set can route through them on WAMR (where host-side table mutation is a maintainer-declined WAMR-DESIGN limitation).  Split out of hosts/wamr-cm so consumers can use the injector from a build.rs without pulling wamr-sys / cmake / WAMR C sources."
+
+[lib]
+name = "wasmcm_wamr_proxy"
+
+[dependencies]
+# Rewriter deps only — no wamr-sys, no wasmcm-host-api.  Consumers can
+# put this in their build-dependencies without dragging cmake.
+thiserror = { workspace = true }
+wasm-encoder = { version = "0.252", default-features = false }
+wasmparser = { workspace = true }
+
+[dev-dependencies]
+wat = "1"
+
+[lints]
+workspace = true

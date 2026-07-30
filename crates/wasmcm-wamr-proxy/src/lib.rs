@@ -4,18 +4,25 @@
 //! exported funcref table.
 //!
 //! Consumers who cannot edit their guest source call
-//! [`inject_wamr_proxies`] on their wasm bytes before
-//! [`crate::WamrEngine::compile`].  Guests that already export the
-//! proxies (hand-authored, or emitted by a wasmcm-aware guest crate)
-//! work with `compile()` directly — the injector is only for
-//! after-the-fact rewriting.
+//! [`inject_wamr_proxies`] on their wasm bytes before passing them to
+//! the WAMR-backed [`HostEngine::compile`][hostengine].  Guests that
+//! already export the proxies (hand-authored, or emitted by a
+//! wasmcm-aware guest crate) work with the compile call directly —
+//! the injector is only for after-the-fact rewriting.
+//!
+//! This crate was split out of `hosts/wamr-cm` at commit `a77088c` so
+//! it can be used from a consumer's `build.rs` without pulling
+//! `wamr-sys` (which drags cmake + WAMR C sources).  Only
+//! `wasm-encoder`, `wasmparser`, and `thiserror` are dragged.  See
+//! [`build`] for the build-script helper the extraction enables.
+//!
+//! [hostengine]: https://docs.rs/wasmcm-host-api/*/wasmcm_host_api/trait.HostEngine.html
 //!
 //! ## Convention
 //!
 //! For a guest with `(table (export "t") 1 funcref)` the injector
-//! appends two exported funcs to satisfy
-//! [`crate::WamrEngine::table_grow`] and
-//! [`crate::WamrEngine::table_set`] on the WAMR backend:
+//! appends two exported funcs to satisfy `HostEngine::table_grow` and
+//! `HostEngine::table_set` on the WAMR backend:
 //!
 //! ```wat
 //! (func $__wasmcm_proxy__table_grow__t (param i32 i32) (result i32)
@@ -64,6 +71,8 @@ use wasm_encoder::{
     Module, RawSection, RefType, TypeSection, ValType,
 };
 use wasmparser::{ExternalKind, Parser, Payload, TypeRef};
+
+pub mod build;
 
 /// Errors from [`inject_wamr_proxies`].
 #[derive(Debug, thiserror::Error)]
@@ -237,10 +246,7 @@ fn scan_module(bytes: &[u8]) -> Result<ScanResult, InjectError> {
                     match imp.ty {
                         TypeRef::Func(_) => imported_funcs += 1,
                         TypeRef::Table(t) => {
-                            if matches!(
-                                t.element_type,
-                                wasmparser::RefType::FUNCREF
-                            ) {
+                            if matches!(t.element_type, wasmparser::RefType::FUNCREF) {
                                 funcref_table_indices.insert(imported_tables);
                             }
                             imported_tables += 1;
@@ -321,11 +327,6 @@ fn convert_valtype(v: &wasmparser::ValType) -> Result<ValType, InjectError> {
             } else if *rt == wasmparser::RefType::EXTERNREF {
                 ValType::Ref(RefType::EXTERNREF)
             } else {
-                // GC-heap types would go here — none of our proxy
-                // signatures use them, but a module could have them
-                // in its existing type section.  Rebuilding a GC ref
-                // properly requires more mapping than this injector
-                // needs; refuse rather than misencode.
                 return Err(InjectError::Parse(format!(
                     "unsupported ref type in module type section: {rt:?}"
                 )));
@@ -347,19 +348,12 @@ enum ProxyKind {
 #[derive(Debug)]
 struct ProxyFunc {
     name: String,
-    /// Type-section index for this proxy's signature.  Filled in by
-    /// [`rewrite`] once the (possibly extended) type section is known.
     type_idx: u32,
-    /// Absolute function index this proxy will occupy in the rewritten
-    /// module.
     func_idx: u32,
     kind: ProxyKind,
-    /// Absolute table index the proxy will operate on.
     table_idx: u32,
 }
 
-/// The `(param i32 i32) (result i32)` signature for `_table_grow_`
-/// proxies.
 fn grow_sig() -> FuncSig {
     FuncSig {
         params: vec![ValType::I32, ValType::I32],
@@ -367,7 +361,6 @@ fn grow_sig() -> FuncSig {
     }
 }
 
-/// The `(param i32 i32)` signature for `_table_set_funcref_` proxies.
 fn set_sig() -> FuncSig {
     FuncSig {
         params: vec![ValType::I32, ValType::I32],
@@ -380,31 +373,23 @@ fn rewrite(
     scan: &ScanResult,
     proxies: &[ProxyFunc],
 ) -> Result<Vec<u8>, InjectError> {
-    // Resolve type indices for the two proxy signatures (reuse if
-    // present, else append).
     let mut extended_types = scan.types.clone();
     let grow_type_idx = find_or_append(&mut extended_types, grow_sig());
     let set_type_idx = find_or_append(&mut extended_types, set_sig());
 
-    // Rewrite the proxies list to bake in the type indices.  Cloning
-    // is fine — proxies is small.
     let mut proxies: Vec<ProxyFunc> = proxies
         .iter()
         .map(|p| ProxyFunc {
+            name: p.name.clone(),
             type_idx: match p.kind {
                 ProxyKind::Grow => grow_type_idx,
                 ProxyKind::SetFuncref => set_type_idx,
             },
-            ..ProxyFunc {
-                name: p.name.clone(),
-                type_idx: 0,
-                func_idx: p.func_idx,
-                kind: p.kind,
-                table_idx: p.table_idx,
-            }
+            func_idx: p.func_idx,
+            kind: p.kind,
+            table_idx: p.table_idx,
         })
         .collect();
-    // Discard any lingering type_idx = 0 that clone missed.
     for p in &mut proxies {
         p.type_idx = match p.kind {
             ProxyKind::Grow => grow_type_idx,
@@ -413,21 +398,15 @@ fn rewrite(
     }
 
     let mut module = Module::new();
-    let mut saw_type_section = false;
-    let mut saw_function_section = false;
-    let mut saw_export_section = false;
     let mut saw_code_section = false;
 
-    // Walk sections in order; verbatim-copy the ones we don't modify,
-    // decode + re-encode + append for Type / Function / Export / Code.
     for payload in Parser::new(0).parse_all(bytes) {
         match payload? {
             Payload::Version { .. } | Payload::End(_) => {}
             Payload::TypeSection(reader) => {
-                saw_type_section = true;
                 let mut section = TypeSection::new();
                 emit_types(&mut section, &extended_types);
-                let _ = reader; // types were consumed during scan; use `extended_types`
+                let _ = reader;
                 module.section(&section);
             }
             Payload::ImportSection(reader) => {
@@ -438,7 +417,6 @@ fn rewrite(
                 });
             }
             Payload::FunctionSection(reader) => {
-                saw_function_section = true;
                 let mut section = FunctionSection::new();
                 for f in reader {
                     section.function(f?);
@@ -470,7 +448,6 @@ fn rewrite(
                 });
             }
             Payload::ExportSection(reader) => {
-                saw_export_section = true;
                 let mut section = ExportSection::new();
                 for exp in reader {
                     let exp = exp?;
@@ -481,10 +458,8 @@ fn rewrite(
                 }
                 module.section(&section);
             }
-            Payload::StartSection { func, range } => {
-                let _ = (func, range);
-                let start = wasm_encoder::StartSection { function_index: func };
-                module.section(&start);
+            Payload::StartSection { func, .. } => {
+                module.section(&wasm_encoder::StartSection { function_index: func });
             }
             Payload::ElementSection(reader) => {
                 let range = reader.range();
@@ -496,20 +471,11 @@ fn rewrite(
             Payload::DataCountSection { count, .. } => {
                 module.section(&wasm_encoder::DataCountSection { count });
             }
-            Payload::CodeSectionStart { count: _, range: _, .. } => {
-                // Emit the (possibly-extended) code section as soon as
-                // we hit its start — before any subsequent Data /
-                // Custom section (wasm section ordering requires Code
-                // before Data).  emit_code_section walks the original
-                // module a second time to extract per-body ranges, then
-                // appends the proxy bodies.
-                emit_code_section(&mut module, bytes, &proxies, &scan)?;
+            Payload::CodeSectionStart { .. } => {
+                emit_code_section(&mut module, bytes, &proxies, scan)?;
                 saw_code_section = true;
             }
-            Payload::CodeSectionEntry(_) => {
-                // Per-entry payloads are consumed by emit_code_section
-                // via its own parser walk; ignore them here.
-            }
+            Payload::CodeSectionEntry(_) => {}
             Payload::DataSection(reader) => {
                 let range = reader.range();
                 module.section(&RawSection {
@@ -525,29 +491,15 @@ fn rewrite(
                 module.section(&section);
             }
             Payload::UnknownSection { id, contents, .. } => {
-                module.section(&RawSection {
-                    id,
-                    data: contents,
-                });
+                module.section(&RawSection { id, data: contents });
             }
             _ => {}
         }
     }
 
-    // Edge case: the module had no code section (no defined funcs)
-    // but we ARE adding proxies.  Emit the code section here — after
-    // all other sections were copied — since there was no
-    // CodeSectionStart payload to trigger the mid-loop emit.  Order
-    // still holds: our appended code section comes after everything
-    // the original module emitted (which, by assumption, contained no
-    // Data or later section either).
     if !saw_code_section && !proxies.is_empty() {
         emit_code_section(&mut module, bytes, &proxies, scan)?;
     }
-
-    // These flags are read only for the code-section emit ordering;
-    // discard them explicitly to silence dead-store lints.
-    let _ = (saw_type_section, saw_function_section, saw_export_section);
 
     Ok(module.finish())
 }
@@ -571,10 +523,6 @@ fn emit_types(section: &mut TypeSection, types: &[FuncSig]) {
 
 fn export_kind(k: ExternalKind) -> ExportKind {
     match k {
-        // `Func` and `FuncExact` are the same on the export side —
-        // FuncExact is a wasmparser distinction for the compact-import
-        // encoding of typed function refs; from the export perspective
-        // they both project to a plain function.
         ExternalKind::Func | ExternalKind::FuncExact => ExportKind::Func,
         ExternalKind::Table => ExportKind::Table,
         ExternalKind::Memory => ExportKind::Memory,
@@ -583,9 +531,6 @@ fn export_kind(k: ExternalKind) -> ExportKind {
     }
 }
 
-/// Emit a code section containing every original function body
-/// (extracted verbatim from `bytes`) plus one body per injected
-/// proxy.
 fn emit_code_section(
     module: &mut Module,
     bytes: &[u8],
@@ -594,8 +539,6 @@ fn emit_code_section(
 ) -> Result<(), InjectError> {
     let mut code = CodeSection::new();
 
-    // Walk the code section again just to get the per-function body
-    // ranges we can copy verbatim.
     for payload in Parser::new(0).parse_all(bytes) {
         if let Payload::CodeSectionEntry(entry) = payload? {
             let range = entry.range();
@@ -603,7 +546,6 @@ fn emit_code_section(
         }
     }
 
-    // Append the proxy bodies.
     for p in proxies {
         code.function(&build_proxy_body(p));
     }
@@ -612,15 +554,10 @@ fn emit_code_section(
     Ok(())
 }
 
-/// Build the wasm-encoder `Function` for one proxy per the canonical
-/// body shape in the module doc comment above.
 fn build_proxy_body(p: &ProxyFunc) -> Function {
-    // Single local: $ref: funcref (index 2 after the two i32 params).
     let locals = vec![(1u32, ValType::Ref(RefType::FUNCREF))];
     let mut f = Function::new(locals);
 
-    // if (local.get 1 == -1) then ref.null func else table.get $t
-    // ->  local.set $ref  (local index 2)
     f.instruction(&Instruction::LocalGet(1));
     f.instruction(&Instruction::I32Const(NULL_FUNCREF_SENTINEL));
     f.instruction(&Instruction::I32Eq);
@@ -635,13 +572,11 @@ fn build_proxy_body(p: &ProxyFunc) -> Function {
 
     match p.kind {
         ProxyKind::Grow => {
-            // local.get $ref ; local.get 0 ; table.grow $t
             f.instruction(&Instruction::LocalGet(2));
             f.instruction(&Instruction::LocalGet(0));
             f.instruction(&Instruction::TableGrow(p.table_idx));
         }
         ProxyKind::SetFuncref => {
-            // local.get 0 ; local.get $ref ; table.set $t
             f.instruction(&Instruction::LocalGet(0));
             f.instruction(&Instruction::LocalGet(2));
             f.instruction(&Instruction::TableSet(p.table_idx));
@@ -671,7 +606,6 @@ mod tests {
               (func (export "answer") (result i32) i32.const 42))"#,
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
-        // Parses cleanly as a module.
         wasmparser::Validator::new().validate_all(&out).expect("validate");
     }
 
@@ -686,7 +620,6 @@ mod tests {
         let out = inject_wamr_proxies(&bytes).expect("inject");
         wasmparser::Validator::new().validate_all(&out).expect("validate");
 
-        // Walk exports to confirm both proxies landed.
         let mut grow_found = false;
         let mut set_found = false;
         for payload in Parser::new(0).parse_all(&out) {
@@ -732,7 +665,6 @@ mod tests {
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
         wasmparser::Validator::new().validate_all(&out).expect("validate");
-        // No proxy exports should be added for an externref table.
         for payload in Parser::new(0).parse_all(&out) {
             if let Payload::ExportSection(reader) = payload.unwrap() {
                 for exp in reader {
