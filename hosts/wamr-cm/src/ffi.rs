@@ -144,6 +144,17 @@ pub mod upstream_status {
         wasm_global_set at any version; direct-struct mutation is the \
         intended embedder path.";
 
+    /// `WamrEngine::Drop` reclaims native-symbol registrations.
+    pub const NATIVE_SYMBOL_LIFECYCLE: &str = "WIRED (wamr-sys v1.1.0): \
+        wasm_runtime_unregister_natives(module_name, native_symbols) -> bool.  \
+        WamrEngine now owns every (module_name CString, per-symbol name / sig \
+        CString, NativeSymbol[]) tuple it registers via `instantiate`; on Drop \
+        the engine walks that list and calls unregister for each batch before \
+        the owned storage falls out of scope.  Prior iterations Box::leaked all \
+        four allocations per import; those leaks scaled with test-suite length \
+        and could not be reclaimed because wamr-sys did not yet expose the \
+        unregister call.";
+
     /// `HostEngine::func_type_of`.
     pub const FUNC_TYPE_OF: &str = "WIRED (post-a974887): \
         wasm_func_get_param_count / _result_count / _param_types / _result_types \
@@ -1193,6 +1204,7 @@ mod tests_default_build {
             ("TABLE_SET", upstream_status::TABLE_SET),
             ("GLOBAL_SET", upstream_status::GLOBAL_SET),
             ("FUNC_TYPE_OF", upstream_status::FUNC_TYPE_OF),
+            ("NATIVE_SYMBOL_LIFECYCLE", upstream_status::NATIVE_SYMBOL_LIFECYCLE),
         ];
         for (name, msg) in all {
             assert!(
@@ -1221,6 +1233,7 @@ mod tests_default_build {
         assert!(upstream_status::TABLE_SET.starts_with("WAMR-GAP"));
         assert!(upstream_status::GLOBAL_SET.starts_with("WIRED"));
         assert!(upstream_status::FUNC_TYPE_OF.starts_with("WIRED"));
+        assert!(upstream_status::NATIVE_SYMBOL_LIFECYCLE.starts_with("WIRED"));
     }
 }
 

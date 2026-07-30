@@ -340,6 +340,48 @@ pub struct WamrEngine {
     /// [`resources::WamrFunctionRef::Callback`]. See
     /// [`dispatcher::CallbackTable`].
     callback_table: CallbackTable,
+    /// Every native-symbol batch this engine has registered with WAMR
+    /// via `wasm_runtime_register_natives_raw`, kept alive for the
+    /// engine's lifetime.  On [`Drop`] we walk this list and call
+    /// `wasm_runtime_unregister_natives` for each entry so the pinned
+    /// wamr-sys v1.1.0 API can reclaim its side of the registration
+    /// table.  See [`RegisteredNativesBatch`] for the ownership story.
+    #[cfg(feature = "wamr")]
+    registered_natives: RefCell<Vec<RegisteredNativesBatch>>,
+}
+
+/// One `wasm_runtime_register_natives_raw` batch's worth of owned
+/// storage — held on [`WamrEngine::registered_natives`] so all the C
+/// pointers WAMR captured at registration time stay valid for the
+/// engine's lifetime and can be cleanly torn down on drop.
+///
+/// WAMR does not copy either the module_name string, the per-symbol
+/// name / signature strings, or the `NativeSymbol` array — every
+/// registered pointer must outlive every future guest instantiation
+/// that references the import.  Holding them here (instead of the
+/// prior `Box::leak` approach) means dropping the engine drops the
+/// batch — after we've called `wasm_runtime_unregister_natives` on
+/// the same (module_name, symbols_ptr) pair WAMR was handed.
+#[cfg(feature = "wamr")]
+struct RegisteredNativesBatch {
+    /// WAMR import module_name (`imp.key.module` — e.g. `"env"`).
+    /// `NativeSymbol.attachment` per entry carries the callback-table
+    /// slot id; recovering that at unregister-time is not needed
+    /// because WAMR looks up by (module_name, symbols_ptr) alone.
+    module_name: std::ffi::CString,
+    /// Per-symbol name storage (`imp.key.name` for each `CoreFunc`
+    /// import in this batch).  `NativeSymbol.symbol` pointers point
+    /// into these; must not move or drop before unregister.
+    #[allow(dead_code)]
+    symbol_names: Vec<std::ffi::CString>,
+    /// Per-symbol signature strings.  `NativeSymbol.signature`
+    /// pointers point into these; same lifetime story.
+    #[allow(dead_code)]
+    signatures: Vec<std::ffi::CString>,
+    /// The `NativeSymbol` array WAMR was handed at register time.
+    /// Boxed so its heap slot is stable across engine moves; the raw
+    /// pointer + length below capture what WAMR still holds.
+    symbols: Box<[wamr_sys::NativeSymbol]>,
 }
 
 impl Default for WamrEngine {
@@ -363,6 +405,8 @@ impl WamrEngine {
             dispatcher_pool: DispatcherPool::new(),
             dispatcher_registry: new_dispatcher_registry(),
             callback_table: CallbackTable::new(),
+            #[cfg(feature = "wamr")]
+            registered_natives: RefCell::new(Vec::new()),
         };
         engine.init_callback_pool();
         engine
@@ -740,22 +784,37 @@ impl HostEngine for WamrEngine {
         // the callback-table slot as `NativeSymbol.attachment`; the
         // shared trampoline recovers it at guest-call time.
         //
-        // Registration is process-global and permanent — WAMR does not
-        // provide a matching `unregister_natives` API in the pinned
-        // v1.0.0 SDK.  Symbols / signature strings / NativeSymbol
-        // arrays are `Box::leak`ed so they satisfy WAMR's "user must
-        // ensure the array can be used forever" contract.  A late
-        // deregistration API would let us drop the leaks; today we
-        // accept them as a first-cut cost.
+        // Ownership: every C-string (module_name, per-symbol name,
+        // per-symbol signature) and the `NativeSymbol` array itself
+        // must outlive every future guest instantiation that references
+        // the import.  We keep all of it on `self.registered_natives`
+        // (a `RegisteredNativesBatch` per WAMR module_name) so the
+        // engine's [`Drop`] can call `wasm_runtime_unregister_natives`
+        // and reclaim the WAMR-side entries before the storage drops.
+        // Prior iterations leaked all four allocations per import via
+        // `Box::leak`; those leaks scaled with test-suite length and
+        // could not be reclaimed because wamr-sys did not yet expose
+        // the unregister call.  v1.1.0 does — see
+        // `ffi::native::unregister_native_symbol_pool` and the Drop
+        // impl at the bottom of this module.
         //
         // Symbols are grouped by import module_name — WAMR's
         // `wasm_runtime_register_natives` takes a single module_name +
-        // an array of symbols under it, so we build one array per
+        // an array of symbols under it, so we build one batch per
         // distinct module.
         {
             use std::collections::BTreeMap;
-            let mut by_module: BTreeMap<String, Vec<wamr_sys::NativeSymbol>> =
-                BTreeMap::new();
+            // Per-module intermediate storage: symbol_names + signatures
+            // are collected in parallel with the NativeSymbol array so
+            // the raw pointers on each NativeSymbol point into stable
+            // heap storage (CString on the Vec) as soon as we move
+            // everything into the RegisteredNativesBatch.
+            struct ModuleBatch {
+                symbol_names: Vec<std::ffi::CString>,
+                signatures: Vec<std::ffi::CString>,
+                symbols: Vec<wamr_sys::NativeSymbol>,
+            }
+            let mut by_module: BTreeMap<String, ModuleBatch> = BTreeMap::new();
             for imp in imports {
                 let ExternBinding::CoreFunc(fh) = &imp.binding else {
                     continue;
@@ -781,47 +840,75 @@ impl HostEngine for WamrEngine {
                 // derive the WAMR sig string.
                 let ty = self.callback_table.get(slot)?.func_type().clone();
                 let sig = wamr_signature_of(&ty)?;
-                // Leak the strings — WAMR retains the pointers.
                 let symbol_c = std::ffi::CString::new(imp.key.name.as_bytes())
                     .map_err(|e| Error::Invalid(format!("import name: {e}")))?;
-                let symbol_leaked: &'static std::ffi::CStr =
-                    Box::leak(symbol_c.into_boxed_c_str());
-                let sig_leaked: &'static std::ffi::CStr = Box::leak(sig.into_boxed_c_str());
-                let native = wamr_sys::NativeSymbol {
-                    symbol: symbol_leaked.as_ptr(),
+                let entry = by_module
+                    .entry(imp.key.module.clone())
+                    .or_insert_with(|| ModuleBatch {
+                        symbol_names: Vec::new(),
+                        signatures: Vec::new(),
+                        symbols: Vec::new(),
+                    });
+                // SAFETY note: pushing to Vec<CString> is safe (CString
+                // owns heap storage; moving the CString element doesn't
+                // move the storage), so the `.as_ptr()` captured after
+                // push stays valid across further Vec growth as long as
+                // the parent Vec isn't dropped.  We reserve capacity
+                // ahead of the pushes so as_ptr() is stable — actually
+                // CString.as_ptr() is stable regardless of the parent
+                // Vec's reallocation because CString owns its own heap.
+                entry.symbol_names.push(symbol_c);
+                entry.signatures.push(sig);
+                let symbol_ptr = entry.symbol_names.last().unwrap().as_ptr();
+                let sig_ptr = entry.signatures.last().unwrap().as_ptr();
+                entry.symbols.push(wamr_sys::NativeSymbol {
+                    symbol: symbol_ptr,
                     func_ptr: wamr_dispatch_trampoline as *mut core::ffi::c_void,
-                    signature: sig_leaked.as_ptr(),
+                    signature: sig_ptr,
                     #[allow(clippy::cast_possible_truncation)]
                     attachment: slot as *mut core::ffi::c_void,
-                };
-                by_module.entry(imp.key.module.clone()).or_default().push(native);
+                });
             }
-            for (module_name, mut syms) in by_module {
+            for (module_name, batch) in by_module {
                 let module_c = std::ffi::CString::new(module_name.as_bytes())
                     .map_err(|e| Error::Invalid(format!("import module: {e}")))?;
-                let module_leaked: &'static std::ffi::CStr =
-                    Box::leak(module_c.into_boxed_c_str());
-                // Leak the syms Vec so its pointer stays valid — WAMR
-                // reads NativeSymbol structs out of the array on
-                // every subsequent instantiate.
-                let n = syms.len() as u32;
-                let syms_leaked: &'static mut [wamr_sys::NativeSymbol] =
-                    Box::leak(syms.into_boxed_slice());
-                // SAFETY: pointers + arrays are leaked to 'static.
-                // Use `_raw` variant — the trampoline expects the
+                let mut symbols_boxed = batch.symbols.into_boxed_slice();
+                let n = symbols_boxed.len() as u32;
+                let module_name_ptr = module_c.as_ptr();
+                let symbols_ptr = symbols_boxed.as_mut_ptr();
+                // Move the batch into engine-owned storage FIRST so the
+                // C-strings + Box<[NativeSymbol]> outlive the registration.
+                self.registered_natives
+                    .borrow_mut()
+                    .push(RegisteredNativesBatch {
+                        module_name: module_c,
+                        symbol_names: batch.symbol_names,
+                        signatures: batch.signatures,
+                        symbols: symbols_boxed,
+                    });
+                // SAFETY: `module_name_ptr` + `symbols_ptr` point into
+                // the CString / Box<[NativeSymbol]> we just moved into
+                // `registered_natives`; both allocations own stable heap
+                // storage that outlives every future guest call.  Use
+                // `_raw` variant — the trampoline expects the
                 // `void(exec_env, uint64* args)` ABI, not the C-ABI
                 // per-arg calling convention the non-raw variant uses.
                 let ok = unsafe {
                     wamr_sys::wasm_runtime_register_natives_raw(
-                        module_leaked.as_ptr(),
-                        syms_leaked.as_mut_ptr(),
+                        module_name_ptr,
+                        symbols_ptr,
                         n,
                     )
                 };
                 if !ok {
                     return Err(uninstantiable_err(format!(
                         "wasm_runtime_register_natives failed for module '{}' ({} symbols)",
-                        module_leaked.to_string_lossy(),
+                        // Re-borrow to read the module_name for the diagnostic.
+                        self.registered_natives
+                            .borrow()
+                            .last()
+                            .map(|b| b.module_name.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
                         n,
                     )));
                 }
@@ -1792,6 +1879,47 @@ impl HostEngine for WamrEngine {
         Err(unsupported(
             "hosts/wamr-cm built without --features wamr; global_set requires the WAMR SDK.",
         ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drop — unregister every native-symbol batch this engine handed to
+// WAMR so the process-global native-symbol table can reclaim the
+// entries.  Without this, engines created / dropped repeatedly (as
+// happens in the test suite) accumulate stale (module_name, symbols_ptr)
+// registrations, each of which pins a `RegisteredNativesBatch` worth of
+// heap and blocks future engines from registering under overlapping
+// symbols.  See `RegisteredNativesBatch` above for the ownership story.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "wamr")]
+impl Drop for WamrEngine {
+    fn drop(&mut self) {
+        // Take the whole vector out so we own each batch mutably for the
+        // unregister call (WAMR's API wants a mutable NativeSymbol ptr
+        // even though it doesn't write through it).
+        let batches = self.registered_natives.get_mut();
+        for batch in batches.drain(..) {
+            // SAFETY: `module_name` and `symbols` are still alive
+            // through the batch value we hold; both pointers are the
+            // exact ones handed to `wasm_runtime_register_natives_raw`
+            // in `instantiate` (WAMR looks up by pointer equality).
+            // A false return means WAMR already dropped the entry
+            // (e.g. runtime shut down out-of-order); we can't do
+            // anything about it — best-effort cleanup is the point.
+            let module_name_ptr = batch.module_name.as_ptr();
+            // Reconstruct a mutable slice view without moving the Box.
+            let mut symbols = batch.symbols;
+            let _ = unsafe {
+                wamr_sys::wasm_runtime_unregister_natives(
+                    module_name_ptr,
+                    symbols.as_mut_ptr(),
+                )
+            };
+            // `symbols`, `batch.symbol_names`, `batch.signatures`, and
+            // `batch.module_name` drop here — after WAMR has released
+            // its references.
+        }
     }
 }
 

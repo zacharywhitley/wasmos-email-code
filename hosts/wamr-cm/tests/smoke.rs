@@ -404,6 +404,100 @@ fn wamr_func_type_of_returns_real_signature() {
     assert_eq!(ty.results, vec![ValType::F64]);
 }
 
+/// Native-symbol unregistration on `WamrEngine::drop`.
+///
+/// Two engines register the SAME `(module_name, symbol_name)` pair
+/// (`env.add`) with different callback closures.  Historically WAMR's
+/// registry accepts only one registration per (module_name, symbol_name)
+/// tuple; the second `wasm_runtime_register_natives_raw` call for a
+/// name that's already present is a no-op.  If Drop's
+/// `wasm_runtime_unregister_natives` fires correctly on the first
+/// engine, the second engine's callback takes precedence and the
+/// guest sees its return value.  If Drop is broken the second engine
+/// still binds to the first engine's callback pool — but by then the
+/// first engine has been dropped and its callback storage freed, so
+/// invoking through the second engine would fault.
+///
+/// Success is: the second engine's `env.add(5, 7)` returns 12 via the
+/// SECOND engine's callback (which returns `a + b`), not the first
+/// engine's (which would return `a * b`).
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_drop_unregisters_native_symbols() {
+    use std::sync::Arc;
+    use wasmcm_host_api::engine::HostFuncCallback;
+    use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value};
+
+    let wat = br#"
+        (module
+          (import "env" "add" (func $add (param i32 i32) (result i32)))
+          (func (export "driver") (result i32)
+            i32.const 5
+            i32.const 7
+            call $add))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    let ty = || FuncType {
+        params: vec![ValType::I32, ValType::I32],
+        results: vec![ValType::I32],
+    };
+
+    // Engine #1: multiply (would return 35).  Drop unregisters natives.
+    {
+        let e1 = WamrEngine::new();
+        let cb_mul: HostFuncCallback = Arc::new(|args: &[Value]| -> Result<Vec<Value>, Error> {
+            let (Value::I32(a), Value::I32(b)) = (args[0].clone(), args[1].clone()) else {
+                unreachable!();
+            };
+            Ok(vec![Value::I32(a * b)])
+        });
+        let h1 = e1.create_host_func(ty(), cb_mul).unwrap();
+        let m1 = e1.compile(&bytes).unwrap();
+        let imports = [ExternImport {
+            key: ImportKey {
+                module: "env".to_string(),
+                name: "add".to_string(),
+            },
+            binding: ExternBinding::CoreFunc(h1),
+        }];
+        let _ = e1.instantiate(m1, &imports).unwrap();
+        // e1 drops here — Drop calls wasm_runtime_unregister_natives.
+    }
+
+    // Engine #2: sum (returns 12).  If unregister worked, this
+    // registration binds fresh; the guest sees the sum callback.
+    let e2 = WamrEngine::new();
+    let cb_sum: HostFuncCallback = Arc::new(|args: &[Value]| -> Result<Vec<Value>, Error> {
+        let (Value::I32(a), Value::I32(b)) = (args[0].clone(), args[1].clone()) else {
+            unreachable!();
+        };
+        Ok(vec![Value::I32(a + b)])
+    });
+    let h2 = e2.create_host_func(ty(), cb_sum).unwrap();
+    let m2 = e2.compile(&bytes).unwrap();
+    let imports = [ExternImport {
+        key: ImportKey {
+            module: "env".to_string(),
+            name: "add".to_string(),
+        },
+        binding: ExternBinding::CoreFunc(h2),
+    }];
+    let inst = e2.instantiate(m2, &imports).unwrap();
+    let driver = e2
+        .instance_export_func(inst, "driver")
+        .unwrap()
+        .expect("driver export present");
+    let results = e2.call(driver, &[]).expect("driver call succeeds");
+    match results.as_slice() {
+        [Value::I32(12)] => (),
+        other => panic!(
+            "expected engine-#2 sum callback (12); got {other:?} — \
+             suggests engine-#1 registration was not unregistered on drop"
+        ),
+    }
+}
+
 /// MEMORY_SIZE_PAGES unlock: query the current linear-memory size via
 /// the `wasm_runtime_addr_app_to_native` + `wasm_runtime_get_native_addr_range`
 /// pair.  Also verifies the pre-grow snapshot in `memory_grow` returns
