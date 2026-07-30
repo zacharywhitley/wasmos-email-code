@@ -118,7 +118,9 @@ pub mod upstream_status {
         wasm_export.h at any upstream version. wasm_c_api::wasm_table_grow \
         exists but logs \"not supported by host\" and returns false. Upstream \
         contribution required: file bytecodealliance/wasm-micro-runtime asking \
-        for wasm_runtime_grow_table_inst.";
+        for wasm_runtime_grow_table_inst.  See \
+        docs/wamr-table-mutation-upstream-gap.md for the concrete upstream \
+        proposal + downstream-unblocking checklist.";
 
     /// `HostEngine::table_get`.
     pub const TABLE_GET: &str = "WIRED (funcref) (wamr-sys v1.1.0): \
@@ -134,7 +136,9 @@ pub mod upstream_status {
         wasm_export.h at any upstream version. wasm_c_api::wasm_table_set \
         exists but logs \"not supported by host\". The public wasm_table_inst_t \
         struct (elem_kind, cur_size, max_size, void* elems) intentionally hides \
-        elems layout. Upstream contribution required.";
+        elems layout. Upstream contribution required.  See \
+        docs/wamr-table-mutation-upstream-gap.md for the concrete upstream \
+        proposal + downstream-unblocking checklist.";
 
     /// `HostEngine::global_set`.
     pub const GLOBAL_SET: &str = "WIRED (wamr-sys v1.1.0): \
