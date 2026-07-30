@@ -1,0 +1,16 @@
+{
+    "name": "zenoh-wasm-m6-node-session-demo",
+    "version": "0.1.0",
+    "private": true,
+    "description": "Milestone 6 — Node.js host session round-trip demo. Drives the same composed session + ws-browser link component that M5 P5 drove from Firefox headless, but directly from Node (no HTML, no geckodriver). Uses Node 22+ built-in global WebSocket, so the host-impl file is byte-identical (via symlink) to the Phase 5 browser one.",
+    "type": "module",
+    "engines": {
+        "node": ">=22.4.0"
+    },
+    "scripts": {
+        "start": "node driver/main.mjs"
+    },
+    "dependencies": {
+        "@bytecodealliance/preview2-shim": "^0.17.2"
+    }
+}

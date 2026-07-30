@@ -130,6 +130,24 @@ exclude = [
   #   scripts/m5p5-browser-session-e2e.sh
   # See docs/milestone-5-p5-browser-session.md for the landing record.
   "crates/zenoh-wasm-m5p5-browser-session-demo",
+  # M6 — Node.js host session round-trip demo. Same shape as M5 P5
+  # (not a Rust crate, no Cargo.toml): a JS host-impl SYMLINK back into
+  # the M5 P5 crate's host-impl/websocket.js (byte-identical — proves
+  # the same JSPI-aware host-impl works across browser and Node), a
+  # Node ES-module driver replacing the Firefox/geckodriver harness,
+  # and the jco --async-mode jspi transpile output. Listed here for
+  # discoverability only. Contents:
+  #   * host-impl/websocket.js — symlink to
+  #     ../zenoh-wasm-m5p5-browser-session-demo/host-impl/websocket.js.
+  #   * driver/main.mjs — Node driver (no HTML, no geckodriver, no
+  #     Firefox). Uses Node 22+ global WebSocket (undici-backed).
+  #   * package.json — declares type:module and engines.node ≥ 22.4.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m6-node-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m6-node-session-e2e.sh
+  # See docs/milestone-6-node-session.md for the landing record.
+  "crates/zenoh-wasm-m6-node-session-demo",
 ]
 
 [workspace.package]
