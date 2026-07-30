@@ -7175,20 +7175,46 @@ enum ScalarKind {
 /// only bridge refuses the Ref and the canon-lower host-callback wire
 /// fails synthesis with a diagnostic that reads like a shape gap even
 /// though the underlying type is a plain u64.
-fn scalar_kind_of(component: &Component, vt: &ValType) -> Result<ScalarKind, RuntimeError> {
+fn scalar_kind_of(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+) -> Result<ScalarKind, RuntimeError> {
     let prim = match vt {
         ValType::Prim(p) => *p,
-        ValType::Ref(idx) => match resolve_type_def(component, *idx) {
-            Some(TypeDef::Defined(DefValType::Prim(p))) => *p,
-            other => {
-                return Err(RuntimeError::Unsupported(alloc::format!(
-                    "canon-lower trampoline: Ref({idx:?}) does not resolve to a scalar \
-                     Prim (chased to {other:?}); aggregate / handle types would spill \
-                     through the target module's memory — the scalar-only bridge does \
-                     not carry that plumbing"
-                )));
+        ValType::Ref(idx) => {
+            // Interface-local overrides win over the outer type space.
+            // Instance-type-body Refs point at the interface's LOCAL
+            // type space; the outer's `types_by_idx` at the same
+            // numeric index is an unrelated slot, and a multi-shim
+            // WAC composition routinely mints outer scalars (a
+            // resource's `own(u64)` rep, a `type instant = u64` alias
+            // chain) at low indices that collide with an interface-
+            // local aggregate (record / variant / result). Falling
+            // through to the outer's `resolve_type_def` — which does
+            // NOT chase interface-local — silently reclassifies a
+            // memory-mode result as `Scalar(U64)` and the trampoline
+            // builds a core-Wasm signature that drops the CM retptr
+            // the shim was compiled to hand over. Route the
+            // resolution through the same two-tier chaser the
+            // aggregate / memory-mode walkers use so scalar
+            // classification honours the same override.
+            let resolved =
+                marshal::resolve_local_or_outer_public(component, local_types, *idx)
+                    .ok()
+                    .map(|cow| cow.into_owned());
+            match resolved {
+                Some(TypeDef::Defined(DefValType::Prim(p))) => p,
+                other => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "canon-lower trampoline: Ref({idx:?}) does not resolve to a scalar \
+                         Prim (chased to {other:?}); aggregate / handle types would spill \
+                         through the target module's memory — the scalar-only bridge does \
+                         not carry that plumbing"
+                    )));
+                }
             }
-        },
+        }
     };
     match prim {
         PrimValType::Bool => Ok(ScalarKind::Bool),
@@ -7285,7 +7311,7 @@ fn val_shape_of(
     // `error-context` prim (both refused for the same reason as
     // before) or a non-scalar Ref — the latter falls through to the
     // memfree-aggregate check.
-    if let Ok(k) = scalar_kind_of(component, vt) {
+    if let Ok(k) = scalar_kind_of(component, local_types, vt) {
         return Ok(ValShape::Scalar(k));
     }
     if marshal::is_flat_only_type(component, local_types, vt)? {

@@ -1,0 +1,171 @@
+//! Probe test: instantiate the WAC-plug composed
+//! `inflect.adopt.wasm` — cognition's inflect component composed with
+//! the wasi-rs shim stack (io + cli + clocks + random + filesystem) —
+//! through the runtime with HostCallback-backed providers for its
+//! remaining imports.
+//!
+//! Self-skips when the sibling cognition workspace has not built the
+//! composed artifact
+//! (`../cognition/target/wasm32-wasip1/release/inflect.adopt.wasm`
+//! or a `WASMCM_INFLECT_ADOPT` env override).
+//!
+//! # Purpose
+//!
+//! Pin the multi-shim WAC composition trap where
+//! `flatten_vt_local` / `scalar_kind_of` picked the OUTER component's
+//! resource-typed `TypeIdx(k)` in preference to the interface's
+//! *local* `TypeIdx(k)` — the numeric collision between outer
+//! resources at low ordinals and an interface body's inline
+//! list / result / variant slots at those same ordinals produced a
+//! `CoreFunc` handle whose stored `FuncType` mismatched the shim
+//! module's declared import.
+//!
+//! Reproducer traps at instantiate-time with a
+//! `RuntimeError::Unsupported` naming the specific bag-of-exports
+//! entry whose flat sig disagreed with the target module import.
+//! Post-fix the local override wins and the walkers reach the
+//! correct flat form; the test asserts that whatever error surfaces
+//! from `instantiate_with_imports` is NOT that specific mismatch
+//! (i.e. the local-vs-outer routing bug is closed).
+//!
+//! Downstream errors past this specific bug are separate M7 gaps
+//! (retptr-protocol for memory-mode canon-lower results, nested-
+//! component Alias-into-instance-space, cross-scope type ordinal
+//! passing at nested-Instantiate wall) — those keep the probe from
+//! reaching `Ok(_)` on the composed inflect fixture, but they are
+//! outside the scope of this fix.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine;
+use wasmcm_canonical::ComponentValue;
+use wasmcm_parser::parse;
+use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance, Runtime};
+
+const ENV_KEY: &str = "WASMCM_INFLECT_ADOPT";
+const FALLBACK: &str =
+    "/Users/zacharywhitley/git/cognition/target/wasm32-wasip1/release/inflect.adopt.wasm";
+
+fn adopt_blob_path() -> Option<PathBuf> {
+    if let Ok(v) = std::env::var(ENV_KEY) {
+        let p = PathBuf::from(v);
+        return if p.is_file() { Some(p) } else { None };
+    }
+    let p = PathBuf::from(FALLBACK);
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+fn ok_empty_dispatch() -> HostCallbackDispatch {
+    Arc::new(|_idx: u32, _args: &[ComponentValue]| Ok(vec![]))
+}
+
+#[test]
+fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
+    let Some(path) = adopt_blob_path() else {
+        eprintln!(
+            "SKIP: inflect.adopt.wasm fixture not present at {FALLBACK} \
+             (set {ENV_KEY} to override)"
+        );
+        return;
+    };
+    let bytes = std::fs::read(&path).expect("read inflect.adopt.wasm");
+    let component = parse(&bytes).expect("parse inflect.adopt.wasm");
+    let engine = WasmtimeCoreEngine::new().expect("engine");
+    let mut rt = Runtime::new(engine);
+
+    // Stub providers — the probe never invokes them; every interface
+    // returns an empty result vector. The dispatchers exist so
+    // instantiate-time validation has something to bind against.
+    let mut imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    imports.insert(
+        "wasip2:host/primitives@0.1.0".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(1),
+            num_funcs: 19,
+            dispatch: ok_empty_dispatch(),
+            memory: None,
+        },
+    );
+    imports.insert(
+        "host:onnx-runtime/runtime@0.1.0".into(),
+        ImportedInstance::HostCallback {
+            provider_id: HostProviderId(2),
+            num_funcs: 3,
+            dispatch: ok_empty_dispatch(),
+            memory: None,
+        },
+    );
+    for (name, provider_id) in [
+        ("wasi:cli/terminal-input@0.2.3", 3),
+        ("wasi:cli/terminal-output@0.2.3", 4),
+    ] {
+        imports.insert(
+            name.into(),
+            ImportedInstance::HostCallback {
+                provider_id: HostProviderId(provider_id),
+                num_funcs: 0,
+                dispatch: ok_empty_dispatch(),
+                memory: None,
+            },
+        );
+    }
+    for (name, provider_id) in [
+        ("wasi:cli/terminal-stdin@0.2.3", 5),
+        ("wasi:cli/terminal-stdout@0.2.3", 6),
+        ("wasi:cli/terminal-stderr@0.2.3", 7),
+    ] {
+        imports.insert(
+            name.into(),
+            ImportedInstance::HostCallback {
+                provider_id: HostProviderId(provider_id),
+                num_funcs: 1,
+                dispatch: ok_empty_dispatch(),
+                memory: None,
+            },
+        );
+    }
+
+    let result = rt.instantiate_with_imports(Arc::new(component), imports);
+    match result {
+        Ok(_) => {
+            // Instantiation reached the end. Nothing to assert
+            // beyond the survival — the point is that the specific
+            // local-vs-outer flat-classification collision no longer
+            // trips.
+        }
+        Err(e) => {
+            let msg = alloc_string(&e);
+            // The pre-fix trap for the local-vs-outer collision has
+            // the shape: bag entry '<N>' (a canon-lower into an
+            // instance-typed interface import) stores a `[I32, I32]`
+            // FuncType where the module declared `[I32, I32, I32]`,
+            // because `flatten_vt_local` / `scalar_kind_of` walked
+            // through the OUTER component's Resource TypeIdx at the
+            // same ordinal instead of the interface body's local
+            // list<u8> / result<u32, host-error> / … slot.
+            //
+            // Post-fix the walkers honour the local override, so
+            // whatever surfaces here MUST NOT be that specific
+            // collision. Downstream errors (memory-mode retptr,
+            // nested-Alias instance-space, cross-scope type ordinal
+            // pass-through) are separate M7 gaps and are permitted.
+            assert!(
+                !msg.contains("declared FuncType FuncType { params: [I32, I32, I32], results: [] } but the bag-of-exports source picked a CoreFunc handle whose stored FuncType is FuncType { params: [I32, I32], results: [] }"),
+                "the local-vs-outer flat-classification collision returned — \
+                 canon-lower into an instance-typed interface import is still \
+                 walking the OUTER component's resource slot instead of the \
+                 interface body's local type override:\n{msg}"
+            );
+        }
+    }
+}
+
+fn alloc_string<T: core::fmt::Debug>(t: &T) -> String {
+    format!("{t:?}")
+}

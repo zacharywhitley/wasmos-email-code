@@ -2560,7 +2560,25 @@ pub(crate) fn flatten_vt_local(
             // i32 handle, same as own/borrow. Route through
             // `resolve_resource_slot` first so aliased/imported
             // projections resolve too (see flatten_vt for the analog).
-            if crate::resolve_resource_slot(component, *idx).is_some() {
+            //
+            // Interface-local override wins over the outer resource
+            // check. Instance-type-body Refs point at the interface's
+            // *local* type space; the outer's `types_by_idx` at the
+            // same numeric index is an unrelated slot, and a multi-
+            // shim WAC composition routinely mints outer resources at
+            // low indices that overlap the shim interface's inline
+            // list / result / func-type slots. When `local_types[idx]`
+            // has a materialised body we treat that as authoritative
+            // and defer the resource-slot fallback to the resolver
+            // branch below; the `TypeDef::Resource` arm still catches
+            // a genuinely resource-typed local override with the same
+            // `[i32]` handle flat.
+            let local_hit = local_types
+                .and_then(|lts| lts.get(idx.0 as usize))
+                .and_then(Option::as_ref);
+            if local_hit.is_none()
+                && crate::resolve_resource_slot(component, *idx).is_some()
+            {
                 return Ok(vec![CoreFlatType::I32]);
             }
             let resolved = resolve_local_or_outer(component, local_types, *idx)?;
