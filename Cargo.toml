@@ -43,6 +43,13 @@ exclude = [
   "crates/zenoh-native-link-adapter",
   "crates/zenoh-wasm-link-external",
   "crates/zenoh-wasm-m4a-demo",
+  # M4b — wasip2 demo binary, standalone workspace for the same
+  # rust-lang/cargo#14645 reason (upstream `zenoh` / `zenoh-link-external`
+  # path deps with `.workspace = true` fields; see the crate's Cargo.toml
+  # header). Check it standalone via:
+  #   cargo check --manifest-path crates/zenoh-wasm-m4b-demo/Cargo.toml \
+  #       --target wasm32-wasip2 --no-default-features --features link-memory
+  "crates/zenoh-wasm-m4b-demo",
 ]
 
 [workspace.package]

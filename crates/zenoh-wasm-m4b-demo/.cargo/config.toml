@@ -1,0 +1,23 @@
+# Crate-local cargo config. Wires `cargo run --target wasm32-wasip2` (and
+# any invocation that would otherwise `wasmtime`-launch the produced
+# component) up to wasmtime with the WASI capability grants the demo needs.
+# See docs/milestone-4b-wasip2-tcp-interop.md for the full run instructions.
+#
+#   -S inherit-network — grants the guest access to the host network
+#     namespace. Required for wasi:sockets to see the loopback address the
+#     native `zenohd` listens on.
+#   -S tcp             — enables wasi:sockets/tcp specifically (default off
+#                        in strict wasmtime runs).
+#
+# UDP is not requested — the demo only speaks TCP. DNS resolution is not
+# needed either because the endpoint is a numeric loopback address; if a
+# consumer wants hostname-based addresses they should also grant
+# `-S allow-ip-name-lookup`. This mirrors M2d's crate-local runner
+# (`crates/zenoh-wasm-link-wasi-tcp/.cargo/config.toml`) exactly.
+#
+# This config is opt-in: it only takes effect for `wasm32-wasip2`, which is
+# not a default cargo target. Native `cargo run` inside this crate is a
+# no-op (an empty main under the non-wasip2 stub — see `src/main.rs`).
+
+[target.wasm32-wasip2]
+runner = ["wasmtime", "run", "-S", "inherit-network", "-S", "tcp", "--"]

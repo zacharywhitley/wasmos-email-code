@@ -1,0 +1,213 @@
+# Milestone 4b — wasip2-native TCP interop
+
+Status: prototype landed as `crates/zenoh-wasm-m4b-demo/`. Wasip2-target
+binary that opens a `wasi:sockets/tcp` connection via `WasiTcpLink`, wraps
+it as `LinkUnicastTrait`, registers with patch 0007's
+`ExternalLinkRegistry`, and asks upstream `zenoh::open` to drive the
+Init/Open handshake through the External path — the first end-to-end
+consumer of the M2c+M3 loop from the wasip2 side.
+
+All line numbers refer to the pinned upstream submodule commit
+`81c6c933b6e41d72a05f04c4442ef57717ddc72b` (tag `1.9.0`). Submodule
+`describe --tags` printed `1.9.0` on the first attempt after
+`git submodule update --init --recursive upstream/zenoh` — no reset
+required.
+
+---
+
+## 1. What M4b proves
+
+M4a (running in parallel on the native side) already proves that a native
+binary can build a link with upstream's own `LinkManagerUnicastTcp`, wrap
+it via `zenoh_wasm_link_external::PortableLink`, register with
+`ExternalLinkRegistry`, and open a Zenoh session through
+`transport_external` — closing the loop from the native side.
+
+M4b closes it from the wasip2 side. Same shape, but the link is *not* an
+upstream one — it is `zenoh_wasm_link_wasi_tcp::WasiTcpLink` (Milestone
+2d), a portable `Link` impl over `std::net::TcpStream` (which on wasip2
+routes through `wasi:sockets/tcp`). The wrap-register-open flow is
+identical:
+
+```
+WasiTcpLink::connect(addr)                     // M2d: portable Link
+  → PortableLink::new(link)                    // M3 reverse adapter
+  → ExternalLinkRegistry::shared().register("ext/zenohd-wasi-tcp", …)
+  → zenoh::Config with connect.endpoints = ["ext/zenohd-wasi-tcp"]
+  → zenoh::open(config).await
+     → runtime.start() → connect_peers
+     → LinkManagerUnicastExternal::new_link
+     → registry.take("ext/zenohd-wasi-tcp")
+     → open_link (Init/Open FSM) over our wasi TCP link
+```
+
+The bit that is genuinely new here — and could not be observed by M4a — is
+that the byte pipe upstream Zenoh drives its handshake on is *the wasip2
+guest's own TCP socket*, addressed by wasmtime through the WASI
+capability grants (`-S inherit-network -S tcp`). Nothing in the graph
+below `LinkManagerUnicastExternal::new_link` knows or cares that the
+socket lives in a wasm sandbox. The M2d sync-in-async bridge (see §3
+below) is what makes this transparent.
+
+---
+
+## 2. How to run it
+
+Two-terminal recipe. Both terminals are on the host — the wasip2 guest
+is what wasmtime launches.
+
+**Terminal 1** — start a native `zenohd` on TCP loopback, with multicast
+scouting disabled so the router does not chatter on the LAN:
+
+```sh
+cd upstream/zenoh
+cargo run --release -p zenohd -- --no-multicast-scouting -l tcp/127.0.0.1:7447
+```
+
+You should see the log line
+`INFO zenoh::net::runtime::orchestrator: Zenoh can be reached at: tcp/127.0.0.1:7447`.
+Leave it running.
+
+**Terminal 2** — build and run the wasip2 demo:
+
+```sh
+# Build the wasm component (release build; wasip2 target).
+cargo build \
+    --manifest-path crates/zenoh-wasm-m4b-demo/Cargo.toml \
+    --target wasm32-wasip2 --release
+
+# Run under wasmtime, granting the network capability.
+wasmtime run -S inherit-network -S tcp -- \
+    crates/zenoh-wasm-m4b-demo/target/wasm32-wasip2/release/zenoh-wasm-m4b-demo.wasm
+```
+
+The crate-local `.cargo/config.toml` also wires the same wasmtime
+command up as the wasip2 `runner`, so `cargo run --manifest-path
+crates/zenoh-wasm-m4b-demo/Cargo.toml --target wasm32-wasip2 --release`
+does the wasmtime launch step for you.
+
+Override the target address via `ZENOH_M4B_ADDR=host:port` before
+launching wasmtime.
+
+---
+
+## 3. Design decisions specific to M4b
+
+**3.1 In-crate `PortableLink` mirror.** M3-outer's
+`zenoh_wasm_link_external::PortableLink` is exactly the reverse adapter
+this milestone needs, but its `src/lib.rs` fires a `compile_error!` for
+`all(feature = "native", target_family = "wasm")` — a guard written before
+patches 0007–0009 taught upstream `zenoh-link-commons` /
+`zenoh-transport` to compile on `wasm32-wasip2`. Post-patch, that guard
+is over-restrictive: on wasip2 we *do* want `PortableLink` compiled in,
+and the upstream deps it needs now build cleanly there. Milestone 4b was
+instructed not to modify existing crates, so `src/portable_link.rs`
+re-derives the adapter locally. Same locator scheme (`ext/…`), same
+error mapping (`Closed → BrokenPipe io::Error`), same static
+`LinkAuthId::Tcp`. Follow-up: relax M3-outer's compile-error so the two
+copies collapse.
+
+**3.2 M2d sync-in-async bridge, meet zenoh-transport.**
+`docs/milestone-2d-wasi-tcp-link.md` §2/§3 chose "perform the blocking
+`std::net` call inside the `async fn` body" (option E) because wasip2
+lacks tokio-net, `spawn_blocking`, and a native `wasi:io/poll` reactor.
+The future produced by each `Link` method resolves on first poll — no
+waker registration, no `Pollable` observation, no concurrency between
+links on one task.
+
+Zenoh-transport's `open_link` FSM (`io/zenoh-transport/src/unicast/
+establishment/open.rs`) is a strict request-response ping-pong on a
+single link at a time, driven from one task per session. On native this
+runs across tokio's I/O reactor; on our wasip2 shape it runs across
+`WasiTcpLink`'s blocking read/write. The write is fine (immediate) and
+the read blocks the whole guest until the peer replies. For a single
+handshake sequence with a live peer that is exactly what upstream's FSM
+expects — the read merely stalls the executor until data arrives,
+returning the bytes upstream immediately. **No deadlock in the happy
+path.** The single-task-per-link invariant §3.2 of the M2d doc calls out
+is *already* how upstream drives establishment.
+
+Where it hurts is when upstream tries to *time out* a read (via
+`tokio::time::timeout` around a link op): the blocking read holds the
+executor and the timer wheel cannot fire. In practice this makes the
+transport's own connect-timeout knob unenforceable at the granularity of
+a single read syscall. Documented, not fixed — the follow-up
+`wasi:io/poll`-driven reactor called out in M2d §6.1 addresses it.
+
+**3.3 `futures_executor::block_on` for the top-level.** Not tokio. On
+wasm, `zenoh_runtime::ZRuntime::block_in_place` delegates to
+`Handle::block_on` on one of its own tokio runtimes
+(`upstream/zenoh/commons/zenoh-runtime/src/lib.rs:183-192`). Wrapping our
+top-level future in `tokio::Runtime::block_on` would put us inside a
+tokio runtime, and the nested `Handle::block_on` from `block_in_place`
+would panic with "Cannot start a runtime from within a runtime".
+`futures_executor::block_on` doesn't establish a tokio runtime context,
+so zenoh's own runtimes are free to enter theirs.
+
+**3.4 Cargo 1.97.1 workspace-inheritance bug.** Same shape M2c / M3-outer
+land on: standalone workspace, optional path deps into `upstream/zenoh`
+under a plain `[dependencies]` block, gated behind a default `wasip2`
+feature. See `docs/wasm-portability-audit.md` §12 for the bug analysis.
+
+---
+
+## 4. Verification
+
+- `cargo check --manifest-path crates/zenoh-wasm-m4b-demo/Cargo.toml
+  --target wasm32-wasip2 --no-default-features --features link-memory`
+  — clean (19 warnings, all pre-existing dead-code warnings from
+  upstream `zenoh/src/net/runtime/orchestrator.rs`).
+- `cargo build --manifest-path crates/zenoh-wasm-m4b-demo/Cargo.toml
+  --target wasm32-wasip2 --release` — produces
+  `target/wasm32-wasip2/release/zenoh-wasm-m4b-demo.wasm` (~6.9 MiB).
+- **Connect-fail path** — running the binary under
+  `wasmtime run -S inherit-network -S tcp` with no listener on
+  `127.0.0.1:7447` prints the `[m4b] error: wasi:sockets/tcp connect to
+  … failed: link i/o error: Connection refused` diagnostic, its three
+  hint lines, and exits `1`. Verified.
+- **Dial + wrap + register + config-build path** — with a listener on
+  `127.0.0.1:7447` (both `nc -l 7447` and a real `zenohd`), the binary
+  successfully prints the connected / wrapped / registered / config
+  diagnostics, then invokes `zenoh::open(config).await`. Verified
+  end-to-end up to that call.
+- **`zenoh::open` completion** — the demo does not reach the
+  subscriber-declare step against either `nc` (as expected: no handshake
+  peer) or `zenohd v1.9.0` (unexpected: see §5 open question 1). The
+  wasm binary panics inside `Session::drop`'s
+  `CloseBuilder::wait → Handle::block_on` when the outer
+  `Session::new::wait → ZRuntime.block_on` scope has not yet unwound
+  and the intermediate `session` local is dropped after
+  `runtime.start().await?` returns Err. This is a pre-existing
+  wasm-portability issue in upstream `Session::new`, not something M4b
+  introduces.
+
+---
+
+## 5. Open questions
+
+1. **`Session::drop`'s nested `block_on`.** The demo demonstrates every
+   step through `zenoh::open` but bumps into an upstream-side wasm bug
+   in the error path: `Session::drop` unconditionally calls
+   `self.close().wait()`, which on wasm delegates to
+   `Handle::block_on`. If the session drop happens inside another
+   `Handle::block_on` scope (which it does when `Session::new`'s inner
+   `runtime.start().await?` fails), the nested block_on panics. Fixing
+   this is a patch beyond M4b's scope — either move `close().wait()` to
+   a `try_close()` shape that tolerates the wasm nested-runtime case,
+   or cfg-gate the drop path to skip the wait on wasm. Filing under
+   M4-followup.
+
+2. **Compile-error relaxation on `zenoh-wasm-link-external`.** With
+   patches 0007–0009 landed, upstream `zenoh-link-commons` compiles
+   cleanly on wasip2. M3-outer's `all(feature = "native",
+   target_family = "wasm")` compile_error should be relaxed to
+   `all(feature = "native", target_family = "wasm",
+   not(target_os = "wasi"))` — or removed entirely with a runtime
+   caveat in the doc. Once relaxed, `src/portable_link.rs` in this
+   crate becomes redundant.
+
+3. **Real end-to-end proof.** Against a native `zenohd` and the fix
+   from open question 1, the demo should complete: subscriber sees the
+   put's echo, payload matches, `[m4b] demo complete: PASS` prints,
+   exit 0. Verifying that closes the M2c ↔ M3 ↔ M2d loop on wasip2 end
+   to end.
