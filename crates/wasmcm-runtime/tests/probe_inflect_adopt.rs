@@ -202,6 +202,34 @@ fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
                  `try_bind_instance_export` needs the path-aware resolver to bind aliased \
                  instance-typed exports:\n{msg}"
             );
+            // Wall 4: `synthesize_canon_lower_func`'s Instance-backed
+            // arm used to fail immediately when the caller-supplied
+            // shim instance did not bind `projected_name` as a
+            // top-level [`ExportBindingKind::ImportedFunc`]. The
+            // wac-composed multi-shim shape (a wasi-rs big shim
+            // hosting per-interface sub-shims) leaves the projected
+            // func one instance-typed re-export hop deeper — the
+            // outer alias-projection was returning the higher-level
+            // shim (with the interface names still as top-level
+            // Instance re-exports) instead of the deepest sub-shim.
+            // Post-fix `resolve_component_arg_source` applies the
+            // recorded projection chain when handing out
+            // `RefImportSource::Instance` sources, and the Instance
+            // arm gained a fallback walk through the shim's own
+            // instance-typed re-exports — so the wac shim's
+            // `get-stderr` resolves through Wall 11 without
+            // surfacing this refusal.
+            assert!(
+                !msg.contains(
+                    "is not bound as an ImportedFunc — the shim's re-export shape does \
+                     not match Wall 11's supported arm"
+                ),
+                "wall 4 regression — `synthesize_canon_lower_func`'s Instance-backed \
+                 arm is still refusing the wac-composed shim's projected func; the \
+                 alias-projection needs to apply the recorded projection chain (or the \
+                 Instance arm needs to walk the shim's own instance-typed re-exports) \
+                 so the deepest sub-shim's ImportedFunc binding is reachable:\n{msg}"
+            );
         }
     }
 }

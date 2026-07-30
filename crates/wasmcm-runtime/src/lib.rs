@@ -12894,7 +12894,24 @@ fn resolve_component_arg_source<'a>(
                                 nested_idx = inst_bind.nested_idx,
                             ))
                         })?;
-                    Ok(RefImportSource::Instance(projected))
+                    // Wall 4 (M7 alias follow-through, layered shim
+                    // composition): `inst_bind.projection` records the
+                    // chain of interface-export names the alias must
+                    // walk *inside* the resolved nested instance to
+                    // reach the ultimate sub-instance. The classic
+                    // Wall-3 shape has an empty projection so the
+                    // arg is simply the nested instance itself; the
+                    // wac-composed multi-shim shape (a wasi-rs big shim
+                    // hosting per-interface sub-shims via
+                    // `instantiate ...` + `export ... (instance ...)`)
+                    // produces a non-empty projection that must be
+                    // applied before handing the source out — otherwise
+                    // downstream lookups (e.g. Wall 11's Instance-arm
+                    // in `synthesize_canon_lower_func`) see the wrong
+                    // shim level and fail to find the projected func.
+                    let deep_projected =
+                        project_through_instance_chain(projected, &inst_bind.projection)?;
+                    Ok(RefImportSource::Instance(deep_projected))
                 }
                 other => Err(RuntimeError::Unsupported(alloc::format!(
                     "component-instantiate arg targets instance-space ordinal \
@@ -13202,6 +13219,55 @@ fn resolve_instance_ordinal_to_nested_idx(
         )));
     }
     Ok(path.nested_idx)
+}
+
+/// Wall 4 (layered wac shim projection): given a starting
+/// [`RuntimeInstance`] and a chain of interface-export names, walk
+/// through the instance's own instance-typed re-exports so the
+/// caller receives the ultimate sub-instance the projection chain
+/// names.
+///
+/// At each step the current instance's `exports[step]` must be
+/// [`ExportBindingKind::Instance`]; the walk descends into
+/// `nested_instances[inst_bind.nested_idx]` and then recursively
+/// applies that binding's own `projection` chain before moving to
+/// the next step from the caller's chain. This composes the classic
+/// Wall-3 pattern (a sibling's own aliased instance-typed export)
+/// with the multi-shim wac composition (a big shim aliasing per-
+/// interface sub-shims via `alias export instance` chains).
+///
+/// An empty starting projection returns `start` unchanged — the
+/// classic non-aliased-through-a-sibling shape needs no walk.
+fn project_through_instance_chain<'a>(
+    start: &'a RuntimeInstance,
+    projection: &[String],
+) -> Result<&'a RuntimeInstance, RuntimeError> {
+    let mut current = start;
+    for step in projection {
+        let binding = current.exports.get(step).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "instance projection step '{step}' is not present on the source \
+                 instance's export map — the projection chain recorded at bind time \
+                 no longer matches the source's actual exports"
+            ))
+        })?;
+        let ExportBindingKind::Instance(inst_bind) = &binding.kind else {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "instance projection step '{step}' resolves to an export whose \
+                 binding kind is not Instance — only instance-typed re-exports can \
+                 carry a projection chain"
+            )));
+        };
+        let next = current.nested_instances.get(inst_bind.nested_idx).ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "instance projection step '{step}' targets nested-instance ordinal \
+                 #{nested_idx} which is outside the source's nested_instances",
+                nested_idx = inst_bind.nested_idx,
+            ))
+        })?;
+        current = project_through_instance_chain(next, &inst_bind.projection)?;
+    }
+    Ok(current)
 }
 
 fn feature_label(f: wasmcm_ir::Feature) -> &'static str {
