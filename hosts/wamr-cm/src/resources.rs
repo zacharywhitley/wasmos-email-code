@@ -92,6 +92,15 @@ pub(crate) fn ensure_thread_env() {
 #[cfg(feature = "wamr")]
 pub struct WamrModule {
     pub(crate) inner: wamr_rust_sdk::module::Module,
+    /// Original wasm bytes retained so that `instantiate` can
+    /// re-load the module AFTER `wasm_runtime_register_natives`
+    /// has recorded the callback imports. WAMR resolves imports
+    /// against the registered-natives table at LOAD time (not
+    /// instantiate); the initial load in `compile` sees an empty
+    /// native table for callback-import names, so we re-load
+    /// after registration to give the loader a fresh chance to
+    /// resolve them.
+    pub(crate) bytes: Vec<u8>,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes Module access under thread-mgr.

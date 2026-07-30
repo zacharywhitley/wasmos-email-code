@@ -290,3 +290,83 @@ fn wamr_compile_instantiate_call_answer() {
         other => panic!("unexpected return: {other:?}"),
     }
 }
+
+/// Blocker-2 end-to-end smoke: guest wasm imports a host-provided
+/// `env.add(i32, i32) -> i32`, calls it with `(5, 7)`, returns the
+/// result to the host through the ADR-014 `HostEngine::call` path.
+///
+/// Exercises the full guest → host callback dispatch chain:
+/// 1. `create_host_func` reserves a `CallbackTable` slot + stores
+///    the closure.
+/// 2. `instantiate` registers the closure as a WAMR native symbol
+///    under `env.add` with the shared `wamr_dispatch_trampoline`
+///    and `attachment=slot`.
+/// 3. `wasm_runtime_call_wasm` publishes the engine pointer to
+///    `ENGINE_TLS`.
+/// 4. Guest wasm's `call $add` reaches the native import →
+///    trampoline reads slot from attachment + engine from TLS →
+///    dispatches the closure with decoded args → writes return
+///    value back to `args[0]`.
+///
+/// Requires `--features wamr`.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_guest_calls_host_add_via_native_symbol() {
+    use std::sync::Arc;
+    use wasmcm_host_api::engine::HostFuncCallback;
+    use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value};
+
+    let engine = WamrEngine::new();
+
+    // Guest module: imports env.add(i32,i32)->i32, exports
+    // driver()->i32 that calls add(5,7) and returns the result.
+    let wat = br#"
+        (module
+          (import "env" "add" (func $add (param i32 i32) (result i32)))
+          (func (export "driver") (result i32)
+            i32.const 5
+            i32.const 7
+            call $add))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    // Register the host closure BEFORE instantiate — the instantiate
+    // path registers the natives with WAMR.
+    let ty = FuncType {
+        params: vec![ValType::I32, ValType::I32],
+        results: vec![ValType::I32],
+    };
+    let cb: HostFuncCallback = Arc::new(|args: &[Value]| -> Result<Vec<Value>, Error> {
+        assert_eq!(args.len(), 2, "add: expected 2 args, got {}", args.len());
+        let a = match args[0] {
+            Value::I32(x) => x,
+            _ => panic!("arg 0 not i32"),
+        };
+        let b = match args[1] {
+            Value::I32(x) => x,
+            _ => panic!("arg 1 not i32"),
+        };
+        Ok(vec![Value::I32(a + b)])
+    });
+    let cb_handle = engine.create_host_func(ty, cb).expect("create_host_func");
+
+    let module = engine.compile(&bytes).expect("compile");
+    let imports = [ExternImport {
+        key: ImportKey {
+            module: "env".to_string(),
+            name: "add".to_string(),
+        },
+        binding: ExternBinding::CoreFunc(cb_handle),
+    }];
+    let instance = engine.instantiate(module, &imports).expect("instantiate");
+    let driver = engine
+        .instance_export_func(instance, "driver")
+        .expect("instance_export_func")
+        .expect("export present");
+    let results = engine.call(driver, &[]).expect("call driver");
+    assert_eq!(results.len(), 1);
+    match results[0] {
+        Value::I32(v) => assert_eq!(v, 12, "5 + 7 = 12"),
+        other => panic!("unexpected return: {other:?}"),
+    }
+}

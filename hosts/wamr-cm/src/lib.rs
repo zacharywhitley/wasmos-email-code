@@ -57,6 +57,208 @@ use resources::{
 };
 
 // ---------------------------------------------------------------------------
+// Blocker-2: guest → host callback trampoline
+// ---------------------------------------------------------------------------
+
+/// Thread-local pointer to the currently-dispatching `WamrEngine`.
+///
+/// WAMR's native-symbol trampoline is a plain `extern "C" fn`; it can
+/// carry per-call state through the `NativeSymbol.attachment` field
+/// (used here for the callback-table slot id) but has no natural
+/// slot for the engine itself.  `HostEngine::call` writes a raw
+/// pointer here before invoking `wasm_runtime_call_wasm` and clears
+/// it after; the trampoline reads it to reach the callback table.
+///
+/// Single-threaded posture: WAMR's process-global runtime handles
+/// its own thread-affinity via `wasm_runtime_init_thread_env`; each
+/// OS thread that dispatches through the trampoline reads its own
+/// TLS slot.  Nesting is supported by save-and-restore in `call`.
+#[cfg(feature = "wamr")]
+thread_local! {
+    static ENGINE_TLS: core::cell::Cell<*const WamrEngine> =
+        const { core::cell::Cell::new(core::ptr::null()) };
+}
+
+/// The shared native-symbol trampoline registered for every
+/// `create_host_func`-minted callback.
+///
+/// Signature matches `wasm_runtime_register_natives_raw`'s expected
+/// shape: `void(wasm_exec_env_t, uint64* args)` where `args` doubles
+/// as both the argument buffer (per WAMR's cell convention: i32/f32
+/// in one u64 slot, i64/f64 in one u64 slot) AND the return-value
+/// buffer written back to `args[0]`.
+///
+/// SAFETY: called by WAMR through a registered native import at
+/// guest-call time.  Reads:
+/// * `wasm_runtime_get_function_attachment(exec_env)` for the
+///   callback-table slot id (as a `*mut c_void` cast from usize),
+/// * `ENGINE_TLS` for the engine that owns the callback table.
+/// Both invariants are established by `HostEngine::call` before
+/// entering `wasm_runtime_call_wasm`; if either is missing the
+/// trampoline raises a WAMR exception rather than dereferencing
+/// null.
+#[cfg(feature = "wamr")]
+#[allow(unsafe_code)]
+extern "C" fn wamr_dispatch_trampoline(
+    exec_env: wamr_sys::wasm_exec_env_t,
+    args: *mut u64,
+) {
+    // Recover the slot id from the attachment.
+    let slot_ptr = unsafe { wamr_sys::wasm_runtime_get_function_attachment(exec_env) };
+    let slot = slot_ptr as usize;
+
+    // Recover the engine pointer from thread-local state.
+    let engine_ptr = ENGINE_TLS.with(|e| e.get());
+    if engine_ptr.is_null() {
+        set_wamr_exception(exec_env, "wamr_dispatch_trampoline: ENGINE_TLS is null");
+        return;
+    }
+    // SAFETY: pointer was written by an outer `HostEngine::call` on
+    // the same thread and is cleared only after that call returns;
+    // the engine outlives the guest-call frame that invoked it.
+    let engine: &WamrEngine = unsafe { &*engine_ptr };
+
+    // Fetch the callback entry — we need its FuncType to decode args.
+    let entry = match engine.callback_table.get(slot) {
+        Ok(e) => e,
+        Err(_) => {
+            set_wamr_exception(
+                exec_env,
+                "wamr_dispatch_trampoline: callback slot empty or out of range",
+            );
+            return;
+        }
+    };
+    let ty = entry.func_type().clone();
+
+    // Decode params from `args` per WAMR's raw ABI: every param
+    // takes exactly one u64 slot (i32/f32 zero-extended into the
+    // low 32 bits; i64/f64 fills the whole u64).
+    let mut host_args: Vec<Value> = Vec::with_capacity(ty.params.len());
+    for (i, p) in ty.params.iter().enumerate() {
+        // SAFETY: `args` is a u64 buffer with at least `params.len()`
+        // slots plus space for the return; WAMR sizes it accordingly
+        // per `wasm_runtime_register_natives_raw`'s contract.
+        let raw = unsafe { *args.add(i) };
+        let v = match p {
+            ValType::I32 => Value::I32(raw as u32 as i32),
+            ValType::I64 => Value::I64(raw as i64),
+            ValType::F32 => Value::F32(f32::from_bits(raw as u32)),
+            ValType::F64 => Value::F64(f64::from_bits(raw)),
+            ValType::V128 | ValType::FuncRef | ValType::ExternRef => {
+                set_wamr_exception(
+                    exec_env,
+                    "wamr_dispatch_trampoline: v128 / funcref / externref params unsupported",
+                );
+                return;
+            }
+        };
+        host_args.push(v);
+    }
+
+    // Dispatch through the callback table (with an engine borrow for
+    // Ext / Async closures).
+    let result = engine.callback_table.dispatch(slot, engine, &host_args);
+    let results = match result {
+        Ok(v) => v,
+        Err(e) => {
+            set_wamr_exception(
+                exec_env,
+                &format!("wamr_dispatch_trampoline: callback returned err: {e:?}"),
+            );
+            return;
+        }
+    };
+
+    // Encode return value into `args[0]` per raw ABI.  Void returns
+    // touch nothing.
+    if let Some(rv) = results.first() {
+        // SAFETY: same bounds guarantee as above — the buffer has
+        // slots for the largest of (params, results).
+        let raw = match rv {
+            Value::I32(x) => u64::from(*x as u32),
+            Value::I64(x) => *x as u64,
+            Value::F32(x) => u64::from(x.to_bits()),
+            Value::F64(x) => x.to_bits(),
+            Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => {
+                set_wamr_exception(
+                    exec_env,
+                    "wamr_dispatch_trampoline: v128 / funcref / externref return unsupported",
+                );
+                return;
+            }
+        };
+        unsafe {
+            *args = raw;
+        }
+    }
+}
+
+/// Set a WAMR exception on the module instance associated with
+/// `exec_env`.  The trampoline uses this instead of panicking so a
+/// guest-side failure surfaces as a normal wasm trap the host can
+/// observe via `wasm_runtime_get_exception`.
+#[cfg(feature = "wamr")]
+#[allow(unsafe_code)]
+fn set_wamr_exception(exec_env: wamr_sys::wasm_exec_env_t, msg: &str) {
+    // SAFETY: raw C API; module_inst is looked up from exec_env.
+    let module_inst = unsafe { wamr_sys::wasm_runtime_get_module_inst(exec_env) };
+    if module_inst.is_null() {
+        return;
+    }
+    if let Ok(c) = std::ffi::CString::new(msg) {
+        unsafe {
+            wamr_sys::wasm_runtime_set_exception(module_inst, c.as_ptr());
+        }
+    }
+}
+
+/// Derive WAMR's function-signature string from an ADR-014 [`FuncType`].
+///
+/// WAMR letters: `i`=i32, `I`=i64, `f`=f32, `F`=f64.  V128 / funcref /
+/// externref are refused — the trampoline's arg-decode path refuses
+/// them too, so the pair stays consistent.  Format: `(<params>)<result>`.
+///
+/// Returned as a `CString` because WAMR's `NativeSymbol.signature` is
+/// `*const c_char` and the C-string bytes must outlive every call
+/// through the registered native (leaked to a `&'static` in the
+/// registration path).
+#[cfg(feature = "wamr")]
+fn wamr_signature_of(ty: &FuncType) -> Result<std::ffi::CString, Error> {
+    let mut s = String::with_capacity(2 + ty.params.len() + ty.results.len());
+    s.push('(');
+    for p in &ty.params {
+        s.push(wamr_sig_letter(*p)?);
+    }
+    s.push(')');
+    for r in &ty.results {
+        s.push(wamr_sig_letter(*r)?);
+    }
+    std::ffi::CString::new(s).map_err(|e| {
+        Error::Invalid(format!(
+            "wamr_signature_of: CString conversion failed: {e}"
+        ))
+    })
+}
+
+#[cfg(feature = "wamr")]
+fn wamr_sig_letter(vt: ValType) -> Result<char, Error> {
+    Ok(match vt {
+        ValType::I32 => 'i',
+        ValType::I64 => 'I',
+        ValType::F32 => 'f',
+        ValType::F64 => 'F',
+        ValType::V128 | ValType::FuncRef | ValType::ExternRef => {
+            return Err(unsupported(
+                "WAMR signature string covers only i32/i64/f32/f64; \
+                 v128 / funcref / externref params or results are not \
+                 wired for guest → host callbacks yet",
+            ));
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Tables — six generation-checked HandleTable slots, one per resource kind.
 //
 // Mirrors `adapters/wasmtime-core/src/handle.rs::Tables`.
@@ -374,7 +576,10 @@ impl HostEngine for WamrEngine {
             .tables
             .borrow_mut()
             .modules
-            .insert(WamrModule { inner: module }))
+            .insert(WamrModule {
+                inner: module,
+                bytes: bytes.to_vec(),
+            }))
     }
 
     #[cfg(not(feature = "wamr"))]
@@ -494,37 +699,165 @@ impl HostEngine for WamrEngine {
     ) -> Result<InstanceHandle, Error> {
         use wasmcm_host_api::ExternBinding;
 
-        // Function-binding imports require the dispatcher pool AND
-        // registry to be present *and wired* (ADR-013 Blocker 2). The
-        // pool + registry live on `self` unconditionally, but wiring
-        // native-symbol trampolines into WAMR is a follow-up landing;
-        // for now we reject function-binding imports up front so the
-        // caller sees a clear diagnostic before touching WAMR.
-        let has_function_binding = imports
+        // `ExternBinding::Func` (dispatcher-callback pattern) is still
+        // unwired — it needs a per-import FuncBinding.callback_id +
+        // registry lookup path this crate doesn't yet keep.  Reject
+        // it early with a clear diagnostic.
+        let has_dispatcher_binding = imports
             .iter()
-            .any(|i| matches!(i.binding, ExternBinding::Func(_) | ExternBinding::CoreFunc(_)));
-        if has_function_binding {
+            .any(|i| matches!(i.binding, ExternBinding::Func(_)));
+        if has_dispatcher_binding {
             return Err(unsupported(
-                "instantiate with function-binding imports requires the ADR-013 \
-                 Blocker-2 dispatcher-pool trampoline wiring, which has not yet \
-                 landed on this HostEngine impl — see hosts/wamr-cm/src/dispatcher.rs.",
+                "instantiate with `ExternBinding::Func` (dispatcher-callback pattern) \
+                 requires a per-import FuncBinding.callback_id lookup path this \
+                 HostEngine does not yet keep. Use `create_host_func` + \
+                 `ExternBinding::CoreFunc` instead.",
             ));
+        }
+
+        // Blocker-2 wiring: register a WAMR native symbol for every
+        // `ExternBinding::CoreFunc(fh)` import so wasm can call into
+        // the host closure the guest expects.  Each native carries
+        // the callback-table slot as `NativeSymbol.attachment`; the
+        // shared trampoline recovers it at guest-call time.
+        //
+        // Registration is process-global and permanent — WAMR does not
+        // provide a matching `unregister_natives` API in the pinned
+        // v1.0.0 SDK.  Symbols / signature strings / NativeSymbol
+        // arrays are `Box::leak`ed so they satisfy WAMR's "user must
+        // ensure the array can be used forever" contract.  A late
+        // deregistration API would let us drop the leaks; today we
+        // accept them as a first-cut cost.
+        //
+        // Symbols are grouped by import module_name — WAMR's
+        // `wasm_runtime_register_natives` takes a single module_name +
+        // an array of symbols under it, so we build one array per
+        // distinct module.
+        {
+            use std::collections::BTreeMap;
+            let mut by_module: BTreeMap<String, Vec<wamr_sys::NativeSymbol>> =
+                BTreeMap::new();
+            for imp in imports {
+                let ExternBinding::CoreFunc(fh) = &imp.binding else {
+                    continue;
+                };
+                // The FuncHandle came from `create_host_func` on THIS
+                // engine — its opaque handle → funcs-table row is a
+                // WamrFunctionRef::Callback{slot}.  Look it up.
+                let slot = {
+                    let tables = self.tables.borrow();
+                    match tables.funcs.get(*fh)? {
+                        WamrFunctionRef::Callback { slot } => *slot as usize,
+                        WamrFunctionRef::Sdk { .. } => {
+                            return Err(unsupported(
+                                "instantiate: ExternBinding::CoreFunc references a WAMR-side \
+                                 exported function (WamrFunctionRef::Sdk); passing an already-\
+                                 instantiated func as an import is not wired.  Use \
+                                 create_host_func for host-supplied closures.",
+                            ));
+                        }
+                    }
+                };
+                // Fetch the callback's declared FuncType so we can
+                // derive the WAMR sig string.
+                let ty = self.callback_table.get(slot)?.func_type().clone();
+                let sig = wamr_signature_of(&ty)?;
+                // Leak the strings — WAMR retains the pointers.
+                let symbol_c = std::ffi::CString::new(imp.key.name.as_bytes())
+                    .map_err(|e| Error::Invalid(format!("import name: {e}")))?;
+                let symbol_leaked: &'static std::ffi::CStr =
+                    Box::leak(symbol_c.into_boxed_c_str());
+                let sig_leaked: &'static std::ffi::CStr = Box::leak(sig.into_boxed_c_str());
+                let native = wamr_sys::NativeSymbol {
+                    symbol: symbol_leaked.as_ptr(),
+                    func_ptr: wamr_dispatch_trampoline as *mut core::ffi::c_void,
+                    signature: sig_leaked.as_ptr(),
+                    #[allow(clippy::cast_possible_truncation)]
+                    attachment: slot as *mut core::ffi::c_void,
+                };
+                by_module.entry(imp.key.module.clone()).or_default().push(native);
+            }
+            for (module_name, mut syms) in by_module {
+                let module_c = std::ffi::CString::new(module_name.as_bytes())
+                    .map_err(|e| Error::Invalid(format!("import module: {e}")))?;
+                let module_leaked: &'static std::ffi::CStr =
+                    Box::leak(module_c.into_boxed_c_str());
+                // Leak the syms Vec so its pointer stays valid — WAMR
+                // reads NativeSymbol structs out of the array on
+                // every subsequent instantiate.
+                let n = syms.len() as u32;
+                let syms_leaked: &'static mut [wamr_sys::NativeSymbol] =
+                    Box::leak(syms.into_boxed_slice());
+                // SAFETY: pointers + arrays are leaked to 'static.
+                // Use `_raw` variant — the trampoline expects the
+                // `void(exec_env, uint64* args)` ABI, not the C-ABI
+                // per-arg calling convention the non-raw variant uses.
+                let ok = unsafe {
+                    wamr_sys::wasm_runtime_register_natives_raw(
+                        module_leaked.as_ptr(),
+                        syms_leaked.as_mut_ptr(),
+                        n,
+                    )
+                };
+                if !ok {
+                    return Err(uninstantiable_err(format!(
+                        "wasm_runtime_register_natives failed for module '{}' ({} symbols)",
+                        module_leaked.to_string_lossy(),
+                        n,
+                    )));
+                }
+            }
         }
 
         resources::ensure_thread_env();
         let rt = resources::wamr_runtime().map_err(uninstantiable_err)?;
-        let tables = self.tables.borrow();
-        let module = tables.modules.get(m)?;
-        // v1.0.0 `Instance::new_with_args(runtime, module, stack, heap)`
-        // — 4 args including the `&Runtime` prefix.
-        let inst = wamr_rust_sdk::instance::Instance::new_with_args(
-            rt,
-            &module.inner,
-            /* stack_size */ 64 * 1024,
-            /* heap_size  */ 64 * 1024,
-        )
-        .map_err(|e| uninstantiable_err(format!("{e:?}")))?;
-        drop(tables);
+        // Re-load the module now that the natives are registered.
+        // WAMR resolves imports at LOAD time; the initial load in
+        // `compile` predates the register_natives calls above, so
+        // the module's import table has the callback imports marked
+        // unresolved.  Rebuilding from the retained bytes gives the
+        // loader a fresh chance to link them.  For modules with no
+        // CoreFunc imports the re-load is a small cost but correctness
+        // is unchanged.
+        let (fresh_module, inst_result) = {
+            let tables = self.tables.borrow();
+            let module = tables.modules.get(m)?;
+            let fresh = wamr_rust_sdk::module::Module::from_buf(
+                rt,
+                &module.bytes,
+                "core-module",
+            )
+            .map_err(|e| uninstantiable_err(format!("re-load for import linking: {e:?}")))?;
+            // v1.0.0 `Instance::new_with_args(runtime, module, stack, heap)`
+            let inst = wamr_rust_sdk::instance::Instance::new_with_args(
+                rt,
+                &fresh,
+                /* stack_size */ 64 * 1024,
+                /* heap_size  */ 64 * 1024,
+            );
+            (fresh, inst)
+        };
+        // Keep the fresh module alive by replacing the stored module.
+        // The Instance holds an internal pointer into the loaded
+        // module state; the SDK's Instance does NOT retain the
+        // Module for us, so dropping `fresh` here would invalidate
+        // the instance.  Overwrite the modules-table row.
+        {
+            let mut tables = self.tables.borrow_mut();
+            let bytes_clone = tables.modules.get(m)?.bytes.clone();
+            // Drop the old row before writing the new one.  The
+            // HandleTable API is `remove(handle) -> Result<T>` +
+            // `insert(value) -> Handle`; a fresh insert here bumps
+            // the generation, so callers should treat the original
+            // handle as stale after `instantiate`.
+            let _ = tables.modules.remove(m);
+            let _ = tables.modules.insert(WamrModule {
+                inner: fresh_module,
+                bytes: bytes_clone,
+            });
+        }
+        let inst = inst_result
+            .map_err(|e| uninstantiable_err(format!("{e:?}")))?;
         Ok(self
             .tables
             .borrow_mut()
@@ -801,6 +1134,14 @@ impl HostEngine for WamrEngine {
                         "wasm_runtime_get_exec_env_singleton returned NULL".to_string(),
                     ));
                 }
+                // Blocker-2: publish the engine pointer to
+                // ENGINE_TLS for the duration of `wasm_runtime_call_wasm`
+                // so the shared native-symbol trampoline
+                // (`wamr_dispatch_trampoline`) can recover it when
+                // guest wasm reaches into a `create_host_func`-minted
+                // native import.  Save-and-restore so nested calls
+                // work correctly.
+                let prev_engine = ENGINE_TLS.with(|e| e.replace(self as *const WamrEngine));
                 let ok = unsafe {
                     wamr_sys::wasm_runtime_call_wasm(
                         exec_env,
@@ -809,6 +1150,7 @@ impl HostEngine for WamrEngine {
                         argv.as_mut_ptr(),
                     )
                 };
+                ENGINE_TLS.with(|e| e.set(prev_engine));
                 if !ok {
                     let exc_ptr = unsafe { wamr_sys::wasm_runtime_get_exception(module_inst) };
                     let exc = if exc_ptr.is_null() {
