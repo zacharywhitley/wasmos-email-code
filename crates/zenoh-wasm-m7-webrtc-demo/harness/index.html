@@ -1,0 +1,62 @@
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 7 — browser WebRTC link round-trip harness page.
+
+    Firefox headless (with JSPI enabled via geckodriver capabilities —
+    see orchestrator.mjs) loads this page. The inline importmap
+    resolves @bytecodealliance/preview2-shim/* to local files copied
+    under vendor/, then driver.js does the WebRTC pairing and drives
+    the link round-trip, POSTing the result to /report.
+
+    Structural note: same shape as
+    crates/zenoh-wasm-m5p5-browser-session-demo/harness/index.html
+    but the driver imports zenoh:runtime/link-network (an exported
+    interface) rather than zenoh:runtime/session — this is a link-
+    level demo like M5 P2b-ws, not a full-session demo.
+-->
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>zenoh-wasm-m7-webrtc-demo roundtrip</title>
+    <script type="importmap">
+    {
+      "imports": {
+        "@bytecodealliance/preview2-shim/cli": "./vendor/preview2-shim/cli.js",
+        "@bytecodealliance/preview2-shim/filesystem": "./vendor/preview2-shim/filesystem.js",
+        "@bytecodealliance/preview2-shim/io": "./vendor/preview2-shim/io.js",
+        "@bytecodealliance/preview2-shim/clocks": "./vendor/preview2-shim/clocks.js",
+        "@bytecodealliance/preview2-shim/random": "./vendor/preview2-shim/random.js"
+      }
+    }
+    </script>
+</head>
+<body>
+    <h1>m7 webrtc link roundtrip</h1>
+    <pre id="log">initialising...</pre>
+    <pre id="errors"></pre>
+    <script>
+        // Global error / unhandled rejection sink. Modules that fail
+        // to parse do not surface via the module's own try/catch (they
+        // fire window.error before the driver's script runs), so
+        // capture here as a safety net and let the orchestrator
+        // execute-sync to snarf the text on timeout.
+        window.__errors = [];
+        window.addEventListener('error', (e) => {
+            const msg = `error: ${e.message}\n  at ${e.filename}:${e.lineno}:${e.colno}`;
+            window.__errors.push(msg);
+            const el = document.getElementById('errors');
+            if (el) el.textContent = window.__errors.join('\n\n');
+        });
+        window.addEventListener('unhandledrejection', (e) => {
+            const reason = e.reason && e.reason.stack ? e.reason.stack : String(e.reason);
+            const msg = `unhandledrejection: ${reason}`;
+            window.__errors.push(msg);
+            const el = document.getElementById('errors');
+            if (el) el.textContent = window.__errors.join('\n\n');
+        });
+    </script>
+    <script type="module" src="./driver.js"></script>
+</body>
+</html>

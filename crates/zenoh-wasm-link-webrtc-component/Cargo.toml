@@ -1,0 +1,89 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 7 — browser RTCDataChannel-backed link component.
+#
+# This crate compiles to a `wasm32-wasip2` component that exports the
+# `zenoh:runtime@0.1.0/link` + `zenoh:runtime@0.1.0/link-network`
+# interfaces, backed by an imported `zenoh:host@0.1.0/webrtc`
+# capability the JS host satisfies at jco transpile / instantiate
+# time. See docs/milestone-7-webrtc-transport.md for the design record.
+#
+# The M5 Phase 2b-ws component (crates/zenoh-wasm-link-ws-browser-
+# component/) is the structural template — same `Guest` / `GuestLink`
+# shape, same `LinkResource::new(...)`, same map-err funnel. The
+# differences are:
+#
+#   * `world = "link-network-webrtc-component"` (imports
+#     `zenoh:host/webrtc` instead of `zenoh:host/websocket`).
+#   * The `address` string passed to `link-network::connect` is a
+#     `signalling-token` opaque handle — the JS host-impl decides the
+#     grammar. In the M7 reference impl it's a URL of the shape
+#     `ws://<sig-host>:<port>/<token>` where the last path segment
+#     is the shared token both peers use to find each other. See
+#     host-impl/webrtc.js for the driver-side ceremony.
+#   * All other behaviour is identical to the ws-browser component:
+#     message-preserving, is_reliable=true, MTU=u16::MAX, leftover
+#     buffer on short reads, JSPI-aware `recv` via the host-impl.
+#
+# NOT a workspace member: cargo-component drives its own build; keeping
+# it out of the outer workspace matches the same pattern the memory,
+# wasi-tcp, and ws-browser components use. Empty `[workspace]` below
+# claims this manifest as its own workspace root.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-link-webrtc-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/link + link-network, backed by an imported zenoh:host/webrtc (Milestone 7)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# Component-model bindings runtime. cargo-component emits code against
+# this. Version pinned to match the ws-browser component so the two
+# generate byte-compatible bindings against the shared `interface link`.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+
+[package.metadata.component]
+# The `world` we implement — `link-network-webrtc-component` — is
+# defined in wit/link-network-webrtc.wit under the local package
+# `zenoh:link-webrtc@0.1.0`. That package DEPENDS on
+# `zenoh:runtime@0.1.0` (for the shared `link` + `link-network`
+# interfaces) and on `zenoh:host@0.1.0` (for the bespoke browser
+# WebRTC import); both mappings live under
+# [package.metadata.component.target.dependencies] below. See
+# docs/milestone-7-webrtc-transport.md §2 for why this is a distinct
+# world from the ws-browser component's `link-network-ws-browser-
+# component` rather than a shared network world.
+package = "zenoh:link-webrtc"
+
+[package.metadata.component.target]
+# Point at THIS crate's local WIT directory. Same rationale as the
+# ws-browser component's target path: cargo-component's WIT loader
+# parses every .wit file in the target directory, so a crate-local
+# WIT dir keeps the bespoke world out of the shared workspace-root
+# `wit/` (which the other components consume via `path = "../../wit"`).
+path = "wit"
+world = "link-network-webrtc-component"
+
+[package.metadata.component.target.dependencies]
+# `zenoh:runtime@0.1.0` — the shared package the world exports
+# interfaces from. Same directory the other components target
+# directly.
+"zenoh:runtime" = { path = "../../wit" }
+# `zenoh:host@0.1.0` — the bespoke host WIT. Lives under
+# ../../wit/deps/host and defines both the WebSocket capability
+# (websocket.wit, M5 P2b-ws) and the WebRTC capability (webrtc.wit,
+# M7) in one package. This component imports only the webrtc
+# interface, but the whole package must be visible to the loader.
+"zenoh:host" = { path = "../../wit/deps/host" }

@@ -197,6 +197,36 @@ exclude = [
   #   scripts/m7-npm-package-e2e.sh
   # See docs/milestone-7-npm-package.md for the landing record.
   "crates/zenoh-wasm-npm-package",
+  # M7 — browser WebRTC link component. Same standalone-workspace
+  # shape as the other cargo-component crates (its own `[workspace]`
+  # table + cargo-component tooling). Third concrete link impl after
+  # wasi-tcp and ws-browser, and the second bespoke-host-import one.
+  # Build via:
+  #   cargo component build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/zenoh-wasm-link-webrtc-component/Cargo.toml
+  "crates/zenoh-wasm-link-webrtc-component",
+  # M7 — browser WebRTC link round-trip demo. NOT a Rust crate at all
+  # (no Cargo.toml): just a JS harness + host-impl + jco transpile
+  # output directory. Listed here for discoverability only. Contents:
+  #   * host-impl/webrtc.js — JSPI-aware impl of zenoh:host/webrtc,
+  #     shape-identical to M5 P5's websocket.js (Promise-returning
+  #     recv, preconnect-by-token contract).
+  #   * harness/{index.html, driver.js, orchestrator.mjs} — Firefox-
+  #     headless test harness that pairs TWO in-browser RTCPeer-
+  #     Connections directly (no signalling server — SDP + ICE cross
+  #     via JS calls in the same window), establishes an RTCDataChannel
+  #     between them, and runs a link-level write/read echo through
+  #     the transpiled guest.
+  #   * harness/vendor/preview2-shim/ — jco browser preview2-shim
+  #     vendor copy.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m7-webrtc-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m7-webrtc-session-e2e.sh
+  # See docs/milestone-7-webrtc-transport.md for the landing record
+  # (including the retro on why the initial two-browser + signalling
+  # design was replaced with the one-browser pairing).
+  "crates/zenoh-wasm-m7-webrtc-demo",
 ]
 
 [workspace.package]
