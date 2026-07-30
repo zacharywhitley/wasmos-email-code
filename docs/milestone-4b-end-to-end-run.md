@@ -219,23 +219,53 @@ Does not prove:
 
 ### 6.1 Follow-up patch (proposed 0016; 0015 is Agent C's dead-code cleanup) — fix nested `block_in_place` in `RuntimeTransportEventHandler::new_unicast`
 
+**Status: ADDRESSED by patch 0016.** See
+`docs/milestone-4b-nested-block-on-audit.md` for the full audit and
+fix rationale. Summary of the resolution:
+
+- Every `ZRuntime::…block_in_place(async_expr)` callsite in
+  `zenoh/src/net/runtime/mod.rs` reachable from the wasm client demo
+  path is cfg-split. Native halves unchanged; wasm halves route
+  through `TransportManager::get_transports_{unicast,multicast}_
+  blocking`.
+- Those `_blocking` accessors are themselves cfg-split from
+  `tokio::sync::Mutex::blocking_lock()` (panics inside a runtime) to
+  `try_lock()`-with-empty-fallback, safe on wasm's single-threaded
+  runtime by the argument that the writer's guard is always dropped
+  before these readers fire.
+- The confirmed live panic point
+  `north_bound_transport_peer_count` uses variant §3.1 of the audit
+  ("sync-mutex substitution"), not the design doc's original option
+  (b) short-circuit-to-0 — 0016 preserves the "one north-bound
+  transport" invariant identically instead of weakening it.
+
+Historical context (retained for reference):
+
 Same shape patch 0012 addressed for `Session::drop`: a sync callsite
-inside a runtime-driven task calls `block_in_place(async { … })`,
-which on wasm becomes a nested `Handle::block_on` and panics.
+inside a runtime-driven task called `block_in_place(async { … })`,
+which on wasm becomes a nested `Handle::block_on` and panicked.
 
 Callsite: `zenoh/src/net/runtime/mod.rs:907-961`, sync inner fn
 `north_bound_transport_peer_count`. Its result feeds exactly one
 predicate: `whatami == Client && count > 0 → bail("Client runtimes
 only accept one north-bound transport")`.
 
-Smallest fix: cfg-split the inner fn. On wasm, replace the
-`block_in_place(...)` with a synchronous read of a
-`TransportManager`-maintained `AtomicUsize` mirror (writers are
-low-frequency); or, given M4b's one-process one-session context,
-short-circuit to `0` on wasm and defer the invariant to callers.
-Option (c) — `Handle::try_current` + fire-and-forget spawn as patch
-0012 uses — is inapplicable here because the caller is sync and
-must return the callback `Arc` synchronously.
+Option (a) as originally proposed — cfg-split the inner fn, replace
+`block_in_place(...)` with a synchronous mirror — is what patch 0016
+implements. Option (b) short-circuit-to-0 was not needed. Option (c)
+`Handle::try_current` + fire-and-forget was inapplicable here (caller
+is sync and must return the callback `Arc` synchronously).
+
+**Downstream consequence.** After patch 0016 the demo clears
+`RuntimeTransportEventHandler::new_unicast` and progresses strictly
+further, then hits a distinct wasm-hostility class in
+`TransportManager::notify_new_link_unicast`:
+`tokio::task::spawn_blocking` at
+`io/zenoh-transport/src/unicast/manager.rs:500` requires the
+`rt-multi-thread` blocking pool that wasm lacks and panics with "OS
+can't spawn worker thread: Not supported (os error 58)". Not
+nested-block_on; a different pattern requiring a different fix.
+Proposed follow-up patch 0017 — see the audit doc §5 for the sketch.
 
 ### 6.2 After the fix lands, re-run to verify subscribe/put/echo
 

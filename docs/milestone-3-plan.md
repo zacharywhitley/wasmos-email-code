@@ -630,6 +630,46 @@ the shape); ~200 LOC.
   Zero behaviour change — every gated item was unreachable on wasm
   before the patch and remains unreachable after.
 
+- **`patches/0016-zenoh-nested-block-on-audit-fixes.patch` — LANDED.**
+  Systematic audit-and-fix pass on upstream Zenoh's sync-in-async
+  `ZRuntime::…block_in_place(async_expr)` sites reachable from the M4b
+  wasm client demo path, closing out the nested-`Handle::block_on`
+  panic pattern (see `docs/milestone-4b-nested-block-on-audit.md`).
+  Six callsites in `zenoh/src/net/runtime/mod.rs` fixed under
+  `#[cfg(target_family = "wasm")]`: `IRuntime::get_zids` (l.234),
+  `IRuntime::get_transports` (l.252, both unicast/multicast halves),
+  `RuntimeState::get_transports_unicast_peers` (l.460),
+  `RuntimeState::get_transports_multicast_peers` (l.468), and — the
+  live-hit M4b e2e panic point — the inner sync fn
+  `north_bound_transport_peer_count` in
+  `RuntimeTransportEventHandler::new_unicast` (l.916). Native halves
+  unchanged; wasm halves route through
+  `TransportManager::get_transports_{unicast,multicast}_blocking`.
+  Those `_blocking` accessors are in turn cfg-split in
+  `io/zenoh-transport/src/{unicast,multicast}/manager.rs` from
+  `tokio::sync::Mutex::blocking_lock()` (panics inside a runtime
+  context) to `try_lock()` with an empty-on-contention fallback (safe
+  on wasm's single-threaded runtime, where every reader-callsite fires
+  after the writer already dropped its guard — see the audit doc §3.1
+  for the correctness argument). Three files, 337 patch-file lines
+  (~230 net LOC in the tree). Verified: `cargo check -p zenoh --target
+  aarch64-apple-darwin` clean (native semantics unchanged, every fix is
+  wasm-gated); `cargo check -p zenoh --no-default-features --features
+  link-memory --target wasm32-wasip2` clean (0 warnings preserved);
+  full 16-patch chain (0001–0016) applies clean to pristine `1.9.0`.
+  M4b live re-test: the nested-`block_on` panic is gone — the demo
+  clears `RuntimeTransportEventHandler::new_unicast` and progresses
+  strictly further down the pipeline. It now hits a **genuinely
+  different** wasm-hostility class in
+  `TransportManager::notify_new_link_unicast`:
+  `tokio::task::spawn_blocking` at
+  `io/zenoh-transport/src/unicast/manager.rs:500` requires the
+  `rt-multi-thread` blocking pool that wasm lacks and panics with
+  "OS can't spawn worker thread: Not supported (os error 58)". Per
+  scope discipline this is documented in
+  `docs/milestone-4b-nested-block-on-audit.md` §4.2/5 and left to a
+  proposed follow-up patch 0017.
+
 ---
 
 ## 6. Wasm/native compatibility strategy
