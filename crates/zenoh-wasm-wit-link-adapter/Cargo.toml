@@ -1,0 +1,88 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 4 — WIT resource → portable `Link` adapter.
+#
+# Wraps a wit-bindgen-generated Rust type for the imported
+# `zenoh:runtime@0.1.0/link` resource as an impl of our portable
+# `zenoh_wasm_link::Link` trait, so a component that IMPORTS a link
+# (e.g. the session component) can hand it to any Rust code that
+# consumes `Arc<dyn Link + Send + Sync>` (e.g. the
+# `zenoh-wasm-link-external::PortableLink` reverse adapter that in
+# turn wraps it as an upstream `LinkUnicastTrait`).
+#
+# This crate is the WIT-side mirror of:
+#   - `zenoh-native-link-adapter` (M2c) — wraps upstream
+#     `Arc<dyn LinkUnicastTrait>` as our portable `Link`;
+#   - `zenoh-wasm-link-external::PortableLink` (M3) — wraps our portable
+#     `Link` as upstream `Arc<dyn LinkUnicastTrait>`.
+#
+# Together with those two, this crate closes the loop: a WIT-imported
+# link can be lifted into the portable trait, and from there into
+# upstream Zenoh's transport machinery via the M3 reverse adapter.
+#
+# Deliberately generic over the wit-bindgen output: `WitLinkAdapter<L>`
+# takes a `WitLinkOps` trait that the consuming component (which owns
+# the bindings module cargo-component generated) implements against its
+# own `bindings::…::link::Link` type. This avoids pinning the crate to
+# any particular bindgen output — the same adapter serves the Phase 4
+# session component and any future router-mode / integration-test
+# consumer.
+#
+# NOT a workspace member (empty `[workspace]` below): mirrors the same
+# standalone shape as the Phase 1/2a/2b component crates, so the outer
+# workspace's portable-only crates aren't forced to gain a wit-bindgen
+# dep. Check via:
+#   cargo check --manifest-path crates/zenoh-wasm-wit-link-adapter/Cargo.toml
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-wit-link-adapter"
+version = "0.0.0"
+description = "Adapter wrapping a WIT-imported zenoh:runtime/link resource as a portable zenoh_wasm_link::Link"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["rlib"]
+path = "src/lib.rs"
+
+[features]
+# `send` (default off) — forwarded to `zenoh-wasm-link`. Upstream's
+# `LinkUnicastTrait` is unconditionally `Send + Sync`, so a consumer
+# that wants to feed the adapter's output through the M3
+# `PortableLink` (as the session component does) must enable this. See
+# the `Send / Sync story` section in
+# docs/milestone-5-p4-session-component.md for the resource-lifetime
+# discussion — wit-bindgen resource handles are `!Send` by default,
+# and this crate documents the guarantees a consumer must provide
+# (single-threaded async executor; no cross-thread hand-off of the
+# adapter) to legitimately claim `Send + Sync` at the composition
+# site via a `unsafe impl Send for MyBindingsLink {}` on the
+# bindings' generated Link type. Bindgen is currently generating types
+# that are `!Send` for a defensive reason (host reentrancy); the
+# session component's usage pattern (single-threaded futures_executor,
+# no host callback into another thread) makes the promise valid.
+default = []
+send = ["zenoh-wasm-link/send"]
+
+[dependencies]
+# Only dep: the portable Link trait and its LinkError. No wit-bindgen
+# dep in this crate — the consumer's bindings module supplies the
+# concrete `L: WitLinkOps` type; we stay bindings-module-agnostic.
+zenoh-wasm-link = { path = "../zenoh-wasm-link", default-features = false }
+# `async-trait` needed to project the trait method signatures — the
+# `Link` trait uses it via `#[cfg_attr]`, and our `impl Link for
+# WitLinkAdapter<L>` naturally inherits the projection. Version pinned
+# to match the outer workspace convention.
+async-trait = "0.1"
+
+[dev-dependencies]
+# Tests only. Drives the async trait methods in a synchronous unit-test
+# body; not part of the crate's runtime surface.
+futures-executor = { version = "0.3", default-features = false, features = ["std"] }

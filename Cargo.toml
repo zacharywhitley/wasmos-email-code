@@ -96,6 +96,19 @@ exclude = [
   # Round-trip via:
   #   scripts/m5p2b-ws-e2e.sh
   "crates/zenoh-wasm-link-ws-browser-component",
+  # M5 Phase 4 — session component, its WIT-link adapter, and its
+  # wasmtime driver. Same standalone-workspace shape as the earlier
+  # phases (their own `[workspace]` tables). See each crate's Cargo.toml
+  # header for the rust-lang/cargo#14645 rationale. Build via:
+  #   cargo component build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/zenoh-wasm-session-component/Cargo.toml
+  #   cargo check --manifest-path crates/zenoh-wasm-wit-link-adapter/Cargo.toml
+  #   cargo check --manifest-path crates/zenoh-wasm-m5p4-session-host/Cargo.toml
+  # Round-trip via:
+  #   scripts/m5p4-session-e2e.sh
+  "crates/zenoh-wasm-session-component",
+  "crates/zenoh-wasm-wit-link-adapter",
+  "crates/zenoh-wasm-m5p4-session-host",
 ]
 
 [workspace.package]

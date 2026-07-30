@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Milestone 5 Phase 4 — Zenoh session component (wasm32-wasip2).
+// See docs/milestone-5-p4-session-component.md for the design record
+// and docs/milestone-5-p3-session-component-design.md for the P3
+// design + P1 resolutions this crate implements.
+
+//! WASI 0.2 component exporting `zenoh:runtime@0.1.0/session` — the
+//! top-level Zenoh session surface, backed by patched upstream Zenoh
+//! 1.9.0 running inside the component instance's own tokio runtime.
+//!
+//! # Flow (session::open)
+//!
+//! 1. Parse the caller's JSON5 config; extract the `connect.endpoints`
+//!    array so we know which `ext/…` addresses to dial.
+//! 2. Construct a per-session
+//!    [`zenoh_link_external::ExternalLinkRegistry`] (patch 0019 — no
+//!    more process-wide singleton, so two session components in the
+//!    same wasm host see disjoint namespaces).
+//! 3. For each `ext/…` endpoint:
+//!    a. Invoke the imported `link-network::connect(address)` where
+//!       `address` is the substring following `ext/`.
+//!    b. Wrap the returned WIT link in [`WitLinkAdapter`] (lifts to
+//!       our portable `zenoh_wasm_link::Link`).
+//!    c. Wrap the portable link in `PortableLink` (M3 reverse adapter;
+//!       lifts to upstream `LinkUnicastTrait`).
+//!    d. Register the `Arc<dyn LinkUnicastTrait>` in the per-session
+//!       registry under the full locator string (e.g. `ext/127.0.0.1:7447`).
+//! 4. Feed the config to `zenoh::Config::insert_json5`, then call
+//!    `zenoh::open(config).external_link_registry(reg).await` via
+//!    `futures_executor::block_on` (NOT `tokio::Runtime::block_on` —
+//!    see the m4b `wasip2_main.rs` module header for why the top-level
+//!    executor must not establish a tokio runtime context).
+//! 5. Store the resulting `zenoh::Session` in the exported `session`
+//!    resource; hand the resource handle back to the caller.
+//!
+//! # Send/Sync story
+//!
+//! The imported WIT `link` resource type (`bindings::…::link::Link`)
+//! is `!Send` by default in wit-bindgen. We need it `Send + Sync` to
+//! wrap in `PortableLink` (upstream `LinkUnicastTrait` requires it).
+//! The `unsafe impl Send/Sync for WitLinkNewtype {}` in the adapter
+//! module is legitimate for this component because:
+//!   - The session component runs on wasm32-wasip2 with no thread
+//!     support; there is no cross-thread hand-off in practice.
+//!   - The imported host's WIT call model is single-threaded from the
+//!     guest's perspective (the host must not call back into the
+//!     guest while a guest call is in flight on the same handle).
+//!   - The wit-bindgen-generated code holds a resource handle number
+//!     (integer), not a real reference — moving it across threads
+//!     would be safe even under a hypothetical multi-thread runtime.
+//!
+//! # Nested `Handle::block_on` avoidance
+//!
+//! Every WIT export body's async work is driven by
+//! `futures_executor::block_on`. Upstream Zenoh's internal
+//! `ZRuntime::block_in_place` calls `Handle::block_on` on tokio
+//! runtimes it owns; if OUR top-level `block_on` were tokio-backed,
+//! that inner call would panic with "Cannot start a runtime from
+//! within a runtime". `futures_executor::block_on` doesn't establish
+//! a tokio context, so upstream's `Handle::block_on` calls are free
+//! to enter their own runtimes. Same executor the wasi-tcp / memory /
+//! ws-browser link components use for the same reason.
+
+// cargo-component generates bindings for the `session-component`
+// world into this module. See ../../wit/session.wit and the
+// [package.metadata.component.target] entry in ../Cargo.toml.
+#[allow(warnings)]
+mod bindings;
+
+mod adapter;
+mod open;
+mod sample_convert;
+
+use std::sync::{Arc, Mutex};
+
+use bindings::exports::zenoh::runtime::session::{
+    Guest as SessionGuest, GuestSession, GuestSubscription, Sample as WitSample,
+    Session as SessionResourceHandle, SessionError, Subscription as SubscriptionResourceHandle,
+};
+
+use futures_executor::block_on;
+use zenoh::handlers::FifoChannelHandler;
+use zenoh::pubsub::Subscriber;
+use zenoh::sample::Sample as ZenohSample;
+use zenoh::Session as ZenohSession;
+
+// Re-export the sample conversion helper the resource impls need to
+// name from `lib.rs`. The `source_info_to_wit` companion is used only
+// from inside `sample_convert::sample_to_wit`.
+use crate::sample_convert::sample_to_wit;
+
+/// Zero-sized marker; wit-bindgen's `export!` needs a single type name
+/// implementing every `Guest` trait for the world. Session state lives
+/// on the resource types below.
+struct Component;
+
+/// The Rust type wrapped by the WIT `resource session`. Owns the
+/// upstream `zenoh::Session` plus a handle to this session's private
+/// `ExternalLinkRegistry` (kept alive so it can't get GC'd while
+/// upstream still holds `Arc<dyn LinkUnicastTrait>` references).
+///
+/// Fields are private and the struct is deliberately not `Clone` — the
+/// WIT resource is single-owner (Phase 1 §4 landing).
+pub struct SessionResource {
+    /// The live upstream Zenoh session. Wrapped in `Mutex<Option<...>>`
+    /// so that `close` can take ownership and drop it explicitly
+    /// (release the tokio runtime, signal transport close) while still
+    /// letting subsequent method calls report `already-closed` rather
+    /// than deadlocking. `Mutex` (sync) is fine — the WIT resource is
+    /// single-owner and every call is synchronous from the guest's ABI
+    /// perspective, so lock contention is impossible in practice.
+    inner: Mutex<Option<ZenohSession>>,
+
+    /// Kept-alive handle to the per-session external-link registry
+    /// (patch 0019). Cloning is shallow; upstream's `TransportManager`
+    /// holds another clone. Dropping this last clone drops the
+    /// underlying `Arc<Mutex<HashMap<...>>>` — but only after
+    /// `zenoh::Session` is closed and its transport-manager references
+    /// go away.
+    #[allow(dead_code)]
+    registry: zenoh_link_external::ExternalLinkRegistry,
+}
+
+/// The Rust type wrapped by the WIT `resource subscription`. Owns the
+/// upstream `Subscriber` and drains samples via the handler's
+/// `try_recv` (non-blocking, matches WIT `next-sample: option<sample>`).
+pub struct SubscriptionResource {
+    /// The upstream subscriber. `Mutex<Option<...>>` so `close` can
+    /// undeclare and drop it early; dropping the resource without
+    /// calling `close` still cleans up via `Subscriber::Drop`.
+    inner: Mutex<Option<Subscriber<FifoChannelHandler<ZenohSample>>>>,
+}
+
+// ---------------------------------------------------------------------------
+// Guest impl for the `session` interface.
+// ---------------------------------------------------------------------------
+
+impl SessionGuest for Component {
+    // Two associated types — one per WIT resource declared inside
+    // `interface session`. wit-bindgen threads the concrete Rust
+    // implementers through the exported vtable via these type aliases.
+    type Session = SessionResource;
+    type Subscription = SubscriptionResource;
+
+    /// Top-level static function on `interface session`. Delegated to
+    /// `open::open_session` for readability.
+    fn open(config_json5: String) -> Result<SessionResourceHandle, SessionError> {
+        open::open_session(&config_json5)
+            .map(|s| SessionResourceHandle::new(s))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guest impl for the `session` resource itself.
+// ---------------------------------------------------------------------------
+
+impl GuestSession for SessionResource {
+    fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        block_on(async {
+            session
+                .put(key_expr.as_str(), payload)
+                .await
+                .map_err(|e| SessionError::Other(format!("put failed: {e}")))
+        })
+    }
+
+    fn subscribe(&self, key_expr: String) -> Result<SubscriptionResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let sub = block_on(async {
+            session
+                .declare_subscriber(key_expr.as_str())
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("subscribe failed: {e}")))
+        })?;
+        Ok(SubscriptionResourceHandle::new(SubscriptionResource {
+            inner: Mutex::new(Some(sub)),
+        }))
+    }
+
+    fn close(&self) -> Result<(), SessionError> {
+        // Take the session out of the mutex so subsequent method calls
+        // report `already-closed`.
+        let taken = self.inner.lock().unwrap().take();
+        let session = match taken {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        // Route the close through `Session::Drop` (patched by 0012 for
+        // wasm — fire-and-forget spawn onto the current tokio Handle so
+        // the close message gets driven while our top-level executor is
+        // still alive). Dropping the session inside a `block_on` gives
+        // the drop's `Handle::spawn` a live handle to attach to.
+        //
+        // We deliberately DON'T use `session.close().wait()` or
+        // `block_on(session.close().await)` — both routes end up in
+        // `Handle::block_on` inside a wasip2 tokio current-thread
+        // runtime that then tries to `std::thread::park` (via
+        // `CachedParkThread`) on a `Condvar::wait` — which panics on
+        // wasip2 (no-threads). See the P4 landing doc "nested-
+        // block_on" section for the full analysis; the short story is
+        // that patch 0012's fire-and-forget Drop is the right path
+        // even for explicit close on wasm because it's the only path
+        // that doesn't block, and blocking-on-close is the operation
+        // wasm can't do.
+        //
+        // Trade-off: the WIT close returns Ok(()) as soon as the drop
+        // is scheduled, NOT after the peer's close-ack lands. That
+        // matches upstream's Drop-based cleanup for wasm and
+        // preserves single-session-per-instance liveness (the driver
+        // still gets a clean "session is torn down" signal at the WIT
+        // ABI level).
+        block_on(async move {
+            drop(session);
+            Ok(())
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guest impl for the `subscription` resource.
+// ---------------------------------------------------------------------------
+
+impl GuestSubscription for SubscriptionResource {
+    fn next_sample(&self) -> Option<WitSample> {
+        let inner = self.inner.lock().unwrap();
+        let sub = inner.as_ref()?;
+        // try_recv is non-blocking: Ok(Some) = a sample landed, Ok(None)
+        // = channel empty right now, Err = disconnected (session closed
+        // or subscriber undeclared upstream). We treat all "no sample
+        // right now" cases as `None` — the WIT contract says the caller
+        // polls; distinguishing empty from disconnected doesn't buy the
+        // caller anything at this layer, and the design record (§G)
+        // documents that observing close is a caller-side deadline
+        // policy.
+        match sub.handler().try_recv() {
+            Ok(Some(sample)) => Some(sample_to_wit(&sample)),
+            Ok(None) => None,
+            Err(_) => None,
+        }
+    }
+
+    fn close(&self) {
+        // Drop the subscriber; upstream's Drop takes care of undeclare.
+        // Idempotent — a second `close` is a no-op because `take` returns
+        // None. We deliberately don't propagate errors: WIT signature
+        // is `close: func()` (no return), matching subscribers with no
+        // observable close error (there is no "peer close" event on the
+        // subscription; only the session close cascades).
+        if let Some(sub) = self.inner.lock().unwrap().take() {
+            // Explicit drop for clarity; Drop::drop would run anyway.
+            drop(sub);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Send/Sync assertion.
+//
+// Both resource types need Send + Sync so wit-bindgen can store them in
+// the component instance's resource table. The upstream `zenoh::Session`
+// and `Subscriber<...>` are Send; the Mutex + Arc-clone gives us Sync.
+// If a future upstream change breaks the assertion, the compiler surfaces
+// the failure right here instead of somewhere deep in wit-bindgen output.
+// ---------------------------------------------------------------------------
+#[allow(dead_code)]
+fn _assert_send_sync<T: Send + Sync>() {}
+#[allow(dead_code)]
+fn _static_assertions() {
+    _assert_send_sync::<SessionResource>();
+    _assert_send_sync::<SubscriptionResource>();
+    _assert_send_sync::<Arc<SessionResource>>();
+}
+
+// wit-bindgen `export!` wires the traits above into the WIT world's
+// canonical ABI exports. The macro discovers every `Guest` impl on
+// `Component` from its `with_types_in` module scan.
+bindings::export!(Component with_types_in bindings);

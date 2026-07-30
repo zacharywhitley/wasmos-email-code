@@ -1,0 +1,39 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 4 — wasmtime driver for the composed session
+# component.
+#
+# Composes `zenoh-wasm-session-component.wasm` + `zenoh-wasm-link-wasi-
+# tcp-component.wasm` via `wac plug` at build time (see
+# `scripts/m5p4-session-e2e.sh`), then loads the composed component
+# under wasmtime with WASI 0.2 host bindings, calls `session::open`
+# against a running zenohd, does a subscribe/put round-trip, and
+# prints `session roundtrip OK`. Same structural template as the
+# Phase 2a hosts.
+#
+# NOT a workspace member (empty `[workspace]` below). Outer workspace
+# is portable-only and shouldn't pull in wasmtime.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-m5p4-session-host"
+version = "0.0.0"
+description = "Milestone 5 Phase 4 — wasmtime host that round-trips the composed session component"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[[bin]]
+name = "zenoh-wasm-m5p4-session-host"
+path = "src/main.rs"
+
+[dependencies]
+# Same versions as the Phase 2a hosts. `component-model`, `runtime`,
+# `cranelift` for the JIT that runs the composed session component.
+wasmtime = { version = "47", features = ["component-model", "runtime", "cranelift"] }
+wasmtime-wasi = "47"
