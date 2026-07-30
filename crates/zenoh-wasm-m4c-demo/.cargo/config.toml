@@ -1,0 +1,43 @@
+# Crate-local cargo config. Wires `cargo test --target wasm32-unknown-
+# unknown` to the wasm-bindgen-test runner so the browser E2E test in
+# `tests/browser_e2e.rs` executes under a real browser (Firefox via
+# geckodriver, or Chromium via chromedriver) with no per-invocation
+# `runner=` override on the command line.
+#
+# See docs/milestone-4c-browser-websocket-run.md for the full run
+# instructions and expected outcome. In brief:
+#
+#   # 1. Match wasm-bindgen-cli to the exact version this crate
+#   #    resolves (see the crate's Cargo.toml comments for why).
+#   cargo install -f wasm-bindgen-cli --version \
+#     "$(cargo tree -p wasm-bindgen \
+#         --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
+#         --depth 0 --target wasm32-unknown-unknown 2>/dev/null \
+#         | head -n1 | awk '{print $2}' | sed 's/^v//')"
+#
+#   # 2. Point at a driver.
+#   export GECKODRIVER=$(which geckodriver)   # or:
+#   export CHROMEDRIVER=$(which chromedriver)
+#
+#   # 3. Start zenohd with WS listener (`transport_ws` is part of
+#   # `zenoh`'s default feature set, so no `--features` flag needed):
+#   cargo run --release -p zenohd \
+#       --manifest-path upstream/zenoh/Cargo.toml \
+#       -- --no-multicast-scouting -l ws/127.0.0.1:7448
+#
+#   # 4. Run the E2E test:
+#   cargo test --manifest-path crates/zenoh-wasm-m4c-demo/Cargo.toml \
+#       --target wasm32-unknown-unknown --release -- --nocapture
+
+# Reproduces the outer workspace's cfg gate for the wasm-js backend of
+# `getrandom`. This is a standalone workspace so the outer .cargo/config.toml
+# is not inherited; the flag must be repeated here or getrandom 0.3 refuses
+# to compile ("The \"wasm_js\" backend requires the `wasm_js` feature").
+#
+# Item (1) of the two-part getrandom-on-wasm32-unknown recipe (audit sec 5
+# step 1, Bucket H); item (2) is the cargo-feature enablement on getrandom
+# itself, which lives in this crate's Cargo.toml as direct deps on
+# `getrandom` 0.2 (`features = ["js"]`) and 0.3 (`features = ["wasm_js"]`).
+[target.wasm32-unknown-unknown]
+runner = "wasm-bindgen-test-runner"
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
