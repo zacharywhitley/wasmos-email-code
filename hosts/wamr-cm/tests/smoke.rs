@@ -749,50 +749,133 @@ fn wamr_table_grow_with_host_synthesized_funcref_refused() {
     }
 }
 
-/// `HostEngine::instantiate` refuses `ExternBinding::Func` (the
-/// dispatcher-callback pattern) cleanly on the WAMR backend.  Same
-/// deferral as `adapters/wasmtime-core` — both refuse until a real
-/// consumer wires the callback_id → guest dispatch export lookup.
-/// Callers use `ExternBinding::CoreFunc(create_host_func(...))`
-/// instead per the diagnostic.
+/// `HostEngine::instantiate` accepts `ExternBinding::Func` (the
+/// dispatcher-callback pattern) on the WAMR backend now that
+/// `WamrEngine` maintains a `dispatcher_callback_map` and the
+/// trampoline routes DispatcherId slots through it.  Consumers
+/// pre-register their closures via
+/// `register_dispatcher_callback(callback_id, cb)`, then pass
+/// `ExternBinding::Func(FuncBinding { ty, callback_id })` to
+/// instantiate.
 #[test]
 #[cfg(feature = "wamr")]
-fn wamr_instantiate_refuses_extern_binding_func() {
+fn wamr_extern_binding_func_dispatcher_round_trip() {
+    use std::sync::Arc;
+    use wasmcm_host_api::engine::HostFuncCallback;
+    use wasmcm_host_api::extern_import::FuncBinding;
+    use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value};
+
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (import "env" "sum3" (func $sum3 (param i32 i32 i32) (result i32)))
+          (func (export "driver") (result i32)
+            i32.const 4
+            i32.const 5
+            i32.const 6
+            call $sum3))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    // Register the dispatcher callback for id 0xC0FFEE.
+    let cb: HostFuncCallback = Arc::new(|args: &[Value]| -> Result<Vec<Value>, Error> {
+        let (a, b, c) = match (&args[0], &args[1], &args[2]) {
+            (Value::I32(a), Value::I32(b), Value::I32(c)) => (*a, *b, *c),
+            _ => panic!("sum3 got non-i32 args"),
+        };
+        Ok(vec![Value::I32(a + b + c)])
+    });
+    engine
+        .register_dispatcher_callback(0xC0FFEE, cb)
+        .expect("register_dispatcher_callback");
+
+    let module = engine.compile(&bytes).expect("compile");
+    let ty = FuncType {
+        params: vec![ValType::I32, ValType::I32, ValType::I32],
+        results: vec![ValType::I32],
+    };
+    let imports = [ExternImport {
+        key: ImportKey {
+            module: "env".to_string(),
+            name: "sum3".to_string(),
+        },
+        binding: ExternBinding::Func(FuncBinding {
+            ty,
+            callback_id: 0xC0FFEE,
+        }),
+    }];
+    let instance = engine.instantiate(module, &imports).expect("instantiate");
+    let driver = engine
+        .instance_export_func(instance, "driver")
+        .expect("instance_export_func")
+        .expect("driver export present");
+    let out = engine.call(driver, &[]).expect("call driver");
+    match out.as_slice() {
+        [Value::I32(15)] => (),
+        other => panic!("expected 15 (4 + 5 + 6), got {other:?}"),
+    }
+}
+
+/// An unregistered `callback_id` at guest-call time surfaces a
+/// clean `UnsupportedFeature` naming the missing registration
+/// (via a WAMR trap containing that message).  Instantiate still
+/// succeeds — the trampoline can't verify registration until the
+/// import actually fires, so registration is a lazy check.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_extern_binding_func_missing_registration_traps() {
     use wasmcm_host_api::extern_import::FuncBinding;
     use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType};
 
     let engine = WamrEngine::new();
     let wat = br#"
         (module
-          (import "env" "foo" (func $foo (result i32))))
+          (import "env" "ghost" (func $ghost (result i32)))
+          (func (export "driver") (result i32)
+            call $ghost))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
     let module = engine.compile(&bytes).expect("compile");
     let imports = [ExternImport {
         key: ImportKey {
             module: "env".to_string(),
-            name: "foo".to_string(),
+            name: "ghost".to_string(),
         },
         binding: ExternBinding::Func(FuncBinding {
             ty: FuncType {
                 params: Vec::new(),
                 results: vec![ValType::I32],
             },
-            callback_id: 42,
+            callback_id: 0xDEAD,
         }),
     }];
-    match engine.instantiate(module, &imports) {
-        Err(Error::UnsupportedFeature(msg)) => {
+    let instance = engine.instantiate(module, &imports).expect("instantiate");
+    let driver = engine
+        .instance_export_func(instance, "driver")
+        .expect("instance_export_func")
+        .expect("driver export present");
+    // Guest call fires the import → trampoline looks up callback_id
+    // 0xDEAD in the (empty) registry → sets a WAMR exception with the
+    // diagnostic → HostEngine::call surfaces the exception as an
+    // Error::Trap containing the message.
+    match engine.call(driver, &[]) {
+        Err(Error::Trap(trap)) => {
+            // WAMR's exception buffer truncates at ~128 chars — the
+            // full "no host closure ... call register_dispatcher_callback"
+            // wording is cut off in the reported message.  Assert on
+            // what survives the truncation: the "ExternBinding::Func"
+            // + "callback_id" tokens that appear early.  Enough to
+            // route a puzzled consumer to the right doc.
+            let s = format!("{trap:?}");
             assert!(
-                msg.contains("ExternBinding::Func"),
-                "diagnostic should name the refused binding: {msg}"
-            );
-            assert!(
-                msg.contains("CoreFunc"),
-                "diagnostic should point at the CoreFunc workaround: {msg}"
+                s.contains("ExternBinding::Func") && s.contains("callback_i"),
+                "trap message should name the ExternBinding::Func + callback_id \
+                 refusal path (WAMR truncates the buffer): {s}"
             );
         }
-        other => panic!("expected UnsupportedFeature for ExternBinding::Func: {other:?}"),
+        other => panic!(
+            "expected Trap for missing dispatcher registration, got {other:?}"
+        ),
     }
 }
 

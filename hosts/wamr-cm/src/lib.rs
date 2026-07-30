@@ -201,7 +201,24 @@ extern "C" fn wamr_dispatch_trampoline(
     // path.  Constructing it unconditionally keeps the code
     // discriminator-free.
     let caller_view = WamrCallerEngine { exec_env, engine };
-    let result = engine.callback_table.dispatch(slot, &caller_view, &host_args);
+    // If the slot holds a DispatcherId variant, route through the
+    // engine's `dispatcher_callback_map` directly — CallbackTable::dispatch
+    // has no access to the outer engine's registry and would refuse.
+    // See ADR-013 Blocker 2's dispatcher-callback pattern for why the
+    // indirection lives on the engine, not the callback table.
+    let result = if let Some(callback_id) = entry.dispatcher_id() {
+        match engine.dispatcher_callback(callback_id) {
+            Some(cb) => cb(&host_args),
+            None => Err(wasmcm_host_api::Error::UnsupportedFeature(format!(
+                "ExternBinding::Func import fired for callback_id = {callback_id}, but no \
+                 host closure is registered.  Call \
+                 `WamrEngine::register_dispatcher_callback({callback_id}, cb)` before \
+                 `instantiate`."
+            ))),
+        }
+    } else {
+        engine.callback_table.dispatch(slot, &caller_view, &host_args)
+    };
     let results = match result {
         Ok(v) => v,
         Err(e) => {
@@ -754,6 +771,21 @@ pub struct WamrEngine {
     /// table.  See [`RegisteredNativesBatch`] for the ownership story.
     #[cfg(feature = "wamr")]
     registered_natives: RefCell<Vec<RegisteredNativesBatch>>,
+    /// Dispatcher-callback registry for `ExternBinding::Func` imports.
+    /// Maps guest-assigned `callback_id → HostFuncCallback`.  Consumers
+    /// populate via [`WamrEngine::register_dispatcher_callback`] before
+    /// `instantiate`; the trampoline body looks up the callback here
+    /// when the invoked import's slot holds a
+    /// `CallbackEntry::DispatcherId` variant.
+    ///
+    /// See ADR-013 Blocker 2's "dispatcher-callback pattern" and the
+    /// `ExternBinding::Func` docs in `crates/wasmcm-host-api/src/extern_import.rs`
+    /// — this closes the workspace-wide deferral where every backend
+    /// (wasmtime-core, mock, WAMR) previously refused the binding.
+    /// Named `_map` to distinguish from `dispatcher_registry`
+    /// (the ambient-dispatcher / trampoline-recording registry from
+    /// ADR-013 Blocker 2).
+    dispatcher_callback_map: RefCell<std::collections::HashMap<u64, HostFuncCallback>>,
 }
 
 /// One `wasm_runtime_register_natives_raw` batch's worth of owned
@@ -813,6 +845,7 @@ impl WamrEngine {
             callback_table: CallbackTable::new(),
             #[cfg(feature = "wamr")]
             registered_natives: RefCell::new(Vec::new()),
+            dispatcher_callback_map: RefCell::new(std::collections::HashMap::new()),
         };
         engine.init_callback_pool();
         engine
@@ -869,6 +902,43 @@ impl WamrEngine {
     #[must_use]
     pub fn dispatcher_registry(&self) -> DispatcherRegistry {
         self.dispatcher_registry.clone()
+    }
+
+    /// Register a dispatcher-indirected host callback keyed by the
+    /// guest-assigned `callback_id`.  Populate before
+    /// [`HostEngine::instantiate`] when the module imports funcs via
+    /// `ExternBinding::Func(FuncBinding { ty, callback_id })`.
+    ///
+    /// Multiple imports may share a callback_id (the dispatcher
+    /// pattern lets the guest indirect through one shared body);
+    /// this method's registration is idempotent — the last-installed
+    /// closure for a given id wins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedFeature`] if the engine's internal
+    /// registry lock is poisoned (should not happen; documented for
+    /// API completeness).
+    pub fn register_dispatcher_callback(
+        &self,
+        callback_id: u64,
+        callback: HostFuncCallback,
+    ) -> Result<(), Error> {
+        self.dispatcher_callback_map
+            .borrow_mut()
+            .insert(callback_id, callback);
+        Ok(())
+    }
+
+    /// Look up a previously-registered dispatcher callback.  The
+    /// WAMR trampoline uses this at guest-call time when the slot's
+    /// [`CallbackEntry::DispatcherId`] variant fires.
+    #[must_use]
+    pub fn dispatcher_callback(&self, callback_id: u64) -> Option<HostFuncCallback> {
+        self.dispatcher_callback_map
+            .borrow()
+            .get(&callback_id)
+            .cloned()
     }
 
     /// Compile `bytes` after injecting the ADR-016 proxy exports for
@@ -1215,32 +1285,35 @@ impl HostEngine for WamrEngine {
     ) -> Result<InstanceHandle, Error> {
         use wasmcm_host_api::ExternBinding;
 
-        // `ExternBinding::Func` (dispatcher-callback pattern) is still
-        // unwired — it needs a per-import FuncBinding.callback_id +
-        // registry lookup path this crate doesn't yet keep.  Reject
-        // it early with a clear diagnostic.
-        //
-        // Consistency across backends: `adapters/wasmtime-core` also
-        // stubs its `import_trampoline` to trap on the same pattern
-        // (see `adapters/wasmtime-core/src/dispatcher.rs::import_trampoline`
-        // — `GUEST_DISPATCH_TRAP_UNIMPLEMENTED`).  The only backend
-        // that has a real body is the mock adapter, exercised only in
-        // tests.  A workspace-wide grep for non-test constructors of
-        // `ExternBinding::Func(...)` at commit b92d419 shows just the
-        // WIT-marshaling shims in `wasmcm-runtime-guest/src/host_engine.rs`
-        // (which encode/decode the enum but don't produce it as a real
-        // consumer).  Refuse cleanly until a first consumer appears.
-        let has_dispatcher_binding = imports
-            .iter()
-            .any(|i| matches!(i.binding, ExternBinding::Func(_)));
-        if has_dispatcher_binding {
-            return Err(unsupported(
-                "instantiate with `ExternBinding::Func` (dispatcher-callback pattern) \
-                 requires a per-import FuncBinding.callback_id lookup path this \
-                 HostEngine does not yet keep. wasmtime-core traps on the same pattern \
-                 today (adapters/wasmtime-core/src/dispatcher.rs::import_trampoline). \
-                 Use `create_host_func` + `ExternBinding::CoreFunc` instead.",
-            ));
+        // `ExternBinding::Func` (dispatcher-callback pattern) — for
+        // each such import, reserve a pool slot + install a
+        // `CallbackEntry::DispatcherId { ty, callback_id }` so the
+        // trampoline body can route through `dispatcher_callback_map`
+        // at guest-call time.  The registered NativeSymbol treats
+        // dispatcher-indirected slots the same as CoreFunc-backed
+        // slots at the WAMR C boundary; the discriminator only
+        // matters inside the trampoline.  Callers must have
+        // registered the closure via
+        // `WamrEngine::register_dispatcher_callback(callback_id, cb)`
+        // before instantiate (or before the guest invokes the
+        // import — whichever comes first).
+        let mut dispatcher_bindings: Vec<(ImportKey, u64, usize)> = Vec::new();
+        for imp in imports {
+            if let ExternBinding::Func(fb) = &imp.binding {
+                let slot = self.dispatcher_pool.reserve(fb.callback_id).map_err(|e| {
+                    Error::UnsupportedFeature(format!(
+                        "wasmcm-cm-host-wamr: ExternBinding::Func slot reserve failed: {e}"
+                    ))
+                })?;
+                self.callback_table.install(
+                    slot,
+                    CallbackEntry::DispatcherId {
+                        ty: fb.ty.clone(),
+                        callback_id: fb.callback_id,
+                    },
+                )?;
+                dispatcher_bindings.push((imp.key.clone(), fb.callback_id, slot));
+            }
         }
 
         // Blocker-2 wiring: register a WAMR native symbol for every
@@ -1280,6 +1353,38 @@ impl HostEngine for WamrEngine {
                 symbols: Vec<wamr_sys::NativeSymbol>,
             }
             let mut by_module: BTreeMap<String, ModuleBatch> = BTreeMap::new();
+            // First: fold in the dispatcher-indirected slots we
+            // reserved above.  These have no source FuncHandle — the
+            // slot points at a `DispatcherId` entry we installed
+            // directly on the callback_table.  Signature comes from
+            // the FuncBinding's declared ty.
+            for (key, callback_id, slot) in &dispatcher_bindings {
+                let ty = self.callback_table.get(*slot)?.func_type().clone();
+                let sig = wamr_signature_of(&ty)?;
+                let symbol_c = std::ffi::CString::new(key.name.as_bytes()).map_err(|e| {
+                    Error::Invalid(format!(
+                        "ExternBinding::Func import name (callback_id = {callback_id}): {e}"
+                    ))
+                })?;
+                let entry = by_module
+                    .entry(key.module.clone())
+                    .or_insert_with(|| ModuleBatch {
+                        symbol_names: Vec::new(),
+                        signatures: Vec::new(),
+                        symbols: Vec::new(),
+                    });
+                entry.symbol_names.push(symbol_c);
+                entry.signatures.push(sig);
+                let symbol_ptr = entry.symbol_names.last().unwrap().as_ptr();
+                let sig_ptr = entry.signatures.last().unwrap().as_ptr();
+                entry.symbols.push(wamr_sys::NativeSymbol {
+                    symbol: symbol_ptr,
+                    func_ptr: wamr_dispatch_trampoline as *mut core::ffi::c_void,
+                    signature: sig_ptr,
+                    #[allow(clippy::cast_possible_truncation)]
+                    attachment: *slot as *mut core::ffi::c_void,
+                });
+            }
             for imp in imports {
                 let ExternBinding::CoreFunc(fh) = &imp.binding else {
                     continue;

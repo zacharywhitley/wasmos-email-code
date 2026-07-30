@@ -238,6 +238,25 @@ pub enum CallbackEntry {
         /// The closure to invoke.
         cb: HostFuncCallbackAsync,
     },
+    /// Dispatcher-indirected callback (`ExternBinding::Func` path) —
+    /// stores only the guest-declared type + the `callback_id` the
+    /// guest handed the host at instantiate.  Actual dispatch looks
+    /// up the callback body via
+    /// [`crate::WamrEngine::dispatcher_callback`] at trampoline time.
+    /// The indirection lets `HostEngine::instantiate` accept the
+    /// dispatcher-callback pattern without forcing consumers to
+    /// package their closures into a shared table ahead of instantiate.
+    ///
+    /// [`CallbackTable::dispatch`] refuses this variant with a clear
+    /// diagnostic — the trampoline body detects it BEFORE dispatch
+    /// and routes through the engine's dispatcher registry instead.
+    DispatcherId {
+        /// Declared core-Wasm type of the synthesized func.
+        ty: FuncType,
+        /// Guest-assigned callback id — the key into
+        /// [`crate::WamrEngine::dispatcher_callback`].
+        callback_id: u64,
+    },
 }
 
 impl CallbackEntry {
@@ -245,7 +264,22 @@ impl CallbackEntry {
     #[must_use]
     pub fn func_type(&self) -> &FuncType {
         match self {
-            Self::Narrow { ty, .. } | Self::Ext { ty, .. } | Self::Async { ty, .. } => ty,
+            Self::Narrow { ty, .. }
+            | Self::Ext { ty, .. }
+            | Self::Async { ty, .. }
+            | Self::DispatcherId { ty, .. } => ty,
+        }
+    }
+
+    /// If this is a `DispatcherId` variant, return the guest-assigned
+    /// `callback_id`.  The trampoline uses this to detect + route the
+    /// dispatcher-indirected path before falling through to
+    /// [`CallbackTable::dispatch`].
+    #[must_use]
+    pub fn dispatcher_id(&self) -> Option<u64> {
+        match self {
+            Self::DispatcherId { callback_id, .. } => Some(*callback_id),
+            _ => None,
         }
     }
 }
@@ -262,6 +296,11 @@ impl core::fmt::Debug for CallbackEntry {
             Self::Async { ty, .. } => {
                 f.debug_struct("CallbackEntry::Async").field("ty", ty).finish()
             }
+            Self::DispatcherId { ty, callback_id } => f
+                .debug_struct("CallbackEntry::DispatcherId")
+                .field("ty", ty)
+                .field("callback_id", callback_id)
+                .finish(),
         }
     }
 }
@@ -371,6 +410,23 @@ impl CallbackTable {
         match entry {
             CallbackEntry::Narrow { cb, .. } => cb(args),
             CallbackEntry::Ext { cb, .. } | CallbackEntry::Async { cb, .. } => cb(engine, args),
+            CallbackEntry::DispatcherId { callback_id, .. } => {
+                // Trampoline body detects this variant before calling
+                // `dispatch` and routes through
+                // `WamrEngine::dispatcher_callback` directly (which
+                // holds the closure keyed by callback_id).  Reaching
+                // this arm means a non-trampoline caller (e.g. a
+                // direct `HostEngine::call` on the FuncHandle) is
+                // trying to invoke it — that's unsupported because
+                // dispatch here has no access to the outer engine's
+                // dispatcher_registry.
+                Err(wasmcm_host_api::Error::UnsupportedFeature(format!(
+                    "CallbackTable::dispatch cannot invoke DispatcherId(callback_id = {callback_id}) \
+                     directly — the WAMR trampoline routes it through \
+                     WamrEngine::dispatcher_callback before calling dispatch.  \
+                     Direct `HostEngine::call` on a dispatcher-bound FuncHandle is not wired."
+                )))
+            }
         }
     }
 }
