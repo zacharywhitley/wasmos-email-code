@@ -27,6 +27,7 @@ members = [
   "crates/zenoh-wasm-link",
   "crates/zenoh-wasm-link-memory",
   "crates/zenoh-wasm-link-wasi-tcp",
+  "crates/zenoh-wasm-link-ws-browser",
   "crates/zenoh-wasm-test",
 ]
 # `crates/zenoh-native-link-adapter`, `crates/zenoh-wasm-link-external`,
