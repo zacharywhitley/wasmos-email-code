@@ -1,0 +1,28 @@
+{
+  "//": "Milestone 7 — Deno host session round-trip. See docs/milestone-7-deno-session.md.",
+  "//imports-rationale": [
+    "jco's transpiled Node output emits bare specifiers like",
+    "'@bytecodealliance/preview2-shim/cli' for its WASI polyfill. Browsers",
+    "resolve those via <script type=importmap>; Node resolves them via",
+    "node_modules/. Deno resolves them via this deno.json 'imports' map,",
+    "backed by Deno's built-in npm compat (no `npm install` required —",
+    "Deno's global npm cache handles it).",
+    "The prefix mapping ('.../preview2-shim/' -> 'npm:.../preview2-shim@X/')",
+    "covers every subpath jco emits (cli, clocks, filesystem, io, random)",
+    "in one line.",
+    "Version pinned to match the M6 Node demo's package.json to prove",
+    "byte-identical shim behaviour across Node and Deno."
+  ],
+  "imports": {
+    "@bytecodealliance/preview2-shim/": "npm:/@bytecodealliance/preview2-shim@0.17.9/"
+  },
+  "//nodeModulesDir": [
+    "'none' keeps the Deno cache the sole source of the npm shim — no",
+    "node_modules/ directory materializes in the crate. If the operator",
+    "runs both scripts/m6-node-session-e2e.sh (which does `npm install`)",
+    "and scripts/m7-deno-session-e2e.sh, the M6 install lives in the M6",
+    "crate and does not leak here. Set to 'auto' if you want Deno to",
+    "materialize node_modules/ locally instead."
+  ],
+  "nodeModulesDir": "none"
+}

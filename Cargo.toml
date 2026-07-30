@@ -148,6 +148,28 @@ exclude = [
   #   scripts/m6-node-session-e2e.sh
   # See docs/milestone-6-node-session.md for the landing record.
   "crates/zenoh-wasm-m6-node-session-demo",
+  # M7 — Deno host session round-trip demo. Same shape as M5 P5 and M6
+  # (not a Rust crate, no Cargo.toml): a JS host-impl SYMLINK back into
+  # the M5 P5 crate's host-impl/websocket.js AND a driver SYMLINK back
+  # into the M6 crate's driver/main.mjs (byte-identical — proves the
+  # same JSPI-aware host-impl AND the same driver code work across
+  # browser, Node, and Deno with zero delta). deno.json declares an
+  # imports map that resolves jco's '@bytecodealliance/preview2-shim/*'
+  # bare specifiers via Deno's built-in npm cache (no node_modules/).
+  # Listed here for discoverability only. Contents:
+  #   * host-impl/websocket.js — symlink to
+  #     ../zenoh-wasm-m5p5-browser-session-demo/host-impl/websocket.js.
+  #   * driver/main.mjs — symlink to
+  #     ../zenoh-wasm-m6-node-session-demo/driver/main.mjs.
+  #   * deno.json — imports map for jco's WASI-shim subpaths + a
+  #     nodeModulesDir=none pin so the crate stays free of a local
+  #     node_modules/ tree.
+  #   * js-out/ — jco --async-mode jspi output (gitignored, regenerated
+  #     by scripts/m7-deno-session-e2e.sh).
+  # Round-trip via:
+  #   scripts/m7-deno-session-e2e.sh
+  # See docs/milestone-7-deno-session.md for the landing record.
+  "crates/zenoh-wasm-m7-deno-session-demo",
 ]
 
 [workspace.package]
