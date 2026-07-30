@@ -1748,15 +1748,16 @@ impl HostEngine for WamrEngine {
 
     fn table_grow(&self, _t: TableHandle, _delta: u32, _init: Value) -> Result<u32, Error> {
         Err(unsupported(
-            "table_grow is a documented WAMR embedder-API limitation, not merely a \
-             wamr-sys binding gap. The wasm-c-api-shape `wasm_table_grow(table*, delta, \
-             init)` exists in v1.0.0's `wasm_c_api.h` but its implementation in \
-             `common/wasm_c_api.c` explicitly `LOG_WARNING(\"Calling wasm_table_grow() \
-             by host is not supported\")` and returns false. The WAMR-native API \
-             (`wasm_export.h`) has NO host-side table-grow symbol at any version. \
-             Upstream tracking candidate: file against bytecodealliance/wasm-micro-runtime \
-             requesting a host-visible `wasm_runtime_grow_table_inst`. See \
-             ffi::upstream_status::TABLE_GROW.",
+            "table_grow is an intentional WAMR-DESIGN limitation, not an upstream-fixable \
+             gap.  WAMR maintainers have declined host-side table-grow for 5+ years \
+             (issues #646 + #1310, both open + stale-marked with maintainer no-plan \
+             statements) — wasm_c_api::wasm_table_grow LOG_WARNINGs and returns false BY \
+             DESIGN, and wasm_export.h has no equivalent BY DESIGN.  Do NOT file an \
+             upstream PR — the maintainer-blessed workaround is a guest-side proxy export: \
+             wrap the WASM `table.grow` opcode in a small guest-exported func, then invoke \
+             it from the host via `instance_export_func` + `HostEngine::call`.  See \
+             docs/wamr-table-mutation-upstream-gap.md for the concrete pattern + maintainer \
+             citations, and ffi::upstream_status::TABLE_GROW.",
         ))
     }
 
@@ -1826,13 +1827,17 @@ impl HostEngine for WamrEngine {
 
     fn table_set(&self, _t: TableHandle, _index: u32, _v: Value) -> Result<(), Error> {
         Err(unsupported(
-            "table_set is a documented WAMR embedder-API limitation. `wasm_export.h` has \
-             no host-side table-mutation symbol at any version; `wasm_c_api::wasm_table_set` \
-             exists but similarly logs \"not supported\". The public struct \
-             `wasm_table_inst_t { elem_kind, cur_size, max_size, void* elems }` intentionally \
-             hides the element-representation. Upstream tracking candidate: file against \
-             bytecodealliance/wasm-micro-runtime requesting a host-visible \
-             `wasm_runtime_set_table_elem`. See ffi::upstream_status::TABLE_SET.",
+            "table_set is an intentional WAMR-DESIGN limitation — same rationale as \
+             table_grow.  WAMR maintainers have declined host-side table mutation; the \
+             wasm_c_api docs explicitly list it under the \"unsupported list\", and the \
+             public wasm_table_inst_t struct intentionally hides the elems layout so \
+             direct-write workarounds don't work (interpreter shadows, per-element \
+             metadata not reachable through the public struct).  Do NOT file an upstream \
+             PR — the maintainer-blessed workaround is a guest-side proxy export: wrap \
+             the WASM `table.set` opcode in a small guest-exported func, then invoke it \
+             from the host via `instance_export_func` + `HostEngine::call`.  See \
+             docs/wamr-table-mutation-upstream-gap.md and \
+             ffi::upstream_status::TABLE_SET.",
         ))
     }
 

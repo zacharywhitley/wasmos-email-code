@@ -82,9 +82,15 @@
 ///   bump (via a `[patch]` on the workspace root `Cargo.toml`) unblocks it.
 /// - `SDK-ACCESSOR-GAP`: the C symbol IS in v1.0.0, but the SDK's
 ///   Rust wrapper doesn't expose the raw pointer we need to reach it.
+/// - `WAMR-DESIGN`: the operation is intentionally not exposed by
+///   WAMR's embedder API — maintainers have publicly declined it and
+///   point at a guest-side workaround.  Filing a "please add this"
+///   upstream PR would be rejected.  See
+///   `docs/wamr-table-mutation-upstream-gap.md`.
 /// - `WAMR-GAP`: the WAMR embedder API (`wasm_export.h`) does not
-///   expose this operation at any upstream version. Needs an upstream
-///   contribution to `bytecodealliance/wasm-micro-runtime` first.
+///   expose this operation at any upstream version, but no explicit
+///   refusal is on record — an upstream contribution is at least
+///   plausible.  Pre-flight with the maintainers before writing code.
 ///
 /// [`HostEngine`]: wasmcm_host_api::HostEngine
 pub mod upstream_status {
@@ -114,13 +120,16 @@ pub mod upstream_status {
         wasm_memory_get_cur_page_count pair — no private-header reach needed.";
 
     /// `HostEngine::table_grow`.
-    pub const TABLE_GROW: &str = "WAMR-GAP: no host-visible table-grow in \
-        wasm_export.h at any upstream version. wasm_c_api::wasm_table_grow \
-        exists but logs \"not supported by host\" and returns false. Upstream \
-        contribution required: file bytecodealliance/wasm-micro-runtime asking \
-        for wasm_runtime_grow_table_inst.  See \
-        docs/wamr-table-mutation-upstream-gap.md for the concrete upstream \
-        proposal + downstream-unblocking checklist.";
+    pub const TABLE_GROW: &str = "WAMR-DESIGN: WAMR maintainers have publicly \
+        declined host-side table-grow for 5+ years (issues #646, #1310, both \
+        open + stale-marked with maintainer no-plan statements).  \
+        wasm_c_api::wasm_table_grow LOG_WARNINGs and returns false BY DESIGN; \
+        wasm_export.h has no equivalent BY DESIGN.  DO NOT file an upstream \
+        PR — the maintainer-blessed workaround is a guest-side proxy export \
+        (WASM `table.grow` opcode wrapped in an exported func, invoked from \
+        the host via `instance_export_func` + `HostEngine::call`).  See \
+        docs/wamr-table-mutation-upstream-gap.md for the workaround shape \
+        and the maintainer citations.";
 
     /// `HostEngine::table_get`.
     pub const TABLE_GET: &str = "WIRED (funcref) (wamr-sys v1.1.0): \
@@ -132,13 +141,15 @@ pub mod upstream_status {
         wasm_runtime_get_table_elem.";
 
     /// `HostEngine::table_set`.
-    pub const TABLE_SET: &str = "WAMR-GAP: no host-visible table-set in \
-        wasm_export.h at any upstream version. wasm_c_api::wasm_table_set \
-        exists but logs \"not supported by host\". The public wasm_table_inst_t \
-        struct (elem_kind, cur_size, max_size, void* elems) intentionally hides \
-        elems layout. Upstream contribution required.  See \
-        docs/wamr-table-mutation-upstream-gap.md for the concrete upstream \
-        proposal + downstream-unblocking checklist.";
+    pub const TABLE_SET: &str = "WAMR-DESIGN: same rationale as TABLE_GROW — \
+        WAMR maintainers have publicly declined host-side table mutation.  \
+        wasm_c_api::wasm_table_set has a partial impl but the wasm-c-api docs \
+        explicitly list it under the \"unsupported list\", and the public \
+        wasm_table_inst_t struct intentionally hides the elems layout.  DO NOT \
+        file an upstream PR — the maintainer-blessed workaround is a \
+        guest-side proxy export (WASM `table.set` opcode wrapped in an \
+        exported func, invoked from the host via `HostEngine::call`).  See \
+        docs/wamr-table-mutation-upstream-gap.md.";
 
     /// `HostEngine::global_set`.
     pub const GLOBAL_SET: &str = "WIRED (wamr-sys v1.1.0): \
@@ -152,16 +163,24 @@ pub mod upstream_status {
     /// trampoline (`wamr_dispatch_trampoline` +
     /// `wamr_sig_letter`).
     pub const V128_NATIVE_SYMBOL: &str = "WAMR-GAP: no signature letter \
-        for v128 in wamr-sys v1.1.0 (nor upstream HEAD as of the pinned \
-        commit).  `common/wasm_native.c::check_symbol_signature` marks it \
+        for v128 in wamr-sys v1.1.0 (nor upstream HEAD as of the July 2026 \
+        fetch).  `common/wasm_native.c::check_symbol_signature` marks it \
         `/* TODO: a v128 parameter */` and returns false for any letter that \
-        would name v128.  Upstream contribution required: add a letter \
-        (candidates: `V`), thread it through `check_symbol_signature` and \
-        `wasm_runtime_invoke_native_raw` including the 2-slot copy for the \
-        128-bit value.  Until then wamr_sig_letter refuses V128 cleanly at \
-        register-natives time.  Funcref / externref via native symbols DO \
-        work: funcref rides as u32 in an i-slot, externref uses the `r` \
-        letter and WAMR converts u32 index ↔ opaque object pointer for us.";
+        would name v128.  Unlike the TABLE_GROW / TABLE_SET WAMR-DESIGN \
+        entries there's no explicit maintainer refusal on record — no long-\
+        lived open issue, no \"won't fix\" statement — so an upstream PR is \
+        at least plausible.  The blocker is ABI cost: \
+        wasm_runtime_register_natives_raw's `void(exec_env, uint64* args)` \
+        convention gives one u64 per param, and v128 needs two.  An additive \
+        `_v128_raw` registration variant would preserve backwards-compat.  \
+        Pre-flight with the maintainers in a discussion thread before \
+        writing code.  Until then wamr_sig_letter refuses V128 cleanly at \
+        register-natives time.  Compounding block: the pinned wamr-sys \
+        builds WAMR without SIMD, so `(param v128)` modules fail to LOAD \
+        before the trampoline sees them.  Funcref / externref via native \
+        symbols DO work: funcref rides as u32 in an i-slot, externref uses \
+        the `r` letter and WAMR converts u32 index ↔ opaque object pointer \
+        for us.";
 
     /// `WamrEngine::Drop` reclaims native-symbol registrations.
     pub const NATIVE_SYMBOL_LIFECYCLE: &str = "WIRED (wamr-sys v1.1.0): \
@@ -1230,7 +1249,8 @@ mod tests_default_build {
             assert!(
                 msg.starts_with("WIRED")
                     || msg.starts_with("STILL SDK-GAP")
-                    || msg.starts_with("WAMR-GAP"),
+                    || msg.starts_with("WAMR-GAP")
+                    || msg.starts_with("WAMR-DESIGN"),
                 "{name} is not tagged with a legend prefix: {msg}"
             );
             assert!(!msg.is_empty(), "{name} is empty");
@@ -1239,18 +1259,22 @@ mod tests_default_build {
 
     #[test]
     fn upstream_status_classification_matches_expected_kind() {
-        // Post-MEMORY_SIZE_PAGES landing: 7 of 9 methods now WIRED
-        // (INSTANCE_EXPORT_TABLE, INSTANCE_EXPORT_GLOBAL, MEMORY_GROW,
-        // MEMORY_SIZE_PAGES, TABLE_GET, GLOBAL_SET, FUNC_TYPE_OF), 2
-        // WAMR-GAP (TABLE_GROW / TABLE_SET — upstream contribution
-        // required).  No more STILL SDK-GAP entries.
+        // Legend after the upstream-triage pass:
+        //   * WIRED — implementation lives + tests pass.
+        //   * WAMR-DESIGN — WAMR maintainers have explicitly declined
+        //     the surface; workaround is a guest-side proxy export.
+        //     Filing an upstream PR would be rejected — see
+        //     docs/wamr-table-mutation-upstream-gap.md for citations.
+        //   * WAMR-GAP — real capability gap where an upstream
+        //     contribution is at least plausible (e.g. V128 native
+        //     signature letter — TODO in source, no explicit refusal).
         assert!(upstream_status::INSTANCE_EXPORT_TABLE.starts_with("WIRED"));
         assert!(upstream_status::INSTANCE_EXPORT_GLOBAL.starts_with("WIRED"));
         assert!(upstream_status::MEMORY_GROW.starts_with("WIRED"));
         assert!(upstream_status::MEMORY_SIZE_PAGES.starts_with("WIRED"));
-        assert!(upstream_status::TABLE_GROW.starts_with("WAMR-GAP"));
+        assert!(upstream_status::TABLE_GROW.starts_with("WAMR-DESIGN"));
         assert!(upstream_status::TABLE_GET.starts_with("WIRED"));
-        assert!(upstream_status::TABLE_SET.starts_with("WAMR-GAP"));
+        assert!(upstream_status::TABLE_SET.starts_with("WAMR-DESIGN"));
         assert!(upstream_status::GLOBAL_SET.starts_with("WIRED"));
         assert!(upstream_status::FUNC_TYPE_OF.starts_with("WIRED"));
         assert!(upstream_status::NATIVE_SYMBOL_LIFECYCLE.starts_with("WIRED"));
