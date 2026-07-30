@@ -260,8 +260,39 @@ feature. See `docs/wasm-portability-audit.md` §12 for the bug analysis.
    caveat in the doc. Once relaxed, `src/portable_link.rs` in this
    crate becomes redundant.
 
-3. **Real end-to-end proof.** Against a native `zenohd` and the fix
-   from open question 1, the demo should complete: subscriber sees the
-   put's echo, payload matches, `[m4b] demo complete: PASS` prints,
-   exit 0. Verifying that closes the M2c ↔ M3 ↔ M2d loop on wasip2 end
-   to end.
+3. **Real end-to-end proof.** *(Resolved — M4b is verified fully
+   end-to-end as of patch 0017.)* With the full 17-patch chain
+   (0001-0017) applied and `scripts/m4b-e2e.sh` re-run:
+
+   - Client (`wasmtime run -S inherit-network -S tcp`) exits `0` and
+     prints, in order, `[m4b] wasi:sockets/tcp connected …`,
+     `[m4b] zenoh::open succeeded; session ready`, `[m4b] subscriber
+     declared on demo/m4b/echo`, `[m4b] put 33 bytes on
+     demo/m4b/echo`, `[m4b] echo received on demo/m4b/echo: 33 bytes,
+     payload matches`, `[m4b] demo complete: PASS`.
+   - Server (`zenohd` 1.9.0 with the same patch chain) traces the
+     full Init/Open FSM (`InitSyn / InitAck / OpenSyn / OpenAck /
+     New transport opened between …`) and then logs a clean
+     "early eof" as the client tears the TCP link down at end of
+     `main`.
+
+   The two follow-ups that resolved this were:
+
+   - **Patch 0016** (see `docs/milestone-4b-nested-block-on-audit.md`)
+     — eliminated the nested-`Handle::block_on` panic pattern in
+     `zenoh/src/net/runtime/mod.rs`, letting the client progress
+     past `RuntimeTransportEventHandler::new_unicast` after a
+     successful handshake.
+   - **Patch 0017** (see `docs/milestone-4b-spawn-blocking-audit.md`)
+     — cfg-split `tokio::task::spawn_blocking` sites reachable from
+     the wasm client demo path (`TransportManager::notify_new_
+     link_unicast` at `io/zenoh-transport/src/unicast/manager.rs:500`
+     and `TransportUnicastUniversal::del_link` at `io/zenoh-transport/
+     src/unicast/universal/transport.rs:167`) so the wasm halves
+     inline the sync `TransportPeerEventHandler` callbacks directly
+     instead of hitting tokio's `rt-multi-thread`-only blocking pool
+     (which does not exist on wasip2).
+
+   Milestone 4b is closed: the M2c ↔ M3 ↔ M2d wasm portability chain
+   has a live end-to-end witness against a real Zenoh 1.9.0 router
+   over `wasi:sockets/tcp`.

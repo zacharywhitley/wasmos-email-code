@@ -670,6 +670,38 @@ the shape); ~200 LOC.
   `docs/milestone-4b-nested-block-on-audit.md` §4.2/5 and left to a
   proposed follow-up patch 0017.
 
+- **`patches/0017-zenoh-spawn-blocking-wasm-fix.patch` — LANDED.**
+  Cfg-splits the two `tokio::task::spawn_blocking(move || callback.
+  <method>(link)).await?` sites reachable from the M4b wasm client
+  demo path — `TransportManager::notify_new_link_unicast` (`io/zenoh-
+  transport/src/unicast/manager.rs:500`, the confirmed-live panic
+  point) and `TransportUnicastUniversal::del_link` (`io/zenoh-
+  transport/src/unicast/universal/transport.rs:167`, same shape,
+  reached on link teardown). Native halves unchanged; wasm halves
+  inline the callback directly (fix shape (a) from the audit doc).
+  Rationale: `TransportPeerEventHandler::{new_link,del_link}` are
+  declared sync at `io/zenoh-transport/src/lib.rs:120-121`, the trait
+  requires `Send + Sync`, and the native code already awaits the
+  `JoinHandle` immediately — so on wasm's single-threaded `rt`
+  runtime, inlining is semantically identical to `spawn_blocking(...
+  ).await?` (there is no *other* thread to offload the callback onto
+  anyway; the callback would eventually run on the one and only
+  thread before the awaiter resumes). Two files, 81 patch-file lines.
+  See `docs/milestone-4b-spawn-blocking-audit.md` for the full audit
+  table (rows 3-12 documented as latent hazards behind their
+  respective feature/test gates — none reachable from the M4b demo).
+  Verified: `cargo check -p zenoh --target aarch64-apple-darwin`
+  clean (native semantics unchanged, every fix is wasm-gated);
+  `cargo check -p zenoh --no-default-features --features link-memory
+  --target wasm32-wasip2` clean (0 warnings preserved); full 17-patch
+  chain (0001-0017) applies clean to pristine `1.9.0`. **M4b live
+  re-test now SUCCESS**: demo exits 0, prints `[m4b] echo received
+  … payload matches` / `[m4b] demo complete: PASS`, and the router
+  logs the full Init/Open FSM plus clean teardown. Milestone 4b
+  closed end-to-end — see `docs/milestone-4b-end-to-end-run.md`
+  §Outcome and `docs/milestone-4b-wasip2-tcp-interop.md` §5 for the
+  final verified status.
+
 ---
 
 ## 6. Wasm/native compatibility strategy

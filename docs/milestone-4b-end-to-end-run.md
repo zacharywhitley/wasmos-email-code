@@ -70,15 +70,28 @@ not requested (demo is TCP-only); no hostname lookup needed
 
 ## 3. Outcome
 
-**Partial success. The Zenoh 1.9.0 Init/Open handshake completed
-end-to-end between the wasip2 guest and the native `zenohd`.** The
-demo then panicked *after* the handshake finished, in an upstream
-sync callsite that reproduces the same class of
-nested-`Handle::block_on` bug that patch 0012 fixed for
-`Session::drop` — this time inside
-`RuntimeTransportEventHandler::new_unicast`. A new upstream patch is
-required to close the last mile; the wasm portability chain
-(M2c/M3/M2d + patches 0001–0014) is not implicated.
+**SUCCESS as of the 17-patch chain (0001-0017).** The wasip2 guest
+opens a Zenoh 1.9.0 session against a native `zenohd`, declares a
+subscriber on `demo/m4b/**`, publishes 33 bytes on `demo/m4b/echo`,
+receives the echo back through the router, asserts the payload
+matches, and exits `0` with `[m4b] demo complete: PASS`. The M2c ↔ M3
+↔ M2d wasm portability chain has a live end-to-end witness against a
+real Zenoh 1.9.0 router over `wasi:sockets/tcp`.
+
+The path from partial success to full success took two additional
+follow-up patches after the initial 0001-0014 chain closed the
+Init/Open FSM:
+
+- **Patch 0016** — eliminated the nested-`Handle::block_on` panic
+  pattern (see `docs/milestone-4b-nested-block-on-audit.md`).
+- **Patch 0017** — cfg-split the two wasm-reachable
+  `tokio::task::spawn_blocking` sites (see
+  `docs/milestone-4b-spawn-blocking-audit.md`).
+
+The §3.1/§3.2 subsections below record the *initial* partial-success
+run for historical reference; the SUCCESS run is in §3.3 and the
+current re-test output is preserved in
+`docs/milestone-4b-spawn-blocking-audit.md` §4.1.
 
 ### 3.1 Client-side output (wasmtime, exit code 134 / wasm abort)
 
@@ -123,6 +136,27 @@ wasip2 guest is a fully-conformant Zenoh 1.9.0 client for the
 duration of the Init/Open FSM** — the bytes crossing the
 `wasi:sockets/tcp` wire are exactly what a native `zenoh-link-tcp`
 client would emit.
+
+### 3.3 Client-side output (SUCCESS run, 17-patch chain, exit 0)
+
+```
+[m4b] target zenohd address: 127.0.0.1:7447
+[m4b] registry key: ext/zenohd-wasi-tcp
+[m4b] wasi:sockets/tcp connected: local=127.0.0.1:58722 remote=127.0.0.1:7447
+[m4b] wrapped as PortableLink; src=ext/127.0.0.1:58722 dst=ext/127.0.0.1:7447
+[m4b] registered under ext/zenohd-wasi-tcp
+[m4b] config built: mode=Client connect.endpoints=[ext/zenohd-wasi-tcp]
+[m4b] zenoh::open succeeded; session ready
+[m4b] subscriber declared on demo/m4b/echo
+[m4b] put 33 bytes on demo/m4b/echo
+[m4b] echo received on demo/m4b/echo: 33 bytes, payload matches
+[m4b] demo complete: PASS
+```
+
+Server-side handshake events (unchanged from §3.2 through the FSM,
+plus a clean teardown "early eof" as the demo drops its Zenoh
+session at end of `main`, dropping the TCP link). Full trace kept
+in the per-run temp directory printed by `scripts/m4b-e2e.sh`.
 
 ---
 
@@ -264,24 +298,32 @@ further, then hits a distinct wasm-hostility class in
 `io/zenoh-transport/src/unicast/manager.rs:500` requires the
 `rt-multi-thread` blocking pool that wasm lacks and panics with "OS
 can't spawn worker thread: Not supported (os error 58)". Not
-nested-block_on; a different pattern requiring a different fix.
-Proposed follow-up patch 0017 — see the audit doc §5 for the sketch.
+nested-block_on; a different pattern requiring a different fix. **Now
+also RESOLVED, by patch 0017** — see
+`docs/milestone-4b-spawn-blocking-audit.md` for the full audit and
+fix rationale. Summary: both wasm-reachable `spawn_blocking` sites
+(`notify_new_link_unicast` at manager.rs:500 and
+`TransportUnicastUniversal::del_link` at
+`unicast/universal/transport.rs:167`) are cfg-split so the wasm
+branch inlines the sync `TransportPeerEventHandler` callback
+directly. Native semantics unchanged; wasm semantics preserved
+because `new_link` / `del_link` are sync methods and the native code
+already awaited the `JoinHandle` (fix shape (a), "inline").
 
 ### 6.2 After the fix lands, re-run to verify subscribe/put/echo
 
-The reproducer script needs no changes. Expected additional output:
+**Status: PASSED.** With patches 0001-0017 applied, the demo
+completes end-to-end and prints exactly the expected sequence:
 
 - `[m4b] zenoh::open succeeded; session ready`
 - `[m4b] subscriber declared on demo/m4b/echo`
-- `[m4b] put N bytes on demo/m4b/echo`
-- `[m4b] echo received on demo/m4b/echo: N bytes, payload matches`
+- `[m4b] put 33 bytes on demo/m4b/echo`
+- `[m4b] echo received on demo/m4b/echo: 33 bytes, payload matches`
 - `[m4b] demo complete: PASS`, exit `0`.
 
-At that point M4b closes end-to-end and audit §5 step-7 has a
-happy-path witness. Update
-`docs/milestone-4b-wasip2-tcp-interop.md` §4/§5 to reference this
-doc and mark the milestone verified. Left un-updated for now
-because the run is still short of that "SUCCESS + exit 0" threshold.
+M4b is closed at SUCCESS. `docs/milestone-4b-wasip2-tcp-interop.md`
+§5 open question 3 is marked Resolved. Audit §5 step-7 has its
+happy-path witness.
 
 ### 6.3 Post-open concerns to test once §6.2 works
 
