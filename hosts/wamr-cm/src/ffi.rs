@@ -148,6 +148,21 @@ pub mod upstream_status {
         wasm_global_set at any version; direct-struct mutation is the \
         intended embedder path.";
 
+    /// V128 params / results across the guest→host callback
+    /// trampoline (`wamr_dispatch_trampoline` +
+    /// `wamr_sig_letter`).
+    pub const V128_NATIVE_SYMBOL: &str = "WAMR-GAP: no signature letter \
+        for v128 in wamr-sys v1.1.0 (nor upstream HEAD as of the pinned \
+        commit).  `common/wasm_native.c::check_symbol_signature` marks it \
+        `/* TODO: a v128 parameter */` and returns false for any letter that \
+        would name v128.  Upstream contribution required: add a letter \
+        (candidates: `V`), thread it through `check_symbol_signature` and \
+        `wasm_runtime_invoke_native_raw` including the 2-slot copy for the \
+        128-bit value.  Until then wamr_sig_letter refuses V128 cleanly at \
+        register-natives time.  Funcref / externref via native symbols DO \
+        work: funcref rides as u32 in an i-slot, externref uses the `r` \
+        letter and WAMR converts u32 index ↔ opaque object pointer for us.";
+
     /// `WamrEngine::Drop` reclaims native-symbol registrations.
     pub const NATIVE_SYMBOL_LIFECYCLE: &str = "WIRED (wamr-sys v1.1.0): \
         wasm_runtime_unregister_natives(module_name, native_symbols) -> bool.  \
@@ -1209,6 +1224,7 @@ mod tests_default_build {
             ("GLOBAL_SET", upstream_status::GLOBAL_SET),
             ("FUNC_TYPE_OF", upstream_status::FUNC_TYPE_OF),
             ("NATIVE_SYMBOL_LIFECYCLE", upstream_status::NATIVE_SYMBOL_LIFECYCLE),
+            ("V128_NATIVE_SYMBOL", upstream_status::V128_NATIVE_SYMBOL),
         ];
         for (name, msg) in all {
             assert!(
@@ -1238,6 +1254,7 @@ mod tests_default_build {
         assert!(upstream_status::GLOBAL_SET.starts_with("WIRED"));
         assert!(upstream_status::FUNC_TYPE_OF.starts_with("WIRED"));
         assert!(upstream_status::NATIVE_SYMBOL_LIFECYCLE.starts_with("WIRED"));
+        assert!(upstream_status::V128_NATIVE_SYMBOL.starts_with("WAMR-GAP"));
     }
 }
 

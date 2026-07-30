@@ -133,7 +133,8 @@ extern "C" fn wamr_dispatch_trampoline(
 
     // Decode params from `args` per WAMR's raw ABI: every param
     // takes exactly one u64 slot (i32/f32 zero-extended into the
-    // low 32 bits; i64/f64 fills the whole u64).
+    // low 32 bits; i64/f64 fills the whole u64; funcref = u32 index
+    // in low bits; externref = uintptr_t opaque pointer).
     let mut host_args: Vec<Value> = Vec::with_capacity(ty.params.len());
     for (i, p) in ty.params.iter().enumerate() {
         // SAFETY: `args` is a u64 buffer with at least `params.len()`
@@ -145,10 +146,37 @@ extern "C" fn wamr_dispatch_trampoline(
             ValType::I64 => Value::I64(raw as i64),
             ValType::F32 => Value::F32(f32::from_bits(raw as u32)),
             ValType::F64 => Value::F64(f64::from_bits(raw)),
-            ValType::V128 | ValType::FuncRef | ValType::ExternRef => {
+            // FuncRef at the raw-natives boundary is a u32 table
+            // index (WAMR treats funcref as VALUE_TYPE_I32 in the
+            // non-GC config).  Reconstructing a FuncHandle requires
+            // knowing which of the guest's tables the index refers
+            // to — the raw-natives ABI carries no such context — so
+            // we surface it as a null-typed FuncRef placeholder.
+            // Callbacks that need to invoke the referenced funcref
+            // must arrange for the guest to pass its table handle
+            // separately (as an i32 param they can look up via
+            // `HostEngine::instance_export_table` + `table_get`).
+            ValType::FuncRef => Value::FuncRef(None),
+            // ExternRef at the raw-natives boundary is an opaque
+            // native pointer (WAMR calls `wasm_externref_ref2obj`
+            // before invoking us).  Wrap it as an opaque u64 slot
+            // so it round-trips symmetrically through the return
+            // path — the host closure sees the same pointer WAMR
+            // has associated with the guest's externref.
+            ValType::ExternRef => {
+                if raw == 0 {
+                    Value::ExternRef(None)
+                } else {
+                    Value::ExternRef(Some(raw))
+                }
+            }
+            ValType::V128 => {
+                // wamr_sig_letter rejects V128 at register-natives time,
+                // so the trampoline should never receive one — but keep
+                // a defense-in-depth arm rather than an unreachable!().
                 set_wamr_exception(
                     exec_env,
-                    "wamr_dispatch_trampoline: v128 / funcref / externref params unsupported",
+                    "wamr_dispatch_trampoline: v128 params unsupported (WAMR gap)",
                 );
                 return;
             }
@@ -180,10 +208,44 @@ extern "C" fn wamr_dispatch_trampoline(
             Value::I64(x) => *x as u64,
             Value::F32(x) => u64::from(x.to_bits()),
             Value::F64(x) => x.to_bits(),
-            Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => {
+            // FuncRef result: return the u32 index in the low 32
+            // bits.  Value::FuncRef holds an Option<FuncHandle> but
+            // WAMR can only accept a u32 index at this boundary — a
+            // Some(FuncHandle) that maps to a WAMR-side function
+            // would need to be re-projected as an index in the
+            // guest's funcref namespace, which the raw-natives ABI
+            // can't do.  Callbacks that need to return a live funcref
+            // to the guest have to arrange the same round-trip via a
+            // side-table export the same way params do.  Null =>
+            // WAMR's null funcref (index 0xFFFFFFFF per WAMR conv).
+            Value::FuncRef(None) => u64::from(u32::MAX),
+            Value::FuncRef(Some(_)) => {
                 set_wamr_exception(
                     exec_env,
-                    "wamr_dispatch_trampoline: v128 / funcref / externref return unsupported",
+                    "wamr_dispatch_trampoline: FuncRef(Some(handle)) return \
+                     requires a guest-side table index; the raw-natives ABI \
+                     has no channel to reproject a host FuncHandle back to \
+                     a guest funcref namespace.  Return via a side table.",
+                );
+                return;
+            }
+            // ExternRef result: pass the opaque u64 through.  WAMR
+            // calls `wasm_externref_obj2ref` on the way out to convert
+            // back to a u32 index the guest can hold.  Null convention
+            // is asymmetric: on the way IN WAMR's `ref2obj(NULL_REF)`
+            // hands us `extern_obj = NULL` (raw == 0), but on the way
+            // OUT `obj2ref(NULL)` allocates a FRESH non-null externref
+            // for the null pointer — the only value it recognises as
+            // "return null" is `(uintptr_t)-1` (see
+            // common/wasm_runtime_common.c::wasm_externref_obj2ref).
+            // We honour that convention: None → u64::MAX so the guest
+            // sees ref.null extern round-trip cleanly.
+            Value::ExternRef(None) => u64::MAX,
+            Value::ExternRef(Some(id)) => *id,
+            Value::V128(_) => {
+                set_wamr_exception(
+                    exec_env,
+                    "wamr_dispatch_trampoline: v128 return unsupported (WAMR gap)",
                 );
                 return;
             }
@@ -262,16 +324,55 @@ fn valkind_to_valtype(k: ffi::reflection::ValKind) -> ValType {
 
 #[cfg(feature = "wamr")]
 fn wamr_sig_letter(vt: ValType) -> Result<char, Error> {
+    // Letters are validated at register-natives time by WAMR's
+    // `check_symbol_signature` (common/wasm_native.c).  Under WAMR's
+    // default `WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0`
+    // configuration:
+    //   * `i` accepts VALUE_TYPE_I32 and (for funcref-as-i32) FUNCREF,
+    //   * `I` accepts VALUE_TYPE_I64,
+    //   * `f` accepts VALUE_TYPE_F32,
+    //   * `F` accepts VALUE_TYPE_F64,
+    //   * `r` accepts VALUE_TYPE_EXTERNREF only,
+    //   * V128 has NO signature letter — `check_symbol_signature`
+    //     contains a `/* TODO: a v128 parameter */` line and rejects
+    //     everything else that reaches the default arm.
     Ok(match vt {
         ValType::I32 => 'i',
         ValType::I64 => 'I',
         ValType::F32 => 'f',
         ValType::F64 => 'F',
-        ValType::V128 | ValType::FuncRef | ValType::ExternRef => {
+        // WAMR's raw-natives ABI treats funcref as VALUE_TYPE_I32 in
+        // the non-GC configuration — the funcref value at the boundary
+        // is a u32 index into the guest's funcref namespace.  Passing
+        // `'i'` here matches WAMR's `check_symbol_signature`
+        // (VALUE_TYPE_FUNCREF grouped with VALUE_TYPE_I32 under
+        // WASM_ENABLE_GC == 0 && WASM_ENABLE_REF_TYPES != 0).  The
+        // trampoline surfaces the u32 as a placeholder
+        // Value::FuncRef(None) since reconstructing a FuncHandle
+        // requires knowing which table the index refers to and no
+        // such context flows through the raw-natives ABI.
+        ValType::FuncRef => 'i',
+        // Externref maps to WAMR's `'r'` letter.  At the raw-natives
+        // boundary WAMR converts the u32 externref index into an
+        // opaque uintptr_t object pointer before invoking the native
+        // (see `wasm_runtime_common.c::wasm_runtime_invoke_native_raw`
+        // — `wasm_externref_ref2obj` on the way in,
+        // `wasm_externref_obj2ref` on the way out).  We surface the
+        // pointer as an opaque u64 via Value::ExternRef(Some(ptr)) so
+        // it round-trips symmetrically.
+        ValType::ExternRef => 'r',
+        // v128 is genuinely unwireable through the raw-natives ABI
+        // because WAMR's check_symbol_signature has no letter for it
+        // yet.  Adding one requires an upstream contribution to
+        // `bytecodealliance/wasm-micro-runtime` — see the WAMR-GAP
+        // classification in ffi::upstream_status::V128_NATIVE_SYMBOL.
+        ValType::V128 => {
             return Err(unsupported(
-                "WAMR signature string covers only i32/i64/f32/f64; \
-                 v128 / funcref / externref params or results are not \
-                 wired for guest → host callbacks yet",
+                "WAMR native-symbol signature has no letter for v128 \
+                 (common/wasm_native.c::check_symbol_signature marks it TODO); \
+                 v128 params / results across guest→host callbacks require \
+                 an upstream contribution to wasm-micro-runtime. See \
+                 ffi::upstream_status::V128_NATIVE_SYMBOL.",
             ));
         }
     })
@@ -2033,6 +2134,44 @@ impl wasmcm_runtime_api::ComponentRuntime for WamrPortableRuntime {
         args: &[wasmcm_runtime_api::ComponentValue],
     ) -> Result<Vec<wasmcm_runtime_api::ComponentValue>, Self::Error> {
         wasmcm_runtime_api::ComponentRuntime::call(&mut self.runtime, f, args)
+    }
+}
+
+/// Unit-level assertions for the trampoline signature-letter mapping.
+/// End-to-end coverage in `tests/smoke.rs` needs WAMR to actually
+/// compile a matching module — WAMR's default build does NOT enable
+/// SIMD, so a `(param v128)` module fails to load and the trampoline
+/// path stays unreachable via the smoke route.  Testing the sig-letter
+/// refusal at this layer keeps the WAMR-GAP behaviour locked in.
+#[cfg(all(test, feature = "wamr"))]
+mod trampoline_sig_letter_tests {
+    use super::wamr_sig_letter;
+    use wasmcm_host_api::{Error, ValType};
+
+    #[test]
+    fn wamr_sig_letter_refuses_v128_with_wamr_gap_diagnostic() {
+        match wamr_sig_letter(ValType::V128) {
+            Err(Error::UnsupportedFeature(msg)) => {
+                assert!(msg.contains("v128"), "diagnostic should name v128: {msg}");
+                assert!(
+                    msg.contains("WAMR") || msg.contains("wasm_native.c"),
+                    "diagnostic should name the WAMR gap or source file: {msg}"
+                );
+            }
+            other => panic!("expected UnsupportedFeature for v128 sig letter, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wamr_sig_letter_wires_numeric_and_ref_kinds() {
+        assert_eq!(wamr_sig_letter(ValType::I32).unwrap(), 'i');
+        assert_eq!(wamr_sig_letter(ValType::I64).unwrap(), 'I');
+        assert_eq!(wamr_sig_letter(ValType::F32).unwrap(), 'f');
+        assert_eq!(wamr_sig_letter(ValType::F64).unwrap(), 'F');
+        // FuncRef rides as i32 at the raw-natives ABI.
+        assert_eq!(wamr_sig_letter(ValType::FuncRef).unwrap(), 'i');
+        // ExternRef uses WAMR's dedicated 'r' letter.
+        assert_eq!(wamr_sig_letter(ValType::ExternRef).unwrap(), 'r');
     }
 }
 

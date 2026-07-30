@@ -404,6 +404,73 @@ fn wamr_func_type_of_returns_real_signature() {
     assert_eq!(ty.results, vec![ValType::F64]);
 }
 
+/// Externref params + results across the guest → host callback
+/// trampoline: `wamr_sig_letter` maps `ValType::ExternRef` to WAMR's
+/// `'r'` letter, which its raw-natives ABI converts to an opaque
+/// uintptr_t object pointer on the way into the trampoline and back
+/// to a u32 externref index on the way out.  Round-trip check:
+/// guest passes `ref.null extern` to a host echo callback that
+/// returns it verbatim; the host sees `Value::ExternRef(None)` and
+/// returns the same.  Guest can then hand the round-tripped null
+/// back to its driver as an i32 count-of-nulls (1).
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_trampoline_externref_round_trip() {
+    use std::sync::Arc;
+    use wasmcm_host_api::engine::HostFuncCallback;
+    use wasmcm_host_api::{ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value};
+
+    let engine = WamrEngine::new();
+    // Guest imports env.echo(externref) -> externref; exports
+    // driver() -> i32 that calls echo(ref.null extern) and returns
+    // ref.is_null on the result (1 if null, 0 otherwise).
+    let wat = br#"
+        (module
+          (import "env" "echo" (func $echo (param externref) (result externref)))
+          (func (export "driver") (result i32)
+            ref.null extern
+            call $echo
+            ref.is_null))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+
+    let ty = FuncType {
+        params: vec![ValType::ExternRef],
+        results: vec![ValType::ExternRef],
+    };
+    let cb: HostFuncCallback = Arc::new(|args: &[Value]| -> Result<Vec<Value>, Error> {
+        // Host echo: whatever slot WAMR handed us for the guest's
+        // `ref.null extern`, hand the same u64 back.  Semantically the
+        // guest expects to observe its ref.null on the return side.
+        // (See `wamr_dispatch_trampoline`'s asymmetric null encoding
+        // comment for why raw=0 in ↔ raw=u64::MAX out.)
+        match &args[0] {
+            Value::ExternRef(slot) => Ok(vec![Value::ExternRef(*slot)]),
+            other => panic!("host echo got non-externref: {other:?}"),
+        }
+    });
+    let cb_handle = engine.create_host_func(ty, cb).unwrap();
+
+    let module = engine.compile(&bytes).expect("compile");
+    let imports = [ExternImport {
+        key: ImportKey {
+            module: "env".to_string(),
+            name: "echo".to_string(),
+        },
+        binding: ExternBinding::CoreFunc(cb_handle),
+    }];
+    let instance = engine.instantiate(module, &imports).expect("instantiate");
+    let driver = engine
+        .instance_export_func(instance, "driver")
+        .expect("instance_export_func")
+        .expect("driver export present");
+    let results = engine.call(driver, &[]).expect("call driver");
+    match results.as_slice() {
+        [Value::I32(1)] => (),
+        other => panic!("expected 1 (null externref round-tripped), got {other:?}"),
+    }
+}
+
 /// Native-symbol unregistration on `WamrEngine::drop`.
 ///
 /// Two engines register the SAME `(module_name, symbol_name)` pair
