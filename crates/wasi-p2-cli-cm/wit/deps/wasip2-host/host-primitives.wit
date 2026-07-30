@@ -305,6 +305,126 @@ interface primitives {
     /// Same 24-byte payload as `fs-stat`.  Backs
     /// wasi:filesystem/descriptor.stat-at.
     fs-stat-at: func(dir: u32, path: string, follow-symlinks: bool) -> result<fs-stat-result, host-error>;
+
+    // -----------------------------------------------------------------
+    // Sockets — subset that fits currently-supported codegen shapes
+    // (docs/host-primitives-fs-sockets.md §3.2 minus the record /
+    // list-of-record surface).
+    //
+    // Wire conventions:
+    //   * `family: u32` — 0 = IPv4, 1 = IPv6.
+    //   * `addr: list<u8>` — network-order bytes (4 for v4, 16 for v6).
+    //   * `port: u32` — 0..65535 (u32 to stay scalar in the ABI).
+    //   * Non-blocking send / recv / accept / connect surface
+    //     `host-error::would-block` when the operation cannot make
+    //     immediate progress; callers poll `net-poll` (bitmask
+    //     u32) and retry.
+    //   * `sockopt` uses a small opt-id enum documented alongside
+    //     each getter/setter.
+    //
+    // Primitives that need `net-endpoint` record returns
+    // (`net-tcp-local-addr`, `net-tcp-remote-addr`, UDP send/recv,
+    // DNS resolve) are deferred until record support lands in
+    // `tools/host-primitives-codegen`.
+    // -----------------------------------------------------------------
+
+    /// Create a TCP socket for the given family.  Non-blocking.
+    /// Returns an opaque socket id in the same namespace as fd
+    /// (`fs-close` also closes sockets; alternatively use
+    /// `net-tcp-close`).
+    net-tcp-create: func(family: u32) -> result<u32, host-error>;
+
+    /// Bind the socket to the given local endpoint.  `addr` is the
+    /// network-order byte sequence.  IPv6 scope-id / flow-info are
+    /// dropped at this leaf — the record-shaped variants land with
+    /// `net-endpoint` support.
+    net-tcp-bind: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+
+    /// Move the socket into passive-listen state with the given
+    /// pending-connection queue depth.
+    net-tcp-listen: func(sock: u32, backlog: u32) -> result<_, host-error>;
+
+    /// Start a non-blocking connect to the given remote endpoint.
+    /// Returns `Ok(())` on immediate completion (localhost path) or
+    /// `would-block`; on `would-block` the caller polls readable +
+    /// writable and calls `net-tcp-connect-finish` to reap.
+    net-tcp-connect: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+
+    /// Complete a previously-started non-blocking connect.  Returns
+    /// `Ok(())` when the socket is fully connected; `would-block` if
+    /// the OS still reports in-progress; other host-error arms on
+    /// hard failure.
+    net-tcp-connect-finish: func(sock: u32) -> result<_, host-error>;
+
+    /// Non-blocking accept.  `option::none` (encoded per
+    /// `result<option<u32>, host-error>`; bit 32 = 0) when there is
+    /// nothing pending; `option::some(fd)` on a fresh accepted
+    /// connection.
+    net-tcp-accept: func(sock: u32) -> result<option<u32>, host-error>;
+
+    /// Non-blocking send.  Returns bytes accepted; `would-block` when
+    /// the OS write buffer is full.
+    net-tcp-send: func(sock: u32, bytes: list<u8>) -> result<u32, host-error>;
+
+    /// Non-blocking recv.  Empty list = orderly peer-closed EOF;
+    /// `would-block` when no data is available yet.
+    net-tcp-recv: func(sock: u32, max-len: u32) -> result<list<u8>, host-error>;
+
+    /// Half-close the socket. `how`: 0=read, 1=write, 2=both.
+    net-tcp-shutdown: func(sock: u32, how: u32) -> result<_, host-error>;
+
+    /// Release the socket.
+    net-tcp-close: func(sock: u32) -> result<_, host-error>;
+
+    /// Unified TCP sockopt read.  `opt`:
+    ///   0 keepalive-enabled     (bool as 0/1)
+    ///   1 keepalive-idle-ns
+    ///   2 keepalive-interval-ns
+    ///   3 keepalive-count
+    ///   4 hop-limit             (0..255)
+    ///   5 recv-buffer-size
+    ///   6 send-buffer-size
+    ///   7 listen-backlog-size
+    net-tcp-getsockopt: func(sock: u32, opt: u32) -> result<u64, host-error>;
+    net-tcp-setsockopt: func(sock: u32, opt: u32, value: u64) -> result<_, host-error>;
+
+    /// Create a UDP socket for the given family.
+    net-udp-create: func(family: u32) -> result<u32, host-error>;
+    /// Bind the socket to a local endpoint.  See `net-tcp-bind` for
+    /// the wire shape.
+    net-udp-bind: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+    /// Set the default peer for `net-udp-send-connected` /
+    /// `net-udp-recv-connected`.
+    net-udp-connect: func(sock: u32, family: u32, port: u32, addr: list<u8>) -> result<_, host-error>;
+    /// Undo `net-udp-connect`.
+    net-udp-disconnect: func(sock: u32) -> result<_, host-error>;
+    /// Release the socket.
+    net-udp-close: func(sock: u32) -> result<_, host-error>;
+
+    /// Non-blocking send on a connected UDP socket (post
+    /// `net-udp-connect`).  Unconnected sendto needs `net-endpoint`
+    /// and lands with record support.
+    net-udp-send-connected: func(sock: u32, bytes: list<u8>) -> result<u32, host-error>;
+    /// Non-blocking recv on a connected UDP socket.  Datagrams from
+    /// unknown peers are silently dropped by the kernel on connected
+    /// UDP sockets, matching POSIX semantics.
+    net-udp-recv-connected: func(sock: u32, max-len: u32) -> result<list<u8>, host-error>;
+
+    /// Unified UDP sockopt read.  `opt` shares the TCP catalog where
+    /// meaningful (hop-limit, recv/send-buffer-size); udp-specific
+    /// extras start at opt-id 128.
+    net-udp-getsockopt: func(sock: u32, opt: u32) -> result<u64, host-error>;
+    net-udp-setsockopt: func(sock: u32, opt: u32, value: u64) -> result<_, host-error>;
+
+    /// Snapshot the current readiness of `sock`.  Never blocks.
+    /// Returned bitmask:
+    ///   bit 0 readable
+    ///   bit 1 writable
+    ///   bit 2 error (peer reset, hup, etc.)
+    /// The wasi:sockets guest executor calls this per socket per
+    /// tick; when `wasm-cm` grows a wasm-native poll surface it can
+    /// replace this bitmask read with an epoll-shaped one.
+    net-poll: func(sock: u32) -> result<u32, host-error>;
 }
 
 /// The world every wasi-p2-* Rust crate imports.

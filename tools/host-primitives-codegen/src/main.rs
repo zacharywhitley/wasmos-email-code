@@ -365,6 +365,34 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
                 },
             });
         }
+        // result<u64, host-error> → i32 status + writes 8 bytes to
+        // out_ptr on success (same pattern as fs-stat's 24-byte
+        // payload but scaled down).  A single-scalar wire can't fit
+        // "u64 or negative error" without losing the top bit; the
+        // out_ptr encoding stays honest.  Java surfaces this as
+        // `long` — negative sentinel `Long.MIN_VALUE` on error, since
+        // the actual value already occupies the full u64 range.
+        if matches!(ok, Type::U64) {
+            let mut params = cabi_params;
+            params.push(CabiParam { name: "out_ptr".into(), ty: CabiType::MutU8Ptr });
+            return Ok(CompiledFn {
+                wit_name: name.to_string(),
+                docs: docs.clone(),
+                cabi: vec![CabiFn {
+                    name: rust_name,
+                    doc: "Writes 8 bytes little-endian to `out_ptr` on success; \
+                         returns 0 or a negative host-error code.".into(),
+                    params,
+                    ret: CabiRet::I32,
+                }],
+                java: JavaMethod {
+                    name: java_name,
+                    doc: docs,
+                    params: java_params,
+                    ret: JavaType::Long,
+                },
+            });
+        }
         // result<string, host-error> → decompose into `_len` (i32; negative
         // is a host-error code, non-negative is byte length) + `_read`
         // (u32; bytes actually written into out_ptr[..out_cap]). Same

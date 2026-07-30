@@ -756,6 +756,556 @@ public final class JvmHostPrimitives implements HostPrimitives {
     }
   }
 
+  // -------------------------------------------------------------------
+  // Sockets — TCP + UDP + poll over java.nio.channels, non-blocking.
+  // Socket handles share the fd id-space with OpenFd; `net-tcp-close`
+  // / `net-udp-close` are aliases for `fs-close`.  Every socket is
+  // registered with a shared Selector so `net-poll` is a cheap
+  // selectNow + interestOps read.
+  // -------------------------------------------------------------------
+
+  private final java.nio.channels.Selector selector = openSelectorOrNull();
+  private final Map<Integer, SocketState> openSockets = new HashMap<>();
+
+  private static java.nio.channels.Selector openSelectorOrNull() {
+    try {
+      return java.nio.channels.Selector.open();
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  private interface SocketState {
+    java.nio.channels.SelectableChannel channel();
+
+    java.nio.channels.SelectionKey key();
+  }
+
+  private static final class TcpClient implements SocketState {
+    final java.nio.channels.SocketChannel ch;
+    java.nio.channels.SelectionKey key;
+    boolean connectStarted;
+
+    TcpClient(java.nio.channels.SocketChannel ch) {
+      this.ch = ch;
+    }
+
+    @Override
+    public java.nio.channels.SelectableChannel channel() {
+      return ch;
+    }
+
+    @Override
+    public java.nio.channels.SelectionKey key() {
+      return key;
+    }
+  }
+
+  private static final class TcpListener implements SocketState {
+    final java.nio.channels.ServerSocketChannel ch;
+    java.nio.channels.SelectionKey key;
+
+    TcpListener(java.nio.channels.ServerSocketChannel ch) {
+      this.ch = ch;
+    }
+
+    @Override
+    public java.nio.channels.SelectableChannel channel() {
+      return ch;
+    }
+
+    @Override
+    public java.nio.channels.SelectionKey key() {
+      return key;
+    }
+  }
+
+  private static final class UdpSocket implements SocketState {
+    final java.nio.channels.DatagramChannel ch;
+    java.nio.channels.SelectionKey key;
+
+    UdpSocket(java.nio.channels.DatagramChannel ch) {
+      this.ch = ch;
+    }
+
+    @Override
+    public java.nio.channels.SelectableChannel channel() {
+      return ch;
+    }
+
+    @Override
+    public java.nio.channels.SelectionKey key() {
+      return key;
+    }
+  }
+
+  private int registerSocket(SocketState st, int interestOps) {
+    int fd = nextFd.getAndIncrement();
+    openSockets.put(fd, st);
+    if (selector != null) {
+      try {
+        st.channel().configureBlocking(false);
+        java.nio.channels.SelectionKey k = st.channel().register(selector, interestOps);
+        if (st instanceof TcpClient) {
+          ((TcpClient) st).key = k;
+        } else if (st instanceof TcpListener) {
+          ((TcpListener) st).key = k;
+        } else if (st instanceof UdpSocket) {
+          ((UdpSocket) st).key = k;
+        }
+      } catch (IOException e) {
+        openSockets.remove(fd);
+        return HostErrorCode.IO.code();
+      }
+    }
+    return fd;
+  }
+
+  private static java.net.InetAddress inetAddrFrom(int family, byte[] addr) throws IOException {
+    if (family == 0 && addr.length == 4) {
+      return java.net.InetAddress.getByAddress(addr);
+    }
+    if (family == 1 && addr.length == 16) {
+      return java.net.InetAddress.getByAddress(addr);
+    }
+    throw new java.net.UnknownHostException("bad family/addr length");
+  }
+
+  private static java.net.InetSocketAddress endpointOf(int family, int port, byte[] addr)
+      throws IOException {
+    return new java.net.InetSocketAddress(inetAddrFrom(family, addr), port);
+  }
+
+  private int mapConnectException(IOException e) {
+    if (e instanceof java.net.ConnectException) {
+      return HostErrorCode.IO.code();
+    }
+    if (e instanceof java.net.UnknownHostException) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    return HostErrorCode.IO.code();
+  }
+
+  private SocketState socketOrNull(int sock) {
+    return openSockets.get(sock);
+  }
+
+  // -------------------- TCP --------------------
+
+  @Override
+  public int netTcpCreate(int family) {
+    try {
+      java.nio.channels.SocketChannel ch = java.nio.channels.SocketChannel.open();
+      // Bind is a separate call — never bind on create.
+      return registerSocket(
+          new TcpClient(ch),
+          java.nio.channels.SelectionKey.OP_READ
+              | java.nio.channels.SelectionKey.OP_WRITE
+              | java.nio.channels.SelectionKey.OP_CONNECT);
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netTcpBind(int sock, int family, int port, byte[] addr) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpClient tc = (TcpClient) st;
+    try {
+      tc.ch.bind(endpointOf(family, port, addr));
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netTcpListen(int sock, int backlog) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpClient tc = (TcpClient) st;
+    // Rewrap the fd as a ServerSocketChannel bound to the same local
+    // addr.  SocketChannel doesn't support listen(); wasi:sockets
+    // semantically switches modes here.
+    try {
+      java.net.SocketAddress local = tc.ch.getLocalAddress();
+      if (local == null) {
+        return HostErrorCode.INVALID_ARGUMENT.code();
+      }
+      tc.ch.close();
+      java.nio.channels.ServerSocketChannel srv = java.nio.channels.ServerSocketChannel.open();
+      srv.bind(local, backlog);
+      TcpListener tl = new TcpListener(srv);
+      openSockets.put(sock, tl);
+      if (selector != null) {
+        srv.configureBlocking(false);
+        tl.key = srv.register(selector, java.nio.channels.SelectionKey.OP_ACCEPT);
+      }
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netTcpConnect(int sock, int family, int port, byte[] addr) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpClient tc = (TcpClient) st;
+    try {
+      tc.connectStarted = true;
+      boolean done = tc.ch.connect(endpointOf(family, port, addr));
+      return done ? 0 : HostErrorCode.WOULD_BLOCK.code();
+    } catch (IOException e) {
+      return mapConnectException(e);
+    }
+  }
+
+  @Override
+  public int netTcpConnectFinish(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpClient tc = (TcpClient) st;
+    try {
+      if (tc.ch.isConnected()) {
+        return 0;
+      }
+      if (!tc.connectStarted) {
+        return HostErrorCode.INVALID_ARGUMENT.code();
+      }
+      boolean done = tc.ch.finishConnect();
+      return done ? 0 : HostErrorCode.WOULD_BLOCK.code();
+    } catch (IOException e) {
+      return mapConnectException(e);
+    }
+  }
+
+  @Override
+  public long netTcpAccept(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpListener)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpListener tl = (TcpListener) st;
+    try {
+      java.nio.channels.SocketChannel accepted = tl.ch.accept();
+      if (accepted == null) {
+        // Non-present arm: bit 32 = 0, low 32 = 0.
+        return 0L;
+      }
+      int fd =
+          registerSocket(
+              new TcpClient(accepted),
+              java.nio.channels.SelectionKey.OP_READ | java.nio.channels.SelectionKey.OP_WRITE);
+      if (fd < 0) {
+        return fd; // already an error code
+      }
+      // Present arm: bit 32 = 1, low 32 = fd.
+      return (1L << 32) | (fd & 0xFFFFFFFFL);
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netTcpSend(int sock, byte[] bytes) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpClient tc = (TcpClient) st;
+    try {
+      int n = tc.ch.write(java.nio.ByteBuffer.wrap(bytes));
+      if (n == 0 && bytes.length > 0) {
+        return HostErrorCode.WOULD_BLOCK.code();
+      }
+      return n;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public byte[] netTcpRecv(int sock, int maxLen) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return null; // maps to IO on the wire
+    }
+    TcpClient tc = (TcpClient) st;
+    java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(Math.max(1, maxLen));
+    try {
+      int n = tc.ch.read(buf);
+      if (n < 0) {
+        return new byte[0]; // EOF
+      }
+      if (n == 0) {
+        return null; // WOULD_BLOCK; the shim distinguishes when wrapping
+      }
+      byte[] out = new byte[n];
+      buf.flip();
+      buf.get(out);
+      return out;
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public int netTcpShutdown(int sock, int how) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof TcpClient)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    TcpClient tc = (TcpClient) st;
+    try {
+      if (how == 0 || how == 2) {
+        tc.ch.shutdownInput();
+      }
+      if (how == 1 || how == 2) {
+        tc.ch.shutdownOutput();
+      }
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netTcpClose(int sock) {
+    return closeSocket(sock);
+  }
+
+  @Override
+  public long netTcpGetsockopt(int sock, int opt) {
+    SocketState st = socketOrNull(sock);
+    if (st == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      java.net.StandardSocketOptions.class.getName(); // ensure class loaded
+      java.nio.channels.NetworkChannel nc = (java.nio.channels.NetworkChannel) st.channel();
+      switch (opt) {
+        case 0: // keepalive
+          return nc.getOption(java.net.StandardSocketOptions.SO_KEEPALIVE) ? 1L : 0L;
+        case 5: // recv buffer
+          return nc.getOption(java.net.StandardSocketOptions.SO_RCVBUF);
+        case 6: // send buffer
+          return nc.getOption(java.net.StandardSocketOptions.SO_SNDBUF);
+        case 4: // hop-limit (IP TTL) — unavailable on channels API without netty; report default
+          return 64L;
+        default:
+          return HostErrorCode.INVALID_ARGUMENT.code();
+      }
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netTcpSetsockopt(int sock, int opt, long value) {
+    SocketState st = socketOrNull(sock);
+    if (st == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      java.nio.channels.NetworkChannel nc = (java.nio.channels.NetworkChannel) st.channel();
+      switch (opt) {
+        case 0:
+          nc.setOption(java.net.StandardSocketOptions.SO_KEEPALIVE, value != 0);
+          return 0;
+        case 5:
+          nc.setOption(java.net.StandardSocketOptions.SO_RCVBUF, (int) value);
+          return 0;
+        case 6:
+          nc.setOption(java.net.StandardSocketOptions.SO_SNDBUF, (int) value);
+          return 0;
+        default:
+          return HostErrorCode.INVALID_ARGUMENT.code();
+      }
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  // -------------------- UDP --------------------
+
+  @Override
+  public int netUdpCreate(int family) {
+    try {
+      java.nio.channels.DatagramChannel ch = java.nio.channels.DatagramChannel.open();
+      return registerSocket(
+          new UdpSocket(ch),
+          java.nio.channels.SelectionKey.OP_READ | java.nio.channels.SelectionKey.OP_WRITE);
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netUdpBind(int sock, int family, int port, byte[] addr) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    UdpSocket us = (UdpSocket) st;
+    try {
+      us.ch.bind(endpointOf(family, port, addr));
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netUdpConnect(int sock, int family, int port, byte[] addr) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    UdpSocket us = (UdpSocket) st;
+    try {
+      us.ch.connect(endpointOf(family, port, addr));
+      return 0;
+    } catch (IOException e) {
+      return mapConnectException(e);
+    }
+  }
+
+  @Override
+  public int netUdpDisconnect(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    UdpSocket us = (UdpSocket) st;
+    try {
+      us.ch.disconnect();
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int netUdpClose(int sock) {
+    return closeSocket(sock);
+  }
+
+  @Override
+  public int netUdpSendConnected(int sock, byte[] bytes) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket)) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    UdpSocket us = (UdpSocket) st;
+    if (!us.ch.isConnected()) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      int n = us.ch.write(java.nio.ByteBuffer.wrap(bytes));
+      if (n == 0 && bytes.length > 0) {
+        return HostErrorCode.WOULD_BLOCK.code();
+      }
+      return n;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public byte[] netUdpRecvConnected(int sock, int maxLen) {
+    SocketState st = socketOrNull(sock);
+    if (!(st instanceof UdpSocket) || !((UdpSocket) st).ch.isConnected()) {
+      return null;
+    }
+    UdpSocket us = (UdpSocket) st;
+    java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(Math.max(1, maxLen));
+    try {
+      int n = us.ch.read(buf);
+      if (n < 0) {
+        return new byte[0];
+      }
+      if (n == 0) {
+        return null;
+      }
+      byte[] out = new byte[n];
+      buf.flip();
+      buf.get(out);
+      return out;
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public long netUdpGetsockopt(int sock, int opt) {
+    return netTcpGetsockopt(sock, opt);
+  }
+
+  @Override
+  public int netUdpSetsockopt(int sock, int opt, long value) {
+    return netTcpSetsockopt(sock, opt, value);
+  }
+
+  // -------------------- Poll --------------------
+
+  @Override
+  public int netPoll(int sock) {
+    SocketState st = socketOrNull(sock);
+    if (st == null || selector == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      // Non-blocking readiness snapshot; the returned SelectionKey
+      // set is consulted per-socket, so we do a selectNow to refresh
+      // the key readiness bits.
+      selector.selectNow();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+    java.nio.channels.SelectionKey k = st.key();
+    if (k == null || !k.isValid()) {
+      return 4; // error bit
+    }
+    int mask = 0;
+    int ready = k.readyOps();
+    if ((ready & java.nio.channels.SelectionKey.OP_READ) != 0
+        || (ready & java.nio.channels.SelectionKey.OP_ACCEPT) != 0) {
+      mask |= 1;
+    }
+    if ((ready & java.nio.channels.SelectionKey.OP_WRITE) != 0
+        || (ready & java.nio.channels.SelectionKey.OP_CONNECT) != 0) {
+      mask |= 2;
+    }
+    return mask;
+  }
+
+  private int closeSocket(int sock) {
+    SocketState st = openSockets.remove(sock);
+    if (st == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      java.nio.channels.SelectionKey k = st.key();
+      if (k != null) {
+        k.cancel();
+      }
+      st.channel().close();
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
   /** Convenience factory: JVM env / stdio / no preopens, no argv. */
   public static JvmHostPrimitives defaults() {
     return new JvmHostPrimitives();

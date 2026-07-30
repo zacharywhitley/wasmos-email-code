@@ -470,6 +470,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasi-p2-sockets"
+version = "0.1.0"
+dependencies = [
+ "wasi-p2-common",
+]
+
+[[package]]
 name = "wasi-p3-async"
 version = "0.1.0"
 dependencies = [

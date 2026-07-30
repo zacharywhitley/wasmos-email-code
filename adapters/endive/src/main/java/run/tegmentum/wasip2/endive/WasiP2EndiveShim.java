@@ -549,6 +549,162 @@ public final class WasiP2EndiveShim {
               return new long[] {0};
             });
 
+    // ------------- Sockets — TCP -------------
+    m.put("net_tcp_create", (h, mb) -> (inst, args) -> new long[] {h.netTcpCreate((int) args[0])});
+    m.put(
+        "net_tcp_bind",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int family = (int) args[1];
+              int port = (int) args[2];
+              int addrPtr = (int) args[3];
+              int addrLen = (int) args[4];
+              byte[] addr = mb.get().readBytes(addrPtr, addrLen);
+              return new long[] {h.netTcpBind(sock, family, port, addr)};
+            });
+    m.put(
+        "net_tcp_listen",
+        (h, mb) -> (inst, args) -> new long[] {h.netTcpListen((int) args[0], (int) args[1])});
+    m.put(
+        "net_tcp_connect",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int family = (int) args[1];
+              int port = (int) args[2];
+              int addrPtr = (int) args[3];
+              int addrLen = (int) args[4];
+              byte[] addr = mb.get().readBytes(addrPtr, addrLen);
+              return new long[] {h.netTcpConnect(sock, family, port, addr)};
+            });
+    m.put(
+        "net_tcp_connect_finish",
+        (h, mb) -> (inst, args) -> new long[] {h.netTcpConnectFinish((int) args[0])});
+    m.put("net_tcp_accept", (h, mb) -> (inst, args) -> new long[] {h.netTcpAccept((int) args[0])});
+    m.put(
+        "net_tcp_send",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int bytesPtr = (int) args[1];
+              int bytesLen = (int) args[2];
+              byte[] bytes = mb.get().readBytes(bytesPtr, bytesLen);
+              return new long[] {h.netTcpSend(sock, bytes)};
+            });
+    m.put(
+        "net_tcp_recv",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int outPtr = (int) args[1];
+              int outCap = (int) args[2];
+              byte[] bytes = h.netTcpRecv(sock, outCap);
+              if (bytes == null) {
+                return new long[] {HostErrorCode.WOULD_BLOCK.code()};
+              }
+              mb.get().write(outPtr, bytes);
+              return new long[] {bytes.length};
+            });
+    m.put(
+        "net_tcp_shutdown",
+        (h, mb) -> (inst, args) -> new long[] {h.netTcpShutdown((int) args[0], (int) args[1])});
+    m.put("net_tcp_close", (h, mb) -> (inst, args) -> new long[] {h.netTcpClose((int) args[0])});
+    m.put(
+        "net_tcp_getsockopt",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int opt = (int) args[1];
+              int outPtr = (int) args[2];
+              long v = h.netTcpGetsockopt(sock, opt);
+              if (v < 0) {
+                return new long[] {(int) v};
+              }
+              mb.get().writeLong(outPtr, v);
+              return new long[] {0};
+            });
+    m.put(
+        "net_tcp_setsockopt",
+        (h, mb) ->
+            (inst, args) -> new long[] {h.netTcpSetsockopt((int) args[0], (int) args[1], args[2])});
+
+    // ------------- Sockets — UDP -------------
+    m.put("net_udp_create", (h, mb) -> (inst, args) -> new long[] {h.netUdpCreate((int) args[0])});
+    m.put(
+        "net_udp_bind",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int family = (int) args[1];
+              int port = (int) args[2];
+              int addrPtr = (int) args[3];
+              int addrLen = (int) args[4];
+              byte[] addr = mb.get().readBytes(addrPtr, addrLen);
+              return new long[] {h.netUdpBind(sock, family, port, addr)};
+            });
+    m.put(
+        "net_udp_connect",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int family = (int) args[1];
+              int port = (int) args[2];
+              int addrPtr = (int) args[3];
+              int addrLen = (int) args[4];
+              byte[] addr = mb.get().readBytes(addrPtr, addrLen);
+              return new long[] {h.netUdpConnect(sock, family, port, addr)};
+            });
+    m.put(
+        "net_udp_disconnect",
+        (h, mb) -> (inst, args) -> new long[] {h.netUdpDisconnect((int) args[0])});
+    m.put("net_udp_close", (h, mb) -> (inst, args) -> new long[] {h.netUdpClose((int) args[0])});
+    m.put(
+        "net_udp_send_connected",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int bytesPtr = (int) args[1];
+              int bytesLen = (int) args[2];
+              byte[] bytes = mb.get().readBytes(bytesPtr, bytesLen);
+              return new long[] {h.netUdpSendConnected(sock, bytes)};
+            });
+    m.put(
+        "net_udp_recv_connected",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int outPtr = (int) args[1];
+              int outCap = (int) args[2];
+              byte[] bytes = h.netUdpRecvConnected(sock, outCap);
+              if (bytes == null) {
+                return new long[] {HostErrorCode.WOULD_BLOCK.code()};
+              }
+              mb.get().write(outPtr, bytes);
+              return new long[] {bytes.length};
+            });
+    m.put(
+        "net_udp_getsockopt",
+        (h, mb) ->
+            (inst, args) -> {
+              int sock = (int) args[0];
+              int opt = (int) args[1];
+              int outPtr = (int) args[2];
+              long v = h.netUdpGetsockopt(sock, opt);
+              if (v < 0) {
+                return new long[] {(int) v};
+              }
+              mb.get().writeLong(outPtr, v);
+              return new long[] {0};
+            });
+    m.put(
+        "net_udp_setsockopt",
+        (h, mb) ->
+            (inst, args) -> new long[] {h.netUdpSetsockopt((int) args[0], (int) args[1], args[2])});
+
+    // ------------- Sockets — Poll -------------
+    m.put("net_poll", (h, mb) -> (inst, args) -> new long[] {h.netPoll((int) args[0])});
+
     return m;
   }
 

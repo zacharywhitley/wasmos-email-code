@@ -48,6 +48,10 @@ mod component {
             host::HostError::InvalidArgument => ErrorCode::Invalid,
             host::HostError::Io(_) => ErrorCode::Io,
             host::HostError::Internal(_) => ErrorCode::Other(None),
+            // Fs primitives are specified as blocking — this arm
+            // exists to keep the match exhaustive as the host-error
+            // variant grows for the socket surface.
+            host::HostError::WouldBlock => ErrorCode::Io,
         }
     }
 

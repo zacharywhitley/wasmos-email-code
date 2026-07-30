@@ -330,6 +330,155 @@ extern "C" {
     /// Writes the same 24-byte payload as `fs_stat`.
     pub fn fs_stat_at(dir: u32, path_ptr: *const u8, path_len: u32, follow_symlinks: u32, out_ptr: *mut u8) -> i32;
 
+    /// Sockets — subset that fits currently-supported codegen shapes
+    /// (docs/host-primitives-fs-sockets.md §3.2 minus the record /
+    /// list-of-record surface).
+    /// 
+    /// Wire conventions:
+    ///   * `family: u32` — 0 = IPv4, 1 = IPv6.
+    ///   * `addr: list<u8>` — network-order bytes (4 for v4, 16 for v6).
+    ///   * `port: u32` — 0..65535 (u32 to stay scalar in the ABI).
+    ///   * Non-blocking send / recv / accept / connect surface
+    ///     `host-error::would-block` when the operation cannot make
+    ///     immediate progress; callers poll `net-poll` (bitmask
+    ///     u32) and retry.
+    ///   * `sockopt` uses a small opt-id enum documented alongside
+    ///     each getter/setter.
+    /// 
+    /// Primitives that need `net-endpoint` record returns
+    /// (`net-tcp-local-addr`, `net-tcp-remote-addr`, UDP send/recv,
+    /// DNS resolve) are deferred until record support lands in
+    /// `tools/host-primitives-codegen`.
+    /// Create a TCP socket for the given family.  Non-blocking.
+    /// Returns an opaque socket id in the same namespace as fd
+    /// (`fs-close` also closes sockets; alternatively use
+    /// `net-tcp-close`).
+    /// (from WIT `net-tcp-create`)
+    pub fn net_tcp_create(family: u32) -> i32;
+
+    /// Bind the socket to the given local endpoint.  `addr` is the
+    /// network-order byte sequence.  IPv6 scope-id / flow-info are
+    /// dropped at this leaf — the record-shaped variants land with
+    /// `net-endpoint` support.
+    /// (from WIT `net-tcp-bind`)
+    pub fn net_tcp_bind(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32;
+
+    /// Move the socket into passive-listen state with the given
+    /// pending-connection queue depth.
+    /// (from WIT `net-tcp-listen`)
+    pub fn net_tcp_listen(sock: u32, backlog: u32) -> i32;
+
+    /// Start a non-blocking connect to the given remote endpoint.
+    /// Returns `Ok(())` on immediate completion (localhost path) or
+    /// `would-block`; on `would-block` the caller polls readable +
+    /// writable and calls `net-tcp-connect-finish` to reap.
+    /// (from WIT `net-tcp-connect`)
+    pub fn net_tcp_connect(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32;
+
+    /// Complete a previously-started non-blocking connect.  Returns
+    /// `Ok(())` when the socket is fully connected; `would-block` if
+    /// the OS still reports in-progress; other host-error arms on
+    /// hard failure.
+    /// (from WIT `net-tcp-connect-finish`)
+    pub fn net_tcp_connect_finish(sock: u32) -> i32;
+
+    /// Non-blocking accept.  `option::none` (encoded per
+    /// `result<option<u32>, host-error>`; bit 32 = 0) when there is
+    /// nothing pending; `option::some(fd)` on a fresh accepted
+    /// connection.
+    /// (from WIT `net-tcp-accept`)
+    /// Wire: negative → host-error code; non-negative → `bit32 = present flag`, `low32 = value` when present.
+    pub fn net_tcp_accept(sock: u32) -> i64;
+
+    /// Non-blocking send.  Returns bytes accepted; `would-block` when
+    /// the OS write buffer is full.
+    /// (from WIT `net-tcp-send`)
+    pub fn net_tcp_send(sock: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32;
+
+    /// Non-blocking recv.  Empty list = orderly peer-closed EOF;
+    /// `would-block` when no data is available yet.
+    /// (from WIT `net-tcp-recv`)
+    pub fn net_tcp_recv(sock: u32, out_ptr: *mut u8, out_cap: u32) -> i32;
+
+    /// Half-close the socket. `how`: 0=read, 1=write, 2=both.
+    /// (from WIT `net-tcp-shutdown`)
+    pub fn net_tcp_shutdown(sock: u32, how: u32) -> i32;
+
+    /// Release the socket.
+    /// (from WIT `net-tcp-close`)
+    pub fn net_tcp_close(sock: u32) -> i32;
+
+    /// Unified TCP sockopt read.  `opt`:
+    ///   0 keepalive-enabled     (bool as 0/1)
+    ///   1 keepalive-idle-ns
+    ///   2 keepalive-interval-ns
+    ///   3 keepalive-count
+    ///   4 hop-limit             (0..255)
+    ///   5 recv-buffer-size
+    ///   6 send-buffer-size
+    ///   7 listen-backlog-size
+    /// (from WIT `net-tcp-getsockopt`)
+    /// Writes 8 bytes little-endian to `out_ptr` on success; returns 0 or a negative host-error code.
+    pub fn net_tcp_getsockopt(sock: u32, opt: u32, out_ptr: *mut u8) -> i32;
+
+    /// (from WIT `net-tcp-setsockopt`)
+    pub fn net_tcp_setsockopt(sock: u32, opt: u32, value: u64) -> i32;
+
+    /// Create a UDP socket for the given family.
+    /// (from WIT `net-udp-create`)
+    pub fn net_udp_create(family: u32) -> i32;
+
+    /// Bind the socket to a local endpoint.  See `net-tcp-bind` for
+    /// the wire shape.
+    /// (from WIT `net-udp-bind`)
+    pub fn net_udp_bind(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32;
+
+    /// Set the default peer for `net-udp-send-connected` /
+    /// `net-udp-recv-connected`.
+    /// (from WIT `net-udp-connect`)
+    pub fn net_udp_connect(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32;
+
+    /// Undo `net-udp-connect`.
+    /// (from WIT `net-udp-disconnect`)
+    pub fn net_udp_disconnect(sock: u32) -> i32;
+
+    /// Release the socket.
+    /// (from WIT `net-udp-close`)
+    pub fn net_udp_close(sock: u32) -> i32;
+
+    /// Non-blocking send on a connected UDP socket (post
+    /// `net-udp-connect`).  Unconnected sendto needs `net-endpoint`
+    /// and lands with record support.
+    /// (from WIT `net-udp-send-connected`)
+    pub fn net_udp_send_connected(sock: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32;
+
+    /// Non-blocking recv on a connected UDP socket.  Datagrams from
+    /// unknown peers are silently dropped by the kernel on connected
+    /// UDP sockets, matching POSIX semantics.
+    /// (from WIT `net-udp-recv-connected`)
+    pub fn net_udp_recv_connected(sock: u32, out_ptr: *mut u8, out_cap: u32) -> i32;
+
+    /// Unified UDP sockopt read.  `opt` shares the TCP catalog where
+    /// meaningful (hop-limit, recv/send-buffer-size); udp-specific
+    /// extras start at opt-id 128.
+    /// (from WIT `net-udp-getsockopt`)
+    /// Writes 8 bytes little-endian to `out_ptr` on success; returns 0 or a negative host-error code.
+    pub fn net_udp_getsockopt(sock: u32, opt: u32, out_ptr: *mut u8) -> i32;
+
+    /// (from WIT `net-udp-setsockopt`)
+    pub fn net_udp_setsockopt(sock: u32, opt: u32, value: u64) -> i32;
+
+    /// Snapshot the current readiness of `sock`.  Never blocks.
+    /// Returned bitmask:
+    ///   bit 0 readable
+    ///   bit 1 writable
+    ///   bit 2 error (peer reset, hup, etc.)
+    /// The wasi:sockets guest executor calls this per socket per
+    /// tick; when `wasm-cm` grows a wasm-native poll surface it can
+    /// replace this bitmask read with an epoll-shaped one.
+    /// (from WIT `net-poll`)
+    pub fn net_poll(sock: u32) -> i32;
+
 }
 
 // -----------------------------------------------------------------------------
@@ -508,6 +657,94 @@ mod stubs {
 
     pub unsafe extern "C" fn fs_stat_at(dir: u32, path_ptr: *const u8, path_len: u32, follow_symlinks: u32, out_ptr: *mut u8) -> i32 {
         unimplemented!(concat!(stringify!(fs_stat_at), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_create(family: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_create), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_bind(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_bind), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_listen(sock: u32, backlog: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_listen), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_connect(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_connect), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_connect_finish(sock: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_connect_finish), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_accept(sock: u32) -> i64 {
+        unimplemented!(concat!(stringify!(net_tcp_accept), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_send(sock: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_send), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_recv(sock: u32, out_ptr: *mut u8, out_cap: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_recv), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_shutdown(sock: u32, how: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_shutdown), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_close(sock: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_close), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_getsockopt(sock: u32, opt: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_getsockopt), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_tcp_setsockopt(sock: u32, opt: u32, value: u64) -> i32 {
+        unimplemented!(concat!(stringify!(net_tcp_setsockopt), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_create(family: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_create), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_bind(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_bind), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_connect(sock: u32, family: u32, port: u32, addr_ptr: *const u8, addr_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_connect), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_disconnect(sock: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_disconnect), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_close(sock: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_close), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_send_connected(sock: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_send_connected), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_recv_connected(sock: u32, out_ptr: *mut u8, out_cap: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_recv_connected), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_getsockopt(sock: u32, opt: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_getsockopt), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_udp_setsockopt(sock: u32, opt: u32, value: u64) -> i32 {
+        unimplemented!(concat!(stringify!(net_udp_setsockopt), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn net_poll(sock: u32) -> i32 {
+        unimplemented!(concat!(stringify!(net_poll), " is only defined on wasm targets"))
     }
 
 }
