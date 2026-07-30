@@ -175,9 +175,18 @@ pub mod upstream_status {
         `_v128_raw` registration variant would preserve backwards-compat.  \
         Pre-flight with the maintainers in a discussion thread before \
         writing code.  Until then wamr_sig_letter refuses V128 cleanly at \
-        register-natives time.  Compounding block: the pinned wamr-sys \
-        builds WAMR without SIMD, so `(param v128)` modules fail to LOAD \
-        before the trampoline sees them.  Funcref / externref via native \
+        register-natives time.  Deeper compounding block: WAMR's own \
+        `doc/build_wamr.md` states SIMD is \"only supported in AOT mode \
+        x86-64 target\".  The classic + fast interpreters gate \
+        WASM_OP_SIMD_PREFIX on `WASM_ENABLE_JIT != 0` \
+        (interpreter/wasm_interp_classic.c ~line 6361) — without the LLVM-\
+        JIT compiled in, `(v128.const)` / `i32x4.*` / any 0xfd-prefixed \
+        opcode fails to LOAD with `unsupported opcode fd`.  Enabling the \
+        `llvmjit` feature on wamr-sys adds LLVM as a compile-time dep \
+        (heavyweight) and unlocks SIMD in both places; short of that, v128 \
+        is unreachable on the WAMR backend at any layer.  Locked in by \
+        `wamr_simd_module_refused_by_interpreter` in \
+        `hosts/wamr-cm/tests/smoke.rs`.  Funcref / externref via native \
         symbols DO work: funcref rides as u32 in an i-slot, externref uses \
         the `r` letter and WAMR converts u32 index ↔ opaque object pointer \
         for us.";

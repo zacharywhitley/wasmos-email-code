@@ -670,6 +670,42 @@ fn wamr_table_grow_with_non_null_funcref_init_refused() {
     }
 }
 
+/// SIMD is documented WAMR-limitation for our target: WAMR's own
+/// `doc/build_wamr.md` states SIMD is "only supported in AOT mode
+/// x86-64 target" — the classic + fast interpreters both reject
+/// the SIMD opcode prefix (0xfd) unless `WASM_ENABLE_JIT != 0` at
+/// build time, which requires the `llvmjit` cargo feature on
+/// wamr-sys (drags LLVM as a compile dep).  Our host runs on aarch64
+/// interpreter mode where SIMD is unreachable.  This smoke locks the
+/// refusal wording; a future wamr-sys with JIT would flip it and
+/// prompt an EngineCapabilities::simd bump.
+#[test]
+#[cfg(feature = "wamr")]
+fn wamr_simd_module_refused_by_interpreter() {
+    let engine = WamrEngine::new();
+    let wat = br#"
+        (module
+          (func (export "third_lane") (result i32)
+            v128.const i32x4 10 20 30 40
+            i32x4.extract_lane 2))
+    "#;
+    let bytes = wat::parse_bytes(wat).unwrap().into_owned();
+    match engine.compile(&bytes) {
+        Err(Error::Compile(msg)) => {
+            assert!(
+                msg.contains("unsupported opcode") || msg.contains("fd"),
+                "expected an SIMD-related compile error: {msg}"
+            );
+        }
+        Ok(_) => panic!(
+            "SIMD module unexpectedly compiled — wamr-sys may now include \
+             JIT support; bump EngineCapabilities::simd to true and rewrite \
+             this smoke to assert successful execution"
+        ),
+        other => panic!("expected Error::Compile for SIMD refusal, got {other:?}"),
+    }
+}
+
 /// `HostEngine::table_get` on a freshly-grown null slot returns
 /// `Value::FuncRef(None)` cleanly, working around the WAMR upstream
 /// bug documented in `docs/wamr-table-grow-null-init-bug.md`:
