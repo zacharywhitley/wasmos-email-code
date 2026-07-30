@@ -1,0 +1,117 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 4a — native end-to-end demo that proves the M2c + M3 loop.
+# See docs/milestone-4a-native-zenohd-interop.md for the decision record.
+#
+# What the binary does:
+#   1. Constructs upstream's `LinkManagerUnicastTcp` and opens a real TCP
+#      link (`tcp/127.0.0.1:7447`) to a `zenohd` running out-of-band.
+#   2. Registers that `Arc<dyn LinkUnicastTrait>` in the
+#      `ExternalLinkRegistry::shared()` singleton (patch 0007) under key
+#      `ext/zenohd-tcp`.
+#   3. Opens a zenoh session with mode=client and
+#      connect.endpoints=["ext/zenohd-tcp"]. The session-open path
+#      dispatches to `LinkManagerUnicastExternal`, which takes the
+#      pre-built TCP link out of the registry and drives the Zenoh
+#      Init/Open FSM against it — no socket dialing happens inside the
+#      transport layer.
+#   4. Declares a subscriber on `demo/m4a/**` and puts on
+#      `demo/m4a/echo`. Waits (5s timeout) for zenohd to route the
+#      sample back to us, then asserts the payload matches.
+#
+# Why the crate exists: it is the first consumer that closes the loop
+# between M2c (native adapter — upstream link → portable link) and M3
+# (external registry — portable link → upstream session). Even though we
+# do not go through the portable `Link` layer at all here — the
+# registered link is upstream-native TCP — the injection is fidelity-
+# preserving for real transports. If it were not, no real-network wasm
+# link could work either.
+#
+# ---------------------------------------------------------------------------
+# Standalone workspace (same rationale as `zenoh-native-link-adapter` and
+# `zenoh-wasm-link-external` — cargo 1.97.1 mishandles `{ workspace = true }`
+# inheritance in path deps that live in a *different* workspace than the
+# current package. Every upstream dep here is under a path into the pinned
+# `upstream/zenoh/` submodule workspace, so all of them hit the bug. The
+# workaround: standalone-workspace this crate, mark every upstream dep
+# `optional = true`, and put them all behind a default `native` feature.
+# See `docs/wasm-portability-audit.md` §12 for background on the bug.
+#
+# The outer workspace root at `../../Cargo.toml` adds this path to
+# `workspace.exclude`; build the crate standalone via
+# `cargo build --manifest-path crates/zenoh-wasm-m4a-demo/Cargo.toml`.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-m4a-demo"
+version = "0.0.0"
+description = "Milestone 4a demo — native binary that talks to zenohd through the transport_external injection point (M2c + M3 loop closure)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[[bin]]
+name = "m4a-demo"
+path = "src/main.rs"
+
+[features]
+# `native` (default on) — enables the upstream deps that make the binary
+# actually do anything. Off means: crate compiles as a stub `main`
+# printing "native feature required". The wasm build path in this repo
+# does not touch this crate at all — it lives entirely to prove the
+# native side of the loop — but structuring the feature the same way
+# every other adapter here does keeps the workspace-inheritance workaround
+# uniform.
+default = ["native"]
+native = [
+    "dep:tokio",
+    "dep:flume",
+    "dep:zenoh",
+    "dep:zenoh-config",
+    "dep:zenoh-link-commons",
+    "dep:zenoh-link-external",
+    "dep:zenoh-link-tcp",
+    "dep:zenoh-protocol",
+    "dep:zenoh-result",
+]
+
+[dependencies]
+# Native upstream deps. Every one is `optional = true` and pulled in by
+# the `native` feature via `dep:` syntax. Direct path deps into the
+# pinned `upstream/zenoh/` submodule; the `optional` marker is what makes
+# cargo #14645 tractable.
+#
+# We depend on `zenoh` with `--no-default-features --features link-memory`
+# — the smallest feature set that keeps the top-level facade compiling
+# with `transport_external` wired up (link-memory turns on
+# transport_external as documented in patch 0007's Cargo.toml diff). We
+# do NOT enable `transport_tcp` on `zenoh`: the TCP link we construct
+# is done directly through `zenoh-link-tcp` (a separate crate dep) and
+# handed to the transport layer via the external registry, never
+# through `LinkManagerBuilderUnicast::make`'s TCP arm. That is the
+# whole demonstration.
+zenoh = { path = "../../upstream/zenoh/zenoh", default-features = false, features = ["link-memory"], optional = true }
+zenoh-config = { path = "../../upstream/zenoh/commons/zenoh-config", optional = true }
+zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
+zenoh-link-external = { path = "../../upstream/zenoh/io/zenoh-links/zenoh-link-external", optional = true }
+zenoh-link-tcp = { path = "../../upstream/zenoh/io/zenoh-links/zenoh-link-tcp", optional = true }
+zenoh-protocol = { path = "../../upstream/zenoh/commons/zenoh-protocol", optional = true }
+zenoh-result = { path = "../../upstream/zenoh/commons/zenoh-result", optional = true }
+
+# `flume` supplies `NewLinkChannelSender = flume::Sender<LinkUnicast>`.
+# `LinkManagerUnicastTcp::new` requires one, but `new_link` never uses it
+# (only `new_listener`'s accept-loop does). We synthesize a bounded(0)
+# channel and drop the receiver — see the retro in
+# `docs/milestone-4a-native-zenohd-interop.md`.
+flume = { version = "0.11", optional = true }
+
+# tokio: `#[tokio::main]` + `tokio::time::timeout` for the receive-loop
+# fence. `rt-multi-thread` because upstream `zenoh` internally spawns
+# tasks that expect a multi-threaded scheduler when opening a real
+# transport.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"], optional = true }

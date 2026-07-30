@@ -29,19 +29,20 @@ members = [
   "crates/zenoh-wasm-link-wasi-tcp",
   "crates/zenoh-wasm-test",
 ]
-# `crates/zenoh-native-link-adapter` and `crates/zenoh-wasm-link-external`
-# are intentionally NOT members of this workspace. Their native
-# `[dependencies]` on upstream `zenoh-link-commons` (a path dep whose
-# Cargo.toml uses `.workspace = true` fields) hits a Cargo 1.97.1 bug
-# when resolved from a different workspace root — see each adapter's
-# Cargo.toml header and docs/milestone-2c-native-link-adapter.md sec 6.
+# `crates/zenoh-native-link-adapter`, `crates/zenoh-wasm-link-external`,
+# and `crates/zenoh-wasm-m4a-demo` are intentionally NOT members of this
+# workspace. Their native `[dependencies]` on upstream Zenoh crates
+# (path deps whose Cargo.toml uses `.workspace = true` fields) hit a
+# Cargo 1.97.1 bug when resolved from a different workspace root — see
+# each crate's Cargo.toml header and docs/wasm-portability-audit.md §12.
 # Check them standalone via
-# `cargo check --manifest-path crates/zenoh-native-link-adapter/Cargo.toml`
-# and
-# `cargo check --manifest-path crates/zenoh-wasm-link-external/Cargo.toml`.
+# `cargo check --manifest-path crates/zenoh-native-link-adapter/Cargo.toml`,
+# `cargo check --manifest-path crates/zenoh-wasm-link-external/Cargo.toml`,
+# `cargo check --manifest-path crates/zenoh-wasm-m4a-demo/Cargo.toml`.
 exclude = [
   "crates/zenoh-native-link-adapter",
   "crates/zenoh-wasm-link-external",
+  "crates/zenoh-wasm-m4a-demo",
 ]
 
 [workspace.package]
