@@ -178,6 +178,8 @@ enum JavaType {
     Long,
     /// `byte[]` — used for `string` / `list<u8>` / `option<string>`.
     ByteArray,
+    /// `boolean` — used for `bool`. Wire-level u32 (0/1) on the C ABI.
+    Boolean,
     /// `FsStat` — used for `result<fs-stat-result, host-error>`.
     FsStat,
 }
@@ -206,6 +208,9 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
     }
     if name == "fs-stat" {
         return Ok(compile_fs_stat(&docs));
+    }
+    if name == "fs-stat-at" {
+        return Ok(compile_fs_stat_at(&docs));
     }
 
     // General patterns.
@@ -349,6 +354,54 @@ fn compile_function(name: &str, func: &Function, resolve: &Resolve) -> Result<Co
                     doc: docs,
                     params: java_params,
                     ret: JavaType::Int,
+                },
+            });
+        }
+        // result<string, host-error> → decompose into `_len` (i32; negative
+        // is a host-error code, non-negative is byte length) + `_read`
+        // (u32; bytes actually written into out_ptr[..out_cap]). Same
+        // (len, read) shape as the bare `string` return in Case D, but
+        // the len side widens to i32 to carry the error sentinel.
+        if matches!(ok, Type::String) {
+            // Unlike the bare-`string`-return case, the `_len`/`_read`
+            // names here are prefixed with the WIT function name
+            // (`fs_readlink_at_len`, `fs_readlink_at_read`) — so
+            // co-existing with a string param that lowers to
+            // `{base}_ptr` / `{base}_len` never collides.
+            let _ = produces_ptr_len_from_str;
+            let len_name = format!("{rust_name}_len");
+            let read_name = format!("{rust_name}_read");
+            let mut read_params = cabi_params.clone_v();
+            read_params.push(CabiParam { name: "out_ptr".into(), ty: CabiType::MutU8Ptr });
+            read_params.push(CabiParam { name: "out_cap".into(), ty: CabiType::U32 });
+            return Ok(CompiledFn {
+                wit_name: name.to_string(),
+                docs: docs.clone(),
+                cabi: vec![
+                    CabiFn {
+                        name: len_name,
+                        doc: format!(
+                            "Length in bytes of the string produced by `{name}`, or a \
+                             negative host-error code on failure."
+                        ),
+                        params: cabi_params.clone_v(),
+                        ret: CabiRet::I32,
+                    },
+                    CabiFn {
+                        name: read_name,
+                        doc: format!(
+                            "Copies the string produced by `{name}` into `out_ptr[..out_cap]`, \
+                             returning bytes written."
+                        ),
+                        params: read_params,
+                        ret: CabiRet::U32,
+                    },
+                ],
+                java: JavaMethod {
+                    name: java_name,
+                    doc: docs,
+                    params: java_params,
+                    ret: JavaType::ByteArray,
                 },
             });
         }
@@ -512,6 +565,37 @@ fn compile_random_get_bytes(docs: &str) -> CompiledFn {
 }
 
 /// `fs-stat: func(fd: u32) -> result<fs-stat-result, host-error>` →
+/// `fs_stat_at(dir: u32, path_ptr, path_len, follow_symlinks: u32,
+/// out_ptr: *mut u8) -> i32` (writes the same 24 bytes as `fs_stat`).
+fn compile_fs_stat_at(docs: &str) -> CompiledFn {
+    CompiledFn {
+        wit_name: "fs-stat-at".into(),
+        docs: docs.to_owned(),
+        cabi: vec![CabiFn {
+            name: "fs_stat_at".into(),
+            doc: "Writes the same 24-byte payload as `fs_stat`.".into(),
+            params: vec![
+                CabiParam { name: "dir".into(), ty: CabiType::U32 },
+                CabiParam { name: "path_ptr".into(), ty: CabiType::ConstU8Ptr },
+                CabiParam { name: "path_len".into(), ty: CabiType::U32 },
+                CabiParam { name: "follow_symlinks".into(), ty: CabiType::U32 },
+                CabiParam { name: "out_ptr".into(), ty: CabiType::MutU8Ptr },
+            ],
+            ret: CabiRet::I32,
+        }],
+        java: JavaMethod {
+            name: "fsStatAt".into(),
+            doc: docs.to_owned(),
+            params: vec![
+                JavaParam { name: "dir".into(), ty: JavaType::Int },
+                JavaParam { name: "path".into(), ty: JavaType::ByteArray },
+                JavaParam { name: "followSymlinks".into(), ty: JavaType::Boolean },
+            ],
+            ret: JavaType::FsStat,
+        },
+    }
+}
+
 /// `fs_stat(fd: u32, out_ptr: *mut u8) -> i32` (writes 24 bytes).
 fn compile_fs_stat(docs: &str) -> CompiledFn {
     CompiledFn {
@@ -558,6 +642,12 @@ fn lower_params(
             Type::U32 | Type::S32 => {
                 cabi.push(CabiParam { name: base.clone(), ty: CabiType::U32 });
                 java.push(JavaParam { name: jbase, ty: JavaType::Int });
+            }
+            Type::Bool => {
+                // Wire as u32: 0 = false, non-zero = true. Matches how
+                // the WIT canonical ABI lowers `bool` in flat form.
+                cabi.push(CabiParam { name: base.clone(), ty: CabiType::U32 });
+                java.push(JavaParam { name: jbase, ty: JavaType::Boolean });
             }
             Type::U64 | Type::S64 => {
                 cabi.push(CabiParam { name: base.clone(), ty: CabiType::U64 });
@@ -887,6 +977,7 @@ fn java_ty(t: &JavaType) -> &'static str {
         JavaType::Int => "int",
         JavaType::Long => "long",
         JavaType::ByteArray => "byte[]",
+        JavaType::Boolean => "boolean",
         JavaType::FsStat => "FsStat",
     }
 }

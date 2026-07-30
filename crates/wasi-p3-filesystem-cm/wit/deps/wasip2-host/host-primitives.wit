@@ -232,11 +232,9 @@ interface primitives {
     // of the extension in docs/host-primitives-fs-sockets.md §3.1).
     //
     // Semantics identical to the current-position `fs-read` / `fs-write`
-    // and to POSIX `symlinkat` / `linkat` (with `follow-symlinks`
-    // dropped for now — every impl uses `AT_SYMLINK_FOLLOW = 0` /
-    // `LinkOption[]::empty()` as the default).  Adding the follow flag
-    // needs `bool` param support in the codegen tool which doesn't
-    // exist today; when it lands, extend `fs-link-at` in place.
+    // and to POSIX `symlinkat` / `linkat` (with `follow-symlinks` as
+    // an explicit bool arg on `fs-link-at`; codegen step-3 landed
+    // `Type::Bool` param support).
     // -----------------------------------------------------------------
 
     /// Positional read: read up to `max-len` bytes from `fd` starting
@@ -258,11 +256,50 @@ interface primitives {
     fs-symlink-at: func(dir: u32, target-path: string, link-path: string) -> result<_, host-error>;
 
     /// Create a hard link at `to-path` under `to-dir` referring to
-    /// the same inode as `from-path` under `from-dir`.  Mirrors POSIX
-    /// `linkat` with `AT_SYMLINK_FOLLOW = 0` (never follows symlinks
-    /// in the source path).  A `bool` `follow-symlinks` param will
-    /// land once the codegen tool supports `Type::Bool` params.
-    fs-link-at: func(from-dir: u32, from-path: string, to-dir: u32, to-path: string) -> result<_, host-error>;
+    /// the same inode as `from-path` under `from-dir`.  When
+    /// `follow-symlinks` is true and `from-path` is a symlink, the
+    /// link points at the symlink's target; when false it points at
+    /// the symlink itself (POSIX `linkat` `AT_SYMLINK_FOLLOW`).
+    fs-link-at: func(from-dir: u32, from-path: string, follow-symlinks: bool, to-dir: u32, to-path: string) -> result<_, host-error>;
+
+    // -----------------------------------------------------------------
+    // Filesystem — symlink readback + time metadata (step 3 of the
+    // extension in docs/host-primitives-fs-sockets.md §3.1).
+    //
+    // Step 3 relied on two codegen extensions (both landed):
+    //   - `Type::Bool` params (used for `follow-symlinks` on the
+    //     *-at variants), lowered to u32 (0/1) on the C ABI;
+    //   - `result<string, host-error>` returns (used for
+    //     `readlink-at`), split into `_len(i32) + _read(u32)` at
+    //     the wire — same convention as `stream-stdin-read`.
+    // -----------------------------------------------------------------
+
+    /// Read the target of the symbolic link at `path` under `dir`.
+    /// Returns the raw target string exactly as stored by the host —
+    /// no resolution, no canonicalization.  Fails on backends without
+    /// symlink support with `unsupported`.  Mirrors POSIX `readlinkat`.
+    fs-readlink-at: func(dir: u32, path: string) -> result<string, host-error>;
+
+    /// Set the access + modification times on `fd` in nanoseconds
+    /// since the Unix epoch. A value of `u64::MAX` on either field
+    /// preserves the current value on the host (matching the POSIX
+    /// `UTIME_OMIT` convention). Backs wasi:filesystem/descriptor
+    /// .set-times.
+    fs-set-times: func(fd: u32, atime-ns: u64, mtime-ns: u64) -> result<_, host-error>;
+
+    /// Same as `fs-set-times`, but resolves through the entry at
+    /// `path` under `dir`. When `follow-symlinks` is true the target
+    /// of any symlink is stamped; when false the symlink itself is
+    /// stamped where the backend supports it. Backs
+    /// wasi:filesystem/descriptor.set-times-at.
+    fs-set-times-at: func(dir: u32, path: string, atime-ns: u64, mtime-ns: u64, follow-symlinks: bool) -> result<_, host-error>;
+
+    /// Stat the entry at `path` under `dir`.  When `follow-symlinks`
+    /// is true the target of any symlink is stat'd; when false the
+    /// symlink itself is stat'd where the backend supports it.
+    /// Same 24-byte payload as `fs-stat`.  Backs
+    /// wasi:filesystem/descriptor.stat-at.
+    fs-stat-at: func(dir: u32, path: string, follow-symlinks: bool) -> result<fs-stat-result, host-error>;
 }
 
 /// The world every wasi-p2-* Rust crate imports.

@@ -372,6 +372,38 @@ public final class JvmHostPrimitives implements HostPrimitives {
   }
 
   @Override
+  public FsStat fsStatAt(int dir, byte[] path, boolean followSymlinks) {
+    Path target = resolveUnderPreopen(dir, path);
+    if (target == null) {
+      return null;
+    }
+    try {
+      java.nio.file.LinkOption[] opts =
+          followSymlinks
+              ? new java.nio.file.LinkOption[0]
+              : new java.nio.file.LinkOption[] {java.nio.file.LinkOption.NOFOLLOW_LINKS};
+      java.nio.file.attribute.BasicFileAttributes attrs =
+          Files.readAttributes(target, java.nio.file.attribute.BasicFileAttributes.class, opts);
+      FsKind kind;
+      if (attrs.isRegularFile()) {
+        kind = FsKind.REGULAR_FILE;
+      } else if (attrs.isDirectory()) {
+        kind = FsKind.DIRECTORY;
+      } else if (attrs.isSymbolicLink()) {
+        kind = FsKind.SYMLINK;
+      } else {
+        kind = FsKind.OTHER;
+      }
+      return new FsStat(
+          kind,
+          attrs.size(),
+          attrs.lastModifiedTime().to(java.util.concurrent.TimeUnit.NANOSECONDS));
+    } catch (IOException e) {
+      return null;
+    }
+  }
+
+  @Override
   public int fsSync(int fd) {
     return syncImpl(fd, true);
   }
@@ -595,14 +627,22 @@ public final class JvmHostPrimitives implements HostPrimitives {
   }
 
   @Override
-  public int fsLinkAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath) {
+  public int fsLinkAt(
+      int fromDir, byte[] fromPath, boolean followSymlinks, int toDir, byte[] toPath) {
     Path src = resolveUnderPreopen(fromDir, fromPath);
     Path dst = resolveUnderPreopen(toDir, toPath);
     if (src == null || dst == null) {
       return HostErrorCode.PERMISSION_DENIED.code();
     }
     try {
-      Files.createLink(dst, src);
+      // POSIX linkat with AT_SYMLINK_FOLLOW = 1 resolves the source
+      // symlink and links the target inode; without it, the source's
+      // own inode (which for a symlink is the symlink itself) is the
+      // link target. Files.createLink follows Files.createLink's
+      // native-linkat semantics (POSIX default is no-follow), so
+      // pre-resolve via toRealPath when the caller asks to follow.
+      Path effectiveSrc = followSymlinks ? src.toRealPath() : src;
+      Files.createLink(dst, effectiveSrc);
       return 0;
     } catch (java.nio.file.FileAlreadyExistsException e) {
       return HostErrorCode.INVALID_ARGUMENT.code();
@@ -616,6 +656,81 @@ public final class JvmHostPrimitives implements HostPrimitives {
     } catch (IOException e) {
       return HostErrorCode.IO.code();
     }
+  }
+
+  // Cache for the successful readlink result so `fsReadlinkAt` can
+  // return `byte[]` in one round-trip.  The codegen'd `_len`/`_read`
+  // split would otherwise require two host calls with the same args;
+  // instead the shim resolves once here and hands the byte[] straight
+  // back — the Rust host mirror splits it into the two extern calls
+  // itself.
+  @Override
+  public byte[] fsReadlinkAt(int dir, byte[] path) {
+    Path link = resolveUnderPreopen(dir, path);
+    if (link == null) {
+      return null;
+    }
+    try {
+      Path target = Files.readSymbolicLink(link);
+      // Preserve the raw target string exactly as stored — do not
+      // normalize or absolutize.
+      return target.toString().getBytes(StandardCharsets.UTF_8);
+    } catch (UnsupportedOperationException | IOException e) {
+      return null;
+    }
+  }
+
+  @Override
+  public int fsSetTimes(int fd, long atimeNs, long mtimeNs) {
+    OpenFd f = openFds.get(fd);
+    if (f == null) {
+      return HostErrorCode.INVALID_ARGUMENT.code();
+    }
+    try {
+      applyTimes(f.path, atimeNs, mtimeNs, true);
+      return 0;
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  @Override
+  public int fsSetTimesAt(
+      int dir, byte[] path, long atimeNs, long mtimeNs, boolean followSymlinks) {
+    Path target = resolveUnderPreopen(dir, path);
+    if (target == null) {
+      return HostErrorCode.PERMISSION_DENIED.code();
+    }
+    try {
+      applyTimes(target, atimeNs, mtimeNs, followSymlinks);
+      return 0;
+    } catch (java.nio.file.NoSuchFileException e) {
+      return HostErrorCode.NOT_FOUND.code();
+    } catch (IOException e) {
+      return HostErrorCode.IO.code();
+    }
+  }
+
+  // UTIME_OMIT-equivalent: u64::MAX preserves the current value.
+  private static void applyTimes(Path p, long atimeNs, long mtimeNs, boolean followSymlinks)
+      throws IOException {
+    java.nio.file.LinkOption[] opts =
+        followSymlinks
+            ? new java.nio.file.LinkOption[0]
+            : new java.nio.file.LinkOption[] {java.nio.file.LinkOption.NOFOLLOW_LINKS};
+    java.nio.file.attribute.BasicFileAttributeView view =
+        Files.getFileAttributeView(p, java.nio.file.attribute.BasicFileAttributeView.class, opts);
+    java.nio.file.attribute.FileTime atime =
+        atimeNs == -1L
+            ? null
+            : java.nio.file.attribute.FileTime.from(
+                atimeNs, java.util.concurrent.TimeUnit.NANOSECONDS);
+    java.nio.file.attribute.FileTime mtime =
+        mtimeNs == -1L
+            ? null
+            : java.nio.file.attribute.FileTime.from(
+                mtimeNs, java.util.concurrent.TimeUnit.NANOSECONDS);
+    view.setTimes(mtime, atime, null);
   }
 
   private Path resolveUnderPreopen(int dir, byte[] pathBytes) {

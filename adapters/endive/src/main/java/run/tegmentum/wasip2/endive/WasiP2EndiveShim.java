@@ -453,13 +453,100 @@ public final class WasiP2EndiveShim {
               int fromDir = (int) args[0];
               int fromPathPtr = (int) args[1];
               int fromPathLen = (int) args[2];
-              int toDir = (int) args[3];
-              int toPathPtr = (int) args[4];
-              int toPathLen = (int) args[5];
+              boolean follow = args[3] != 0;
+              int toDir = (int) args[4];
+              int toPathPtr = (int) args[5];
+              int toPathLen = (int) args[6];
               Memory mem = mb.get();
               byte[] fromPath = mem.readBytes(fromPathPtr, fromPathLen);
               byte[] toPath = mem.readBytes(toPathPtr, toPathLen);
-              return new long[] {h.fsLinkAt(fromDir, fromPath, toDir, toPath)};
+              return new long[] {h.fsLinkAt(fromDir, fromPath, follow, toDir, toPath)};
+            });
+
+    // Step-3 fs primitives — readlink + set-times (bool + result<string>
+    // shapes; see docs/host-primitives-fs-sockets.md §3.1).
+    // `fs_readlink_at` splits into (_len, _read) at the wire.  Both call
+    // the same host method; the length side returns negative
+    // HostErrorCode on failure (`null` from Java → IO error), zero+ on
+    // success.
+    m.put(
+        "fs_readlink_at_len",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              byte[] target = h.fsReadlinkAt(dir, path);
+              if (target == null) {
+                return new long[] {HostErrorCode.IO.code()};
+              }
+              return new long[] {target.length};
+            });
+    m.put(
+        "fs_readlink_at_read",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              int outPtr = (int) args[3];
+              int outCap = (int) args[4];
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              byte[] target = h.fsReadlinkAt(dir, path);
+              if (target == null) {
+                return new long[] {0};
+              }
+              int n = Math.min(target.length, outCap);
+              if (n > 0) {
+                mb.get()
+                    .write(
+                        outPtr, n == target.length ? target : java.util.Arrays.copyOf(target, n));
+              }
+              return new long[] {n};
+            });
+    m.put(
+        "fs_set_times",
+        (h, mb) ->
+            (inst, args) -> {
+              int fd = (int) args[0];
+              long atime = args[1];
+              long mtime = args[2];
+              return new long[] {h.fsSetTimes(fd, atime, mtime)};
+            });
+    m.put(
+        "fs_set_times_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              long atime = args[3];
+              long mtime = args[4];
+              boolean follow = args[5] != 0;
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              return new long[] {h.fsSetTimesAt(dir, path, atime, mtime, follow)};
+            });
+    m.put(
+        "fs_stat_at",
+        (h, mb) ->
+            (inst, args) -> {
+              int dir = (int) args[0];
+              int pathPtr = (int) args[1];
+              int pathLen = (int) args[2];
+              boolean follow = args[3] != 0;
+              int outPtr = (int) args[4];
+              byte[] path = mb.get().readBytes(pathPtr, pathLen);
+              HostPrimitives.FsStat st = h.fsStatAt(dir, path, follow);
+              if (st == null) {
+                return new long[] {HostErrorCode.IO.code()};
+              }
+              Memory mem = mb.get();
+              mem.writeI32(outPtr, st.kind().ordinal());
+              mem.writeI32(outPtr + 4, 0);
+              mem.writeLong(outPtr + 8, st.sizeBytes());
+              mem.writeLong(outPtr + 16, st.mtimeNs());
+              return new long[] {0};
             });
 
     return m;

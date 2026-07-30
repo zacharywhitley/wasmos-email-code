@@ -67,6 +67,21 @@ mod component {
         }
     }
 
+    /// Lower a `new-timestamp` variant to the wire ns value.
+    /// `no-change` → `u64::MAX` (UTIME_OMIT); `now` → guest-side wall
+    /// clock read; `timestamp(inst)` → `seconds * 1e9 + nanoseconds`.
+    fn lower_new_timestamp(ts: NewTimestamp) -> u64 {
+        match ts {
+            NewTimestamp::NoChange => u64::MAX,
+            NewTimestamp::Now => host::clock_wall_now_ns(),
+            NewTimestamp::Timestamp(i) => {
+                (i.seconds as u64)
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(u64::from(i.nanoseconds))
+            }
+        }
+    }
+
     /// Build the host's flag bitfield (bit0=read, bit1=write, bit2=create,
     /// bit3=truncate) from wasi:filesystem's descriptor-flags + open-flags.
     fn encode_flags(dflags: DescriptorFlags, oflags: OpenFlags) -> u32 {
@@ -236,10 +251,15 @@ mod component {
 
         async fn set_times(
             &self,
-            _data_access_timestamp: NewTimestamp,
-            _data_modification_timestamp: NewTimestamp,
+            data_access_timestamp: NewTimestamp,
+            data_modification_timestamp: NewTimestamp,
         ) -> Result<(), ErrorCode> {
-            Err(ErrorCode::Unsupported)
+            // Wired via step-3 `fs-set-times` primitive.  Sentinel
+            // `u64::MAX` on either field preserves the current value
+            // (matches host's UTIME_OMIT convention).
+            let atime = lower_new_timestamp(data_access_timestamp);
+            let mtime = lower_new_timestamp(data_modification_timestamp);
+            host::fs_set_times(self.fd, atime, mtime).map_err(map_host_err)
         }
 
         fn read_directory(
@@ -281,20 +301,35 @@ mod component {
 
         async fn stat_at(
             &self,
-            _path_flags: PathFlags,
-            _path: String,
+            path_flags: PathFlags,
+            path: String,
         ) -> Result<DescriptorStat, ErrorCode> {
-            Err(ErrorCode::Unsupported)
+            let follow = path_flags.contains(PathFlags::SYMLINK_FOLLOW);
+            let s = host::fs_stat_at(self.fd, &path, follow).map_err(map_host_err)?;
+            Ok(DescriptorStat {
+                type_: map_kind(s.kind),
+                link_count: 1,
+                size: s.size_bytes,
+                data_access_timestamp: Some(to_instant(s.mtime_ns)),
+                data_modification_timestamp: Some(to_instant(s.mtime_ns)),
+                status_change_timestamp: Some(to_instant(s.mtime_ns)),
+            })
         }
 
         async fn set_times_at(
             &self,
-            _path_flags: PathFlags,
-            _path: String,
-            _data_access_timestamp: NewTimestamp,
-            _data_modification_timestamp: NewTimestamp,
+            path_flags: PathFlags,
+            path: String,
+            data_access_timestamp: NewTimestamp,
+            data_modification_timestamp: NewTimestamp,
         ) -> Result<(), ErrorCode> {
-            Err(ErrorCode::Unsupported)
+            // Wired via step-3 `fs-set-times-at` primitive.  The
+            // `SYMLINK_FOLLOW` bit maps directly onto the host's
+            // `follow-symlinks` bool.
+            let follow = path_flags.contains(PathFlags::SYMLINK_FOLLOW);
+            let atime = lower_new_timestamp(data_access_timestamp);
+            let mtime = lower_new_timestamp(data_modification_timestamp);
+            host::fs_set_times_at(self.fd, &path, atime, mtime, follow).map_err(map_host_err)
         }
 
         async fn link_at(
@@ -328,8 +363,11 @@ mod component {
             Ok(DescriptorRes::new(DescriptorImpl { fd }))
         }
 
-        async fn readlink_at(&self, _path: String) -> Result<String, ErrorCode> {
-            Err(ErrorCode::Unsupported)
+        async fn readlink_at(&self, path: String) -> Result<String, ErrorCode> {
+            // Wired via step-3 `fs-readlink-at` primitive. Target is
+            // returned exactly as stored — no resolution / no
+            // canonicalization.
+            host::fs_readlink_at(self.fd, &path).map_err(map_host_err)
         }
 
         async fn remove_directory_at(&self, path: String) -> Result<(), ErrorCode> {

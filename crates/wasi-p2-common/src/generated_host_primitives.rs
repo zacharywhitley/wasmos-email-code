@@ -28,7 +28,7 @@
 #[link(wasm_import_module = "wasip2_host")]
 extern "C" {
     /// Environment + arguments.
-    ///
+    /// 
     /// Env vars and arguments are captured once at process start on the
     /// host side. The guest reads them through indexed accessors so that
     /// it can construct wasi:cli/environment lists without needing the
@@ -79,12 +79,7 @@ extern "C" {
     /// Return the value for a given name, or none.
     /// (from WIT `env-lookup`)
     /// Copies the value for `name` into `out_ptr[..out_cap]`, returns bytes written.
-    pub fn env_lookup_read(
-        name_ptr: *const u8,
-        name_len: u32,
-        out_ptr: *mut u8,
-        out_cap: u32,
-    ) -> u32;
+    pub fn env_lookup_read(name_ptr: *const u8, name_len: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
 
     /// Exit.
     /// Terminate the guest process with the given status code. Must
@@ -93,7 +88,7 @@ extern "C" {
     pub fn proc_exit(status: u32) -> !;
 
     /// Clocks.
-    ///
+    /// 
     /// Both return nanosecond-resolution unsigned 64-bit values. The
     /// wasi:clocks crates layer wasi:clocks/monotonic-clock and
     /// wasi:clocks/wall-clock on top; instant subtraction, resolution
@@ -112,14 +107,14 @@ extern "C" {
     pub fn clock_monotonic_resolution_ns() -> u64;
 
     /// Random.
-    ///
+    /// 
     /// Cryptographic-strength bytes only. wasi:random/insecure and
     /// wasi:random/insecure-seed derive from this in-Wasm via a PRNG.
     /// (from WIT `random-get-bytes`)
     pub fn random_get_bytes(out_ptr: *mut u8, out_len: u32);
 
     /// Byte streams: stdin / stdout / stderr.
-    ///
+    /// 
     /// These are the three baseline streams every wasi:cli host must
     /// provide. wasi:io/streams and wasi:cli/stdio are built on top of
     /// these leaves. Pollable / async behaviour is a guest-side
@@ -137,7 +132,7 @@ extern "C" {
     pub fn stream_stderr_write(bytes_ptr: *const u8, bytes_len: u32) -> i32;
 
     /// Filesystem.
-    ///
+    /// 
     /// Descriptors are opaque u32 handles owned by the host. The guest
     /// never sees a file object; it holds only the id. All path
     /// resolution is host-side (the host has the preopened-directory
@@ -188,14 +183,14 @@ extern "C" {
 
     /// Filesystem — durability + path ops (step 1 of the extension in
     /// docs/host-primitives-fs-sockets.md §4).
-    ///
+    /// 
     /// All new leaves match a shape the codegen already handles:
     ///   func(scalar / string ...) -> result<_, host-error>
-    ///
+    /// 
     /// Positional pread/pwrite, set-times, richer stat, and readdir
     /// iteration ship in later steps once the codegen grows the
     /// required record-return + option-return support.
-    ///
+    /// 
     /// NOTE ON THE dir HANDLE. As with `fs-open`, the `dir` argument
     /// accepts any preopen id in `[0, fs-preopen-count())` OR any
     /// descriptor id previously returned by `fs-open`. The preopen and
@@ -238,24 +233,15 @@ extern "C" {
     /// `to-path` under `to-dir`. Backs
     /// wasi:filesystem/descriptor.rename-at.
     /// (from WIT `fs-rename-at`)
-    pub fn fs_rename_at(
-        from_dir: u32,
-        from_path_ptr: *const u8,
-        from_path_len: u32,
-        to_dir: u32,
-        to_path_ptr: *const u8,
-        to_path_len: u32,
-    ) -> i32;
+    pub fn fs_rename_at(from_dir: u32, from_path_ptr: *const u8, from_path_len: u32, to_dir: u32, to_path_ptr: *const u8, to_path_len: u32) -> i32;
 
     /// Filesystem — positional I/O + symlinks + hardlinks (step 2 tail
     /// of the extension in docs/host-primitives-fs-sockets.md §3.1).
-    ///
+    /// 
     /// Semantics identical to the current-position `fs-read` / `fs-write`
-    /// and to POSIX `symlinkat` / `linkat` (with `follow-symlinks`
-    /// dropped for now — every impl uses `AT_SYMLINK_FOLLOW = 0` /
-    /// `LinkOption[]::empty()` as the default).  Adding the follow flag
-    /// needs `bool` param support in the codegen tool which doesn't
-    /// exist today; when it lands, extend `fs-link-at` in place.
+    /// and to POSIX `symlinkat` / `linkat` (with `follow-symlinks` as
+    /// an explicit bool arg on `fs-link-at`; codegen step-3 landed
+    /// `Type::Bool` param support).
     /// Positional read: read up to `max-len` bytes from `fd` starting
     /// at `offset`, without moving the descriptor's current position.
     /// Empty vec means EOF.  Mirrors POSIX `pread`.
@@ -275,28 +261,74 @@ extern "C" {
     /// support (browser OPFS, WAMR without extended filesystem
     /// support) with `unsupported`.
     /// (from WIT `fs-symlink-at`)
-    pub fn fs_symlink_at(
-        dir: u32,
-        target_path_ptr: *const u8,
-        target_path_len: u32,
-        link_path_ptr: *const u8,
-        link_path_len: u32,
-    ) -> i32;
+    pub fn fs_symlink_at(dir: u32, target_path_ptr: *const u8, target_path_len: u32, link_path_ptr: *const u8, link_path_len: u32) -> i32;
 
     /// Create a hard link at `to-path` under `to-dir` referring to
-    /// the same inode as `from-path` under `from-dir`.  Mirrors POSIX
-    /// `linkat` with `AT_SYMLINK_FOLLOW = 0` (never follows symlinks
-    /// in the source path).  A `bool` `follow-symlinks` param will
-    /// land once the codegen tool supports `Type::Bool` params.
+    /// the same inode as `from-path` under `from-dir`.  When
+    /// `follow-symlinks` is true and `from-path` is a symlink, the
+    /// link points at the symlink's target; when false it points at
+    /// the symlink itself (POSIX `linkat` `AT_SYMLINK_FOLLOW`).
     /// (from WIT `fs-link-at`)
-    pub fn fs_link_at(
-        from_dir: u32,
-        from_path_ptr: *const u8,
-        from_path_len: u32,
-        to_dir: u32,
-        to_path_ptr: *const u8,
-        to_path_len: u32,
-    ) -> i32;
+    pub fn fs_link_at(from_dir: u32, from_path_ptr: *const u8, from_path_len: u32, follow_symlinks: u32, to_dir: u32, to_path_ptr: *const u8, to_path_len: u32) -> i32;
+
+    /// Filesystem — symlink readback + time metadata (step 3 of the
+    /// extension in docs/host-primitives-fs-sockets.md §3.1).
+    /// 
+    /// Step 3 relied on two codegen extensions (both landed):
+    ///   - `Type::Bool` params (used for `follow-symlinks` on the
+    ///     *-at variants), lowered to u32 (0/1) on the C ABI;
+    ///   - `result<string, host-error>` returns (used for
+    ///     `readlink-at`), split into `_len(i32) + _read(u32)` at
+    ///     the wire — same convention as `stream-stdin-read`.
+    /// Read the target of the symbolic link at `path` under `dir`.
+    /// Returns the raw target string exactly as stored by the host —
+    /// no resolution, no canonicalization.  Fails on backends without
+    /// symlink support with `unsupported`.  Mirrors POSIX `readlinkat`.
+    /// (from WIT `fs-readlink-at`)
+    /// Length in bytes of the string produced by `fs-readlink-at`, or a negative host-error code on failure.
+    pub fn fs_readlink_at_len(dir: u32, path_ptr: *const u8, path_len: u32) -> i32;
+
+    /// Filesystem — symlink readback + time metadata (step 3 of the
+    /// extension in docs/host-primitives-fs-sockets.md §3.1).
+    /// 
+    /// Step 3 relied on two codegen extensions (both landed):
+    ///   - `Type::Bool` params (used for `follow-symlinks` on the
+    ///     *-at variants), lowered to u32 (0/1) on the C ABI;
+    ///   - `result<string, host-error>` returns (used for
+    ///     `readlink-at`), split into `_len(i32) + _read(u32)` at
+    ///     the wire — same convention as `stream-stdin-read`.
+    /// Read the target of the symbolic link at `path` under `dir`.
+    /// Returns the raw target string exactly as stored by the host —
+    /// no resolution, no canonicalization.  Fails on backends without
+    /// symlink support with `unsupported`.  Mirrors POSIX `readlinkat`.
+    /// (from WIT `fs-readlink-at`)
+    /// Copies the string produced by `fs-readlink-at` into `out_ptr[..out_cap]`, returning bytes written.
+    pub fn fs_readlink_at_read(dir: u32, path_ptr: *const u8, path_len: u32, out_ptr: *mut u8, out_cap: u32) -> u32;
+
+    /// Set the access + modification times on `fd` in nanoseconds
+    /// since the Unix epoch. A value of `u64::MAX` on either field
+    /// preserves the current value on the host (matching the POSIX
+    /// `UTIME_OMIT` convention). Backs wasi:filesystem/descriptor
+    /// .set-times.
+    /// (from WIT `fs-set-times`)
+    pub fn fs_set_times(fd: u32, atime_ns: u64, mtime_ns: u64) -> i32;
+
+    /// Same as `fs-set-times`, but resolves through the entry at
+    /// `path` under `dir`. When `follow-symlinks` is true the target
+    /// of any symlink is stamped; when false the symlink itself is
+    /// stamped where the backend supports it. Backs
+    /// wasi:filesystem/descriptor.set-times-at.
+    /// (from WIT `fs-set-times-at`)
+    pub fn fs_set_times_at(dir: u32, path_ptr: *const u8, path_len: u32, atime_ns: u64, mtime_ns: u64, follow_symlinks: u32) -> i32;
+
+    /// Stat the entry at `path` under `dir`.  When `follow-symlinks`
+    /// is true the target of any symlink is stat'd; when false the
+    /// symlink itself is stat'd where the backend supports it.
+    /// Same 24-byte payload as `fs-stat`.  Backs
+    /// wasi:filesystem/descriptor.stat-at.
+    /// (from WIT `fs-stat-at`)
+    /// Writes the same 24-byte payload as `fs_stat`.
+    pub fn fs_stat_at(dir: u32, path_ptr: *const u8, path_len: u32, follow_symlinks: u32, out_ptr: *mut u8) -> i32;
 
 }
 
@@ -311,302 +343,173 @@ mod stubs {
     #![allow(missing_docs)]
 
     pub unsafe extern "C" fn args_count() -> u32 {
-        unimplemented!(concat!(
-            stringify!(args_count),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(args_count), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn args_get_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(args_get_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(args_get_len), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn args_get_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(args_get_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(args_get_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_count() -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_count),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_count), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_name_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_name_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_name_len), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_name_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_name_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_value_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_value_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_value_len), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_value_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_value_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_value_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn env_lookup_len(name_ptr: *const u8, name_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(env_lookup_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(env_lookup_len), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn env_lookup_read(
-        name_ptr: *const u8,
-        name_len: u32,
-        out_ptr: *mut u8,
-        out_cap: u32,
-    ) -> u32 {
-        unimplemented!(concat!(
-            stringify!(env_lookup_read),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn env_lookup_read(name_ptr: *const u8, name_len: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
+        unimplemented!(concat!(stringify!(env_lookup_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn proc_exit(status: u32) -> ! {
-        unimplemented!(concat!(
-            stringify!(proc_exit),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(proc_exit), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn clock_monotonic_now_ns() -> u64 {
-        unimplemented!(concat!(
-            stringify!(clock_monotonic_now_ns),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(clock_monotonic_now_ns), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn clock_wall_now_ns() -> u64 {
-        unimplemented!(concat!(
-            stringify!(clock_wall_now_ns),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(clock_wall_now_ns), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn clock_monotonic_resolution_ns() -> u64 {
-        unimplemented!(concat!(
-            stringify!(clock_monotonic_resolution_ns),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(clock_monotonic_resolution_ns), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn random_get_bytes(out_ptr: *mut u8, out_len: u32) {
-        unimplemented!(concat!(
-            stringify!(random_get_bytes),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(random_get_bytes), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn stream_stdin_read(out_ptr: *mut u8, out_cap: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(stream_stdin_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(stream_stdin_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn stream_stdout_write(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(stream_stdout_write),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(stream_stdout_write), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn stream_stderr_write(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(stream_stderr_write),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(stream_stderr_write), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_open(
-        dir: u32,
-        path_ptr: *const u8,
-        path_len: u32,
-        open_flags: u32,
-    ) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_open),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_open(dir: u32, path_ptr: *const u8, path_len: u32, open_flags: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_open), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_read(fd: u32, out_ptr: *mut u8, out_cap: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_read),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_write(fd: u32, bytes_ptr: *const u8, bytes_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_write),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_write), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_close(fd: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_close),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_close), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_stat(fd: u32, out_ptr: *mut u8) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_stat),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_stat), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_preopen_count() -> u32 {
-        unimplemented!(concat!(
-            stringify!(fs_preopen_count),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_preopen_count), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_preopen_name_len(index: u32) -> u32 {
-        unimplemented!(concat!(
-            stringify!(fs_preopen_name_len),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_preopen_name_len), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_preopen_name_read(
-        index: u32,
-        out_ptr: *mut u8,
-        out_cap: u32,
-    ) -> u32 {
-        unimplemented!(concat!(
-            stringify!(fs_preopen_name_read),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_preopen_name_read(index: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
+        unimplemented!(concat!(stringify!(fs_preopen_name_read), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_sync(fd: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_sync),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_sync), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_sync_data(fd: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_sync_data),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_sync_data), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_truncate(fd: u32, size: u64) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_truncate),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_truncate), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_mkdir_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_mkdir_at),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_mkdir_at), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_unlink_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_unlink_at),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_unlink_at), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_rmdir_at(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_rmdir_at),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_rmdir_at), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_rename_at(
-        from_dir: u32,
-        from_path_ptr: *const u8,
-        from_path_len: u32,
-        to_dir: u32,
-        to_path_ptr: *const u8,
-        to_path_len: u32,
-    ) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_rename_at),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_rename_at(from_dir: u32, from_path_ptr: *const u8, from_path_len: u32, to_dir: u32, to_path_ptr: *const u8, to_path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_rename_at), " is only defined on wasm targets"))
     }
 
     pub unsafe extern "C" fn fs_pread(fd: u32, offset: u64, out_ptr: *mut u8, out_cap: u32) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_pread),
-            " is only defined on wasm targets"
-        ))
+        unimplemented!(concat!(stringify!(fs_pread), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_pwrite(
-        fd: u32,
-        offset: u64,
-        bytes_ptr: *const u8,
-        bytes_len: u32,
-    ) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_pwrite),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_pwrite(fd: u32, offset: u64, bytes_ptr: *const u8, bytes_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_pwrite), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_symlink_at(
-        dir: u32,
-        target_path_ptr: *const u8,
-        target_path_len: u32,
-        link_path_ptr: *const u8,
-        link_path_len: u32,
-    ) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_symlink_at),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_symlink_at(dir: u32, target_path_ptr: *const u8, target_path_len: u32, link_path_ptr: *const u8, link_path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_symlink_at), " is only defined on wasm targets"))
     }
 
-    pub unsafe extern "C" fn fs_link_at(
-        from_dir: u32,
-        from_path_ptr: *const u8,
-        from_path_len: u32,
-        to_dir: u32,
-        to_path_ptr: *const u8,
-        to_path_len: u32,
-    ) -> i32 {
-        unimplemented!(concat!(
-            stringify!(fs_link_at),
-            " is only defined on wasm targets"
-        ))
+    pub unsafe extern "C" fn fs_link_at(from_dir: u32, from_path_ptr: *const u8, from_path_len: u32, follow_symlinks: u32, to_dir: u32, to_path_ptr: *const u8, to_path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_link_at), " is only defined on wasm targets"))
     }
+
+    pub unsafe extern "C" fn fs_readlink_at_len(dir: u32, path_ptr: *const u8, path_len: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_readlink_at_len), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_readlink_at_read(dir: u32, path_ptr: *const u8, path_len: u32, out_ptr: *mut u8, out_cap: u32) -> u32 {
+        unimplemented!(concat!(stringify!(fs_readlink_at_read), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_set_times(fd: u32, atime_ns: u64, mtime_ns: u64) -> i32 {
+        unimplemented!(concat!(stringify!(fs_set_times), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_set_times_at(dir: u32, path_ptr: *const u8, path_len: u32, atime_ns: u64, mtime_ns: u64, follow_symlinks: u32) -> i32 {
+        unimplemented!(concat!(stringify!(fs_set_times_at), " is only defined on wasm targets"))
+    }
+
+    pub unsafe extern "C" fn fs_stat_at(dir: u32, path_ptr: *const u8, path_len: u32, follow_symlinks: u32, out_ptr: *mut u8) -> i32 {
+        unimplemented!(concat!(stringify!(fs_stat_at), " is only defined on wasm targets"))
+    }
+
 }
 
 #[cfg(not(target_family = "wasm"))]

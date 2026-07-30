@@ -171,11 +171,10 @@ public interface HostPrimitivesInterface {
    * docs/host-primitives-fs-sockets.md §3.1).
    *
    * <p>Semantics identical to the current-position `fs-read` / `fs-write` and to POSIX `symlinkat`
-   * / `linkat` (with `follow-symlinks` dropped for now — every impl uses `AT_SYMLINK_FOLLOW = 0` /
-   * `LinkOption[]::empty()` as the default). Adding the follow flag needs `bool` param support in
-   * the codegen tool which doesn't exist today; when it lands, extend `fs-link-at` in place.
-   * Positional read: read up to `max-len` bytes from `fd` starting at `offset`, without moving the
-   * descriptor's current position. Empty vec means EOF. Mirrors POSIX `pread`.
+   * / `linkat` (with `follow-symlinks` as an explicit bool arg on `fs-link-at`; codegen step-3
+   * landed `Type::Bool` param support). Positional read: read up to `max-len` bytes from `fd`
+   * starting at `offset`, without moving the descriptor's current position. Empty vec means EOF.
+   * Mirrors POSIX `pread`.
    */
   byte[] fsPread(int fd, long offset, int maxLen);
 
@@ -195,11 +194,46 @@ public interface HostPrimitivesInterface {
 
   /**
    * Create a hard link at `to-path` under `to-dir` referring to the same inode as `from-path` under
-   * `from-dir`. Mirrors POSIX `linkat` with `AT_SYMLINK_FOLLOW = 0` (never follows symlinks in the
-   * source path). A `bool` `follow-symlinks` param will land once the codegen tool supports
-   * `Type::Bool` params.
+   * `from-dir`. When `follow-symlinks` is true and `from-path` is a symlink, the link points at the
+   * symlink's target; when false it points at the symlink itself (POSIX `linkat`
+   * `AT_SYMLINK_FOLLOW`).
    */
-  int fsLinkAt(int fromDir, byte[] fromPath, int toDir, byte[] toPath);
+  int fsLinkAt(int fromDir, byte[] fromPath, boolean followSymlinks, int toDir, byte[] toPath);
+
+  /**
+   * Filesystem — symlink readback + time metadata (step 3 of the extension in
+   * docs/host-primitives-fs-sockets.md §3.1).
+   *
+   * <p>Step 3 relied on two codegen extensions (both landed): - `Type::Bool` params (used for
+   * `follow-symlinks` on the *-at variants), lowered to u32 (0/1) on the C ABI; - `result<string,
+   * host-error>` returns (used for `readlink-at`), split into `_len(i32) + _read(u32)` at the wire
+   * — same convention as `stream-stdin-read`. Read the target of the symbolic link at `path` under
+   * `dir`. Returns the raw target string exactly as stored by the host — no resolution, no
+   * canonicalization. Fails on backends without symlink support with `unsupported`. Mirrors POSIX
+   * `readlinkat`.
+   */
+  byte[] fsReadlinkAt(int dir, byte[] path);
+
+  /**
+   * Set the access + modification times on `fd` in nanoseconds since the Unix epoch. A value of
+   * `u64::MAX` on either field preserves the current value on the host (matching the POSIX
+   * `UTIME_OMIT` convention). Backs wasi:filesystem/descriptor .set-times.
+   */
+  int fsSetTimes(int fd, long atimeNs, long mtimeNs);
+
+  /**
+   * Same as `fs-set-times`, but resolves through the entry at `path` under `dir`. When
+   * `follow-symlinks` is true the target of any symlink is stamped; when false the symlink itself
+   * is stamped where the backend supports it. Backs wasi:filesystem/descriptor.set-times-at.
+   */
+  int fsSetTimesAt(int dir, byte[] path, long atimeNs, long mtimeNs, boolean followSymlinks);
+
+  /**
+   * Stat the entry at `path` under `dir`. When `follow-symlinks` is true the target of any symlink
+   * is stat'd; when false the symlink itself is stat'd where the backend supports it. Same 24-byte
+   * payload as `fs-stat`. Backs wasi:filesystem/descriptor.stat-at.
+   */
+  FsStat fsStatAt(int dir, byte[] path, boolean followSymlinks);
 
   /** File-kind discriminator. Matches the ordinal encoding used by the guest. */
   enum FsKind {

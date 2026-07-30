@@ -283,12 +283,14 @@ pub fn symlink_at(dir: u32, target_path: &str, link_path: &str) -> Result<(), Ho
 }
 
 /// Create a hard link at `(to_dir, to_path)` referring to the same
-/// inode as `(from_dir, from_path)`.  Mirrors POSIX `linkat` with
-/// `AT_SYMLINK_FOLLOW = 0`.  The `follow_symlinks` flag will land
-/// once the codegen tool supports `Type::Bool` params.
+/// inode as `(from_dir, from_path)`.  Mirrors POSIX `linkat`; the
+/// `follow_symlinks` flag selects `AT_SYMLINK_FOLLOW` behaviour when
+/// `from_path` is itself a symlink (true → link the target inode,
+/// false → link the symlink itself).
 pub fn link_at(
     from_dir: u32,
     from_path: &str,
+    follow_symlinks: bool,
     to_dir: u32,
     to_path: &str,
 ) -> Result<(), HostError> {
@@ -297,9 +299,71 @@ pub fn link_at(
             from_dir,
             from_path.as_ptr(),
             from_path.len() as u32,
+            u32::from(follow_symlinks),
             to_dir,
             to_path.as_ptr(),
             to_path.len() as u32,
+        )
+    };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Read the target of the symbolic link at `path` under `dir`.
+/// Returns the raw target string exactly as stored by the host.
+/// Mirrors POSIX `readlinkat`.  Added in step 3 of the fs primitives
+/// rollout (see `docs/host-primitives-fs-sockets.md` §3.1).
+pub fn readlink_at(dir: u32, path: &str) -> Result<String, HostError> {
+    // Size the buffer via `_len`, then read.
+    let len_rc = unsafe {
+        host_primitives::fs_readlink_at_len(dir, path.as_ptr(), path.len() as u32)
+    };
+    if len_rc < 0 {
+        return Err(HostError::from_c_code(len_rc));
+    }
+    let cap = len_rc as usize;
+    let mut buf: Vec<u8> = vec![0u8; cap];
+    let n = unsafe {
+        host_primitives::fs_readlink_at_read(
+            dir,
+            path.as_ptr(),
+            path.len() as u32,
+            buf.as_mut_ptr(),
+            cap as u32,
+        )
+    };
+    buf.truncate(n as usize);
+    String::from_utf8(buf).map_err(|_| HostError::Internal("readlink target not utf-8".into()))
+}
+
+/// Set the access + modification times on `fd` in nanoseconds since
+/// the Unix epoch.  Passing `u64::MAX` on either field preserves the
+/// current value (UTIME_OMIT-equivalent).  Backs
+/// wasi:filesystem/descriptor.set-times.
+pub fn set_times(fd: u32, atime_ns: u64, mtime_ns: u64) -> Result<(), HostError> {
+    let rc = unsafe { host_primitives::fs_set_times(fd, atime_ns, mtime_ns) };
+    if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
+}
+
+/// Same as [`set_times`], but resolves through the entry at `path`
+/// under `dir`.  When `follow_symlinks` is true the target of any
+/// symlink is stamped; when false the symlink itself is stamped where
+/// the backend supports it.  Backs
+/// wasi:filesystem/descriptor.set-times-at.
+pub fn set_times_at(
+    dir: u32,
+    path: &str,
+    atime_ns: u64,
+    mtime_ns: u64,
+    follow_symlinks: bool,
+) -> Result<(), HostError> {
+    let rc = unsafe {
+        host_primitives::fs_set_times_at(
+            dir,
+            path.as_ptr(),
+            path.len() as u32,
+            atime_ns,
+            mtime_ns,
+            u32::from(follow_symlinks),
         )
     };
     if rc >= 0 { Ok(()) } else { Err(HostError::from_c_code(rc)) }
@@ -320,6 +384,39 @@ pub fn stat(fd: u32) -> Result<StatInfo, HostError> {
     let raw = unsafe { raw.assume_init() };
     let kind_tag = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
     // raw[4..8] is the pad slot; ignore.
+    let size_bytes = u64::from_le_bytes([
+        raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
+    ]);
+    let mtime_ns = u64::from_le_bytes([
+        raw[16], raw[17], raw[18], raw[19], raw[20], raw[21], raw[22], raw[23],
+    ]);
+    Ok(StatInfo {
+        kind: FsKind::from_tag(kind_tag),
+        size_bytes,
+        mtime_ns,
+    })
+}
+
+/// Stat the entry at `path` under `dir`. Same 24-byte payload as
+/// [`stat`], resolved through the path. `follow_symlinks` selects
+/// whether a terminal symlink is followed (true) or stat'd in place
+/// (false — POSIX `AT_SYMLINK_NOFOLLOW`).
+pub fn stat_at(dir: u32, path: &str, follow_symlinks: bool) -> Result<StatInfo, HostError> {
+    let mut raw: MaybeUninit<[u8; 24]> = MaybeUninit::uninit();
+    let rc = unsafe {
+        host_primitives::fs_stat_at(
+            dir,
+            path.as_ptr(),
+            path.len() as u32,
+            u32::from(follow_symlinks),
+            raw.as_mut_ptr().cast::<u8>(),
+        )
+    };
+    if rc < 0 {
+        return Err(HostError::from_c_code(rc));
+    }
+    let raw = unsafe { raw.assume_init() };
+    let kind_tag = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
     let size_bytes = u64::from_le_bytes([
         raw[8], raw[9], raw[10], raw[11], raw[12], raw[13], raw[14], raw[15],
     ]);
