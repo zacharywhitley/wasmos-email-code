@@ -316,6 +316,15 @@ pub struct WamrTableRef {
     /// ADR-016 externref-null set proxy —
     /// `__wasmcm_proxy__table_set_externref__<export_name>(dst_slot)`.
     pub(crate) set_externref_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 externref-value grow proxy —
+    /// `__wasmcm_proxy__table_grow_externref_val__<export_name>(delta, init)`
+    /// where `init` is `externref`.  Wired paired with
+    /// `HostEngine::call`'s externref argv marshaling.
+    pub(crate) grow_externref_val_proxy: Option<wasmcm_host_api::FuncHandle>,
+    /// ADR-016 externref-value set proxy —
+    /// `__wasmcm_proxy__table_set_externref_val__<export_name>(dst, val)`
+    /// where `val` is `externref`.
+    pub(crate) set_externref_val_proxy: Option<wasmcm_host_api::FuncHandle>,
 }
 #[cfg(feature = "wamr")]
 // SAFETY: WAMR internally synchronizes table access.

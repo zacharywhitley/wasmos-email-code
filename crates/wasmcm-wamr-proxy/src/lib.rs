@@ -129,6 +129,18 @@ const GROW_EXTERNREF_PREFIX: &str = "__wasmcm_proxy__table_grow_externref__";
 /// `(dst_slot: i32) -> ()` — writes `ref.null extern` into
 /// `dst_slot`.  Same non-null limitation as the grow variant.
 const SET_EXTERNREF_PREFIX: &str = "__wasmcm_proxy__table_set_externref__";
+/// Prefix for the ADR-016 externref-value grow proxy.  Signature
+/// `(delta: i32, init: externref) -> i32` — grows initializing new
+/// slots with the passed externref.  Host callers pass a
+/// `Value::ExternRef(Some(u64))` and the WAMR-side
+/// `HostEngine::call` marshaling converts the u64 host pointer to
+/// a u32 externref index via `wasm_externref_obj2ref` before
+/// pushing onto argv.
+const GROW_EXTERNREF_VAL_PREFIX: &str = "__wasmcm_proxy__table_grow_externref_val__";
+/// Prefix for the ADR-016 externref-value set proxy.  Signature
+/// `(dst_slot: i32, val: externref) -> ()`.  Same marshaling
+/// story as the grow variant.
+const SET_EXTERNREF_VAL_PREFIX: &str = "__wasmcm_proxy__table_set_externref_val__";
 
 /// Rewrite `bytes` to add ADR-016 proxy exports for every
 /// funcref-typed exported table.  Returns the rewritten module.
@@ -167,7 +179,12 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
         }
     }
     for target in &scan.externref_table_targets {
-        for prefix in [GROW_EXTERNREF_PREFIX, SET_EXTERNREF_PREFIX] {
+        for prefix in [
+            GROW_EXTERNREF_PREFIX,
+            SET_EXTERNREF_PREFIX,
+            GROW_EXTERNREF_VAL_PREFIX,
+            SET_EXTERNREF_VAL_PREFIX,
+        ] {
             let name = format!("{prefix}{}", target.export_name);
             if scan.existing_export_names.contains(&name) {
                 return Err(InjectError::ExportCollision(name));
@@ -176,11 +193,13 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
     }
 
     // Build proxies.  Funcref tables get four (grow, set, grow_at,
-    // set_at); externref tables get two (grow_externref,
-    // set_externref — null-only).  Function indices are assigned
-    // linearly starting at (imported_funcs + defined_funcs).
+    // set_at); externref tables get four
+    // (grow_externref + set_externref for null-init/value paths,
+    // grow_externref_val + set_externref_val for host-supplied
+    // externref values).  Function indices are assigned linearly
+    // starting at (imported_funcs + defined_funcs).
     let mut proxies = Vec::with_capacity(
-        scan.funcref_table_targets.len() * 4 + scan.externref_table_targets.len() * 2,
+        scan.funcref_table_targets.len() * 4 + scan.externref_table_targets.len() * 4,
     );
     let mut next_func_idx = scan.imported_funcs + scan.defined_funcs;
     let mut push = |kind: ProxyKind, prefix: &str, target: &TableTarget, next: &mut u32| {
@@ -209,6 +228,18 @@ pub fn inject_wamr_proxies(bytes: &[u8]) -> Result<Vec<u8>, InjectError> {
         push(
             ProxyKind::SetExternref,
             SET_EXTERNREF_PREFIX,
+            target,
+            &mut next_func_idx,
+        );
+        push(
+            ProxyKind::GrowExternrefVal,
+            GROW_EXTERNREF_VAL_PREFIX,
+            target,
+            &mut next_func_idx,
+        );
+        push(
+            ProxyKind::SetExternrefVal,
+            SET_EXTERNREF_VAL_PREFIX,
             target,
             &mut next_func_idx,
         );
@@ -427,6 +458,14 @@ enum ProxyKind {
     /// `dst_slot`.  Same null-only limitation.
     /// Signature `(dst_slot: i32) -> ()`.
     SetExternref,
+    /// `_table_grow_externref_val_` — grow initializing new slots
+    /// with the host-supplied externref value.
+    /// Signature `(delta: i32, init: externref) -> i32`.
+    GrowExternrefVal,
+    /// `_table_set_externref_val_` — write the host-supplied
+    /// externref into `dst_slot`.
+    /// Signature `(dst_slot: i32, val: externref) -> ()`.
+    SetExternrefVal,
 }
 
 #[derive(Debug)]
@@ -468,6 +507,22 @@ fn set_externref_sig() -> FuncSig {
     }
 }
 
+/// `(delta: i32, init: externref) -> i32` — non-null externref grow.
+fn grow_externref_val_sig() -> FuncSig {
+    FuncSig {
+        params: vec![ValType::I32, ValType::Ref(RefType::EXTERNREF)],
+        results: vec![ValType::I32],
+    }
+}
+
+/// `(dst: i32, val: externref) -> ()` — non-null externref set.
+fn set_externref_val_sig() -> FuncSig {
+    FuncSig {
+        params: vec![ValType::I32, ValType::Ref(RefType::EXTERNREF)],
+        results: vec![],
+    }
+}
+
 fn rewrite(
     bytes: &[u8],
     scan: &ScanResult,
@@ -482,11 +537,17 @@ fn rewrite(
     let set_type_idx = find_or_append(&mut extended_types, set_sig());
     let grow_externref_type_idx = find_or_append(&mut extended_types, grow_externref_sig());
     let set_externref_type_idx = find_or_append(&mut extended_types, set_externref_sig());
+    let grow_externref_val_type_idx =
+        find_or_append(&mut extended_types, grow_externref_val_sig());
+    let set_externref_val_type_idx =
+        find_or_append(&mut extended_types, set_externref_val_sig());
     let type_for = |kind: ProxyKind| match kind {
         ProxyKind::Grow | ProxyKind::GrowAt => grow_type_idx,
         ProxyKind::SetFuncref | ProxyKind::SetAt => set_type_idx,
         ProxyKind::GrowExternref => grow_externref_type_idx,
         ProxyKind::SetExternref => set_externref_type_idx,
+        ProxyKind::GrowExternrefVal => grow_externref_val_type_idx,
+        ProxyKind::SetExternrefVal => set_externref_val_type_idx,
     };
 
     let proxies: Vec<ProxyFunc> = proxies
@@ -702,6 +763,9 @@ fn build_proxy_body(p: &ProxyFunc) -> Function {
         ProxyKind::Grow | ProxyKind::SetFuncref => build_null_or_table_get_body(p),
         ProxyKind::GrowAt | ProxyKind::SetAt => build_same_table_get_body(p),
         ProxyKind::GrowExternref | ProxyKind::SetExternref => build_externref_null_body(p),
+        ProxyKind::GrowExternrefVal | ProxyKind::SetExternrefVal => {
+            build_externref_val_body(p)
+        }
     }
 }
 
@@ -826,6 +890,48 @@ fn build_externref_null_body(p: &ProxyFunc) -> Function {
     f
 }
 
+/// Body shared by `_grow_externref_val_` and `_set_externref_val_`
+/// proxies:
+///
+/// ```wat
+/// ;; _grow_externref_val_:
+/// local.get 1        ;; externref init (passed by host)
+/// local.get 0        ;; delta
+/// table.grow $t
+///
+/// ;; _set_externref_val_:
+/// local.get 0        ;; dst_slot
+/// local.get 1        ;; externref value (passed by host)
+/// table.set $t
+/// ```
+///
+/// Host-side `HostEngine::call` marshals `Value::ExternRef(Some(u64))`
+/// via `wasm_externref_obj2ref` before pushing onto argv, so the
+/// externref arg reaching the proxy is a WAMR-managed index the
+/// interpreter can dereference safely.
+fn build_externref_val_body(p: &ProxyFunc) -> Function {
+    let mut f = Function::new(vec![]);
+
+    match p.kind {
+        ProxyKind::GrowExternrefVal => {
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::TableGrow(p.table_idx));
+        }
+        ProxyKind::SetExternrefVal => {
+            f.instruction(&Instruction::LocalGet(0));
+            f.instruction(&Instruction::LocalGet(1));
+            f.instruction(&Instruction::TableSet(p.table_idx));
+        }
+        _ => unreachable!(
+            "build_externref_val_body only handles GrowExternrefVal / SetExternrefVal"
+        ),
+    }
+
+    f.instruction(&Instruction::End);
+    f
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -912,11 +1018,15 @@ mod tests {
         );
         let out = inject_wamr_proxies(&bytes).expect("inject");
         wasmparser::Validator::new().validate_all(&out).expect("validate");
-        // Externref tables get the null-only proxy pair — no _grow /
-        // _set_funcref / _grow_at / _set_at (those are funcref-typed).
+        // Externref tables get four proxies: null-init pair
+        // (grow_externref, set_externref) + val pair
+        // (grow_externref_val, set_externref_val).  Funcref
+        // proxies (grow / set / grow_at / set_at) must NOT appear.
         let expected = [
             "__wasmcm_proxy__table_grow_externref__t",
             "__wasmcm_proxy__table_set_externref__t",
+            "__wasmcm_proxy__table_grow_externref_val__t",
+            "__wasmcm_proxy__table_set_externref_val__t",
         ];
         let unexpected = [
             "__wasmcm_proxy__table_grow__t",

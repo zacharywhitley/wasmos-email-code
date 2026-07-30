@@ -1708,6 +1708,18 @@ impl HostEngine for WamrEngine {
             .instance_export_func(i, &set_externref_name)
             .ok()
             .flatten();
+        let grow_externref_val_name =
+            format!("__wasmcm_proxy__table_grow_externref_val__{name}");
+        let set_externref_val_name =
+            format!("__wasmcm_proxy__table_set_externref_val__{name}");
+        let grow_externref_val_proxy = self
+            .instance_export_func(i, &grow_externref_val_name)
+            .ok()
+            .flatten();
+        let set_externref_val_proxy = self
+            .instance_export_func(i, &set_externref_val_name)
+            .ok()
+            .flatten();
 
         Ok(Some(self.tables.borrow_mut().tables.insert(WamrTableRef {
             instance_ptr,
@@ -1719,6 +1731,8 @@ impl HostEngine for WamrEngine {
             set_at_proxy,
             grow_externref_proxy,
             set_externref_proxy,
+            grow_externref_val_proxy,
+            set_externref_val_proxy,
         })))
     }
 
@@ -1858,6 +1872,14 @@ impl HostEngine for WamrEngine {
             }
             Snap::Sdk(parent, func_inst) => {
                 resources::ensure_thread_env();
+                // Grab the module_inst up-front — needed by the
+                // ExternRef arm of the argv-marshal loop to call
+                // `wasm_externref_obj2ref`.
+                let module_inst = {
+                    let tables = self.tables.borrow();
+                    let inst_ref = tables.instances.get(parent)?;
+                    inst_ref.inner.get_inner_instance()
+                };
                 // Build argv per WAMR's cell convention: each i32/f32
                 // param takes 1 u32 cell, i64/f64 takes 2.  argc =
                 // total cells consumed by params (NOT arg count).
@@ -1884,21 +1906,40 @@ impl HostEngine for WamrEngine {
                             argv.push((bits >> 32) as u32);
                             argc_cells += 2;
                         }
-                        Value::V128(_) | Value::FuncRef(_) | Value::ExternRef(_) => {
+                        // ExternRef: raw-natives ABI passes externref
+                        // slots through as opaque u64 without invoking
+                        // `wasm_externref_ref2obj` / `_obj2ref`
+                        // conversion.  Empirically verified by
+                        // observing `argv[0]` on the return path
+                        // holding the exact u64 the trampoline wrote.
+                        // Identity marshaling on both sides — the
+                        // trampoline arg-decode does the same
+                        // (see `wamr_dispatch_trampoline`).  Null
+                        // convention: u32::MAX (WAMR's `NULL_REF`
+                        // sentinel in non-GC mode) → `ExternRef(None)`.
+                        Value::ExternRef(None) => {
+                            argv.push(u32::MAX);
+                            argc_cells += 1;
+                        }
+                        Value::ExternRef(Some(obj_u64)) => {
+                            // Push low-32 bits — WAMR's argv is
+                            // uint32-slotted; the guest sees this as
+                            // its externref value.
+                            #[allow(clippy::cast_possible_truncation)]
+                            argv.push(obj_u64 as u32);
+                            argc_cells += 1;
+                        }
+                        Value::V128(_) | Value::FuncRef(_) => {
                             return Err(unsupported(
-                                "v128 / funcref / externref values across the HostEngine \
-                                 boundary are not wired for the WAMR backend today",
+                                "v128 / funcref values across the HostEngine boundary are \
+                                 not wired for the WAMR backend today (externref IS wired \
+                                 as of this landing).",
                             ));
                         }
                     }
                 }
-                // Re-borrow to reach the module_inst + fetch result
-                // metadata.  Then extend argv so the return-write is
-                // in-bounds: WAMR writes the return value at argv[0]
-                // and 64-bit results occupy 2 cells at argv[0..2].
+                // Re-borrow for result-count metadata.
                 let tables = self.tables.borrow();
-                let inst_ref = tables.instances.get(parent)?;
-                let module_inst = inst_ref.inner.get_inner_instance();
                 // SAFETY: raw C calls; module_inst + func_inst are
                 // live for the duration of this call because inst_ref
                 // is borrowed from the engine's HandleTable.
@@ -1997,6 +2038,19 @@ impl HostEngine for WamrEngine {
                         let lo = u64::from(argv[0]);
                         let hi = u64::from(argv[1]);
                         Value::F64(f64::from_bits((hi << 32) | lo))
+                    }
+                    // WAMR non-GC: externref kind = 128.  Result cell
+                    // holds the raw externref u32 (identity
+                    // marshaling — see the arg-encode block above for
+                    // why we don't call ref2obj here).  u32::MAX =
+                    // NULL_REF sentinel → `ExternRef(None)`.
+                    128 => {
+                        let raw = argv[0];
+                        if raw == u32::MAX {
+                            Value::ExternRef(None)
+                        } else {
+                            Value::ExternRef(Some(u64::from(raw)))
+                        }
                     }
                     // Default (including WASM_I32 = 0): treat as i32.
                     _ => Value::I32(argv[0] as i32),
@@ -2271,13 +2325,21 @@ impl HostEngine for WamrEngine {
         //     `instance_export_func` (no origin) → refuse: the raw-
         //     natives ABI has no channel to reproject a FuncHandle
         //     that isn't in the target table's namespace already.
-        let (grow_proxy, grow_at_proxy, grow_externref_proxy, target_table, export_name) = {
+        let (
+            grow_proxy,
+            grow_at_proxy,
+            grow_externref_proxy,
+            grow_externref_val_proxy,
+            target_table,
+            export_name,
+        ) = {
             let tables = self.tables.borrow();
             let tr = tables.tables.get(t)?;
             (
                 tr.grow_proxy,
                 tr.grow_at_proxy,
                 tr.grow_externref_proxy,
+                tr.grow_externref_val_proxy,
                 t,
                 tr.export_name.clone(),
             )
@@ -2294,6 +2356,10 @@ impl HostEngine for WamrEngine {
             },
             ExternrefNull {
                 proxy: FuncHandle,
+            },
+            ExternrefVal {
+                proxy: FuncHandle,
+                value: Value,
             },
         }
         let route = match init {
@@ -2360,12 +2426,18 @@ impl HostEngine for WamrEngine {
                 Route::ExternrefNull { proxy }
             }
             Value::ExternRef(Some(_)) => {
-                return Err(unsupported(
-                    "table_grow with a non-null ExternRef init is not wired on the WAMR \
-                     backend — WAMR's `HostEngine::call` argv path does not marshal \
-                     externref values into `wasm_runtime_call_wasm` today.  See \
-                     ADR-016 §6 externref-init deferral.",
-                ));
+                let Some(proxy) = grow_externref_val_proxy else {
+                    return Err(unsupported(&format!(
+                        "table_grow with a non-null externref init needs the ADR-016 \
+                         `__wasmcm_proxy__table_grow_externref_val__{export_name}` proxy \
+                         — apply `inject_wamr_proxies(bytes)` before \
+                         `WamrEngine::compile` (val-proxy pair added post-dced49d).",
+                    )));
+                };
+                Route::ExternrefVal {
+                    proxy,
+                    value: init,
+                }
             }
             other => {
                 return Err(Error::Invalid(format!(
@@ -2382,6 +2454,7 @@ impl HostEngine for WamrEngine {
                 (proxy, vec![delta_arg, Value::I32(src_slot as i32)])
             }
             Route::ExternrefNull { proxy } => (proxy, vec![delta_arg]),
+            Route::ExternrefVal { proxy, value } => (proxy, vec![delta_arg, value]),
         };
         let results = self.call(proxy, &args)?;
         match results.as_slice() {
@@ -2503,10 +2576,46 @@ impl HostEngine for WamrEngine {
                     Ok(Value::FuncRef(Some(fh)))
                 }
             }
+            k if k == 128 => {
+                // Externref table — direct-struct workaround for the
+                // missing upstream `wasm_runtime_get_table_elem` (see
+                // ffi::upstream_status::TABLE_GET).  Slot layout:
+                // `uintptr_t` where the low 32 bits are the WAMR-
+                // managed externref idx.  Different marshaling than
+                // raw-natives (which passes externref identity per
+                // the trampoline empirical results): `table.grow $t`
+                // + `table.set $t` in a proxy body pass through
+                // `wasm_runtime_call_wasm`, which DOES do the
+                // obj2ref conversion on host-supplied externref args
+                // before the guest observes them.  Reversing with
+                // `wasm_externref_ref2obj` here restores the original
+                // host-supplied u64 slot id for round-trip identity.
+                if tbl.elems.is_null() {
+                    return Ok(Value::ExternRef(None));
+                }
+                // SAFETY: tbl.elems is a uintptr_t[] valid for
+                // `tbl.cur_size` slots; index bounds-checked above.
+                let elems_u64 = tbl.elems.cast::<u64>();
+                let raw = unsafe { *elems_u64.add(index as usize) };
+                let externref_idx = raw as u32;
+                if externref_idx == u32::MAX {
+                    return Ok(Value::ExternRef(None));
+                }
+                let mut obj_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
+                // SAFETY: extern C; ref2obj is process-global.
+                let ok = unsafe {
+                    wamr_sys::wasm_externref_ref2obj(externref_idx, &raw mut obj_ptr)
+                };
+                if !ok || obj_ptr.is_null() {
+                    Ok(Value::ExternRef(None))
+                } else {
+                    Ok(Value::ExternRef(Some(obj_ptr as u64)))
+                }
+            }
             _ => Err(unsupported(
-                "table_get: element kind other than funcref requires a generalized \
-                 `wasm_runtime_get_table_elem` upstream helper (WAMR gap, not SDK gap). \
-                 See ffi::upstream_status::TABLE_GET.",
+                "table_get: element kind other than funcref / externref is not wired — \
+                 GC ref types would need generalized upstream accessors that don't \
+                 exist yet.  See ffi::upstream_status::TABLE_GET.",
             )),
         }
     }
@@ -2523,13 +2632,21 @@ impl HostEngine for WamrEngine {
         // ADR-016 routing — mirror of table_grow.  Same-table
         // reprojection path uses `_set_at_`; null path uses
         // `_set_funcref_` with the `-1` sentinel.
-        let (set_proxy, set_at_proxy, set_externref_proxy, target_table, export_name) = {
+        let (
+            set_proxy,
+            set_at_proxy,
+            set_externref_proxy,
+            set_externref_val_proxy,
+            target_table,
+            export_name,
+        ) = {
             let tables = self.tables.borrow();
             let tr = tables.tables.get(t)?;
             (
                 tr.set_proxy,
                 tr.set_at_proxy,
                 tr.set_externref_proxy,
+                tr.set_externref_val_proxy,
                 t,
                 tr.export_name.clone(),
             )
@@ -2545,6 +2662,10 @@ impl HostEngine for WamrEngine {
             },
             ExternrefNull {
                 proxy: FuncHandle,
+            },
+            ExternrefVal {
+                proxy: FuncHandle,
+                value: Value,
             },
         }
         let route = match v {
@@ -2610,12 +2731,15 @@ impl HostEngine for WamrEngine {
                 Route::ExternrefNull { proxy }
             }
             Value::ExternRef(Some(_)) => {
-                return Err(unsupported(
-                    "table_set with a non-null ExternRef value is not wired on the WAMR \
-                     backend — WAMR's `HostEngine::call` argv path does not marshal \
-                     externref values into `wasm_runtime_call_wasm` today.  See \
-                     ADR-016 §6 externref-value deferral.",
-                ));
+                let Some(proxy) = set_externref_val_proxy else {
+                    return Err(unsupported(&format!(
+                        "table_set with a non-null externref value needs the ADR-016 \
+                         `__wasmcm_proxy__table_set_externref_val__{export_name}` proxy \
+                         — apply `inject_wamr_proxies(bytes)` before \
+                         `WamrEngine::compile` (val-proxy pair added post-dced49d).",
+                    )));
+                };
+                Route::ExternrefVal { proxy, value: v }
             }
             other => {
                 return Err(Error::Invalid(format!(
@@ -2632,6 +2756,7 @@ impl HostEngine for WamrEngine {
                 (proxy, vec![index_arg, Value::I32(src_slot as i32)])
             }
             Route::ExternrefNull { proxy } => (proxy, vec![index_arg]),
+            Route::ExternrefVal { proxy, value } => (proxy, vec![index_arg, value]),
         };
         let results = self.call(proxy, &args)?;
         if !results.is_empty() {

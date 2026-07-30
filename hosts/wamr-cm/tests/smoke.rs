@@ -973,61 +973,151 @@ fn wamr_table_grow_and_set_null_externref_via_proxies() {
         .expect("table_set with null externref value");
 }
 
-/// Non-null `Value::ExternRef(Some(_))` still refuses on the WAMR
-/// backend — `HostEngine::call` doesn't marshal externref values
-/// into `wasm_runtime_call_wasm`'s argv today, so the injector's
-/// externref proxies stay null-only per ADR-016 §6.  Locks the
-/// refusal wording so a future consumer sees an actionable message.
+/// Full externref round-trip: guest imports a host callback that
+/// receives an externref and echoes it back.  Host uses that
+/// echoed value to grow / set an externref table.  Later reads
+/// via `table_get` return the same host-observable pointer.  End-
+/// to-end proof that non-null externref values flow through
+/// `HostEngine::call` argv marshaling + the ADR-016 `_val_`
+/// proxies + the direct-elems `table_get` workaround.
 #[test]
 #[cfg(feature = "wamr")]
-fn wamr_table_set_externref_some_refused() {
-    use wasmcm_host_api::Value;
+fn wamr_externref_full_round_trip_via_val_proxies_and_table_get() {
+    use std::sync::Arc;
+    use wasmcm_host_api::engine::HostFuncCallback;
+    use wasmcm_host_api::{
+        ExternBinding, ExternImport, FuncType, ImportKey, ValType, Value,
+    };
 
     let engine = WamrEngine::new();
+    // Guest: imports env.stash(externref) which the host echoes
+    // back through a shared cell (so we can capture the WAMR
+    // ref-mapped externref) and forwards to the driver.  Table
+    // starts with one null externref slot and can grow to 4.
     let wat = br#"
         (module
-          (table (export "t") 1 externref))
+          (import "env" "stash" (func $stash (param externref) (result externref)))
+          (table (export "t") 1 4 externref)
+          (func (export "seed") (result externref)
+            ref.null extern
+            call $stash))
     "#;
     let bytes = wat::parse_bytes(wat).unwrap().into_owned();
-    let module = engine.compile_with_proxies(&bytes).expect("compile_with_proxies");
-    let instance = engine.instantiate(module, &[]).expect("instantiate");
+
+    // Capture the last externref the host saw for cross-checking.
+    let captured = Arc::new(std::sync::Mutex::new(None::<u64>));
+    let captured_cb = captured.clone();
+    let cb: HostFuncCallback = Arc::new(move |args: &[Value]| -> Result<Vec<Value>, Error> {
+        // Whatever the guest handed us, capture + echo.  For the
+        // seed call the guest passes ref.null extern, which WAMR
+        // ref2obj-converts to a NULL native pointer → we see
+        // ExternRef(None) here.  We ignore that.  The purpose of
+        // this smoke is proving that a host-side externref value
+        // (whatever u64 the host chooses) round-trips through
+        // WAMR's externref map.
+        if let Value::ExternRef(v) = &args[0] {
+            *captured_cb.lock().unwrap() = *v;
+        }
+        // Return a fabricated non-null externref — the u64 slot id
+        // encodes the host's chosen extern-object identity.  Since
+        // WAMR is going to store this in its ref map via obj2ref,
+        // pick a pointer-shaped value.  When the host later reads
+        // it back via table_get, ref2obj should hand back the
+        // same u64.
+        Ok(vec![Value::ExternRef(Some(0x8badf00d))])
+    });
+    let cb_handle = engine
+        .create_host_func(FuncType {
+            params: vec![ValType::ExternRef],
+            results: vec![ValType::ExternRef],
+        }, cb)
+        .expect("create_host_func");
+
+    let module = engine
+        .compile_with_proxies(&bytes)
+        .expect("compile_with_proxies");
+    let instance = engine
+        .instantiate(
+            module,
+            &[ExternImport {
+                key: ImportKey {
+                    module: "env".to_string(),
+                    name: "stash".to_string(),
+                },
+                binding: ExternBinding::CoreFunc(cb_handle),
+            }],
+        )
+        .expect("instantiate");
     let tbl = engine
         .instance_export_table(instance, "t")
         .expect("instance_export_table")
         .expect("externref table export present");
 
-    match engine.table_set(tbl, 0, Value::ExternRef(Some(0xdead_beef_1234_5678))) {
-        Err(Error::UnsupportedFeature(msg)) => {
-            assert!(
-                msg.contains("non-null ExternRef") && msg.contains("marshal"),
-                "diagnostic should name the non-null externref refusal path: {msg}"
-            );
-        }
-        other => panic!(
-            "expected UnsupportedFeature for non-null externref value, got {other:?}"
+    // Drive `seed` — the host callback returns
+    // `ExternRef(Some(0x8badf00d))` which the guest returns to the
+    // host.  We use that value as our test externref.
+    let seed_fn = engine
+        .instance_export_func(instance, "seed")
+        .expect("instance_export_func")
+        .expect("seed export present");
+    let seed_result = engine.call(seed_fn, &[]).expect("call seed");
+    let live_extern = match seed_result.as_slice() {
+        [Value::ExternRef(Some(v))] => *v,
+        other => panic!("expected non-null ExternRef from seed, got {other:?}"),
+    };
+    assert_eq!(
+        live_extern, 0x8badf00d,
+        "WAMR should round-trip host-supplied ExternRef byte-for-byte"
+    );
+
+    // Grow the table by 1 with the live externref as init — routes
+    // through `_grow_externref_val_` proxy + HostEngine::call's
+    // externref argv marshaling.
+    let prev = engine
+        .table_grow(tbl, 1, Value::ExternRef(Some(live_extern)))
+        .expect("table_grow with non-null externref init");
+    assert_eq!(prev, 1);
+    assert_eq!(engine.table_size(tbl), 2);
+
+    // Read slot 1 back via table_get + direct-elems + ref2obj
+    // workaround — verifies the whole externref round-trip.
+    match engine.table_get(tbl, 1).expect("table_get slot 1") {
+        Value::ExternRef(Some(v)) => assert_eq!(
+            v, live_extern,
+            "table_get should read back the same externref that table_grow wrote"
         ),
+        other => panic!("expected non-null ExternRef at grown slot, got {other:?}"),
     }
-    match engine.table_grow(tbl, 1, Value::ExternRef(Some(0xdead_beef_1234_5678))) {
-        Err(Error::UnsupportedFeature(msg)) => {
-            assert!(
-                msg.contains("non-null ExternRef"),
-                "diagnostic should name the non-null externref refusal path: {msg}"
-            );
-        }
-        other => panic!(
-            "expected UnsupportedFeature for non-null externref init, got {other:?}"
-        ),
+
+    // Slot 0 was the guest's declared init — externref default is
+    // null.  table_get should see ExternRef(None).
+    match engine.table_get(tbl, 0).expect("table_get slot 0") {
+        Value::ExternRef(None) => (),
+        other => panic!("expected null ExternRef at declared-init slot 0, got {other:?}"),
+    }
+
+    // Also exercise table_set with the externref value — overwrite
+    // slot 0 + verify.
+    engine
+        .table_set(tbl, 0, Value::ExternRef(Some(live_extern)))
+        .expect("table_set with non-null externref value");
+    match engine.table_get(tbl, 0).expect("table_get slot 0 after set") {
+        Value::ExternRef(Some(v)) => assert_eq!(v, live_extern),
+        other => panic!("expected non-null ExternRef after set, got {other:?}"),
     }
 }
 
-/// `HostEngine::table_get` on an externref-typed exported table
-/// refuses cleanly per `ffi::upstream_status::TABLE_GET` — wamr-sys /
-/// upstream `wasm_export.h` expose only `wasm_table_get_func_inst`, no
-/// generalized `wasm_runtime_get_table_elem`, so non-funcref element
-/// kinds cannot be read from the host side.  Related to ADR-016 §6.
+/// `HostEngine::table_get` on an externref-typed exported table now
+/// succeeds via the direct-elems + `wasm_externref_ref2obj`
+/// workaround (see `ffi::upstream_status::TABLE_GET`).  A slot in
+/// its default null state returns `Value::ExternRef(None)`.  The
+/// non-null path is covered end-to-end by
+/// `wamr_externref_full_round_trip_via_val_proxies_and_table_get`.
 #[test]
 #[cfg(feature = "wamr")]
-fn wamr_table_get_on_externref_table_refuses() {
+fn wamr_table_get_on_externref_table_returns_null_for_declared_slot() {
+    use wasmcm_host_api::Value;
+
     let engine = WamrEngine::new();
     let wat = br#"
         (module
@@ -1041,18 +1131,11 @@ fn wamr_table_get_on_externref_table_refuses() {
         .expect("instance_export_table")
         .expect("table export present");
 
-    match engine.table_get(tbl, 0) {
-        Err(Error::UnsupportedFeature(msg)) => {
-            assert!(
-                msg.contains("wasm_runtime_get_table_elem"),
-                "diagnostic should name the missing upstream helper: {msg}"
-            );
-            assert!(
-                msg.contains("TABLE_GET") || msg.contains("upstream"),
-                "diagnostic should point at the WAMR-GAP classification: {msg}"
-            );
-        }
-        other => panic!("expected UnsupportedFeature for externref table_get: {other:?}"),
+    match engine.table_get(tbl, 0).expect("table_get slot 0") {
+        Value::ExternRef(None) => (),
+        other => panic!(
+            "expected null ExternRef for declared-init externref slot, got {other:?}"
+        ),
     }
 }
 

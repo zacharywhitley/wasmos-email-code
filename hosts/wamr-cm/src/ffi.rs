@@ -132,13 +132,18 @@ pub mod upstream_status {
         and the maintainer citations.";
 
     /// `HostEngine::table_get`.
-    pub const TABLE_GET: &str = "WIRED (funcref) (wamr-sys v1.1.0): \
-        wasm_table_get_func_inst(inst, *wasm_table_inst_t, idx) -> \
-        wasm_function_inst_t live for both null (Value::FuncRef(None)) \
+    pub const TABLE_GET: &str = "WIRED (funcref + externref) (wamr-sys v1.1.0): \
+        Funcref path: wasm_table_get_func_inst(inst, *wasm_table_inst_t, idx) \
+        -> wasm_function_inst_t live for both null (Value::FuncRef(None)) \
         and non-null (materialised as WamrFunctionRef::Sdk via the \
-        InstanceHandle carried on WamrTableRef).  Non-funcref element \
-        kinds still refuse — needs upstream \
-        wasm_runtime_get_table_elem.";
+        InstanceHandle carried on WamrTableRef).  Externref path: \
+        direct read of tbl.elems[idx] as uintptr_t (workaround for missing \
+        upstream `wasm_runtime_get_table_elem`), low-32 extracted as \
+        WAMR externref idx, converted via public `wasm_externref_ref2obj` \
+        to an opaque object pointer.  Same direct-struct pattern as the \
+        freshly-grown-null-slot workaround in \
+        docs/wamr-table-grow-null-init-bug.md.  GC ref types still refuse \
+        — those need generalized upstream accessors that don't exist yet.";
 
     /// `HostEngine::table_set`.
     pub const TABLE_SET: &str = "WAMR-DESIGN: same rationale as TABLE_GROW — \
