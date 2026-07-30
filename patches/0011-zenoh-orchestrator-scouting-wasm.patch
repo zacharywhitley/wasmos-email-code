@@ -1,0 +1,315 @@
+diff --git a/zenoh/src/api/builders/mod.rs b/zenoh/src/api/builders/mod.rs
+index c8cfc5706..336abe9ef 100644
+--- a/zenoh/src/api/builders/mod.rs
++++ b/zenoh/src/api/builders/mod.rs
+@@ -24,6 +24,9 @@ pub(crate) mod query;
+ pub(crate) mod queryable;
+ pub(crate) mod reply;
+ pub(crate) mod sample;
++// Follows the gate on api::scouting — the builder imports items from
++// there. See api/mod.rs.
++#[cfg(not(target_family = "wasm"))]
+ pub(crate) mod scouting;
+ pub(crate) mod session;
+ pub(crate) mod subscriber;
+diff --git a/zenoh/src/api/mod.rs b/zenoh/src/api/mod.rs
+index 1ef00f711..297e15774 100644
+--- a/zenoh/src/api/mod.rs
++++ b/zenoh/src/api/mod.rs
+@@ -35,6 +35,12 @@ pub(crate) mod querier;
+ pub(crate) mod query;
+ pub(crate) mod queryable;
+ pub(crate) mod sample;
++// The public scouting API (`zenoh::scouting::{scout, Scout}`) hard-
++// depends on `tokio::net::UdpSocket` for the underlying multicast
++// listen, which is unavailable on wasm. Gate the whole module out on
++// wasm; the builder side (`api/builders/scouting.rs`) is also gated
++// because it imports items from here.
++#[cfg(not(target_family = "wasm"))]
+ pub(crate) mod scouting;
+ pub(crate) mod selector;
+ pub(crate) mod session;
+diff --git a/zenoh/src/lib.rs b/zenoh/src/lib.rs
+index 684a31794..f33d30a13 100644
+--- a/zenoh/src/lib.rs
++++ b/zenoh/src/lib.rs
+@@ -283,9 +283,13 @@ pub use zenoh_util::{init_log_from_env_or, try_init_log_from_env};
+ #[doc(inline)]
+ pub use crate::{
+     config::Config,
+-    scouting::scout,
+     session::{open, Session},
+ };
++// `scout` is only re-exported on native — see the top-level `pub mod
++// scouting` gate and `api/mod.rs` for why.
++#[cfg(not(target_family = "wasm"))]
++#[doc(inline)]
++pub use crate::scouting::scout;
+ 
+ /// # Key Expressions
+ ///
+@@ -860,6 +864,11 @@ pub mod qos {
+ /// }
+ /// # }
+ /// ```
++// Scouting uses `tokio::net::UdpSocket` which is unavailable on wasm
++// (tokio's `net` feature forbidden by its own compile_error!). The
++// whole api::scouting module is cfg-gated to native; the public
++// re-export follows.
++#[cfg(not(target_family = "wasm"))]
+ pub mod scouting {
+     pub use zenoh_config::wrappers::Hello;
+ 
+diff --git a/zenoh/src/net/routing/dispatcher/interests.rs b/zenoh/src/net/routing/dispatcher/interests.rs
+index 94c19c012..3c988cfdc 100644
+--- a/zenoh/src/net/routing/dispatcher/interests.rs
++++ b/zenoh/src/net/routing/dispatcher/interests.rs
+@@ -30,6 +30,12 @@ use zenoh_protocol::{
+     },
+ };
+ use zenoh_sync::get_mut_unchecked;
++// `zenoh_util::Timed` lives in `zenoh_util::timer`, which is cfg-gated
++// to native by patch 0002 (tokio's wasm featureset excludes the
++// primitives Timer needs). We only implement the trait on native; the
++// actual `run` logic is an inherent method on CurrentInterestCleanup
++// so wasm callers still compile.
++#[cfg(not(target_family = "wasm"))]
+ use zenoh_util::Timed;
+ 
+ use super::{face::FaceState, tables::TablesLock};
+@@ -154,6 +160,13 @@ impl CurrentInterestCleanup {
+         }
+     }
+ 
++    /// Cleanup entry point. Native builds also expose this through the
++    /// `zenoh_util::Timed` trait (see the cfg-gated impl below); wasm
++    /// callers use the inherent method directly.
++    pub(crate) async fn run(&mut self) {
++        self.execute(true).await;
++    }
++
+     async fn execute(&mut self, print_warning: bool) {
+         if let Some(mut face) = self.face.upgrade() {
+             let ctrl_lock = zlock!(self.tables.ctrl_lock);
+@@ -182,10 +195,11 @@ impl CurrentInterestCleanup {
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
+ #[async_trait]
+ impl Timed for CurrentInterestCleanup {
+     async fn run(&mut self) {
+-        self.execute(true).await;
++        CurrentInterestCleanup::run(self).await;
+     }
+ }
+ 
+diff --git a/zenoh/src/net/routing/dispatcher/queries.rs b/zenoh/src/net/routing/dispatcher/queries.rs
+index f32b62f06..26865bd1f 100644
+--- a/zenoh/src/net/routing/dispatcher/queries.rs
++++ b/zenoh/src/net/routing/dispatcher/queries.rs
+@@ -33,6 +33,12 @@ use zenoh_protocol::{
+     zenoh::{self, ResponseBody},
+ };
+ use zenoh_sync::get_mut_unchecked;
++// `zenoh_util::Timed` lives in `zenoh_util::timer`, which is cfg-gated
++// to native by patch 0002. We only implement the trait on native; the
++// actual `run` logic is an inherent method on QueryCleanup so wasm
++// callers still compile (see the tokio::select in
++// spawn_query_clean_up_task).
++#[cfg(not(target_family = "wasm"))]
+ use zenoh_util::Timed;
+ 
+ use super::{
+@@ -455,9 +461,11 @@ impl QueryCleanup {
+     }
+ }
+ 
+-#[async_trait]
+-impl Timed for QueryCleanup {
+-    async fn run(&mut self) {
++impl QueryCleanup {
++    /// Cleanup entry point. Native builds also expose this through
++    /// the `zenoh_util::Timed` trait (see the cfg-gated impl below);
++    /// wasm callers use the inherent method directly.
++    pub(crate) async fn run(&mut self) {
+         if let Some(mut face) = self.face.upgrade() {
+             let ext_respid = Some(response::ext::ResponderIdType {
+                 zid: face.zid,
+@@ -502,6 +510,14 @@ impl Timed for QueryCleanup {
+     }
+ }
+ 
++#[cfg(not(target_family = "wasm"))]
++#[async_trait]
++impl Timed for QueryCleanup {
++    async fn run(&mut self) {
++        QueryCleanup::run(self).await;
++    }
++}
++
+ #[inline]
+ fn get_query_route(
+     tables: &Tables,
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+index f96661427..d4b7963c3 100644
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -20,11 +20,18 @@ use std::{
+ };
+ 
+ use futures::{prelude::*, stream::FuturesUnordered};
++// Wasm-hostile imports. `socket2` is a native OS-socket wrapper (no
++// wasm backend, cfg-gated to native by patch 0008) and
++// `tokio::net::UdpSocket` requires tokio's `net` feature which its own
++// `compile_error!` forbids on wasm. Every function that uses these is
++// cfg-gated to native — see the impl blocks below. Client-mode wasm
++// (`--features client,link-memory`, per docs/milestone-3-plan.md
++// sec 5.2) never reaches the scouting or listener-binding paths.
++#[cfg(not(target_family = "wasm"))]
+ use socket2::{Domain, Socket, Type};
+-use tokio::{
+-    net::UdpSocket,
+-    sync::{futures::Notified, Mutex, Notify},
+-};
++#[cfg(not(target_family = "wasm"))]
++use tokio::net::UdpSocket;
++use tokio::sync::{futures::Notified, Mutex, Notify};
+ use tokio_util::sync::CancellationToken;
+ use zenoh_buffers::{
+     reader::{DidntRead, HasReader},
+@@ -130,6 +137,7 @@ impl Runtime {
+         }
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     async fn start_client(&self) -> ZResult<()> {
+         let (listeners, peers, scouting, listen, autoconnect, addr, ifaces, timeout, multicast_ttl) = {
+             let guard = &self.state.config.lock();
+@@ -201,6 +209,46 @@ impl Runtime {
+         }
+     }
+ 
++    // Wasm client-mode `start_client`. Multicast scouting and listener-
++    // socket-binding paths (`Runtime::bind_mcast_port`,
++    // `Runtime::bind_ucast_port`, `Runtime::connect_first`,
++    // `Runtime::responder`) are cfg-gated to native and unreachable
++    // here. If the config requests scouting we surface a clean error;
++    // otherwise the path is the same as native's else-branch (explicit
++    // connect to configured peers).
++    #[cfg(target_family = "wasm")]
++    async fn start_client(&self) -> ZResult<()> {
++        let (listeners, peers, scouting) = {
++            let guard = &self.state.config.lock();
++            (
++                guard
++                    .listen()
++                    .endpoints()
++                    .client()
++                    .unwrap_or(&vec![])
++                    .clone(),
++                guard
++                    .connect()
++                    .endpoints()
++                    .client()
++                    .unwrap_or(&vec![])
++                    .clone(),
++                unwrap_or_default!(guard.scouting().multicast().enabled()),
++            )
++        };
++        self.bind_listeners(&listeners).await?;
++        if scouting {
++            bail!("Multicast scouting is not available on wasm targets");
++        }
++        if peers.is_empty() {
++            bail!(
++                "No peer specified and multicast scouting is not available on wasm targets"
++            );
++        }
++        self.connect_peers(&peers, true).await
++    }
++
++    #[cfg(not(target_family = "wasm"))]
+     async fn start_peer(&self) -> ZResult<()> {
+         let (listeners, peers, scouting, wait_scouting, listen, autoconnect, addr, ifaces, delay) = {
+             let guard = &self.state.config.lock();
+@@ -242,6 +290,15 @@ impl Runtime {
+         Ok(())
+     }
+ 
++    // Wasm-only stub. Peer mode requires multicast scouting or
++    // background listener binding, neither of which is available on
++    // wasm targets — client mode is the only supported wasm topology.
++    #[cfg(target_family = "wasm")]
++    async fn start_peer(&self) -> ZResult<()> {
++        bail!("Peer mode is not supported on wasm targets; use client mode")
++    }
++
++    #[cfg(not(target_family = "wasm"))]
+     async fn start_router(&self) -> ZResult<()> {
+         let (listeners, peers, scouting, listen, autoconnect, addr, ifaces, delay) = {
+             let guard = &self.state.config.lock();
+@@ -279,6 +336,15 @@ impl Runtime {
+         Ok(())
+     }
+ 
++    // Wasm-only stub. Router mode requires multicast scouting or
++    // background listener binding, neither of which is available on
++    // wasm targets — client mode is the only supported wasm topology.
++    #[cfg(target_family = "wasm")]
++    async fn start_router(&self) -> ZResult<()> {
++        bail!("Router mode is not supported on wasm targets; use client mode")
++    }
++
++    #[cfg(not(target_family = "wasm"))]
+     async fn start_scout(
+         &self,
+         listen: bool,
+@@ -588,6 +654,7 @@ impl Runtime {
+         }
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     pub async fn bind_mcast_port(
+         sockaddr: &SocketAddr,
+         ifaces: &[IpAddr],
+@@ -682,6 +749,7 @@ impl Runtime {
+         Ok(udp_socket)
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     pub fn bind_ucast_port(addr: IpAddr, multicast_ttl: u32) -> ZResult<UdpSocket> {
+         let sockaddr = || SocketAddr::new(addr, 0);
+         let socket = match Socket::new(Domain::for_address(sockaddr()), Type::DGRAM, None) {
+@@ -844,6 +912,7 @@ impl Runtime {
+             .map(|peers| peers[0])
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     pub async fn scout<Fut, F>(
+         sockets: &[UdpSocket],
+         matcher: WhatAmIMatcher,
+@@ -1077,6 +1146,7 @@ impl Runtime {
+         }
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     async fn connect_first(
+         &self,
+         sockets: &[UdpSocket],
+@@ -1109,6 +1179,7 @@ impl Runtime {
+         }
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     async fn autoconnect_all(
+         &self,
+         ucast_sockets: &[UdpSocket],
+@@ -1131,6 +1202,7 @@ impl Runtime {
+         .await
+     }
+ 
++    #[cfg(not(target_family = "wasm"))]
+     async fn responder(&self, mcast_socket: &UdpSocket, ucast_sockets: &[UdpSocket]) {
+         fn get_best_match<'a>(addr: &IpAddr, sockets: &'a [UdpSocket]) -> Option<&'a UdpSocket> {
+             fn octets(addr: &IpAddr) -> Vec<u8> {
