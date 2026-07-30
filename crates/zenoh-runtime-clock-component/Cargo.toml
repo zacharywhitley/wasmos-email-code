@@ -1,0 +1,58 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 2a — WASI-passthrough clock component.
+#
+# This crate compiles to a `wasm32-wasip2` component that exports the
+# `zenoh:runtime@0.1.0/clock` interface, backed by direct delegation to
+# `wasi:clocks/monotonic-clock`. See
+# docs/milestone-5-p2a-clock-component.md for the design record.
+#
+# NOT a workspace member: cargo-component drives its own build; keeping it
+# out of the outer workspace avoids the workspace-resolver interactions
+# already documented for the m4a/m4b/m4c demos and the Phase 1 link
+# component. Empty `[workspace]` below claims this manifest as its own
+# workspace root — same trick m4b/m4c/m5p1 use.
+
+[workspace]
+
+[package]
+name = "zenoh-runtime-clock-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/clock, backed by wasi:clocks/monotonic-clock (Milestone 5 Phase 2a)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# Component-model bindings runtime. cargo-component emits code against this.
+# Matches the version used by Phase 1's link component so the two components
+# stay ABI-compatible when composed by wac in Phase 3.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+# WASI 0.2 host-imports (`wasi:clocks/monotonic-clock` in particular).
+# 0.13.x targets WASI 0.2.2 and does not enforce an MSRV — safer than
+# 0.14.x's rust-version = 1.82 given the workspace-advertised 1.75. The
+# WIT surface is stable across 0.2.x, so the wasip2 host (which typically
+# supports 0.2.7+) accepts the imports from a 0.2.2-built component.
+wasi = { version = "0.13", default-features = false, features = ["std"] }
+
+[package.metadata.component]
+# The `world` we implement. `clock-component` is defined in
+# ../../wit/clock.wit and exports the `clock` interface only.
+package = "zenoh:runtime"
+
+[package.metadata.component.target]
+# Point at the workspace-root WIT package. Every downstream component
+# consuming zenoh:runtime — random / session in later phases — resolves
+# against the same directory. cargo-component composes all .wit files in
+# the directory into a single package (matching what
+# `wasm-tools component wit wit/` shows).
+path = "../../wit"
+world = "clock-component"

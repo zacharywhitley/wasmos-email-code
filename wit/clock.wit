@@ -1,0 +1,65 @@
+package zenoh:runtime@0.1.0;
+
+// Copyright (c) 2026 ZettaScale Technology
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// zenoh:runtime@0.1.0 — `interface clock`. See docs/milestone-5-plan.md §3.2
+// for the design rationale and docs/milestone-5-p2a-clock-component.md for
+// the Phase 2a landing shape.
+//
+// This file sits alongside wit/zenoh-runtime.wit in the same `zenoh:runtime`
+// package. wasm-tools composes multi-file packages provided every file
+// declares the same `package` line (§11.2 of the WIT spec). Phase 1's
+// zenoh-runtime.wit uses the top-of-file `package …;` form, so this file
+// mirrors that convention. The header comment lives BELOW the `package`
+// declaration because wit-parser (as of wasm-tools 1.254) treats any
+// preceding line comment as a doc comment attached to the package, and
+// two files each attaching doc comments to the same package is a parse
+// error ("found doc comments on multiple 'package' items"). Keeping the
+// comments here also means Phase 1's zenoh-runtime.wit needs no edits.
+//
+// Semantics mirror `zenoh_wasm_runtime::Clock` — see
+// crates/zenoh-wasm-runtime/src/lib.rs for the Rust trait these functions
+// come from. Divergences from the plan-doc sketch:
+//   * Parameter name is `nanos` (not `duration-ns`). Shorter and matches
+//     the identifier the wasi:clocks/monotonic-clock host interface uses
+//     for the same quantity (`Duration = u64`, measured in nanoseconds).
+//     No semantic difference from the sketch.
+//   * `world clock-component` exports only the `clock` interface (the
+//     wasi:clocks/monotonic-clock import used by the wasip2 default
+//     provider is not declared in the world — it comes in implicitly
+//     through the guest-side `wasi` crate, the same way Phase 1's
+//     `link-component` world does not explicitly declare its incidental
+//     wasi:cli/io/filesystem imports pulled in by Rust std).
+
+interface clock {
+    /// Read the monotonic clock. Returns a nanosecond count since some
+    /// impl-defined reference point; the reference point may differ
+    /// between distinct component instances or hosts, so only differences
+    /// between values from the same instance are meaningful. Successive
+    /// calls in program order satisfy `c2 >= c1`.
+    ///
+    /// Under WASI 0.2 the wasip2 default provider delegates directly to
+    /// `wasi:clocks/monotonic-clock.now()`; the return value is exactly
+    /// what that host import returns. Mirrors
+    /// `Clock::monotonic_now() -> Duration`.
+    monotonic-now: func() -> u64;
+
+    /// Sleep for at least `nanos` nanoseconds before returning. May sleep
+    /// longer at the impl's discretion (scheduler jitter, coarse timer
+    /// resolution). Callers that need a hard deadline should compare
+    /// against `monotonic-now` after waking.
+    ///
+    /// Under WASI 0.2 the wasip2 default provider delegates to
+    /// `wasi:clocks/monotonic-clock.subscribe-duration(nanos).block()`,
+    /// which polls the pollable synchronously until the deadline elapses.
+    /// Mirrors `Clock::sleep(duration: Duration)`.
+    sleep: func(nanos: u64);
+}
+
+/// Phase 2a world: exports only the `clock` interface, backed on wasip2 by
+/// direct passthrough to `wasi:clocks/monotonic-clock`. Phase 3's
+/// `zenoh-session` world will `import clock` instead of exporting it.
+world clock-component {
+    export clock;
+}

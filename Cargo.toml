@@ -70,6 +70,22 @@ exclude = [
   #     crates/zenoh-wasm-m5p1-host/Cargo.toml
   "crates/zenoh-wasm-link-component",
   "crates/zenoh-wasm-m5p1-host",
+  # M5 Phase 2a — three parallel WIT components + their round-trip
+  # hosts. All six are standalone workspaces for the same reasons as
+  # Phase 1: components use cargo-component tooling and target
+  # wasm32-wasip2; hosts pull wasmtime. Each component + host pair is
+  # independent so parallel development is friction-free. Check via:
+  #   cargo component build --release --manifest-path \
+  #     crates/zenoh-runtime-clock-component/Cargo.toml
+  #   cargo run --release --manifest-path \
+  #     crates/zenoh-wasm-m5p2a-clock-host/Cargo.toml
+  # (and analogous invocations for random / wasi-tcp).
+  "crates/zenoh-runtime-clock-component",
+  "crates/zenoh-runtime-random-component",
+  "crates/zenoh-wasm-link-wasi-tcp-component",
+  "crates/zenoh-wasm-m5p2a-clock-host",
+  "crates/zenoh-wasm-m5p2a-random-host",
+  "crates/zenoh-wasm-m5p2a-wasi-tcp-host",
 ]
 
 [workspace.package]

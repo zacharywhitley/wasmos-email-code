@@ -1,0 +1,54 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 2a — WASI-passthrough random component.
+#
+# Compiles to a `wasm32-wasip2` component that exports
+# `zenoh:runtime@0.1.0/random`. Every method delegates directly to
+# `wasi:random/random` (via the `wasi` crate's typed bindings), so the
+# component has no state and no logic beyond an ABI translation. See
+# docs/milestone-5-p2a-random-component.md for the landing record.
+#
+# NOT a workspace member (empty `[workspace]` below): cargo-component
+# drives its own build, and keeping this crate out of the outer
+# workspace matches the pattern the Phase 1 link component uses
+# (`crates/zenoh-wasm-link-component/Cargo.toml`).
+
+[workspace]
+
+[package]
+name = "zenoh-runtime-random-component"
+version = "0.0.0"
+description = "WASI 0.2 component that exports zenoh:runtime@0.1.0/random by delegating to wasi:random/random (Milestone 5 Phase 2a)"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# cargo-component's guest runtime — generated bindings target this.
+wit-bindgen-rt = { version = "0.44", features = ["bitflags"] }
+# WASI 0.2 typed guest bindings. `0.14.7+wasi-0.2.4` gives us the
+# `wasi::random::random::{get_random_bytes, get_random_u64}` entry points
+# without having to redeclare the import in our WIT world. cargo-component
+# treats the resulting `import "wasi:random/random"` in the compiled core
+# module as a canonical WIT import when it lifts the module to a component,
+# so no explicit `import wasi:random/random` clause is needed in
+# `wit/random.wit`.
+wasi = "0.14"
+
+[package.metadata.component]
+package = "zenoh:runtime"
+
+[package.metadata.component.target]
+# Point at the workspace-root WIT package. Every downstream component
+# consuming zenoh:runtime — link (Phase 1), clock (Phase 2a-clock),
+# session (Phase 3) — resolves against the same directory.
+path = "../../wit"
+world = "random-component"

@@ -1,0 +1,50 @@
+package zenoh:runtime@0.1.0;
+
+// Sibling file to zenoh-runtime.wit — WIT allows one package to be split
+// across multiple files in one directory. Only zenoh-runtime.wit carries
+// the canonical package-level doc comment; this file's `package` line is
+// bare (comments must not immediately precede it) so wasm-tools does not
+// see two competing package-level docs. See docs/milestone-5-p2a-random-
+// component.md for the Phase 2a design record. SPDX: EPL-2.0 OR Apache-2.0.
+
+/// Cryptographically-secure random-bytes capability. The Phase 2a
+/// component exporting this interface delegates every call directly to
+/// `wasi:random/random` — see the design record for the rationale
+/// (WASI-passthrough is the wasip2-host default per
+/// `docs/wasi-capability-map.md` §4a).
+///
+/// Divergence from `docs/milestone-5-plan.md` §3.3 sketch: `fill`
+/// returns `list<u8>` directly rather than `result<list<u8>,
+/// random-error>`. Rationale: `wasi:random/random.get-random-bytes` is
+/// itself infallible ("blocks until enough entropy is available" per its
+/// own WIT docs), so a WASI-hosted implementation has no error to
+/// surface. A `next-u64` companion is added to mirror
+/// `wasi:random/random.get-random-u64`, useful for cheap identifier
+/// generation without paying the canonical-ABI cost of a `list<u8>`
+/// return for eight bytes.
+interface random {
+    /// Fill the returned buffer with `count` cryptographically random
+    /// bytes. Never returns fewer bytes than requested; the host is
+    /// expected to block until enough entropy is available. Mirrors
+    /// `wasi:random/random.get-random-bytes` semantics one-for-one, and
+    /// mirrors the shape of `zenoh_wasm_runtime::Random::fill` with the
+    /// return-buffer-instead-of-out-parameter shape WIT requires.
+    fill: func(count: u32) -> list<u8>;
+
+    /// Non-blocking random `u64` for cheap identifier generation.
+    /// Cryptographically secure — same source as `fill`. Mirrors
+    /// `wasi:random/random.get-random-u64`. Not present on the Rust
+    /// `Random` trait; callers there use `fill(&mut [u8; 8])` and
+    /// `u64::from_ne_bytes`. The WIT surface exposes both for
+    /// convenience because the canonical-ABI cost of a `list<u8>`
+    /// return for eight bytes is silly.
+    next-u64: func() -> u64;
+}
+
+/// Phase 2a world: exports only the `random` interface. The Phase 2a
+/// component implementing this world delegates every call to
+/// `wasi:random/random`. Phase 3's `zenoh-session` world will `import
+/// random` instead.
+world random-component {
+    export random;
+}

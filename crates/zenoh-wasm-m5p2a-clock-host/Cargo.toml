@@ -1,0 +1,41 @@
+#
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Milestone 5 Phase 2a — round-trip host that drives the clock component.
+#
+# Loads target/wasm32-wasip1/release/zenoh_runtime_clock_component.wasm and
+# exercises the exported `zenoh:runtime@0.1.0/clock` interface via the
+# `wasmtime::component::bindgen!` generated bindings. On success it prints
+# "clock roundtrip OK" and exits 0; on any mismatch it panics with the
+# assertion diagnostic.
+#
+# NOT a workspace member (empty `[workspace]` below): the outer workspace
+# is portable-only and shouldn't pull in wasmtime. Follows the same
+# standalone-workspace pattern as crates/zenoh-wasm-m5p1-host and the
+# m4a/m4b/m4c demo binaries.
+
+[workspace]
+
+[package]
+name = "zenoh-wasm-m5p2a-clock-host"
+version = "0.0.0"
+description = "Milestone 5 Phase 2a — wasmtime host that round-trips the zenoh:runtime/clock component"
+edition = "2021"
+rust-version = "1.75.0"
+license = "EPL-2.0 OR Apache-2.0"
+authors = ["Zenoh-Wasm authors"]
+repository = "https://github.com/eclipse-zenoh/zenoh"
+homepage = "https://zenoh.io"
+
+[[bin]]
+name = "zenoh-wasm-m5p2a-clock-host"
+path = "src/main.rs"
+
+[dependencies]
+# Same pinned versions as m5p1-host — keep the two hosts on a single
+# wasmtime version so a bump touches both at once. The clock component
+# imports `wasi:clocks/monotonic-clock`, which is what
+# `wasmtime_wasi::p2::add_to_linker_sync` supplies, so no extra host
+# crates are needed.
+wasmtime = { version = "47", features = ["component-model", "runtime", "cranelift"] }
+wasmtime-wasi = "47"
