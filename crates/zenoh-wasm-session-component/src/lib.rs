@@ -62,21 +62,28 @@
 //! to enter their own runtimes. Same executor the wasi-tcp / memory /
 //! ws-browser link components use for the same reason.
 //!
-//! # Milestone 11 — cross-session pub/sub status
+//! # Milestone 13 — Path 2 attempt (did NOT ship)
 //!
-//! M11 attempted to swap this executor to
-//! `zenoh_runtime::ZRuntime::Application.block_on(...)` so that
-//! patch 0022's wasm-side ZRuntime handover (TX / RX / Net / Acceptor
-//! all fold onto Application) would drive the per-link `write_loop` /
-//! `read_loop` tasks and unblock cross-session pub/sub. **That
-//! approach was empirically proven not to work** — see
-//! `docs/milestone-11-net-zruntime-fix.md` for the definitive
-//! finding: `Handle::block_on` on wasm current_thread runtime does
-//! NOT drive the scheduler's queued tasks; only `Runtime::block_on`
-//! does. `zenoh-runtime` only exposes `&Handle` (not `&Runtime`),
-//! so the M10 Option A path cannot succeed inside the "no new
-//! upstream patch" constraint. The M11 doc proposes the M12 approach
-//! (Option D — cfg-splitting spawn sites) as the remediation.
+//! Cross-session pub/sub on wasm has been the M9/M11/M12/M13 friction.
+//! M13 attempted the M10 Option D fix (Path 2): cfg-split the five
+//! stranded spawn sites in `io/zenoh-transport/{unicast/universal/link.rs,
+//! manager.rs}` so per-link TX/RX loops land explicitly on
+//! `ZRuntime::Application` on wasm, combined with patch 0023's
+//! `Runtime::block_on` primitive and a two-phase `drive()` helper.
+//!
+//! **Result: 1 of 25 samples delivered — same as M12 Path 1
+//! (handover-mediated).** Path 2 was reverted; the design record
+//! ships as `docs/milestone-13-path2-attempt.md` with the retained
+//! patches at `patches/0023-*.patch.designed` and
+//! `patches/0024-*.patch.designed`.
+//!
+//! Path 2's identical outcome to Path 1 is diagnostically valuable:
+//! it proves patch 0022's handover mechanism was correctly covering
+//! the sample-delivery hot path — the sustained-throughput stall
+//! lives in a DEEPER primitive (candidate: spin-loop deadlock in
+//! patch 0023's reentry-safe `block_in_place`; see M12 doc §"The
+//! new failure mode" hypothesis 1). M14 needs to characterize that
+//! primitive before another end-to-end pass is worthwhile.
 
 // cargo-component generates bindings for the `session-component`
 // world into this module. See ../../wit/session.wit and the
