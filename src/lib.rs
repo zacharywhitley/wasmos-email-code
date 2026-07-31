@@ -69,6 +69,15 @@ pub mod wasip2_host;
 /// [`HostState`] directly.
 pub mod configuration;
 
+/// Native Rust `ProjectionProvider` trait mirroring
+/// `wasmos:relational-projection/provider@1.0.0`, plus a first
+/// concrete provider ([`projections::SystemProjections`]) publishing
+/// the initial `wasmos.system` / `wasmos.runtime` / `wasmos.components`
+/// relations. Slice 3 scaffolding — the SQL execution engine that
+/// dispatches SELECT queries to registered providers lands in
+/// slice 4.
+pub mod projections;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
