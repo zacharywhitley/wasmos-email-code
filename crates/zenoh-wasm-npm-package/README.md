@@ -149,13 +149,67 @@ Full runnable examples in [`examples/`](./examples).
 - `Sample` — `{ keyExpr, payload: Uint8Array, encoding, timestampNs?,
   sourceInfo? }`. Helpers: `payloadAsString(sample)`,
   `payloadAsJSON(sample)`.
+- `session.closeWithAck({ peerKey, timeoutMs?, payload?,
+  closeTimeoutMs? })` — Milestone-9 application-layer goodbye
+  handshake. Issues a query on `peerKey`; on the first `ok` reply
+  from a cooperating peer's queryable, invokes `closeAsync` and
+  returns `{ ackObserved: true }`. On timeout throws
+  `ZenohSessionError('close-ack-timeout')`. See the
+  "Graceful close" section below.
 - `ZenohSessionError` — Error subclass with `.tag`
   (`'config-parse' | 'connect-failed' | 'already-closed' |
-  'invalid-key-expr' | 'other'`).
+  'invalid-key-expr' | 'close-ack-timeout' | 'other'`).
 
 Advanced consumers can reach the raw jco surface via
 `import { loadRaw } from '@tegmentum/zenoh-wasm'` — see
 [`src/raw.ts`](./src/raw.ts).
+
+## Graceful close (`closeWithAck`)
+
+`session.close()` and `session.closeAsync()` unwind the local
+transport; the PEER observes close via the TCP FIN as the WebSocket
+tears down. If your deployment needs the caller to know that a
+specific peer application (not just its transport layer) observed the
+shutdown intent, use the Milestone-9 goodbye protocol:
+
+```ts
+// On the LEAVER side:
+const result = await sess.closeWithAck({
+    peerKey: 'sys/close-ack/peer-b',   // cooperating peer's ack key
+    timeoutMs: 5000,                    // total budget for the round-trip
+});
+if (result.ackObserved) { /* peer replied — safe to exit */ }
+```
+
+`closeWithAck` performs a query/reply handshake and only calls
+`closeAsync` internally after the first `ok` reply arrives. On
+timeout it throws `ZenohSessionError` with `.tag === 'close-ack-
+timeout'` and does NOT close the local session — the caller can
+retry, escalate, or fall back to `closeAsync`.
+
+**Cooperating-peer requirement.** The other side must have declared
+a queryable on the agreed key that replies at least once (typical
+convention: each side declares a queryable on
+`sys/close-ack/<own-zid>` at startup and echoes any inbound query):
+
+```ts
+// On the RESPONDER side (e.g. at process startup):
+const q = await sess.declareQueryable('sys/close-ack/peer-b');
+(async () => {
+    for await (const query of q) {
+        await query.reply('ack:draining', 'text/plain');
+        query.finish();
+    }
+})();
+```
+
+Deployments where the two sides don't know each other's ZIDs (or
+don't share a naming scheme for ack keys) cannot use this API — build
+peer discovery on top or fall back to `closeAsync`. See
+[`examples/close-ack-example.mjs`](./examples/close-ack-example.mjs)
+for a runnable same-process demo and
+[`docs/milestone-9-close-ack.md`](../../docs/milestone-9-close-ack.md)
+for the design rationale.
 
 ## Config
 

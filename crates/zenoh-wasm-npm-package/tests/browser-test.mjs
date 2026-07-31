@@ -133,8 +133,47 @@ try {
     log('queryable closed');
     log('query/queryable roundtrip OK');
 
-    await sess.close();
-    log('session closed');
+    // -----------------------------------------------------------------
+    // M9: closeWithAck round-trip. Uses the SAME session's own queryable
+    // as its "peer" — a same-session smoke test of the wrapper's
+    // orchestration (the mechanism, not the two-peer topology). A full
+    // two-process demo of the cross-peer flow lives in
+    // examples/close-ack-example.mjs; the browser wrapper reuses the
+    // single-session query/reply routing that browser-hello.html already
+    // depends on.
+    //
+    // Ordering: closeWithAck fires the get, awaits an ok reply, then
+    // closes. So the queryable-drainer must run in parallel with the
+    // closeWithAck call (not after) — otherwise the queryable never
+    // gets driven and the get times out.
+    // -----------------------------------------------------------------
+    log('---- M9 closeWithAck ----');
+    const CA_KEY = 'sys/close-ack/self';
+    const caQueryable = await sess.declareQueryable(CA_KEY);
+    log(`queryable declared on ${CA_KEY}`);
+
+    const drainP = (async () => {
+        for await (const q of caQueryable) {
+            log(`self saw close-ack query on ${q.keyExpr}`);
+            await q.reply('ack:draining', 'text/plain');
+            q.finish();
+            break;
+        }
+        await caQueryable.close();
+    })();
+
+    const t0 = performance.now();
+    const result = await sess.closeWithAck({
+        peerKey: CA_KEY,
+        timeoutMs: 5000,
+        closeTimeoutMs: 5000,
+    });
+    const dt = performance.now() - t0;
+    log(`closeWithAck returned ${JSON.stringify(result)} in ${Math.round(dt)}ms`);
+    if (!result.ackObserved) throw new Error('close-ack: ackObserved false');
+    if (!sess.isClosed) throw new Error('close-ack: session not closed');
+    await drainP;
+    log('close-ack roundtrip OK');
 
     await reportResult('ok', 'npm package roundtrip OK');
     document.title = 'OK — npm package roundtrip';

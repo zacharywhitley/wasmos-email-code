@@ -24,7 +24,7 @@
 //   * The `link-network::connect` semantics — the wrapper preconnects
 //     WebSockets and hands them to the guest via registerPreconnected.
 
-import { isRawConfig, serializeConfig, type QueryConsolidation, type SessionConfig, type RawConfig } from './config.js';
+import { isRawConfig, serializeConfig, type SessionConfig, type RawConfig, type QueryConsolidation } from './config.js';
 import { loadRaw, type RawSession } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
@@ -342,6 +342,138 @@ export class Session {
         }
     }
 
+    /**
+     * Milestone 9 — application-layer close-ack goodbye.
+     *
+     * Performs a two-party query/reply handshake against a cooperating
+     * peer BEFORE closing the local session. The handshake gives the
+     * caller a "peer definitely observed my shutdown intent" guarantee
+     * that `close()` / `closeAsync()` alone cannot provide — those
+     * unwind the local transport and rely on the peer noticing via
+     * TCP FIN or lease-expiry timeout (see
+     * `docs/milestone-8-cleanup-close-reconnect.md` §"What close-async
+     * actually observes").
+     *
+     * Protocol (query/reply variant — chosen over pub/sub for its
+     * built-in timeout and two-party scoping; see
+     * `docs/milestone-9-close-ack.md` for the trade-off):
+     *
+     *   1. Issue `session.get(peerKey, payload, { consolidation:
+     *      'none' })`. `payload` defaults to a random 16-byte token
+     *      (uniqueness helps correlate this exchange in traces).
+     *   2. Wait up to `timeoutMs` (default 5000 ms) for the FIRST `ok`
+     *      reply on the returned reply stream.
+     *   3. On reply → call `closeAsync(closeTimeoutMs)` and return
+     *      `{ ackObserved: true }`.
+     *   4. On timeout → throw `ZenohSessionError('close-ack-timeout',
+     *      ...)`. The local session is NOT closed on timeout (caller
+     *      can retry, escalate, or fall back to `closeAsync`).
+     *
+     * The COOPERATING PEER must have declared a queryable on
+     * `peerKey` that produces at least one `ok` reply. A reasonable
+     * convention: `sys/close-ack/<zid>` — each side declares a
+     * queryable on `sys/close-ack/<their-own-zid>` at startup and
+     * echoes a token or version stamp back. Deployments where the
+     * two sides don't know each other cannot use this API; a real
+     * consumer would wire this into their app-level directory /
+     * discovery layer.
+     *
+     * Latency floor: one query round-trip. Extra WIT calls beyond
+     * a plain `closeAsync()`: `get()` + `nextReply()` + reply-stream
+     * teardown — roughly one round-trip on the wire.
+     *
+     * @throws ZenohSessionError with `.tag === 'close-ack-timeout'`
+     * if no reply arrives within `timeoutMs`. Any other error from
+     * `get()` / `nextReply()` propagates with its own tag.
+     */
+    async closeWithAck(options: {
+        /** Peer's agreed key expression (typically `sys/close-ack/<peer-zid>`). */
+        peerKey: string;
+        /**
+         * Total time budget for the ack round-trip. Default 5000 ms.
+         * `0` is treated as the default (no "wait forever" mode —
+         * hung peers would leak the session).
+         */
+        timeoutMs?: number;
+        /**
+         * Payload sent as the query. Default: a random 16-byte token
+         * (crypto.getRandomValues where available, Math.random
+         * fallback). Callers who want a reproducible correlation ID
+         * pass their own value.
+         */
+        payload?: Uint8Array | string;
+        /**
+         * Timeout passed to `closeAsync` after the ack is observed.
+         * Default: same as `timeoutMs`. Set explicitly if your close
+         * budget is different from your ack budget.
+         */
+        closeTimeoutMs?: number;
+    }): Promise<{ ackObserved: boolean }> {
+        this.guardOpen();
+        const timeoutMs = options.timeoutMs && options.timeoutMs > 0
+            ? options.timeoutMs
+            : 5000;
+        const closeTimeoutMs = options.closeTimeoutMs ?? timeoutMs;
+        const payload = options.payload ?? randomAckToken();
+
+        // Issue the query. consolidation: 'none' — we want the raw
+        // reply from any single matching queryable, no consolidation
+        // step (see docs/milestone-7-get-queryable.md §6).
+        const replies = await this.get(options.peerKey, payload, {
+            consolidation: 'none',
+        });
+
+        // Race nextReply() against the timer. First `ok` reply wins.
+        // `err` replies reset the loop — the peer's queryable
+        // rejected this specific query but is still alive.
+        try {
+            const deadline = Date.now() + timeoutMs;
+            for (;;) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    throw new ZenohSessionError(
+                        'close-ack-timeout',
+                        `no reply on ${options.peerKey} within ${timeoutMs}ms`,
+                        null,
+                    );
+                }
+                const reply = await raceWithTimeout(
+                    replies.nextReply(),
+                    remaining,
+                );
+                if (reply === TIMEOUT_SENTINEL) {
+                    throw new ZenohSessionError(
+                        'close-ack-timeout',
+                        `no reply on ${options.peerKey} within ${timeoutMs}ms`,
+                        null,
+                    );
+                }
+                if (!reply) {
+                    // Empty poll — reply stream not yet closed but no
+                    // reply buffered. Yield to the event loop briefly
+                    // so we don't spin.
+                    await new Promise((r) => setTimeout(r, 5));
+                    continue;
+                }
+                if (reply.ok) {
+                    // Peer confirmed reachable — close and return.
+                    break;
+                }
+                // `err` reply: peer's queryable rejected. Keep
+                // waiting for a subsequent `ok` (some deployments
+                // may reply-error briefly during a graceful drain
+                // then follow with a final ok).
+            }
+        } finally {
+            // Always drain the reply stream — the underlying resource
+            // must be dropped even on timeout to avoid leaking.
+            try { await replies.close(); } catch { /* ignore */ }
+        }
+
+        await this.closeAsync(closeTimeoutMs);
+        return { ackObserved: true };
+    }
+
     /** True after `close()` / `closeAsync()` has torn the session down. */
     get isClosed(): boolean {
         return this.state === 'closed';
@@ -617,6 +749,71 @@ function waitForOpen(ws: WebSocketLike, url: string, timeoutMs: number): Promise
         ws.addEventListener('open', onOpen, { once: true });
         ws.addEventListener('error', onError, { once: true });
     });
+}
+
+/**
+ * @internal — sentinel used by `raceWithTimeout` to distinguish
+ * "the timer fired" from "the promise resolved with undefined".
+ */
+const TIMEOUT_SENTINEL: unique symbol = Symbol('close-ack-timeout');
+
+/**
+ * @internal — race a promise against a timer. Returns the promise's
+ * resolved value if it wins, or `TIMEOUT_SENTINEL` if the timer wins.
+ * Never rejects (a rejecting inner promise propagates via the
+ * returned promise's rejection).
+ *
+ * NB: the loser is NOT cancelled — jco's raw poll methods can't be
+ * cancelled anyway. On timeout, the abandoned nextReply() continues
+ * running in the background until the reply stream is closed by the
+ * caller (which happens in the `finally` block of closeWithAck).
+ */
+function raceWithTimeout<T>(
+    p: Promise<T>,
+    timeoutMs: number,
+): Promise<T | typeof TIMEOUT_SENTINEL> {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            resolve(TIMEOUT_SENTINEL);
+        }, timeoutMs);
+        p.then(
+            (v) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve(v);
+            },
+            (e) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                reject(e);
+            },
+        );
+    });
+}
+
+/**
+ * @internal — generate a 16-byte random token for the default
+ * close-ack payload. Prefers `crypto.getRandomValues` (available in
+ * Node ≥ 19 as `globalThis.crypto`, browsers, Deno); falls back to
+ * `Math.random` for hosts without WebCrypto.
+ */
+function randomAckToken(): Uint8Array {
+    const buf = new Uint8Array(16);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const cryptoObj = (globalThis as any).crypto;
+    if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+        cryptoObj.getRandomValues(buf);
+    } else {
+        for (let i = 0; i < buf.length; i++) {
+            buf[i] = Math.floor(Math.random() * 256);
+        }
+    }
+    return buf;
 }
 
 async function registerWithHostImpl(url: string, ws: WebSocketLike): Promise<void> {
