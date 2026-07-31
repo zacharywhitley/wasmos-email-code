@@ -23,6 +23,11 @@
 //!   timestamps come back as `none`, and link-count is always 1)
 //! * `descriptor.get-type`
 //! * `descriptor.is-same-object` (compared by descriptor handle)
+//! * `descriptor.metadata-hash` / `descriptor.metadata-hash-at`
+//!   (FNV-1a-style 128-bit hash over `(size, mtime, kind)`, spec-
+//!   legal — the wasi-libc preview1 adapter calls these on every
+//!   `fd_filestat_get` to synthesise `st_ino`, so returning an
+//!   error breaks every `std::fs::read` path in the guest)
 //! * `types.filesystem-error-code` (always returns `none`; the
 //!   primitive surface does not correlate `wasi:io/error` handles
 //!   back to filesystem errors)
@@ -32,12 +37,11 @@
 //! Everything that requires a `wasip2:host/primitives` leaf we do
 //! not have (`positional read/write`, `readdir`, `mkdir`, `unlink`,
 //! `rename`, `link`, `symlink`, `readlink`, `stat-at`, `set-times*`,
-//! `set-size`, `advise`, `sync*`, `metadata-hash*`, `get-flags`) or
-//! that would need to construct a `wasi:io/streams` resource
-//! (`read-via-stream`, `write-via-stream`, `append-via-stream`,
-//! `read-directory`) the JVM sandwich has no runtime for. Each
-//! body traps with a clear message so the failure mode is loud
-//! rather than silent-wrong.
+//! `set-size`, `advise`, `sync*`) or that would need to construct a
+//! `wasi:io/streams` resource (`read-via-stream`,
+//! `write-via-stream`, `append-via-stream`, `read-directory`) the
+//! JVM sandwich has no runtime for. Each body traps with a clear
+//! message so the failure mode is loud rather than silent-wrong.
 //!
 //! Positional `read`/`write` are also `unimplemented!()` when a
 //! non-zero offset is requested — the primitive is stream-shaped,
@@ -156,6 +160,64 @@ mod component {
 
     fn map_host_res<T>(r: Result<T, HostError>) -> Result<T, ErrorCode> {
         r.map_err(|e| host_to_wasi(&e))
+    }
+
+    // -------------------------------------------------------------
+    // metadata-hash synthesis. See metadata_hash / metadata_hash_at
+    // for the rationale — the wasi-preview1 adapter calls these on
+    // every stat, so returning an error breaks every std::fs::read
+    // path.
+    //
+    // The hash needs to be stable across calls that reference the
+    // same underlying entry, but the host primitive surface does
+    // not expose device/inode numbers, so we mix the file's stat
+    // metadata (size, mtime, kind) into a 128-bit FNV-1a digest.
+    // For the preopen (directory) case we return zeros — the p1
+    // adapter never uses metadata-hash on the preopen fd itself.
+    // -------------------------------------------------------------
+
+    fn host_kind_to_u8(k: host::FsKind) -> u8 {
+        match k {
+            host::FsKind::RegularFile => 0,
+            host::FsKind::Directory => 1,
+            host::FsKind::Symlink => 2,
+            host::FsKind::Other => 3,
+        }
+    }
+
+    fn fnv1a_stat_hash(size: u64, mtime_ns: u64, kind: u8) -> MetadataHashValue {
+        // Two independent FNV-1a-64 streams so the upper / lower u64
+        // pair is not just two views of the same input.
+        const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+        const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+        let mut lo = FNV_OFFSET;
+        for byte in size.to_le_bytes().iter().chain(mtime_ns.to_le_bytes().iter()).chain(core::iter::once(&kind)) {
+            lo ^= u64::from(*byte);
+            lo = lo.wrapping_mul(FNV_PRIME);
+        }
+        // Rotate the input order for the upper half so the two words
+        // decorrelate.
+        let mut up = FNV_OFFSET.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        for byte in mtime_ns.to_le_bytes().iter().chain(size.to_le_bytes().iter()).chain(core::iter::once(&kind)) {
+            up ^= u64::from(*byte);
+            up = up.wrapping_mul(FNV_PRIME);
+        }
+        MetadataHashValue { lower: lo, upper: up }
+    }
+
+    fn hash_from_stat(kind: &Kind) -> Result<MetadataHashValue, ErrorCode> {
+        match *kind {
+            Kind::Preopen { .. } => {
+                // Preopens have no stat primitive; return a stable
+                // zero pair — the wasi-libc adapter does not stat the
+                // preopen fd itself, only children of it.
+                Ok(MetadataHashValue { lower: 0, upper: 0 })
+            }
+            Kind::File { fd, .. } => {
+                let s = map_host_res(host::fs_stat(fd))?;
+                Ok(fnv1a_stat_hash(s.size_bytes, s.mtime_ns, host_kind_to_u8(s.kind)))
+            }
+        }
     }
 
     // -------------------------------------------------------------
@@ -495,19 +557,38 @@ mod component {
         }
 
         fn metadata_hash(&self) -> Result<MetadataHashValue, ErrorCode> {
-            unimplemented!(
-                "wasi-p2-filesystem-cm: metadata-hash has no host-primitive counterpart"
-            );
+            // The WASI preview1 → preview2 adapter (which wasi-libc
+            // uses to translate `fd_filestat_get` into
+            // `descriptor.stat` + `descriptor.metadata-hash`) calls
+            // this on every stat so it can synthesise a stable
+            // `st_ino`. Returning an error there kills every
+            // `std::fs::read` path in the guest.
+            //
+            // The host primitive surface does not expose device/inode
+            // numbers, so we synthesise a hash from what stat DOES
+            // give us. The spec is permissive: the two 64-bit words
+            // are opaque, need only be stable while the underlying
+            // data does not change, and the algorithm is free choice.
+            // FNV-1a-style mixing over (size, mtime, kind) meets that
+            // bar and gives a good spread for the p1 adapter's
+            // `st_ino = hash & u32::MAX` truncation.
+            hash_from_stat(&self.kind)
         }
 
         fn metadata_hash_at(
             &self,
             _path_flags: PathFlags,
-            _path: String,
+            path: String,
         ) -> Result<MetadataHashValue, ErrorCode> {
-            unimplemented!(
-                "wasi-p2-filesystem-cm: metadata-hash-at has no host-primitive counterpart"
-            );
+            // Same rationale as `metadata_hash` above. There is no
+            // `fs-stat-at` primitive, so we open the entry read-only
+            // (just to get an fd), stat it, then close.
+            let root = self.root();
+            let fd = map_host_res(host::fs_open(root, &path, HOST_READ))?;
+            let stat_res = host::fs_stat(fd);
+            let _ = host::fs_close(fd);
+            let s = map_host_res(stat_res)?;
+            Ok(fnv1a_stat_hash(s.size_bytes, s.mtime_ns, host_kind_to_u8(s.kind)))
         }
     }
 

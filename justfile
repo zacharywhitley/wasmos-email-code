@@ -174,20 +174,41 @@ ci-check: codegen
 # when a new primitive lands but not every crate needs it immediately.
 # Run after any edit to wit/host-primitives.wit that other -cm crates
 # might want to see.  Idempotent — cp always overwrites.
+#
+# The wasi-p2-*-cm crates use wit-bindgen 0.36, which cannot lower
+# WIT `future<T>` return types (`not yet implemented: lift future`
+# proc-macro panic) and whose `wac plug` composition surface must
+# stay wire-compatible with the currently-shipped wasi_p2_io /
+# wasi_p2_cli / wasi_p2_clocks / wasi_p2_random component artifacts
+# (5-arm `host-error`, no `net-wait`). Two sed passes strip the
+# incompatible surface bits from the p2 destinations only; the p3
+# destinations (wit-bindgen 0.60, futures-capable) get the file
+# byte-for-byte. The top-level wit/host-primitives.wit remains the
+# authoritative superset.
 sync-wit-deps:
     @for crate in \
-        wasi-p2-cli-cm \
-        wasi-p2-clocks-cm \
-        wasi-p2-filesystem-cm \
-        wasi-p2-io-cm \
-        wasi-p2-random-cm \
         wasi-p3-cli-cm \
         wasi-p3-clocks-cm \
         wasi-p3-filesystem-cm \
         wasi-p3-random-cm \
         wasi-p3-sockets-cm; do \
         cp wit/host-primitives.wit crates/$crate/wit/deps/wasip2-host/host-primitives.wit; \
-        echo "synced $crate"; \
+        echo "synced $crate (verbatim)"; \
+    done
+    @for crate in \
+        wasi-p2-cli-cm \
+        wasi-p2-clocks-cm \
+        wasi-p2-filesystem-cm \
+        wasi-p2-io-cm \
+        wasi-p2-random-cm; do \
+        dst="crates/$crate/wit/deps/wasip2-host/host-primitives.wit"; \
+        cp wit/host-primitives.wit "$dst"; \
+        sed -i.bak \
+            -e 's|^\( *would-block,\)|// \1  // stripped for p2 wire-compat|' \
+            -e 's|^\( *net-wait: func.*\)|// \1  // stripped: wit-bindgen 0.36 cannot lower future<T>|' \
+            "$dst"; \
+        rm -f "$dst.bak"; \
+        echo "synced $crate (p2-stripped)"; \
     done
 
 # CI drift-check for the wit-deps sync: verifies every per-crate copy

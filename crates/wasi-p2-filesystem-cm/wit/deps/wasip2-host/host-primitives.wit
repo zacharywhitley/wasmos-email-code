@@ -64,7 +64,7 @@ interface primitives {
         /// poll (`net-poll` etc.) and retry. Only surfaces from ops
         /// that are specified as non-blocking; blocking ops (fs-*,
         /// stdio-*, dns-*) never return this arm.
-        would-block,
+//         would-block,  // stripped for p2 wire-compat
     }
 
     // -----------------------------------------------------------------
@@ -453,7 +453,7 @@ interface primitives {
     ///
     /// See wasi-rs/docs/wasm-native-poll-design.md for the full
     /// migration plan.
-    net-wait: func(sock: u32, interest: u32) -> future<result<u32, host-error>>;
+//     net-wait: func(sock: u32, interest: u32) -> future<result<u32, host-error>>;  // stripped: wit-bindgen 0.36 cannot lower future<T>
 
     // -----------------------------------------------------------------
     // Sockets — address introspection.
