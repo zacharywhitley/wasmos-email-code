@@ -173,20 +173,30 @@ mod component {
     /// WIT `interest` bit for "wait until writable".
     const INTEREST_WRITABLE: u32 = 0b010;
 
-    /// Yield until `interest` fires on `fd`. Uses `net-wait` on
-    /// backends that ship a real impl (kernel-driven wake); falls
-    /// back to the timer-yield loop when the host reports
-    /// `HostError::Internal` (net-wait not wired) or any other
-    /// error (defensive — the retry loop makes the next primitive
-    /// call resurface the real error cleanly).
+    /// Yield until `interest` fires on `fd`. Prefers `net-wait`
+    /// for kernel-driven wakes; falls back to the timer-yield loop
+    /// on backends where `net-wait` isn't wired.
     ///
-    /// The fallback preserves correctness on Endive and any other
-    /// backend that predates the net-wait WIT extension; native
-    /// wasmtime sees the fast path.
+    /// Error handling is deliberately split by class rather than
+    /// a blanket catch-all:
+    ///
+    /// - `Ok(_)` — kernel reported readiness; return immediately
+    ///   so the caller retries the primitive.
+    /// - `Err(HostError::Internal(_))` — the documented "net-wait
+    ///   not wired" signal per the WIT contract. Fall back to the
+    ///   timer yield; the primitive retry proceeds as it always
+    ///   has. This is the Endive / older-backend path.
+    /// - Any other error — no explicit fallback. Return immediately
+    ///   and let the caller's next primitive call surface the real
+    ///   error (bad fd → `InvalidArgument`; closed socket → `Io`).
+    ///   Saves a wasted 100us timer yield vs the blanket catch-all
+    ///   pattern and keeps error-class info flowing through the
+    ///   normal WouldBlock-vs-hard-error branch above.
     async fn wait_or_yield(fd: u32, interest: u32) {
         match host::net_wait(fd, interest).await {
             Ok(_) => {}
-            Err(_) => yield_for_poll().await,
+            Err(host::HostError::Internal(_)) => yield_for_poll().await,
+            Err(_) => {}
         }
     }
 
