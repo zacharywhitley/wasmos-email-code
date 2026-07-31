@@ -90,6 +90,24 @@ export interface OpenOptions {
      * label so the offending call site is obvious.
      */
     strictConcurrency?: boolean;
+    /**
+     * Milestone 14 — persistent Application-scheduler pump. When
+     * `true`, the wrapper starts a `setInterval` that calls
+     * `session.pump(200ms)` every 500ms to drive upstream Zenoh's
+     * TX/RX loops and keep-alive timers between consumer calls.
+     *
+     * **Default: false**. M14 shipped the pump architecture but
+     * empirically it does NOT fix distributed pub/sub — pump #0
+     * stalls ~10s on JSPI-suspended `socket.recv` in read_loop,
+     * during which the router closes both transports at 10s lease
+     * expiry (H8 confirmed). See docs/milestone-14-net-zruntime-
+     * pump.md for the empirical trace and next-milestone plan.
+     *
+     * Enable for experimentation only. The `pump` WIT export and
+     * session-component implementation are in-tree and will be
+     * driven correctly by M15 once H8 is resolved.
+     */
+    pump?: boolean;
 }
 
 /**
@@ -230,6 +248,16 @@ export class Session implements SessionGate {
      * Mutable at runtime via `setStrictConcurrency`.
      */
     private strictConcurrency = false;
+    /**
+     * @internal — M14 pump handle. `setInterval` returned handle
+     * for the persistent Application-scheduler pump. Cleared on
+     * close so we don't leak the interval past session teardown.
+     * Null when the raw session doesn't expose `pump` (pre-M14
+     * transpiled artifact) — the wrapper simply doesn't start the
+     * loop in that case, and cross-session throughput reverts to
+     * the pre-M14 behaviour (M12/M13's 1/25).
+     */
+    private pumpInterval: ReturnType<typeof setInterval> | null = null;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -270,6 +298,49 @@ export class Session implements SessionGate {
         // per ext/ endpoint).
         if (options.reconnect?.enabled) {
             session.hookDisconnect(sockets);
+        }
+        // Milestone 14 — warmup pump.
+        //
+        // The FIRST `Runtime::block_on(&Application, sleep(N))` after
+        // Session.open parks ~10s regardless of N. This is the orphan
+        // Sleep from `tokio::time::timeout(10s, open_link_future)` in
+        // upstream `unicast/manager.rs::open_transport_unicast`:
+        // even under Runtime::block_on-based `open`, some inner
+        // Sleep chain leaves a 10s-absolute wheel entry that the
+        // first Pending-outer park latches onto. See
+        // docs/milestone-14-net-zruntime-pump.md §"Warmup rationale".
+        //
+        // Absorbing that 10s stall HERE (inside Session.open) instead
+        // of letting it happen inside the user's first put/subscribe:
+        //   * Session.open takes ~10s (bad UX but explicit).
+        //   * All subsequent WIT calls are fast.
+        //   * The persistent pump loop, started AFTER warmup, finds
+        //     a clean wheel and each tick parks exactly park_ms.
+        //   * Router-side lease is now measured from AFTER the
+        //     warmup — the persistent pump keeps sending
+        //     KeepAlives, so router never closes the transport at
+        //     the 10s mark (which is what killed sample delivery
+        //     in M12/M13).
+        // Milestone 14 — start the persistent Application-scheduler
+        // pump. See wit/session.wit `session.pump(park-ms)` and
+        // docs/milestone-14-net-zruntime-pump.md.
+        //
+        // Deliberately NO synchronous warmup pump: while the FIRST
+        // Runtime::block_on with a Pending outer parks ~10s (see
+        // §"Empirical: orphan-Sleep stall persists"), moving that
+        // stall into Session.open would delay session creation by
+        // 10s AND still not deliver samples cross-session (router
+        // closes both transports at the 10s lease mark). Keeping
+        // the stall in the pump path lets Session.open return fast
+        // and gives future consumers a session object they can use
+        // for INTRA-session workloads (which work) even while
+        // cross-session TX is blocked.
+        // M14: pump is opt-in. See OpenOptions.pump — empirically the
+        // pump doesn't currently fix distributed pub/sub (H8 blocker),
+        // so auto-starting it would regress cross-session from M12/M13's
+        // 1/25 baseline to 0/25. Consumers can opt in for M15+ iteration.
+        if (options.pump === true) {
+            session.startPump();
         }
         return session;
     }
@@ -380,6 +451,9 @@ export class Session implements SessionGate {
     async close(): Promise<void> {
         if (this.state === 'closed') return;
         this.state = 'closed';
+        // M14 — stop the pump loop first so the interval doesn't
+        // fire a `raw.pump(...)` against a torn-down session.
+        this.stopPump();
         this.subscriptions.forEach((s) => (s as unknown as SubscriptionInternal).markClosed?.());
         this.subscriptions.clear();
         // Route through the mutex so a pending nextSample/nextQuery
@@ -409,6 +483,8 @@ export class Session implements SessionGate {
     async closeAsync(timeoutMs = 0): Promise<void> {
         if (this.state === 'closed') return;
         this.state = 'closed';
+        // M14 — stop the pump loop first (see close() note above).
+        this.stopPump();
         this.subscriptions.forEach((s) => (s as unknown as SubscriptionInternal).markClosed?.());
         this.subscriptions.clear();
         if (typeof this.raw.closeAsync === 'function') {
@@ -652,6 +728,82 @@ export class Session implements SessionGate {
 
     // ---- private ----
 
+    /**
+     * @internal — start the Milestone 14 Application-scheduler pump.
+     *
+     * `raw.pump(200)` enters `Runtime::block_on(&Application,
+     * sleep(200ms))` inside the guest, giving upstream Zenoh's
+     * per-link write_loop / read_loop tasks and the KeepAlive
+     * tracker background sleep continuous scheduler time. Without
+     * this the router closes the transport at t≈10s (lease expiry)
+     * and cross-session pub/sub delivers only 1 sample.
+     *
+     * Routed through `wasmMutex.tryRunExclusive` (skip-if-held)
+     * so pump ticks that land while a real WIT call is in flight
+     * simply skip — the pump is periodic and next tick will find
+     * the mutex idle. This prevents pump ticks from starving
+     * consumer calls or piling up behind a slow put.
+     *
+     * Timing: 200ms park + 500ms interval → 2.5 pumps/sec when
+     * uncontested, 300ms gap between parks. The KeepAlive window
+     * is 2500ms (upstream's `lease / keep_alive_config = 10000 /
+     * 4`), so we get ~5 pumps per KeepAlive window with headroom.
+     *
+     * Feature-detect: if `raw.pump` is undefined (pre-M14
+     * transpiled artifact), don't start the loop. The wrapper
+     * silently falls back to pre-M14 behaviour.
+     */
+    private startPump(): void {
+        if (typeof this.raw.pump !== 'function') {
+            // Pre-M14 raw session (regen-runtime.sh not yet re-run
+            // with the M14 WIT). No pump — cross-session pub/sub
+            // reverts to M12/M13's 1/25 sample-delivery ceiling.
+            return;
+        }
+        const PARK_MS = 200;
+        const INTERVAL_MS = 500;
+        this.pumpInterval = setInterval(() => {
+            if (this.state === 'closed' || this.state === 'failed') {
+                this.stopPump();
+                return;
+            }
+            // tryRunExclusive returns undefined if the mutex is
+            // held — the pump silently skips this tick.
+            void this.wasmMutex
+                .tryRunExclusive(
+                    async () => {
+                        try {
+                            await this.raw.pump!(PARK_MS);
+                        } catch (_e) {
+                            // Session closed between the state check
+                            // above and the pump reaching wasm, or the
+                            // guest surfaced an already-closed error.
+                            // Silently absorb — the interval will
+                            // self-drain on next tick when state=='closed'.
+                        }
+                    },
+                    'session.pump',
+                )
+                .catch(() => {
+                    // runExclusive itself never rejects in the tryRun
+                    // path, but defensive: swallow to avoid unhandled
+                    // rejections in Node.
+                });
+        }, INTERVAL_MS);
+    }
+
+    /**
+     * @internal — clear the pump interval. Idempotent. Called from
+     * `close` / `closeAsync` and from the pump callback when the
+     * state has transitioned to closed/failed under us.
+     */
+    private stopPump(): void {
+        if (this.pumpInterval !== null) {
+            clearInterval(this.pumpInterval);
+            this.pumpInterval = null;
+        }
+    }
+
     private guardOpen(): void {
         if (this.state === 'closed' || this.state === 'failed') {
             throw new ZenohSessionError(
@@ -726,6 +878,13 @@ export class Session implements SessionGate {
                 const { raw, sockets } = await openRawSession(this.snapshot.config, this.snapshot.options);
                 // Swap the raw session; re-declare subscriptions.
                 this.raw = raw;
+                // M14 — restart the pump against the fresh raw
+                // session. The old pump interval was pinned to the
+                // torn-down raw instance; stop it and start a new
+                // one so the fresh session's Application scheduler
+                // gets drained too.
+                this.stopPump();
+                this.startPump();
                 const keyExprs: string[] = [];
                 for (const sub of this.subscriptions) {
                     const internal = sub as unknown as SubscriptionInternal;

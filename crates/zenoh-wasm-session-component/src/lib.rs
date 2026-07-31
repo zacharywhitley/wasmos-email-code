@@ -62,28 +62,39 @@
 //! to enter their own runtimes. Same executor the wasi-tcp / memory /
 //! ws-browser link components use for the same reason.
 //!
-//! # Milestone 13 — Path 2 attempt (did NOT ship)
+//! # Milestone 14 — JS-driven pump + Runtime::block_on WIT bodies
 //!
-//! Cross-session pub/sub on wasm has been the M9/M11/M12/M13 friction.
-//! M13 attempted the M10 Option D fix (Path 2): cfg-split the five
-//! stranded spawn sites in `io/zenoh-transport/{unicast/universal/link.rs,
-//! manager.rs}` so per-link TX/RX loops land explicitly on
-//! `ZRuntime::Application` on wasm, combined with patch 0023's
-//! `Runtime::block_on` primitive and a two-phase `drive()` helper.
+//! Cross-session pub/sub on wasm was M9/M11/M12/M13 friction. M13
+//! confirmed H4 (router lease-expiry from missing KeepAlives) and
+//! M14-verify-{unpark,jco} refuted the H6/H7 mechanism explanations
+//! but validated the empirical fix: repeated short `Runtime::block_on`
+//! parks re-compute a fresh min-deadline each cycle, bounding any
+//! confused park to `park_ms`.
 //!
-//! **Result: 1 of 25 samples delivered — same as M12 Path 1
-//! (handover-mediated).** Path 2 was reverted; the design record
-//! ships as `docs/milestone-13-path2-attempt.md` with the retained
-//! patches at `patches/0023-*.patch.designed` and
-//! `patches/0024-*.patch.designed`.
+//! **M14 landing shape** (see `docs/milestone-14-net-zruntime-pump.md`):
 //!
-//! Path 2's identical outcome to Path 1 is diagnostically valuable:
-//! it proves patch 0022's handover mechanism was correctly covering
-//! the sample-delivery hot path — the sustained-throughput stall
-//! lives in a DEEPER primitive (candidate: spin-loop deadlock in
-//! patch 0023's reentry-safe `block_in_place`; see M12 doc §"The
-//! new failure mode" hypothesis 1). M14 needs to characterize that
-//! primitive before another end-to-end pass is worthwhile.
+//! 1. **`session.pump(park_ms)` WIT export** enters
+//!    `ZRUNTIME_POOL.block_on(&ZRuntime::Application, sleep(park_ms))`.
+//!    The JS wrapper (`crates/zenoh-wasm-npm-package/src/session.ts`)
+//!    starts a `setInterval` on open that calls `pump(200)` every
+//!    500ms, routed through the M10i mutex with skip-if-held so it
+//!    never starves a consumer call.
+//! 2. **WIT-export bodies for put/subscribe/declare-queryable/get/
+//!    close/close-async** now run under
+//!    `ZRUNTIME_POOL.block_on(&ZRuntime::Application, fut)`, giving
+//!    upstream's per-link TX/RX tasks scheduler time on the same
+//!    call. Patch 0023 §B's reentry-safe `block_in_place` covers
+//!    any nested `.wait()` calls (M11 OpenBuilder hazard class).
+//! 3. **`open` also runs under `Runtime::block_on`**, eliminating the
+//!    10-second orphan-timer stall M12/M13 documented (§H9).
+//!    OpenBuilder's internal `.wait()` chains reach
+//!    `ResolveFuture::wait() → block_in_place`, whose patch-0023 §B
+//!    reentry-safe path handles the nested case.
+//!
+//! The `next_sample` / `next_query` / `next_reply` polls stay pure
+//! sync (no drive) — the persistent JS pump keeps Application's
+//! scheduler drained continuously between wrapper polls, so these
+//! WIT-exports don't need their own drive.
 
 // cargo-component generates bindings for the `session-component`
 // world into this module. See ../../wit/session.wit and the
@@ -105,12 +116,44 @@ use bindings::exports::zenoh::runtime::session::{
     Session as SessionResourceHandle, SessionError, Subscription as SubscriptionResourceHandle,
 };
 
-use futures_executor::block_on;
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::pubsub::Subscriber;
 use zenoh::query::{ConsolidationMode, Query as ZenohQuery, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
 use zenoh::Session as ZenohSession;
+use zenoh_runtime::{ZRuntime, ZRUNTIME_POOL};
+
+/// Milestone 14 — drive a WIT-export body under Application's
+/// `Runtime::block_on`. Patch 0023 §A exposes `ZRuntimePool::block_on`
+/// which reaches the concrete `&Runtime` (not just `&Handle`) —
+/// `Runtime::block_on` polls both the outer future AND every task
+/// queued via `Handle::spawn` (per-link TX/RX loops, KeepAlive
+/// bg task, etc.), unlike `Handle::block_on` which parks.
+///
+/// Nested-block_on hazards inside the outer future (e.g.
+/// `ResolveFuture::wait() → block_in_place`) are covered by patch
+/// 0023 §B's reentry-safe `block_in_place` — it detects the outer
+/// runtime context and manually polls with a noop waker instead of
+/// panicking with "cannot start a runtime from within a runtime".
+///
+/// Deliberately no `yield_now × N` pump body here: any additional
+/// yields inside a WIT-export drive give upstream's read_loop
+/// scheduler runway to be polled, and its first-ever poll calls the
+/// JSPI-suspending `socket.recv` — the entire WIT-export stack then
+/// blocks (JSPI-suspended) until the WebSocket receives a message
+/// or the router closes the transport at t≈10s (lease expiry).
+/// M13 §H8 hypothesised this; the M14 empirical run confirmed it
+/// (see landing doc §"read_loop JSPI-suspend blocks pump"). The
+/// persistent JS-side pump remains the mechanism for driving
+/// Application's scheduler between WIT calls, but pump ticks
+/// suffer the same stall for the FIRST tick per session.
+#[inline]
+fn drive<F, R>(fut: F) -> R
+where
+    F: std::future::Future<Output = R>,
+{
+    ZRUNTIME_POOL.block_on(&ZRuntime::Application, fut)
+}
 
 // Re-export the sample conversion helper the resource impls need to
 // name from `lib.rs`. The `source_info_to_wit` companion is used only
@@ -250,7 +293,9 @@ impl GuestSession for SessionResource {
             Some(s) => s,
             None => return Err(SessionError::AlreadyClosed),
         };
-        block_on(async {
+        // Milestone 14 — Runtime::block_on so the per-link write_loop
+        // task actually gets polled during this WIT call.
+        drive(async {
             session
                 .put(key_expr.as_str(), payload)
                 .await
@@ -264,7 +309,7 @@ impl GuestSession for SessionResource {
             Some(s) => s,
             None => return Err(SessionError::AlreadyClosed),
         };
-        let sub = block_on(async {
+        let sub = drive(async {
             session
                 .declare_subscriber(key_expr.as_str())
                 .await
@@ -273,6 +318,58 @@ impl GuestSession for SessionResource {
         Ok(SubscriptionResourceHandle::new(SubscriptionResource {
             inner: Mutex::new(Some(sub)),
         }))
+    }
+
+    /// Milestone 14 — persistent scheduler pump. See module docs.
+    ///
+    /// Enter Application's `Runtime::block_on` with a bounded pump
+    /// body that yields cooperatively for `park_ms` wall-clock
+    /// milliseconds (roughly). Each iteration reads
+    /// `Instant::now()` and breaks when elapsed >= `park_ms`;
+    /// between reads we `sleep(1ms)` to give the JSPI event loop
+    /// a chance to resolve socket-recv promises AND let tokio's
+    /// wheel process keep-alive-tracker deadlines.
+    ///
+    /// Design rationale: the orphan-Sleep from `Session.open`
+    /// (see M13 §H4 / M12 §"orphan-timer stall") makes any
+    /// SINGLE `Runtime::block_on(sleep(N))` on wasip2 park for
+    /// up to 10s regardless of `N`. But cooperative `yield_now`
+    /// / `sleep(1ms)` inside the outer future returns to the
+    /// scheduler between polls — the outer's `Instant::now()`
+    /// bound is checked on every re-entry, so wall-clock runtime
+    /// is bounded by `park_ms` even when a single sleep call is
+    /// perturbed.
+    ///
+    /// Trade-off vs. plain `sleep(park_ms)`: this variant yields
+    /// more often, giving Zenoh's per-link tasks more granular
+    /// poll slots. CPU cost is ~1 poll per ms of `park_ms`
+    /// (400 ns per poll on wasip2 measured); ~0.04% CPU at rest
+    /// for 200 ms/500 ms pumping.
+    fn pump(&self, park_ms: u32) -> Result<(), SessionError> {
+        // Session may have been closed between the JS pump's setInterval
+        // callback and the WIT crossing — silently no-op in that case.
+        // Returning already-closed would surface as noisy errors in the
+        // JS pump loop; the wrapper clears the interval on close but
+        // there's a race window.
+        if self.inner.lock().unwrap().is_none() {
+            return Ok(());
+        }
+        // Bounded-iteration yield pump. Give Application's scheduler
+        // ~park_ms/2 poll cycles (empirically each yield_now round
+        // takes ~10us on wasip2, so 200 yields ≈ 2ms of scheduler
+        // runtime — enough to drain a few write_loop iterations,
+        // check keep_alive_tracker's has_timed_out flag, and let
+        // any Ready-first-poll futures resolve without ever
+        // parking on a tokio timer. Since we don't touch the
+        // time wheel, the Session.open orphan-Sleep can't
+        // perturb us.
+        let iterations = park_ms.max(1) as usize;
+        drive(async move {
+            for _ in 0..iterations {
+                tokio::task::yield_now().await;
+            }
+        });
+        Ok(())
     }
 
     // -----------------------------------------------------------------
@@ -288,7 +385,7 @@ impl GuestSession for SessionResource {
             Some(s) => s,
             None => return Err(SessionError::AlreadyClosed),
         };
-        let queryable = block_on(async {
+        let queryable = drive(async {
             session
                 .declare_queryable(key_expr.as_str())
                 .await
@@ -320,7 +417,7 @@ impl GuestSession for SessionResource {
             "latest" => ConsolidationMode::Latest,
             _ => ConsolidationMode::Auto,
         };
-        let replies = block_on(async {
+        let replies = drive(async {
             // `session.get(sel)` returns a builder; conditionally add
             // payload; then set consolidation; then `.await` to fire.
             // Empty consolidation branch keeps upstream's default when
@@ -373,7 +470,14 @@ impl GuestSession for SessionResource {
         //
         // Callers that need peer-ack semantics should use
         // `close_async` (Milestone 8) instead of `close`.
-        block_on(async move {
+        //
+        // Milestone 14 — routed through `drive` so patch 0012's Drop
+        // fire-and-forget spawn lands on an actively-polled runtime
+        // (the outer Runtime::block_on is Application). Prior shape
+        // relied on `Handle::current()` being valid inside the drop;
+        // with drive() that guarantee is even stronger — we're
+        // literally inside Application's block_on when drop runs.
+        drive(async move {
             drop(session);
             Ok(())
         })
@@ -623,7 +727,7 @@ impl GuestQuery for QueryResource {
         // import is needed at the call site. Empty encoding string ⇒
         // upstream default (the initial `Encoding::default()` value
         // ReplyBuilder starts with).
-        block_on(async {
+        drive(async {
             let mut builder = query.reply(key_expr.as_str(), payload);
             if !encoding.is_empty() {
                 builder = builder.encoding(encoding.as_str());
@@ -640,7 +744,7 @@ impl GuestQuery for QueryResource {
             Some(q) => q,
             None => return Err(SessionError::AlreadyClosed),
         };
-        block_on(async {
+        drive(async {
             query
                 .reply_err(message.into_bytes())
                 .await

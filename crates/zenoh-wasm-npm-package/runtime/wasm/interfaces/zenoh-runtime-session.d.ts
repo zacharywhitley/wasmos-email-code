@@ -113,6 +113,7 @@ export class Session {
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
   close(): void;
   closeAsync(timeoutMs: number): void;
+  pump(parkMs: number): void;
 }
 
 export class Subscription {

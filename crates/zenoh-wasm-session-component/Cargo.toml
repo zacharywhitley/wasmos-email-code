@@ -76,6 +76,7 @@ link-memory = [
     "dep:zenoh-link",
     "dep:zenoh-link-commons",
     "dep:zenoh-link-external",
+    "dep:zenoh-runtime",
     "dep:zenoh-wasm-link",
     "dep:zenoh-wasm-link-external",
     "dep:zenoh-wasm-wit-link-adapter",
@@ -108,6 +109,10 @@ zenoh = { path = "../../upstream/zenoh/zenoh", default-features = false, feature
 zenoh-link = { path = "../../upstream/zenoh/io/zenoh-link", default-features = false, features = ["transport_external"], optional = true }
 zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", optional = true }
 zenoh-link-external = { path = "../../upstream/zenoh/io/zenoh-links/zenoh-link-external", optional = true }
+# Milestone 14 — reach ZRUNTIME_POOL.block_on(&ZRuntime::Application, ...)
+# for the JS-driven pump and the WIT-export bodies. Patch 0023 provides
+# the `ZRuntimePool::block_on` accessor + reentry-safe `block_in_place`.
+zenoh-runtime = { path = "../../upstream/zenoh/commons/zenoh-runtime", optional = true }
 
 # `futures_executor::block_on` drives async bodies without establishing a
 # tokio runtime context, so upstream Zenoh's internal `Handle::block_on`

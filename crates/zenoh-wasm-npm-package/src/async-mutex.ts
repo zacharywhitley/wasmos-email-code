@@ -134,4 +134,31 @@ export class AsyncMutex {
             release();
         }
     }
+
+    /**
+     * Milestone 14 — skip-if-held variant. If the mutex is currently
+     * held OR has queued waiters, return `undefined` immediately
+     * without running `fn`. Only runs `fn` when the mutex is idle.
+     *
+     * Used by the JS-driven pump (`setInterval(() => session.pump())`)
+     * so a pump tick that lands while a real WIT call is in flight
+     * simply skips — the pump is periodic and the next tick will
+     * find the mutex idle. Prevents pump ticks from stacking up
+     * behind a slow user call.
+     *
+     * The pump's `fn` is a wrapper around `raw.pump(200)` which is
+     * a `Runtime::block_on(&Application, sleep(200ms))` — the pump
+     * is best-effort by design (missing a tick just delays the next
+     * KeepAlive by ~500ms; the 2500ms KeepAlive window has 5x
+     * headroom over one pump interval).
+     */
+    async tryRunExclusive<T>(
+        fn: () => Promise<T>,
+        label?: string,
+    ): Promise<T | undefined> {
+        if (this.busy) {
+            return undefined;
+        }
+        return this.runExclusive(fn, undefined, label);
+    }
 }

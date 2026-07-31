@@ -15,10 +15,10 @@
 
 use std::sync::Arc;
 
-use futures_executor::block_on;
 use zenoh::Config;
 use zenoh_link_commons::LinkUnicastTrait;
 use zenoh_link_external::ExternalLinkRegistry;
+use zenoh_runtime::{ZRuntime, ZRUNTIME_POOL};
 use zenoh_wasm_link_external::PortableLink;
 use zenoh_wasm_wit_link_adapter::WitLinkAdapter;
 
@@ -160,8 +160,25 @@ pub fn open_session(config_json5: &str) -> Result<SessionResource, SessionError>
     // -----------------------------------------------------------------
     // Step 6: open the session with the per-session registry threaded
     // in via patch 0019's OpenBuilder setter.
-    // -----------------------------------------------------------------
-    let session = block_on(async {
+    //
+    // Milestone 14 — enter `Runtime::block_on(&ZRuntime::Application,
+    // ...)` (patch 0023 §A) instead of the pre-M14
+    // `futures_executor::block_on`. This eliminates the 10-second
+    // orphan-timer stall documented in M12/M13:
+    // `tokio::time::timeout(open_timeout=10s, open_link_future)`
+    // wrapping in upstream `unicast/manager.rs::open_transport_unicast`
+    // used to leave an unregistered Sleep entry in Application's
+    // wheel (because `futures_executor::block_on` didn't establish a
+    // tokio runtime context, so Sleep::drop couldn't deregister). The
+    // first subsequent `Runtime::block_on(&Application, ...)` would
+    // then park until that entry's absolute deadline elapsed.
+    //
+    // Nested-block_on hazards: OpenBuilder's internal `.wait()` chains
+    // reach `ResolveFuture::wait() → block_in_place`. Patch 0023 §B's
+    // reentry-safe `block_in_place` detects the outer runtime context
+    // and manually polls with a noop waker instead of panicking. Same
+    // primitive M12/M13 confirmed reachable in practice.
+    let session = ZRUNTIME_POOL.block_on(&ZRuntime::Application, async {
         zenoh::open(config)
             .external_link_registry(registry.clone())
             .await

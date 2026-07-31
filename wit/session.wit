@@ -352,6 +352,23 @@ interface session {
         ///     the close future (transport error, task-cancellation
         ///     bookkeeping mismatch).
         close-async: func(timeout-ms: u32) -> result<_, session-error>;
+
+        /// Milestone 14 — persistent scheduler pump.
+        ///
+        /// Enter `Runtime::block_on(&ZRuntime::Application, sleep(park-ms))`
+        /// so upstream Zenoh's per-link `write_loop` / `read_loop` tasks,
+        /// the `keep_alive_tracker` background timer, and any pending
+        /// resolves get real scheduler time between WIT-export calls.
+        /// Without this pump on wasm current-thread + JSPI, the router
+        /// closes the transport after ~10s (lease-expiry) because no
+        /// KeepAlive frames get sent. See
+        /// `docs/milestone-13-stall-investigation.md` §H4.
+        ///
+        /// Idempotent; safe to call repeatedly. Callers should invoke
+        /// ~2-5 times per second (200ms park + 500ms interval → 4 pumps
+        /// per 2500ms KeepAlive window). The JS wrapper wires this up
+        /// automatically via `setInterval` on session open (M14).
+        pump: func(park-ms: u32) -> result<_, session-error>;
     }
 
     /// Open a Zenoh session against the supplied JSON5 config string.

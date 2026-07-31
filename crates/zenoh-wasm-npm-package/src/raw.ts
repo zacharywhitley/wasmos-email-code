@@ -56,6 +56,21 @@ export interface RawSession {
      * `close()`.
      */
     closeAsync?(timeoutMs: number): Promise<void>;
+    /**
+     * Milestone 14 — persistent scheduler pump.
+     *
+     * Blocks the guest under `Runtime::block_on(&Application,
+     * sleep(parkMs))`, giving upstream's per-link write_loop /
+     * read_loop tasks and the KeepAlive tracker background sleep
+     * real scheduler time. The wrapper calls this via `setInterval`
+     * on session open (routed through the M10i mutex with
+     * skip-if-held), so raw consumers usually don't touch it.
+     *
+     * Optional at runtime: pre-M14 transpiled artifacts don't
+     * expose it. The wrapper feature-detects and simply doesn't
+     * start the pump loop if `raw.pump` is undefined.
+     */
+    pump?(parkMs: number): Promise<void>;
 }
 
 /** Raw jco-side subscription. */
