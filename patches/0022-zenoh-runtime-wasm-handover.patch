@@ -1,0 +1,67 @@
+diff --git a/commons/zenoh-runtime/src/lib.rs b/commons/zenoh-runtime/src/lib.rs
+index a9daa46e4..62bebdcb5 100644
+--- a/commons/zenoh-runtime/src/lib.rs
++++ b/commons/zenoh-runtime/src/lib.rs
+@@ -250,6 +250,53 @@ impl Drop for ZRuntimePoolGuard {
+ 
+ pub struct ZRuntimePool(HashMap<ZRuntime, OnceLock<Runtime>>);
+ 
++// Patch 0022 (wasm): default handover for TX / RX / Net / Acceptor -> Application.
++//
++// On wasm every ZRuntime is a separate `new_current_thread` tokio runtime
++// (see `RuntimeParam::build`'s wasm branches above). Nothing calls
++// `block_on` on TX / RX / Net / Acceptor on the wasm-reachable code
++// paths, so any task spawned onto them is enqueued and never polled —
++// the failure mode traced in `docs/milestone-10-net-zruntime-investigation.md`
++// §2. Routing every non-Application variant's `Handle` back to Application
++// pre-stages M11's Option A fix (see §5, §6 of the same doc) by
++// consolidating the wasm task budget onto a single runtime, so that a
++// future `Application.block_on(...)` from the WIT-export bodies will
++// drive every previously-stranded task.
++//
++// Precedence: env-var-set `handover` (parsed into `RuntimeParam.handover`
++// by the `RegisterParam` macro) always wins — this default only kicks
++// in when the env var did not specify a handover for the requested
++// variant. Callers can therefore still override via `ZENOH_RUNTIME` at
++// startup if they need per-variant isolation for wasm debugging.
++//
++// This patch is a no-op on today's wasm runtime footprint: nothing yet
++// calls `Application.block_on(...)` from wasm-reachable paths (the WIT
++// exports still route through `futures_executor::block_on`), so the
++// TX / RX / Net / Acceptor tasks that get spawned onto Application via
++// this handover remain unpolled — same observable behaviour as before.
++// It exists solely so that M11 can flip the WIT-export drive without
++// also having to re-audit five spawn sites in transport code (Option D).
++//
++// Native semantics: no change — the wasm cfg-gate makes this function
++// the identity on native targets, so `ZRuntimePool::get` behaves
++// byte-for-byte as upstream 1.9.0 does.
++#[inline]
++fn wasm_default_handover(zrt: ZRuntime) -> ZRuntime {
++    #[cfg(target_family = "wasm")]
++    {
++        match zrt {
++            ZRuntime::TX | ZRuntime::RX | ZRuntime::Net | ZRuntime::Acceptor => {
++                ZRuntime::Application
++            }
++            ZRuntime::Application => ZRuntime::Application,
++        }
++    }
++    #[cfg(not(target_family = "wasm"))]
++    {
++        zrt
++    }
++}
++
+ impl ZRuntimePool {
+     fn new() -> Self {
+         Self(ZRuntime::iter().map(|zrt| (zrt, OnceLock::new())).collect())
+@@ -261,7 +308,7 @@ impl ZRuntimePool {
+         let param: &RuntimeParam = zrt.borrow();
+         let zrt = match param.handover {
+             Some(handover) => handover,
+-            None => *zrt,
++            None => wasm_default_handover(*zrt),
+         };
+ 
+         self.0
