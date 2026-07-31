@@ -43,10 +43,17 @@
 //!   writable, POLLERR|POLLHUP→error). Windows falls back to the
 //!   naive readable|writable constant — WSAPoll lives in
 //!   `windows-sys`, not `libc`, and the dep isn't worth pulling
-//!   in until there's a Windows CI story to verify it. A multi-fd
-//!   wait surface that would let the guest actually yield rather
-//!   than busy-loop is designed in
-//!   `wasi-rs/docs/wasm-native-poll-design.md`.
+//!   in until there's a Windows CI story to verify it.
+//! - `net-wait` is scaffolded (WIT declared, bindgen accepts the
+//!   `future<result<u32, host-error>>` return, `HostWithStore`
+//!   trait wired on the [`crate::HostData`] marker) but the
+//!   returned future resolves immediately to
+//!   `HostError::Internal(...)` — the real `tokio::io::unix::AsyncFd`
+//!   registration is designed in
+//!   `wasi-rs/docs/wasm-native-poll-design.md` and left for a
+//!   dedicated session. Guests that call `net-wait` today see a
+//!   clean fallback signal and can drop back to `net-poll` +
+//!   `wasmos:runtime/timers.wait-for-nanos`.
 //!
 //! Stubbing rather than fabricating success matches the codebase's
 //! `no-fake-success` rule (see `wasmos-wasi-provider`'s `SOCKETS`
@@ -229,14 +236,15 @@ wasmtime::component::bindgen!({
     // wasmos:runtime/timers is async so `wait-for-nanos` can `.await`
     // the tokio sleep (same rationale as `wasmos:host/timers` in the
     // main runtime-host bindgen — sync would block a tokio worker).
-    // wasip2:host/primitives stays sync; every op there is either a
-    // std syscall (clocks / random / stdio / env) or a stub. The
-    // sockets ops that would benefit from async are all stubs today;
-    // when they land they either move to a bespoke async wire or use
-    // `Handle::block_on` on the tokio runtime that's already driving
-    // the outer instantiate_async call.
+    //
+    // wasip2:host/primitives stays sync per-function; only `net-wait`
+    // needs the `store` marker so its trait method can construct a
+    // `wasmtime::component::FutureReader<Result<u32, HostError>>`
+    // (which needs `AsContextMut`). Same shape wasmtime-wasi's p3
+    // bindgen uses for `wasi:sockets/types.[method]tcp-socket.send`.
     imports: {
         "wasmos:runtime/timers@0.2.0": async,
+        "wasip2:host/primitives.net-wait": store | trappable,
     },
 });
 
@@ -1723,6 +1731,47 @@ fn pwrite_impl(
     let n = file.write(bytes).map_err(|e| map_io_kind(&e))?;
     let _ = file.seek(SeekFrom::Start(saved));
     Ok(u32::try_from(n).unwrap_or(u32::MAX))
+}
+
+// ---------------------------------------------------------------------
+// wasip2:host/primitives.net-wait — HostWithStore impl.
+//
+// This one function is `store`-marked in the bindgen! call above so
+// it can construct a `FutureReader<T>` (which needs `AsContextMut`).
+// The Host trait itself doesn't carry `net_wait` — it's isolated on
+// the `HostWithStore<T>` trait, implemented on the [`crate::HostData`]
+// marker rather than on `HostState`, matching the shape wasmtime-wasi
+// uses for wasi-p3 concurrent methods.
+//
+// First-slice impl returns an already-resolved future carrying
+// `HostError::Internal(...)` so guests calling `net-wait` see a
+// clean fallback signal and can drop back to the
+// `net-poll` + `wasmos:runtime/timers.wait-for-nanos` loop. Real
+// tokio::io::unix::AsyncFd wiring is tracked in
+// `wasi-rs/docs/wasm-native-poll-design.md` — see the "Wasmos-side
+// concrete plumbing" section for the SlotMap + AsyncFd shape.
+// ---------------------------------------------------------------------
+
+impl<T> prim::HostWithStore<T> for HostData {
+    fn net_wait(
+        mut host: wasmtime::component::Access<'_, T, Self>,
+        _sock: u32,
+        _interest: u32,
+    ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>>
+    {
+        // Construct a future that immediately resolves to the
+        // fallback-signaling error. `FutureReader::new` takes the
+        // store handle to allocate the future in the component
+        // instance's concurrency table.
+        wasmtime::component::FutureReader::new(&mut host, async {
+            wasmtime::error::Ok(Err(HostError::Internal(
+                "net-wait: real epoll-based impl not yet wired; \
+                 guest should fall back to net-poll + wasmos:runtime/\
+                 timers.wait-for-nanos"
+                    .into(),
+            )))
+        })
+    }
 }
 
 // ---------------------------------------------------------------------
