@@ -270,6 +270,41 @@ fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
                  is named at synth time rather than surfacing anonymously at \
                  core-instance instantiate time:\n{msg}"
             );
+            // Wall 8: `resolve_canon_opts` used to refuse a canon-lift
+            // whose param / result signature walked through a type slot
+            // whose origin was `Alias::Outer { sort: Type, count: 0 }`
+            // or `Alias::InstanceExport { sort: Type, .. }` — the outer
+            // component's `types_by_idx` shape wit-bindgen mints when
+            // an interface's func signature transitively `use
+            // pkg:iface.{some-type}`s at the enclosing scope. The
+            // pre-cleanup `flatten_vt` / `type_needs_memory` routed
+            // through `resolve_type_def` (`Origin::Definition`-only)
+            // and refused with "value type references type index N
+            // (origin=Alias(K)) which resolve_type_def cannot follow".
+            // The bind-time refusal downgraded the shim's
+            // `ImportedFuncBinding.local` to `None`, which cascaded
+            // into the Wall 7 adapter synthesizer's refusal for every
+            // wac-composed shape whose LIFT side needed OUTER memory
+            // (the `descriptor.stat` case surfaced it first). Post-fix
+            // `flatten_vt` delegates to `flatten_vt_local(None, ...)`
+            // and `type_needs_memory` chases through
+            // `resolve_type_def_through_aliases`, so the pre-fix Wall
+            // 7 refusal for `descriptor.stat` no longer appears.
+            assert!(
+                !msg.contains(
+                    "[method]descriptor.stat' has core signature FuncType { params: [I32], \
+                     results: [I32] }"
+                ) || !msg.contains(
+                    "ImportedFuncBinding.local` did not carry resolvable canon opts"
+                ),
+                "wall 8 regression — `resolve_canon_opts` is again refusing a canon-lift \
+                 whose param/result signature transitively walks through an outer-alias or \
+                 instance-export-alias type slot; the `flatten_vt` / `type_needs_memory` \
+                 walks need to chase alias chains (Wall 8 landing) so the shim's \
+                 `ImportedFuncBinding.local` receives resolvable canon opts and Wall 7's \
+                 lift-to-lower adapter can marshal the memory-mode retptr direction \
+                 across:\n{msg}"
+            );
         }
     }
 }

@@ -184,22 +184,24 @@ pub(crate) fn flatten_vt(
     component: &Component,
     vt: &ValType,
 ) -> Result<Vec<CoreFlatType>, RuntimeError> {
-    match vt {
-        ValType::Prim(p) => Ok(flatten(p)),
-        ValType::Ref(idx) => {
-            // A ValType::Ref may point at a Resource typedef (either
-            // `Defined(resource ...)` or `SubResource` imported abstract),
-            // possibly via `Origin::Alias` / `Origin::Import` chains that
-            // `resolve_type_def` does not follow. Route through
-            // `resolve_resource_slot` (Wall-12 helper) so aliased and
-            // imported resource projections both flatten to a single
-            // i32 handle — same wire shape as `own<T>` / `borrow<T>`.
-            if crate::resolve_resource_slot(component, *idx).is_some() {
-                return Ok(vec![CoreFlatType::I32]);
-            }
-            flatten_def(component, resolve_def(component, vt)?)
-        }
-    }
+    // Wall 8: delegate to the alias-aware `flatten_vt_local` with a
+    // `None` local scope. The `_local` variant routes through
+    // `resolve_local_or_outer`, which chases `Alias::Outer { count: 0 }`
+    // chains (via `resolve_type_def_alias_ref`) AND
+    // `Alias::InstanceExport { sort: Type, .. }` chains (via
+    // `project_instance_body_type_export_inlined`). Both surface in the
+    // WAC-composed multi-shim shape when a canon-lift's params or
+    // results transitively `use pkg:iface.{some-type}` at the enclosing
+    // scope — the outer's `types_by_idx` lands those at `Origin::Alias`
+    // rather than `Origin::Definition`, and the bind-time
+    // `resolve_canon_opts` check (which calls `func_signature_needs_memory`
+    // and `func_params_need_realloc`, both of which walk types via
+    // `flatten_vt`) would otherwise refuse a valid canon-lift with
+    // "resolve_type_def cannot follow (Origin::Definition only)". The
+    // `None` local scope preserves the original `flatten_vt` contract —
+    // the resource-slot short-circuit inside `flatten_vt_local` behaves
+    // identically when `local_types` is `None`.
+    flatten_vt_local(component, None, vt)
 }
 
 /// Combined layout (align + size) descriptor for use with the canonical
@@ -232,7 +234,22 @@ fn resolve_def<'a>(
     // silently resolve to the wrong entry (or `None`). The
     // `resolve_type_def` helper in `crate::lib` already does the
     // dispatch — reuse it.
-    let td_opt = crate::resolve_type_def(component, *idx);
+    //
+    // Wall 8: when `resolve_type_def` (Origin::Definition only) fails,
+    // fall back to `resolve_type_def_alias_ref` which walks
+    // `Alias::Outer { sort: Type, count: 0, index }` chains through
+    // `types_by_idx` until it reaches a Definition slot. This is the
+    // WAC-composed shim shape — each interface's outer-alias-only type
+    // slots (introduced by wit-bindgen when a shim's func signature
+    // uses aggregate types declared at the enclosing component scope)
+    // land at `Origin::Alias(_)` in the outer's `types_by_idx`, so the
+    // bind-time `func_signature_needs_memory` / `flatten_vt` walks
+    // over a canon-lift's params/results transitively hit those alias
+    // slots and previously refused with "resolve_type_def cannot
+    // follow" — cleanly resolved here without changing semantics for
+    // the Origin::Definition base case.
+    let td_opt = crate::resolve_type_def(component, *idx)
+        .or_else(|| crate::resolve_type_def_alias_ref(component, *idx));
     let td = td_opt.ok_or_else(|| {
         // Diagnose the alias chain — probably an Origin::Alias into
         // an imported interface's type export that resolve_type_def
@@ -336,6 +353,13 @@ fn align_of_def(component: &Component, dvt: &DefValType) -> Result<u32, RuntimeE
     }
 }
 
+// Kept alongside `flatten_def_local` for documentation of the
+// outer-only flatten contract, even though Wall 8 rerouted
+// `flatten_vt` through `flatten_vt_local(None, ...)` (the alias-aware
+// sibling). The symmetry helps a reader diffing the two paths — the
+// only wire-shape delta between `flatten_def` and `flatten_def_local`
+// is the type-ref resolver, so the flat-form arms stay identical.
+#[allow(dead_code)]
 fn flatten_def(
     component: &Component,
     dvt: &DefValType,

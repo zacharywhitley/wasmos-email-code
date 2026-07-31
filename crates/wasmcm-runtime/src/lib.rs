@@ -9634,13 +9634,39 @@ fn type_needs_memory(component: &Component, vt: &ValType) -> Result<bool, Runtim
             // that lives in a re-projected component-level export slot
             // has no direct entry in the producer-keyed `component.types`
             // vector. Same rationale as `resolve_type_def`.
-            let td = resolve_type_def(component, *idx).ok_or_else(|| {
-                RuntimeError::Unsupported(alloc::format!(
-                    "value type references type index {} which is outside the type space",
-                    idx.0
-                ))
-            })?;
-            match td {
+            //
+            // Wall 8: when the direct Origin::Definition lookup misses,
+            // chase through `resolve_type_def_through_aliases` which
+            // walks BOTH `Alias::Outer { sort: Type, count: 0, index }`
+            // chains AND `Alias::InstanceExport { sort: Type, instance,
+            // name }` chains (via
+            // `project_instance_body_type_export`). Wit-bindgen's
+            // WAC-composed shim shape mints alias-only type slots
+            // (both flavours) for signatures that transitively `use
+            // pkg:iface.{some-type}` at the enclosing component scope;
+            // the bind-time canon-opts check (via `resolve_canon_opts`
+            // → `func_signature_needs_memory`) needs to see through
+            // those aliases without changing Origin::Definition
+            // semantics for direct-definition slots. The alias-chased
+            // path returns an owned `TypeDef` (the projection helper
+            // may inline instance-body Refs), so we bind it locally
+            // and match on the borrow.
+            let owned_td: Option<TypeDef> = if resolve_type_def(component, *idx).is_none() {
+                resolve_type_def_through_aliases(component, *idx)
+            } else {
+                None
+            };
+            let td_ref: &TypeDef = if let Some(ref o) = owned_td {
+                o
+            } else {
+                resolve_type_def(component, *idx).ok_or_else(|| {
+                    RuntimeError::Unsupported(alloc::format!(
+                        "value type references type index {} which is outside the type space",
+                        idx.0
+                    ))
+                })?
+            };
+            match td_ref {
                 TypeDef::Defined(dvt) => match dvt {
                     wasmcm_ir::DefValType::Prim(p) => {
                         Ok(matches!(p, PrimValType::String | PrimValType::ErrorContext))
