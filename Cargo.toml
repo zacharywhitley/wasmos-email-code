@@ -252,6 +252,25 @@ exclude = [
   # reproduce), the signalling-protocol spec, and the wasm-peer-
   # mode blocker for session-level two-browser.
   "crates/zenoh-wasm-m8-webrtc-two-browser-demo",
+  # M9 — realistic demo consumer application built on top of the shipped
+  # @tegmentum/zenoh-wasm npm package. NOT a Rust crate at all (no
+  # Cargo.toml): a JS-only Node + browser presence-board demo whose sole
+  # purpose is to exercise the wrapper's public surface as an EXTERNAL
+  # consumer would, and to record the friction that surfaces. Contents:
+  #   * package.json — file: dep on ../zenoh-wasm-npm-package.
+  #   * server/publisher.mjs — one simulated user per Node process
+  #     (session.open + subscribe + declareQueryable + put heartbeat).
+  #   * server/orchestrator.mjs — turnkey `node orchestrator.mjs` starts
+  #     zenohd + N publishers + a static file server that mounts the
+  #     wrapper's runtime/dist directories under /vendor/.
+  #   * public/{index.html, app.js} — browser page (subscribe + get +
+  #     tile-grid render + reconnect indicator).
+  #   * README.md — consumer walkthrough.
+  # Round-trip via:
+  #   scripts/m9-demo-app-e2e.sh
+  # See docs/milestone-9-demo-app.md for the friction record — that's
+  # the actual deliverable of this milestone.
+  "crates/zenoh-wasm-demo-consumer-app",
 ]
 
 [workspace.package]
