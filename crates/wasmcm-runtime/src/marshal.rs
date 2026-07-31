@@ -2456,9 +2456,18 @@ pub(crate) fn load_value_at(
             let handle = resources.new_own(*target, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
-        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
-            "memory-mode load of a borrow<T> is deferred beyond M6".into(),
-        )),
+        // M6 simplified handle model: mirror of the `Own` arm above. See
+        // [`lift_flat_component_value_memfull`]'s `Borrow` arm for the
+        // borrow-scope rationale — reps are authoritative at M6, the
+        // shared table's entries round-trip cleanly through
+        // [`ResourceCtx::rep_of`] on the lower side.
+        DefValType::Borrow(target) => {
+            let bytes = engine.memory_read(memory, u64::from(offset), 4)?;
+            let rep =
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let handle = resources.new_own(*target, u64::from(rep))?;
+            Ok(ComponentValue::Borrow(handle))
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "memory-load not implemented at M4 for {}",
             def_kind_str(other)
@@ -3324,11 +3333,18 @@ pub(crate) fn lift_flat_component_value_memfree(
             let handle = resources.new_own_by_id(id, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
-        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
-            "canon-lower memory-free lift: `borrow<T>` as a lifted input is deferred \
-             beyond M6"
-                .into(),
-        )),
+        // M6 simplified handle model: mirror of the `Own` arm above.
+        // See [`lift_flat_component_value_memfull`]'s `Borrow` arm for
+        // the borrow-scope rationale — the same rep-on-wire treatment
+        // applies to the memory-free (flat) canon-lower walker; the
+        // lower path at `lower_flat_component_value_memfree` extracts
+        // the rep via `rep_of_by_id` regardless of Own/Borrow.
+        DefValType::Borrow(target) => {
+            let rep = handle_slot_i32(slice)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            Ok(ComponentValue::Borrow(handle))
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "canon-lower memory-free lift: unsupported shape {}",
             def_kind_str(other)
@@ -3896,9 +3912,22 @@ pub(crate) fn load_value_at_dyn(
             let handle = resources.new_own_by_id(id, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
-        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
-            "memory-mode load of a borrow<T> is deferred beyond M6 (dyn walker)".into(),
-        )),
+        // M6 simplified handle model: mirror of the `Own` arm above.
+        // See [`lift_flat_component_value_memfull`]'s `Borrow` arm for
+        // the borrow-scope rationale — the wall-12 dyn walker's load
+        // path is symmetric with the dyn walker's store path
+        // (`store_value_at_dyn`) which has already been serving
+        // `Borrow` since wall 12; the missing lift arm was the last
+        // asymmetry.
+        DefValType::Borrow(target) => {
+            let bytes = engine
+                .memory_read(memory, u64::from(offset), 4)
+                .map_err(RuntimeError::Engine)?;
+            let rep = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            Ok(ComponentValue::Borrow(handle))
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "memory-mode load_value_at_dyn: unsupported shape {}",
             def_kind_str(other)
@@ -4824,9 +4853,26 @@ pub(crate) fn lift_flat_component_value_memfull(
             let handle = resources.new_own_by_id(id, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
-        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
-            "memory-mode lift: `borrow<T>` as a lifted input is deferred beyond M6".into(),
-        )),
+        // M6 simplified handle model (see the `ResourceCtx` doc-comment):
+        // the wire's i32 for `own<T>` / `borrow<T>` carries the underlying
+        // rep, not a handle-table index. Symmetric with the `Own` arm
+        // above, we install the rep into the shared resource table and
+        // return a `ComponentValue::Borrow` wrapping the freshly minted
+        // handle. The borrow-scope enforcement (`begin_lend`/`end_lend`)
+        // that the pure Canonical-ABI story defers a call's borrow-scope
+        // through is a no-op at M6 — the caller's tables and the
+        // callee's tables are the same `BTreeMap<ResourceId, ResourceTable>`
+        // instance, and every rep round-trips through
+        // [`resolve_resource_id_local`] + [`ResourceCtx::rep_of_by_id`]
+        // on the lower side. Distinguishing the `Own`/`Borrow` variants
+        // in `ComponentValue` still matters because downstream handling
+        // (provider bridging, plan executor drop policy) branches on it.
+        DefValType::Borrow(target) => {
+            let rep = handle_slot_i32(slice)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            Ok(ComponentValue::Borrow(handle))
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "memory-mode lift: unsupported shape {}",
             def_kind_str(other)

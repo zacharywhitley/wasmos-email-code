@@ -254,7 +254,7 @@ fn component_blob_is_deterministic() {
 // canonical exports table shifted — the deterministic SHA drifted
 // accordingly. Regenerate with `just build-runtime-guest`.
 const EXPECTED_TASK36_SHA: &str =
-    "fa4761e2aa044c64547774686a4b993c97e742ef2f2ceaa7a5eb154410a38eda";
+    "664b5a18713530e327d1cb81022072e66171b044b30b865a7c76fe09d936ddff";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
