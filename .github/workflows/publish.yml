@@ -1,6 +1,21 @@
 # SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 #
-# Publish @tegmentum/zenoh-wasm to npmjs.com.
+# Publish @tegmentum/zenoh-wasm to GitHub Packages (npm.pkg.github.com).
+#
+# M9 target: GitHub Packages, not npmjs.com. The npmjs.com scope
+# `@tegmentum` is not yet reserved, so the previous M8 workflow (which
+# published to `registry.npmjs.org`) blocks on an external approval
+# step that hasn't happened. GitHub Packages needs no external
+# approval — the repo already owns the `@tegmentum` scope on
+# `npm.pkg.github.com`, and `GITHUB_TOKEN` is auto-provisioned for
+# every workflow run.
+#
+# Consumers install with a one-line `.npmrc`:
+#
+#   @tegmentum:registry=https://npm.pkg.github.com
+#
+# See docs/milestone-9-github-packages.md for the migration path back
+# to npmjs.com when the name is available.
 #
 # Triggered by pushing a `v*.*.*` (or `v*.*.*-*`) tag whose value matches
 # `crates/zenoh-wasm-npm-package/package.json`'s `version` field. The tag
@@ -21,9 +36,12 @@
 # risk shipping bytes that were never reviewed. If runtime/ needs to move
 # for a release, run `scripts/regen-runtime.sh` locally, commit, then tag.
 #
-# Provenance attestation is enabled via `--provenance` — npm records that
-# this specific tarball came from this specific workflow run and this
-# specific commit. Requires `id-token: write` on the job.
+# Provenance attestation: GitHub Packages does NOT yet support npm's
+# `--provenance` flag (which requires the `sigstore` OIDC flow wired
+# to npmjs.com). This workflow ships WITHOUT provenance until either
+# (a) GitHub Packages adds provenance support, or (b) we migrate to
+# npmjs.com. The tag → commit lineage is still recoverable via the
+# GitHub Actions run summary that publishes the tarball.
 
 name: Publish
 
@@ -71,7 +89,7 @@ jobs:
               with:
                   submodules: recursive
 
-            - name: Apply zenoh patches 0001..0019
+            - name: Apply zenoh patches 0001..0020
               run: |
                   for p in patches/00*.patch; do
                       if git -C upstream/zenoh apply --check "$p" 2>/dev/null; then
@@ -120,26 +138,31 @@ jobs:
                   if-no-files-found: ignore
 
     publish:
-        name: npm publish
+        name: npm publish (GitHub Packages)
         needs: [verify, e2e]
         runs-on: ubuntu-latest
         environment:
             name: publish
-            url: https://www.npmjs.com/package/@tegmentum/zenoh-wasm/v/${{ needs.verify.outputs.version }}
+            url: https://github.com/tegmentum/zenoh-wasm/pkgs/npm/zenoh-wasm
         permissions:
             contents: read
-            id-token: write # npm provenance attestation
+            packages: write # required to publish to GitHub Packages
         defaults:
             run:
                 working-directory: crates/zenoh-wasm-npm-package
         steps:
             - uses: actions/checkout@v4
 
-            - name: Setup Node.js 22
+            - name: Setup Node.js 22 (GitHub Packages registry)
               uses: actions/setup-node@v4
               with:
                   node-version: "22"
-                  registry-url: "https://registry.npmjs.org"
+                  registry-url: "https://npm.pkg.github.com"
+                  # `scope` binds the auth token to @tegmentum/* only.
+                  # setup-node writes ~/.npmrc with:
+                  #   @tegmentum:registry=https://npm.pkg.github.com
+                  #   //npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}
+                  scope: "@tegmentum"
                   cache: npm
                   cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
 
@@ -177,17 +200,30 @@ jobs:
                       console.log("all required paths present");
                   '
 
-            - name: Publish to npm with provenance
+            - name: Publish to GitHub Packages
               env:
-                  NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-              run: npm publish --access public --provenance
+                  # GITHUB_TOKEN is auto-provisioned by Actions with the
+                  # `packages: write` permission requested above. No manual
+                  # secret setup required.
+                  NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: npm publish --registry https://npm.pkg.github.com
 
             - name: Summary
               run: |
                   {
-                      echo "## Published"
+                      echo "## Published to GitHub Packages"
                       echo ""
                       echo "\`@tegmentum/zenoh-wasm@${{ needs.verify.outputs.version }}\`"
                       echo ""
-                      echo "https://www.npmjs.com/package/@tegmentum/zenoh-wasm/v/${{ needs.verify.outputs.version }}"
+                      echo "https://github.com/tegmentum/zenoh-wasm/pkgs/npm/zenoh-wasm"
+                      echo ""
+                      echo "### Consumer setup"
+                      echo ""
+                      echo "Add to your project's \`.npmrc\`:"
+                      echo ""
+                      echo "\`\`\`"
+                      echo "@tegmentum:registry=https://npm.pkg.github.com"
+                      echo "\`\`\`"
+                      echo ""
+                      echo "Then \`npm install @tegmentum/zenoh-wasm@${{ needs.verify.outputs.version }}\`."
                   } >> "$GITHUB_STEP_SUMMARY"

@@ -17,7 +17,48 @@ Self-contained: the package ships a pre-transpiled ~7 MiB wasm bundle
 plus JS glue. No `cargo`, `wasm-tools`, `jco`, or Rust toolchain
 required at install time.
 
-## Install
+## Installation
+
+`@tegmentum/zenoh-wasm` is currently published on **GitHub Packages**
+(`npm.pkg.github.com`), not npmjs.com. Consumers need to configure npm
+to resolve scoped `@tegmentum/*` packages against GitHub's registry.
+
+### 1. Configure the registry
+
+Add a line to your project's `.npmrc` (create the file if it doesn't
+exist — it sits next to `package.json`):
+
+```
+@tegmentum:registry=https://npm.pkg.github.com
+```
+
+Or run once and let npm write the entry for you:
+
+```sh
+npm config set @tegmentum:registry https://npm.pkg.github.com
+```
+
+### 2. Authenticate (only for private consumers)
+
+Public GitHub Packages allow anonymous read once you're inside the
+GitHub ecosystem, but npm still expects a token when it hits
+`npm.pkg.github.com`. Create a
+[personal access token](https://github.com/settings/tokens) with the
+`read:packages` scope and add it to `~/.npmrc` (user-level, NOT the
+project `.npmrc`):
+
+```
+//npm.pkg.github.com/:_authToken=YOUR_PAT_HERE
+```
+
+In CI, use the auto-provisioned `GITHUB_TOKEN` instead of a PAT:
+
+```yaml
+- run: echo "//npm.pkg.github.com/:_authToken=${{ secrets.GITHUB_TOKEN }}" >> ~/.npmrc
+- run: npm install
+```
+
+### 3. Install
 
 ```sh
 npm install @tegmentum/zenoh-wasm
@@ -28,6 +69,14 @@ Older Node (< 22.4)? Add the `ws` peer:
 ```sh
 npm install @tegmentum/zenoh-wasm ws
 ```
+
+### Migrating to npmjs.com
+
+If/when the `@tegmentum` scope on npmjs.com is available and we
+publish there, the `.npmrc` line becomes unnecessary and
+`npm install @tegmentum/zenoh-wasm` will work out of the box. See
+[`docs/milestone-9-github-packages.md`](../../docs/milestone-9-github-packages.md)
+for the migration record.
 
 ## Hello world
 

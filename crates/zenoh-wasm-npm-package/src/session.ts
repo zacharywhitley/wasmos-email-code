@@ -24,7 +24,7 @@
 //   * The `link-network::connect` semantics — the wrapper preconnects
 //     WebSockets and hands them to the guest via registerPreconnected.
 
-import { isRawConfig, serializeConfig, type SessionConfig, type RawConfig } from './config.js';
+import { isRawConfig, serializeConfig, type QueryConsolidation, type SessionConfig, type RawConfig } from './config.js';
 import { loadRaw, type RawSession } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';

@@ -1,14 +1,23 @@
 # Milestone 8 — publish infrastructure
 
-Status: **shipped** (publish-ready workflows, not yet published). M8
-delivers the last hop of the M7 npm-package track: a CI regression
-gate, a tag-triggered publish workflow with npm provenance, a
-CHANGELOG, and this checklist. Once the maintainer performs the one-
-time user actions below (npm name reservation + `NPM_TOKEN` secret +
-`publish` environment), every release is a single `git tag && git push`
-operation.
+> **M9 update (2026-07-30)**: Publish target changed from npmjs.com to
+> **GitHub Packages** (`npm.pkg.github.com`). The M8 workflow and
+> checklist assumed an npmjs.com account with the `@tegmentum` scope
+> reserved — that reservation never happened, and M8 was blocking on it.
+> M9 rewrites the workflow to publish to GitHub Packages, which needs
+> no external approvals: the GitHub repo already owns the `@tegmentum`
+> scope on GitHub's registry, and `GITHUB_TOKEN` is auto-provisioned.
+> This document is the maintained checklist; the M9 landing record is
+> `docs/milestone-9-github-packages.md`.
 
-The M8 delta from M7 is workflow YAML and docs — no wrapper changes,
+Status: **shipped** (publish-ready workflows, not yet published). The
+combined M8+M9 stack delivers the last hop of the M7 npm-package track:
+a CI regression gate, a tag-triggered publish workflow targeting
+GitHub Packages, a CHANGELOG, and this checklist. Once the maintainer
+performs the one-time user actions below, every release is a single
+`git tag && git push` operation.
+
+The delta from M7 is workflow YAML and docs — no wrapper changes,
 no wasm changes, no patch additions. The shipped artifact is
 byte-identical to what M7 landed.
 
@@ -23,7 +32,8 @@ byte-identical to what M7 landed.
 5. What CI does (and doesn't)
 6. What the publish workflow does (and doesn't)
 7. Failure modes and rollback
-8. File inventory
+8. Migrating from GitHub Packages to npmjs.com
+9. File inventory
 
 ---
 
@@ -31,40 +41,47 @@ byte-identical to what M7 landed.
 
 ### 1a. npm package name
 
-Package currently declares `@tegmentum/zenoh-wasm`. If a different
-name is preferred, update BOTH:
+Package currently declares `@tegmentum/zenoh-wasm`. On GitHub
+Packages the scope MUST match the GitHub org/user that owns the
+repository, so if the repo moves (e.g. to `eclipse-zenoh/zenoh-wasm`)
+the scope has to move with it — GitHub rejects publishes to a scope
+that doesn't own the source repo.
+
+If a different name is preferred, update BOTH:
 
 -   `crates/zenoh-wasm-npm-package/package.json` — the `name` field
     plus the `homepage`, `repository.url`, `bugs.url` (they hard-code
     `tegmentum/zenoh-wasm`).
 -   `crates/zenoh-wasm-npm-package/CHANGELOG.md` — the reference links
     at the bottom.
--   `.github/workflows/publish.yml` — the `environment.url` and the
-    summary step both interpolate `@tegmentum/zenoh-wasm` in the URL.
+-   `.github/workflows/publish.yml` — the `environment.url`, the
+    `scope` under `setup-node`, and the summary step all interpolate
+    `@tegmentum` / `tegmentum/zenoh-wasm`.
+-   `crates/zenoh-wasm-npm-package/README.md` — the `.npmrc` snippet
+    hard-codes `@tegmentum:registry=...`.
 
-Reasonable alternatives:
+Reasonable alternatives (on the npmjs.com migration path — GitHub
+Packages is locked to the repo owner's scope):
 
 -   `@eclipse-zenoh/wasm` — requires blessing from the eclipse-zenoh
-    GitHub org. Most legitimacy, longest lead time.
+    GitHub org (both for the GitHub Packages scope and, later, for
+    the npmjs.com scope).
 -   `@eclipse-zenoh/wasm-client` — as above; the `-client` suffix
     matches `zenoh-python` and `zenoh-c` naming conventions.
--   `zenoh-wasm` (unscoped) — simplest. Requires the unscoped name
-    not to be squatted on npmjs.com. If available, easiest sell.
--   `@tegmentum/zenoh-wasm` — current pick. Fastest to reserve
-    (single-user scope). Rebrandable later via `npm deprecate` +
-    republish under a new name.
-
-Cost of getting this wrong once published: rebranding npm packages is
-awkward. Consumers who installed the old name see a deprecation
-notice; downloads split across two names for months; the old name
-never fully retires. Pick deliberately.
+-   `zenoh-wasm` (unscoped) — **not available on GitHub Packages**;
+    GitHub Packages requires all npm packages to be scoped. Only an
+    option on npmjs.com migration.
+-   `@tegmentum/zenoh-wasm` — current pick. Matches the repo owner
+    on GitHub, so GitHub Packages accepts it as-is. Rebrandable via
+    `npm deprecate` + republish under a new name.
 
 ### 1b. GitHub org / repository
 
 The `repository.url`, `homepage`, `bugs.url`, and CHANGELOG links all
 point at `https://github.com/tegmentum/zenoh-wasm`. If the canonical
-home is different (e.g. a personal fork, an org repo), update the
-five places above before the first tag.
+home is different (e.g. a personal fork, an org repo), update those
+places before the first tag AND update the package `name` scope to
+match (see §1a).
 
 ### 1c. Publish environment approval
 
@@ -84,68 +101,67 @@ choice is made in the GitHub settings, not in YAML.
 
 ---
 
-## 2. Pre-first-publish user actions
+## 2. Pre-first-publish user actions (GitHub Packages)
 
-One-time setup before the first `v0.1.0-alpha.1` tag lands.
+One-time setup before the first `v0.1.0-alpha.1` tag lands. GitHub
+Packages needs FAR less setup than npmjs.com — no external account,
+no name reservation, no token generation.
 
-### 2a. Reserve the npm scope + name
+### 2a. Verify scope ownership
 
-Log in to https://www.npmjs.com (create an account if needed).
+GitHub Packages requires the npm scope to match the repository
+owner. This package uses `@tegmentum/zenoh-wasm` and lives at
+`https://github.com/tegmentum/zenoh-wasm` — the scope matches, so no
+action is needed. Verify with:
 
-If the name is scoped (`@tegmentum/zenoh-wasm`):
+```sh
+gh api /users/tegmentum        # confirm the account/org exists
+gh api /repos/tegmentum/zenoh-wasm   # confirm the repo exists
+```
 
-1. Create the organization: https://www.npmjs.com/org/create
-2. Pick free tier ($0/mo, public packages only — fine for open
-   source).
-3. Verify the scope is claimed:
-   `npm view @tegmentum` should return the org metadata, not 404.
+If the scope and repo owner ever diverge (e.g. repo moves to an
+`eclipse-zenoh` org), rename the package scope FIRST — see §1a — or
+GitHub Packages will 401 the publish.
 
-If the name is unscoped (`zenoh-wasm`):
+### 2b. GitHub Actions token
 
-1. Check availability: `npm view zenoh-wasm` — expect a 404.
-2. Name is auto-claimed on first `npm publish` (no pre-reservation
-   needed for unscoped names).
+**Nothing to do.** GitHub Actions auto-provisions `GITHUB_TOKEN` for
+every workflow run with the permissions declared in the workflow YAML
+(`packages: write` is set on the publish job). No secret to create,
+no expiration to track, no rotation policy.
 
-### 2b. Create an npm access token
+If you ever need to publish from outside CI (e.g. a local one-off),
+create a
+[personal access token](https://github.com/settings/tokens/new) with
+the `write:packages` scope and add it to `~/.npmrc`:
 
-1. https://www.npmjs.com/settings/<user>/tokens → "Generate New Token"
-2. Type: **Granular Access Token** (the classic tokens are being
-   phased out and produce warnings).
-3. Expiration: 1 year (max granular allows).
-4. Packages and scopes: **restrict to `@tegmentum/zenoh-wasm`** (or
-   whichever name was chosen). Do NOT grant "all packages" scope.
-5. Permissions: **Read and write**.
-6. Copy the token immediately — npm never shows it again.
+```
+//npm.pkg.github.com/:_authToken=YOUR_PAT_HERE
+```
 
-### 2c. Save the token as a GitHub Actions secret
+### 2c. Create the `publish` GitHub Actions environment
 
-1. https://github.com/<org>/zenoh-wasm/settings/secrets/actions →
-   "New repository secret".
-2. Name: **`NPM_TOKEN`** (matches the workflow's
-   `secrets.NPM_TOKEN` reference).
-3. Value: the token from step 2b.
-
-### 2d. Create the `publish` GitHub Actions environment
-
-1. https://github.com/<org>/zenoh-wasm/settings/environments → "New
-   environment".
+1. https://github.com/tegmentum/zenoh-wasm/settings/environments →
+   "New environment".
 2. Name: **`publish`** (matches `environment: publish` in the
    workflow).
 3. (Optional) Required reviewers: add the maintainer. See §1c.
 4. (Optional) Deployment branches: restrict to tags matching
    `v*.*.*` and `v*.*.*-*`.
 
-### 2e. (Recommended) Branch protection on `main`
+### 2d. (Recommended) Branch protection on `main`
 
-1. https://github.com/<org>/zenoh-wasm/settings/branches → "Add rule".
+1. https://github.com/tegmentum/zenoh-wasm/settings/branches → "Add
+   rule".
 2. Branch pattern: `main`.
 3. Require status checks — pick the CI jobs (`package`, `e2e-node`).
 4. Require pull request reviews (optional for solo maintainers).
 
-That is the full setup. Everything else (Rust toolchain install,
-Firefox install, geckodriver install, cargo cache warm-up, npm
-publish credential handling, provenance attestation, tag-to-version
-verification) is handled by the workflow.
+That is the full setup. No `NPM_TOKEN` secret, no npmjs.com org, no
+per-scope token restrictions. Everything else (Rust toolchain
+install, Firefox install, geckodriver install, cargo cache warm-up,
+tag-to-version verification, npm publish credential handling) is
+handled by the workflow.
 
 ---
 
@@ -157,7 +173,8 @@ maintainer wall-clock + 15 minutes of CI wall-clock.
 ### 3a. Ensure `main` is green
 
 The `e2e-node` and `package` jobs on the last main commit must have
-passed. Check https://github.com/<org>/zenoh-wasm/actions and confirm.
+passed. Check https://github.com/tegmentum/zenoh-wasm/actions and
+confirm.
 
 If a wasm-side change landed, also verify `runtime/wasm/` was
 regenerated in that PR:
@@ -247,7 +264,7 @@ This fires the `Publish` workflow (see
 
 ### 3g. Watch the workflow
 
-https://github.com/<org>/zenoh-wasm/actions/workflows/publish.yml
+https://github.com/tegmentum/zenoh-wasm/actions/workflows/publish.yml
 
 The workflow runs three jobs sequentially:
 
@@ -255,18 +272,23 @@ The workflow runs three jobs sequentially:
    `"0.1.0-alpha.2"`. Fails fast if they diverge.
 2. **e2e** — runs `scripts/m7-npm-package-e2e.sh` with Firefox.
 3. **publish** — gated on the `publish` environment. If the
-   environment requires reviewers, approve here. Then `npm publish
-   --access public --provenance` runs.
+   environment requires reviewers, approve here. Then
+   `npm publish --registry https://npm.pkg.github.com` runs against
+   GitHub Packages using the auto-provisioned `GITHUB_TOKEN`.
 
-### 3h. Verify on npmjs.com
+### 3h. Verify on GitHub Packages
 
-1. Visit https://www.npmjs.com/package/@tegmentum/zenoh-wasm/v/0.1.0-alpha.2.
-2. Confirm the provenance badge shows the source commit + workflow.
+1. Visit https://github.com/tegmentum/zenoh-wasm/pkgs/npm/zenoh-wasm.
+2. Confirm the new version appears in the "Recent versions" panel.
 3. Install in a clean directory:
 
     ```sh
     mkdir /tmp/zenoh-wasm-verify && cd /tmp/zenoh-wasm-verify
     npm init -y
+    printf '@tegmentum:registry=https://npm.pkg.github.com\n' > .npmrc
+    # Anonymous read on public GitHub Packages still expects an auth
+    # header — set a PAT with `read:packages` in ~/.npmrc, or use the
+    # default `gh auth token` in CI.
     npm install @tegmentum/zenoh-wasm@0.1.0-alpha.2
     node -e "import('@tegmentum/zenoh-wasm').then(m => console.log(Object.keys(m)))"
     ```
@@ -298,7 +320,9 @@ explicitly so consumers know what to expect.
     baseline moves substantially (new patches, new WIT surface).
 -   Deprecate previous alphas as new ones ship (`npm deprecate
     @tegmentum/zenoh-wasm@0.1.0-alpha.1 "superseded by
-    0.1.0-alpha.2"`).
+    0.1.0-alpha.2"` — the `--registry` flag is needed when the
+    package lives on GitHub Packages:
+    `npm deprecate ... --registry https://npm.pkg.github.com`).
 
 ### 4b. Beta (`0.x.y-beta.N`)
 
@@ -426,14 +450,13 @@ aborted.
 
 ### 6c. `publish`
 
-Gated on the `publish` environment (see §2d). If the environment
+Gated on the `publish` environment (see §2c). If the environment
 requires reviewers, waits for approval.
 
-Runs `npm publish --access public --provenance`. The `--provenance`
-flag requires `id-token: write` on the job (declared in the workflow)
-and causes npm to record an attestation linking the published tarball
-to the exact commit + workflow run. Consumers can verify with `npm
-audit signatures` or view the badge on npmjs.com.
+Runs `npm publish --registry https://npm.pkg.github.com`. Requires
+`packages: write` on the job (declared in the workflow). Consumers
+verify the tarball lineage via the GitHub Actions run linked from
+the package page.
 
 The workflow does NOT re-run `scripts/regen-runtime.sh`. The
 committed `runtime/wasm/` is what ships. Rationale: regenerating in
@@ -444,6 +467,10 @@ truth.
 
 ### 6d. What the publish workflow does NOT do
 
+-   **Doesn't attach npm provenance.** GitHub Packages doesn't yet
+    support the `--provenance` sigstore flow. Migration to npmjs.com
+    (see §8) restores provenance.
+
 -   **Doesn't create a GitHub release.** Add
     `gh release create ${{ github.ref_name }}` as a follow-up step
     when release notes structure stabilizes.
@@ -453,9 +480,8 @@ truth.
     (some consumers want the tarball as a build artifact for
     reproducibility). Add later.
 
--   **Doesn't publish to a private mirror or GitHub Packages.** Only
-    npmjs.com. If a mirror is needed, duplicate the `publish` job
-    with a different `registry-url` + a different token secret.
+-   **Doesn't publish to npmjs.com.** Only GitHub Packages. See §8
+    for the migration path.
 
 ---
 
@@ -486,71 +512,126 @@ introduced a regression not caught by PR-level fast checks.
 
 Common causes:
 
--   `NPM_TOKEN` secret not set or expired → 401. Regenerate the
-    token (§2b), update the secret (§2c), re-run the job.
+-   `packages: write` permission missing on the `publish` job → 403
+    from `npm.pkg.github.com`. Verify the workflow YAML still has
+    the permission (line 145 of the current `publish.yml`).
+-   Package scope mismatches the repo owner → 401. The `@tegmentum`
+    scope MUST match `github.com/tegmentum/*`. See §1a.
 -   `publish` environment not created → workflow errors at deployment
-    setup. Create it (§2d).
--   `id-token: write` permission missing → provenance flag fails
-    with 403. Verify the workflow YAML still has the permission on
-    the `publish` job.
--   Package version already published → 409 from npmjs.com. This
-    means either (a) the tag was reused (delete + re-tag with a bump
-    version), or (b) two publish workflows raced (fix concurrency:
-    group). npm does not allow overwriting a published version.
+    setup. Create it (§2c).
+-   Package version already published → 409 from GitHub Packages.
+    This means either (a) the tag was reused (delete + re-tag with a
+    bump version), or (b) two publish workflows raced (fix
+    concurrency: group). npm registries do not allow overwriting a
+    published version.
 
 ### 7d. Rollback a bad publish
 
-npm does not allow unpublish for packages older than 72 hours (and
-even within 72 hours, unpublish is discouraged because it breaks
-downstream lockfiles). The correct rollback:
+GitHub Packages supports deleting individual package versions via
+the UI or `gh api`. Prefer the deprecate-and-supersede pattern used
+on npmjs.com, since deletion breaks downstream lockfiles:
 
 ```sh
 # Mark the bad version as deprecated, publish a fix.
 npm deprecate @tegmentum/zenoh-wasm@0.1.0-alpha.2 \
-    "critical bug — use 0.1.0-alpha.3 instead"
+    "critical bug — use 0.1.0-alpha.3 instead" \
+    --registry https://npm.pkg.github.com
 # Then follow the per-release checklist for a fresh 0.1.0-alpha.3.
 ```
 
-If the bad publish is within the 72-hour unpublish window AND no
-consumer has installed it yet AND the version number won't be
-reused: `npm unpublish @tegmentum/zenoh-wasm@0.1.0-alpha.2`. This is
-a last resort — prefer deprecate + supersede.
+Last resort — delete the package version:
+
+```sh
+# Requires a PAT with `delete:packages` scope.
+gh api --method DELETE \
+    /users/tegmentum/packages/npm/zenoh-wasm/versions/<VERSION_ID>
+```
+
+Find `VERSION_ID` at
+https://github.com/tegmentum/zenoh-wasm/pkgs/npm/zenoh-wasm/versions.
 
 ---
 
-## 8. File inventory
+## 8. Migrating from GitHub Packages to npmjs.com
+
+The npmjs.com target has three concrete advantages worth migrating
+for once the blockers clear:
+
+1. **Consumer install is one command**, not two — no `.npmrc`
+   required.
+2. **`npm search` and provenance badges work** — GitHub Packages
+   doesn't feed either.
+3. **Anonymous read requires no token** — GitHub Packages expects a
+   PAT for any read, even against a public package.
+
+When the maintainer is ready:
+
+1. Reserve `@tegmentum` on npmjs.com (create the org at
+   https://www.npmjs.com/org/create, free tier for public packages).
+2. Create an npm access token
+   (https://www.npmjs.com/settings/<user>/tokens): Granular Access
+   Token, restrict to `@tegmentum/zenoh-wasm`, `Read and write`.
+3. Save the token as GitHub Actions secret `NPM_TOKEN`.
+4. Update `.github/workflows/publish.yml`:
+    - `setup-node`: `registry-url: "https://registry.npmjs.org"`,
+      drop the `scope` field.
+    - Publish step: `npm publish --access public --provenance`.
+    - Env: `NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}`.
+    - Job permissions: `id-token: write` (for provenance),
+      drop `packages: write`.
+5. Update `crates/zenoh-wasm-npm-package/package.json`
+   `publishConfig`:
+    ```json
+    "publishConfig": {
+        "access": "public",
+        "provenance": true
+    }
+    ```
+6. Update `crates/zenoh-wasm-npm-package/README.md` — remove the
+   Installation `.npmrc` step, replace with plain
+   `npm install @tegmentum/zenoh-wasm`.
+7. First npmjs.com publish reuses the current `v0.1.0-alpha.<N>`
+   version numbers. GitHub Packages retains the older versions for
+   consumers who haven't migrated.
+8. Add a deprecation notice on the GitHub Packages versions pointing
+   at npmjs.com (`npm deprecate ... "migrated to npmjs.com"`).
+
+---
+
+## 9. File inventory
 
 | Path                                                         | Purpose                                                    |
 | ------------------------------------------------------------ | ---------------------------------------------------------- |
-| `crates/zenoh-wasm-npm-package/package.json`                 | Publish manifest — updated in M8 with homepage/bugs/publishConfig |
-| `crates/zenoh-wasm-npm-package/CHANGELOG.md`                 | Keep-a-changelog log — new in M8                          |
-| `crates/zenoh-wasm-npm-package/README.md`                    | Consumer-facing docs (unchanged from M7)                  |
-| `crates/zenoh-wasm-npm-package/.npmignore`                   | Tarball exclusion list (unchanged from M7)                |
+| `crates/zenoh-wasm-npm-package/package.json`                 | Publish manifest — M9 updated `publishConfig` to target GitHub Packages |
+| `crates/zenoh-wasm-npm-package/CHANGELOG.md`                 | Keep-a-changelog log                                       |
+| `crates/zenoh-wasm-npm-package/README.md`                    | Consumer-facing docs — M9 added `.npmrc` install section  |
+| `crates/zenoh-wasm-npm-package/.npmignore`                   | Tarball exclusion list                                     |
 | `crates/zenoh-wasm-npm-package/runtime/wasm/`                | Committed jco output — source of truth for the tarball    |
 | `crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh`     | Maintainer's regen script — run before tagging if the wasm baseline moved |
-| `.github/workflows/ci.yml`                                   | PR + main-push regression gate — new in M8                |
-| `.github/workflows/publish.yml`                              | Tag-triggered publish with provenance — new in M8         |
+| `.github/workflows/ci.yml`                                   | PR + main-push regression gate                             |
+| `.github/workflows/publish.yml`                              | Tag-triggered publish (GitHub Packages target as of M9)   |
 | `docs/milestone-8-publish-checklist.md`                      | This document                                              |
+| `docs/milestone-9-github-packages.md`                        | M9 landing record — rationale + migration path             |
 
-Not modified in M8: the session component, the ws-browser link
-component, existing WIT files, patches 0001..0019, prior e2e scripts,
+Not modified in M8/M9: the session component, the ws-browser link
+component, existing WIT files, patches 0001..0020, prior e2e scripts,
 prior demo scripts, prior host-impls, workspace-root Cargo.toml. The
 M7 wrapper source (`src/*.ts`) is untouched; only `package.json`
-metadata fields were added.
+metadata fields were adjusted.
 
 ---
 
-## 9. Verification
+## 10. Verification
 
 Ran locally from the worktree root with the submodule initialized
-and patches 0001..0019 applied:
+and patches 0001..0020 applied:
 
 ```sh
 # Baseline: existing package + e2e still works
 cd crates/zenoh-wasm-npm-package && npm install && npm run build
 cd ../.. && scripts/m7-npm-package-e2e.sh          # session roundtrip OK
 
-# M8 workflow files parse as valid YAML
+# M9 workflow files parse as valid YAML
 python3 -c 'import yaml, sys; yaml.safe_load(open(sys.argv[1]))' .github/workflows/ci.yml
 python3 -c 'import yaml, sys; yaml.safe_load(open(sys.argv[1]))' .github/workflows/publish.yml
 
@@ -562,8 +643,8 @@ Not run (would trigger a real publish):
 
 -   `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1`
 
-That is Milestone 8 delivered: two GitHub Actions workflows, a
-CHANGELOG, updated publish manifest, and this checklist. The one-
-time user actions in §2 are the only thing between here and
+That is Milestone 8 (+ M9 rewrite) delivered: two GitHub Actions
+workflows, a CHANGELOG, updated publish manifest, and this checklist.
+The one-time user actions in §2 are the only thing between here and
 `npm install @tegmentum/zenoh-wasm@0.1.0-alpha.1` working from a
-consumer's clean directory.
+consumer's clean directory (with the one-line `.npmrc`).
