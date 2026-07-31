@@ -1,0 +1,115 @@
+<!doctype html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>M8 passive-recv suppression bisection</title>
+</head>
+<body>
+    <h1>M8 passive-recv suppression bisection</h1>
+    <pre id="log">initialising...</pre>
+    <script>
+        // Passive-receive variant of the bisection.
+        //
+        // Sequence:
+        //   1. Open WebSocket. Send "arm-delayed" IMMEDIATELY.
+        //      Server responds with "reply-1" and schedules "reply-2"
+        //      for ~1s later (with no further client-side traffic).
+        //   2. Wait for reply-1 (baseline handler works).
+        //   3. Construct RTCPeerConnection. Wait passively (no more
+        //      sends).
+        //   4. Poll for reply-2 up to 3s.
+        //   5. POST report.
+        //
+        // This mirrors M7's peer-B: waiting passively for the offer
+        // that server forwards from peer-A, with RTCPeerConnection
+        // already constructed in reaction to "peer-ready".
+
+        const log = document.getElementById('log');
+        const messages = [];
+        function push(s) {
+            const stamp = new Date().toISOString().slice(11, 23);
+            const line = `[${stamp}] ${s}`;
+            messages.push(line);
+            log.textContent = messages.join('\n');
+            console.log(line);
+        }
+
+        (async () => {
+            let ws;
+            let receivedPre = 0;
+            let receivedPost = 0;
+            const REPORT = { started: false, afterCtor: false, receivedCount: 0 };
+            try {
+                const wsUrl = `ws://${location.host}/echo`;
+                push(`opening ${wsUrl}`);
+                ws = new WebSocket(wsUrl);
+                ws.binaryType = 'arraybuffer';
+                await new Promise((resolve, reject) => {
+                    ws.addEventListener('open', () => resolve(), { once: true });
+                    ws.addEventListener('error', () => reject(new Error('WS open error')), { once: true });
+                });
+                push('WS open');
+
+                ws.addEventListener('message', (evt) => {
+                    const data = typeof evt.data === 'string' ? evt.data : '<binary>';
+                    push(`WS msg: ${data}`);
+                    REPORT.receivedCount++;
+                    if (data === 'reply-1') receivedPre++;
+                    else if (data === 'reply-2') { receivedPost++; REPORT.afterCtor = true; }
+                });
+
+                // Arm the delayed reply BEFORE ctor. The server sends
+                // reply-1 immediately and schedules reply-2 for +1000ms.
+                push('send "arm-delayed"');
+                ws.send('arm-delayed');
+                const waitPre = Date.now();
+                while (receivedPre === 0 && Date.now() - waitPre < 2000) {
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+                push(`pre-RTC: receivedPre=${receivedPre}`);
+
+                // Construct pc after the arm has fired but before the
+                // delayed reply lands.
+                push('constructing RTCPeerConnection');
+                let pc = null;
+                try {
+                    pc = new RTCPeerConnection({ iceServers: [] });
+                    push(`pc constructed (connectionState=${pc.connectionState})`);
+                    window.__pc = pc;
+                } catch (e) {
+                    push(`pc construct failed: ${e}`);
+                }
+
+                // Now wait passively (no more sends) for reply-2.
+                const waitPost = Date.now();
+                while (receivedPost === 0 && Date.now() - waitPost < 4000) {
+                    await new Promise((r) => setTimeout(r, 20));
+                }
+                push(`post-RTC (passive): receivedPost=${receivedPost}`);
+
+                REPORT.started = true;
+                REPORT.receivedPre = receivedPre;
+                REPORT.receivedPost = receivedPost;
+                REPORT.wsReadyState = ws.readyState;
+                REPORT.log = messages.join('\n');
+            } catch (e) {
+                REPORT.error = String(e && e.stack ? e.stack : e);
+                push(`ERROR: ${REPORT.error}`);
+                REPORT.log = messages.join('\n');
+            } finally {
+                try { if (ws) ws.close(); } catch (_) {}
+                try {
+                    await fetch('/report', {
+                        method: 'POST',
+                        headers: { 'content-type': 'application/json' },
+                        body: JSON.stringify(REPORT),
+                    });
+                } catch (e) {
+                    push(`POST /report failed: ${e}`);
+                }
+                document.title = REPORT.afterCtor ? 'RECV-OK' : 'RECV-SUPPRESSED';
+            }
+        })();
+    </script>
+</body>
+</html>
