@@ -9,7 +9,10 @@
     },
     "scripts": {
         "start": "node server/orchestrator.mjs",
-        "publisher": "node server/publisher.mjs"
+        "publisher": "node server/publisher.mjs",
+        "start-distributed": "node server/orchestrator-distributed.mjs",
+        "publisher-distributed": "node server/publisher-distributed.mjs",
+        "probe-distributed-sub": "node server/probe-distributed-sub.mjs"
     },
     "dependencies": {
         "@tegmentum/zenoh-wasm": "file:../zenoh-wasm-npm-package"

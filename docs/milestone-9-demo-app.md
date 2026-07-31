@@ -52,7 +52,30 @@ does not work at all until you fix it" (blocker). **S2** = "the
 demo works but the behavior is odd" (bruise). **S3** = "it works
 fine but the code is uglier than it needs to be" (papercut).
 
-### 1. Cross-session pub/sub through the router does not work. `[S0]` `[worst]`
+### 1. Cross-session pub/sub through the router does not work. `[S0]` `[worst]` `— RESOLVED in M15 (2026-07)`
+
+> **Status update (M16-a, 2026-07-31):** RESOLVED. Cross-session pub/
+> sub between two wasm sessions (or a wasm session and a native
+> `z_pub`/`z_sub`) through a shared `zenohd` router now works
+> end-to-end when the consumer opts into `Session.open({ pump: true })`.
+> The M11-M15 empirical chain culminated in three combined changes:
+> patch 0025 (`yield_now` in the read/write loops), JS-side wake
+> injection on the WebSocket recv path, and PortableLink would-block
+> absorption. See `docs/milestone-15-net-zruntime-distributed-pubsub.md`.
+>
+> Verified in M16-a (`crates/zenoh-wasm-demo-consumer-app/` +
+> `scripts/m16a-distributed-demo-e2e.sh`): 3 independent Node
+> publisher processes at 8 Hz for ~45 s delivered 150-500 samples
+> into a browser-side wasm subscriber, including through a mid-run
+> 2.5 s `zenohd` kill/restart (reconnectCount=1, samples resumed
+> post-reconnect). The M9 workaround (browser simulates all users
+> itself via local echo) is no longer necessary.
+>
+> The M15 doc's "Follow-ups → M16+ candidates → Auto-enable pump"
+> flags the remaining friction: `pump: true` is still an opt-in
+> flag. See `docs/milestone-16a-distributed-demo.md` §Friction #1.
+>
+> The historical record below is preserved for context.
 
 **This is the biggest single finding of M9.** The whole point of
 Zenoh is that Session A puts on key K, and Session B (on the same
@@ -110,7 +133,13 @@ messaging library". Priority-one investigation:
    the WebSocket at all (I suspect this is where the bug lives —
    see the "transport lease expires at 10 s" symptom in the demo).
 
-### 2. Wrapper TypeScript build is broken at HEAD. `[S1]`
+### 2. Wrapper TypeScript build is broken at HEAD. `[S1]` `— RESOLVED post-M9`
+
+> **Status update:** RESOLVED. `type QueryConsolidation` is now in
+> the import list in `crates/zenoh-wasm-npm-package/src/session.ts:27`.
+> Fresh `npm run build` succeeds. M7 / M8 e2e scripts pass at HEAD.
+> Historical record preserved below.
+
 
 Running `npm run build` inside `crates/zenoh-wasm-npm-package/`
 against a clean worktree fails with:
