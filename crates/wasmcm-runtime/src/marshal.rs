@@ -220,7 +220,24 @@ impl ResourceCtx<'_> {
         self.wire_of(ty, handle)
     }
 
-    /// Wall 15: bridge between two possible on-wire conventions for
+    /// Wall 17: is this [`ResourceId`] a synthetic id minted by
+    /// [`crate::build_resource_id_index`] for an **imported** resource
+    /// type (`component_scope == u32::MAX`)? Imported ids sit in the
+    /// reserved scope so their handles never collide with a
+    /// definer-scope id — see the docstring on
+    /// [`crate::build_resource_id_index`] for the scope-allocation
+    /// invariant.
+    ///
+    /// The lift/lower paths use this to decide whether to touch the
+    /// enclosing component's resource table for a handle at all. See
+    /// [`Self::adopt_wire_handle`] and [`Self::wire_of_by_id`] for
+    /// how the imported-vs-defined distinction routes the wire.
+    #[inline]
+    fn is_imported_resource(id: ResourceId) -> bool {
+        id.component_scope == u32::MAX
+    }
+
+    /// Wall 15 + Wall 17: bridge between three on-wire conventions for
     /// `own<T>` / `borrow<T>` at lift time.
     ///
     /// Under the M6 hand-authored fixture model (see the type-level
@@ -244,21 +261,46 @@ impl ResourceCtx<'_> {
     ///
     /// This method resolves the ambiguity structurally:
     ///
-    ///  1. Interpret `raw` as a handle-index and probe the shared
+    ///  1. **Wall 17 — imported-resource pass-through**: when the
+    ///     target resource type is imported into the enclosing
+    ///     component (synthetic id at
+    ///     `component_scope == u32::MAX`, see
+    ///     [`Self::is_imported_resource`]), the enclosing component
+    ///     never owns the underlying entry — some other nested
+    ///     component's resource table defines it. The wire is an
+    ///     opaque handle-index in the *callee's* registry (a sibling
+    ///     shim in the wac-composed shape, distinct from the current
+    ///     component's registry), and this component is just a
+    ///     conduit. Wrap `raw` as a [`ResourceHandle`] verbatim
+    ///     without touching the enclosing component's table so a
+    ///     subsequent [`Self::wire_of_by_id`] on the same handle
+    ///     emits the byte-identical wire back out. This is the fix
+    ///     for the wac-composed shim-boundary bug where
+    ///     `descriptor.open-at` returns an `own<descriptor>` in the
+    ///     shim's registry-local handle space and the outer's
+    ///     lift/mint sequence would otherwise remap it to a fresh
+    ///     outer-registry slot whose numeric handle no longer resolves
+    ///     in the shim's registry on the next method call.
+    ///  2. Interpret `raw` as a handle-index and probe the shared
     ///     table (via [`Self::rep_of_by_id`]). A live entry means we're
     ///     talking to a STD-emitting counterpart; reuse the same
     ///     handle so the callee's `canon.resource.rep/drop` on the
     ///     wire's value resolve to the same entry.
-    ///  2. On probe miss (out-of-bounds slot OR stale generation),
+    ///  3. On probe miss (out-of-bounds slot OR stale generation),
     ///     mint a fresh entry with `raw` as the rep. This is the M6
     ///     hand-authored path; the guest's raw i32 is the rep the
     ///     fixture manages directly.
     ///
-    /// The ambiguity window is `raw` values that numerically coincide
-    /// with a live handle-index in the shared table — those get
-    /// treated as STD handles rather than fresh reps. That's the same
-    /// direction the counter fixture already relies on (its slot
-    /// ordinals `0`, `1`, `2` numerically match handles
+    /// Arms (2) and (3) fire only for **defined** resource types
+    /// (`component_scope != u32::MAX`) — the resource identity lives
+    /// in this component's own scope, so the enclosing table is the
+    /// authoritative one for the entry.
+    ///
+    /// The ambiguity window on arm (2) is `raw` values that
+    /// numerically coincide with a live handle-index in the shared
+    /// table — those get treated as STD handles rather than fresh reps.
+    /// That's the same direction the counter fixture already relies on
+    /// (its slot ordinals `0`, `1`, `2` numerically match handles
     /// `<slot=0,gen=0>`, `<1,0>`, `<2,0>` for freshly-minted entries),
     /// so a repeat call from the M6 fixture path re-uses the earlier
     /// mint instead of stacking duplicate entries.
@@ -267,6 +309,12 @@ impl ResourceCtx<'_> {
         id: ResourceId,
         raw: u32,
     ) -> Result<ResourceHandle, RuntimeError> {
+        if Self::is_imported_resource(id) {
+            return Ok(ResourceHandle::new(raw));
+        }
+        if !self.tables.contains_key(&id) {
+            return Ok(ResourceHandle::new(raw));
+        }
         let candidate = ResourceHandle::new(raw);
         match self.rep_of_by_id(id, candidate) {
             Ok(_) => Ok(candidate),
@@ -287,35 +335,74 @@ impl ResourceCtx<'_> {
         self.adopt_wire_handle(id, raw)
     }
 
-    /// Wall 15 companion to [`Self::adopt_wire_handle`]: the on-wire
-    /// value the lower path emits. Under the M6 hand-authored fixture
-    /// this equals the entry's rep (since the fixture's guest core
-    /// func treats the wire as a rep and freshly-minted handles have
-    /// `handle_raw == slot_ordinal == rep` on gen=0 slots). Under the
-    /// standard Canonical-ABI counterpart (wit-bindgen-emitted shim),
-    /// this equals the handle-index the callee needs for its
-    /// `canon.resource.rep/drop` follow-ups to resolve.
+    /// Wall 15 + Wall 17 companion to [`Self::adopt_wire_handle`]:
+    /// the on-wire value the lower path emits. Under the M6
+    /// hand-authored fixture this equals the entry's rep (since the
+    /// fixture's guest core func treats the wire as a rep and
+    /// freshly-minted handles have `handle_raw == slot_ordinal == rep`
+    /// on gen=0 slots). Under the standard Canonical-ABI counterpart
+    /// (wit-bindgen-emitted shim), this equals the handle-index the
+    /// callee needs for its `canon.resource.rep/drop` follow-ups to
+    /// resolve.
+    ///
+    /// **Wall 17 — imported-resource pass-through**: when the target
+    /// resource type is imported into the enclosing component (see
+    /// [`Self::is_imported_resource`]), the enclosing component's
+    /// table does not hold the entry — the handle was previously
+    /// adopted via [`Self::adopt_wire_handle`]'s imported arm and
+    /// carries the callee's original wire in its raw bits. Emit
+    /// `handle.as_u32()` directly (byte-identical round-trip) and
+    /// skip the staleness check — the check would trap because the
+    /// entry does not live in this table. Any real ownership /
+    /// generation enforcement for imported handles has to happen on
+    /// the *defining* component's registry, which the wire visits
+    /// once it reaches back to that component.
     ///
     /// The staleness check on the handle still runs against the
-    /// entry's rep so a lower against a dropped handle traps with
-    /// [`ResourceError::StaleHandle`] before the wire is emitted —
-    /// same guarantee the M6 counter-drop test asserts.
+    /// entry's rep on the defined arm so a lower against a dropped
+    /// handle traps with [`ResourceError::StaleHandle`] before the
+    /// wire is emitted — same guarantee the M6 counter-drop test
+    /// asserts.
     pub(crate) fn wire_of_by_id(
         &self,
         id: ResourceId,
         handle: ResourceHandle,
     ) -> Result<u32, RuntimeError> {
+        if Self::is_imported_resource(id) {
+            // Wall 17: byte-identical pass-through, no table touch.
+            return Ok(handle.as_u32());
+        }
+        // Wall 17: same conduit-only escape as
+        // [`Self::adopt_wire_handle`]. When the id belongs to a
+        // sibling nested component's registry (reached here via a
+        // local-space alias chain), this component holds no
+        // authoritative entry to stalness-check against — emit the
+        // wire verbatim and let the defining component's registry
+        // enforce ownership when the wire reaches back to it.
+        if !self.tables.contains_key(&id) {
+            return Ok(handle.as_u32());
+        }
         let _rep = self.rep_of_by_id(id, handle)?;
         Ok(handle.as_u32())
     }
 
-    /// Wall 15: [`Self::wire_of_by_id`] for lower sites whose target
-    /// [`TypeIdx`] is an outer-space slot.
+    /// Wall 15 + Wall 17: [`Self::wire_of_by_id`] for lower sites
+    /// whose target [`TypeIdx`] is an outer-space slot.
     pub(crate) fn wire_of(
         &self,
         ty: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u32, RuntimeError> {
+        let id = self.resource_id(ty)?;
+        if Self::is_imported_resource(id) {
+            // Wall 17: byte-identical pass-through, no table touch.
+            return Ok(handle.as_u32());
+        }
+        // Wall 17: conduit-only escape, same as
+        // [`Self::wire_of_by_id`].
+        if !self.tables.contains_key(&id) {
+            return Ok(handle.as_u32());
+        }
         let _rep = self.rep_of(ty, handle)?;
         Ok(handle.as_u32())
     }
