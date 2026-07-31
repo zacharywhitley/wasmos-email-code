@@ -283,6 +283,19 @@ exclude = [
   #     --manifest-path crates/m14-verify-reproducer/Cargo.toml \
   #     --bin variant1
   "crates/m14-verify-reproducer",
+  # M15-verify-h8 — standalone reproducer crate for the JSPI-suspending
+  # host-import × tokio scheduler hypothesis (M13 doc §H8, elevated to
+  # load-bearing by M14 per docs/milestone-14-net-zruntime-pump.md
+  # §"Rationale reframe: H8 confirmed as the blocker"). Depends only on
+  # bare tokio + wit-bindgen (for a fake:host/blocking-io import that
+  # jco transpiles into a WebAssembly.Suspending wrapper on the JS
+  # side). See docs/milestone-15-verify-h8.md for the results. Build via:
+  #   cargo build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/m15-verify-h8-reproducer/Cargo.toml \
+  #     --bin variant-h8
+  # End-to-end via:
+  #   ./crates/m15-verify-h8-reproducer/scripts/m15-verify-h8-e2e.sh
+  "crates/m15-verify-h8-reproducer",
 ]
 
 [workspace.package]

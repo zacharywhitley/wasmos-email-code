@@ -1,0 +1,30 @@
+// Milestone 15-verify-h8 — WIT surface for the JSPI-suspending-import ×
+// tokio-scheduler reproducer.
+//
+// We define a SINGLE import: `blocking-io.recv(delay-ms)`. Under jco's
+// `--async-mode jspi --async-imports 'fake:host/blocking-io@0.1.0#recv'`,
+// this import is wrapped in `WebAssembly.Suspending`, so the JS-side
+// impl's returned Promise causes the wasm task stack to JSPI-suspend
+// until it resolves. This is the same mechanism upstream Zenoh's
+// `read_loop::recv` (via `zenoh:host/websocket#[method]socket.recv`) hits
+// on the real cross-session pub/sub path.
+//
+// No other imports are declared. WASI imports (needed for tokio's own
+// clocks/poll) are provided by rustc's wasm32-wasip2 target adapter
+// as-usual, so this WIT is purely additive.
+
+package fake:host@0.1.0;
+
+interface blocking-io {
+    /// Host-side impl awaits `setTimeout(delay-ms)`, then returns 42.
+    ///
+    /// From the guest's Rust view this is a plain synchronous
+    /// `fn recv(u32) -> u32`. Under JSPI the wasm task stack is
+    /// suspended for the duration of the JS Promise. Under asyncify
+    /// the same happens via checkpointed stack unwind.
+    recv: func(delay-ms: u32) -> u32;
+}
+
+world reproducer {
+    import blocking-io;
+}
