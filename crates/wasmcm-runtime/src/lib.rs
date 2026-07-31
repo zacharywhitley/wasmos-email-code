@@ -2750,8 +2750,10 @@ impl<E: HostEngine> Runtime<E> {
                     // the core-func target cannot be resolved — that
                     // keeps the M4 Wall-5 fixture (whose CoreFuncIdx
                     // deliberately doesn't materialise) working.
-                    let mut canon_lift_arg_handles: BTreeMap<u32, (FuncHandle, FuncType)> =
-                        BTreeMap::new();
+                    let mut canon_lift_arg_handles: BTreeMap<
+                        u32,
+                        (FuncHandle, FuncType, Option<ResolvedCanonOpts>),
+                    > = BTreeMap::new();
                     for arg in args {
                         let SortIdx::Func(func_idx) = arg.target else {
                             continue;
@@ -2768,7 +2770,7 @@ impl<E: HostEngine> Runtime<E> {
                         let Some(canon_entry) = component.canon.get(canon_ordinal as usize) else {
                             continue;
                         };
-                        let Canon::Lift { core_func, ty, .. } = canon_entry else {
+                        let Canon::Lift { core_func, ty, opts } = canon_entry else {
                             continue;
                         };
                         let Ok(handle) =
@@ -2784,7 +2786,39 @@ impl<E: HostEngine> Runtime<E> {
                         else {
                             continue;
                         };
-                        canon_lift_arg_handles.insert(canon_ordinal, (handle, func_ty));
+                        // Wall 11 (call_export routing): resolve the
+                        // canon-lift's opts so a downstream shim binding
+                        // can wire a full [`LocalBinding`] view against
+                        // the same memory/realloc/string-encoding the
+                        // outer declared.
+                        //
+                        // Go through the shared `resolve_canon_opts`
+                        // helper — its bind-time check now correctly
+                        // splits memory-vs-realloc requirements (see
+                        // `func_params_need_realloc`) so read-only
+                        // lifts like wit-bindgen's `() -> string`
+                        // shape (`(memory M) string-encoding=E
+                        // (post-return N)` with NO realloc) resolve
+                        // cleanly instead of tripping the pre-cleanup
+                        // "requires both (memory) and (realloc)"
+                        // blanket refusal.
+                        //
+                        // Any resolve failure (bogus core-mem/func
+                        // index, or a genuine memory-mode-without-
+                        // required-opt signature) downgrades to `None`
+                        // — the same conservative fallback the M4
+                        // Wall-5 fixture-shape test relies on to keep
+                        // the trapping HostCallback stub path open.
+                        let opts_resolved_res = self.resolve_canon_opts(
+                            &component,
+                            opts,
+                            &core_instances,
+                            &func_ty,
+                            &component,
+                        );
+                        let opts_resolved = opts_resolved_res.ok();
+                        canon_lift_arg_handles
+                            .insert(canon_ordinal, (handle, func_ty, opts_resolved));
                     }
                     let mut sub_imports: BTreeMap<String, RefImportSource<'_>> = BTreeMap::new();
                     for arg in args {
@@ -3220,15 +3254,70 @@ impl<E: HostEngine> Runtime<E> {
             return Ok(None);
         };
         match source {
-            RefImportSource::Func { handle, func_ty } => Ok(Some((
-                export.name.name.to_string(),
-                ExportBinding {
-                    kind: ExportBindingKind::ImportedFunc(ImportedFuncBinding {
-                        handle: *handle,
-                        func_ty: func_ty.clone(),
-                    }),
-                },
-            ))),
+            RefImportSource::Func {
+                handle,
+                func_ty,
+                canon_opts,
+            } => {
+                // Wall 11 (call_export routing): materialise a full
+                // LocalBinding view when the outer resolved canon opts
+                // for this canon-lift arg. That view carries the
+                // memory/realloc/string-encoding the outer's canon-lift
+                // declared, letting `call_export_core` drive the shim's
+                // re-export through the ordinary lower/call/lift
+                // pipeline. Adapter + marshal_plan are intentionally
+                // left off — the shim binding is a hop, not a
+                // long-lived compile-cache target, and the R1 adapter
+                // generator needs a canonical opts-owning site the
+                // shim's re-export doesn't provide (adapter caching
+                // keys on the compile-time-recognisable canon-lift the
+                // outer already owns, not the shim's forward). The
+                // interpreter walker's byte-identical output covers
+                // this hop.
+                //
+                // Prefer the shim's OWN ascribed func-type over the
+                // outer canon-lift's — the shim's export
+                // `(func $f) (func (type $T))` ascription references
+                // shim-local type indices, and the marshalling code
+                // resolves `ValType::Ref(TypeIdx)` against `self.component`
+                // (the shim). Falling back to the outer's stored
+                // func_ty would leave `Ref(TypeIdx(N))` payloads
+                // pointing into the outer's type space, where they
+                // resolve to different types (typically a `TypeDef::Func`
+                // rather than a `TypeDef::Defined`), tripping the
+                // marshaller with a "type index N does not resolve to
+                // a defined value type" diagnostic. Structural
+                // equivalence between the two func_types is guaranteed
+                // by the component-model's subtyping wire at
+                // instantiate time; using the shim's is a scope-swap,
+                // not a semantic change. When the ascription is
+                // missing (rare for wit-bindgen output but permitted
+                // by the component-model IR) we fall back to the
+                // outer's func_ty — the marshalling may still refuse
+                // aggregate shapes, but scalar-only re-exports keep
+                // working.
+                let effective_func_ty: FuncType = shim_ascribed_func_type(component, export)
+                    .cloned()
+                    .unwrap_or_else(|| func_ty.clone());
+                let local = canon_opts.map(|opts| LocalBinding {
+                    core_func: *handle,
+                    func_ty: effective_func_ty.clone(),
+                    signature: SignatureCache::from_func_type(&effective_func_ty),
+                    canon_opts: opts,
+                    adapter: GeneratedAdapter::NotAttempted,
+                    marshal_plan: None,
+                });
+                Ok(Some((
+                    export.name.name.to_string(),
+                    ExportBinding {
+                        kind: ExportBindingKind::ImportedFunc(ImportedFuncBinding {
+                            handle: *handle,
+                            func_ty: effective_func_ty,
+                            local,
+                        }),
+                    },
+                )))
+            }
             RefImportSource::HostCallback { .. }
             | RefImportSource::Instance(_)
             | RefImportSource::Type { .. } => Ok(None),
@@ -4235,8 +4324,8 @@ impl<E: HostEngine> Runtime<E> {
                 // mismatch between the interface's declared func type
                 // and the ImportedFunc's stored one surfaces there
                 // rather than needing a duplicated shape check here.
-                if let Some((handle, shim_func_ty)) =
-                    shim_inst.imported_func_handle(projected_name)
+                if let Some((handle, shim_func_ty, shim_outer_opts)) =
+                    shim_inst.imported_func_handle_and_opts(projected_name)
                 {
                     // Wall 6: the shim's exported handle is a raw core
                     // func whose signature was determined by whichever
@@ -4251,33 +4340,18 @@ impl<E: HostEngine> Runtime<E> {
                     // results fit inside `MAX_FLAT_RESULTS`, but they
                     // diverge whenever the CM result spills through
                     // the retptr rule: lift returns the retptr, lower
-                    // accepts it as a trailing param. Pre-fix this
-                    // arm handed the raw handle through unchanged and
-                    // the wac-composed inflect.adopt fixture surfaced
-                    // that as an anonymous bag-of-exports refusal —
-                    // `declared FuncType { params: [I32], results: [] }
-                    // but the bag-of-exports source picked a CoreFunc
-                    // handle whose stored FuncType is FuncType { params:
-                    // [], results: [I32] }` at core-instance #23 import
-                    // #15, the swapped-direction shape for the
-                    // wac-composed `wasi:cli/environment` shim's
-                    // `get-environment` re-export.
+                    // accepts it as a trailing param.
                     //
-                    // Post-fix: recompute the LOWER shape the current
-                    // canon-lower would produce for this interface
-                    // func + opts, compare to the shim handle's actual
-                    // core signature, and refuse cleanly at synth time
-                    // when the two disagree. The wall-6 diagnostic
-                    // names the wac composition boundary so the
-                    // next-rung agent has actionable telemetry (a
-                    // lift-to-lower adapter is the follow-up landing —
-                    // it requires the trampoline to drive the
-                    // underlying core handle through the source-side
-                    // lift's memory + retptr protocol, which
-                    // synth-time infrastructure does not yet reach
-                    // into). The sandwich (scalar-only) short-circuit
-                    // stays open — those signatures agree byte-for-
-                    // byte.
+                    // Wall 6 detects the mismatch and either delegates
+                    // to the Wall 7 lift-to-lower adapter synthesizer
+                    // (when the shape sits in the currently-supported
+                    // subset — see [`Self::synthesize_lift_to_lower_adapter`]
+                    // for the covered subspace), or refuses cleanly
+                    // naming the wac composition boundary + the
+                    // specific shape that isn't wired yet. The wall-6
+                    // diagnostic stays intact for shapes the adapter
+                    // doesn't yet cover so the next-rung agent has
+                    // actionable telemetry.
                     let expected_iface_ty_idx = match &import_entry.ty {
                         ExternType::Instance(idx) => Some(*idx),
                         _ => None,
@@ -4303,6 +4377,65 @@ impl<E: HostEngine> Runtime<E> {
                             ) {
                                 let actual_sig = self.engine.func_type_of(handle);
                                 if actual_sig != expected_sig.core_ty {
+                                    // Wall 7: try to synthesize a
+                                    // lift-to-lower adapter for this
+                                    // shape. If the adapter walker can
+                                    // handle it, the returned
+                                    // trampoline handle IS the
+                                    // canon-lower's target (same
+                                    // ExternBinding::CoreFunc wire the
+                                    // sandwich pass-through uses,
+                                    // but backed by a synthesized
+                                    // trampoline body that bridges
+                                    // the two direction-shaped
+                                    // memory contexts). If the walker
+                                    // refuses (shape not yet in the
+                                    // supported subset), fall back to
+                                    // the wall-6 refusal below —
+                                    // never weaken it.
+                                    // Instance arm doesn't have a
+                                    // HostCallback-supplied memory_ctx
+                                    // (Instance sources carry their
+                                    // own memory via the shim's canon
+                                    // opts, not via the outer arg's
+                                    // slot); the guest side is always
+                                    // `opts_derived_memory` — the
+                                    // current canon-lower's own
+                                    // resolved memory/realloc/encoding.
+                                    let guest_ctx = opts_derived_memory;
+                                    if let Some(guest_mem) = guest_ctx {
+                                        match self.synthesize_lift_to_lower_adapter(
+                                            component,
+                                            &expected_func_ty,
+                                            &expected_local_types,
+                                            guest_mem,
+                                            handle,
+                                            &expected_sig,
+                                            shim_outer_opts,
+                                            resources,
+                                        ) {
+                                            Ok(adapter_handle) => {
+                                                return Ok(adapter_handle);
+                                            }
+                                            Err(adapter_err) => {
+                                                return Err(RuntimeError::Unsupported(alloc::format!(
+                                                    "canon-lower target import \
+                                                     '{import_name}' is satisfied through a \
+                                                     wac-composed shim whose exported handle \
+                                                     for '{projected_name}' has core \
+                                                     signature {actual_sig:?} — the lift \
+                                                     shape produced on the source side — but \
+                                                     the current canon-lower's declared opts \
+                                                     + type flatten to {expected_ty:?} — the \
+                                                     lower shape. Wall 7's lift-to-lower \
+                                                     adapter synthesizer refused this shape: \
+                                                     {adapter_err:?}. \
+                                                     shim_stored_ft={shim_func_ty:?}",
+                                                    expected_ty = expected_sig.core_ty,
+                                                )));
+                                            }
+                                        }
+                                    }
                                     return Err(RuntimeError::Unsupported(alloc::format!(
                                         "canon-lower target import \
                                          '{import_name}' is satisfied through a \
@@ -4320,8 +4453,14 @@ impl<E: HostEngine> Runtime<E> {
                                          retptr rule (Wall 6 follow-up); the \
                                          sandwich (scalar-only) path and the \
                                          fits-in-MAX_FLAT_RESULTS aggregate path \
-                                         remain open. \
-                                         shim_stored_ft={shim_func_ty:?}",
+                                         remain open. Wall 7 adapter synthesis \
+                                         refused: the current canon-lower did not \
+                                         resolve a guest-side `HostCallbackMemory` \
+                                         (no memory/realloc canon opts declared \
+                                         and no HostCallback-supplied context) — \
+                                         the retptr-protocol adapter needs guest \
+                                         memory to write the marshalled result \
+                                         into. shim_stored_ft={shim_func_ty:?}",
                                         expected_ty = expected_sig.core_ty,
                                     )));
                                 }
@@ -4854,6 +4993,549 @@ impl<E: HostEngine> Runtime<E> {
     /// `[i32]` retptr into a tuple in guest memory), the current
     /// walker refuses cleanly — that case has not tripped in any live
     /// probe yet.
+    /// Wall 7 (lift-to-lower adapter): synthesize a bridge trampoline
+    /// for a canon-lower whose target is a wac-composed shim's
+    /// re-exported handle carrying the LIFT-shape core signature —
+    /// the wall-6 shape check flags the divergence and delegates
+    /// here.
+    ///
+    /// # Adapter model
+    ///
+    /// The `wit-bindgen 0.36+` shim-component pattern satisfies its
+    /// `import-func-<name>` import from the outer component's own
+    /// `canon lift core_func ty (memory M realloc R string-encoding E)`
+    /// — the underlying core func lives in the OUTER's core instance
+    /// and reads/writes its memory-mode params + results through the
+    /// OUTER's (memory M, realloc R, string-encoding E) canon-opt
+    /// bag. The shim re-exports that raw handle unchanged; when a
+    /// downstream component canon-lowers the same interface func
+    /// (with its own guest-side memory / realloc / encoding opts)
+    /// the two directions' flat forms diverge whenever the CM
+    /// signature spills through the retptr rule:
+    ///
+    ///   LIFT  : `flatten_functype(outer_opts, ty, 'lift')`
+    ///           — results-spill = single i32 RETURN (retptr into
+    ///           OUTER's memory).
+    ///   LOWER : `flatten_functype(guest_opts, ty, 'lower')`
+    ///           — results-spill = trailing i32 PARAM (retptr into
+    ///           GUEST's memory).
+    ///
+    /// The adapter's wire is the LOWER shape (that's what the caller
+    /// hands over to `synthesize_canon_lower_func`'s consumer). At
+    /// call time the trampoline body:
+    ///   1. Carves the LOWER's trailing retptr (guest side) off the
+    ///      wire when results are spilled.
+    ///   2. Passes the scalar / non-memory-mode / non-spilled param
+    ///      slots through unchanged to the shim's raw handle. (The
+    ///      lift-shape wire for the same subset is byte-identical to
+    ///      the lower-shape wire — memory-mode / spilled-param
+    ///      shapes reach across different memories and are refused
+    ///      up front; see the coverage table below.)
+    ///   3. Invokes the shim's raw handle via `engine.call`. The
+    ///      return values are the LIFT-shape flat form: either the
+    ///      direct scalar / aggregate flat values (when results
+    ///      don't spill on the lift side) or a single i32 retptr
+    ///      into OUTER's memory (when they do).
+    ///   4. Materialises the CM result:
+    ///      - non-spilled: consumes the lift-shape flat return
+    ///        directly.
+    ///      - spilled: `load_value_at_dyn(engine, outer_opts.memory,
+    ///        retptr_outer, outer_opts.string_encoding)` walks the
+    ///        canonical-ABI layout in OUTER's memory into a
+    ///        [`ComponentValue`].
+    ///   5. Stores the CM result on the LOWER side:
+    ///      - non-spilled: lowers to the lower-shape flat return.
+    ///      - spilled: `store_value_at_dyn(engine, guest_opts.memory,
+    ///        retptr_guest, guest_opts.realloc,
+    ///        guest_opts.string_encoding)` writes the canonical-ABI
+    ///        layout into GUEST's memory at the caller-supplied
+    ///        retptr; the flat return is empty.
+    ///
+    /// # Coverage
+    ///
+    /// This landing implements the shape space required by the
+    /// cognition inflect-adopt fixture's `wasi:cli/environment.get-
+    /// environment: func() -> list<tuple<string, string>>` re-export
+    /// and its wac-composed neighbours:
+    ///
+    /// | Params                              | Results                                | Handled? |
+    /// | ----------------------------------- | -------------------------------------- | -------- |
+    /// | none / scalar-only, not spilled     | memory-mode, results-spilled           | YES (fast path — LIFT wire byte-identical to LOWER wire; retptr bridge on the result side) |
+    /// | memory-mode leaves, not spilled     | any (spilled or not)                   | YES (slow path — per-param `lift_flat_component_value_memfull(guest_opts)` + `lower_flat_component_value_memfull(outer_opts)`) |
+    /// | any, not spilled                    | scalar / memfree-aggregate not spilled | YES (fast path — pure pass-through; wall-6 check would have already passed for this branch, but the trampoline is a byte-identical identity function) |
+    /// | params-spilled                      | any                                    | REFUSED  |
+    ///
+    /// The refused params-spilled shape needs a per-param walker
+    /// driven off a retptr into a tuple in memory (rather than off
+    /// the flat wire) — the same primitives, but no live probe
+    /// currently presses on it. Refuses cleanly at synth time with
+    /// a shape-naming diagnostic rather than materialising an
+    /// untested bridge body.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeError::Unsupported`] naming the specific
+    /// shape that isn't covered so the caller can layer the wall-6
+    /// diagnostic on top with actionable telemetry.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn synthesize_lift_to_lower_adapter(
+        &mut self,
+        component: &Arc<Component>,
+        // The CM func type declared by the interface — the "true"
+        // shape both LIFT and LOWER flatten from. Read to snapshot
+        // per-param `ValType`s that drive the memfull lift/lower
+        // walker in the memory-mode-params path (each param's
+        // ValType lets `lift_flat_component_value_memfull` /
+        // `lower_flat_component_value_memfull` walk the canonical
+        // aggregate tree the same way `resolve_interface_func_slot`
+        // + `component_func_ty_to_core` did at synth time).
+        func_ty: &wasmcm_ir::FuncType,
+        // Interface-local type overrides (from
+        // [`resolve_interface_func_slot`]) so `ValType::Ref(TypeIdx)`
+        // payloads resolve against the interface body's own type
+        // space rather than the enclosing component's.
+        local_types: &[Option<TypeDef>],
+        // Guest-side canon opts (the current canon-lower's own
+        // `(memory M) (realloc R) string-encoding=E`). Used to WRITE
+        // the marshalled result into guest memory at the caller-
+        // supplied retptr (and, in a future extension, to READ
+        // memory-mode params off the guest side).
+        guest_opts: HostCallbackMemory,
+        // The shim's raw handle. Its core signature is the LIFT
+        // flat form (per the wall-6 check that landed us here);
+        // invoked via `engine.call` from inside the trampoline body.
+        shim_handle: FuncHandle,
+        // The LOWER shape we've already computed for the wall-6
+        // check — reused so the trampoline's wire signature comes
+        // straight off it (with `param_shapes` / `result_shape` /
+        // spill flags telling the body how to carve args + emit
+        // results).
+        expected_sig: &LowerCoreSignature,
+        // Outer canon-lift opts, threaded through the shim's
+        // [`ImportedFuncBinding.local`] (see the Wall 11 landing).
+        // Required whenever the adapter needs to touch OUTER memory
+        // — either the LIFT-side results-spill retptr (READ from
+        // OUTER memory at the shim's returned pointer) or the
+        // memory-mode-params path (WRITE into OUTER memory via
+        // realloc to place the marshalled arg where the shim's raw
+        // handle expects it). `None` means the outer's fixture
+        // didn't materialise resolvable canon opts (M4 Wall-5
+        // shape) — in every case where the adapter is actually
+        // needed (spilled result OR memory-mode params), this
+        // refuses cleanly at synth time.
+        outer_opts: Option<ResolvedCanonOpts>,
+        resources: &SharedResourceRegistry,
+    ) -> Result<FuncHandle, RuntimeError> {
+        // Coverage check: bail out early on shapes the walker
+        // doesn't yet materialise. Each refusal names the specific
+        // shape so the wall-6 layered diagnostic passes actionable
+        // telemetry through.
+        if expected_sig.params_spilled {
+            return Err(RuntimeError::Unsupported(
+                "params flat sequence exceeds MAX_FLAT_PARAMS — the LOWER-side \
+                 retptr points into GUEST memory but the LIFT-side retptr the \
+                 shim's raw handle expects points into OUTER memory; \
+                 marshalling the params-tuple across the two memories needs a \
+                 full load-then-store walker driven off the CM types — same \
+                 primitives as the results path this walker implements, but \
+                 not yet wired (no live probe currently presses on the \
+                 spilled-params shape at a wac-composed shim boundary)"
+                    .into(),
+            ));
+        }
+        // Whether any memory-mode leaf shows up in the params. The
+        // memfull lift/lower walker handles scalar params too (falls
+        // through to `flat_lift` / `scalar_lower`); this flag drives
+        // the extra OUTER-side realloc requirement + selects the fast-
+        // path pass-through when it's false (byte-identical LIFT and
+        // LOWER flat wire, no per-param marshalling needed).
+        let any_memmode_param = expected_sig
+            .param_shapes
+            .iter()
+            .any(|s| matches!(s, ValShape::MemoryMode { .. }));
+        // OUTER opts are required whenever we need to touch OUTER
+        // memory — the LIFT results-spill path (read from OUTER memory
+        // at the shim's returned retptr) OR the memory-mode-params
+        // path (write into OUTER memory via `realloc` to place each
+        // memory-mode arg where the shim's raw handle expects it).
+        let need_outer_read = expected_sig.results_spilled;
+        let need_outer_write = any_memmode_param;
+        let outer_ctx: Option<OuterCtx> = if need_outer_read || need_outer_write {
+            let Some(outer_opts) = outer_opts else {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "the LIFT side requires OUTER memory (results_spilled={rs}, \
+                     any_memmode_param={mp}), but the shim's \
+                     `ImportedFuncBinding.local` did not carry resolvable \
+                     canon opts (M4 Wall-5 shape / concurrent Wall 11 \
+                     opts-threading didn't populate the arm) — the adapter \
+                     needs OUTER's memory + string-encoding (+ realloc when \
+                     memory-mode params are present) to marshal across",
+                    rs = need_outer_read,
+                    mp = need_outer_write,
+                )));
+            };
+            let Some(mem) = outer_opts.memory else {
+                return Err(RuntimeError::Unsupported(
+                    "OUTER canon-lift opts declare no `(memory M)` opt but the \
+                     adapter needs to touch OUTER memory (result retptr and/or \
+                     memory-mode params) — cannot marshal the canonical-ABI \
+                     layout without a memory handle"
+                        .into(),
+                ));
+            };
+            let realloc_for_params = if need_outer_write {
+                let Some(r) = outer_opts.realloc else {
+                    return Err(RuntimeError::Unsupported(
+                        "OUTER canon-lift opts declare no `(realloc R)` opt but \
+                         the adapter needs to allocate space in OUTER memory \
+                         for memory-mode params (each string / list needs a \
+                         realloc-provided base pointer) — refusing cleanly \
+                         until wit-bindgen or the shim's outer supplies the \
+                         realloc opt (typically the outer's core module \
+                         exports `cabi_realloc` for interfaces with \
+                         memory-mode params, so a missing opt indicates a \
+                         bind-time gap rather than a real shape restriction)"
+                            .into(),
+                    ));
+                };
+                r
+            } else {
+                // Zero handle sentinel — never dereferenced when
+                // `need_outer_write` is false. Matches the M7 wall #5
+                // memory-only sentinel pattern used elsewhere in the
+                // crate.
+                wasmcm_host_api::FuncHandle::new(0, 0)
+            };
+            Some(OuterCtx {
+                memory: mem,
+                realloc: realloc_for_params,
+                string_encoding: outer_opts.string_encoding,
+                has_realloc: need_outer_write,
+            })
+        } else {
+            None
+        };
+        // Snapshot everything the trampoline needs at 'static
+        // lifetime. The wire signature is the pre-computed LOWER
+        // shape (`expected_sig.core_ty`) — the adapter's core func
+        // is what the consumer's canon-lower will bind to via
+        // `ExternBinding::CoreFunc`.
+        let core_ty = expected_sig.core_ty.clone();
+        let param_shapes = expected_sig.param_shapes.clone();
+        let result_shape = expected_sig.result_shape.clone();
+        let params_spilled = expected_sig.params_spilled;
+        let results_spilled = expected_sig.results_spilled;
+        // Precompute per-param flat-slot counts so the trampoline
+        // body can carve wire args without re-walking the shape list.
+        let param_flat_lens: Vec<usize> = param_shapes
+            .iter()
+            .map(|s| match s {
+                ValShape::Scalar(_) => 1,
+                ValShape::Aggregate { flat, .. } | ValShape::MemoryMode { flat, .. } => {
+                    flat.len()
+                }
+            })
+            .collect();
+        let sum_param_flat: usize = param_flat_lens.iter().sum();
+        let expected_arg_count: usize = sum_param_flat + usize::from(results_spilled);
+        let result_flat_len: usize = if results_spilled {
+            0
+        } else {
+            match &result_shape {
+                None => 0,
+                Some(ValShape::Scalar(_)) => 1,
+                Some(ValShape::Aggregate { flat, .. })
+                | Some(ValShape::MemoryMode { flat, .. }) => flat.len(),
+            }
+        };
+        // Determine the LIFT-shape wire the shim's raw handle
+        // expects. LIFT returns either the flat sequence directly
+        // (non-spilled) or a single i32 retptr (spilled). Params on
+        // the LIFT side are the same flat sequence as LOWER (both
+        // sides flatten from the same CM type); the per-slot INTERP-
+        // ETATION differs only for memory-mode leaves (LIFT expects
+        // `(ptr, len)` into OUTER memory; LOWER hands over `(ptr,
+        // len)` into GUEST memory) — the memory-mode-params path
+        // below marshals across those interpretations.
+        let shim_expects_retptr_return = results_spilled;
+        // Zip param_shapes with their `ValType`s so the memfull
+        // walker can drive both directions off the CM type. The
+        // outer's canon-lift declared the func with these ValTypes
+        // — we snapshot them once at synth time; the trampoline body
+        // reaches for them by index.
+        let param_vts: Vec<ValType> =
+            func_ty.params.iter().map(|(_, vt)| vt.clone()).collect();
+        // Capture everything the trampoline needs at call time.
+        let resources_captured = alloc::sync::Arc::clone(resources);
+        let component_captured: Arc<Component> = Arc::clone(component);
+        let param_shapes_captured = param_shapes;
+        let result_shape_captured = result_shape;
+        let param_flat_lens_captured = param_flat_lens;
+        let param_vts_captured = param_vts;
+        let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        let guest_mem_captured = guest_opts;
+        let outer_ctx_captured = outer_ctx;
+        let shim_handle_captured = shim_handle;
+        // Result type ValType (for the `store_value_at_dyn` /
+        // `load_value_at_dyn` walk) — needed only when spilled.
+        let result_vt_captured: Option<ValType> = match &result_shape_captured {
+            Some(ValShape::Aggregate { vt, .. }) | Some(ValShape::MemoryMode { vt, .. }) => {
+                Some(vt.clone())
+            }
+            _ => None,
+        };
+        let callback: wasmcm_host_api::HostFuncCallbackExt = alloc::sync::Arc::new(
+            move |engine_dyn: &dyn wasmcm_host_api::HostEngine,
+                  args: &[Value]|
+                  -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                if args.len() != expected_arg_count {
+                    return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm lift-to-lower adapter: expected \
+                         {expected_arg_count} flat args, got {n}",
+                        n = args.len(),
+                    )));
+                }
+                let (param_args, result_retptr_guest) = if results_spilled {
+                    let last = args.len() - 1;
+                    let ptr = match args[last] {
+                        Value::I32(p) => {
+                            #[allow(clippy::cast_sign_loss)]
+                            (p as u32)
+                        }
+                        other => {
+                            return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm lift-to-lower adapter: result retptr arg \
+                                 #{last} must be I32, got {other:?}",
+                            )));
+                        }
+                    };
+                    (&args[..last], Some(ptr))
+                } else {
+                    (args, None)
+                };
+                let _ = params_spilled;
+                let local_ref: Option<&[Option<TypeDef>]> = if local_types_captured.is_empty() {
+                    None
+                } else {
+                    Some(&local_types_captured)
+                };
+                // Build the LIFT-side flat args. Two paths:
+                //   1. FAST: no memory-mode params → LIFT wire is
+                //      byte-identical to LOWER wire; pass-through.
+                //   2. SLOW: at least one memory-mode param → per-
+                //      param `lift_flat_component_value_memfull` from
+                //      GUEST memory into a CM value, then
+                //      `lower_flat_component_value_memfull` back into
+                //      OUTER memory (allocating new space via OUTER's
+                //      realloc). Scalars fall through the memfull
+                //      walker's scalar/flat_lift arms unchanged, so we
+                //      can drive every param through the slow path
+                //      once we're already paying for at least one
+                //      memory-mode marshal.
+                let lift_args: Vec<Value> = if !any_memmode_param {
+                    param_args.to_vec()
+                } else {
+                    let outer_ctx = outer_ctx_captured.ok_or_else(|| {
+                        wasmcm_host_api::Error::Invalid(
+                            "wasmcm lift-to-lower adapter: any_memmode_param=true \
+                             but OUTER context was not captured — internal \
+                             invariant violation (synth-time should have refused)"
+                                .into(),
+                        )
+                    })?;
+                    let mut reg_guard = resources_captured.lock();
+                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    let mut resources_ctx = marshal::ResourceCtx {
+                        tables: &mut reg.tables,
+                        type_idx_to_id: &reg.type_idx_to_id,
+                        owner: reg.owner,
+                    };
+                    let mut cm_params: Vec<ComponentValue> =
+                        Vec::with_capacity(param_shapes_captured.len());
+                    let mut off = 0usize;
+                    for (idx, (shape, slot_count)) in param_shapes_captured
+                        .iter()
+                        .zip(param_flat_lens_captured.iter())
+                        .enumerate()
+                    {
+                        let slice = &param_args[off..off + *slot_count];
+                        let core_vals = marshal::from_host_values(slice).map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm lift-to-lower adapter: from_host_values \
+                                 for param#{idx} ({shape:?}): {e}"
+                            ))
+                        })?;
+                        let vt = &param_vts_captured[idx];
+                        let mut cursor = 0usize;
+                        let cv = marshal::lift_flat_component_value_memfull(
+                            engine_dyn,
+                            guest_mem_captured.memory,
+                            guest_mem_captured.string_encoding,
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            &core_vals,
+                            &mut cursor,
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm lift-to-lower adapter: lift param#{idx} \
+                                 ({shape:?}) from GUEST memory: {e}"
+                            ))
+                        })?;
+                        cm_params.push(cv);
+                        off += *slot_count;
+                    }
+                    // Lower each CM param into OUTER memory, producing
+                    // the LIFT-shape flat wire.
+                    let mut out: Vec<CoreValue> = Vec::with_capacity(sum_param_flat);
+                    for (idx, cv) in cm_params.iter().enumerate() {
+                        let vt = &param_vts_captured[idx];
+                        let mut slot = marshal::lower_flat_component_value_memfull(
+                            engine_dyn,
+                            outer_ctx.memory,
+                            outer_ctx.realloc,
+                            outer_ctx.string_encoding,
+                            &component_captured,
+                            local_ref,
+                            vt,
+                            cv,
+                            &mut resources_ctx,
+                        )
+                        .map_err(|e| {
+                            wasmcm_host_api::Error::Invalid(alloc::format!(
+                                "wasmcm lift-to-lower adapter: lower param#{idx} \
+                                 into OUTER memory: {e}"
+                            ))
+                        })?;
+                        out.append(&mut slot);
+                    }
+                    marshal::to_host_values(out)
+                };
+                let lift_out = engine_dyn.call(shim_handle_captured, &lift_args).map_err(
+                    |e| {
+                        wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm lift-to-lower adapter: shim's raw handle \
+                             (`engine.call`) trapped: {e:?}"
+                        ))
+                    },
+                )?;
+                // Non-spilled result path: pass the LIFT flat return
+                // through as the LOWER flat return unchanged. The
+                // outer wall-6 check already agreed on the byte-
+                // identical shape for this branch — the trampoline is
+                // an identity function for scalar / memfree-aggregate
+                // returns.
+                if !shim_expects_retptr_return {
+                    if lift_out.len() != result_flat_len {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm lift-to-lower adapter (non-spilled): shim \
+                             returned {n} flat values, LOWER wire declares \
+                             {result_flat_len}",
+                            n = lift_out.len(),
+                        )));
+                    }
+                    return Ok(lift_out);
+                }
+                // Spilled result path: shim returned `[i32]`
+                // (retptr_outer into OUTER memory). Read the CM value
+                // from OUTER memory, then store it into GUEST memory
+                // at the caller-supplied retptr_guest.
+                if lift_out.len() != 1 {
+                    return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm lift-to-lower adapter (results-spill): shim's \
+                         raw handle returned {n} values, expected 1 (retptr)",
+                        n = lift_out.len(),
+                    )));
+                }
+                let retptr_outer = match lift_out[0] {
+                    Value::I32(p) => {
+                        #[allow(clippy::cast_sign_loss)]
+                        (p as u32)
+                    }
+                    other => {
+                        return Err(wasmcm_host_api::Error::Invalid(alloc::format!(
+                            "wasmcm lift-to-lower adapter (results-spill): shim \
+                             returned a non-I32 retptr: {other:?}",
+                        )));
+                    }
+                };
+                let retptr_guest = result_retptr_guest.ok_or_else(|| {
+                    wasmcm_host_api::Error::Invalid(
+                        "wasmcm lift-to-lower adapter: results_spilled=true \
+                         but no LOWER-side retptr was carved off the wire — \
+                         internal invariant violation"
+                            .into(),
+                    )
+                })?;
+                let outer_ctx = outer_ctx_captured.ok_or_else(|| {
+                    wasmcm_host_api::Error::Invalid(
+                        "wasmcm lift-to-lower adapter: results_spilled=true \
+                         but OUTER context was not captured — internal \
+                         invariant violation (synth-time should have refused)"
+                            .into(),
+                    )
+                })?;
+                let result_vt = result_vt_captured.clone().ok_or_else(|| {
+                    wasmcm_host_api::Error::Invalid(
+                        "wasmcm lift-to-lower adapter: results_spilled=true \
+                         but result_shape did not carry a ValType — \
+                         internal invariant violation"
+                            .into(),
+                    )
+                })?;
+                let mut reg_guard = resources_captured.lock();
+                let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                let mut resources_ctx = marshal::ResourceCtx {
+                    tables: &mut reg.tables,
+                    type_idx_to_id: &reg.type_idx_to_id,
+                    owner: reg.owner,
+                };
+                let lifted = marshal::load_value_at_dyn(
+                    engine_dyn,
+                    &component_captured,
+                    local_ref,
+                    &result_vt,
+                    outer_ctx.memory,
+                    retptr_outer,
+                    outer_ctx.string_encoding,
+                    &mut resources_ctx,
+                )
+                .map_err(|e| {
+                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm lift-to-lower adapter: load_value_at_dyn from \
+                         OUTER memory at retptr_outer={retptr_outer:#x}: {e}"
+                    ))
+                })?;
+                marshal::store_value_at_dyn(
+                    engine_dyn,
+                    &component_captured,
+                    local_ref,
+                    &result_vt,
+                    &lifted,
+                    guest_mem_captured.memory,
+                    retptr_guest,
+                    guest_mem_captured.realloc,
+                    guest_mem_captured.string_encoding,
+                    &mut resources_ctx,
+                )
+                .map_err(|e| {
+                    wasmcm_host_api::Error::Invalid(alloc::format!(
+                        "wasmcm lift-to-lower adapter: store_value_at_dyn into \
+                         GUEST memory at retptr_guest={retptr_guest:#x}: {e}"
+                    ))
+                })?;
+                Ok(Vec::new())
+            },
+        );
+        let handle = self
+            .engine
+            .create_host_func_ext(core_ty, callback)
+            .map_err(RuntimeError::Engine)?;
+        Ok(handle)
+    }
+
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     fn mint_host_callback_handle_memfull(
         &mut self,
@@ -7391,10 +8073,6 @@ impl<E: HostEngine> Runtime<E> {
             None => None,
         };
 
-        // If the func's params or results need memory-mode marshalling
-        // and we don't have both a memory and a realloc, refuse at
-        // bind time.
-        //
         // M3 review P0 #6: a scalar-only signature whose flat-param
         // count exceeds `MAX_FLAT_PARAMS` also spills to memory (the
         // spec's "indirect params" convention). We surface that with a
@@ -8606,6 +9284,35 @@ pub struct HostCallbackMemory {
     pub string_encoding: StringEncoding,
 }
 
+/// Wall 7 (lift-to-lower adapter): OUTER canon-lift's memory +
+/// realloc + string-encoding capture for the LIFT-side marshalling
+/// hop of the adapter body.
+///
+/// Two directions of memory access on the OUTER side:
+///  - READ (results-spill): the shim's raw handle returns a retptr
+///    into OUTER memory; the adapter body walks the canonical-ABI
+///    layout at that offset using `memory` + `string_encoding`.
+///  - WRITE (memory-mode params): each memory-mode param needs a
+///    fresh allocation in OUTER memory (string bytes / list
+///    elements) — the adapter body drives `realloc` via
+///    [`marshal::lower_flat_component_value_memfull`] to reserve
+///    space and copy the guest-side payload in.
+///
+/// `has_realloc` mirrors whether the write path is live: when
+/// `false`, `realloc` is a zero-handle sentinel and the trampoline
+/// body must never call through it. Kept explicit rather than
+/// modelled as `Option<FuncHandle>` because the memfull lower walker
+/// always takes a `FuncHandle` and refusing at synth-time (instead of
+/// mid-call) is the cleaner failure mode.
+#[derive(Clone, Copy, Debug)]
+struct OuterCtx {
+    memory: wasmcm_host_api::MemoryHandle,
+    realloc: wasmcm_host_api::FuncHandle,
+    string_encoding: StringEncoding,
+    #[allow(dead_code)]
+    has_realloc: bool,
+}
+
 /// Opaque provider id used to correlate a [`ImportedInstance::HostCallback`]
 /// back to the registration on the host side (Wall 1 guest-side table
 /// + Wall 3 Java-side dispatcher registry).
@@ -8686,11 +9393,29 @@ enum RefImportSource<'a> {
     /// func. The retained `func_ty` is the component-level signature
     /// (with `ValType` params/results) so a downstream binder can
     /// shape-check without re-walking the outer's canon table.
+    ///
+    /// Wall 11 (call_export routing): `canon_opts` carries the outer
+    /// canon-lift's resolved memory/realloc/string-encoding tuple so a
+    /// shim that re-exports this handle can drive the full
+    /// canonical-ABI lower/call/lift pipeline (`call_export_core`) —
+    /// not just hand the raw handle to a `synthesize_canon_lower_func`
+    /// consumer. Populated when the outer's canon-lift opts resolve
+    /// successfully; falls back to `None` for the M4 Wall-5 fixture
+    /// shape whose canon-lift's core func doesn't materialise, in
+    /// which case only the sandwich (`imported_func_handle`) path
+    /// stays open and the `call_export` route surfaces the pre-Wall-11
+    /// Unsupported diagnostic.
     Func {
         /// Direct callable handle for the underlying core func.
         handle: FuncHandle,
         /// Component-level signature declared by the canon-lift.
         func_ty: FuncType,
+        /// Resolved canon opts from the outer's canon-lift, when
+        /// available. Threads memory + realloc + string-encoding into
+        /// the shim's `try_bind_imported_func_export` so the resulting
+        /// [`LocalBinding`] speaks the same marshalling wire the outer
+        /// declared.
+        canon_opts: Option<ResolvedCanonOpts>,
     },
 }
 
@@ -8793,6 +9518,25 @@ struct ResolvedCanonOpts {
 fn export_ascribed_func_type(export: &wasmcm_ir::Export) -> Option<TypeIdx> {
     match export.ascribed.as_ref()? {
         ExternType::Func(idx) => Some(*idx),
+        _ => None,
+    }
+}
+
+/// Wall 11 (call_export routing) helper: return the shim's own
+/// component-local [`FuncType`] for an export whose `ascribed` field
+/// names a [`TypeIdx`] resolvable to a `TypeDef::Func` in the shim's
+/// type space. Used by [`Runtime::try_bind_imported_func_export`] so
+/// the [`LocalBinding`] view stored on the shim carries a func_ty
+/// whose `ValType::Ref(TypeIdx)` payloads resolve against the shim's
+/// own `types_by_idx` — not the outer's, which would trip the
+/// marshaller on cross-component type-index mis-resolution.
+fn shim_ascribed_func_type<'a>(
+    component: &'a Component,
+    export: &wasmcm_ir::Export,
+) -> Option<&'a FuncType> {
+    let idx = export_ascribed_func_type(export)?;
+    match resolve_type_def(component, idx)? {
+        TypeDef::Func(f) => Some(f),
         _ => None,
     }
 }
@@ -10686,9 +11430,49 @@ impl RuntimeInstance {
     /// arbitrary hosts would bypass every marshalling seam. The
     /// runtime-internal canon-lower target walker consumes it under a
     /// scalar-only signature discipline enforced by the calling code.
+    ///
+    /// Wall 7 followup: the live call sites now go through
+    /// [`Self::imported_func_handle_and_opts`] which additionally
+    /// returns the outer canon-lift's opts (needed to bridge the
+    /// LIFT/LOWER retptr direction with the lift-to-lower adapter).
+    /// This method is retained for callers that only need the raw
+    /// handle + func_ty pair — none exist today, hence the
+    /// `#[allow(dead_code)]`, but the accessor is kept as part of the
+    /// documented crate surface for downstream integration tests /
+    /// future sandwich-only callers that don't require the opts.
+    #[allow(dead_code)]
     pub(crate) fn imported_func_handle(&self, name: &str) -> Option<(FuncHandle, FuncType)> {
         match &self.exports.get(name)?.kind {
             ExportBindingKind::ImportedFunc(b) => Some((b.handle, b.func_ty.clone())),
+            _ => None,
+        }
+    }
+
+    /// Wall 7 (lift-to-lower adapter): companion to
+    /// [`Self::imported_func_handle`] that also returns the outer's
+    /// canon-lift opts — captured on the shim's
+    /// [`ImportedFuncBinding`] at instantiate time (see
+    /// [`RefImportSource::Func::canon_opts`]) when the outer's
+    /// canon-lift resolved cleanly. `None` on the outer opts side means
+    /// the outer's fixture didn't materialise a callable core func (M4
+    /// Wall-5 shape) — the adapter walker refuses cleanly in that
+    /// case and the sandwich (scalar-only) path stays open.
+    ///
+    /// Crate-private for the same reason
+    /// [`Self::imported_func_handle`] is: the returned handle has no
+    /// canonical-ABI shell; the runtime-internal canon-lower target
+    /// walker consumes it under the wall-6 shape check + wall-7
+    /// adapter-synth discipline.
+    pub(crate) fn imported_func_handle_and_opts(
+        &self,
+        name: &str,
+    ) -> Option<(FuncHandle, FuncType, Option<ResolvedCanonOpts>)> {
+        match &self.exports.get(name)?.kind {
+            ExportBindingKind::ImportedFunc(b) => Some((
+                b.handle,
+                b.func_ty.clone(),
+                b.local.as_ref().map(|l| l.canon_opts),
+            )),
             _ => None,
         }
     }
@@ -12117,13 +12901,30 @@ impl RuntimeInstance {
                      export on the underlying nested instance directly"
                 )));
             }
-            ExportBindingKind::ImportedFunc(_) => {
-                return Err(RuntimeError::Unsupported(alloc::format!(
-                    "export '{name}' is an Origin::Import re-export bound to a direct \
-                     FuncHandle (Wall 11) — the outer cross-component invocation path \
-                     consumes the handle directly; call_export routing through the \
-                     scalar marshalling pipeline is not wired for this shape today"
-                )));
+            ExportBindingKind::ImportedFunc(b) => {
+                // Wall 11 (call_export routing): the shim-component
+                // re-export of an outer canon-lift arg. When the
+                // outer's canon-lift opts resolved at instantiate
+                // time, the binding carries a full [`LocalBinding`]
+                // view we can drive through the ordinary marshalling
+                // pipeline — same memory/realloc/string-encoding the
+                // outer's own canon-lift export would have used
+                // (adapter + marshal_plan intentionally NotAttempted /
+                // None; the interpreter walker's output is
+                // byte-identical for this hop). When the opts didn't
+                // resolve, surface the pre-Wall-11 diagnostic and let
+                // the sandwich path (which reads `handle` via
+                // `imported_func_handle`) stay open.
+                let Some(l) = b.local.as_ref() else {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}' is an Origin::Import re-export bound to a \
+                         direct FuncHandle (Wall 11) but the outer's canon-lift did \
+                         not supply resolvable canon opts — the call_export routing \
+                         path needs a memory/realloc/string-encoding tuple to marshal \
+                         through; the sandwich (canon-lower) path remains open"
+                    )));
+                };
+                l
             }
         };
         // M10 R1: prefer the generated adapter when the export has
@@ -12548,12 +13349,34 @@ struct InstanceExportBinding {
 /// [`FuncHandle`] plus the component-level [`FuncType`] so the outer
 /// runtime's cross-component invocation path can find a callable when
 /// walking through the shim's exports.
+///
+/// Wall 11 (call_export routing): when the outer's canon-lift opts
+/// resolved at Instantiate time (see [`RefImportSource::Func::canon_opts`]),
+/// `local` is populated with a full [`LocalBinding`] view — same
+/// `core_func` / `func_ty` / `canon_opts` the outer's own canon-lift
+/// export would have produced. That view lets `call_export_core`
+/// dispatch this binding through the ordinary canonical-ABI
+/// lower/call/lift pipeline (adapter + plan disabled — the shim
+/// pattern doesn't own those optimisation caches). When the outer
+/// canon opts didn't resolve (M4 Wall-5 fixture shape), `local` is
+/// `None` and `call_export` surfaces the pre-Wall-11 Unsupported
+/// diagnostic; the sandwich-only [`RuntimeInstance::imported_func_handle`]
+/// accessor still reads `handle`/`func_ty` in that case.
 #[derive(Debug, Clone)]
 struct ImportedFuncBinding {
-    /// Direct callable handle for the underlying core func.
+    /// Direct callable handle for the underlying core func. Kept as a
+    /// standalone field (not read out of `local`) so the sandwich
+    /// canon-lower target walker can retrieve it even when the
+    /// call_export routing view isn't materialised.
     handle: FuncHandle,
-    /// Component-level signature the shim's export declares.
+    /// Component-level signature the shim's export declares. Same
+    /// standalone rationale as `handle`.
     func_ty: FuncType,
+    /// Full local-binding view materialised at bind time when the
+    /// outer's canon-lift opts resolved. Present enables
+    /// `call_export_core` routing; absent surfaces the pre-Wall-11
+    /// Unsupported diagnostic.
+    local: Option<LocalBinding>,
 }
 
 /// The `Local` flavour of [`ExportBindingKind`] — the M3–M6 shape.
@@ -12924,7 +13747,15 @@ fn resolve_component_arg_source<'a>(
     // (either because the caller could not resolve or because the M4
     // Wall-5 test fixtures deliberately do not materialise a core
     // func), we fall back to the trapping HostCallback stub.
-    canon_lift_arg_handles: &BTreeMap<u32, (FuncHandle, FuncType)>,
+    //
+    // The third tuple element carries the resolved canon opts when
+    // available. `None` means the outer's canon-lift used
+    // memory-mode-required signatures without declaring the necessary
+    // opts (or the fixture didn't materialise them at all); the shim's
+    // subsequent [`try_bind_imported_func_export`] handles either case,
+    // recording only the sandwich-facing handle when `canon_opts` is
+    // `None`.
+    canon_lift_arg_handles: &BTreeMap<u32, (FuncHandle, FuncType, Option<ResolvedCanonOpts>)>,
 ) -> Result<RefImportSource<'a>, RuntimeError> {
     match target {
         SortIdx::Func(func_idx) => {
@@ -12951,10 +13782,13 @@ fn resolve_component_arg_source<'a>(
                     // fixture that does not materialise a core func),
                     // fall back to the trapping HostCallback stub so
                     // the pre-Wall-11 fixture-shape wire stays intact.
-                    if let Some((handle, func_ty)) = canon_lift_arg_handles.get(&canon_ordinal) {
+                    if let Some((handle, func_ty, canon_opts)) =
+                        canon_lift_arg_handles.get(&canon_ordinal)
+                    {
                         Ok(RefImportSource::Func {
                             handle: *handle,
                             func_ty: func_ty.clone(),
+                            canon_opts: *canon_opts,
                         })
                     } else {
                         canon_lift_arg_host_callback(outer, func_idx.0, canon_ordinal)
@@ -13262,9 +14096,14 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
             type_idx: *type_idx,
             enclosing_type_space_len: *enclosing_type_space_len,
         },
-        RefImportSource::Func { handle, func_ty } => RefImportSource::Func {
+        RefImportSource::Func {
+            handle,
+            func_ty,
+            canon_opts,
+        } => RefImportSource::Func {
             handle: *handle,
             func_ty: func_ty.clone(),
+            canon_opts: *canon_opts,
         },
     }
 }
