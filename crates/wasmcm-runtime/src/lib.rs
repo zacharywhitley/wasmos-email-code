@@ -2169,6 +2169,21 @@ impl<E: HostEngine> Runtime<E> {
         // read-only op only needs `&`. Wall 2's `HostCallback` variant
         // is `Arc`-cloned so the eventual dispatcher lookup on the
         // built [`RuntimeInstance`] outlives the instantiate call.
+        // Wall 11 (provider-side ordering translation): pre-index the
+        // outer component's declared import types by wire name so each
+        // HostCallback source can snapshot the FULL provider's
+        // function-name list at construction time. Nested-component
+        // canon-lowers whose target interface is a subset of the
+        // provider consult the snapshot to translate their
+        // subset-local `func_slot` back to the FULL provider's
+        // dispatch index — see [`extract_iface_func_names`] for the
+        // rationale.
+        let mut import_ty_by_name: BTreeMap<&str, TypeIdx> = BTreeMap::new();
+        for imp in &component.imports {
+            if let ExternType::Instance(idx) = imp.ty {
+                import_ty_by_name.insert(imp.name.name.as_ref(), idx);
+            }
+        }
         let by_ref: BTreeMap<String, RefImportSource<'_>> = imports
             .iter()
             .map(|(k, v)| {
@@ -2179,12 +2194,19 @@ impl<E: HostEngine> Runtime<E> {
                         num_funcs,
                         dispatch,
                         memory,
-                    } => RefImportSource::HostCallback {
-                        provider_id: *provider_id,
-                        num_funcs: *num_funcs,
-                        dispatch: alloc::sync::Arc::clone(dispatch),
-                        memory: memory.clone(),
-                    },
+                    } => {
+                        let provider_func_names = import_ty_by_name
+                            .get(k.as_str())
+                            .map(|idx| extract_iface_func_names(&component, *idx))
+                            .unwrap_or_default();
+                        RefImportSource::HostCallback {
+                            provider_id: *provider_id,
+                            num_funcs: *num_funcs,
+                            dispatch: alloc::sync::Arc::clone(dispatch),
+                            memory: memory.clone(),
+                            provider_func_names: alloc::sync::Arc::new(provider_func_names),
+                        }
+                    }
                 };
                 (k.clone(), src)
             })
@@ -2937,6 +2959,7 @@ impl<E: HostEngine> Runtime<E> {
                     num_funcs,
                     dispatch,
                     memory,
+                    ..
                 }) => ImportSource::HostCallback {
                     provider_id: *provider_id,
                     num_funcs: *num_funcs,
@@ -4317,16 +4340,18 @@ impl<E: HostEngine> Runtime<E> {
         // outer-canon-lower site since func-typed imports on the
         // canon-lower's outer are declared instance-typed by the
         // shim-component pattern — is kept for symmetry.
-        let (dispatch, num_funcs, memory_ctx) = match imports.get(&import_name) {
+        let (dispatch, num_funcs, memory_ctx, provider_func_names) = match imports.get(&import_name) {
             Some(RefImportSource::HostCallback {
                 dispatch,
                 num_funcs,
                 memory,
+                provider_func_names,
                 ..
             }) => (
                 alloc::sync::Arc::clone(dispatch),
                 *num_funcs,
                 memory.clone(),
+                alloc::sync::Arc::clone(provider_func_names),
             ),
             Some(RefImportSource::Instance(shim_inst)) => {
                 // Wall 11: cross-component invocation through a
@@ -4597,12 +4622,62 @@ impl<E: HostEngine> Runtime<E> {
         };
         let (func_idx_in_interface, func_ty, local_types) =
             resolve_interface_func_slot(component, interface_ty_idx, projected_name)?;
+        // Wall 11 (provider-side ordering translation): when the
+        // HostCallback source carries a `provider_func_names` snapshot
+        // (populated at top-level instantiate from the outer
+        // component's declared import type), translate the subset-
+        // local `func_idx_in_interface` back to the FULL provider's
+        // dispatch index by looking up `projected_name`. Without this
+        // translation, a nested-component canon-lower whose target
+        // interface is a SUBSET of the FULL provider (wac composition
+        // pattern) would dispatch to the wrong JS-side switch arm and
+        // silently invoke the wrong function — surfacing as a
+        // canonical type mismatch at store time.
+        //
+        // The `num_funcs` bound stays the FULL provider's count (the
+        // JS side registered that many slots), so a lookup miss
+        // downgrades to a clean synth-time refusal rather than
+        // silently indexing into the wrong slot.
+        //
+        // On empty `provider_func_names` (Wall 5 stub, pre-Wall-11
+        // fixtures), pass the subset-local slot through unchanged —
+        // that preserves the pre-Wall-11 wire for HostCallback
+        // sources whose provider ordering was never snapshotted (the
+        // subset-vs-full mismatch does not surface without wac
+        // composition producing subsets in the first place).
+        let dispatch_func_idx = if provider_func_names.is_empty() {
+            func_idx_in_interface
+        } else {
+            match provider_func_names
+                .iter()
+                .position(|n| n == projected_name)
+            {
+                Some(idx) => {
+                    #[allow(clippy::cast_possible_truncation)]
+                    let idx_u32 = idx as u32;
+                    idx_u32
+                }
+                None => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "canon-lower target func '{projected_name}' (interface \
+                         '{import_name}', subset-local func_slot={func_idx_in_interface}) \
+                         does not appear in the FULL provider's declared function name \
+                         list ({provider_names:?}) — the wac composition satisfies this \
+                         nested import from a HostCallback whose registered ordering has \
+                         no entry with that name. The provider's WIT registration must \
+                         cover every func any downstream subset references (Wall 11 \
+                         provider-side ordering translation).",
+                        provider_names = &*provider_func_names,
+                    )));
+                }
+            }
+        };
         let handle = self.mint_host_callback_handle_with_local(
             component,
             &func_ty,
             &local_types,
             dispatch,
-            func_idx_in_interface,
+            dispatch_func_idx,
             num_funcs,
             resources,
             opts_derived_memory.or(memory_ctx),
@@ -9157,6 +9232,65 @@ fn resolve_interface_func_slot(
     )))
 }
 
+/// Wall 11 (provider-side ordering translation): extract the list of
+/// func-typed export names from an interface-type body, in wire order.
+///
+/// Used by [`Runtime::instantiate_with_ref_imports`] at the top-level
+/// entry to snapshot the FULL provider's declared function ordering
+/// for each [`RefImportSource::HostCallback`]-satisfied import. That
+/// snapshot flows through [`clone_ref_import_source`] into every
+/// nested-component sub-imports map so a nested canon-lower can
+/// translate its subset-local `func_idx_in_interface` to the FULL
+/// provider's dispatch index by looking up the canon-lower's
+/// `projected_name` in the returned list.
+///
+/// The wac composition pattern is: the top-level component imports
+/// `wasip2:host/primitives` with the full 19-func interface type; a
+/// nested sub-component imports the SAME interface with a subset type
+/// carrying only the funcs that sub-component actually uses (e.g.
+/// `wasi:random/random`'s shim declares a
+/// `wasip2:host/primitives` import with just `random-get-bytes`). The
+/// nested's `resolve_interface_func_slot` returns `func_slot=0` for
+/// `random-get-bytes` (subset-local), but the JS-side host provider
+/// (registered against the FULL 19-func interface) expects `func_idx=11`
+/// for that name. Without translation, the dispatch lands on the
+/// wrong JS-side switch arm — surfacing as a canonical type mismatch
+/// at store time (e.g. `expected list, got result` when
+/// `random-get-bytes` mistakenly routes to `stream-stdin-read`).
+///
+/// The returned vec is ordered exactly as the FULL provider expects —
+/// the host-side registration MUST use the interface's declared wire
+/// order (as `wasip2:host/primitives` does in
+/// `web/src/adopt/hosts.js`).
+///
+/// Returns an empty vec if the interface type is not an
+/// [`TypeDef::Instance`] body or the ordinal is out of range — the
+/// caller treats an empty vec as "translation disabled" and passes the
+/// local `func_slot` through unchanged (preserving the pre-Wall-11
+/// dispatch wire for non-Instance-typed HostCallback imports).
+fn extract_iface_func_names(
+    component: &Component,
+    iface_ty_idx: TypeIdx,
+) -> Vec<String> {
+    let Some(td) = resolve_type_def(component, iface_ty_idx) else {
+        return Vec::new();
+    };
+    let TypeDef::Instance(instance_body) = td else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for decl in &instance_body.decls {
+        if let InstanceTypeDecl::Export { name, ty } = decl {
+            let wasmcm_ir::ComponentTypeExtern::Func(_) = ty else {
+                continue;
+            };
+            let decl_name = component.strings.get(*name).unwrap_or("");
+            out.push(decl_name.into());
+        }
+    }
+    out
+}
+
 /// Wall 10b helper: rewrite every `ValType::Ref(TypeIdx(N))` in a
 /// FuncType so it points at the underlying primitive (or, when the
 /// chain resolves to another Ref, at the ultimate leaf), using the
@@ -9422,6 +9556,30 @@ enum RefImportSource<'a> {
         /// Optional memory-mode context (holdout-3 memory-mode
         /// follow-up). See [`HostCallbackMemory`] for the fields.
         memory: Option<HostCallbackMemory>,
+        /// Wall 11 (provider-side ordering translation): the FULL
+        /// provider's declared function-name list in wire order,
+        /// captured at the top-level instantiate boundary from the
+        /// outer component's declared import interface-type body.
+        ///
+        /// A nested-component canon-lower whose target interface is a
+        /// SUBSET of this provider (wac wires each sub-component with
+        /// only the funcs it actually uses) computes its own local
+        /// `func_slot` from the subset body's Func-export ordering —
+        /// which does not agree with the FULL provider's ordering. The
+        /// [`Runtime::synthesize_canon_lower_func`] site consults
+        /// this list to translate the subset's `projected_name` back
+        /// to the FULL provider's dispatch index before wiring the
+        /// trampoline (see [`extract_iface_func_names`] for the
+        /// snapshotting site).
+        ///
+        /// Empty when the source is not backed by a wire-declared
+        /// instance-typed interface (Wall 5 stub, func-typed imports,
+        /// pre-Wall-11 fixtures that never re-import) — the
+        /// canon-lower synth path treats an empty list as "no
+        /// translation available" and passes the subset-local slot
+        /// through unchanged (preserving the pre-Wall-11 wire on the
+        /// no-subset code path).
+        provider_func_names: alloc::sync::Arc<Vec<String>>,
     },
     /// Wall 6: satisfy a type-typed import from a `TypeIdx` in the
     /// enclosing (outer) component's type space. Produced only by
@@ -14153,6 +14311,12 @@ fn canon_lift_arg_host_callback<'a>(
         num_funcs: 1,
         dispatch,
         memory: None,
+        // Wall 11: this stub is not backed by a wire-declared
+        // provider interface — the canon-lift-arg is a single func
+        // handed directly through the sandwich, so subset/full
+        // translation does not apply. Empty list disables the
+        // translation path in `synthesize_canon_lower_func`.
+        provider_func_names: alloc::sync::Arc::new(Vec::new()),
     })
 }
 
@@ -14172,11 +14336,13 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
             num_funcs,
             dispatch,
             memory,
+            provider_func_names,
         } => RefImportSource::HostCallback {
             provider_id: *provider_id,
             num_funcs: *num_funcs,
             dispatch: alloc::sync::Arc::clone(dispatch),
             memory: memory.clone(),
+            provider_func_names: alloc::sync::Arc::clone(provider_func_names),
         },
         RefImportSource::Type {
             type_idx,
@@ -15024,5 +15190,153 @@ mod tests {
         assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-1)));
         t.set_return_value(ComponentValue::S64(-2)).expect("post-take capture ok");
         assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-2)));
+    }
+
+    // -----------------------------------------------------------------
+    // Wall 11 (provider-side ordering translation) — see
+    // [`extract_iface_func_names`] and the canon-lower Instance-typed
+    // arm in [`Runtime::synthesize_canon_lower_func`].
+    //
+    // A wac composition satisfies a nested-component's subset-typed
+    // import from the outer component's FULL-typed HostCallback
+    // provider. The nested's canon-lower on any subset export must
+    // dispatch through the FULL provider's function-name ordering (the
+    // JS-side host-provider registered against the FULL interface) —
+    // not the subset's local Func-export index. These tests pin the
+    // helper that extracts the FULL ordering.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn wall11_extract_iface_func_names_orders_by_wire_export_order() {
+        // Build a component with a single instance-typed import whose
+        // body declares three funcs in wire order:
+        //   a-func, b-func, c-func
+        // extract_iface_func_names must return them in that exact
+        // order — that is the ordering the FULL provider (JS host)
+        // registered against, so a subset's projected_name lookup
+        // must find them by index.
+        use alloc::sync::Arc;
+        use wasmcm_ir::instances::{Origin, ResolvedRef};
+        use wasmcm_ir::{
+            ComponentTypeExtern, Import, InstanceTypeBody, InstanceTypeDecl,
+        };
+        let mut c = Component::empty(0);
+        // Placeholder func type (params/result irrelevant here).
+        let func_ty = FuncType {
+            params: alloc::boxed::Box::from([] as [(wasmcm_ir::StringId, ValType); 0]),
+            result: Some(ValType::Prim(PrimValType::U32)),
+            is_async: false,
+        };
+        c.types.push(TypeDef::Func(func_ty.clone()));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        let a_name = c.strings.intern("a-func");
+        let b_name = c.strings.intern("b-func");
+        let c_name = c.strings.intern("c-func");
+        let iface_body = InstanceTypeBody {
+            decls: alloc::boxed::Box::from([
+                InstanceTypeDecl::Export {
+                    name: a_name,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+                InstanceTypeDecl::Export {
+                    name: b_name,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+                InstanceTypeDecl::Export {
+                    name: c_name,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+            ]),
+        };
+        c.types.push(TypeDef::Instance(iface_body));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(1)));
+        // Register the import so component.imports is populated —
+        // extract_iface_func_names only reads the type body, not
+        // component.imports directly, but the outer instantiate path
+        // walks imports to find the ty ordinal, so we mirror the wire.
+        c.imports.push(Import {
+            name: wasmcm_ir::ExternName {
+                name: "iface:test/multi@0.1.0".into(),
+                attrs: alloc::boxed::Box::from([] as [wasmcm_ir::ExternAttribute; 0]),
+            },
+            ty: ExternType::Instance(TypeIdx(1)),
+        });
+        // Also register instance-space so the wire is internally
+        // consistent (this happens naturally in production but we
+        // reproduce it here so future test-side invariants stay stable).
+        c.instances_by_idx
+            .push(ResolvedRef::new(Origin::Import(0)));
+        // Silence Arc unused warning — extract_iface_func_names takes
+        // a &Component reference; the Arc wrap mirrors production.
+        let _ = Arc::new(&c);
+        let names = extract_iface_func_names(&c, TypeIdx(1));
+        assert_eq!(
+            names,
+            alloc::vec!["a-func".to_string(), "b-func".to_string(), "c-func".to_string()],
+            "Wall 11: extract_iface_func_names must return func-export names in wire order"
+        );
+    }
+
+    #[test]
+    fn wall11_extract_iface_func_names_skips_non_func_exports_and_types() {
+        // Type/alias decls and non-func exports (resources, types)
+        // must not contribute to the returned ordering — the JS
+        // provider only registers func slots, so only func-typed
+        // exports count.
+        use wasmcm_ir::instances::{Origin, ResolvedRef};
+        use wasmcm_ir::{
+            ComponentTypeExtern, InstanceTypeBody, InstanceTypeDecl, TypeBound,
+        };
+        let mut c = Component::empty(0);
+        let func_ty = FuncType {
+            params: alloc::boxed::Box::from([] as [(wasmcm_ir::StringId, ValType); 0]),
+            result: Some(ValType::Prim(PrimValType::U32)),
+            is_async: false,
+        };
+        c.types.push(TypeDef::Func(func_ty));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        let variant_body = TypeDef::Defined(wasmcm_ir::DefValType::Variant(
+            alloc::boxed::Box::from([wasmcm_ir::VariantCase {
+                name: c.strings.intern("only-case"),
+                ty: None,
+                refines: None,
+            }]),
+        ));
+        c.types.push(variant_body.clone());
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(1)));
+        let err_name = c.strings.intern("some-error");
+        let f_name = c.strings.intern("only-func");
+        let iface_body = InstanceTypeBody {
+            decls: alloc::boxed::Box::from([
+                // Type decl — grows local type space, does NOT count
+                // as a provider slot.
+                InstanceTypeDecl::Type(alloc::boxed::Box::new(variant_body)),
+                // Type-typed export — does NOT count as a provider
+                // slot (this is `some-error = variant {…}` shape).
+                InstanceTypeDecl::Export {
+                    name: err_name,
+                    ty: ComponentTypeExtern::Type(TypeBound::Eq(TypeIdx(0))),
+                },
+                // Func-typed export — the ONE provider slot.
+                InstanceTypeDecl::Export {
+                    name: f_name,
+                    ty: ComponentTypeExtern::Func(TypeIdx(0)),
+                },
+            ]),
+        };
+        c.types.push(TypeDef::Instance(iface_body));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(2)));
+        let names = extract_iface_func_names(&c, TypeIdx(2));
+        assert_eq!(
+            names,
+            alloc::vec!["only-func".to_string()],
+            "Wall 11: type decls and non-func exports must not contribute to the \
+             provider's func-slot ordering — only Export{{ty: Func(_)}} entries count"
+        );
     }
 }
