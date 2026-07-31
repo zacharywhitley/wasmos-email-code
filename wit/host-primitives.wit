@@ -426,6 +426,35 @@ interface primitives {
     /// replace this bitmask read with an epoll-shaped one.
     net-poll: func(sock: u32) -> result<u32, host-error>;
 
+    /// Register interest in the given readiness events for `sock`
+    /// and resolve when at least one of them is observed. Bitmask
+    /// follows `net-poll`'s convention:
+    ///   bit 0 readable
+    ///   bit 1 writable
+    ///   bit 2 error/hup
+    ///
+    /// The future resolves with the actual observed readiness
+    /// bitmask (may be a superset of the requested set; kernels
+    /// don't always report exactly the bit asked for). Dropping the
+    /// future without resolving it cancels the registration on the
+    /// host side.
+    ///
+    /// Multiple concurrent waits on the same socket are allowed;
+    /// each carries its own registration. Semantically equivalent
+    /// to `epoll_wait(EPOLLONESHOT)` per registration.
+    ///
+    /// Complements `net-poll` — poll is a snapshot, wait is a
+    /// subscribe. Guests that today busy-loop
+    /// (`net-poll` → sleep → retry) can switch to
+    /// `net-wait(fd, interest).await` for real event-driven wakes.
+    /// Backends that don't ship a native `net-wait` return
+    /// `host-error::internal("...")` on first use so the guest can
+    /// fall back to the poll+timer pattern.
+    ///
+    /// See wasi-rs/docs/wasm-native-poll-design.md for the full
+    /// migration plan.
+    net-wait: func(sock: u32, interest: u32) -> future<result<u32, host-error>>;
+
     // -----------------------------------------------------------------
     // Sockets — address introspection.
     //
