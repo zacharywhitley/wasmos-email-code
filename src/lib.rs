@@ -92,6 +92,12 @@ pub mod sql;
 /// keep the [`HostState`] builder path.
 pub mod bootstrap;
 
+/// Analytical projection provider — slice 8. Publishes empty
+/// `wasmos_history.*` + `telemetry.*` schemas as the placeholder
+/// shape that DuckLink integration will plug into. Proves the
+/// SqlService's multi-provider path works.
+pub mod analytics;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates

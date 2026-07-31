@@ -55,6 +55,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Config, Engine};
 
+use crate::analytics::AnalyticsProjections;
 use crate::configuration::{
     resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
     ProvenanceRecord, SystemConfiguration,
@@ -606,9 +607,22 @@ fn build_service_graph(
 
     let mut sql = SqlService::new()?;
     sql.register_provider(projections.clone());
+
+    // Slice 8: register the analytical projections alongside
+    // system projections. Both providers materialize into the same
+    // :memory: SQLite; tables coexist since the schemas don't
+    // collide (wasmos.* vs wasmos_history.* / telemetry.*).
+    // Empty relations in slice 8 — the shape DuckLink integration
+    // plugs into. Present in recovery mode too, deliberately:
+    // schema queryability is not capability, and operators
+    // inspecting a failed boot may want to check that history
+    // hasn't drifted.
+    let analytics = Arc::new(AnalyticsProjections::new()) as Arc<dyn ProjectionProvider>;
+    sql.register_provider(analytics.clone());
+
     sql.refresh()?;
 
-    Ok((sql, vec![projections]))
+    Ok((sql, vec![projections, analytics]))
 }
 
 /// Convert bootstrap's DiscoveryAttempt records into the projection-
