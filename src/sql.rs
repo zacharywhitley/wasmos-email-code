@@ -183,6 +183,11 @@ pub struct SqlService {
     /// this state, but the CALL surface passes `&self` all the
     /// way down.
     table_engines: Mutex<HashMap<String, Engine>>,
+    /// Column declarations per materialized table. Populated by
+    /// refresh() alongside `table_engines`. Used by slice-9b's
+    /// cross-engine side-materialization to rebuild `CREATE TABLE`
+    /// on the primary engine.
+    table_schemas: Mutex<HashMap<String, Vec<crate::projections::ColumnDefinition>>>,
     /// Cached principal / capability snapshot passed to
     /// `ProjectionProvider::scan`. Zero values in slice 4/9a (the
     /// initial catalog has no row-level authorization); later
@@ -211,6 +216,7 @@ impl SqlService {
             sqlite,
             duckdb,
             table_engines: Mutex::new(HashMap::new()),
+            table_schemas: Mutex::new(HashMap::new()),
             principal: "wasmos-runtime".into(),
             capabilities: Vec::new(),
         })
@@ -254,6 +260,11 @@ impl SqlService {
             .lock()
             .expect("table_engines mutex poisoned");
         engines_map.clear();
+        let mut schemas_map = self
+            .table_schemas
+            .lock()
+            .expect("table_schemas mutex poisoned");
+        schemas_map.clear();
         // Collect per-relation work in one pass so we can iterate
         // without holding a borrow on `self.providers` across engine
         // calls (borrow-checker friendly + easier reasoning about
@@ -295,7 +306,8 @@ impl SqlService {
                     self.materialize_duckdb(&qualified, &columns, rows)?
                 }
             }
-            engines_map.insert(qualified, engine);
+            engines_map.insert(qualified.clone(), engine);
+            schemas_map.insert(qualified, columns);
         }
         Ok(())
     }
@@ -361,8 +373,16 @@ impl SqlService {
     /// Execute a SQL query. For SELECT / DML, extracts quoted table
     /// references from the SQL text, looks up each in the table→
     /// engine map, and routes the query to the appropriate engine.
-    /// Cross-engine queries fail with `InvalidArgument` in slice 9a
-    /// — the materialization-based JOIN path lands as slice 9b.
+    ///
+    /// Cross-engine queries (slice 9b) — refs span both engines —
+    /// pick a **primary** engine (whichever owns more refs; ties
+    /// break toward SQLite for consistency with the zero-known-ref
+    /// default) and side-materialize the non-primary tables into
+    /// the primary engine as temp copies. Temp copies drop when
+    /// the query returns via [`TempTableGuard`]'s `Drop`. Cost is
+    /// proportional to the non-primary side's row count — cheap for
+    /// wasmos-catalog-size data, meaningful for real analytical
+    /// scans.
     ///
     /// Queries with no known table reference (`PRAGMA`,
     /// `sqlite_master` queries, expression evaluation) default to
@@ -378,41 +398,121 @@ impl SqlService {
         if is_call_statement(sql) {
             return self.execute_call(sql);
         }
-        let engine = self.route_query(sql)?;
-        match engine {
-            Engine::Sqlite => self.execute_sqlite(sql),
-            Engine::DuckDb => self.execute_duckdb(sql),
+
+        // Extract refs + their engines, then decide the routing
+        // strategy in one shot.
+        let refs = extract_quoted_refs(sql);
+        let ref_engines = self.classify_refs(&refs);
+
+        let unique: std::collections::BTreeSet<Engine> =
+            ref_engines.iter().map(|(_, e)| *e).collect();
+
+        match unique.len() {
+            // No known refs → default to SQLite (unchanged from
+            // slices 4-8; catches PRAGMA / sqlite_master / etc).
+            0 => self.execute_sqlite(sql),
+            // Single engine → straight dispatch.
+            1 => match unique.into_iter().next().unwrap() {
+                Engine::Sqlite => self.execute_sqlite(sql),
+                Engine::DuckDb => self.execute_duckdb(sql),
+            },
+            // Cross-engine → pick primary, side-materialize the
+            // non-primary refs, run the query, drop temps via
+            // guard.
+            _ => self.execute_cross_engine(sql, &ref_engines),
         }
     }
 
-    /// Choose the engine for a query based on its quoted table
-    /// references. Returns `Sqlite` when there are no known
-    /// references (fallback); the specific owning engine when every
-    /// referenced table maps there; an error when references cross
-    /// engines.
-    fn route_query(&self, sql: &str) -> Result<Engine, SqlError> {
-        let refs = extract_quoted_refs(sql);
-        let mut engines: std::collections::BTreeSet<Engine> =
-            std::collections::BTreeSet::new();
+    /// Look up which engine (if any) owns each table ref. Refs not
+    /// in the map are omitted from the result — they'll flow through
+    /// the default-Sqlite path.
+    fn classify_refs(&self, refs: &[String]) -> Vec<(String, Engine)> {
         let engines_map = self
             .table_engines
             .lock()
             .expect("table_engines mutex poisoned");
-        for r in &refs {
-            if let Some(&e) = engines_map.get(r) {
-                engines.insert(e);
-            }
+        refs.iter()
+            .filter_map(|r| engines_map.get(r).map(|&e| (r.clone(), e)))
+            .collect()
+    }
+
+    /// Side-materialize non-primary tables into the primary engine,
+    /// run the query, drop temps. Primary engine is whichever owns
+    /// more refs; ties break toward SQLite.
+    fn execute_cross_engine(
+        &self,
+        sql: &str,
+        ref_engines: &[(String, Engine)],
+    ) -> Result<QueryResult, SqlError> {
+        let primary = choose_primary_engine(ref_engines);
+        let non_primary: Vec<&(String, Engine)> =
+            ref_engines.iter().filter(|(_, e)| *e != primary).collect();
+
+        let mut guards: Vec<TempTableGuard<'_>> = Vec::with_capacity(non_primary.len());
+        for (table, src_engine) in non_primary {
+            guards.push(self.materialize_into_primary(*src_engine, primary, table)?);
         }
-        match engines.len() {
-            0 => Ok(Engine::Sqlite),
-            1 => Ok(*engines.iter().next().unwrap()),
-            _ => Err(SqlError::InvalidArgument(format!(
-                "cross-engine query not supported in slice 9a \
-                 (references span {:?}); slice 9b will handle via \
-                 side-materialization",
-                engines
-            ))),
+
+        let result = match primary {
+            Engine::Sqlite => self.execute_sqlite(sql),
+            Engine::DuckDb => self.execute_duckdb(sql),
+        };
+        // Explicit drop is not required — Rust drops `guards` at
+        // scope end — but the sequencing here matters for
+        // documentation: temps live until AFTER the query returns.
+        drop(guards);
+        result
+    }
+
+    /// Read all rows from `table` on `src_engine`, then CREATE
+    /// TABLE + INSERT them into the primary engine under the same
+    /// quoted name. Returns a guard that drops the temp copy on
+    /// scope exit.
+    fn materialize_into_primary(
+        &self,
+        src_engine: Engine,
+        dst_engine: Engine,
+        table: &str,
+    ) -> Result<TempTableGuard<'_>, SqlError> {
+        // Grab the column schema captured by refresh().
+        let columns = {
+            let schemas_map = self
+                .table_schemas
+                .lock()
+                .expect("table_schemas mutex poisoned");
+            schemas_map.get(table).cloned().ok_or_else(|| {
+                SqlError::Internal(format!(
+                    "cross-engine: no captured column schema for {table}"
+                ))
+            })?
+        };
+
+        // Read all rows from the source engine's copy. Uses the
+        // same SELECT * codegen we'd expose to callers, but stays
+        // internal.
+        let scan_sql = format!("SELECT * FROM \"{table}\"");
+        let src = match src_engine {
+            Engine::Sqlite => self.execute_sqlite(&scan_sql)?,
+            Engine::DuckDb => self.execute_duckdb(&scan_sql)?,
+        };
+        let rows: Vec<crate::projections::Row> = src
+            .rows
+            .into_iter()
+            .map(|columns| crate::projections::Row { columns })
+            .collect();
+
+        // Materialize into the destination engine using the same
+        // path refresh() takes.
+        match dst_engine {
+            Engine::Sqlite => self.materialize_sqlite(table, &columns, rows)?,
+            Engine::DuckDb => self.materialize_duckdb(table, &columns, rows)?,
         }
+
+        Ok(TempTableGuard {
+            service: self,
+            engine: dst_engine,
+            table: table.to_string(),
+        })
     }
 
     fn execute_sqlite(&self, sql: &str) -> Result<QueryResult, SqlError> {
@@ -599,6 +699,55 @@ impl SqlService {
             out.extend(p.procedures());
         }
         out
+    }
+}
+
+/// Pick the primary engine for a cross-engine query. Heuristic:
+/// whichever engine owns more of the referenced tables. Ties break
+/// toward SQLite for consistency with the zero-known-ref default —
+/// callers who need DuckDB as primary can arrange for their query
+/// to reference more DuckDB tables (usually the natural shape when
+/// analytical data is the query's real target).
+fn choose_primary_engine(ref_engines: &[(String, Engine)]) -> Engine {
+    let (mut sqlite_count, mut duckdb_count) = (0u32, 0u32);
+    for (_, e) in ref_engines {
+        match e {
+            Engine::Sqlite => sqlite_count += 1,
+            Engine::DuckDb => duckdb_count += 1,
+        }
+    }
+    if duckdb_count > sqlite_count {
+        Engine::DuckDb
+    } else {
+        Engine::Sqlite
+    }
+}
+
+/// RAII guard that drops a side-materialized temp table when it
+/// falls out of scope. Kept alive across the primary-engine
+/// execute() so the temp survives the query lifetime.
+///
+/// Ignores drop errors deliberately — if the DROP fails at scope
+/// exit, the underlying engine will surface the leaked table on
+/// next refresh() (which does DROP TABLE IF EXISTS first). Never
+/// panics from Drop.
+struct TempTableGuard<'a> {
+    service: &'a SqlService,
+    engine: Engine,
+    table: String,
+}
+
+impl Drop for TempTableGuard<'_> {
+    fn drop(&mut self) {
+        let sql = format!("DROP TABLE IF EXISTS \"{}\"", self.table);
+        match self.engine {
+            Engine::Sqlite => {
+                let _ = self.service.sqlite.execute_batch(&sql);
+            }
+            Engine::DuckDb => {
+                let _ = self.service.duckdb.execute(&sql, []);
+            }
+        }
     }
 }
 
