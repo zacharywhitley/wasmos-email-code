@@ -1,0 +1,133 @@
+// Canonical SQL session ABI — see spec §26.
+//
+// This is the interface a WasmOS SQL client (WIT-in-process,
+// PostgreSQL-wire adapter, HTTP endpoint, WebSocket bridge, browser
+// binding) targets. Every external transport adapts to this shape;
+// the internal service dispatches to registered projection providers
+// (via `wasmos:relational-projection`) for SELECT and to registered
+// procedure providers (via `wasmos:sql-procedure`) for CALL.
+//
+// Authored as slice 4 prep because slice 1 missed it — the four
+// packages there covered bootstrap, configuration, projections, and
+// procedures, but the SQL client surface itself was implied by §26
+// and left for the service that would consume it. That service
+// lands as a native Rust impl in `src/sql.rs` on slice 4; the WIT
+// here is the ABI the eventual componentized SQL service exports.
+
+package wasmos:sql@1.0.0;
+
+interface types {
+    // Reuse the value variant from wasmos:relational-projection so
+    // SQL clients, projection providers, and procedure providers all
+    // share one type system. Prevents marshaling between two
+    // representations of the same primitives.
+    use wasmos:relational-projection/types@1.0.0.{value};
+
+    /// A row in a query result. Column order matches the query's
+    /// SELECT list (or the projection's declared column order for
+    /// `SELECT *`).
+    record row {
+        values: list<value>,
+    }
+
+    /// Result of a SELECT / CALL that returns tabular data.
+    record query-result {
+        column-names: list<string>,
+        rows: list<row>,
+        /// For UPDATE / DELETE / CALL-with-side-effects: number of
+        /// rows affected. Zero for pure SELECT.
+        rows-affected: u64,
+    }
+
+    /// Failure taxonomy for SQL execution. Callers act on classes;
+    /// message strings are host-supplied and MUST NOT be
+    /// programmatically parsed.
+    variant sql-error {
+        /// SQL text couldn't be parsed by the backing engine.
+        syntax(string),
+        /// Reference to a table / column / schema that doesn't exist
+        /// (or the caller can't see).
+        not-found(string),
+        /// The principal lacks the capability required for the
+        /// requested operation. The SQL service checks BEFORE
+        /// dispatching, so this fires ahead of the underlying engine.
+        unauthorized(string),
+        /// Type coercion or constraint violation caught by the
+        /// engine (e.g. inserting a non-numeric value into an
+        /// integer column).
+        invalid-argument(string),
+        /// Optimistic-lock or state-transition conflict from an
+        /// underlying procedure. Caller MAY retry after reading
+        /// current state.
+        conflict(string),
+        /// Query hit a per-session resource limit (§28.4).
+        resource-exhausted(string),
+        /// Underlying engine trapped or the projection provider
+        /// returned an error the SQL service couldn't classify.
+        internal(string),
+    }
+}
+
+/// Session interface — one connection per SQL session.
+///
+/// A connection carries a WasmOS principal + capability set (see
+/// §18); the SQL service authorizes every op against those before
+/// dispatching. The public surface here doesn't carry principal
+/// explicitly — the transport that opened the connection is
+/// responsible for authenticating and binding it before returning
+/// the resource to the client.
+interface session {
+    use types.{query-result, sql-error, row};
+    use wasmos:relational-projection/types@1.0.0.{value};
+
+    /// Live SQL connection. Holds the session's principal +
+    /// capability snapshot internally; drops when the client
+    /// releases the resource.
+    resource connection {
+        /// Compile SQL text into a reusable prepared statement.
+        /// Parameters bind at execute time; the connection caches
+        /// the compiled form. Statements share the connection's
+        /// authorization context.
+        prepare: func(sql: string) -> result<statement, sql-error>;
+
+        /// One-shot execute — compile and run in a single call.
+        /// Parameters bind positionally. Prefer `prepare` when the
+        /// same SQL runs multiple times against different values.
+        execute: func(sql: string, parameters: list<value>)
+            -> result<query-result, sql-error>;
+
+        /// Cancel any in-flight statement on this connection. Safe
+        /// to call from a different task than the one that issued
+        /// the query. No-op if nothing is running.
+        cancel: func();
+
+        /// Release the connection. All prepared statements
+        /// referencing this connection become invalid.
+        close: func();
+    }
+
+    /// Prepared statement — one connection's compiled SQL text
+    /// paired with the parameter list from a previous prepare().
+    resource statement {
+        /// Bind parameters and execute. Same query-result / sql-
+        /// error shape as `connection.execute`.
+        execute: func(parameters: list<value>)
+            -> result<query-result, sql-error>;
+
+        /// Release the statement. The compiled form drops; further
+        /// calls MUST return `not-found`.
+        close: func();
+    }
+}
+
+/// World a SQL client component targets. Imports the session
+/// interface; the runtime supplies a connection resource via
+/// whatever transport the client chose.
+///
+/// External transports (PostgreSQL wire, HTTP endpoint, etc.)
+/// adapt TO this world — they present the same connection /
+/// statement shape to their protocol clients and route through
+/// this WIT to the internal service.
+world sql-client {
+    import session;
+}

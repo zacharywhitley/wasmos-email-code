@@ -78,6 +78,13 @@ pub mod configuration;
 /// slice 4.
 pub mod projections;
 
+/// Native SQL service — slice 4 of the SQL-system-interface arc.
+/// Fronts a bundled SQLite (via rusqlite) for SELECT execution and
+/// dispatches queries against registered
+/// [`projections::ProjectionProvider`]s. First real end-to-end
+/// SELECT against the catalog projections landed in slice 3.
+pub mod sql;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates

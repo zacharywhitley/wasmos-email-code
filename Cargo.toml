@@ -132,6 +132,12 @@ uuid = { version = "1", features = ["v4", "v7"] }
 # Version pinned to the same major already present as a transitive
 # dep via wasmtime / rustls.
 getrandom = "0.3"
+# Slice 4 of the SQL-system-interface arc — the SqlService in
+# src/sql.rs materializes projection provider state into a
+# :memory: SQLite database and runs the caller's SELECT via
+# rusqlite. `bundled` embeds the SQLite C source so downstream
+# builds don't need a system libsqlite.
+rusqlite = { version = "0.32", features = ["bundled"] }
 # wasip2:host/primitives.fs-set-times{,-at} — portable file-time
 # metadata setter. Handles the UTIME_OMIT-equivalent via
 # `FileTime::from_unix_time` and the two setter fns that take
