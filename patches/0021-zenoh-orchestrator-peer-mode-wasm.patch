@@ -1,0 +1,318 @@
+diff --git a/io/zenoh-links/zenoh-link-external/src/lib.rs b/io/zenoh-links/zenoh-link-external/src/lib.rs
+index 9449d50c4..e237e8cf5 100644
+--- a/io/zenoh-links/zenoh-link-external/src/lib.rs
++++ b/io/zenoh-links/zenoh-link-external/src/lib.rs
+@@ -363,6 +363,25 @@ impl ExternalLinkRegistry {
+             .expect("ExternalLinkRegistry mutex poisoned");
+         map.remove(endpoint)
+     }
++
++    /// Patch 0021 (wasm accept-side): pub variant of [`take`](Self::take)
++    /// for callers outside the `zenoh-link-external` crate.
++    ///
++    /// The transport crate's wasm-only
++    /// `TransportManager::accept_external_endpoints` uses this to drain
++    /// links pre-registered for `listen.endpoints.peer` in wasm
++    /// peer-mode `start_peer`, injecting them into the accept-side flow
++    /// via `handle_new_link_unicast`. Same consume-on-lookup semantics
++    /// as [`take`](Self::take) — see that method for the reasoning.
++    ///
++    /// This is a thin re-export of [`take`](Self::take) rather than a
++    /// visibility change on the original because `take` is the internal
++    /// contract used by
++    /// [`LinkManagerUnicastExternal::new_link`](LinkManagerUnicastExternal),
++    /// and widening its visibility would blur that boundary.
++    pub fn take_pub(&self, endpoint: &str) -> Option<Arc<dyn LinkUnicastTrait>> {
++        self.take(endpoint)
++    }
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/io/zenoh-transport/src/unicast/manager.rs b/io/zenoh-transport/src/unicast/manager.rs
+index 62f437939..115361e73 100644
+--- a/io/zenoh-transport/src/unicast/manager.rs
++++ b/io/zenoh-transport/src/unicast/manager.rs
+@@ -998,6 +998,131 @@ impl TransportManager {
+                 incoming_counter.fetch_sub(1, SeqCst);
+             });
+     }
++
++    // Patch 0021 (wasm): drain the given external-link endpoints from
++    // the manager's registry (or the process-wide `shared()` fallback)
++    // and run `accept_link` on each — the wasm equivalent of the
++    // native TCP-listener-fed accept flow.
++    //
++    // Two browsers connected via a single duplex WebRTC RTCDataChannel
++    // each hold one half of the link. If both call `start_peer` and
++    // both invoke `open_link` (initiator side), the Init/Open FSM
++    // deadlocks — both send `InitSyn`, neither sends `InitAck`, and
++    // `open.rs::RecvInitAck`'s fallthrough arm rejects the peer's
++    // `InitSyn` as an "invalid message in response to an InitSyn".
++    // Native peer mode avoids this because TCP listener sockets feed
++    // `accept_link` via `new_unicast_link_receiver` when a peer dials
++    // in; wasm has no such listeners.
++    //
++    // This method lets the responder browser route its half of the
++    // pre-registered link into `accept_link` directly; the initiator
++    // browser continues to use `open_link` via `connect_peers`; and
++    // Zenoh's normal accept ↔ open handshake completes as it would
++    // with a native TCP listener + connector pair. See
++    // `Runtime::start_peer` (wasm cfg branch) for the caller side,
++    // and `docs/milestone-9-patch-0021-peer-mode-wasm.md` for the
++    // design writeup.
++    //
++    // ## Why the wasm branch inlines `accept_link` instead of spawning
++    //
++    // `handle_new_link_unicast` fires the accept via
++    // `task_controller.spawn_with_rt(ZRuntime::Acceptor, accept_link(link, &c_manager))`.
++    // On wasm each `ZRuntime` is a separate `new_current_thread` tokio
++    // runtime (see `commons/zenoh-runtime/src/lib.rs`), and without a
++    // dedicated OS worker thread nothing drives the Acceptor runtime
++    // once its `spawn` returns to the caller. Client-mode `open_link`
++    // works today because `connect_peers_single_link` `await`s
++    // `peer_connector` inline; the wasm accept path needs the same
++    // inline treatment. We therefore `await` `accept_link` directly
++    // on the caller's runtime (which IS being driven — the App
++    // runtime, driven by whatever `block_on` invoked `zenoh::open`).
++    // The wasm caller (`Runtime::start_peer` responder branch) blocks
++    // on the returned future until the FSM handshake completes, which
++    // in the two-browser case requires the initiator's `InitSyn` to
++    // arrive over the DataChannel — a bounded wait modulated by
++    // `accept_timeout`.
++    //
++    // Non-`ext/` endpoints are skipped with a warning. Missing
++    // registrations are skipped with a warning (caller likely
++    // configured a listen endpoint that no one pre-registered a link
++    // under). Every accepted link is handled sequentially — the
++    // common case is a single ext/ endpoint per call.
++    #[cfg(target_family = "wasm")]
++    pub async fn accept_external_endpoints(
++        &self,
++        endpoints: &[zenoh_protocol::core::EndPoint],
++    ) {
++        #[cfg(feature = "transport_external")]
++        {
++            use zenoh_link::external::{canonical_key, ExternalLinkRegistry, EXTERNAL_LOCATOR_PREFIX};
++            let registry = self
++                .external_link_registry
++                .as_ref()
++                .cloned()
++                .unwrap_or_else(ExternalLinkRegistry::shared);
++            for endpoint in endpoints {
++                if endpoint.protocol().as_str() != EXTERNAL_LOCATOR_PREFIX {
++                    tracing::warn!(
++                        "Wasm peer accept: skipping non-ext listen endpoint {}",
++                        endpoint
++                    );
++                    continue;
++                }
++                let key = canonical_key(endpoint);
++                match registry.take_pub(&key) {
++                    Some(link) => {
++                        tracing::debug!(
++                            "Wasm peer accept: injecting external link for {}",
++                            key
++                        );
++                        // Inline body: same shape as
++                        // `handle_new_link_unicast` but running the
++                        // accept future directly on the caller's
++                        // runtime instead of spawning on Acceptor.
++                        let link = LinkUnicast::from(link);
++                        let incoming_counter = self.state.unicast.incoming.clone();
++                        if incoming_counter.load(SeqCst) >= self.config.unicast.accept_pending {
++                            tracing::trace!(
++                                "Closing link for preventing potential DoS: {}",
++                                link
++                            );
++                            let _ = link.close().await;
++                            continue;
++                        }
++                        tracing::trace!("Accepting link (wasm inline)... {}", link);
++                        self.state.unicast.incoming.fetch_add(1, SeqCst);
++                        let accept_timeout = self.config.unicast.accept_timeout;
++                        let res = tokio::time::timeout(
++                            accept_timeout,
++                            super::establishment::accept::accept_link(link, self),
++                        )
++                        .await;
++                        incoming_counter.fetch_sub(1, SeqCst);
++                        if res.is_err() {
++                            tracing::debug!(
++                                "Failed to accept link before deadline ({}ms)",
++                                accept_timeout.as_millis()
++                            );
++                        }
++                    }
++                    None => {
++                        tracing::warn!(
++                            "Wasm peer accept: no external link registered for {}",
++                            key
++                        );
++                    }
++                }
++            }
++        }
++        #[cfg(not(feature = "transport_external"))]
++        {
++            let _ = endpoints;
++            tracing::warn!(
++                "Wasm peer accept: transport_external feature disabled; \
++                 cannot accept external endpoints"
++            );
++        }
++    }
+ }
+ 
+ #[cfg(all(feature = "test", feature = "transport_auth"))]
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+index 40a36e2e0..c6d59b463 100644
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -340,12 +340,143 @@ impl Runtime {
+         Ok(())
+     }
+ 
+-    // Wasm-only stub. Peer mode requires multicast scouting or
+-    // background listener binding, neither of which is available on
+-    // wasm targets — client mode is the only supported wasm topology.
++    // Wasm peer-mode `start_peer`. Multicast scouting and listener-
++    // socket-binding paths (`Runtime::bind_mcast_port`,
++    // `Runtime::bind_ucast_port`, `Runtime::start_scout`,
++    // `Runtime::responder`) are cfg-gated to native and unreachable
++    // here. Mirrors native's tail semantics for connect endpoints
++    // (typically `ext/<token>` locators pre-registered via patch
++    // 0007's `ExternalLinkRegistry` and patch 0019's per-session
++    // override), then invokes `connect_peers(&peers, true)` — with
++    // `single_link = true` diverging from native peer mode's
++    // `false`.
++    //
++    // ## Why `single_link = true` on wasm
++    //
++    // Native peer mode uses `connect_peers(&peers, false)` →
++    // `connect_peers_multiply_links`, whose default branch calls
++    // `spawn_peer_connector` for each endpoint (background task).
++    // That returns Ok before any transport is up; the actual open
++    // happens off-stack. On wasm each `ZRuntime` is a separate
++    // `new_current_thread` tokio runtime (see
++    // `commons/zenoh-runtime/src/lib.rs`), and without a dedicated
++    // OS worker thread nothing drives that runtime — a spawned task
++    // is enqueued but never scheduled. Client-mode `start_client`
++    // handles this correctly by calling `connect_peers(&peers, true)`
++    // → `connect_peers_single_link`, which `await`s `peer_connector`
++    // inline on the caller's own runtime. Peer mode on wasm mirrors
++    // that: the caller-visible endpoint semantic — "connect to this
++    // pre-registered ext/ locator" — is one-link-per-endpoint anyway,
++    // so `single_link = true` is the correct fit.
++    //
++    // ## Init/Open FSM primacy tie-break — the two-browser use case
++    //
++    // Upstream Zenoh 1.9.0 has NO ZID-based tie-break for the case
++    // where two peers both call `open_link` against opposite ends of
++    // the same duplex link (which is the natural shape for a WebRTC
++    // RTCDataChannel). Both sides send `InitSyn` and both block in
++    // `recv_init_ack`, receiving each other's `InitSyn` which is
++    // rejected by the fallthrough arm in `open.rs::RecvInitAck` and
++    // closes the link with reason INVALID. Native peer mode avoids
++    // this because TCP listener sockets on both sides feed the
++    // accept side via `new_unicast_link_receiver`; wasm has no such
++    // listeners (external links do not support `new_listener`).
++    //
++    // Patch 0021 adds `TransportManager::accept_external_endpoints`
++    // as the wasm accept-side entry point — the responder browser
++    // routes its half of the pre-registered link into `accept_link`
++    // (inline, since Acceptor-runtime spawns don't run on wasm) via
++    // an `ext/`-schemed entry in `listen.endpoints.peer`. This
++    // `start_peer` branch drives that path, then filters matching
++    // entries out of the connect list to avoid a follow-up
++    // "no external link registered for ..." failure.
++    //
++    // The two-browser demo can therefore use asymmetric role config:
++    // * Initiator: `connect.endpoints.peer = ["ext/T"]` (open_link).
++    // * Responder: `connect.endpoints.peer = ["ext/T"],
++    //              listen.endpoints.peer  = ["ext/T"]` (accept_link).
++    //   The connect entry drives the session component's
++    //   `link-network::connect` call (which does the ext/ link
++    //   registration); the listen entry drives our accept-side
++    //   drain. The connect side is then a no-op (registry empty).
++    //
++    // Full session-level convergence between two browsers over one
++    // duplex WebRTC channel remains an integration challenge — see
++    // `docs/milestone-9-patch-0021-peer-mode-wasm.md` for the demo
++    // delta and residual work.
+     #[cfg(target_family = "wasm")]
+     async fn start_peer(&self) -> ZResult<()> {
+-        bail!("Peer mode is not supported on wasm targets; use client mode")
++        let (listeners, peers, scouting) = {
++            let guard = &self.state.config.lock();
++            (
++                guard
++                    .listen()
++                    .endpoints()
++                    .peer()
++                    .unwrap_or(&vec![])
++                    .clone(),
++                guard
++                    .connect()
++                    .endpoints()
++                    .peer()
++                    .unwrap_or(&vec![])
++                    .clone(),
++                unwrap_or_default!(guard.scouting().multicast().enabled()),
++            )
++        };
++        // Accept-side: drain any ext/ listener endpoints from the
++        // external registry and route them into `accept_link` via
++        // the manager's wasm-only helper. Missing registrations
++        // warn and skip; non-ext/ listeners warn (no bind on wasm)
++        // and skip.
++        if !listeners.is_empty() {
++            self.manager().accept_external_endpoints(&listeners).await;
++        }
++        // Filter connect endpoints whose canonical key matches an
++        // already-drained listener — those links were consumed by
++        // the accept side and connect_peers would only produce a
++        // spurious "no external link registered for ..." warning.
++        let listener_keys: std::collections::HashSet<String> = listeners
++            .iter()
++            .filter(|ep| ep.protocol().as_str() == zenoh_link::external::EXTERNAL_LOCATOR_PREFIX)
++            .map(zenoh_link::external::canonical_key)
++            .collect();
++        let peers_to_connect: Vec<EndPoint> = peers
++            .iter()
++            .filter(|ep| {
++                if ep.protocol().as_str() == zenoh_link::external::EXTERNAL_LOCATOR_PREFIX {
++                    !listener_keys.contains(&zenoh_link::external::canonical_key(ep))
++                } else {
++                    true
++                }
++            })
++            .cloned()
++            .collect();
++        if !peers_to_connect.is_empty() {
++            if scouting {
++                tracing::warn!(
++                    "Multicast scouting is not available on wasm targets; \
++                     falling back to explicit peer endpoints"
++                );
++            }
++            self.connect_peers(&peers_to_connect, true).await
++        } else if !listeners.is_empty() {
++            // Pure accept-side responder: no connect work to do; the
++            // accept-side inline await above already completed (or
++            // timed out) synchronously.
++            Ok(())
++        } else if scouting {
++            bail!(
++                "Multicast scouting is not available on wasm targets and no \
++                 explicit peer endpoint specified in `connect.endpoints.peer` \
++                 or `listen.endpoints.peer`"
++            )
++        } else {
++            bail!(
++                "No peer endpoint specified in `connect.endpoints.peer` or \
++                 `listen.endpoints.peer` and multicast scouting deactivated!"
++            )
++        }
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]

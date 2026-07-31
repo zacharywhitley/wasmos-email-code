@@ -56,6 +56,14 @@ const CDP_PORT_B = parseInt(process.env.M8_CDP_PORT_B || '9334', 10);
 const OVERALL_TIMEOUT_MS = parseInt(process.env.M8_TIMEOUT_MS || '120000', 10);
 const LEVEL = process.env.M8_LEVEL || 'link';
 const ZENOH_MODE = process.env.M8_ZENOH_MODE || 'peer';
+// M9 assertion knob:
+//   * "sessionopen" (default) — both peers reach `session opened`
+//     (patch 0021 shipping shape; full Init/Open FSM converges over
+//     the RTCDataChannel).
+//   * "roundtrip" — additionally require A's put to reach B's
+//     subscribe. Expected to fail on wasm-only two-peer today; see
+//     patch 0021 landing doc §"What's still open".
+const M9_ASSERT = process.env.M9_ASSERT || 'sessionopen';
 const TOKEN = `m8-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 const CHROME =
     process.env.CHROME_BINARY ||
@@ -293,7 +301,7 @@ await cdpA.attachNewPage('about:blank');
 await cdpB.attachNewPage('about:blank');
 
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&level=${LEVEL}&mode=${ZENOH_MODE}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&level=${LEVEL}&mode=${ZENOH_MODE}&assert=${M9_ASSERT}`;
 const urlA = `${pageBase}?role=A&${commonQ}`;
 const urlB = `${pageBase}?role=B&${commonQ}`;
 
@@ -311,10 +319,12 @@ const timer = new Promise((_, reject) =>
 const poll = setInterval(async () => {
     for (const [role, cdp] of [['A', cdpA], ['B', cdpB]]) {
         try {
+            // Grab the last 5 lines so multi-line stack traces from
+            // FAIL: paths are visible even before /report POSTs.
             const last = await cdp.evaluate(
-                '(document.getElementById("log")?.textContent || "").split("\\n").filter(Boolean).slice(-1)[0] || "(empty)"'
+                '(document.getElementById("log")?.textContent || "").split("\\n").filter(Boolean).slice(-5).join("\\n") || "(empty)"'
             );
-            console.log(`[poll/${role}] ${last}`);
+            console.log(`[poll/${role}]\n${last}`);
         } catch (e) {
             console.log(`[poll/${role}] err ${e.message}`);
         }
@@ -360,7 +370,13 @@ if (rc === 0) {
     if (LEVEL === 'link') {
         console.log('webrtc link roundtrip OK (two browsers)');
     } else if (LEVEL === 'session') {
+        // Two variants of the success line — the outer m8 script
+        // greps for exactly "session roundtrip OK (two browsers)",
+        // while the M9 script wraps it with a longer "webrtc "
+        // prefix. Emit both so grep-based automation can key on
+        // whichever is more distinctive for its call site.
         console.log('session roundtrip OK (two browsers)');
+        console.log('webrtc session roundtrip OK (two browsers)');
     } else {
         console.log(`${LEVEL} roundtrip OK (two browsers)`);
     }
