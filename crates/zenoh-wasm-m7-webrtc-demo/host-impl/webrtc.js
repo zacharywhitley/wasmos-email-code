@@ -52,6 +52,63 @@
 // Result::Err. Throwing an Error subclass would trap the guest —
 // reserve that for bugs, not for expected error paths.
 
+// -------------------------------------------------------------------
+// M16-b wake injection (mirrors M15 host-impl/websocket.js).
+//
+// Under JSPI (Chrome 137+ / Node ≥ 22.4 with jco --async-mode jspi),
+// the wasm guest's `zenoh:host/webrtc.data-channel.recv` is wrapped in
+// `WebAssembly.Suspending` — the wasm task stack suspends until this
+// class's `recv()` Promise resolves. During that suspension tokio's
+// current-thread scheduler cannot poll its timer wheel; wall-clock
+// advances but wheel entries do NOT fire until recv resolves. This is
+// the same H8 blocker that stalled cross-session pub/sub on WebSocket
+// until M15 landed.
+//
+// Wake fix: every WAKE_INTERVAL_MS, if a recv Promise is pending
+// (guest task is JSPI-suspended on it), resolve the Promise with
+// `undefined`. jco marshals `undefined` → WIT `None` for the
+// `option<list<u8>>` return; the webrtc-component's `GuestLink::read`
+// maps `Ok(None)` to `LinkError::Other("would-block")`; the M15
+// `PortableLink::read` (crates/zenoh-wasm-link-external) catches that
+// magic string, calls `tokio::task::yield_now().await` to give the
+// scheduler a poll window, and retries. The yield is what actually
+// unfreezes the scheduler; the wake is what triggers the yield.
+//
+// Interval: 800 ms default — bounds max stall to ~2 × 800 ms
+// (empirically observed in M15's isolated H8 reproducer) which is
+// comfortably below the 10 s router-lease expiry. Overridable via
+// `ZENOH_WAKE_INTERVAL_MS` env; also `setWakeIntervalMs(n)` export.
+//
+// See:
+//   * docs/milestone-15-net-zruntime-distributed-pubsub.md — the
+//     original wake+yield design, initially applied to WebSocket.
+//   * docs/milestone-15-verify-h8.md — isolated H8 reproducer.
+//   * docs/milestone-16b-webrtc-session-in-browser.md — this file's
+//     wake-injection extension and the router-in-browser landing.
+// -------------------------------------------------------------------
+
+let WAKE_INTERVAL_MS = (() => {
+    try {
+        const v = globalThis?.process?.env?.ZENOH_WAKE_INTERVAL_MS;
+        if (v) {
+            const n = parseInt(v, 10);
+            if (Number.isFinite(n) && n > 0) return n;
+        }
+    } catch (_e) { /* browsers without process.env */ }
+    return 800;
+})();
+
+export function setWakeIntervalMs(ms) {
+    if (!Number.isFinite(ms) || ms <= 0) {
+        throw new Error(`setWakeIntervalMs: bad interval ${ms}`);
+    }
+    WAKE_INTERVAL_MS = ms;
+}
+
+export function getWakeIntervalMs() {
+    return WAKE_INTERVAL_MS;
+}
+
 // Token → live RTCDataChannel registry. Cleared by
 // unregisterPreconnected after the channel is adopted so the same
 // token isn't handed out twice.
@@ -135,6 +192,34 @@ export class DataChannel {
         // compat; setting explicitly is defensive.
         this._dc.binaryType = 'arraybuffer';
 
+        // M16-b wake injection: every WAKE_INTERVAL_MS, if a recv
+        // Promise is pending (guest is JSPI-suspended on it), resolve
+        // it with `undefined` so the WIT recv returns Ok(None) and
+        // the webrtc-component surfaces LinkError::Other("would-block").
+        // PortableLink absorbs would-block with tokio::task::yield_now,
+        // giving tokio's timer wheel a poll cycle. See file header.
+        //
+        // If NO recv is pending (queue has data, or the guest is doing
+        // something else) the tick is a no-op — no synthetic frame
+        // reaches the guest.
+        //
+        // Cleared on _onClose, _onError, and close(); no leak on
+        // channel teardown.
+        this._wakeInterval = setInterval(() => {
+            if (this._pendingResolve) {
+                const r = this._pendingResolve;
+                this._pendingResolve = null;
+                this._pendingReject = null;
+                r(undefined); // WIT None → webrtc-component → LinkError::Other("would-block")
+            }
+        }, WAKE_INTERVAL_MS);
+
+        // In Node, unref() the timer so it doesn't keep the process
+        // alive. Browsers don't have unref(); guard against it.
+        if (this._wakeInterval && typeof this._wakeInterval.unref === 'function') {
+            this._wakeInterval.unref();
+        }
+
         this._onMessage = (evt) => {
             const data = evt.data;
             let bytes = null;
@@ -172,6 +257,11 @@ export class DataChannel {
                 this._pendingResolve = null;
                 r(this._closedError);
             }
+            // M16-b: stop wake injection on channel close.
+            if (this._wakeInterval) {
+                clearInterval(this._wakeInterval);
+                this._wakeInterval = null;
+            }
         };
 
         this._onError = (evt) => {
@@ -195,6 +285,12 @@ export class DataChannel {
                 this._pendingReject = null;
                 this._pendingResolve = null;
                 r(this._closedError);
+            }
+            // M16-b: stop wake injection on channel error too — the
+            // channel is effectively dead, no point waking a corpse.
+            if (this._wakeInterval) {
+                clearInterval(this._wakeInterval);
+                this._wakeInterval = null;
             }
         };
 
@@ -284,6 +380,13 @@ export class DataChannel {
             this._pendingReject = null;
             this._pendingResolve = null;
             r(this._closedError);
+        }
+        // M16-b: explicit close path — also stop wake injection. The
+        // _onClose handler above covers peer-close and browser-
+        // triggered paths; this covers guest-initiated close.
+        if (this._wakeInterval) {
+            clearInterval(this._wakeInterval);
+            this._wakeInterval = null;
         }
     }
 }

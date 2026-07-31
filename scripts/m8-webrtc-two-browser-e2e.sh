@@ -188,6 +188,7 @@ if [[ "$M8_LEVEL" == "session" ]]; then
         --async-exports 'zenoh:runtime/session@0.1.0#[method]session.put' \
         --async-exports 'zenoh:runtime/session@0.1.0#[method]session.subscribe' \
         --async-exports 'zenoh:runtime/session@0.1.0#[method]session.close' \
+        --async-exports 'zenoh:runtime/session@0.1.0#[method]session.pump' \
         --async-exports 'zenoh:runtime/session@0.1.0#[method]subscription.next-sample' \
         --async-exports 'zenoh:runtime/session@0.1.0#[method]subscription.close' \
         --map 'zenoh:host/webrtc=../host-impl/webrtc.js' 2>&1 | tail -5
@@ -205,6 +206,12 @@ set -e
 echo "[m8-e2e] step 6/6: verify outcome (orchestrator exit=$ORCH_RC)"
 if [[ "$M8_LEVEL" == "link" ]]; then
     EXPECT="webrtc link roundtrip OK (two browsers)"
+elif [[ "${M9_ASSERT:-sessionopen}" == "roundtripn" ]]; then
+    # M16-b: the orchestrator emits the observed-sample-count line
+    # `webrtc session roundtrip OK (two browsers, N/M samples received in Xms)`;
+    # match the sentinel prefix so the actual count is preserved in
+    # the outer script output.
+    EXPECT="webrtc session roundtrip OK (two browsers,"
 else
     EXPECT="session roundtrip OK (two browsers)"
 fi

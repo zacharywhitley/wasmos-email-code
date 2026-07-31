@@ -64,6 +64,13 @@ const ZENOH_MODE = process.env.M8_ZENOH_MODE || 'peer';
 //     subscribe. Expected to fail on wasm-only two-peer today; see
 //     patch 0021 landing doc §"What's still open".
 const M9_ASSERT = process.env.M9_ASSERT || 'sessionopen';
+// M16-b: sample count passed through to the driver as ?count=N. Only
+// used when M9_ASSERT=roundtripn. Default 25 mirrors the M11 target.
+const M16B_COUNT = parseInt(process.env.M16B_COUNT || '25', 10);
+// M16-b: minimum samples the subscriber must observe for success.
+// Defaults to full count; can lower via env for tail-tolerance smoke
+// runs. The publisher always sends M16B_COUNT.
+const M16B_MIN = parseInt(process.env.M16B_MIN || String(M16B_COUNT), 10);
 const TOKEN = `m8-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 const CHROME =
     process.env.CHROME_BINARY ||
@@ -301,7 +308,7 @@ await cdpA.attachNewPage('about:blank');
 await cdpB.attachNewPage('about:blank');
 
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&level=${LEVEL}&mode=${ZENOH_MODE}&assert=${M9_ASSERT}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&level=${LEVEL}&mode=${ZENOH_MODE}&assert=${M9_ASSERT}&count=${M16B_COUNT}`;
 const urlA = `${pageBase}?role=A&${commonQ}`;
 const urlB = `${pageBase}?role=B&${commonQ}`;
 
@@ -370,13 +377,37 @@ if (rc === 0) {
     if (LEVEL === 'link') {
         console.log('webrtc link roundtrip OK (two browsers)');
     } else if (LEVEL === 'session') {
-        // Two variants of the success line — the outer m8 script
-        // greps for exactly "session roundtrip OK (two browsers)",
-        // while the M9 script wraps it with a longer "webrtc "
-        // prefix. Emit both so grep-based automation can key on
-        // whichever is more distinctive for its call site.
-        console.log('session roundtrip OK (two browsers)');
-        console.log('webrtc session roundtrip OK (two browsers)');
+        // M16-b: when M9_ASSERT=roundtripn the subscriber logged a
+        // `M16B_RESULT observed=N expected=M dt=Xms` line. Parse it
+        // out of B's log to emit the M16-b success sentinel, with
+        // the observed sample count.
+        if (M9_ASSERT === 'roundtripn') {
+            const bLog = (rB && rB.log) || '';
+            const match = bLog.match(/M16B_RESULT observed=(\d+) expected=(\d+) dt=(\d+)ms/);
+            if (match) {
+                const observed = parseInt(match[1], 10);
+                const expected = parseInt(match[2], 10);
+                const dt = parseInt(match[3], 10);
+                if (observed >= M16B_MIN) {
+                    console.log(`session roundtrip OK (two browsers)`);
+                    console.log(`webrtc session roundtrip OK (two browsers, ${observed}/${expected} samples received in ${dt}ms)`);
+                } else {
+                    console.log(`FAIL: M16-b only observed ${observed}/${expected} (min=${M16B_MIN})`);
+                    process.exit(1);
+                }
+            } else {
+                console.log('FAIL: could not parse M16B_RESULT from subscriber log');
+                process.exit(1);
+            }
+        } else {
+            // Legacy sessionopen / single-sample roundtrip. Two
+            // variants of the success line — the outer m8 script
+            // greps for exactly "session roundtrip OK (two browsers)",
+            // while the M9 script wraps it with a longer "webrtc "
+            // prefix.
+            console.log('session roundtrip OK (two browsers)');
+            console.log('webrtc session roundtrip OK (two browsers)');
+        }
     } else {
         console.log(`${LEVEL} roundtrip OK (two browsers)`);
     }

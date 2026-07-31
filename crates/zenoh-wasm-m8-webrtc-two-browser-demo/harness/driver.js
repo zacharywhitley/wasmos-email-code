@@ -53,9 +53,22 @@ const token = params.get('token') || `local-${Date.now().toString(36)}`;
 const level = (params.get('level') || 'link').toLowerCase();
 const sigHost = params.get('sig') || `ws://${location.host.split(':')[0]}:9988`;
 const zenohMode = (params.get('mode') || 'peer').toLowerCase();
-const KEY_EXPR = params.get('key') || 'demo/m8/echo';
-const KEY_SEL = params.get('sel') || 'demo/m8/**';
-const PAYLOAD_STR = `hello-m8-${token}-${role}`;
+// M16-b: default keys switch to the m16b namespace when the assertion
+// mode is `roundtripn`. Legacy assertion modes (`sessionopen`,
+// `roundtrip`) keep the M8/M9 keys so their behaviour is byte-
+// identical.
+const IS_M16B = (params.get('assert') || 'sessionopen') === 'roundtripn';
+const KEY_EXPR = params.get('key') || (IS_M16B ? 'demo/m16b/echo' : 'demo/m8/echo');
+const KEY_SEL = params.get('sel') || (IS_M16B ? 'demo/m16b/**' : 'demo/m8/**');
+const PAYLOAD_STR = `hello-${IS_M16B ? 'm16b' : 'm8'}-${token}-${role}`;
+// M16-b: total samples the publisher sends and the subscriber tries
+// to observe. Overridable via ?count=N (orchestrator threads through
+// M16B_COUNT). Cap at 999 so the paint doesn't dominate the log.
+const SAMPLE_COUNT = Math.max(1, Math.min(999, parseInt(params.get('count') || '25', 10)));
+// M16-b: how long (ms) the subscriber waits for the last sample after
+// the previous one arrived. Bounds tail-latency without penalising
+// slow router-in-browser wake cycles.
+const SAMPLE_IDLE_TIMEOUT_MS = Math.max(500, parseInt(params.get('idlems') || '15000', 10));
 
 const logEl = document.getElementById('log');
 const logLines = [];
@@ -315,12 +328,108 @@ async function loadSessionModule() {
     return mod.session;
 }
 
+// -----------------------------------------------------------------
+// M16-b — WIT-call serialization mutex.
+//
+// The wasm guest is single-tasked; concurrent WIT calls (e.g. `put`
+// while `pump` is JSPI-suspended in a `Runtime::block_on` park)
+// re-enter the wasm state machine and trap with
+// `RuntimeError: unreachable`. The npm package solves this with
+// `wasmMutex.runExclusive` around every WIT call and
+// `wasmMutex.tryRunExclusive` around pump ticks (which skip if the
+// mutex is held). This is a minimal Promise-chain mirror of that.
+//
+// - `runExclusive(fn)` — awaits, guarantees fn runs alone.
+// - `tryRun(fn)` — returns undefined if the mutex is held; otherwise
+//   runs fn under the lock. Pump uses this so ticks that collide with
+//   a user WIT call simply skip.
+// -----------------------------------------------------------------
+class WasmMutex {
+    constructor() { this._tail = Promise.resolve(); this._locked = false; }
+    async runExclusive(fn) {
+        // Chain onto the current tail; capture our slot and expose a
+        // release() the outer wrapper will call after fn resolves or
+        // throws.
+        let release;
+        const slot = new Promise((r) => { release = r; });
+        const prev = this._tail;
+        this._tail = slot;
+        await prev;
+        this._locked = true;
+        try {
+            return await fn();
+        } finally {
+            this._locked = false;
+            release();
+        }
+    }
+    async tryRun(fn) {
+        if (this._locked) return undefined;
+        return this.runExclusive(fn);
+    }
+}
+
+// -----------------------------------------------------------------
+// M16-b — persistent Application-scheduler pump for the raw session
+// bundle. Mirrors the npm-package `Session.startPump()` (see
+// crates/zenoh-wasm-npm-package/src/session.ts:756) with a matching
+// tryRun-guarded pump tick so a colliding user WIT call is not
+// pre-empted.
+//
+// Why we need this here too: the raw jco-transpiled session bundle
+// (target/m8/session-webrtc.wasm) has the same wasm guest as the
+// npm-package composed session-ws.wasm — the only difference is the
+// linked link component. The Runtime::block_on / pump architecture
+// (patch 0022 + 0023) is shared. Without periodic pumps, spawned
+// TX/RX loops on the wasm ZRuntime pool never get polled and
+// KeepAlives + sample dispatch stall — same H8 blocker that M15
+// unstuck for WebSocket.
+//
+// Tick interval matches npm-package (500 ms). Park matches M15's
+// tuning (1 ms) so a pump tick is bounded by ~1 wake cycle
+// (WAKE_INTERVAL_MS = 800 ms) rather than PARK_MS * WAKE_INTERVAL_MS.
+// -----------------------------------------------------------------
+function startPumpLoop(sess, mutex) {
+    if (typeof sess.pump !== 'function') {
+        log('pump: sess.pump not exported — skipping');
+        return () => {};
+    }
+    const PARK_MS = 1;
+    const INTERVAL_MS = 500;
+    let stopped = false;
+    const timer = setInterval(() => {
+        if (stopped) return;
+        // tryRun returns undefined if the mutex is held — the pump
+        // silently skips this tick. Next tick will find the mutex
+        // idle again.
+        void mutex.tryRun(async () => {
+            try {
+                await sess.pump(PARK_MS);
+            } catch (_e) {
+                // Session closed under us — swallow so an
+                // unhandled-rejection doesn't scream in the log.
+            }
+        });
+    }, INTERVAL_MS);
+    log(`pump: started (park=${PARK_MS}ms, interval=${INTERVAL_MS}ms)`);
+    return () => {
+        stopped = true;
+        clearInterval(timer);
+        log('pump: stopped');
+    };
+}
+
 async function runSessionLevel(dc) {
     const session = await loadSessionModule();
     log('session: bundle loaded');
     const dialToken = `${token}:${role}`;
     registerPreconnected(dialToken, dc);
     log(`session: preconnected ${dialToken}`);
+
+    // M16-b: single mutex for all WIT calls into this bundle. The
+    // pump loop uses tryRun; user WIT calls use runExclusive. See
+    // WasmMutex above for the rationale.
+    const wasmMutex = new WasmMutex();
 
     // M9 / patch 0021 — asymmetric role config for wasm peer mode.
     //
@@ -360,7 +469,11 @@ async function runSessionLevel(dc) {
     log(`session.open config: ${configJson5}`);
     let sess;
     try {
-        sess = await session.open(configJson5);
+        // session.open is a WIT call; take the mutex just for
+        // consistency (nothing else is in flight yet, but the pump
+        // is not running until after `sess` exists so this is a
+        // no-op contention-wise).
+        sess = await wasmMutex.runExclusive(() => session.open(configJson5));
     } catch (e) {
         // session-component throws {tag, val} shape via jco; unwrap
         // for better diagnostics.
@@ -393,46 +506,130 @@ async function runSessionLevel(dc) {
     // The M9 assertion is therefore: both peers reach `session opened`
     // (via `M9_ASSERT` = "sessionopen"), not the full pub/sub round-
     // trip. Set `M9_ASSERT=roundtrip` to attempt the round-trip
-    // anyway (expected to fail today — useful as a regression harness
-    // for future wasm-runtime work).
+    // (single sample) or `M9_ASSERT=roundtripn` for the M16-b
+    // N-sample flow.
+    //
+    // M16-b history: with patch 0025 (upstream read/write-loop yield)
+    // and wake injection at host-impl/webrtc.js the roundtrip path
+    // becomes viable — samples propagate through the wasm-side
+    // routing tables the same way they do in M15's cross-session
+    // WebSocket path. `M9_ASSERT=roundtripn` runs SAMPLE_COUNT
+    // publishes and asserts observed >= expected.
     const assertMode = params.get('assert') || 'sessionopen';
 
-    if (assertMode === 'sessionopen') {
-        log('assertion: session opened successfully (patch 0021 shipping shape)');
-        // Give both peers a brief window to observe each other's
-        // "session opened" before either side tears down. Bounded
-        // to keep the demo fast.
-        await new Promise((r) => setTimeout(r, 500));
-    } else if (role === 'A') {
-        // A: publish
-        // Small delay so B has a chance to subscribe first.
-        await new Promise((r) => setTimeout(r, 500));
-        const payload = enc.encode(PAYLOAD_STR);
-        await sess.put(KEY_EXPR, payload);
-        log(`put: ${payload.length} bytes on ${KEY_EXPR}`);
-    } else {
-        // B: subscribe, poll for sample
-        const sub = await sess.subscribe(KEY_SEL);
-        log(`subscribed ${KEY_SEL}`);
-        let got = null;
-        const POLL_LIMIT = 400;
-        const POLL_INTERVAL_MS = 25;
-        for (let i = 0; i < POLL_LIMIT; i++) {
-            const sample = await sub.nextSample();
-            if (sample) {
-                got = sample;
-                log(`got sample after ${i} polls: key=${sample.keyExpr} len=${sample.payload.length}`);
-                break;
+    // M16-b — start the pump BEFORE any post-open WIT calls so that
+    // the spawned TX/RX loops get scheduled while A publishes / B
+    // subscribes. Even the `sessionopen` assertion benefits: the
+    // remote peer's KeepAlive tracker needs scheduling to keep the
+    // link alive during the settle window.
+    const stopPump = startPumpLoop(sess, wasmMutex);
+
+    try {
+        if (assertMode === 'sessionopen') {
+            log('assertion: session opened successfully (patch 0021 shipping shape)');
+            // Give both peers a brief window to observe each other's
+            // "session opened" before either side tears down. Bounded
+            // to keep the demo fast.
+            await new Promise((r) => setTimeout(r, 500));
+        } else if (assertMode === 'roundtripn') {
+            // M16-b: N-sample round-trip over the direct browser-to-
+            // browser WebRTC link (no native router). Modelled on
+            // examples/m11-cross-session-* but both peers are wasm.
+            if (role === 'A') {
+                // Publisher — give B a moment to declare its
+                // subscription so the first samples aren't dropped
+                // for lack of a route. Same rationale as M11's pub
+                // pre-put sleep.
+                await new Promise((r) => setTimeout(r, 1500));
+                log(`m16b: publishing ${SAMPLE_COUNT} samples on ${KEY_EXPR}`);
+                const putStart = Date.now();
+                for (let i = 0; i < SAMPLE_COUNT; i++) {
+                    const payload = enc.encode(`${PAYLOAD_STR}#${i}`);
+                    // MUTEX: publish under lock so pump can't re-enter.
+                    await wasmMutex.runExclusive(() => sess.put(KEY_EXPR, payload));
+                    if (i === 0 || i === SAMPLE_COUNT - 1 || (i + 1) % 5 === 0) {
+                        log(`m16b: put #${i + 1}/${SAMPLE_COUNT}`);
+                    }
+                    // Small gap so we don't slam the pipeline in one
+                    // pump window; keeps behaviour comparable to M11.
+                    await new Promise((r) => setTimeout(r, 50));
+                }
+                log(`m16b: publish loop done in ${Date.now() - putStart}ms`);
+                // Give B time to drain the pipeline before we tear
+                // down — closing the session before the last sample
+                // has been observed on the wire would drop it.
+                await new Promise((r) => setTimeout(r, 2500));
+            } else {
+                // Subscriber
+                const sub = await wasmMutex.runExclusive(() => sess.subscribe(KEY_SEL));
+                log(`m16b: subscribed ${KEY_SEL}, waiting for up to ${SAMPLE_COUNT} samples (idle timeout=${SAMPLE_IDLE_TIMEOUT_MS}ms)`);
+                const start = Date.now();
+                let lastSampleAt = start;
+                const observed = [];
+                while (observed.length < SAMPLE_COUNT) {
+                    if (Date.now() - lastSampleAt > SAMPLE_IDLE_TIMEOUT_MS) {
+                        log(`m16b: idle timeout after ${observed.length}/${SAMPLE_COUNT} samples`);
+                        break;
+                    }
+                    const sample = await wasmMutex.runExclusive(() => sub.nextSample());
+                    if (sample) {
+                        observed.push({ key: sample.keyExpr, len: sample.payload.length, body: dec.decode(sample.payload) });
+                        lastSampleAt = Date.now();
+                        if (observed.length === 1 || observed.length === SAMPLE_COUNT || observed.length % 5 === 0) {
+                            log(`m16b: got #${observed.length}/${SAMPLE_COUNT} key=${sample.keyExpr} payload=${observed[observed.length - 1].body}`);
+                        }
+                    } else {
+                        await new Promise((r) => setTimeout(r, 25));
+                    }
+                }
+                const dt = Date.now() - start;
+                log(`m16b: observed ${observed.length}/${SAMPLE_COUNT} in ${dt}ms`);
+                // Emit the M16-b success line — the orchestrator
+                // greps this out of the B log and re-emits it on
+                // stdout so the outer script's grep sees it. The
+                // count is included so the outer script can enforce
+                // a threshold if desired.
+                console.log(`M16B_RESULT observed=${observed.length} expected=${SAMPLE_COUNT} dt=${dt}ms`);
+                log(`M16B_RESULT observed=${observed.length} expected=${SAMPLE_COUNT} dt=${dt}ms`);
+                if (observed.length === 0) {
+                    throw new Error(`m16b: no samples received in ${dt}ms`);
+                }
+                try { await wasmMutex.runExclusive(() => sub.close()); log('sub closed'); } catch (e) { log(`sub close warn: ${e}`); }
             }
-            await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+        } else if (role === 'A') {
+            // Single-sample publish (legacy M9_ASSERT=roundtrip shape).
+            await new Promise((r) => setTimeout(r, 500));
+            const payload = enc.encode(PAYLOAD_STR);
+            await wasmMutex.runExclusive(() => sess.put(KEY_EXPR, payload));
+            log(`put: ${payload.length} bytes on ${KEY_EXPR}`);
+        } else {
+            const sub = await wasmMutex.runExclusive(() => sess.subscribe(KEY_SEL));
+            log(`subscribed ${KEY_SEL}`);
+            let got = null;
+            const POLL_LIMIT = 400;
+            const POLL_INTERVAL_MS = 25;
+            for (let i = 0; i < POLL_LIMIT; i++) {
+                const sample = await wasmMutex.runExclusive(() => sub.nextSample());
+                if (sample) {
+                    got = sample;
+                    log(`got sample after ${i} polls: key=${sample.keyExpr} len=${sample.payload.length}`);
+                    break;
+                }
+                await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+            }
+            if (!got) throw new Error(`no sample after ${POLL_LIMIT} polls`);
+            const gotStr = dec.decode(got.payload);
+            log(`payload: ${gotStr}`);
+            try { await wasmMutex.runExclusive(() => sub.close()); log('sub closed'); } catch (e) { log(`sub close warn: ${e}`); }
         }
-        if (!got) throw new Error(`no sample after ${POLL_LIMIT} polls`);
-        const gotStr = dec.decode(got.payload);
-        log(`payload: ${gotStr}`);
-        try { await sub.close(); log('sub closed'); } catch (e) { log(`sub close warn: ${e}`); }
+    } finally {
+        // Always stop the pump before the raw close, so a late tick
+        // doesn't fire against a half-torn-down session and log spam
+        // an already-closed error.
+        stopPump();
     }
 
-    try { await sess.close(); log('session closed'); } catch (e) { log(`session close warn: ${e}`); }
+    try { await wasmMutex.runExclusive(() => sess.close()); log('session closed'); } catch (e) { log(`session close warn: ${e}`); }
 }
 
 // ---------------------------------------------------------------------
