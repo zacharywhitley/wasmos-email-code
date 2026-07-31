@@ -25,6 +25,32 @@ interface blocking-io {
     recv: func(delay-ms: u32) -> u32;
 }
 
+/// M15-verify-wake extension: adds the "wake injection" import shape.
+///
+/// The wake-injection fix candidate (docs/milestone-15-verify-h8.md
+/// §"Fix candidates" option 3) says: JS host periodically resolves a
+/// short Promise as a "wake sentinel" so the guest re-enters the
+/// scheduler mid-wait, giving tokio's wheel CPU time to poll pending
+/// timers. Guest discards the sentinel and re-awaits.
+interface waking-io {
+    /// Returns u32 sentinel/payload:
+    ///   0     — wake sentinel; guest should discard and re-call
+    ///   N > 0 — real message payload (host impl uses 42)
+    ///
+    /// The JS impl posts sentinels at ~WAKE_INTERVAL_MS intervals
+    /// while the real deadline (delay-ms after the FIRST call) has
+    /// not yet elapsed. First call after a real message resets the
+    /// deadline.
+    recv-with-wake: func(delay-ms: u32) -> u32;
+}
+
 world reproducer {
     import blocking-io;
+}
+
+/// Separate world for the wake-injection variant. Keeping it separate
+/// from `reproducer` means `variant-h8.rs` (the baseline) does not need
+/// to satisfy the waking-io import and stays untouched as a control.
+world reproducer-wake {
+    import waking-io;
 }

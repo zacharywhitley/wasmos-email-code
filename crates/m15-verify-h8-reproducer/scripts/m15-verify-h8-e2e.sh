@@ -51,20 +51,22 @@ echo "[m15-h8] work dir:  $WORK"
 
 CRATE="crates/m15-verify-h8-reproducer"
 COMPONENT="$CRATE/target/wasm32-wasip2/release/variant-h8.wasm"
+COMPONENT_WAKE="$CRATE/target/wasm32-wasip2/release/variant-h8-wake.wasm"
 
 # ---- (α) native control ----
 echo
-echo "[m15-h8] === (α) native control (cargo run) ==="
+echo "[m15-h8] === (α) native control (cargo run variant-h8) ==="
 cargo run --release --manifest-path "$CRATE/Cargo.toml" --bin variant-h8 2>&1
 
-# ---- (1) build wasm component ----
+# ---- (1) build wasm components (both variants) ----
 echo
-echo "[m15-h8] step 1: cargo build --release --target wasm32-wasip2"
+echo "[m15-h8] step 1: cargo build --release --target wasm32-wasip2 (both bins)"
 cargo build --release --target wasm32-wasip2 \
     --manifest-path "$CRATE/Cargo.toml" \
-    --bin variant-h8 >&2
+    --bin variant-h8 --bin variant-h8-wake >&2
 
 echo "[m15-h8]   component: $COMPONENT ($(wc -c < "$COMPONENT" | tr -d ' ') bytes)"
+echo "[m15-h8]   component: $COMPONENT_WAKE ($(wc -c < "$COMPONENT_WAKE" | tr -d ' ') bytes)"
 
 # ---- (2) pick jco cmd ----
 if command -v jco >/dev/null 2>&1; then
@@ -94,10 +96,10 @@ echo "[m15-h8] step 2: jco transpile (default = asyncify) → $ASYNCIFY_DIR"
     --name variant-h8 \
     --map "fake:host/blocking-io=$REPO_ROOT/$CRATE/host-impl/blocking-io.mjs" 2>&1 | tail -3
 
-# ---- (5) transpile jspi ----
+# ---- (5) transpile jspi (baseline variant-h8) ----
 JSPI_DIR="$WORK/jspi"
 echo
-echo "[m15-h8] step 3: jco transpile --async-mode jspi → $JSPI_DIR"
+echo "[m15-h8] step 3: jco transpile --async-mode jspi (variant-h8) → $JSPI_DIR"
 "${JCO_CMD[@]}" transpile "$COMPONENT" \
     -o "$JSPI_DIR" \
     --name variant-h8 \
@@ -109,10 +111,28 @@ echo "[m15-h8] step 3: jco transpile --async-mode jspi → $JSPI_DIR"
 # Quick sanity check: JSPI transpile output should contain
 # `WebAssembly.Suspending` wrappers.
 if grep -q 'WebAssembly.Suspending' "$JSPI_DIR/variant-h8.js" 2>/dev/null; then
-    echo "[m15-h8]   sanity: JSPI transpile contains WebAssembly.Suspending ✓"
+    echo "[m15-h8]   sanity: JSPI transpile (variant-h8) contains WebAssembly.Suspending ✓"
 else
-    echo "[m15-h8]   sanity: JSPI transpile MISSING WebAssembly.Suspending ✗"
+    echo "[m15-h8]   sanity: JSPI transpile (variant-h8) MISSING WebAssembly.Suspending ✗"
     grep -l 'WebAssembly.Suspending' "$JSPI_DIR"/*.js "$JSPI_DIR"/**/*.js 2>/dev/null || true
+fi
+
+# ---- (5b) transpile jspi (variant-h8-wake — wake injection fix shape) ----
+JSPI_WAKE_DIR="$WORK/jspi-wake"
+echo
+echo "[m15-h8] step 4: jco transpile --async-mode jspi (variant-h8-wake) → $JSPI_WAKE_DIR"
+"${JCO_CMD[@]}" transpile "$COMPONENT_WAKE" \
+    -o "$JSPI_WAKE_DIR" \
+    --name variant-h8-wake \
+    --async-mode jspi \
+    --async-imports 'fake:host/waking-io@0.1.0#recv-with-wake' \
+    --async-exports 'wasi:cli/run@0.2.0#run' \
+    --map "fake:host/waking-io=$REPO_ROOT/$CRATE/host-impl/waking-io.mjs" 2>&1 | tail -3
+
+if grep -q 'WebAssembly.Suspending' "$JSPI_WAKE_DIR/variant-h8-wake.js" 2>/dev/null; then
+    echo "[m15-h8]   sanity: JSPI transpile (variant-h8-wake) contains WebAssembly.Suspending ✓"
+else
+    echo "[m15-h8]   sanity: JSPI transpile (variant-h8-wake) MISSING WebAssembly.Suspending ✗"
 fi
 
 # Copy driver into work dir so its relative imports resolve.
@@ -122,13 +142,17 @@ cp "$CRATE/driver/main.mjs" "$WORK/driver.mjs"
 run_config() {
     local label="$1"
     local dir="$2"
+    local bin_name="${3:-variant-h8}"
+    local extra_env="${4:-}"
     echo
     echo "[m15-h8] === $label ==="
-    ( cd "$WORK" && node driver.mjs "$dir" )
+    ( cd "$WORK" && env $extra_env node driver.mjs "$dir" "$bin_name" )
 }
 
-run_config "(β) asyncify"                    "$ASYNCIFY_DIR"
-run_config "(γ) jspi + async-imports recv"   "$JSPI_DIR"
+run_config "(β) asyncify (variant-h8 baseline)"                "$ASYNCIFY_DIR"
+run_config "(γ) jspi + async-imports recv (variant-h8, H8 confirmed baseline)" "$JSPI_DIR"
+run_config "(δ1) jspi wake injection ONLY (variant-h8-wake, WAKE_YIELD=0)" "$JSPI_WAKE_DIR" variant-h8-wake
+run_config "(δ2) jspi wake injection + yield_now (variant-h8-wake, WAKE_YIELD=1)" "$JSPI_WAKE_DIR" variant-h8-wake "WAKE_YIELD=1"
 
 echo
 echo "[m15-h8] work dir preserved: $WORK"

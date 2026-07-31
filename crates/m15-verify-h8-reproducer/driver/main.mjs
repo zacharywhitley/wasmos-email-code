@@ -12,8 +12,12 @@
 // prerequisite for JSPI to work — Node 22.4+ has it globally.
 
 const transpileDir = process.argv[2];
+// argv[3] optional: the transpile bundle name (jco writes it from the
+// `--name` flag). Defaults to `variant-h8` so pre-M15-verify-wake
+// invocations still work. `variant-h8-wake` is the M15-verify-wake bin.
+const binName = process.argv[3] || 'variant-h8';
 if (!transpileDir) {
-    console.error('usage: node driver/main.mjs <transpile-dir>');
+    console.error('usage: node driver/main.mjs <transpile-dir> [<bin-name>]');
     process.exit(2);
 }
 
@@ -23,10 +27,10 @@ if (typeof WebAssembly.Suspending !== 'function') {
     console.error('[driver] WebAssembly.Suspending present');
 }
 
-const { run } = await import(`${transpileDir}/variant-h8.js`);
+const { run } = await import(`${transpileDir}/${binName}.js`);
 
 const t0 = performance.now();
-console.error(`[driver] invoking run.run() at wall t=${t0.toFixed(1)}ms`);
+console.error(`[driver] invoking ${binName}: run.run() at wall t=${t0.toFixed(1)}ms`);
 try {
     const ret = await run.run();
     const t1 = performance.now();

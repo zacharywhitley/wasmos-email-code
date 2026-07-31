@@ -34,6 +34,14 @@ publish = false
 name = "variant-h8"
 path = "src/bin/variant-h8.rs"
 
+# M15-verify-wake — extended reproducer for the "wake injection" fix
+# candidate (docs/milestone-15-verify-h8.md §"Fix candidates" option 3).
+# Same shape as variant-h8 but calls waking-io.recv-with-wake in a loop,
+# discarding sentinel returns until the real payload arrives.
+[[bin]]
+name = "variant-h8-wake"
+path = "src/bin/variant-h8-wake.rs"
+
 [dependencies]
 # Match the session-component featureset exactly (see the M14-verify
 # reproducer's Cargo.toml).
