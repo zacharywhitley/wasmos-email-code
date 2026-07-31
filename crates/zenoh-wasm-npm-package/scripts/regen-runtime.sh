@@ -107,6 +107,7 @@ echo "[regen] jco transpile --async-mode jspi"
     --async-exports 'zenoh:runtime/session@0.1.0#[method]session.declare-queryable' \
     --async-exports 'zenoh:runtime/session@0.1.0#[method]session.get' \
     --async-exports 'zenoh:runtime/session@0.1.0#[method]subscription.next-sample' \
+    --async-exports 'zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch' \
     --async-exports 'zenoh:runtime/session@0.1.0#[method]subscription.close' \
     --async-exports 'zenoh:runtime/session@0.1.0#[method]queryable.next-query' \
     --async-exports 'zenoh:runtime/session@0.1.0#[method]queryable.close' \

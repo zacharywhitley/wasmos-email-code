@@ -37,6 +37,17 @@ const NOOP_GATE: SessionGate = {
 
 const DEFAULT_POLL_INTERVAL_MS = 5;
 
+/**
+ * Milestone 17-bc — default batch size for the async iterator's
+ * per-tick drain. 64 was empirically the flat point of the
+ * amortization curve on our M11 shape (see
+ * `docs/milestone-17bc-backpressure-batch.md`): halving to 32 costs
+ * ~half the throughput unlock at the same wake budget; doubling to
+ * 128 only nets a further 5-10% throughput because per-drain
+ * latency ends up dominated by the wake window, not the drain size.
+ */
+const DEFAULT_BATCH_SIZE = 64;
+
 /** Options for a subscription's iteration loop. */
 export interface SubscriptionOptions {
     /**
@@ -49,6 +60,21 @@ export interface SubscriptionOptions {
      * first call.
      */
     pollIntervalMs?: number;
+    /**
+     * Milestone 17-bc — batch size for the async iterator's
+     * internal per-tick drain. Default 64. Larger = more samples per
+     * WIT crossing (higher throughput ceiling); smaller = lower
+     * per-batch latency (better if the consumer processes each
+     * sample slowly).
+     *
+     * Only used when the raw runtime exposes `nextSampleBatch`
+     * (M17-bc+). On pre-M17-bc runtimes the iterator falls back
+     * to per-sample polling and this option is ignored — a warning
+     * is emitted once per Subscription. See
+     * `Subscription.batchIterator` if you want to observe the batch
+     * boundaries explicitly.
+     */
+    batchSize?: number;
 }
 
 /**
@@ -63,6 +89,8 @@ export class Subscription implements AsyncIterable<Sample> {
     raw: RawSubscription;
     private closed = false;
     private readonly pollIntervalMs: number;
+    private readonly batchSize: number;
+    private warnedNoBatch = false;
     /**
      * @internal — the parent Session's `runGuarded` hook, so every
      * `nextSample` / `close` call this subscription makes into wasm
@@ -76,6 +104,7 @@ export class Subscription implements AsyncIterable<Sample> {
     constructor(raw: RawSubscription, opts: SubscriptionOptions = {}, gate: SessionGate = NOOP_GATE) {
         this.raw = raw;
         this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+        this.batchSize = Math.max(1, opts.batchSize ?? DEFAULT_BATCH_SIZE);
         this.gate = gate;
     }
 
@@ -108,10 +137,95 @@ export class Subscription implements AsyncIterable<Sample> {
     }
 
     /**
+     * Milestone 17-bc — drain up to `maxCount` currently-buffered
+     * samples in a single wasm crossing. Returns immediately with
+     * whatever is buffered right now; never waits for more. Returns
+     * an empty array when nothing is ready (equivalent to
+     * `nextSample() === undefined`).
+     *
+     * Motivation: M16-a friction #3 — the per-Session mutex plus
+     * the wake-window bound (~800ms max) capped single-sample
+     * throughput at ~10 samples/sec. Draining N samples in one
+     * wasm crossing amortizes those costs across N, lifting the
+     * ceiling by roughly N× for high-rate workloads.
+     *
+     * On pre-M17-bc runtimes that don't expose the batch WIT method,
+     * falls back to looping `nextSample()` up to `maxCount` times.
+     * The fallback loses the throughput unlock (one wasm crossing
+     * per sample) but preserves API compatibility. A warning fires
+     * once per Subscription to signal the mismatch.
+     *
+     * @example
+     * ```ts
+     * const sub = await sess.subscribe('demo/**');
+     * for (;;) {
+     *   const batch = await sub.nextSampleBatch(64);
+     *   if (batch.length === 0) {
+     *     await new Promise(r => setTimeout(r, 5));
+     *     continue;
+     *   }
+     *   for (const s of batch) process(s);
+     * }
+     * ```
+     */
+    async nextSampleBatch(maxCount: number): Promise<Sample[]> {
+        if (this.closed || maxCount <= 0) return [];
+        if (typeof this.raw.nextSampleBatch === 'function') {
+            const rawFn = this.raw.nextSampleBatch.bind(this.raw);
+            try {
+                return await this.gate.runGuarded(
+                    'subscription.nextSampleBatch',
+                    async () => await rawFn(maxCount),
+                );
+            } catch (e) {
+                throw wrapSessionError(e);
+            }
+        }
+        // Pre-M17-bc fallback: loop nextSample under a single mutex
+        // acquisition so the drain is still atomic w.r.t. other
+        // callers on the same Session. Bounded by maxCount so a
+        // caller passing Infinity can't stall the mutex.
+        if (!this.warnedNoBatch) {
+            this.warnedNoBatch = true;
+            // eslint-disable-next-line no-console
+            console.warn(
+                '[zenoh-wasm] Subscription.nextSampleBatch: raw runtime is pre-M17-bc; ' +
+                'falling back to per-sample nextSample loop (no throughput unlock). ' +
+                'Re-run regen-runtime.sh to enable batch drain.',
+            );
+        }
+        try {
+            return await this.gate.runGuarded(
+                'subscription.nextSampleBatch [fallback]',
+                async () => {
+                    const out: Sample[] = [];
+                    for (let i = 0; i < maxCount; i++) {
+                        const s = await this.raw.nextSample();
+                        if (!s) break;
+                        out.push(s);
+                    }
+                    return out;
+                },
+            );
+        } catch (e) {
+            throw wrapSessionError(e);
+        }
+    }
+
+    /**
      * Async-iterate over samples. Yields until `close()` is called
-     * (or until the wrapped session closes). Each iteration awaits
-     * at most one JSPI-suspending `nextSample` call plus a small
-     * yield when the queue was empty.
+     * (or until the wrapped session closes).
+     *
+     * Milestone 17-bc — internally drains up to `batchSize` samples
+     * per wasm crossing (default 64) and yields each one to the
+     * consumer. Consumer code does NOT change — the for-await loop
+     * still sees one sample at a time — but throughput ceiling
+     * unlocks ~10× because each mutex acquire + JSPI boundary
+     * crossing now amortizes across the whole batch.
+     *
+     * On pre-M17-bc runtimes the iterator falls back to per-sample
+     * polling automatically (with the one-shot warning documented
+     * on `nextSampleBatch`).
      *
      * @example
      * ```ts
@@ -125,22 +239,72 @@ export class Subscription implements AsyncIterable<Sample> {
      */
     async *[Symbol.asyncIterator](): AsyncIterator<Sample> {
         while (!this.closed) {
-            let sample: Sample | undefined;
+            let batch: Sample[];
             try {
-                sample = await this.gate.runGuarded(
-                    'subscription.nextSample',
-                    async () => await this.raw.nextSample(),
-                );
+                batch = await this.nextSampleBatch(this.batchSize);
             } catch (e) {
                 throw wrapSessionError(e);
             }
-            if (sample) {
-                yield sample;
+            if (batch.length > 0) {
+                for (const s of batch) {
+                    yield s;
+                    // Cooperative check: if the consumer called
+                    // close() mid-batch, don't keep yielding after
+                    // teardown. Prevents a slow consumer from
+                    // observing samples the caller intended to
+                    // stop draining.
+                    if (this.closed) return;
+                }
             } else {
                 if (this.closed) break;
                 await new Promise((r) => setTimeout(r, this.pollIntervalMs));
             }
         }
+    }
+
+    /**
+     * Milestone 17-bc — async-iterate over batches of samples.
+     * Yields `Sample[]` chunks of up to `size` (default 64) per
+     * tick; consumers who want to observe batch boundaries
+     * explicitly (rate-limiting, bulk-insert into a downstream sink,
+     * telemetry counters) can use this instead of the sample-at-a-
+     * time iterator.
+     *
+     * Each yielded array is non-empty (empty polls are swallowed
+     * with the same `pollIntervalMs` back-off the sample iterator
+     * uses). The array is fresh — mutating it is safe; the
+     * wrapper does not retain a reference.
+     *
+     * @example
+     * ```ts
+     * for await (const batch of sub.batchIterator(128)) {
+     *     console.log(`got ${batch.length} samples in one crossing`);
+     *     // bulk-process
+     * }
+     * ```
+     */
+    batchIterator(size: number = DEFAULT_BATCH_SIZE): AsyncIterable<Sample[]> {
+        // eslint-disable-next-line @typescript-eslint/no-this-alias
+        const self = this;
+        const drainSize = Math.max(1, size);
+        return {
+            [Symbol.asyncIterator]: async function* (): AsyncIterator<Sample[]> {
+                while (!self.closed) {
+                    let batch: Sample[];
+                    try {
+                        batch = await self.nextSampleBatch(drainSize);
+                    } catch (e) {
+                        throw wrapSessionError(e);
+                    }
+                    if (batch.length > 0) {
+                        yield batch;
+                    } else {
+                        if (self.closed) break;
+                        await new Promise((r) => setTimeout(r, self.pollIntervalMs));
+                    }
+                }
+            },
+        };
     }
 
     /**

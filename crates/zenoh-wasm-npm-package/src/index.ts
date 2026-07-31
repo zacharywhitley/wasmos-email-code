@@ -17,6 +17,7 @@ export {
     type DisconnectHandler,
     type ReconnectHandler,
     type SessionGate,
+    type PutStats,
 } from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';
@@ -66,4 +67,5 @@ export {
     type RawReplyStream,
     type RawReplyResult,
     type RawQueryConsolidation,
+    type RawPutStats,
 } from './raw.js';

@@ -188,6 +188,41 @@ export type DisconnectHandler = (info: { attempt: number; reason: string }) => v
 /** Handler invoked after a successful reconnect. */
 export type ReconnectHandler = (info: { attempt: number; keyExprs: string[] }) => void;
 
+/**
+ * Milestone 17-bc — publisher-side observability snapshot returned
+ * from `Session.putStats()`.
+ *
+ * Fields:
+ *   * `totalPuts` — every `put(...)` that reached this session since
+ *     open, whether or not it succeeded.
+ *   * `putErrors` — subset of `totalPuts` whose promise rejected
+ *     (session closed, invalid-key-expr, transport-manager error).
+ *     Does NOT include router-side congestion drops — those are
+ *     silent from the publisher (M16-a friction #4; upstream Zenoh
+ *     1.9.0 does not surface them to `Session::put`'s caller).
+ *   * `lastPutTimestampNs` — wall-clock nanoseconds since the Unix
+ *     epoch at the most recent successful `put`, or `undefined` if
+ *     none has happened yet. Useful for detecting "puts have stopped
+ *     flowing" without diffing `totalPuts` across an application
+ *     timer.
+ *
+ * See `docs/milestone-17bc-backpressure-batch.md` for the design
+ * rationale — this is a poll-based observability primitive, not a
+ * true back-pressure loop; a real "put_with_ack" API is deferred
+ * pending upstream Zenoh support for per-put drop signalling.
+ */
+export interface PutStats {
+    /** Every `put` call that reached the session since open. */
+    totalPuts: bigint;
+    /** Subset of `totalPuts` whose promise rejected. */
+    putErrors: bigint;
+    /**
+     * Wall-clock nanoseconds since Unix epoch at the most recent
+     * successful `put`. `undefined` when no successful `put` yet.
+     */
+    lastPutTimestampNs?: bigint;
+}
+
 const DEFAULT_PRECONNECT_TIMEOUT_MS = 10000;
 const DEFAULT_BACKOFF_MS = 1000;
 const DEFAULT_MAX_BACKOFF_MS = 30000;
@@ -284,6 +319,12 @@ export class Session implements SessionGate {
      * the pre-M14 behaviour (M12/M13's 1/25).
      */
     private pumpInterval: ReturnType<typeof setInterval> | null = null;
+    /**
+     * @internal — M17-bc — one-shot flag so a `putStats()` caller on
+     * a pre-M17-bc raw runtime gets exactly one warning instead of
+     * flooding the console on every poll.
+     */
+    private warnedNoPutStats = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -415,6 +456,69 @@ export class Session implements SessionGate {
             `session.put(${keyExpr})`,
             async () => wrapAsync(async () => await this.raw.put(keyExpr, bytes)),
         );
+    }
+
+    /**
+     * Milestone 17-bc — read the current publisher-side stats
+     * snapshot for this session. Cheap: three atomic reads on the
+     * guest, no mutex, no async work — but the wrapper still
+     * `awaits` internally so a future WIT extension that adds
+     * upstream-side queue-depth reads could promote to async
+     * without breaking callers.
+     *
+     * When the raw session does NOT expose `putStats` (pre-M17-bc
+     * transpiled artifact), returns a zeroed snapshot with a
+     * warning-once. This lets consumers write forward-compatible
+     * code that polls `putStats()` in a loop without a runtime
+     * exception.
+     *
+     * Not routed through the per-session mutex — the counters are
+     * atomic on the guest side; taking the mutex would artificially
+     * serialize the poll behind any in-flight `put`, which is
+     * exactly the state a caller polling `putStats` wants to
+     * observe.
+     *
+     * @example
+     * ```ts
+     * const before = await sess.putStats();
+     * // ... fire N puts
+     * const after = await sess.putStats();
+     * const delta = after.totalPuts - before.totalPuts;
+     * const errRate = Number(after.putErrors - before.putErrors) / Number(delta);
+     * console.log(`errRate=${errRate.toFixed(3)} over ${delta} puts`);
+     * ```
+     */
+    async putStats(): Promise<PutStats> {
+        if (typeof this.raw.putStats !== 'function') {
+            // Pre-M17-bc runtime — return zeroed counters. Warn once
+            // per Session so consumers who upgraded the wrapper but
+            // forgot to re-run regen-runtime.sh get a nudge.
+            if (!this.warnedNoPutStats) {
+                this.warnedNoPutStats = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.putStats: raw runtime is pre-M17-bc; ' +
+                    'returning zeroed counters. Re-run regen-runtime.sh to enable.',
+                );
+            }
+            return {
+                totalPuts: 0n,
+                putErrors: 0n,
+                lastPutTimestampNs: undefined,
+            };
+        }
+        // Direct call — the raw method is synchronous (three atomic
+        // reads inside the guest); Promise.resolve wraps sync returns
+        // transparently so `await` is safe.
+        const raw = await this.raw.putStats();
+        // Copy into our wrapper-owned interface so a future divergence
+        // between raw and wrapper shapes doesn't leak. The two are
+        // structurally identical today.
+        return {
+            totalPuts: raw.totalPuts,
+            putErrors: raw.putErrors,
+            lastPutTimestampNs: raw.lastPutTimestampNs,
+        };
     }
 
     /**

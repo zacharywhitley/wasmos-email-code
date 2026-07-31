@@ -1567,6 +1567,74 @@ pub mod exports {
                         }
                     }
                 }
+                /// Milestone 17-bc — publisher-side congestion observability.
+                ///
+                /// A snapshot of what THIS session's `put` calls have done since
+                /// session open. Populated at the WRAPPER layer — upstream Zenoh
+                /// 1.9.0 does not expose per-session queue-depth or drop counters
+                /// on `zenoh::Session`, so the fields below are what we can
+                /// actually observe from the session-component:
+                ///
+                ///   * `total-puts` — every `put(...)` call that reached the
+                ///     component increments this, whether it succeeded or errored
+                ///     at the ABI level.
+                ///   * `put-errors` — subset of `total-puts` where the returned
+                ///     `Result` was `Err` (upstream `Session::put` returned an
+                ///     error before or during enqueue: closed session, malformed
+                ///     key-expr, transport-manager failure). Note: this does NOT
+                ///     count messages dropped at the router because router-side
+                ///     congestion is silent from the publisher (M16-a friction #4).
+                ///   * `last-put-timestamp-ns` — wall-clock nanoseconds since the
+                ///     Unix epoch at the most recent successful `put`, or `None`
+                ///     if no successful `put` has happened yet. Callers use this
+                ///     to detect "puts have stopped flowing" without polling
+                ///     `total-puts` diffs across their own timer.
+                ///
+                /// What this record does NOT include (upstream limitation, would
+                /// require a Zenoh 1.10+ or a patch adding session-level stats):
+                ///
+                ///   * `router-dropped` — samples the router dropped due to
+                ///     congestion_control = drop. Neither upstream `Session::put`
+                ///     nor `TransportManager` surface a per-put drop signal to the
+                ///     application; router drops are visible only in `zenohd` logs
+                ///     (`RUST_LOG=zenoh_transport=debug`).
+                ///   * `transport-queue-depth` — the underlying batch-priority
+                ///     queue that `zenoh_transport::unicast::pipeline` maintains.
+                ///     There is no public accessor as of 1.9.0.
+                ///
+                /// See `docs/milestone-17bc-backpressure-batch.md` for the analysis
+                /// of what a real "put_with_ack" API would need, and why we
+                /// deliberately deferred that in favour of this poll-based
+                /// observability primitive.
+                #[repr(C)]
+                #[derive(Clone, Copy)]
+                pub struct PutStats {
+                    /// Total `put` calls that reached this session since open.
+                    /// Monotonically increasing until close. Wraps at u64::MAX
+                    /// (won't happen in any realistic run — at 1M puts/sec that's
+                    /// still ~584 000 years).
+                    pub total_puts: u64,
+                    /// Subset of `total-puts` whose result was `Err`. A rising
+                    /// `put-errors / total-puts` ratio suggests the session is
+                    /// unhealthy (disconnected, closed, mis-configured key-expr);
+                    /// it does NOT track router-side drops.
+                    pub put_errors: u64,
+                    /// Wall-clock nanoseconds since Unix epoch of the most recent
+                    /// successful `put`. `None` if no successful `put` yet.
+                    pub last_put_timestamp_ns: Option<u64>,
+                }
+                impl ::core::fmt::Debug for PutStats {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("PutStats")
+                            .field("total-puts", &self.total_puts)
+                            .field("put-errors", &self.put_errors)
+                            .field("last-put-timestamp-ns", &self.last_put_timestamp_ns)
+                            .finish()
+                    }
+                }
                 /// A live Zenoh session. State — including the tokio runtime, the
                 /// per-session `ExternalLinkRegistry` (patch 0019), and every open
                 /// `subscription` — lives inside the resource; dropping it closes
@@ -1842,6 +1910,182 @@ pub mod exports {
                             }
                         }
                     }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_subscription_next_sample_batch_cabi<
+                    T: GuestSubscription,
+                >(arg0: *mut u8, arg1: i32) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::next_sample_batch(
+                        unsafe { SubscriptionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u32,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec8 = result0;
+                    let len8 = vec8.len();
+                    let layout8 = _rt::alloc::Layout::from_size_align_unchecked(
+                        vec8.len() * (32 + 8 * ::core::mem::size_of::<*const u8>()),
+                        8,
+                    );
+                    let result8 = if layout8.size() != 0 {
+                        let ptr = _rt::alloc::alloc(layout8).cast::<u8>();
+                        if ptr.is_null() {
+                            _rt::alloc::handle_alloc_error(layout8);
+                        }
+                        ptr
+                    } else {
+                        ::core::ptr::null_mut()
+                    };
+                    for (i, e) in vec8.into_iter().enumerate() {
+                        let base = result8
+                            .add(i * (32 + 8 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let Sample {
+                                key_expr: key_expr2,
+                                payload: payload2,
+                                encoding: encoding2,
+                                timestamp_ns: timestamp_ns2,
+                                source_info: source_info2,
+                            } = e;
+                            let vec3 = (key_expr2.into_bytes()).into_boxed_slice();
+                            let ptr3 = vec3.as_ptr().cast::<u8>();
+                            let len3 = vec3.len();
+                            ::core::mem::forget(vec3);
+                            *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len3;
+                            *base.add(0).cast::<*mut u8>() = ptr3.cast_mut();
+                            let vec4 = (payload2).into_boxed_slice();
+                            let ptr4 = vec4.as_ptr().cast::<u8>();
+                            let len4 = vec4.len();
+                            ::core::mem::forget(vec4);
+                            *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len4;
+                            *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr4.cast_mut();
+                            let vec5 = (encoding2.into_bytes()).into_boxed_slice();
+                            let ptr5 = vec5.as_ptr().cast::<u8>();
+                            let len5 = vec5.len();
+                            ::core::mem::forget(vec5);
+                            *base
+                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>() = len5;
+                            *base
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>() = ptr5.cast_mut();
+                            match timestamp_ns2 {
+                                Some(e) => {
+                                    *base
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    *base
+                                        .add(8 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(e);
+                                }
+                                None => {
+                                    *base
+                                        .add(6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                            match source_info2 {
+                                Some(e) => {
+                                    *base
+                                        .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let SourceInfo {
+                                        source_id: source_id6,
+                                        source_sn: source_sn6,
+                                    } = e;
+                                    let vec7 = (source_id6.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *base
+                                        .add(24 + 7 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *base
+                                        .add(24 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                    *base
+                                        .add(24 + 8 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>() = _rt::as_i64(source_sn6);
+                                }
+                                None => {
+                                    *base
+                                        .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                }
+                            };
+                        }
+                    }
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len8;
+                    *ptr1.add(0).cast::<*mut u8>() = result8;
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_subscription_next_sample_batch<
+                    T: GuestSubscription,
+                >(arg0: *mut u8) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base12 = l0;
+                    let len12 = l1;
+                    for i in 0..len12 {
+                        let base = base12
+                            .add(i * (32 + 8 * ::core::mem::size_of::<*const u8>()));
+                        {
+                            let l2 = *base.add(0).cast::<*mut u8>();
+                            let l3 = *base
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l2, l3, 1);
+                            let l4 = *base
+                                .add(2 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l5 = *base
+                                .add(3 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            let base6 = l4;
+                            let len6 = l5;
+                            _rt::cabi_dealloc(base6, len6 * 1, 1);
+                            let l7 = *base
+                                .add(4 * ::core::mem::size_of::<*const u8>())
+                                .cast::<*mut u8>();
+                            let l8 = *base
+                                .add(5 * ::core::mem::size_of::<*const u8>())
+                                .cast::<usize>();
+                            _rt::cabi_dealloc(l7, l8, 1);
+                            let l9 = i32::from(
+                                *base
+                                    .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                    .cast::<u8>(),
+                            );
+                            match l9 {
+                                0 => {}
+                                _ => {
+                                    let l10 = *base
+                                        .add(24 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l11 = *base
+                                        .add(24 + 7 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l10, l11, 1);
+                                }
+                            }
+                        }
+                    }
+                    _rt::cabi_dealloc(
+                        base12,
+                        len12 * (32 + 8 * ::core::mem::size_of::<*const u8>()),
+                        8,
+                    );
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
@@ -2687,6 +2931,34 @@ pub mod exports {
                             }
                         }
                     }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_put_stats_cabi<T: GuestSession>(
+                    arg0: *mut u8,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::put_stats(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let PutStats {
+                        total_puts: total_puts2,
+                        put_errors: put_errors2,
+                        last_put_timestamp_ns: last_put_timestamp_ns2,
+                    } = result0;
+                    *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
+                    *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
+                    match last_put_timestamp_ns2 {
+                        Some(e) => {
+                            *ptr1.add(16).cast::<u8>() = (1i32) as u8;
+                            *ptr1.add(24).cast::<i64>() = _rt::as_i64(e);
+                        }
+                        None => {
+                            *ptr1.add(16).cast::<u8>() = (0i32) as u8;
+                        }
+                    };
+                    ptr1
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
@@ -3813,6 +4085,39 @@ pub mod exports {
                     /// treating a persistent `None` beyond a caller-defined
                     /// deadline as end-of-stream.
                     fn next_sample(&self) -> Option<Sample>;
+                    /// Milestone 17-bc — drain up to `max-count` buffered samples
+                    /// in a single WIT call. Returns immediately with whatever is
+                    /// currently ready; NEVER blocks/waits for more. Returns an
+                    /// empty list when no samples are buffered (equivalent to the
+                    /// `None` case of `next-sample`).
+                    ///
+                    /// Motivation: M16-a friction #3 — with the one-sample-per-
+                    /// WIT-call design and the ~800ms wake-window bound, the
+                    /// per-subscription throughput ceiling was ~10 samples/sec.
+                    /// A single WIT crossing that drains up to N samples amortizes
+                    /// the mutex-acquire and JSPI-boundary costs across N samples,
+                    /// unlocking a ~10× throughput ceiling for the same wake budget.
+                    ///
+                    /// Behaviour:
+                    ///   * `max-count == 0` → returns an empty list without polling
+                    ///     the underlying channel (defensive; upstream Zenoh accepts
+                    ///     zero-length drain but we short-circuit).
+                    ///   * `max-count >= 1` → loops upstream `FifoChannelHandler::
+                    ///     try_recv()` up to `max-count` times, appending each
+                    ///     buffered sample to the returned list; stops early when
+                    ///     the channel returns `Ok(None)` (no more currently
+                    ///     buffered) or when the subscription has been closed.
+                    ///   * On subscription close (session torn down, `close`
+                    ///     called), returns whatever was drained before the close,
+                    ///     including an empty list. Subsequent calls keep returning
+                    ///     empty lists — same close-observation policy as
+                    ///     `next-sample`.
+                    ///
+                    /// Recommended `max-count`: 64. Larger values increase peak
+                    /// batch size but each additional slot costs one channel
+                    /// try_recv plus one sample-to-WIT copy (roughly one alloc per
+                    /// sample); the amortization curve flattens around 32-64.
+                    fn next_sample_batch(&self, max_count: u32) -> _rt::Vec<Sample>;
                     /// Explicit close of the subscription. Idempotent. Dropping the
                     /// resource without calling `close` also closes; `close` is
                     /// here for callers that want an explicit teardown signal.
@@ -4065,6 +4370,18 @@ pub mod exports {
                         key_expr: _rt::String,
                         payload: _rt::Vec<u8>,
                     ) -> Result<(), SessionError>;
+                    /// Milestone 17-bc — read the current put stats snapshot for
+                    /// this session. Cheap: reads two atomic counters and one
+                    /// atomic timestamp; no lock, no async work. Callers poll this
+                    /// periodically (e.g. every 500ms) and diff between snapshots
+                    /// to compute rate.
+                    ///
+                    /// Returns the same stats regardless of session state (open,
+                    /// closed, reconnecting) — the counters keep their last-known
+                    /// values after close. That way a diagnostic caller can inspect
+                    /// the final counters after a `close` without having to snapshot
+                    /// them beforehand.
+                    fn put_stats(&self) -> PutStats;
                     /// Declare a subscription on `key-expr` (a possibly-wildcarded
                     /// selector, e.g. `demo/**`). Returns a `subscription` resource
                     /// whose `next-sample` yields incoming samples. See design §G
@@ -4180,6 +4497,20 @@ pub mod exports {
                         _post_return_method_subscription_next_sample(arg0 : * mut u8,) {
                         unsafe { $($path_to_types)*::
                         __post_return_method_subscription_next_sample::<<$ty as
+                        $($path_to_types)*:: Guest >::Subscription > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch")]
+                        unsafe extern "C" fn
+                        export_method_subscription_next_sample_batch(arg0 : * mut u8,
+                        arg1 : i32,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_subscription_next_sample_batch_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Subscription > (arg0, arg1) } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch")]
+                        unsafe extern "C" fn
+                        _post_return_method_subscription_next_sample_batch(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_subscription_next_sample_batch::<<$ty as
                         $($path_to_types)*:: Guest >::Subscription > (arg0) } } #[unsafe
                         (export_name =
                         "zenoh:runtime/session@0.1.0#[method]subscription.close")] unsafe
@@ -4304,6 +4635,12 @@ pub mod exports {
                         u8,) { unsafe { $($path_to_types)*::
                         __post_return_method_session_put::<<$ty as $($path_to_types)*::
                         Guest >::Session > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.put-stats")] unsafe
+                        extern "C" fn export_method_session_put_stats(arg0 : * mut u8,)
+                        -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_session_put_stats_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.subscribe")] unsafe
                         extern "C" fn export_method_session_subscribe(arg0 : * mut u8,
                         arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
@@ -4611,8 +4948,8 @@ mod _rt {
         let layout = alloc::Layout::from_size_align_unchecked(size, align);
         alloc::dealloc(ptr, layout);
     }
-    extern crate alloc as alloc_crate;
     pub use alloc_crate::alloc;
+    extern crate alloc as alloc_crate;
 }
 /// Generates `#[unsafe(no_mangle)]` functions to export the specified type as
 /// the root implementation of all generated traits.
@@ -4650,8 +4987,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2334] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x96\x11\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2510] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc6\x12\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -4666,7 +5003,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01BU\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
+-network@0.1.0\x05\x03\x01B\\\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
 \x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0econnec\
 t-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01s\0\
 \x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -4676,31 +5013,34 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 \x01r\x05\x08key-exprs\x07payload\x08\x08encodings\x0ctimestamp-ns\x09\x0bsource\
 -info\x0a\x04\0\x05reply\x03\0\x10\x01q\x02\x02ok\x01\x11\0\x03err\x01s\0\x04\0\x0c\
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
-reply-stream\x03\x01\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self\
-\x18\0\x19\x04\0\x20[method]subscription.next-sample\x01\x1a\x01@\x01\x04self\x18\
-\x01\0\x04\0\x1a[method]subscription.close\x01\x1b\x01h\x14\x01@\x01\x04self\x1c\
-\0s\x04\0\x16[method]query.key-expr\x01\x1d\x04\0\x18[method]query.parameters\x01\
-\x1d\x01k\x08\x01@\x01\x04self\x1c\0\x1e\x04\0\x15[method]query.payload\x01\x1f\x01\
-ks\x01@\x01\x04self\x1c\0\x20\x04\0\x16[method]query.encoding\x01!\x01j\0\x01\x05\
-\x01@\x04\x04self\x1c\x08key-exprs\x07payload\x08\x08encodings\0\"\x04\0\x13[met\
-hod]query.reply\x01#\x01@\x02\x04self\x1c\x07messages\0\"\x04\0\x19[method]query\
-.reply-error\x01$\x01@\x01\x04self\x1c\x01\0\x04\0\x14[method]query.finish\x01%\x01\
-h\x15\x01i\x14\x01k'\x01@\x01\x04self&\0(\x04\0\x1c[method]queryable.next-query\x01\
-)\x01@\x01\x04self&\x01\0\x04\0\x17[method]queryable.close\x01*\x01h\x16\x01k\x13\
-\x01@\x01\x04self+\0,\x04\0\x1f[method]reply-stream.next-reply\x01-\x01@\x01\x04\
-self+\x01\0\x04\0\x1a[method]reply-stream.close\x01.\x01h\x17\x01@\x03\x04self/\x08\
-key-exprs\x07payload\x08\0\"\x04\0\x13[method]session.put\x010\x01i\x0d\x01j\x01\
-1\x01\x05\x01@\x02\x04self/\x08key-exprs\02\x04\0\x19[method]session.subscribe\x01\
-3\x01i\x15\x01j\x014\x01\x05\x01@\x02\x04self/\x08key-exprs\05\x04\0![method]ses\
-sion.declare-queryable\x016\x01i\x16\x01j\x017\x01\x05\x01@\x04\x04self/\x08sele\
-ctors\x07payload\x1e\x0dconsolidation\x0f\08\x04\0\x13[method]session.get\x019\x01\
-@\x01\x04self/\0\"\x04\0\x15[method]session.close\x01:\x01@\x02\x04self/\x0atime\
-out-msy\0\"\x04\0\x1b[method]session.close-async\x01;\x01@\x02\x04self/\x07park-\
-msy\0\"\x04\0\x14[method]session.pump\x01<\x01i\x17\x01j\x01=\x01\x05\x01@\x01\x0c\
-config-json5s\0>\x04\0\x04open\x01?\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\
-\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-comp\
-onent\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.\
-1\x10wit-bindgen-rust\x060.41.0";
+reply-stream\x03\x01\x01r\x03\x0atotal-putsw\x0aput-errorsw\x15last-put-timestam\
+p-ns\x09\x04\0\x09put-stats\x03\0\x17\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\
+\x01@\x01\x04self\x1a\0\x1b\x04\0\x20[method]subscription.next-sample\x01\x1c\x01\
+p\x0c\x01@\x02\x04self\x1a\x09max-county\0\x1d\x04\0&[method]subscription.next-s\
+ample-batch\x01\x1e\x01@\x01\x04self\x1a\x01\0\x04\0\x1a[method]subscription.clo\
+se\x01\x1f\x01h\x14\x01@\x01\x04self\x20\0s\x04\0\x16[method]query.key-expr\x01!\
+\x04\0\x18[method]query.parameters\x01!\x01k\x08\x01@\x01\x04self\x20\0\"\x04\0\x15\
+[method]query.payload\x01#\x01ks\x01@\x01\x04self\x20\0$\x04\0\x16[method]query.\
+encoding\x01%\x01j\0\x01\x05\x01@\x04\x04self\x20\x08key-exprs\x07payload\x08\x08\
+encodings\0&\x04\0\x13[method]query.reply\x01'\x01@\x02\x04self\x20\x07messages\0\
+&\x04\0\x19[method]query.reply-error\x01(\x01@\x01\x04self\x20\x01\0\x04\0\x14[m\
+ethod]query.finish\x01)\x01h\x15\x01i\x14\x01k+\x01@\x01\x04self*\0,\x04\0\x1c[m\
+ethod]queryable.next-query\x01-\x01@\x01\x04self*\x01\0\x04\0\x17[method]queryab\
+le.close\x01.\x01h\x16\x01k\x13\x01@\x01\x04self/\00\x04\0\x1f[method]reply-stre\
+am.next-reply\x011\x01@\x01\x04self/\x01\0\x04\0\x1a[method]reply-stream.close\x01\
+2\x01h\x19\x01@\x03\x04self3\x08key-exprs\x07payload\x08\0&\x04\0\x13[method]ses\
+sion.put\x014\x01@\x01\x04self3\0\x18\x04\0\x19[method]session.put-stats\x015\x01\
+i\x0d\x01j\x016\x01\x05\x01@\x02\x04self3\x08key-exprs\07\x04\0\x19[method]sessi\
+on.subscribe\x018\x01i\x15\x01j\x019\x01\x05\x01@\x02\x04self3\x08key-exprs\0:\x04\
+\0![method]session.declare-queryable\x01;\x01i\x16\x01j\x01<\x01\x05\x01@\x04\x04\
+self3\x08selectors\x07payload\"\x0dconsolidation\x0f\0=\x04\0\x13[method]session\
+.get\x01>\x01@\x01\x04self3\0&\x04\0\x15[method]session.close\x01?\x01@\x02\x04s\
+elf3\x0atimeout-msy\0&\x04\0\x1b[method]session.close-async\x01@\x01@\x02\x04sel\
+f3\x07park-msy\0&\x04\0\x14[method]session.pump\x01A\x01i\x19\x01j\x01\xc2\0\x01\
+\x05\x01@\x01\x0cconfig-json5s\0\xc3\0\x04\0\x04open\x01D\x04\0\x1bzenoh:runtime\
+/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\
+\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dw\
+it-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

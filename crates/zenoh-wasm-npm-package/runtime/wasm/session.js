@@ -5019,9 +5019,10 @@ let exports9;
 let postReturn0;
 let postReturn1;
 let postReturn2;
-let realloc3;
 let postReturn3;
+let realloc3;
 let postReturn4;
+let postReturn5;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -5359,6 +5360,94 @@ Subscription.prototype.nextSample = async function nextSample() {
   return retCopy;
   
 };
+let session010MethodSubscriptionNextSampleBatch;
+
+Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Subscription" resource.');
+  }
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.next-sample-batch"][Instruction::CallWasm] enter', {
+    funcName: '[method]subscription.next-sample-batch',
+    paramCount: 2,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSubscriptionNextSampleBatch');
+  const ret = await session010MethodSubscriptionNextSampleBatch(handle0, toUint32(arg1));
+  endCurrentTask(4);
+  var len8 = dataView(memory1).getUint32(ret + 4, true);
+  var base8 = dataView(memory1).getUint32(ret + 0, true);
+  var result8 = [];
+  for (let i = 0; i < len8; i++) {
+    const base = base8 + i * 64;
+    var ptr2 = dataView(memory1).getUint32(base + 0, true);
+    var len2 = dataView(memory1).getUint32(base + 4, true);
+    var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+    var ptr3 = dataView(memory1).getUint32(base + 8, true);
+    var len3 = dataView(memory1).getUint32(base + 12, true);
+    var result3 = new Uint8Array(memory1.buffer.slice(ptr3, ptr3 + len3 * 1));
+    var ptr4 = dataView(memory1).getUint32(base + 16, true);
+    var len4 = dataView(memory1).getUint32(base + 20, true);
+    var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
+    let variant5;
+    switch (dataView(memory1).getUint8(base + 24, true)) {
+      case 0: {
+        variant5 = undefined;
+        break;
+      }
+      case 1: {
+        variant5 = BigInt.asUintN(64, dataView(memory1).getBigInt64(base + 32, true));
+        break;
+      }
+      default: {
+        throw new TypeError('invalid variant discriminant for option');
+      }
+    }
+    let variant7;
+    switch (dataView(memory1).getUint8(base + 40, true)) {
+      case 0: {
+        variant7 = undefined;
+        break;
+      }
+      case 1: {
+        var ptr6 = dataView(memory1).getUint32(base + 48, true);
+        var len6 = dataView(memory1).getUint32(base + 52, true);
+        var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
+        variant7 = {
+          sourceId: result6,
+          sourceSn: BigInt.asUintN(64, dataView(memory1).getBigInt64(base + 56, true)),
+        };
+        break;
+      }
+      default: {
+        throw new TypeError('invalid variant discriminant for option');
+      }
+    }
+    result8.push({
+      keyExpr: result2,
+      payload: result3,
+      encoding: result4,
+      timestampNs: variant5,
+      sourceInfo: variant7,
+    });
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.next-sample-batch"][Instruction::Return]', {
+    funcName: '[method]subscription.next-sample-batch',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result8;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn1(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
 let session010MethodSubscriptionClose;
 
 Subscription.prototype.close = async function close() {
@@ -5419,7 +5508,7 @@ Query.prototype.keyExpr = function keyExpr() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn1(ret);
+  postReturn2(ret);
   cstate.mayLeave = true;
   return retCopy;
   
@@ -5454,7 +5543,7 @@ Query.prototype.parameters = function parameters() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn1(ret);
+  postReturn2(ret);
   cstate.mayLeave = true;
   return retCopy;
   
@@ -5503,7 +5592,7 @@ Query.prototype.payload = function payload() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn2(ret);
+  postReturn3(ret);
   cstate.mayLeave = true;
   return retCopy;
   
@@ -5552,7 +5641,7 @@ Query.prototype.encoding = function encoding() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn2(ret);
+  postReturn3(ret);
   cstate.mayLeave = true;
   return retCopy;
   
@@ -5665,7 +5754,7 @@ Query.prototype.reply = async function reply(arg1, arg2, arg3) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -5777,7 +5866,7 @@ Query.prototype.replyError = async function replyError(arg1) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6011,7 +6100,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn4(ret);
+  postReturn5(ret);
   cstate.mayLeave = true;
   return retCopy;
   
@@ -6152,7 +6241,7 @@ Session.prototype.put = async function put(arg1, arg2) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6162,6 +6251,49 @@ Session.prototype.put = async function put(arg1, arg2) {
   }
   return retCopy.val;
   
+};
+let session010MethodSessionPutStats;
+
+Session.prototype.putStats = function putStats() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.put-stats"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.put-stats',
+    paramCount: 1,
+    async: false,
+    postReturn: false,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionPutStats');
+  const ret = session010MethodSessionPutStats(handle0);
+  endCurrentTask(4);
+  let variant2;
+  switch (dataView(memory1).getUint8(ret + 16, true)) {
+    case 0: {
+      variant2 = undefined;
+      break;
+    }
+    case 1: {
+      variant2 = BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 24, true));
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for option');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.put-stats"][Instruction::Return]', {
+    funcName: '[method]session.put-stats',
+    paramCount: 1,
+    async: false,
+    postReturn: false
+  });
+  return {
+    totalPuts: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 0, true)),
+    putErrors: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 8, true)),
+    lastPutTimestampNs: variant2,
+  };
 };
 let session010MethodSessionSubscribe;
 
@@ -6275,7 +6407,7 @@ Session.prototype.subscribe = async function subscribe(arg1) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6398,7 +6530,7 @@ Session.prototype.declareQueryable = async function declareQueryable(arg1) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6543,7 +6675,7 @@ Session.prototype.get = async function get(arg1, arg2, arg3) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6653,7 +6785,7 @@ Session.prototype.close = async function close() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6763,7 +6895,7 @@ Session.prototype.closeAsync = async function closeAsync(arg1) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6873,7 +7005,7 @@ Session.prototype.pump = async function pump(arg1) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -6991,7 +7123,7 @@ async function open(arg0) {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn3(ret);
+  postReturn4(ret);
   cstate.mayLeave = true;
   
   
@@ -7333,12 +7465,14 @@ const $init = (() => {
       },
     }));
     postReturn0 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]subscription.next-sample'];
-    postReturn1 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.key-expr'];
-    postReturn2 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.encoding'];
+    postReturn1 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch'];
+    postReturn2 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.key-expr'];
+    postReturn3 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.encoding'];
     realloc3 = exports6.cabi_realloc;
-    postReturn3 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.reply'];
-    postReturn4 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply'];
+    postReturn4 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.reply'];
+    postReturn5 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
+    session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
     session010MethodQueryKeyExpr = exports6['zenoh:runtime/session@0.1.0#[method]query.key-expr'];
     session010MethodQueryParameters = exports6['zenoh:runtime/session@0.1.0#[method]query.parameters'];
@@ -7352,6 +7486,7 @@ const $init = (() => {
     session010MethodReplyStreamNextReply = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply']);
     session010MethodReplyStreamClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]reply-stream.close']);
     session010MethodSessionPut = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.put']);
+    session010MethodSessionPutStats = exports6['zenoh:runtime/session@0.1.0#[method]session.put-stats'];
     session010MethodSessionSubscribe = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.subscribe']);
     session010MethodSessionDeclareQueryable = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.declare-queryable']);
     session010MethodSessionGet = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.get']);

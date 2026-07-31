@@ -30,9 +30,37 @@
 // from outside the WIT resource path) which TS handles poorly in
 // re-export chains.
 
+/** Raw jco-side put-stats snapshot (Milestone 17-bc). Shape mirrors
+ * the WIT `put-stats` record. `lastPutTimestampNs` is `undefined`
+ * when no successful `put` has happened yet on this session.
+ *
+ * Field semantics come straight from `wit/session.wit`'s
+ * `put-stats` doc-comment — see there for what upstream Zenoh does
+ * and doesn't expose, and why some fields (router-drop count,
+ * transport queue depth) are deliberately absent.
+ */
+export interface RawPutStats {
+    totalPuts: bigint;
+    putErrors: bigint;
+    lastPutTimestampNs?: bigint;
+}
+
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */
 export interface RawSession {
     put(keyExpr: string, payload: Uint8Array): Promise<void>;
+    /**
+     * Milestone 17-bc — synchronous snapshot of wrapper-side put
+     * counters. Sync at the raw layer because it does no async work
+     * (three atomic reads inside the guest); the `Session.putStats()`
+     * wrapper still awaits it so a future WIT extension that adds
+     * upstream-side queue-depth reads could promote to async
+     * without breaking the wrapper.
+     *
+     * Optional at runtime: older transpiled artifacts (pre-M17-bc)
+     * don't expose it; the wrapper feature-detects and reports
+     * zeroed counters.
+     */
+    putStats?(): RawPutStats;
     subscribe(keyExpr: string): Promise<RawSubscription>;
     declareQueryable(keyExpr: string): Promise<RawQueryable>;
     get(
@@ -76,6 +104,17 @@ export interface RawSession {
 /** Raw jco-side subscription. */
 export interface RawSubscription {
     nextSample(): Promise<RawSample | undefined>;
+    /**
+     * Milestone 17-bc — drain up to `maxCount` currently-buffered
+     * samples in a single WIT call. Returns immediately with whatever
+     * is ready right now; NEVER waits for more.
+     *
+     * Optional at runtime: pre-M17-bc transpiled artifacts don't
+     * expose it. The wrapper feature-detects and falls back to
+     * looping `nextSample()` (which gives up the throughput win but
+     * keeps the wrapper's async iterator working).
+     */
+    nextSampleBatch?(maxCount: number): Promise<RawSample[]>;
     close(): Promise<void>;
 }
 

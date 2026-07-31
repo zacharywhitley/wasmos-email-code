@@ -193,5 +193,11 @@ pub fn open_session(config_json5: &str) -> Result<SessionResource, SessionError>
     Ok(SessionResource {
         inner: std::sync::Mutex::new(Some(session)),
         registry,
+        // M17-bc — put stats counters. Start at zero; last_put_ts_ns=0
+        // is the "no successful put yet" sentinel (see the struct
+        // doc-comment).
+        put_total: std::sync::atomic::AtomicU64::new(0),
+        put_errors: std::sync::atomic::AtomicU64::new(0),
+        last_put_ts_ns: std::sync::atomic::AtomicU64::new(0),
     })
 }

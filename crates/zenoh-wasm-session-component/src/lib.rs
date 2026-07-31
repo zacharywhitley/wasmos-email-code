@@ -106,13 +106,15 @@ mod adapter;
 mod open;
 mod sample_convert;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bindings::exports::zenoh::runtime::session::{
     Guest as SessionGuest, GuestQuery, GuestQueryable, GuestReplyStream, GuestSession,
-    GuestSubscription, Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
-    Queryable as QueryableResourceHandle, ReplyResult as WitReplyResult,
-    ReplyStream as ReplyStreamResourceHandle, Sample as WitSample,
+    GuestSubscription, PutStats as WitPutStats, Query as QueryResourceHandle,
+    QueryConsolidation as WitQueryConsolidation, Queryable as QueryableResourceHandle,
+    ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle, Sample as WitSample,
     Session as SessionResourceHandle, SessionError, Subscription as SubscriptionResourceHandle,
 };
 
@@ -190,6 +192,25 @@ pub struct SessionResource {
     /// go away.
     #[allow(dead_code)]
     registry: zenoh_link_external::ExternalLinkRegistry,
+
+    // -------------------------------------------------------------
+    // Milestone 17-bc — put-stats counters.
+    //
+    // Wrapper-only counters (upstream `zenoh::Session` exposes no
+    // per-session queue-depth or drop stats on 1.9.0 — see the
+    // subagent finding + the WIT record's doc-comment for what
+    // upstream would need to change to make these fields real).
+    //
+    // Atomic so `put_stats()` is a lock-free read; the mutex-guarded
+    // `inner` field is deliberately NOT touched by `put_stats()` so
+    // the accessor never contends with a live `put()` call.
+    // -------------------------------------------------------------
+    put_total: AtomicU64,
+    put_errors: AtomicU64,
+    /// Nanoseconds since Unix epoch of the last successful put. 0
+    /// sentinel means "no successful put yet" (0 is unreachable in
+    /// practice — pre-1970 clocks don't fit the ABI story).
+    last_put_ts_ns: AtomicU64,
 }
 
 /// The Rust type wrapped by the WIT `resource subscription`. Owns the
@@ -288,19 +309,68 @@ impl SessionGuest for Component {
 
 impl GuestSession for SessionResource {
     fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
+        // Milestone 17-bc — increment total_puts BEFORE we take the
+        // mutex/dispatch. Every call that reached this method counts,
+        // whether or not the session is still open. This matches the
+        // WIT record's contract: `total-puts` is "every call that
+        // reached this component".
+        self.put_total.fetch_add(1, Ordering::Relaxed);
+
         let inner = self.inner.lock().unwrap();
         let session = match inner.as_ref() {
             Some(s) => s,
-            None => return Err(SessionError::AlreadyClosed),
+            None => {
+                // Closed session: record as an error and short-circuit.
+                self.put_errors.fetch_add(1, Ordering::Relaxed);
+                return Err(SessionError::AlreadyClosed);
+            }
         };
         // Milestone 14 — Runtime::block_on so the per-link write_loop
         // task actually gets polled during this WIT call.
-        drive(async {
+        let result: Result<(), SessionError> = drive(async {
             session
                 .put(key_expr.as_str(), payload)
                 .await
                 .map_err(|e| SessionError::Other(format!("put failed: {e}")))
-        })
+        });
+        match &result {
+            Ok(()) => {
+                // Stamp last-put wall-clock so callers can detect
+                // "puts stopped flowing" without diffing counters
+                // across their own timer. Use SystemTime::now — the
+                // WASI-Preview 2 wall-clock is fine here (nanos
+                // precision).
+                let now_ns = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                if now_ns > 0 {
+                    self.last_put_ts_ns.store(now_ns, Ordering::Relaxed);
+                }
+            }
+            Err(_) => {
+                self.put_errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result
+    }
+
+    /// Milestone 17-bc — snapshot the wrapper-side put counters. See
+    /// the WIT record's doc-comment for what upstream would need to
+    /// change to make queue-depth / router-drop fields real. Cheap:
+    /// three atomic reads, no mutex.
+    fn put_stats(&self) -> WitPutStats {
+        let total = self.put_total.load(Ordering::Relaxed);
+        let errors = self.put_errors.load(Ordering::Relaxed);
+        let ts = self.last_put_ts_ns.load(Ordering::Relaxed);
+        WitPutStats {
+            total_puts: total,
+            put_errors: errors,
+            // 0 sentinel → None. See the AtomicU64 field's doc-comment
+            // for why we use 0-as-sentinel instead of an Option (atomic
+            // types don't compose with Option without a Mutex).
+            last_put_timestamp_ns: if ts == 0 { None } else { Some(ts) },
+        }
     }
 
     fn subscribe(&self, key_expr: String) -> Result<SubscriptionResourceHandle, SessionError> {
@@ -597,6 +667,55 @@ impl GuestSubscription for SubscriptionResource {
             Ok(None) => None,
             Err(_) => None,
         }
+    }
+
+    /// Milestone 17-bc — bounded batch drain. See wit/session.wit's
+    /// `subscription::next-sample-batch` doc for the contract.
+    ///
+    /// Implementation: loops `FifoChannelHandler::try_recv()` up to
+    /// `max_count` times, appending each `Some(sample)` to the output
+    /// vector; stops on the first `Ok(None)` (channel empty right now)
+    /// or on `Err(_)` (disconnected/closed). The upstream fifo handler
+    /// backs onto a `flume::Receiver`; each try_recv is a single atomic
+    /// dequeue, no async, no wait. This is bounded by `max_count`
+    /// regardless of how many samples are actually buffered.
+    ///
+    /// Not using `handler.drain()` (upstream's snapshot-drain iterator)
+    /// even though it would collapse to one lock acquisition, because
+    /// `drain` takes EVERY buffered sample and we need to honor the
+    /// caller's `max_count` cap. `flume::Receiver::drain` has no
+    /// `.take(n)` short-circuit that avoids draining past N —
+    /// `take(n)` on the iterator only limits what YOU iterate over,
+    /// the drain still removes all messages atomically from the
+    /// channel first. So the bounded try_recv loop is the correct
+    /// primitive for a cap-honoring drain.
+    fn next_sample_batch(&self, max_count: u32) -> Vec<WitSample> {
+        // Short-circuit: caller asked for zero samples. Return
+        // immediately without touching the channel. Documented on the
+        // WIT method as an explicit contract.
+        if max_count == 0 {
+            return Vec::new();
+        }
+        let inner = self.inner.lock().unwrap();
+        let sub = match inner.as_ref() {
+            Some(s) => s,
+            None => return Vec::new(),
+        };
+        // Cap the pre-allocation to a reasonable upper bound so a
+        // caller passing max_count=u32::MAX doesn't blow the wasm
+        // heap on a with_capacity that will never be filled. Actual
+        // growth beyond this hint is fine — Vec::push amortizes.
+        let hint = std::cmp::min(max_count as usize, 256);
+        let mut out: Vec<WitSample> = Vec::with_capacity(hint);
+        let handler = sub.handler();
+        for _ in 0..max_count {
+            match handler.try_recv() {
+                Ok(Some(sample)) => out.push(sample_to_wit(&sample)),
+                Ok(None) => break,       // channel empty — return what we have
+                Err(_) => break,         // disconnected — return what we have
+            }
+        }
+        out
     }
 
     fn close(&self) {

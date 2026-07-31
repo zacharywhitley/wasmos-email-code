@@ -130,6 +130,40 @@ interface session {
         /// deadline as end-of-stream.
         next-sample: func() -> option<sample>;
 
+        /// Milestone 17-bc — drain up to `max-count` buffered samples
+        /// in a single WIT call. Returns immediately with whatever is
+        /// currently ready; NEVER blocks/waits for more. Returns an
+        /// empty list when no samples are buffered (equivalent to the
+        /// `None` case of `next-sample`).
+        ///
+        /// Motivation: M16-a friction #3 — with the one-sample-per-
+        /// WIT-call design and the ~800ms wake-window bound, the
+        /// per-subscription throughput ceiling was ~10 samples/sec.
+        /// A single WIT crossing that drains up to N samples amortizes
+        /// the mutex-acquire and JSPI-boundary costs across N samples,
+        /// unlocking a ~10× throughput ceiling for the same wake budget.
+        ///
+        /// Behaviour:
+        ///   * `max-count == 0` → returns an empty list without polling
+        ///     the underlying channel (defensive; upstream Zenoh accepts
+        ///     zero-length drain but we short-circuit).
+        ///   * `max-count >= 1` → loops upstream `FifoChannelHandler::
+        ///     try_recv()` up to `max-count` times, appending each
+        ///     buffered sample to the returned list; stops early when
+        ///     the channel returns `Ok(None)` (no more currently
+        ///     buffered) or when the subscription has been closed.
+        ///   * On subscription close (session torn down, `close`
+        ///     called), returns whatever was drained before the close,
+        ///     including an empty list. Subsequent calls keep returning
+        ///     empty lists — same close-observation policy as
+        ///     `next-sample`.
+        ///
+        /// Recommended `max-count`: 64. Larger values increase peak
+        /// batch size but each additional slot costs one channel
+        /// try_recv plus one sample-to-WIT copy (roughly one alloc per
+        /// sample); the amortization curve flattens around 32-64.
+        next-sample-batch: func(max-count: u32) -> list<sample>;
+
         /// Explicit close of the subscription. Idempotent. Dropping the
         /// resource without calling `close` also closes; `close` is
         /// here for callers that want an explicit teardown signal.
@@ -266,6 +300,61 @@ interface session {
         close: func();
     }
 
+    /// Milestone 17-bc — publisher-side congestion observability.
+    ///
+    /// A snapshot of what THIS session's `put` calls have done since
+    /// session open. Populated at the WRAPPER layer — upstream Zenoh
+    /// 1.9.0 does not expose per-session queue-depth or drop counters
+    /// on `zenoh::Session`, so the fields below are what we can
+    /// actually observe from the session-component:
+    ///
+    ///   * `total-puts` — every `put(...)` call that reached the
+    ///     component increments this, whether it succeeded or errored
+    ///     at the ABI level.
+    ///   * `put-errors` — subset of `total-puts` where the returned
+    ///     `Result` was `Err` (upstream `Session::put` returned an
+    ///     error before or during enqueue: closed session, malformed
+    ///     key-expr, transport-manager failure). Note: this does NOT
+    ///     count messages dropped at the router because router-side
+    ///     congestion is silent from the publisher (M16-a friction #4).
+    ///   * `last-put-timestamp-ns` — wall-clock nanoseconds since the
+    ///     Unix epoch at the most recent successful `put`, or `None`
+    ///     if no successful `put` has happened yet. Callers use this
+    ///     to detect "puts have stopped flowing" without polling
+    ///     `total-puts` diffs across their own timer.
+    ///
+    /// What this record does NOT include (upstream limitation, would
+    /// require a Zenoh 1.10+ or a patch adding session-level stats):
+    ///
+    ///   * `router-dropped` — samples the router dropped due to
+    ///     congestion_control = drop. Neither upstream `Session::put`
+    ///     nor `TransportManager` surface a per-put drop signal to the
+    ///     application; router drops are visible only in `zenohd` logs
+    ///     (`RUST_LOG=zenoh_transport=debug`).
+    ///   * `transport-queue-depth` — the underlying batch-priority
+    ///     queue that `zenoh_transport::unicast::pipeline` maintains.
+    ///     There is no public accessor as of 1.9.0.
+    ///
+    /// See `docs/milestone-17bc-backpressure-batch.md` for the analysis
+    /// of what a real "put_with_ack" API would need, and why we
+    /// deliberately deferred that in favour of this poll-based
+    /// observability primitive.
+    record put-stats {
+        /// Total `put` calls that reached this session since open.
+        /// Monotonically increasing until close. Wraps at u64::MAX
+        /// (won't happen in any realistic run — at 1M puts/sec that's
+        /// still ~584 000 years).
+        total-puts: u64,
+        /// Subset of `total-puts` whose result was `Err`. A rising
+        /// `put-errors / total-puts` ratio suggests the session is
+        /// unhealthy (disconnected, closed, mis-configured key-expr);
+        /// it does NOT track router-side drops.
+        put-errors: u64,
+        /// Wall-clock nanoseconds since Unix epoch of the most recent
+        /// successful `put`. `None` if no successful `put` yet.
+        last-put-timestamp-ns: option<u64>,
+    }
+
     /// A live Zenoh session. State — including the tokio runtime, the
     /// per-session `ExternalLinkRegistry` (patch 0019), and every open
     /// `subscription` — lives inside the resource; dropping it closes
@@ -276,6 +365,19 @@ interface session {
         /// message enters the local send queue; does NOT wait for peer
         /// acknowledgement.
         put: func(key-expr: string, payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 17-bc — read the current put stats snapshot for
+        /// this session. Cheap: reads two atomic counters and one
+        /// atomic timestamp; no lock, no async work. Callers poll this
+        /// periodically (e.g. every 500ms) and diff between snapshots
+        /// to compute rate.
+        ///
+        /// Returns the same stats regardless of session state (open,
+        /// closed, reconnecting) — the counters keep their last-known
+        /// values after close. That way a diagnostic caller can inspect
+        /// the final counters after a `close` without having to snapshot
+        /// them beforehand.
+        put-stats: func() -> put-stats;
 
         /// Declare a subscription on `key-expr` (a possibly-wildcarded
         /// selector, e.g. `demo/**`). Returns a `subscription` resource
