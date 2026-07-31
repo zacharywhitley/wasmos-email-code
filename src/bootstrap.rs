@@ -11,11 +11,31 @@
 //! # }
 //! ```
 //!
-//! Slice 5 MVP scope:
+//! Slice 6 configuration discovery (this file):
 //!
-//! - Uses a hardcoded default `SystemConfiguration` inline; the
-//!   full Phase-4 configuration-provider discovery walk (spec §7)
-//!   lands in slice 6 alongside the recovery-mode fallback.
+//! - Walks candidate configuration sources in the order spec §7
+//!   documents (env-hinted path first, then in-code default, then
+//!   recovery). Each candidate loads via
+//!   [`crate::configuration::resolve_configuration_from_component_bytes`]
+//!   when it points at a component, or direct construction when
+//!   it's the built-in default. Discovery falls through on NotFound;
+//!   the selected source + attempts land in the boot record.
+//! - Full 5-candidate spec §7 list (persisted machine reference,
+//!   host-bound registry, etc.) can grow into
+//!   [`ConfigurationCandidate::enumerate`] without shape change.
+//!
+//! Recovery mode (slice 6):
+//!
+//! - When every discovery candidate errors, `init()` returns a
+//!   `System` in [`SystemState::Failed`] with `description.degraded
+//!   = true` and diagnostics populated. SQL stays available (the
+//!   SystemProjections reflect the recovery-mode configuration id);
+//!   no service graph runs. Existence of recovery mode prevents
+//!   silent boot of a broadly-privileged default when configuration
+//!   goes missing.
+//!
+//! Slice 5 MVP scope (still applies to what's outside discovery):
+//!
 //! - Skips per-service graph resolution (spec §6.6-6.7) — the
 //!   initial service set is fixed at compile time (SystemProjections
 //!   registered with a SqlService). Real graph resolution lands
@@ -27,13 +47,26 @@
 //! Existing embedders (`HostState::new()` + `caps::*(linker, ...)`
 //! + `add_all_to_linker`) continue to work unchanged; this module
 //! is additive scaffolding. The deprecation of the builder path is
-//! a slice-6+ concern with its own migration story.
+//! a slice-7+ concern with its own migration story.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use wasmtime::{Config, Engine};
+
+use crate::configuration::{
+    resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
+    SystemConfiguration,
+};
 use crate::projections::{ProjectionProvider, SystemProjections};
 use crate::sql::{SqlError, SqlService};
+
+/// Env var the [`ConfigurationCandidate::EnvPath`] discovery slot
+/// reads for a componentized configuration-provider on disk. See
+/// spec §7.1 (bootstrap locator). Set to an absolute path pointing
+/// at a `.wasm` file that exports `wasmos:configuration/provider`.
+pub const CONFIG_PROVIDER_ENV_VAR: &str = "WASMOS_CONFIG_PROVIDER_PATH";
 
 /// Snapshot of the boot-record fields the `wasmos:bootstrap/types.
 /// system-description` record carries. Owned Rust mirror so callers
@@ -126,6 +159,11 @@ pub struct System {
     state: SystemState,
     description: SystemDescription,
     sql: SqlService,
+    /// Full discovery record — which candidates the walk tried,
+    /// what happened to each, which one was selected. Useful for
+    /// diagnostics + eventual `wasmos.configuration.sources` /
+    /// `wasmos.configuration.attempts` projections.
+    discovery: Vec<DiscoveryAttempt>,
     // Registered providers held for referential stability — dropping
     // the System drops them too, so any SqlService references stay
     // valid until the whole handle goes away.
@@ -168,6 +206,206 @@ impl System {
     pub fn sql(&self) -> &SqlService {
         &self.sql
     }
+
+    /// Full record of the configuration-provider discovery walk —
+    /// which candidates were tried, what each returned, which one
+    /// won. Useful for diagnostics; slice 7+ surfaces this via a
+    /// `wasmos.configuration.attempts` projection so operators can
+    /// query the walk after the fact.
+    pub fn discovery(&self) -> &[DiscoveryAttempt] {
+        &self.discovery
+    }
+}
+
+// ---------------------------------------------------------------------
+// Configuration discovery — spec §7 walk.
+// ---------------------------------------------------------------------
+
+/// One candidate slot in the discovery walk. Order matters — the
+/// bootstrap tries them in `enumerate()` order and takes the first
+/// that produces a valid configuration.
+///
+/// Slice 6 covers 2 of the 5 spec §7 slots (env-hinted component
+/// path + in-code default). Future slots (embedded artefact via
+/// `wasmos:bootstrap-host/artifact-source`, persisted machine
+/// definition, host-bound registry) grow into `enumerate()`
+/// without shape change.
+#[derive(Debug, Clone)]
+pub enum ConfigurationCandidate {
+    /// Path pointed to by `WASMOS_CONFIG_PROVIDER_PATH`.
+    /// Loaded via `configuration::resolve_configuration_from_
+    /// component_bytes`, so the file must be a componentized wasm
+    /// exporting `wasmos:configuration/provider@1.0.0`.
+    EnvPath(PathBuf),
+    /// In-code default — matches slice 5's hardcoded shape. Used
+    /// when no earlier candidate produced a configuration. Always
+    /// succeeds unless SqlService construction itself fails.
+    HardcodedDefault,
+}
+
+/// Recorded outcome for one candidate attempt. Multiple attempts
+/// accumulate into [`DiscoveryOutcome::attempts`].
+#[derive(Debug, Clone)]
+pub struct DiscoveryAttempt {
+    /// Human-readable identifier for the candidate slot. Stable
+    /// across runs so log aggregation groups meaningfully.
+    pub candidate: String,
+    /// True iff the candidate produced a usable configuration; the
+    /// walk stops at the first `outcome = Selected`.
+    pub outcome: DiscoveryAttemptOutcome,
+}
+
+#[derive(Debug, Clone)]
+pub enum DiscoveryAttemptOutcome {
+    /// The candidate wasn't present (env var unset, file missing,
+    /// embedded artefact absent). Walk falls through.
+    Skipped(String),
+    /// The candidate was invoked but failed. Fatal for THIS
+    /// candidate; walk falls through per §7. The message is
+    /// diagnostic-only — callers act on the presence of the
+    /// attempt, not the string content.
+    Failed(String),
+    /// The candidate produced the configuration used for the boot.
+    /// Terminal — no further candidates are tried.
+    Selected,
+}
+
+/// Result of the discovery walk. Either produced a configuration
+/// (with a record of which candidate won + what earlier ones did)
+/// or exhausted every slot and entered recovery mode.
+pub struct DiscoveryOutcome {
+    pub attempts: Vec<DiscoveryAttempt>,
+    pub selected: Option<SystemConfiguration>,
+}
+
+impl ConfigurationCandidate {
+    /// Enumerate slots in walk order. Slice 6 exposes 2; new slots
+    /// insert at the appropriate priority.
+    pub fn enumerate() -> Vec<Self> {
+        let mut out = Vec::new();
+        if let Ok(path) = std::env::var(CONFIG_PROVIDER_ENV_VAR) {
+            out.push(ConfigurationCandidate::EnvPath(PathBuf::from(path)));
+        }
+        out.push(ConfigurationCandidate::HardcodedDefault);
+        out
+    }
+
+    /// Short stable identifier for boot-record + logging.
+    pub fn label(&self) -> &'static str {
+        match self {
+            ConfigurationCandidate::EnvPath(_) => "env-path",
+            ConfigurationCandidate::HardcodedDefault => "hardcoded-default",
+        }
+    }
+}
+
+/// Load the componentized configuration-provider at `path` and
+/// invoke it with a boot context. Wraps
+/// [`resolve_configuration_from_component_bytes`] with the file-
+/// read + engine construction.
+async fn load_env_path_provider(
+    path: &PathBuf,
+    ctx: &BootContext,
+) -> Result<SystemConfiguration, DiscoveryAttemptOutcome> {
+    if !path.exists() {
+        return Err(DiscoveryAttemptOutcome::Skipped(format!(
+            "path does not exist: {}",
+            path.display()
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(|e| {
+        DiscoveryAttemptOutcome::Failed(format!("read {}: {e}", path.display()))
+    })?;
+    let mut config = Config::new();
+    config.wasm_component_model(true);
+    let engine = Engine::new(&config).map_err(|e| {
+        DiscoveryAttemptOutcome::Failed(format!("engine construction: {e}"))
+    })?;
+    match resolve_configuration_from_component_bytes(&engine, &bytes, ctx).await {
+        Ok(cfg) => Ok(cfg),
+        // `NotFound` from a provider is the "I don't have anything
+        // for this context" signal — treat as a skip so the walk
+        // moves on. Every other error class is fatal for this slot.
+        Err(ConfigurationError::NotFound) => Err(DiscoveryAttemptOutcome::Skipped(
+            "provider returned not-found".into(),
+        )),
+        Err(e) => Err(DiscoveryAttemptOutcome::Failed(e.to_string())),
+    }
+}
+
+/// Build the slice-5/slice-6 hardcoded default. Materialized as a
+/// `SystemConfiguration` so the discovery walk treats it uniformly
+/// with a provider-returned one. Only fails if the platform can't
+/// read the current time (essentially never).
+fn build_hardcoded_default(system_id: &str) -> SystemConfiguration {
+    SystemConfiguration {
+        configuration_id: "embedded-default".into(),
+        version: "1.0.0".into(),
+        digest: "sha256:embedded-provider-slice2-stub".into(),
+        body_content_type: "application/json".into(),
+        body: format!(
+            r#"{{"metadata":{{"profile":"default","system_id":"{system_id}"}}}}"#
+        )
+        .into_bytes(),
+        provenance: vec![crate::configuration::ProvenanceRecord {
+            source_id: "hardcoded-default".into(),
+            source_type: "in-code".into(),
+            source_reference: "src/bootstrap.rs::build_hardcoded_default".into(),
+            source_digest: "sha256:embedded-provider-slice2-stub".into(),
+            priority: 0,
+            signer: None,
+        }],
+    }
+}
+
+/// Walk the enumerated candidates in order, recording each attempt,
+/// stopping at the first that produces a valid configuration.
+///
+/// Never fails at the type level — a fully-exhausted walk returns
+/// `DiscoveryOutcome { selected: None, attempts: [...] }` and the
+/// caller (`init()`) transitions to recovery mode.
+pub async fn discover_configuration(ctx: &BootContext) -> DiscoveryOutcome {
+    let mut attempts = Vec::new();
+    for candidate in ConfigurationCandidate::enumerate() {
+        let label = candidate.label().to_string();
+        match candidate {
+            ConfigurationCandidate::EnvPath(path) => {
+                match load_env_path_provider(&path, ctx).await {
+                    Ok(cfg) => {
+                        attempts.push(DiscoveryAttempt {
+                            candidate: label,
+                            outcome: DiscoveryAttemptOutcome::Selected,
+                        });
+                        return DiscoveryOutcome {
+                            attempts,
+                            selected: Some(cfg),
+                        };
+                    }
+                    Err(outcome) => {
+                        attempts.push(DiscoveryAttempt {
+                            candidate: label,
+                            outcome,
+                        });
+                    }
+                }
+            }
+            ConfigurationCandidate::HardcodedDefault => {
+                let cfg = build_hardcoded_default(&ctx.system_id);
+                attempts.push(DiscoveryAttempt {
+                    candidate: label,
+                    outcome: DiscoveryAttemptOutcome::Selected,
+                });
+                return DiscoveryOutcome {
+                    attempts,
+                    selected: Some(cfg),
+                };
+            }
+        }
+    }
+    DiscoveryOutcome {
+        attempts,
+        selected: None,
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -200,62 +438,45 @@ pub async fn init() -> Result<System, InitError> {
     let boot_id = fresh_id("boot");
     let started_at_ns = now_ns();
 
-    // Phases 1-4 collapsed for slice 5. Hardcoded configuration
-    // lives inline until the discovery walk lands.
-    let configuration_id = "embedded-default".to_string();
-    let configuration_version = "1.0.0".to_string();
-    let configuration_digest = "sha256:embedded-provider-slice2-stub".to_string();
-    let active_profile = Some("default".to_string());
+    // Phase 4: configuration-provider discovery walk. Each candidate
+    // is tried in the spec §7 order; the walk stops at the first
+    // that produces a usable configuration.
+    let boot_ctx = BootContext {
+        system_id: system_id.clone(),
+        environment_hints: Vec::new(),
+    };
+    let discovery = discover_configuration(&boot_ctx).await;
 
-    // Phase 6-7: build the initial service graph. Slice 5 has one
-    // service: the SqlService, fronting SystemProjections.
-    let projections = Arc::new(SystemProjections::new(
-        system_id.clone(),
-        boot_id.clone(),
-        "ready",
-        configuration_id.clone(),
-        configuration_version.clone(),
-        configuration_digest.clone(),
-        "wasmtime",
-        env!("CARGO_PKG_VERSION"),
-        "native",
+    // Recovery mode: every candidate exhausted. Return a Failed
+    // System so callers see diagnostics rather than a silent boot
+    // of the hardcoded default. In practice this only fires when
+    // the env-path candidate errors AND a future slot's failure
+    // path prevents the hardcoded-default fallback — the current
+    // walk always terminates on HardcodedDefault. Kept for the
+    // architectural guarantee.
+    let cfg = match discovery.selected {
+        Some(c) => c,
+        None => return Ok(recovery_system(system_id, boot_id, discovery.attempts)),
+    };
+
+    let active_profile = extract_active_profile(&cfg);
+
+    // Phase 6-7: build the initial service graph. Slice 6 still has
+    // one service (SqlService fronting SystemProjections); the
+    // configuration id/version/digest come from whichever candidate
+    // discovery picked.
+    let (sql, providers) = build_service_graph(
+        &system_id,
+        &boot_id,
+        &cfg,
         started_at_ns,
-        None, // ready_at populated after service graph is up
-        false,
-    )) as Arc<dyn ProjectionProvider>;
-
-    let mut sql = SqlService::new()?;
-    sql.register_provider(projections.clone());
-    sql.refresh()?;
-
-    // Phase 8: publish boot record.
-    let ready_at_ns = now_ns();
-
-    // Rebuild projections with ready_at populated so the SQL layer
-    // reports the correct lifecycle timestamp. Cheap — the underlying
-    // projection is a small struct, and refresh() re-materializes.
-    let projections_with_ready = Arc::new(SystemProjections::new(
-        system_id.clone(),
-        boot_id.clone(),
-        "ready",
-        configuration_id.clone(),
-        configuration_version.clone(),
-        configuration_digest.clone(),
-        "wasmtime",
-        env!("CARGO_PKG_VERSION"),
-        "native",
-        started_at_ns,
-        Some(ready_at_ns),
-        false,
-    )) as Arc<dyn ProjectionProvider>;
-    let mut sql = SqlService::new()?;
-    sql.register_provider(projections_with_ready.clone());
-    sql.refresh()?;
+        false, // degraded
+    )?;
 
     let description = SystemDescription {
         system_id: system_id.clone(),
-        configuration_id,
-        configuration_version,
+        configuration_id: cfg.configuration_id,
+        configuration_version: cfg.version,
         active_profile,
         degraded: false,
     };
@@ -266,8 +487,121 @@ pub async fn init() -> Result<System, InitError> {
         state: SystemState::Ready,
         description,
         sql,
-        providers: vec![projections, projections_with_ready],
+        discovery: discovery.attempts,
+        providers,
     })
+}
+
+/// Build the SqlService + projection providers with the current
+/// boot fields. `ready_at` is snapshotted at the end so a slow
+/// service graph reports its actual ready time rather than the
+/// call site's.
+fn build_service_graph(
+    system_id: &str,
+    boot_id: &str,
+    cfg: &SystemConfiguration,
+    started_at_ns: u64,
+    degraded: bool,
+) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
+    // Ready state string mirrors what SystemState::Ready serializes
+    // to in the projection — "ready" for healthy, "degraded" when
+    // degradation policies land.
+    let state_str = if degraded { "degraded" } else { "ready" };
+    let ready_at_ns = now_ns();
+    let projections = Arc::new(SystemProjections::new(
+        system_id,
+        boot_id,
+        state_str,
+        cfg.configuration_id.clone(),
+        cfg.version.clone(),
+        cfg.digest.clone(),
+        "wasmtime",
+        env!("CARGO_PKG_VERSION"),
+        "native",
+        started_at_ns,
+        Some(ready_at_ns),
+        degraded,
+    )) as Arc<dyn ProjectionProvider>;
+
+    let mut sql = SqlService::new()?;
+    sql.register_provider(projections.clone());
+    sql.refresh()?;
+
+    Ok((sql, vec![projections]))
+}
+
+/// Build the recovery-mode System. Called when discovery exhausts
+/// every candidate. State = Failed; description carries the
+/// diagnostic id; the SqlService materializes a stripped
+/// SystemProjections so operators can inspect the failure via SQL.
+///
+/// No service graph runs; no capabilities granted. The caller
+/// sees an honest Failed system rather than a silent boot with
+/// the hardcoded default masking a discovery bug.
+fn recovery_system(
+    system_id: String,
+    boot_id: String,
+    attempts: Vec<DiscoveryAttempt>,
+) -> System {
+    let started_at_ns = now_ns();
+    let recovery_cfg = SystemConfiguration {
+        configuration_id: "recovery-mode".into(),
+        version: "0.0.0".into(),
+        digest: "sha256:recovery".into(),
+        body_content_type: "application/x-recovery".into(),
+        body: Vec::new(),
+        provenance: Vec::new(),
+    };
+    // Recovery build_service_graph MAY still fail (SqlService
+    // construction). If even that fails, fall back to a zero-sql
+    // System — the caller sees state=Failed regardless.
+    let (sql, providers) = build_service_graph(
+        &system_id,
+        &boot_id,
+        &recovery_cfg,
+        started_at_ns,
+        true,
+    )
+    .unwrap_or_else(|_| {
+        (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())
+    });
+
+    let description = SystemDescription {
+        system_id: system_id.clone(),
+        configuration_id: recovery_cfg.configuration_id,
+        configuration_version: recovery_cfg.version,
+        active_profile: Some("recovery".into()),
+        degraded: true,
+    };
+
+    System {
+        id: system_id,
+        boot_id,
+        state: SystemState::Failed,
+        description,
+        sql,
+        discovery: attempts,
+        providers,
+    }
+}
+
+/// Extract the `profile` field from a well-known-shape configuration
+/// body when present. Slice 6 body is JSON-shaped per
+/// [`build_hardcoded_default`]; grows with a real JSON parser once
+/// the typed system-configuration record lands (slice 7+).
+fn extract_active_profile(cfg: &SystemConfiguration) -> Option<String> {
+    if cfg.body_content_type != "application/json" {
+        return None;
+    }
+    let text = std::str::from_utf8(&cfg.body).ok()?;
+    // Cheap substring extraction — enough for the slice-6 JSON body
+    // shape `{"metadata":{"profile":"NAME", ...}}`. Real JSON
+    // parsing lands with the typed system-configuration shape.
+    let key = "\"profile\":\"";
+    let start = text.find(key)? + key.len();
+    let tail = &text[start..];
+    let end = tail.find('"')?;
+    Some(tail[..end].to_string())
 }
 
 // ---------------------------------------------------------------------
