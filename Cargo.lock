@@ -1433,6 +1433,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "guest-config-provider-embedded"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen-rt",
+]
+
+[[package]]
 name = "guest-continuity-counter"
 version = "0.1.0"
 dependencies = [

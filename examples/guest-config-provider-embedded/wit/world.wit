@@ -1,0 +1,17 @@
+// Guest world for the embedded configuration provider example.
+//
+// Exports the wasmos:configuration/provider interface with a
+// hardcoded body — the smallest possible provider component the
+// host resolver can exercise end-to-end. See
+// examples/guest-config-provider-embedded/src/lib.rs for the body.
+//
+// A real production provider would import HTTP / filesystem /
+// signature-verification capabilities; this one is deliberately
+// self-contained so it proves the resolver's happy path without
+// any additional wiring.
+
+package guest:config-provider-embedded;
+
+world embedded-provider {
+    export wasmos:configuration/provider@1.0.0;
+}

@@ -63,6 +63,12 @@ pub mod continuity;
 /// [`caps::wasip2_host`] and [`caps::wasmos_runtime_timers`].
 pub mod wasip2_host;
 
+/// Host-side resolver for `wasmos:configuration/provider@1.0.0`
+/// components. Slice 2 scaffolding for the zero-argument bootstrap
+/// arc — additive; existing embedders continue to construct
+/// [`HostState`] directly.
+pub mod configuration;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
