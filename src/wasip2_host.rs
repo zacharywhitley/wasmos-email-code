@@ -134,6 +134,19 @@ pub const FD_TABLE_BASE: u32 = 1024;
 pub enum FdEntry {
     /// Regular file opened via `fs-open`.
     File(std::fs::File),
+    /// Directory opened via `fs-open` on a directory path. Carries
+    /// the resolved host path so subsequent `-at`-shaped ops can
+    /// resolve their `path` argument against it (e.g. `fs-open(dir=
+    /// this_id, path="child.txt", ...)`). The dispatch shape mirrors
+    /// preopen ids — the `dir` argument of a `-at` op accepts either
+    /// a preopen id or a Dir fd id, both resolve through
+    /// `Wasip2FsCtx::preopen_root`.
+    ///
+    /// No OS-level directory handle is held; the guest doesn't get
+    /// readdir semantics through this fd. If readdir is needed, add
+    /// a `File-like` handle carrying a `std::fs::ReadDir` iterator
+    /// under a distinct variant.
+    Dir(PathBuf),
     /// TCP socket in one of: fresh (post-create, pre-bind), bound,
     /// listening, or connected. Distinguished by the
     /// [`TcpSocketEntry::role`] field so the dispatch stays flat.
@@ -192,16 +205,29 @@ impl Wasip2FsCtx {
         id
     }
 
-    /// Resolve `dir` to a preopened-root path. Returns
-    /// `HostError::InvalidArgument` if `dir` is not a preopen id — the
-    /// MVP intentionally does not treat a previously-opened `File` fd
-    /// as a directory for `-at`-shaped ops (that requires `openat` and
-    /// a `Dir` FdEntry variant, tracked as a follow-up).
+    /// Resolve `dir` to a directory path — either a preopen id (id
+    /// in `[0, preopens.len())`) or an allocated fd for a
+    /// previously-opened directory ([`FdEntry::Dir`] in
+    /// `self.fds`). Returns `HostError::InvalidArgument` on any
+    /// other fd (a `File` handle is not a directory; a socket
+    /// obviously isn't).
+    ///
+    /// Load-bearing for the guest's ability to navigate down a
+    /// directory tree with `-at`-shaped ops:
+    /// `fs-open(preopen_id, "subdir", 0) -> Dir fd`, then
+    /// `fs-open(that_fd, "child.txt", ...) -> File fd`. Path
+    /// sandboxing on the child call still runs through
+    /// [`resolve_under`] — `..` / absolute / Windows-prefix
+    /// components are rejected relative to the subdir root, which
+    /// is strictly-contained inside the original preopen root.
     fn preopen_root(&self, dir: u32) -> Result<&Path, HostError> {
-        self.preopens
-            .get(dir as usize)
-            .map(|(_, p)| p.as_path())
-            .ok_or(HostError::InvalidArgument)
+        if let Some((_, p)) = self.preopens.get(dir as usize) {
+            return Ok(p.as_path());
+        }
+        match self.fds.get(&dir) {
+            Some(FdEntry::Dir(p)) => Ok(p.as_path()),
+            _ => Err(HostError::InvalidArgument),
+        }
     }
 }
 
@@ -412,6 +438,22 @@ impl prim::Host for HostState {
     ) -> Result<u32, HostError> {
         let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
         let full = resolve_under(&root, &path)?;
+        // Stat first so we can dispatch to a Dir entry when the
+        // target is a directory. Missing target is fine when
+        // `create` is set — fall through to OpenOptions and let it
+        // create the file.
+        let target_meta = std::fs::metadata(&full).ok();
+        if let Some(m) = &target_meta {
+            if m.is_dir() {
+                // Opening a directory returns a Dir fd — usable as
+                // the `dir` argument of any -at op. Ignore open_flags
+                // for the directory case (no read/write semantics on
+                // a directory handle in our WIT).
+                let id = self.wasip2_fs.allocate_fd();
+                self.wasip2_fs.fds.insert(id, FdEntry::Dir(full));
+                return Ok(id);
+            }
+        }
         let read = open_flags & 0b0001 != 0;
         let write = open_flags & 0b0010 != 0;
         let create = open_flags & 0b0100 != 0;
@@ -486,11 +528,14 @@ impl prim::Host for HostState {
             .fds
             .get(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry else {
-            return Err(HostError::InvalidArgument);
-        };
-        let meta = file.metadata().map_err(|e| map_io_kind(&e))?;
-        Ok(metadata_to_stat(&meta))
+        match entry {
+            FdEntry::File(file) => {
+                let meta = file.metadata().map_err(|e| map_io_kind(&e))?;
+                Ok(metadata_to_stat(&meta))
+            }
+            FdEntry::Dir(path) => stat_path(&path.clone()),
+            _ => Err(HostError::InvalidArgument),
+        }
     }
 
     fn fs_preopen_count(&mut self) -> u32 {
@@ -1402,7 +1447,7 @@ fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::fd::RawFd> {
     match entry {
         FdEntry::TcpSocket(e) => Some(e.socket.as_raw_fd()),
         FdEntry::UdpSocket(e) => Some(e.socket.as_raw_fd()),
-        FdEntry::File(_) => None,
+        FdEntry::File(_) | FdEntry::Dir(_) => None,
     }
 }
 
@@ -1412,7 +1457,7 @@ fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::windows::io::RawSocket> {
     match entry {
         FdEntry::TcpSocket(e) => Some(e.socket.as_raw_socket()),
         FdEntry::UdpSocket(e) => Some(e.socket.as_raw_socket()),
-        FdEntry::File(_) => None,
+        FdEntry::File(_) | FdEntry::Dir(_) => None,
     }
 }
 
@@ -1420,7 +1465,7 @@ fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::windows::io::RawSocket> {
 fn raw_socket_fd(entry: &FdEntry) -> Option<i64> {
     match entry {
         FdEntry::TcpSocket(_) | FdEntry::UdpSocket(_) => Some(0),
-        FdEntry::File(_) => None,
+        FdEntry::File(_) | FdEntry::Dir(_) => None,
     }
 }
 

@@ -409,6 +409,96 @@ fn set_times_and_set_times_at_round_trip() {
 }
 
 #[test]
+fn opening_a_subdir_returns_a_fd_usable_as_at_dir() {
+    // fs-open on a directory path returns a Dir fd. That fd can
+    // then be passed as the `dir` argument of a -at op to resolve
+    // its `path` relative to the subdir. Round-trips write via
+    // the subdir fd + read via the preopen id.
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    // Set up: create /sub/ under the preopen so there's something
+    // to open.
+    host.fs_mkdir_at(0, "sub".into()).expect("mkdir sub");
+
+    // Open the subdir via fs-open. Guest passes 0 for open_flags
+    // (no r/w meaningful on a directory).
+    let sub_fd = host
+        .fs_open(0, "sub".into(), 0)
+        .expect("open subdir returns a fd");
+    assert!(
+        sub_fd >= 1024,
+        "expected allocated fd >= FD_TABLE_BASE(1024), got {sub_fd}"
+    );
+
+    // Now open a file UNDER the subdir via the subdir fd. This
+    // exercises the FdEntry::Dir → preopen_root path.
+    let file_fd = host
+        .fs_open(sub_fd, "child.txt".into(), 0b1110) // write+create+truncate
+        .expect("open sub/child.txt via subdir fd");
+    host.fs_write(file_fd, b"payload".to_vec()).expect("write");
+    host.fs_close(file_fd).expect("close file");
+
+    // Read it back through the preopen root to confirm the write
+    // landed at /sub/child.txt on disk.
+    let via_preopen = host
+        .fs_open(0, "sub/child.txt".into(), 0b0001) // read
+        .expect("open sub/child.txt via preopen");
+    let got = host.fs_read(via_preopen, 32).expect("read");
+    assert_eq!(&got, b"payload");
+    host.fs_close(via_preopen).expect("close via preopen");
+
+    // Also exercise a -at op against the subdir fd — unlink the
+    // child via the subdir handle.
+    host.fs_unlink_at(sub_fd, "child.txt".into())
+        .expect("unlink child.txt via subdir fd");
+    assert!(!tmp.path().join("sub/child.txt").exists());
+
+    host.fs_close(sub_fd).expect("close subdir fd");
+}
+
+#[test]
+fn stat_on_dir_fd_reports_directory_kind() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+    host.fs_mkdir_at(0, "d".into()).expect("mkdir");
+    let d_fd = host.fs_open(0, "d".into(), 0).expect("open subdir");
+    let s = host.fs_stat(d_fd).expect("stat subdir fd");
+    assert!(matches!(s.kind, FsKind::Directory));
+    host.fs_close(d_fd).expect("close");
+}
+
+#[test]
+fn dir_fd_rejects_file_ops() {
+    // A Dir fd is a valid `dir` argument for -at ops but must NOT
+    // pass as a File fd for read/write/pread/pwrite/sync/truncate/
+    // set-times. Boundary invalid-argument rather than an OS-level
+    // "is a directory" surface.
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+    host.fs_mkdir_at(0, "d".into()).expect("mkdir");
+    let d_fd = host.fs_open(0, "d".into(), 0).expect("open subdir");
+
+    // Different return types so the checks stay per-call rather than
+    // trying to jam them in one iterable.
+    let e = host
+        .fs_read(d_fd, 1)
+        .expect_err("read on Dir fd must fail");
+    assert!(
+        matches!(e, HostError::InvalidArgument),
+        "read on Dir fd expected invalid-argument, got {e:?}"
+    );
+    let e = host
+        .fs_write(d_fd, vec![0])
+        .expect_err("write on Dir fd must fail");
+    assert!(
+        matches!(e, HostError::InvalidArgument),
+        "write on Dir fd expected invalid-argument, got {e:?}"
+    );
+    host.fs_close(d_fd).expect("close");
+}
+
+#[test]
 fn close_of_preopen_id_is_a_noop() {
     let tmp = fresh_tmp();
     let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
