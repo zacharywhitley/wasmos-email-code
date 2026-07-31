@@ -60,8 +60,8 @@ use wasmcm_canonical::{
 };
 use wasmcm_host_api::{FuncHandle, HostEngine, MemoryHandle, Value};
 use wasmcm_ir::{
-    Component, DefValType, PrimValType, RecordField, ResourceId, TypeDef, TypeIdx, ValType,
-    VariantCase,
+    Component, DefValType, PrimValType, RecordField, ResourceId, ResourceType, TypeDef, TypeIdx,
+    ValType, VariantCase,
 };
 use wasmcm_resources::{InstanceOwner, ResourceTable};
 
@@ -71,6 +71,24 @@ use crate::RuntimeError;
 /// marshalling call. Holds mutable access to the per-resource-type
 /// tables plus the `typeidx -> ResourceId` map that resolves
 /// `own<T>` / `borrow<T>` targets in constant time.
+///
+/// # Wall 12 (interface-local resource identity)
+///
+/// [`Self::local_to_outer_res`] carries the per-local-slot outer
+/// [`TypeIdx`] preimage populated by [`crate::resolve_interface_func_slot`]
+/// when the wall-7 lift-to-lower adapter synthesises its trampoline.
+/// The interface's `type (sub resource)` exports land as `None`
+/// bodies in `local_types`; their outer counterpart is an
+/// `Alias::InstanceExport { sort: Type, instance, name }` slot in
+/// the enclosing component's `types_by_idx`, and only that outer
+/// slot is keyed in [`Self::type_idx_to_id`]. Without the preimage
+/// mapping the adapter walker would see a `DefValType::Own(TypeIdx(k))`
+/// whose `k` is a local index colliding with an unrelated outer slot,
+/// surfacing as `UnknownResourceType` at call time.
+///
+/// Non-wall-7 call sites pass `None` — no local-space Refs reach
+/// [`resolve_resource_id_local`], the outer's `type_idx_to_id` is
+/// authoritative.
 ///
 /// At M6 the wire's `i32` for `own<T>` / `borrow<T>` is translated
 /// to and from the underlying `rep_value` inside the runtime: the
@@ -85,6 +103,11 @@ pub(crate) struct ResourceCtx<'a> {
     pub(crate) tables: &'a mut BTreeMap<ResourceId, ResourceTable>,
     pub(crate) type_idx_to_id: &'a BTreeMap<u32, ResourceId>,
     pub(crate) owner: InstanceOwner,
+    /// Wall 12: interface-local slot → outer [`TypeIdx`] preimage. See
+    /// the type-level doc for the wac-composed shim shape that
+    /// motivates it. `None` (the historical shape) short-circuits
+    /// [`resolve_resource_id_local`] to the outer-only lookup path.
+    pub(crate) local_to_outer_res: Option<&'a [Option<TypeIdx>]>,
 }
 
 impl ResourceCtx<'_> {
@@ -115,6 +138,44 @@ impl ResourceCtx<'_> {
             .tables
             .get(&id)
             .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
+        Ok(table.rep(handle)?)
+    }
+
+    /// Wall 12 (interface-local resource resolution): mint an owning
+    /// handle addressing the resource table by [`ResourceId`] directly
+    /// instead of by outer [`TypeIdx`]. Used by the `_dyn` walker
+    /// chain when a `DefValType::Own(target)` was materialised
+    /// through the interface's local type-space override — the
+    /// `target` there is a *local* [`TypeIdx`], not a numeric index
+    /// into the outer's `type_idx_to_id`, so the id must be resolved
+    /// via [`resolve_resource_id_local`] first.
+    pub(crate) fn new_own_by_id(
+        &mut self,
+        id: ResourceId,
+        rep_value: u64,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let table = self
+            .tables
+            .get_mut(&id)
+            .ok_or(RuntimeError::Unsupported(alloc::format!(
+                "resource id {id:?} has no live table in this instance"
+            )))?;
+        let _ = self.owner;
+        Ok(table.new_own(rep_value)?)
+    }
+
+    /// Wall 12 mirror of [`Self::new_own_by_id`] for the lower path.
+    pub(crate) fn rep_of_by_id(
+        &self,
+        id: ResourceId,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let table = self
+            .tables
+            .get(&id)
+            .ok_or(RuntimeError::Unsupported(alloc::format!(
+                "resource id {id:?} has no live table in this instance"
+            )))?;
         Ok(table.rep(handle)?)
     }
 
@@ -505,6 +566,340 @@ fn variant_case_flats(
         });
     }
     Ok(out)
+}
+
+// -----------------------------------------------------------------------------
+// Wall 12: interface-local layout helpers.
+//
+// Mirror the outer-only layout helpers above but thread the interface-
+// local `Option<&[Option<TypeDef>]>` override so aggregate leaves that
+// reference the interface's local type space resolve to the correct
+// [`DefValType`]. The `_dyn` walker chain (`store_value_at_dyn`,
+// `load_value_at_dyn`, and their variant / list helpers) uses these
+// variants exclusively; the wall-7 `synthesize_lift_to_lower_adapter`
+// captures the interface's `local_types` at synth time and threads it
+// through every recursive size / align / flatten call so a variant /
+// enum / record / tuple payload Ref lands on the interface body
+// rather than an unrelated outer slot at the same numeric index.
+//
+// The non-local helpers stay intact for outer-scoped call sites
+// (`marshal_size` / `marshal_align` in `lib.rs` and the non-`_dyn`
+// walker paths); passing `local_types = None` gives identical
+// behaviour to the outer-only helpers.
+// -----------------------------------------------------------------------------
+
+/// Local-aware analog of [`size_of_vt`]. See the module-level Wall 12
+/// note for why the `_dyn` chain must use this variant.
+pub(crate) fn size_of_vt_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+) -> Result<u32, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(size_of(p)),
+        ValType::Ref(idx) => {
+            // Resource-typed refs (Defined or SubResource, possibly via
+            // Alias/Import) are handle-shaped u32s — but the local
+            // override wins whenever it materialises a body, matching
+            // the [`flatten_vt_local`] contract (Wall 10c). The
+            // multi-shim WAC composition otherwise mints outer
+            // resources at low indices that overlap the shim
+            // interface's inline slots.
+            let local_hit = local_types
+                .and_then(|lts| lts.get(idx.0 as usize))
+                .and_then(Option::as_ref);
+            if local_hit.is_none()
+                && crate::resolve_resource_slot(component, *idx).is_some()
+            {
+                return Ok(4);
+            }
+            let td = resolve_local_or_outer(component, local_types, *idx)?;
+            match td.as_ref() {
+                TypeDef::Defined(dvt) => size_of_def_local(component, local_types, dvt),
+                TypeDef::Resource(_) => Ok(4),
+                other => Err(RuntimeError::Unsupported(alloc::format!(
+                    "type index {} does not resolve to a defined value type (got {:?})",
+                    idx.0,
+                    core::mem::discriminant(other)
+                ))),
+            }
+        }
+    }
+}
+
+/// Local-aware analog of [`align_of_vt`].
+pub(crate) fn align_of_vt_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+) -> Result<u32, RuntimeError> {
+    match vt {
+        ValType::Prim(p) => Ok(alignment(p)),
+        ValType::Ref(idx) => {
+            let local_hit = local_types
+                .and_then(|lts| lts.get(idx.0 as usize))
+                .and_then(Option::as_ref);
+            if local_hit.is_none()
+                && crate::resolve_resource_slot(component, *idx).is_some()
+            {
+                return Ok(4);
+            }
+            let td = resolve_local_or_outer(component, local_types, *idx)?;
+            match td.as_ref() {
+                TypeDef::Defined(dvt) => align_of_def_local(component, local_types, dvt),
+                TypeDef::Resource(_) => Ok(4),
+                other => Err(RuntimeError::Unsupported(alloc::format!(
+                    "type index {} does not resolve to a defined value type (got {:?})",
+                    idx.0,
+                    core::mem::discriminant(other)
+                ))),
+            }
+        }
+    }
+}
+
+fn field_layout_vt_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    vt: &ValType,
+) -> Result<FieldLayout, RuntimeError> {
+    Ok(FieldLayout {
+        align: align_of_vt_local(component, local_types, vt)?,
+        size: size_of_vt_local(component, local_types, vt)?,
+    })
+}
+
+fn size_of_def_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    dvt: &DefValType,
+) -> Result<u32, RuntimeError> {
+    match dvt {
+        DefValType::Prim(p) => Ok(size_of(p)),
+        DefValType::Record(fields) => {
+            let layouts = record_field_layouts_local(component, local_types, fields)?;
+            Ok(size_of_record(&layouts))
+        }
+        DefValType::Tuple(elements) => {
+            let layouts = tuple_element_layouts_local(component, local_types, elements)?;
+            Ok(size_of_tuple(&layouts))
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Flags(labels) => Ok(size_of_flags(labels.len() as u32)),
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Enum(cases) => Ok(size_of_enum(cases.len() as u32)),
+        DefValType::List(_) => Ok(size_of_list(0, 0)),
+        DefValType::Variant(cases) => {
+            let payloads = variant_payload_layouts_local(component, local_types, cases)?;
+            Ok(size_of_variant(&payloads))
+        }
+        DefValType::Option(inner) => {
+            let some = field_layout_vt_local(component, local_types, inner)?;
+            let payloads = [None, Some(some)];
+            Ok(size_of_variant(&payloads))
+        }
+        DefValType::Result { ok, err } => {
+            let payloads = result_case_layouts_local(
+                component,
+                local_types,
+                ok.as_deref(),
+                err.as_deref(),
+            )?;
+            Ok(size_of_variant(&payloads))
+        }
+        DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
+        other => Err(RuntimeError::Unsupported(format!(
+            "size_of_def_local: unsupported shape {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+fn align_of_def_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    dvt: &DefValType,
+) -> Result<u32, RuntimeError> {
+    match dvt {
+        DefValType::Prim(p) => Ok(alignment(p)),
+        DefValType::Record(fields) => {
+            let layouts = record_field_layouts_local(component, local_types, fields)?;
+            Ok(alignment_of_record(&layouts))
+        }
+        DefValType::Tuple(elements) => {
+            let layouts = tuple_element_layouts_local(component, local_types, elements)?;
+            Ok(alignment_of_tuple(&layouts))
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Flags(labels) => Ok(alignment_of_flags(labels.len() as u32)),
+        #[allow(clippy::cast_possible_truncation)]
+        DefValType::Enum(cases) => Ok(alignment_of_enum(cases.len() as u32)),
+        DefValType::List(_) => Ok(alignment_list()),
+        DefValType::Variant(cases) => {
+            let payloads = variant_payload_layouts_local(component, local_types, cases)?;
+            Ok(alignment_of_variant(&payloads))
+        }
+        DefValType::Option(inner) => {
+            let some = field_layout_vt_local(component, local_types, inner)?;
+            let payloads = [None, Some(some)];
+            Ok(alignment_of_variant(&payloads))
+        }
+        DefValType::Result { ok, err } => {
+            let payloads = result_case_layouts_local(
+                component,
+                local_types,
+                ok.as_deref(),
+                err.as_deref(),
+            )?;
+            Ok(alignment_of_variant(&payloads))
+        }
+        DefValType::Own(_) | DefValType::Borrow(_) => Ok(4),
+        other => Err(RuntimeError::Unsupported(format!(
+            "align_of_def_local: unsupported shape {}",
+            def_kind_str(other)
+        ))),
+    }
+}
+
+fn result_case_layouts_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    ok: Option<&ValType>,
+    err: Option<&ValType>,
+) -> Result<[Option<FieldLayout>; 2], RuntimeError> {
+    let ok_l = match ok {
+        None => None,
+        Some(v) => Some(field_layout_vt_local(component, local_types, v)?),
+    };
+    let err_l = match err {
+        None => None,
+        Some(v) => Some(field_layout_vt_local(component, local_types, v)?),
+    };
+    Ok([ok_l, err_l])
+}
+
+fn record_field_layouts_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    fields: &[RecordField],
+) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut out = Vec::with_capacity(fields.len());
+    for f in fields {
+        out.push(field_layout_vt_local(component, local_types, &f.ty)?);
+    }
+    Ok(out)
+}
+
+fn tuple_element_layouts_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    elements: &[ValType],
+) -> Result<Vec<FieldLayout>, RuntimeError> {
+    let mut out = Vec::with_capacity(elements.len());
+    for e in elements {
+        out.push(field_layout_vt_local(component, local_types, e)?);
+    }
+    Ok(out)
+}
+
+fn variant_payload_layouts_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    cases: &[VariantCase],
+) -> Result<Vec<Option<FieldLayout>>, RuntimeError> {
+    let mut out = Vec::with_capacity(cases.len());
+    for c in cases {
+        out.push(match &c.ty {
+            None => None,
+            Some(vt) => Some(field_layout_vt_local(component, local_types, vt)?),
+        });
+    }
+    Ok(out)
+}
+
+fn variant_case_flats_local(
+    component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    cases: &[VariantCase],
+) -> Result<Vec<Option<Vec<CoreFlatType>>>, RuntimeError> {
+    let mut out = Vec::with_capacity(cases.len());
+    for c in cases {
+        out.push(match &c.ty {
+            None => None,
+            Some(vt) => Some(flatten_vt_local(component, local_types, vt)?),
+        });
+    }
+    Ok(out)
+}
+
+/// Wall 12: resolve a `DefValType::Own(target)` / `DefValType::Borrow(target)`
+/// target — which is a [`TypeIdx`] in the type space where the enclosing
+/// `DefValType` was declared — to the [`ResourceId`] the runtime's
+/// resource tables are keyed by.
+///
+/// The outer path (`local_types == None`) delegates to
+/// [`ResourceCtx::resource_id`], which reads the outer's
+/// `type_idx_to_id` map that [`crate::build_resource_id_index`] builds
+/// at instantiate time by walking `types_by_idx`.
+///
+/// The interface-local path (`local_types == Some(_)`) hits the same
+/// mapping first when the local override happens to be a Ref that
+/// numerically coincides with an outer resource slot, then falls
+/// through to a local-space chase: the local slot may materialise as
+/// a `TypeDef::Resource(ResourceType::Defined(DefinedResource { id, ... }))`
+/// whose `id` we can use verbatim (the outer's `build_resource_id_index`
+/// already keyed the shared table by that same id when it walked the
+/// outer's `types_by_idx` — the interface's local Ref and the outer's
+/// numeric Ref reach the SAME `ResourceId`). Imported / abstract
+/// resource bodies (`ResourceType::Imported(_)`) don't carry a
+/// concrete id in the local slot — we surface the same
+/// `UnknownResourceType` diagnostic those had pre-wall-12, but named
+/// with the local target to point the next-rung agent at the
+/// enclosing interface rather than at the outer type space.
+fn resolve_resource_id_local(
+    _component: &Component,
+    local_types: Option<&[Option<TypeDef>]>,
+    target: TypeIdx,
+    resources: &ResourceCtx<'_>,
+) -> Result<ResourceId, RuntimeError> {
+    // Direct local hit: the interface's local slot carries a concrete
+    // `TypeDef::Resource(Defined(_))` body — use its id verbatim.
+    if let Some(lts) = local_types {
+        if let Some(Some(td)) = lts.get(target.0 as usize) {
+            match td {
+                TypeDef::Resource(ResourceType::Defined(dr)) => return Ok(dr.id),
+                TypeDef::Resource(ResourceType::Imported(_)) => {
+                    // Imported / abstract resource: no concrete id in
+                    // the local slot itself. The outer preimage
+                    // mapping (below) resolves it.
+                }
+                _ => {
+                    // Non-resource local body reached via a `Ref` in
+                    // Own/Borrow position — the wire wants a handle
+                    // but the type refers to something else. Fall
+                    // through to the outer lookup for the same
+                    // diagnostic as before.
+                }
+            }
+        }
+    }
+    // Wall 12: consult the outer-preimage table. When the local slot
+    // is `None` (abstract `type (sub resource)` export) or an
+    // `Imported(_)` bound, its outer counterpart lives at some
+    // `Alias::InstanceExport { sort: Type, instance: <iface>, name }`
+    // slot in the outer's `types_by_idx`; [`crate::resolve_interface_func_slot`]
+    // maps that at synth time and threads it here via
+    // [`ResourceCtx::local_to_outer_res`].
+    if let Some(preimages) = resources.local_to_outer_res {
+        if let Some(Some(outer_idx)) = preimages.get(target.0 as usize) {
+            if let Ok(id) = resources.resource_id(*outer_idx) {
+                return Ok(id);
+            }
+        }
+    }
+    // Final fallback: treat `target` as an outer TypeIdx directly.
+    // Historical behaviour when there's no interface-local context.
+    resources.resource_id(target)
 }
 
 /// Look up a variant case's position by label and return the index +
@@ -2925,7 +3320,8 @@ pub(crate) fn lift_flat_component_value_memfree(
         // rep, mint an owning handle in the shared registry.
         DefValType::Own(target) => {
             let rep = handle_slot_i32(slice)?;
-            let handle = resources.new_own(*target, u64::from(rep))?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let handle = resources.new_own_by_id(id, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
         DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
@@ -2947,7 +3343,7 @@ fn lift_flat_variant_memfree(
     slice: &[CoreValue],
     resources: &mut ResourceCtx<'_>,
 ) -> Result<ComponentValue, RuntimeError> {
-    let case_flats = variant_case_flats(component, cases)?;
+    let case_flats = variant_case_flats_local(component, local_types, cases)?;
     let labels: Vec<String> = cases
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
@@ -3196,7 +3592,8 @@ pub(crate) fn lower_flat_component_value_memfree(
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let rep = resources.rep_of_by_id(id, *handle)?;
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(rep as u32 as i32)])
         }
@@ -3204,7 +3601,8 @@ pub(crate) fn lower_flat_component_value_memfree(
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let rep = resources.rep_of_by_id(id, *handle)?;
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(rep as u32 as i32)])
         }
@@ -3222,7 +3620,7 @@ fn lower_flat_variant_memfree(
     value: &ComponentValue,
     resources: &mut ResourceCtx<'_>,
 ) -> Result<Vec<CoreValue>, RuntimeError> {
-    let case_flats = variant_case_flats(component, cases)?;
+    let case_flats = variant_case_flats_local(component, local_types, cases)?;
     let labels: Vec<String> = cases
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
@@ -3393,8 +3791,8 @@ pub(crate) fn load_value_at_dyn(
             let mut out = Vec::with_capacity(fields.len());
             for f in fields {
                 let name = label_of(component, f.name)?.to_string();
-                let field_align = align_of_vt(component, &f.ty)?;
-                let field_size = size_of_vt(component, &f.ty)?;
+                let field_align = align_of_vt_local(component, local_types, &f.ty)?;
+                let field_size = size_of_vt_local(component, local_types, &f.ty)?;
                 cursor = align_up(cursor, field_align);
                 let val = load_value_at_dyn(
                     engine, component, local_types, &f.ty, memory, cursor, encoding,
@@ -3409,8 +3807,8 @@ pub(crate) fn load_value_at_dyn(
             let mut cursor = offset;
             let mut out = Vec::with_capacity(elements.len());
             for elem in elements {
-                let elem_align = align_of_vt(component, elem)?;
-                let elem_size = size_of_vt(component, elem)?;
+                let elem_align = align_of_vt_local(component, local_types, elem)?;
+                let elem_size = size_of_vt_local(component, local_types, elem)?;
                 cursor = align_up(cursor, elem_align);
                 let val = load_value_at_dyn(
                     engine, component, local_types, elem, memory, cursor, encoding, resources,
@@ -3494,7 +3892,8 @@ pub(crate) fn load_value_at_dyn(
                 .memory_read(memory, u64::from(offset), 4)
                 .map_err(RuntimeError::Engine)?;
             let rep = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            let handle = resources.new_own(*target, u64::from(rep))?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let handle = resources.new_own_by_id(id, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
         DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
@@ -3635,7 +4034,7 @@ fn load_list_dyn(
     if count == 0 {
         return Ok(ComponentValue::List(Vec::new()));
     }
-    let elem_size = size_of_vt(component, elem_ty)?;
+    let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
     let mut out = Vec::with_capacity(count as usize);
     for i in 0..count {
         let step = i
@@ -3677,7 +4076,7 @@ fn load_variant_at_dyn(
     }
     let case = &cases[disc as usize];
     let label = label_of(component, case.name)?.to_string();
-    let payload_layouts = variant_payload_layouts(component, cases)?;
+    let payload_layouts = variant_payload_layouts_local(component, local_types, cases)?;
     let payload_off = offset
         .saturating_add(variant_payload_offset(&payload_layouts));
     let payload = match &case.ty {
@@ -3722,8 +4121,8 @@ fn load_option_or_result_variant_at_dyn(
         .map(|(_, ty)| {
             ty.map(|pt| -> Result<FieldLayout, RuntimeError> {
                 Ok(FieldLayout {
-                    size: size_of_vt(component, pt)?,
-                    align: align_of_vt(component, pt)?,
+                    size: size_of_vt_local(component, local_types, pt)?,
+                    align: align_of_vt_local(component, local_types, pt)?,
                 })
             })
             .transpose()
@@ -3823,8 +4222,8 @@ pub(crate) fn store_value_at_dyn(
                         found: "record field name mismatch",
                     }));
                 }
-                let field_align = align_of_vt(component, &declared.ty)?;
-                let field_size = size_of_vt(component, &declared.ty)?;
+                let field_align = align_of_vt_local(component, local_types, &declared.ty)?;
+                let field_size = size_of_vt_local(component, local_types, &declared.ty)?;
                 cursor = align_up(cursor, field_align);
                 store_value_at_dyn(
                     engine, component, local_types, &declared.ty, val, memory, cursor,
@@ -3846,8 +4245,8 @@ pub(crate) fn store_value_at_dyn(
             }
             let mut cursor = offset;
             for (elem_ty, val) in elements.iter().zip(element_values.iter()) {
-                let elem_align = align_of_vt(component, elem_ty)?;
-                let elem_size = size_of_vt(component, elem_ty)?;
+                let elem_align = align_of_vt_local(component, local_types, elem_ty)?;
+                let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
                 cursor = align_up(cursor, elem_align);
                 store_value_at_dyn(
                     engine, component, local_types, elem_ty, val, memory, cursor,
@@ -3898,8 +4297,8 @@ pub(crate) fn store_value_at_dyn(
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
-            let elem_size = size_of_vt(component, elem_ty)?;
-            let elem_align = align_of_vt(component, elem_ty)?;
+            let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
+            let elem_align = align_of_vt_local(component, local_types, elem_ty)?;
             #[allow(clippy::cast_possible_truncation)]
             let count = items.len() as u32;
             let ptr = if count == 0 {
@@ -3970,7 +4369,8 @@ pub(crate) fn store_value_at_dyn(
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let rep = resources.rep_of_by_id(id, *handle)?;
             #[allow(clippy::cast_possible_truncation)]
             let bytes = (rep as u32).to_le_bytes();
             engine
@@ -3982,7 +4382,8 @@ pub(crate) fn store_value_at_dyn(
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let rep = resources.rep_of_by_id(id, *handle)?;
             #[allow(clippy::cast_possible_truncation)]
             let bytes = (rep as u32).to_le_bytes();
             engine
@@ -4019,7 +4420,7 @@ fn store_variant_at_dyn(
     let disc_width = discriminant_size(n);
     #[allow(clippy::cast_possible_truncation)]
     write_discriminant_dyn(engine, memory, offset, disc_width, case_idx as u32)?;
-    let payload_layouts = variant_payload_layouts(component, cases)?;
+    let payload_layouts = variant_payload_layouts_local(component, local_types, cases)?;
     let payload_off = offset.saturating_add(variant_payload_offset(&payload_layouts));
     if let Some(payload_ty) = &cases[case_idx].ty {
         let payload_val = payload.as_deref().ok_or_else(|| {
@@ -4071,8 +4472,8 @@ fn store_option_or_result_variant_dyn(
         .map(|(_, ty)| {
             ty.map(|pt| -> Result<FieldLayout, RuntimeError> {
                 Ok(FieldLayout {
-                    size: size_of_vt(component, pt)?,
-                    align: align_of_vt(component, pt)?,
+                    size: size_of_vt_local(component, local_types, pt)?,
+                    align: align_of_vt_local(component, local_types, pt)?,
                 })
             })
             .transpose()
@@ -4410,7 +4811,8 @@ pub(crate) fn lift_flat_component_value_memfull(
         }
         DefValType::Own(target) => {
             let rep = handle_slot_i32(slice)?;
-            let handle = resources.new_own(*target, u64::from(rep))?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let handle = resources.new_own_by_id(id, u64::from(rep))?;
             Ok(ComponentValue::Own(handle))
         }
         DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
@@ -4434,7 +4836,7 @@ fn lift_flat_variant_memfull(
     slice: &[CoreValue],
     resources: &mut ResourceCtx<'_>,
 ) -> Result<ComponentValue, RuntimeError> {
-    let case_flats = variant_case_flats(component, cases)?;
+    let case_flats = variant_case_flats_local(component, local_types, cases)?;
     let labels: Vec<String> = cases
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
@@ -4615,8 +5017,8 @@ pub(crate) fn lower_flat_component_value_memfull(
             let ComponentValue::List(items) = value else {
                 return Err(type_mismatch("list", value));
             };
-            let elem_size = size_of_vt(component, elem_ty)?;
-            let elem_align = align_of_vt(component, elem_ty)?;
+            let elem_size = size_of_vt_local(component, local_types, elem_ty)?;
+            let elem_align = align_of_vt_local(component, local_types, elem_ty)?;
             #[allow(clippy::cast_possible_truncation)]
             let count = items.len() as u32;
             let ptr = if count == 0 {
@@ -4728,7 +5130,8 @@ pub(crate) fn lower_flat_component_value_memfull(
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let rep = resources.rep_of_by_id(id, *handle)?;
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(rep as u32 as i32)])
         }
@@ -4736,7 +5139,8 @@ pub(crate) fn lower_flat_component_value_memfull(
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
+            let id = resolve_resource_id_local(component, local_types, *target, resources)?;
+            let rep = resources.rep_of_by_id(id, *handle)?;
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             Ok(vec![CoreValue::I32(rep as u32 as i32)])
         }
@@ -4759,7 +5163,7 @@ fn lower_flat_variant_memfull(
     value: &ComponentValue,
     resources: &mut ResourceCtx<'_>,
 ) -> Result<Vec<CoreValue>, RuntimeError> {
-    let case_flats = variant_case_flats(component, cases)?;
+    let case_flats = variant_case_flats_local(component, local_types, cases)?;
     let labels: Vec<String> = cases
         .iter()
         .map(|c| label_of(component, c.name).map(ToString::to_string))
@@ -4800,4 +5204,120 @@ fn lower_flat_variant_memfull(
         return Err(e);
     }
     Ok(out?)
+}
+
+#[cfg(test)]
+mod wall_12_layout_tests {
+    //! Wall 12 (interface-local layout resolution) unit coverage.
+    //!
+    //! Pins the invariant motivating the wall-7 adapter's layout hop
+    //! against a fixture where the outer component's `types_by_idx[0]`
+    //! is an `Instance`-typed slot (the wall-12 failing shape at the
+    //! wac-composed inflect-adopt boundary), while the interface's
+    //! local slot 0 carries a `Prim(U32)` body. The outer-only helper
+    //! `size_of_vt` returns the same "not a defined value type (got
+    //! Discriminant(3))" refusal the adapter's `store_value_at_dyn`
+    //! originally surfaced with; the new `size_of_vt_local` walks the
+    //! interface-local body instead and returns the correct size.
+    //!
+    //! Guards against regressing the walker back to the outer-only
+    //! resolver — the failure shape is subtle (layout looks fine on
+    //! outer-only fixtures) so a lightweight collision fixture pins
+    //! the divergence.
+    use super::*;
+    use alloc::boxed::Box;
+    use wasmcm_ir::instances::{Origin, ResolvedRef};
+    use wasmcm_ir::{
+        Component, DefValType, InstanceTypeBody, PrimValType, TypeDef, TypeIdx, ValType,
+    };
+
+    #[test]
+    fn wall_12_size_of_vt_local_wins_over_outer_instance_slot() {
+        let mut comp = Component::empty(0);
+        // Outer type-idx 0: an Instance-typed slot (the wall-12
+        // failing shape — the outer component's first type-space slot
+        // is the wac-composed shim's interface type body).
+        comp.types.push(TypeDef::Instance(InstanceTypeBody {
+            decls: Box::from([] as [wasmcm_ir::InstanceTypeDecl; 0]),
+        }));
+        comp.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+
+        // The interface-local override: slot 0 carries a Prim(U32).
+        // The wall-7 adapter's captured `local_types` looks like this
+        // whenever the interface declares its aggregate types inline.
+        let local_types: Vec<Option<TypeDef>> =
+            alloc::vec![Some(TypeDef::Defined(DefValType::Prim(PrimValType::U32)))];
+        let vt = ValType::Ref(TypeIdx(0));
+
+        // Outer-only resolver refuses cleanly with the discriminant
+        // fingerprint the wall-12 diagnostic surfaced.
+        let outer_err = size_of_vt(&comp, &vt).expect_err(
+            "outer-only size_of_vt against an Instance-typed slot must \
+             refuse — pinning the pre-wall-12 shape",
+        );
+        match outer_err {
+            RuntimeError::Unsupported(msg) => {
+                assert!(
+                    msg.contains("does not resolve to a defined value type"),
+                    "outer-only resolver must surface the wall-12 diagnostic \
+                     (got {msg:?})",
+                );
+            }
+            other => panic!(
+                "outer-only size_of_vt should be Unsupported; got {other:?}"
+            ),
+        }
+
+        // Local-aware resolver walks the interface's own type space and
+        // returns the Prim(U32) size — matching the CM canonical-ABI
+        // spec for `u32` (4 bytes).
+        let sz = size_of_vt_local(&comp, Some(&local_types), &vt).expect(
+            "wall-12 fix: size_of_vt_local must consult local_types before \
+             falling back to the outer component's types_by_idx",
+        );
+        assert_eq!(sz, 4, "u32 is a 4-byte canonical-ABI value");
+        let al = align_of_vt_local(&comp, Some(&local_types), &vt).expect(
+            "align_of_vt_local must mirror the size_of_vt_local resolver",
+        );
+        assert_eq!(al, 4, "u32 is 4-byte aligned");
+    }
+
+    #[test]
+    fn wall_12_resolve_resource_id_local_uses_outer_preimage_for_abstract_slot() {
+        // Wall 12's second half: an abstract `type (sub resource)`
+        // export lands as `None` in `local_types` and its concrete
+        // outer counterpart lives at some `Alias::InstanceExport
+        // { sort: Type, ... }` slot in the outer's `types_by_idx`
+        // (registered in `type_idx_to_id` at instantiate time). The
+        // per-local-slot outer preimage vec threaded via
+        // `ResourceCtx::local_to_outer_res` lets the walker's
+        // Own/Borrow arms reach the shared table.
+        let comp = Component::empty(0);
+        let local_types: Vec<Option<TypeDef>> = alloc::vec![None];
+        let local_to_outer: Vec<Option<TypeIdx>> = alloc::vec![Some(TypeIdx(7))];
+        let outer_res_id = wasmcm_ir::ResourceId::new(comp.resource_scope, 42);
+        let mut type_idx_to_id = alloc::collections::BTreeMap::new();
+        type_idx_to_id.insert(7u32, outer_res_id);
+        let mut tables = alloc::collections::BTreeMap::new();
+        let owner = wasmcm_resources::InstanceOwner::new(0);
+        let ctx = ResourceCtx {
+            tables: &mut tables,
+            type_idx_to_id: &type_idx_to_id,
+            owner,
+            local_to_outer_res: Some(&local_to_outer),
+        };
+        // Target the local abstract slot; the preimage vec directs us
+        // to outer TypeIdx(7), which resolves via type_idx_to_id.
+        let id = resolve_resource_id_local(&comp, Some(&local_types), TypeIdx(0), &ctx)
+            .expect(
+                "wall-12 fix: abstract-resource local slot must resolve via \
+                 the outer-preimage vec to the outer's registered ResourceId",
+            );
+        assert_eq!(
+            id, outer_res_id,
+            "resolve_resource_id_local must return the outer's ResourceId \
+             for the abstract local slot mapped via the preimage vec"
+        );
+    }
 }

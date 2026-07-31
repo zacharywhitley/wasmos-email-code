@@ -4403,12 +4403,16 @@ impl<E: HostEngine> Runtime<E> {
                         _ => None,
                     };
                     if let Some(iface_ty_idx) = expected_iface_ty_idx {
-                        if let Ok((_, expected_func_ty, expected_local_types)) =
-                            resolve_interface_func_slot(
-                                component,
-                                iface_ty_idx,
-                                projected_name,
-                            )
+                        if let Ok((
+                            _,
+                            expected_func_ty,
+                            expected_local_types,
+                            expected_local_to_outer,
+                        )) = resolve_interface_func_slot(
+                            component,
+                            iface_ty_idx,
+                            projected_name,
+                        )
                         {
                             let local_ref: Option<&[Option<TypeDef>]> =
                                 if expected_local_types.is_empty() {
@@ -4496,6 +4500,7 @@ impl<E: HostEngine> Runtime<E> {
                                             component,
                                             &expected_func_ty,
                                             &expected_local_types,
+                                            &expected_local_to_outer,
                                             guest_mem,
                                             handle,
                                             &expected_sig,
@@ -4620,7 +4625,7 @@ impl<E: HostEngine> Runtime<E> {
                 )));
             }
         };
-        let (func_idx_in_interface, func_ty, local_types) =
+        let (func_idx_in_interface, func_ty, local_types, _local_to_outer) =
             resolve_interface_func_slot(component, interface_ty_idx, projected_name)?;
         // Wall 11 (provider-side ordering translation): when the
         // HostCallback source carries a `provider_func_names` snapshot
@@ -4965,6 +4970,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
+                        local_to_outer_res: None,
                     };
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -5057,6 +5063,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
+                            local_to_outer_res: None,
                         };
                         let local_ref: Option<&[Option<TypeDef>]> =
                             if local_types_captured.is_empty() {
@@ -5233,6 +5240,17 @@ impl<E: HostEngine> Runtime<E> {
         // payloads resolve against the interface body's own type
         // space rather than the enclosing component's.
         local_types: &[Option<TypeDef>],
+        // Wall 12: per-local-slot outer [`TypeIdx`] preimage (from
+        // [`resolve_interface_func_slot`]). Threaded into the
+        // trampoline's [`marshal::ResourceCtx::local_to_outer_res`]
+        // so `own` / `borrow` arms of the walker resolve
+        // interface-local resource Refs to the outer's
+        // `type_idx_to_id` mapping — in particular the abstract
+        // `type (sub resource)` local slots (which land at `None`)
+        // whose concrete outer counterpart lives at an
+        // `Alias::InstanceExport { sort: Type, instance: <iface>, name }`
+        // slot in the enclosing component's `types_by_idx`.
+        local_to_outer_res: &[Option<TypeIdx>],
         // Guest-side canon opts (the current canon-lower's own
         // `(memory M) (realloc R) string-encoding=E`). Used to WRITE
         // the marshalled result into guest memory at the caller-
@@ -5411,6 +5429,7 @@ impl<E: HostEngine> Runtime<E> {
         let param_flat_lens_captured = param_flat_lens;
         let param_vts_captured = param_vts;
         let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        let local_to_outer_res_captured: Vec<Option<TypeIdx>> = local_to_outer_res.to_vec();
         let guest_mem_captured = guest_opts;
         let outer_ctx_captured = outer_ctx;
         let shim_handle_captured = shim_handle;
@@ -5483,10 +5502,17 @@ impl<E: HostEngine> Runtime<E> {
                     })?;
                     let mut reg_guard = resources_captured.lock();
                     let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    let l2o_ref: Option<&[Option<TypeIdx>]> =
+                        if local_to_outer_res_captured.is_empty() {
+                            None
+                        } else {
+                            Some(&local_to_outer_res_captured)
+                        };
                     let mut resources_ctx = marshal::ResourceCtx {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
+                        local_to_outer_res: l2o_ref,
                     };
                     let mut cm_params: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -5625,10 +5651,17 @@ impl<E: HostEngine> Runtime<E> {
                 })?;
                 let mut reg_guard = resources_captured.lock();
                 let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                let l2o_ref: Option<&[Option<TypeIdx>]> =
+                    if local_to_outer_res_captured.is_empty() {
+                        None
+                    } else {
+                        Some(&local_to_outer_res_captured)
+                    };
                 let mut resources_ctx = marshal::ResourceCtx {
                     tables: &mut reg.tables,
                     type_idx_to_id: &reg.type_idx_to_id,
                     owner: reg.owner,
+                    local_to_outer_res: l2o_ref,
                 };
                 let lifted = marshal::load_value_at_dyn(
                     engine_dyn,
@@ -5796,6 +5829,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
+                        local_to_outer_res: None,
                     };
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -5924,6 +5958,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
+                        local_to_outer_res: None,
                     };
                     marshal::store_value_at_dyn(
                         engine_dyn,
@@ -5959,6 +5994,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
+                            local_to_outer_res: None,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
                             &component_captured,
@@ -5989,6 +6025,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
+                            local_to_outer_res: None,
                         };
                         let cvs = marshal::lower_flat_component_value_memfull(
                             engine_dyn,
@@ -6157,6 +6194,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
+                        local_to_outer_res: None,
                     };
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -6234,6 +6272,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
+                            local_to_outer_res: None,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
                             &component_captured,
@@ -7703,6 +7742,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
+                            local_to_outer_res: None,
                         };
                         let core_vals = marshal::from_host_values(args).map_err(|e| {
                             wasmcm_host_api::Error::Invalid(alloc::format!(
@@ -7746,6 +7786,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
+                            local_to_outer_res: None,
                         };
                         let core_vals = marshal::from_host_values(args).map_err(|e| {
                             wasmcm_host_api::Error::Invalid(alloc::format!(
@@ -9077,7 +9118,15 @@ fn resolve_interface_func_slot(
     component: &Component,
     interface_ty_idx: TypeIdx,
     func_name: &str,
-) -> Result<(u32, wasmcm_ir::FuncType, Vec<Option<TypeDef>>), RuntimeError> {
+) -> Result<
+    (
+        u32,
+        wasmcm_ir::FuncType,
+        Vec<Option<TypeDef>>,
+        Vec<Option<TypeIdx>>,
+    ),
+    RuntimeError,
+> {
     let td = resolve_type_def(component, interface_ty_idx).ok_or_else(|| {
         RuntimeError::Unsupported(alloc::format!(
             "canon-lower target interface type-idx {interface_ty_idx:?} does not \
@@ -9107,10 +9156,28 @@ fn resolve_interface_func_slot(
     // the interstitial indices and any func-idx that pointed at one
     // of them landed as "local type-idx out of range".
     let mut local_types: Vec<Option<TypeDef>> = Vec::new();
+    // Wall 12: per-local-slot outer [`TypeIdx`] preimage. When the
+    // interface's declaration is an `Alias::Outer { sort: Type, count:
+    // 1, index }`, the local slot IS `outer.types_by_idx[index]` —
+    // record that idx verbatim. For `Alias::Outer { count: 0, index }`
+    // (project a sibling local slot), inherit its outer preimage.
+    // Type-export decls (`Export { ty: Type(_) }`) initially get None;
+    // the named-export scan below layers in outer preimages found via
+    // `Alias::InstanceExport { sort: Type, instance: <iface>, name }`
+    // slots in the outer's `types_by_idx`. Threaded into the
+    // trampoline's [`marshal::ResourceCtx::local_to_outer_res`] so
+    // Own / Borrow arms of the walker can resolve interface-local
+    // resource Refs (in particular abstract `type (sub resource)`
+    // exports whose body lives at `None`) to the outer `ResourceId`
+    // via [`marshal::resolve_resource_id_local`].
+    let mut local_to_outer: Vec<Option<TypeIdx>> = Vec::new();
+    let mut export_names: Vec<Option<wasmcm_ir::StringId>> = Vec::new();
     for decl in &instance_body.decls {
         match decl {
             InstanceTypeDecl::Type(body) => {
                 local_types.push(Some((**body).clone()));
+                local_to_outer.push(None);
+                export_names.push(None);
             }
             InstanceTypeDecl::Alias(alias) => {
                 // The alias grows the type space by one slot.  When
@@ -9141,42 +9208,113 @@ fn resolve_interface_func_slot(
                 // stay as `None` for now; they only trip the diagnostic
                 // when a func type transitively references them, which
                 // no wasi-adjacent corpus has hit yet.
-                let resolved = match alias {
+                let (resolved, outer_pre) = match alias {
                     Alias::Outer {
                         sort: wasmcm_ir::OuterSortTag::Type,
                         count: 1,
                         index,
-                    } => resolve_type_def_through_aliases(component, TypeIdx(*index)),
+                    } => (
+                        resolve_type_def_through_aliases(component, TypeIdx(*index)),
+                        Some(TypeIdx(*index)),
+                    ),
                     Alias::Outer {
                         sort: wasmcm_ir::OuterSortTag::Type,
                         count: 0,
                         index,
-                    } => local_types
-                        .get(*index as usize)
-                        .and_then(Clone::clone),
-                    _ => None,
+                    } => (
+                        local_types.get(*index as usize).and_then(Clone::clone),
+                        local_to_outer.get(*index as usize).and_then(|o| *o),
+                    ),
+                    _ => (None, None),
                 };
                 local_types.push(resolved);
+                local_to_outer.push(outer_pre);
+                export_names.push(None);
             }
             InstanceTypeDecl::Export {
+                name,
                 ty: wasmcm_ir::ComponentTypeExtern::Type(bound),
-                ..
-            } => match bound {
-                wasmcm_ir::TypeBound::Eq(target) => {
-                    // Type export via `(type (eq K))` — resolves to the
-                    // same TypeDef as local_types[K]. Clone the target
-                    // slot's body (or None if the chain leads to an
-                    // unresolved alias slot).
-                    let inner = local_types.get(target.0 as usize).and_then(Clone::clone);
-                    local_types.push(inner);
+            } => {
+                match bound {
+                    wasmcm_ir::TypeBound::Eq(target) => {
+                        // Type export via `(type (eq K))` — resolves to the
+                        // same TypeDef as local_types[K]. Clone the target
+                        // slot's body (or None if the chain leads to an
+                        // unresolved alias slot).
+                        let inner = local_types.get(target.0 as usize).and_then(Clone::clone);
+                        local_types.push(inner);
+                        // Inherit the Eq target's outer preimage; the
+                        // named-export scan below may layer its own
+                        // preimage on top.
+                        local_to_outer.push(
+                            local_to_outer.get(target.0 as usize).and_then(|o| *o),
+                        );
+                    }
+                    wasmcm_ir::TypeBound::SubResource => {
+                        // Abstract resource export — grows the slot count
+                        // but has no callable func body.
+                        local_types.push(None);
+                        local_to_outer.push(None);
+                    }
                 }
-                wasmcm_ir::TypeBound::SubResource => {
-                    // Abstract resource export — grows the slot count
-                    // but has no callable func body.
-                    local_types.push(None);
-                }
-            },
+                export_names.push(Some(*name));
+            }
             _ => {}
+        }
+    }
+    // Wall 12: layer named-export outer preimages on top. Scan outer
+    // `types_by_idx` for `Alias::InstanceExport { sort: Type, name }`
+    // slots whose `instance` ordinal projects the same interface body
+    // and whose `name` matches one of our type-export slots — the
+    // outer TypeIdx of that alias slot IS the outer projection of
+    // this interface's named type-export. Mirrors
+    // [`project_instance_body_type_export_inlined_inner`]'s
+    // named-export layering step.
+    //
+    // The `instance` ordinal on the alias points at the OUTER's
+    // `instances_by_idx`; we need to reach that instance's declared
+    // interface-type-idx and compare it against `interface_ty_idx`.
+    // Match by exact `TypeIdx` equality — two Alias::InstanceExport
+    // slots point at the same interface iff they resolve to the same
+    // outer type-idx.
+    for (outer_idx, r) in component.types_by_idx.iter().enumerate() {
+        let wasmcm_ir::Origin::Alias(k) = r.origin else {
+            continue;
+        };
+        let Some(alias) = component.aliases.get(k as usize) else {
+            continue;
+        };
+        let (a_name, a_instance) = match alias {
+            Alias::InstanceExport {
+                sort: wasmcm_ir::SortTag::Type,
+                instance,
+                name,
+            } => (*name, *instance),
+            _ => continue,
+        };
+        // Resolve `a_instance` to its declared interface type-idx.
+        let Some(inst_entry) = component.instances_by_idx.get(a_instance as usize) else {
+            continue;
+        };
+        let import_ord = match inst_entry.origin {
+            wasmcm_ir::Origin::Import(k) => k,
+            _ => continue,
+        };
+        let Some(imp) = component.imports.get(import_ord as usize) else {
+            continue;
+        };
+        let ExternType::Instance(ity) = imp.ty else {
+            continue;
+        };
+        if ity != interface_ty_idx {
+            continue;
+        }
+        for (slot, maybe_name) in export_names.iter().enumerate() {
+            if maybe_name == &Some(a_name) && local_to_outer[slot].is_none() {
+                #[allow(clippy::cast_possible_truncation)]
+                let outer_ty = TypeIdx(outer_idx as u32);
+                local_to_outer[slot] = Some(outer_ty);
+            }
         }
     }
     for decl in &instance_body.decls {
@@ -9221,7 +9359,7 @@ fn resolve_interface_func_slot(
                 // feed into the outer-component scalar-only bridge
                 // (which resolves Refs against `types_by_idx`).
                 let inlined = inline_local_type_refs(&ty, &local_types)?;
-                return Ok((func_slot, inlined, local_types));
+                return Ok((func_slot, inlined, local_types, local_to_outer));
             }
             func_slot = func_slot.saturating_add(1);
         }
@@ -13272,6 +13410,7 @@ impl RuntimeInstance {
                 tables: &mut reg.tables,
                 type_idx_to_id: &reg.type_idx_to_id,
                 owner: reg.owner,
+                local_to_outer_res: None,
             };
             match params_mode {
                 ParamMode::Flat => {
@@ -13373,6 +13512,7 @@ impl RuntimeInstance {
                 tables: &mut reg.tables,
                 type_idx_to_id: &reg.type_idx_to_id,
                 owner: reg.owner,
+                local_to_outer_res: None,
             };
             match (&result_ty, results_mode) {
                 (None, _) => {
