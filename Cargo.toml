@@ -271,6 +271,18 @@ exclude = [
   # See docs/milestone-9-demo-app.md for the friction record — that's
   # the actual deliverable of this milestone.
   "crates/zenoh-wasm-demo-consumer-app",
+  # M14-verify — standalone reproducer crate for the "wasip2 has no
+  # cross-thread unpark" H6 hypothesis from
+  # docs/milestone-13-stall-investigation.md §H6. Depends only on bare
+  # tokio (no upstream/zenoh path deps), so the rust-lang/cargo#14645
+  # workaround does not strictly apply — but the crate is kept as a
+  # standalone workspace so the outer workspace's dependency graph is
+  # not disturbed by the reproducer's tokio pin. See
+  # docs/milestone-14-verify-unpark.md for the results. Build via:
+  #   cargo build --release --target wasm32-wasip2 \
+  #     --manifest-path crates/m14-verify-reproducer/Cargo.toml \
+  #     --bin variant1
+  "crates/m14-verify-reproducer",
 ]
 
 [workspace.package]
