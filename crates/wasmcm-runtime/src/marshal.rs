@@ -199,6 +199,126 @@ impl ResourceCtx<'_> {
     ) -> Result<u64, RuntimeError> {
         self.rep_of(ty, handle)
     }
+
+    /// Wall 15: public-in-crate view of [`Self::adopt_wire_handle_by_ty`]
+    /// for [`crate::plan`]'s executor.
+    pub(crate) fn adopt_wire_handle_pub(
+        &mut self,
+        ty: TypeIdx,
+        raw: u32,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        self.adopt_wire_handle_by_ty(ty, raw)
+    }
+
+    /// Wall 15: public-in-crate view of [`Self::wire_of`] for
+    /// [`crate::plan`]'s executor.
+    pub(crate) fn wire_of_pub(
+        &self,
+        ty: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u32, RuntimeError> {
+        self.wire_of(ty, handle)
+    }
+
+    /// Wall 15: bridge between two possible on-wire conventions for
+    /// `own<T>` / `borrow<T>` at lift time.
+    ///
+    /// Under the M6 hand-authored fixture model (see the type-level
+    /// doc), the guest core func's flat i32 is a raw `rep` value —
+    /// e.g. the counter fixture's `counter-new` returns a
+    /// self-managed slot ordinal, and wasm-cm's lift mints a table
+    /// entry storing that value as the rep. Under the standard
+    /// Canonical-ABI model that every wit-bindgen-compiled component
+    /// (including the wasi-p2 shim stack) emits, the flat i32 is a
+    /// **handle index** into the caller's resource table — the caller
+    /// already minted (or looked up) the entry via `canon.resource.new`,
+    /// and downstream `canon.resource.rep` / `canon.resource.drop`
+    /// against the *same* i32 must resolve cleanly.
+    ///
+    /// The two conventions disagree on what to put on the wire, and
+    /// wasm-cm needs to serve both simultaneously — the adopt-mode
+    /// pipeline exercises the STD convention at every hop between
+    /// inflect's wit-bindgen-emitted canon.lower and the wasi-p2 shim's
+    /// wit-bindgen-emitted canon.lift, while the M6 counter tests still
+    /// need the rep-mint fallback.
+    ///
+    /// This method resolves the ambiguity structurally:
+    ///
+    ///  1. Interpret `raw` as a handle-index and probe the shared
+    ///     table (via [`Self::rep_of_by_id`]). A live entry means we're
+    ///     talking to a STD-emitting counterpart; reuse the same
+    ///     handle so the callee's `canon.resource.rep/drop` on the
+    ///     wire's value resolve to the same entry.
+    ///  2. On probe miss (out-of-bounds slot OR stale generation),
+    ///     mint a fresh entry with `raw` as the rep. This is the M6
+    ///     hand-authored path; the guest's raw i32 is the rep the
+    ///     fixture manages directly.
+    ///
+    /// The ambiguity window is `raw` values that numerically coincide
+    /// with a live handle-index in the shared table — those get
+    /// treated as STD handles rather than fresh reps. That's the same
+    /// direction the counter fixture already relies on (its slot
+    /// ordinals `0`, `1`, `2` numerically match handles
+    /// `<slot=0,gen=0>`, `<1,0>`, `<2,0>` for freshly-minted entries),
+    /// so a repeat call from the M6 fixture path re-uses the earlier
+    /// mint instead of stacking duplicate entries.
+    pub(crate) fn adopt_wire_handle(
+        &mut self,
+        id: ResourceId,
+        raw: u32,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let candidate = ResourceHandle::new(raw);
+        match self.rep_of_by_id(id, candidate) {
+            Ok(_) => Ok(candidate),
+            Err(_) => self.new_own_by_id(id, u64::from(raw)),
+        }
+    }
+
+    /// Wall 15: `adopt_wire_handle` for lift sites whose target
+    /// [`TypeIdx`] is an outer-space slot (not routed through the
+    /// interface-local override). Kept parallel to [`Self::new_own`]
+    /// / [`Self::rep_of`].
+    pub(crate) fn adopt_wire_handle_by_ty(
+        &mut self,
+        ty: TypeIdx,
+        raw: u32,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let id = self.resource_id(ty)?;
+        self.adopt_wire_handle(id, raw)
+    }
+
+    /// Wall 15 companion to [`Self::adopt_wire_handle`]: the on-wire
+    /// value the lower path emits. Under the M6 hand-authored fixture
+    /// this equals the entry's rep (since the fixture's guest core
+    /// func treats the wire as a rep and freshly-minted handles have
+    /// `handle_raw == slot_ordinal == rep` on gen=0 slots). Under the
+    /// standard Canonical-ABI counterpart (wit-bindgen-emitted shim),
+    /// this equals the handle-index the callee needs for its
+    /// `canon.resource.rep/drop` follow-ups to resolve.
+    ///
+    /// The staleness check on the handle still runs against the
+    /// entry's rep so a lower against a dropped handle traps with
+    /// [`ResourceError::StaleHandle`] before the wire is emitted —
+    /// same guarantee the M6 counter-drop test asserts.
+    pub(crate) fn wire_of_by_id(
+        &self,
+        id: ResourceId,
+        handle: ResourceHandle,
+    ) -> Result<u32, RuntimeError> {
+        let _rep = self.rep_of_by_id(id, handle)?;
+        Ok(handle.as_u32())
+    }
+
+    /// Wall 15: [`Self::wire_of_by_id`] for lower sites whose target
+    /// [`TypeIdx`] is an outer-space slot.
+    pub(crate) fn wire_of(
+        &self,
+        ty: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u32, RuntimeError> {
+        let _rep = self.rep_of(ty, handle)?;
+        Ok(handle.as_u32())
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -1377,36 +1497,30 @@ pub(crate) fn lower_flat_value(
         // flat wire. See `ResourceCtx` for the rationale behind
         // sending the rep (not the handle) across the boundary at
         // M6.
+        // Wall 15: scalar-mode flat lower — see
+        // [`ResourceCtx::wire_of`] for why the wire carries the raw
+        // handle rather than the rep.
         DefValType::Own(target) => {
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
-            Ok(vec![CoreValue::I32(rep_to_i32(rep))])
+            let raw = resources.wire_of(*target, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(raw as i32)])
         }
         DefValType::Borrow(target) => {
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
-            Ok(vec![CoreValue::I32(rep_to_i32(rep))])
+            let raw = resources.wire_of(*target, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(raw as i32)])
         }
         other => Err(RuntimeError::Unsupported(format!(
             "flat-lower not implemented at M4 for {}",
             def_kind_str(other)
         ))),
     }
-}
-
-/// Reinterpret a resource `rep_value` — always a zero-extended
-/// [`CoreValType::I32`] rep at M6 — as an `i32` for the flat wire.
-/// Panics on any rep that does not fit in `u32` (impossible for M6
-/// where every declared resource has `rep i32`, but a `u64`-typed
-/// rep would surface here first).
-#[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
-fn rep_to_i32(rep: u64) -> i32 {
-    // Only the low 32 bits of `rep` are ever populated at M6.
-    (rep as u32) as i32
 }
 
 /// Flat-lower a `variant` value by pre-computing the payload's flat
@@ -1763,23 +1877,24 @@ pub(crate) fn lift_flat_value(
             }
             Ok(wasmcm_canonical::variant_to_result(variant?)?)
         }
-        // M6: lift `own<T>` by allocating a fresh handle in the
-        // target resource's table with `rep_value = i32 slot value`.
-        // The guest core func returns a rep — see `ResourceCtx` — so
-        // we treat the returned `i32` as the rep and mint a handle.
+        // Wall 15: scalar-mode flat lift — adopt the wire's i32 as
+        // either a STD-canon-ABI handle-index or a fresh M6-mode
+        // rep. See [`ResourceCtx::adopt_wire_handle_by_ty`].
         DefValType::Own(target) => {
-            let rep = handle_slot_i32(slice)?;
-            let handle = resources.new_own(*target, u64::from(rep))?;
+            let raw = handle_slot_i32(slice)?;
+            let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
             Ok(ComponentValue::Own(handle))
         }
-        // M6: `borrow<T>` lift is unusual — a borrow flowing back
-        // from the guest to the host implies the guest is returning
-        // a temporarily-lent handle. Not exercised at M6; surface a
-        // clean Unsupported so the diagnostic points at the missing
-        // wire.
-        DefValType::Borrow(_) => Err(RuntimeError::Unsupported(
-            "lifting a borrow<T> return value is deferred beyond M6".into(),
-        )),
+        // Wall 15: symmetric with the `Own` arm above. The bare
+        // scalar borrow-return direction is unusual (a callee
+        // returning a borrow implies the caller lent it a handle and
+        // the callee is handing that reference back), but the wall-15
+        // adopt-mode wire is defined uniformly.
+        DefValType::Borrow(target) => {
+            let raw = handle_slot_i32(slice)?;
+            let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
+            Ok(ComponentValue::Borrow(handle))
+        }
         other => Err(RuntimeError::Unsupported(format!(
             "flat-lift not implemented at M4 for {}",
             def_kind_str(other)
@@ -2092,19 +2207,21 @@ pub(crate) fn store_value_at(
                 resources,
             )
         }
-        // M6: memory-mode store for a bare `own<T>` / `borrow<T>` writes
-        // the underlying rep at `offset` (four bytes, little-endian).
-        // `own<T>` embedded in an aggregate is exercised only when a
-        // future fixture returns/accepts records containing resources
-        // — for M6 the fixture uses flat mode exclusively, but the
-        // helper is symmetric with `lift`.
+        // Wall 15: memory-mode store for a bare `own<T>` / `borrow<T>`
+        // writes the handle's raw i32 at `offset` — the standard
+        // Canonical-ABI wire the wit-bindgen-compiled counterpart's
+        // `canon.resource.rep/drop` looks up. See
+        // [`ResourceCtx::wire_of_by_id`] for the M6-vs-STD
+        // reconciliation (for fresh gen=0 slots — the common case —
+        // handle raw and rep numerically coincide, so the M6 counter
+        // fixture's guest-side "wire is rep" interpretation still
+        // resolves the same value).
         DefValType::Own(target) => {
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
-            #[allow(clippy::cast_possible_truncation)]
-            let bytes = (rep as u32).to_le_bytes();
+            let raw = resources.wire_of(*target, *handle)?;
+            let bytes = raw.to_le_bytes();
             engine.memory_write(memory, u64::from(offset), &bytes)?;
             Ok(())
         }
@@ -2112,9 +2229,8 @@ pub(crate) fn store_value_at(
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
-            let rep = resources.rep_of(*target, *handle)?;
-            #[allow(clippy::cast_possible_truncation)]
-            let bytes = (rep as u32).to_le_bytes();
+            let raw = resources.wire_of(*target, *handle)?;
+            let bytes = raw.to_le_bytes();
             engine.memory_write(memory, u64::from(offset), &bytes)?;
             Ok(())
         }
@@ -2447,25 +2563,25 @@ pub(crate) fn load_value_at(
             )?;
             Ok(wasmcm_canonical::variant_to_result(v)?)
         }
-        // M6: read 4 bytes at `offset`, treat as the rep and mint a
-        // fresh handle in the target resource's table.
+        // Wall 15: read 4 bytes at `offset` and adopt them as either
+        // an existing STD-canon-ABI handle-index (the wit-bindgen-
+        // compiled counterpart's `canon.resource.new` already minted
+        // the entry) or a fresh M6-mode rep (the hand-authored
+        // counter fixture treats the wire directly as the rep). See
+        // [`ResourceCtx::adopt_wire_handle`] for the disambiguation
+        // rule.
         DefValType::Own(target) => {
             let bytes = engine.memory_read(memory, u64::from(offset), 4)?;
-            let rep =
+            let raw =
                 u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            let handle = resources.new_own(*target, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
             Ok(ComponentValue::Own(handle))
         }
-        // M6 simplified handle model: mirror of the `Own` arm above. See
-        // [`lift_flat_component_value_memfull`]'s `Borrow` arm for the
-        // borrow-scope rationale — reps are authoritative at M6, the
-        // shared table's entries round-trip cleanly through
-        // [`ResourceCtx::rep_of`] on the lower side.
         DefValType::Borrow(target) => {
             let bytes = engine.memory_read(memory, u64::from(offset), 4)?;
-            let rep =
+            let raw =
                 u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-            let handle = resources.new_own(*target, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle_by_ty(*target, raw)?;
             Ok(ComponentValue::Borrow(handle))
         }
         other => Err(RuntimeError::Unsupported(format!(
@@ -2887,7 +3003,23 @@ fn resolve_local_or_outer<'a>(
                 "origin=Definition — should not fail here; investigate \
                  resolve_type_def"
             }
-            _ => "origin=other (Import / Canon / ...) not a value-position type",
+            wasmcm_ir::Origin::Import(k) => {
+                match component.imports.get(k as usize).map(|i| &i.ty) {
+                    Some(wasmcm_ir::ExternType::Type(wasmcm_ir::TypeBound::SubResource)) => {
+                        "origin=Import(Type(SubResource)) — abstract \
+                         resource-type import; route through \
+                         resolve_resource_slot rather than the value-\
+                         position walker"
+                    }
+                    Some(wasmcm_ir::ExternType::Type(wasmcm_ir::TypeBound::Eq(_))) => {
+                        "origin=Import(Type(Eq(_))) — should not fail \
+                         here; investigate resolve_type_def_alias_ref \
+                         Import arm"
+                    }
+                    _ => "origin=Import(non-Type) — not a value-position type",
+                }
+            }
+            _ => "origin=other (Canon / Instance / CoreInstance) not a value-position type",
         })
         .unwrap_or("slot out-of-range");
     Err(RuntimeError::Unsupported(format!(
@@ -3324,25 +3456,19 @@ pub(crate) fn lift_flat_component_value_memfree(
             }
             Ok(wasmcm_canonical::variant_to_result(variant?)?)
         }
-        // Handle-typed leaves: identical shape to the memory-mode
-        // lift in `lift_flat_value` — read the single-slot i32 as a
-        // rep, mint an owning handle in the shared registry.
+        // Wall 15: handle-typed leaves — read the single-slot i32 and
+        // adopt it as either a STD-canon-ABI handle-index or a fresh
+        // M6-mode rep. See [`ResourceCtx::adopt_wire_handle`].
         DefValType::Own(target) => {
-            let rep = handle_slot_i32(slice)?;
+            let raw = handle_slot_i32(slice)?;
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Own(handle))
         }
-        // M6 simplified handle model: mirror of the `Own` arm above.
-        // See [`lift_flat_component_value_memfull`]'s `Borrow` arm for
-        // the borrow-scope rationale — the same rep-on-wire treatment
-        // applies to the memory-free (flat) canon-lower walker; the
-        // lower path at `lower_flat_component_value_memfree` extracts
-        // the rep via `rep_of_by_id` regardless of Own/Borrow.
         DefValType::Borrow(target) => {
-            let rep = handle_slot_i32(slice)?;
+            let raw = handle_slot_i32(slice)?;
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Borrow(handle))
         }
         other => Err(RuntimeError::Unsupported(format!(
@@ -3604,23 +3730,27 @@ pub(crate) fn lower_flat_component_value_memfree(
             }
             Ok(out?)
         }
+        // Wall 15: emit the handle's raw i32 (standard Canonical-ABI
+        // wire) so wit-bindgen-compiled counterparts' subsequent
+        // `canon.resource.rep/drop` lookups resolve to the same
+        // entry. See [`ResourceCtx::wire_of_by_id`].
         DefValType::Own(target) => {
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let rep = resources.rep_of_by_id(id, *handle)?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            Ok(vec![CoreValue::I32(rep as u32 as i32)])
+            let raw = resources.wire_of_by_id(id, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(raw as i32)])
         }
         DefValType::Borrow(target) => {
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let rep = resources.rep_of_by_id(id, *handle)?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            Ok(vec![CoreValue::I32(rep as u32 as i32)])
+            let raw = resources.wire_of_by_id(id, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(raw as i32)])
         }
         other => Err(RuntimeError::Unsupported(format!(
             "canon-lower memory-free lower: unsupported shape {}",
@@ -3903,29 +4033,25 @@ pub(crate) fn load_value_at_dyn(
             )?;
             Ok(wasmcm_canonical::variant_to_result(v)?)
         }
+        // Wall 15: dyn walker's memory-mode load. Adopt as either a
+        // STD-canon-ABI handle-index or a fresh M6-mode rep. See
+        // [`ResourceCtx::adopt_wire_handle`].
         DefValType::Own(target) => {
             let bytes = engine
                 .memory_read(memory, u64::from(offset), 4)
                 .map_err(RuntimeError::Engine)?;
-            let rep = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Own(handle))
         }
-        // M6 simplified handle model: mirror of the `Own` arm above.
-        // See [`lift_flat_component_value_memfull`]'s `Borrow` arm for
-        // the borrow-scope rationale — the wall-12 dyn walker's load
-        // path is symmetric with the dyn walker's store path
-        // (`store_value_at_dyn`) which has already been serving
-        // `Borrow` since wall 12; the missing lift arm was the last
-        // asymmetry.
         DefValType::Borrow(target) => {
             let bytes = engine
                 .memory_read(memory, u64::from(offset), 4)
                 .map_err(RuntimeError::Engine)?;
-            let rep = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let raw = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Borrow(handle))
         }
         other => Err(RuntimeError::Unsupported(format!(
@@ -4403,14 +4529,16 @@ pub(crate) fn store_value_at_dyn(
                 resources,
             )
         }
+        // Wall 15: dyn walker's memory-mode store — see
+        // [`ResourceCtx::wire_of_by_id`] for why the wire carries the
+        // raw handle rather than the rep.
         DefValType::Own(target) => {
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let rep = resources.rep_of_by_id(id, *handle)?;
-            #[allow(clippy::cast_possible_truncation)]
-            let bytes = (rep as u32).to_le_bytes();
+            let raw = resources.wire_of_by_id(id, *handle)?;
+            let bytes = raw.to_le_bytes();
             engine
                 .memory_write(memory, u64::from(offset), &bytes)
                 .map_err(RuntimeError::Engine)?;
@@ -4421,9 +4549,8 @@ pub(crate) fn store_value_at_dyn(
                 return Err(type_mismatch("borrow", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let rep = resources.rep_of_by_id(id, *handle)?;
-            #[allow(clippy::cast_possible_truncation)]
-            let bytes = (rep as u32).to_le_bytes();
+            let raw = resources.wire_of_by_id(id, *handle)?;
+            let bytes = raw.to_le_bytes();
             engine
                 .memory_write(memory, u64::from(offset), &bytes)
                 .map_err(RuntimeError::Engine)?;
@@ -4847,30 +4974,23 @@ pub(crate) fn lift_flat_component_value_memfull(
             }
             Ok(wasmcm_canonical::variant_to_result(variant?)?)
         }
+        // Wall 15: memfull lift path — the wall-7 lift-to-lower
+        // adapter's LIFT side. Adopt the wire's i32 as either a live
+        // STD-canon-ABI handle-index or a fresh M6-mode rep. See
+        // [`ResourceCtx::adopt_wire_handle`] for the disambiguation
+        // rule and the M6-vs-STD reconciliation that lets the counter
+        // fixture and the adopt-mode inflect+shim pipeline share the
+        // same lift wire.
         DefValType::Own(target) => {
-            let rep = handle_slot_i32(slice)?;
+            let raw = handle_slot_i32(slice)?;
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Own(handle))
         }
-        // M6 simplified handle model (see the `ResourceCtx` doc-comment):
-        // the wire's i32 for `own<T>` / `borrow<T>` carries the underlying
-        // rep, not a handle-table index. Symmetric with the `Own` arm
-        // above, we install the rep into the shared resource table and
-        // return a `ComponentValue::Borrow` wrapping the freshly minted
-        // handle. The borrow-scope enforcement (`begin_lend`/`end_lend`)
-        // that the pure Canonical-ABI story defers a call's borrow-scope
-        // through is a no-op at M6 — the caller's tables and the
-        // callee's tables are the same `BTreeMap<ResourceId, ResourceTable>`
-        // instance, and every rep round-trips through
-        // [`resolve_resource_id_local`] + [`ResourceCtx::rep_of_by_id`]
-        // on the lower side. Distinguishing the `Own`/`Borrow` variants
-        // in `ComponentValue` still matters because downstream handling
-        // (provider bridging, plan executor drop policy) branches on it.
         DefValType::Borrow(target) => {
-            let rep = handle_slot_i32(slice)?;
+            let raw = handle_slot_i32(slice)?;
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let handle = resources.new_own_by_id(id, u64::from(rep))?;
+            let handle = resources.adopt_wire_handle(id, raw)?;
             Ok(ComponentValue::Borrow(handle))
         }
         other => Err(RuntimeError::Unsupported(format!(
@@ -5181,23 +5301,27 @@ pub(crate) fn lower_flat_component_value_memfull(
             }
             Ok(out?)
         }
+        // Wall 15: memfull lower path — the wall-7 lift-to-lower
+        // adapter's LOWER side. See [`ResourceCtx::wire_of_by_id`]
+        // for why the wire carries the raw handle rather than the
+        // rep.
         DefValType::Own(target) => {
             let ComponentValue::Own(handle) = value else {
                 return Err(type_mismatch("own", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let rep = resources.rep_of_by_id(id, *handle)?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            Ok(vec![CoreValue::I32(rep as u32 as i32)])
+            let raw = resources.wire_of_by_id(id, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(raw as i32)])
         }
         DefValType::Borrow(target) => {
             let ComponentValue::Borrow(handle) = value else {
                 return Err(type_mismatch("borrow", value));
             };
             let id = resolve_resource_id_local(component, local_types, *target, resources)?;
-            let rep = resources.rep_of_by_id(id, *handle)?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            Ok(vec![CoreValue::I32(rep as u32 as i32)])
+            let raw = resources.wire_of_by_id(id, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            Ok(vec![CoreValue::I32(raw as i32)])
         }
         other => Err(RuntimeError::Unsupported(format!(
             "memory-mode lower: unsupported shape {}",

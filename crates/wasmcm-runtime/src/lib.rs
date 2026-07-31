@@ -451,6 +451,32 @@ fn resolve_type_def_alias_ref_inner(
                 _ => None,
             }
         }
+        // cargo-component 0.21 (wit-component 0.227) emits per-export
+        // shim components that hoist every transitively-referenced
+        // interface type through a chain of `(import "import-type-X"
+        // (type (eq K)))` decls, then re-`(export "X" (type M))`s them
+        // out. `absorb_export` inherits the target's origin verbatim,
+        // so the re-exported slot lands with `Origin::Import(K)` — the
+        // same origin the imported slot carries. Chase through the
+        // import's `TypeBound::Eq(target)` to reach the underlying
+        // `Definition` body in this same type-space; the shim's
+        // instantiate-line `(with "import-type-X" (type OUTER_IDX))`
+        // makes the substitution outer-scope-visible at wire time,
+        // but for the memory-free walker (which resolves against the
+        // shim component's own `types_by_idx`) the intra-component Eq
+        // chain is what closes the loop. `SubResource` bounds stay
+        // `None` — they are abstract, so the caller must route
+        // through `resolve_resource_slot` for handle typing rather
+        // than materialising a body here.
+        Origin::Import(k) => {
+            let imp = component.imports.get(k as usize)?;
+            match imp.ty {
+                ExternType::Type(wasmcm_ir::TypeBound::Eq(target)) => {
+                    resolve_type_def_alias_ref_inner(component, target, depth + 1)
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -532,6 +558,20 @@ fn resolve_type_def_through_aliases_inner(
                         _ => return None,
                     };
                     project_instance_body_type_export(component, inst_body, *name, depth + 1)
+                }
+                _ => None,
+            }
+        }
+        // Mirror the borrow-returning
+        // [`resolve_type_def_alias_ref_inner`]'s `Origin::Import(k)`
+        // chase — see its arm for the cargo-component 0.21 shim-export
+        // pattern this closes. `TypeBound::Eq(target)` recurses on
+        // `target`; `SubResource` stays `None`.
+        Origin::Import(k) => {
+            let imp = component.imports.get(k as usize)?;
+            match imp.ty {
+                ExternType::Type(wasmcm_ir::TypeBound::Eq(target)) => {
+                    resolve_type_def_through_aliases_inner(component, target, depth + 1)
                 }
                 _ => None,
             }
@@ -6412,11 +6452,51 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
                 let mut reg = registry.lock();
-                let _rep = reg.drop_own(target, handle).map_err(|e| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
-                        "canon resource.drop trampoline: {e}"
-                    )))
-                })?;
+                match reg.drop_own(target, handle) {
+                    Ok(_) => {}
+                    // Wall 15: `SlotOutOfBounds` on canon.resource.drop
+                    // is the wac-composed shim stack's borrow-cleanup
+                    // arm — a wit-bindgen-emitted `Drop` on a Rust
+                    // `Descriptor` / `TerminalOutput` etc. runs
+                    // `[resource-drop]X(handle)` at scope-close time.
+                    // Under the M6 shortcut the wire between the
+                    // caller-side canon-lower and the shim's
+                    // canon-lift carries the underlying `rep`, not the
+                    // table's handle-index — the shim's Rust struct
+                    // stores that rep as `.handle` and hands it to the
+                    // drop trampoline. The shared resource table has
+                    // no entry at that slot ordinal (it was never
+                    // minted through `canon.resource.new`), so a
+                    // strict drop traps with `SlotOutOfBounds` and
+                    // aborts the pipeline mid-cleanup — even though
+                    // the spec's `canon.resource.drop` on a borrowed
+                    // handle is defined as a no-op that just removes
+                    // the borrow marker.
+                    //
+                    // Treat `SlotOutOfBounds` as that spec-defined
+                    // no-op. `StaleHandle` (generation mismatch) still
+                    // traps — that arm names a genuine double-drop /
+                    // forged-handle bug the diagnostic must surface.
+                    // `OutstandingBorrows` and `WrongOwner` likewise
+                    // still trap — those arms are the M7 cross-instance
+                    // enforcement that this shortcut does not weaken.
+                    Err(RuntimeError::Resource(
+                        wasmcm_resources::ResourceError::SlotOutOfBounds { .. },
+                    )) => {}
+                    Err(e) => {
+                        let live = reg.live_count(target).unwrap_or(0);
+                        let raw = handle.as_u32();
+                        let id_opt = reg.type_idx_to_id.get(&target.0).copied();
+                        return Err(wasmcm_host_api::Error::Trap(
+                            wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                "canon resource.drop trampoline: {e} \
+                                 (target=type_idx#{ti}, resource_id={id_opt:?}, \
+                                 handle_raw={raw}, live_before={live})",
+                                ti = target.0,
+                            )),
+                        ));
+                    }
+                }
                 Ok(Vec::new())
             },
         );

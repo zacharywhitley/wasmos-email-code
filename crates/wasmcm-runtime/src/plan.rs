@@ -1165,21 +1165,25 @@ fn lower_leaf(
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
             out.push(Value::I32(idx as i32));
         }
+        // Wall 15: plan-executor's lower emits the handle's raw i32
+        // (standard Canonical-ABI wire), matching the interpreter's
+        // `wire_of_by_id` path in `marshal.rs`. See
+        // `ResourceCtx::wire_of` for the M6-vs-STD reconciliation.
         LeafKind::Own(target) => {
             let ComponentValue::Own(handle) = v else {
                 return Err(mismatch("own", v));
             };
-            let rep = resources.rep_of_pub(*target, *handle)?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            out.push(Value::I32((rep as u32) as i32));
+            let raw = resources.wire_of_pub(*target, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            out.push(Value::I32(raw as i32));
         }
         LeafKind::Borrow(target) => {
             let ComponentValue::Borrow(handle) = v else {
                 return Err(mismatch("borrow", v));
             };
-            let rep = resources.rep_of_pub(*target, *handle)?;
-            #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            out.push(Value::I32((rep as u32) as i32));
+            let raw = resources.wire_of_pub(*target, *handle)?;
+            #[allow(clippy::cast_possible_wrap)]
+            out.push(Value::I32(raw as i32));
         }
     }
     Ok(())
@@ -1497,18 +1501,27 @@ fn lift_leaf(
             }
             _ => Err(flat_shape_mismatch("i32", v)),
         },
+        // Wall 15: plan-executor's lift adopts the wire's i32 as
+        // either a live STD-canon-ABI handle or a fresh M6-mode rep.
+        // See `ResourceCtx::adopt_wire_handle` for the disambiguation.
         LeafKind::Own(target) => match v {
             #[allow(clippy::cast_sign_loss)]
             Value::I32(x) => {
-                let rep = *x as u32;
-                let handle = resources.new_own_pub(*target, u64::from(rep))?;
+                let raw = *x as u32;
+                let handle = resources.adopt_wire_handle_pub(*target, raw)?;
                 Ok(ComponentValue::Own(handle))
             }
             _ => Err(flat_shape_mismatch("i32", v)),
         },
-        LeafKind::Borrow(_) => Err(RuntimeError::Unsupported(
-            "plan: lifting a borrow<T> return value is deferred beyond M6".into(),
-        )),
+        LeafKind::Borrow(target) => match v {
+            #[allow(clippy::cast_sign_loss)]
+            Value::I32(x) => {
+                let raw = *x as u32;
+                let handle = resources.adopt_wire_handle_pub(*target, raw)?;
+                Ok(ComponentValue::Borrow(handle))
+            }
+            _ => Err(flat_shape_mismatch("i32", v)),
+        },
     }
 }
 
