@@ -243,12 +243,31 @@ fn component_blob_is_deterministic() {
 ///
 /// Two consecutive clean builds must still hash identically — the
 /// deterministic-build posture stays.
-// Refreshed alongside wall 15 (adopt-mode `own`/`borrow` wire
-// migrated from the M6 rep-on-wire shortcut to a
-// probe-then-fallback `adopt_wire_handle` helper — hot-path arms
-// grew a few instructions, so the compiled code shifted).
+// Refreshed 2026-07-30 for Task-95 (v2 stripped-component reconstruction).
+// Added: `wasmcm_provide_precompiled_module_with_bytes` raw extern +
+// `wasmcm_parser::stripped::reconstruct_if_stripped` call site inside
+// `wasmcm_parse_v2` / `wasmcm_parse` / `RuntimeInstanceImpl::instantiate`.
+// The new extern grew the canonical exports table; the reconstruction
+// pass grew the code section by the byte-splice + LEB helpers. Both
+// shift the deterministic SHA. Regenerate with `just build-runtime-guest`.
+//
+// v3 (Task-97 follow-on) does NOT change the guest binary — compression
+// happens host-side (the decomposer emits `.br`/`.gz` sidecars) and the
+// host loader decompresses before handing bytes to the guest via the
+// existing `wasmcm_provide_precompiled_module_with_bytes` extern. So the
+// v2 SHA above stays authoritative through v3.
+//
+// Wall 20 refresh (2026-07-31): thread `local_to_outer_res` through
+// [`Runtime::mint_host_callback_handle_with_local`] →
+// [`Runtime::mint_host_callback_handle_memfull`] (and its async sibling)
+// so the HostCallback trampoline's ResourceCtx can resolve interface-
+// local abstract sub-resource Refs via the outer-preimage vec built by
+// [`resolve_interface_func_slot`]. The change flows through
+// `wasmcm-runtime`'s compiled code into every embedder that pulls it in
+// as a dependency, including this crate's `wasm32-unknown-unknown`
+// build — new wire on the resource lower side, new SHA.
 const EXPECTED_TASK36_SHA: &str =
-    "832b531688dc710d6cd9e35ffc3a649bdf7de62c537f4c690c103aad9c143a6a";
+    "5482452017d0056121445c943d3515d87d160f073fbb83cf00d2c1e341e725bb";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -256,9 +275,9 @@ const EXPECTED_TASK36_SHA: &str =
 /// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
-// Refreshed alongside EXPECTED_TASK36_SHA (wall 15).
+// Refreshed 2026-07-31 alongside EXPECTED_TASK36_SHA (wall 20 landing).
 const PRE_WASM_OPT_SHA: &str =
-    "b430095f143cf60c5fbaf7bad2438cfef8bab94e622a37810c07e40b1b61b2f7";
+    "0a59004aa081252dfc4417b6a5e169ab35d32602f4f448195c409634f988e78e";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

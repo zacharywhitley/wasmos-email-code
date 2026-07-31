@@ -4648,6 +4648,9 @@ impl<E: HostEngine> Runtime<E> {
                     component,
                     &func_ty,
                     &[],
+                    // Bare-func import: no interface-local type space,
+                    // so no local -> outer preimage layer to pass.
+                    &[],
                     dispatch,
                     0,
                     num_funcs,
@@ -4664,7 +4667,7 @@ impl<E: HostEngine> Runtime<E> {
                 )));
             }
         };
-        let (func_idx_in_interface, func_ty, local_types, _local_to_outer) =
+        let (func_idx_in_interface, func_ty, local_types, local_to_outer) =
             resolve_interface_func_slot(component, interface_ty_idx, projected_name)?;
         // Wall 11 (provider-side ordering translation): when the
         // HostCallback source carries a `provider_func_names` snapshot
@@ -4720,6 +4723,15 @@ impl<E: HostEngine> Runtime<E> {
             component,
             &func_ty,
             &local_types,
+            // Wall 20: thread the per-local-slot outer TypeIdx
+            // preimage through so the trampoline's ResourceCtx can
+            // resolve interface-local resource Refs (e.g. an
+            // `own<TypeIdx(0)>` returned by
+            // `host:onnx-runtime/runtime.session.load` whose local
+            // slot 0 is an abstract `type (sub resource)` export)
+            // via [`marshal::resolve_resource_id_local`]'s
+            // outer-preimage fallback.
+            &local_to_outer,
             dispatch,
             dispatch_func_idx,
             num_funcs,
@@ -4816,6 +4828,23 @@ impl<E: HostEngine> Runtime<E> {
         component: &Arc<Component>,
         func_ty: &wasmcm_ir::FuncType,
         local_types: &[Option<TypeDef>],
+        // Wall 20: per-local-slot outer [`TypeIdx`] preimage (from
+        // [`resolve_interface_func_slot`]). Threaded into the
+        // trampoline's [`marshal::ResourceCtx::local_to_outer_res`] so
+        // `own` / `borrow` arms of the walker can resolve interface-
+        // local resource Refs — in particular the abstract
+        // `type (sub resource)` local slots (whose body is `None`)
+        // whose concrete outer counterpart lives at an
+        // `Alias::InstanceExport { sort: Type, instance: <iface>, name }`
+        // slot in the enclosing component's `types_by_idx`. Without
+        // this the trampoline's `store_value_at_dyn` for an
+        // `own<TypeIdx(0)>` result (e.g. `host:onnx-runtime`'s
+        // `runtime.session.load -> own<session>`) surfaces as
+        // `UnknownResourceType { type_idx: TypeIdx(0) }` because the
+        // outer's `type_idx_to_id` has no entry at outer TypeIdx 0.
+        // Symmetric to the wall-7 `synthesize_lift_to_lower_adapter`
+        // threading landed at wall 12.
+        local_to_outer_res: &[Option<TypeIdx>],
         dispatch: HostCallbackDispatch,
         func_idx_in_interface: u32,
         num_funcs: u32,
@@ -4903,6 +4932,7 @@ impl<E: HostEngine> Runtime<E> {
                 resources,
                 component,
                 local_types,
+                local_to_outer_res,
                 cb_handle,
             );
         }
@@ -4955,6 +4985,7 @@ impl<E: HostEngine> Runtime<E> {
                 func_idx_in_interface,
                 resources,
                 local_types,
+                local_to_outer_res,
                 mem_ctx,
                 params_spilled,
                 results_spilled,
@@ -4986,6 +5017,13 @@ impl<E: HostEngine> Runtime<E> {
         // trampoline can resolve local Refs at call time.  Cloned into
         // an owned Vec because the closure is `'static`.
         let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        // Wall 20: snapshot the local -> outer TypeIdx preimage
+        // mapping alongside `local_types_captured`. See the docstring
+        // on the enclosing method's `local_to_outer_res` param for
+        // why this is required for `own` / `borrow` arms of the
+        // walker to resolve interface-local resource Refs whose local
+        // body is an abstract `type (sub resource)` slot (None).
+        let local_to_outer_res_captured: Vec<Option<TypeIdx>> = local_to_outer_res.to_vec();
         let callback: HostFuncCallback = alloc::sync::Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 if args.len() != expected_arg_count {
@@ -4995,6 +5033,12 @@ impl<E: HostEngine> Runtime<E> {
                         n = args.len(),
                     )));
                 }
+                let l2o_ref: Option<&[Option<TypeIdx>]> =
+                    if local_to_outer_res_captured.is_empty() {
+                        None
+                    } else {
+                        Some(&local_to_outer_res_captured)
+                    };
                 // Lift each param off the flat wire.  Scalars still
                 // ride the historical fast path; aggregates recurse
                 // through the memory-free walker in `marshal`.  The
@@ -5009,7 +5053,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
-                        local_to_outer_res: None,
+                        local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -5102,7 +5146,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
-                            local_to_outer_res: None,
+                            local_to_outer_res: l2o_ref,
                         };
                         let local_ref: Option<&[Option<TypeDef>]> =
                             if local_types_captured.is_empty() {
@@ -5757,6 +5801,15 @@ impl<E: HostEngine> Runtime<E> {
         func_idx_in_interface: u32,
         resources: &SharedResourceRegistry,
         local_types: &[Option<TypeDef>],
+        // Wall 20: see the docstring on
+        // [`Self::mint_host_callback_handle_with_local`]'s
+        // `local_to_outer_res` param for the fix's motivation. The
+        // memfull trampoline is where the wall #20 diagnostic
+        // surfaces (its `store result at retptr` frame invokes
+        // [`marshal::store_value_at_dyn`] on the memory-mode result,
+        // whose `DefValType::Own(TypeIdx(k))` arm routes through
+        // [`marshal::resolve_resource_id_local`]).
+        local_to_outer_res: &[Option<TypeIdx>],
         mem_ctx: HostCallbackMemory,
         params_spilled: bool,
         results_spilled: bool,
@@ -5812,6 +5865,15 @@ impl<E: HostEngine> Runtime<E> {
         let result_shape_captured = result_shape;
         let param_flat_lens_captured = param_flat_lens;
         let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        // Wall 20: capture the local -> outer TypeIdx preimage
+        // mapping alongside `local_types_captured`. The `store result
+        // at retptr` path (below) hands this to the ResourceCtx so
+        // `store_value_at_dyn`'s `DefValType::Own(TypeIdx(k))` arm
+        // resolves an interface-local abstract resource slot (whose
+        // local body is None) to the outer `ResourceId` recorded by
+        // [`build_resource_id_index`] against the enclosing
+        // component's `types_by_idx`.
+        let local_to_outer_res_captured: Vec<Option<TypeIdx>> = local_to_outer_res.to_vec();
         // Memory-mode context — the engine handle stays as an
         // `Arc<dyn HostEngine>` alongside the memory + realloc
         // handles.  The callback body reaches for it via the widened
@@ -5831,6 +5893,12 @@ impl<E: HostEngine> Runtime<E> {
                         n = args.len(),
                     )));
                 }
+                let l2o_ref: Option<&[Option<TypeIdx>]> =
+                    if local_to_outer_res_captured.is_empty() {
+                        None
+                    } else {
+                        Some(&local_to_outer_res_captured)
+                    };
                 let memory = mem_ctx_captured.memory;
                 let realloc = mem_ctx_captured.realloc;
                 let encoding = mem_ctx_captured.string_encoding;
@@ -5868,7 +5936,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
-                        local_to_outer_res: None,
+                        local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -5997,7 +6065,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
-                        local_to_outer_res: None,
+                        local_to_outer_res: l2o_ref,
                     };
                     marshal::store_value_at_dyn(
                         engine_dyn,
@@ -6033,7 +6101,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
-                            local_to_outer_res: None,
+                            local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
                             &component_captured,
@@ -6064,7 +6132,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
-                            local_to_outer_res: None,
+                            local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfull(
                             engine_dyn,
@@ -6159,6 +6227,13 @@ impl<E: HostEngine> Runtime<E> {
         resources: &SharedResourceRegistry,
         component: &Arc<Component>,
         local_types: &[Option<TypeDef>],
+        // Wall 20: parallels
+        // [`Self::mint_host_callback_handle_with_local`]'s
+        // `local_to_outer_res` param — see that docstring for the
+        // fix's motivation. Threaded into the async trampoline's
+        // ResourceCtx so `own` / `borrow` arms of the walker resolve
+        // interface-local resource Refs through the outer preimage.
+        local_to_outer_res: &[Option<TypeIdx>],
         callback_handle: FuncHandle,
     ) -> Result<FuncHandle, RuntimeError> {
         // ADR-015 INV-3 (Gap E): the trampoline body below fires
@@ -6200,6 +6275,10 @@ impl<E: HostEngine> Runtime<E> {
         let result_shape_captured = result_shape;
         let param_flat_lens_captured = param_flat_lens;
         let local_types_captured: Vec<Option<TypeDef>> = local_types.to_vec();
+        // Wall 20: parallel to the memfull path — capture the
+        // local -> outer TypeIdx preimage so the async trampoline's
+        // ResourceCtx can resolve interface-local resource Refs.
+        let local_to_outer_res_captured: Vec<Option<TypeIdx>> = local_to_outer_res.to_vec();
         // CM async-callback three-i32 spec:
         //   [event: i32, waitable: i32, payload: i32] -> [i32]
         // Beta.3 uses the SUBTASK event ordinal with placeholder
@@ -6223,6 +6302,12 @@ impl<E: HostEngine> Runtime<E> {
                 } else {
                     Some(&local_types_captured)
                 };
+                let l2o_ref: Option<&[Option<TypeIdx>]> =
+                    if local_to_outer_res_captured.is_empty() {
+                        None
+                    } else {
+                        Some(&local_to_outer_res_captured)
+                    };
                 // Lift each param off the flat wire — mirror of the
                 // memfree scalar/aggregate path in
                 // [`Self::mint_host_callback_handle_with_local`].
@@ -6233,7 +6318,7 @@ impl<E: HostEngine> Runtime<E> {
                         tables: &mut reg.tables,
                         type_idx_to_id: &reg.type_idx_to_id,
                         owner: reg.owner,
-                        local_to_outer_res: None,
+                        local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
@@ -6311,7 +6396,7 @@ impl<E: HostEngine> Runtime<E> {
                             tables: &mut reg.tables,
                             type_idx_to_id: &reg.type_idx_to_id,
                             owner: reg.owner,
-                            local_to_outer_res: None,
+                            local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
                             &component_captured,
@@ -15585,6 +15670,155 @@ mod tests {
             alloc::vec!["only-func".to_string()],
             "Wall 11: type decls and non-func exports must not contribute to the \
              provider's func-slot ordering — only Export{{ty: Func(_)}} entries count"
+        );
+    }
+
+    // -----------------------------------------------------------------
+    // Wall 20 (own<T> lower through the HostCallback trampoline)
+    // -----------------------------------------------------------------
+    //
+    // Wall 20 surfaces at the wac-composed adopt-mode pipeline when the
+    // ORT provider (satisfied via `ImportedInstance::HostCallback`)
+    // returns an `own<session>` handle for
+    // `host:onnx-runtime/runtime.session.load`. The result-side
+    // `store_value_at_dyn` walker reaches `DefValType::Own(TypeIdx(0))`
+    // in the interface's LOCAL type space (the interface declares an
+    // abstract `type (sub resource) session` at local slot 0) and asks
+    // `resolve_resource_id_local` for the outer `ResourceId`. Wall 20's
+    // failure shape was that the trampoline's `ResourceCtx.local_to_outer_res`
+    // was hardwired to `None`, so the wall-12 outer-preimage fallback
+    // never fired and the walker fell through to `resources.resource_id(
+    // TypeIdx(0))` against the OUTER type space — where TypeIdx(0) is
+    // not a resource, surfacing as `UnknownResourceType { type_idx:
+    // TypeIdx(0) }`.
+    //
+    // The fix threads `local_to_outer` from
+    // [`resolve_interface_func_slot`] through
+    // [`Runtime::mint_host_callback_handle_with_local`] →
+    // [`Runtime::mint_host_callback_handle_memfull`] (and its async
+    // sibling) into the trampoline's ResourceCtx capture. This test
+    // pins the upstream half of the plumbing: given a wall-20-shaped
+    // interface (abstract sub-resource + func returning `own<T>` for it)
+    // and a matching outer `Alias::InstanceExport { sort: Type, name:
+    // "session" }` slot at outer TypeIdx `k`, `resolve_interface_func_slot`
+    // returns a `local_to_outer` vec whose slot for the func's ref
+    // TypeIdx carries `Some(TypeIdx(k))` — exactly the preimage the
+    // trampoline's `resolve_resource_id_local` needs to succeed. The
+    // downstream half (that `resolve_resource_id_local` consumes the
+    // preimage to reach the outer `ResourceId`) is pinned by
+    // [`marshal::wall_12_layout_tests::wall_12_resolve_resource_id_local_uses_outer_preimage_for_abstract_slot`].
+    #[test]
+    fn wall_20_resolve_interface_func_slot_lifts_alias_instanceexport_onto_abstract_resource() {
+        use wasmcm_ir::instances::{Origin, ResolvedRef};
+        use wasmcm_ir::{
+            Alias, ComponentTypeExtern, DefValType, Import, InstanceTypeBody,
+            InstanceTypeDecl, TypeBound, TypeDef,
+        };
+        // Layout mirrors the wire wit-bindgen emits for wac-composed
+        // host-side resource-returning imports (e.g.
+        // host:onnx-runtime/runtime.session.load):
+        //
+        //   Interface body (Instance type):
+        //     local 0: (export "session" (type (sub resource)))
+        //       -> local_types[0] = None (abstract)
+        //     local 1: type load-ty = func(x: u32) -> own<local[0]>
+        //       -> TypeDef::Func(...)
+        //     Export "load" (func local[1])
+        //
+        //   Outer types_by_idx:
+        //     [0] Origin::Definition — the Instance body
+        //     [1] Origin::Alias(k) — Alias::InstanceExport
+        //           { sort: Type, instance: 0, name: "session" }
+        //       -> this is the OUTER preimage of the interface's
+        //          abstract sub-resource export.
+        let mut c = Component::empty(0);
+        let session_name = c.strings.intern("session");
+        let load_name = c.strings.intern("load");
+        let x_name = c.strings.intern("x");
+        // Slot 0 of the outer's `types` (and types_by_idx) — the
+        // interface body. Refs inside its InstanceTypeBody live in
+        // the interface's LOCAL space, not the outer's.
+        let load_func_ty = FuncType {
+            params: alloc::boxed::Box::from([(x_name, ValType::Prim(PrimValType::U32))]),
+            // `own<local[0]>` — local slot 0 (the abstract sub-resource
+            // export). The `Ref(TypeIdx(0))` here is INSIDE the
+            // Own body, which itself is a Defined type living at
+            // local slot 1.
+            result: Some(ValType::Ref(TypeIdx(1))),
+            is_async: false,
+        };
+        let iface_body = InstanceTypeBody {
+            decls: alloc::boxed::Box::from([
+                InstanceTypeDecl::Export {
+                    name: session_name,
+                    ty: ComponentTypeExtern::Type(TypeBound::SubResource),
+                },
+                InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Defined(
+                    DefValType::Own(TypeIdx(0)),
+                ))),
+                InstanceTypeDecl::Type(alloc::boxed::Box::new(TypeDef::Func(load_func_ty))),
+                InstanceTypeDecl::Export {
+                    name: load_name,
+                    ty: ComponentTypeExtern::Func(TypeIdx(2)),
+                },
+            ]),
+        };
+        c.types.push(TypeDef::Instance(iface_body));
+        c.types_by_idx
+            .push(ResolvedRef::new(Origin::Definition(0)));
+        c.imports.push(Import {
+            name: wasmcm_ir::ExternName {
+                name: "host:onnx-runtime/runtime".into(),
+                attrs: alloc::boxed::Box::from([] as [wasmcm_ir::ExternAttribute; 0]),
+            },
+            ty: ExternType::Instance(TypeIdx(0)),
+        });
+        c.instances_by_idx
+            .push(ResolvedRef::new(Origin::Import(0)));
+        // Outer type-idx 1 — Alias::InstanceExport projecting the
+        // interface's abstract `session` type export. This is the
+        // outer preimage `build_resource_id_index` would key under
+        // a synthetic `ResourceId` at type_idx_to_id[1]. The wall-20
+        // fix threads this back to the trampoline so a returned
+        // handle's on-wire lowering resolves cleanly rather than
+        // falling through to the outer's TypeIdx(0) (which points at
+        // the Instance body — NOT a resource — surfacing wall 20).
+        c.aliases.push(Alias::InstanceExport {
+            sort: wasmcm_ir::SortTag::Type,
+            instance: 0,
+            name: session_name,
+        });
+        c.types_by_idx.push(ResolvedRef::new(Origin::Alias(0)));
+        let (func_slot, _func_ty, local_types, local_to_outer) =
+            resolve_interface_func_slot(&c, TypeIdx(0), "load")
+                .expect("wall-20 fixture: `load` func-slot must resolve");
+        assert_eq!(
+            func_slot, 0,
+            "the interface has exactly one func-typed export; its \
+             subset-local slot must be 0"
+        );
+        // The abstract sub-resource export lands at local slot 0 with
+        // a None body — the local-slot-only path of
+        // `resolve_resource_id_local` short-circuits with no direct
+        // hit here, forcing the outer-preimage fallback.
+        assert!(
+            local_types.first().and_then(Clone::clone).is_none(),
+            "local slot 0 (the sub-resource export) must have a None body"
+        );
+        // Wall 20 invariant: the named-export scan in
+        // `resolve_interface_func_slot` layered the outer TypeIdx(1)
+        // preimage onto local slot 0 by matching the
+        // `Alias::InstanceExport { name: "session" }` slot against
+        // the interface's type export named `session`. Without this
+        // layering the trampoline's ResourceCtx would have no route
+        // from local TypeIdx(0) to a valid outer resource id.
+        assert_eq!(
+            local_to_outer.first().copied().flatten(),
+            Some(TypeIdx(1)),
+            "wall-20 fix: `resolve_interface_func_slot` must lift the \
+             outer `Alias::InstanceExport {{ sort: Type, name: \"session\" }}` \
+             slot's TypeIdx onto the interface's abstract sub-resource local \
+             slot — the trampoline consumes this via ResourceCtx.local_to_outer_res"
         );
     }
 }
