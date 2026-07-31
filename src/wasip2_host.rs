@@ -22,22 +22,22 @@
 //!   `tokio::time::sleep` via `spawn_blocking` (matches the pattern
 //!   `wasmos::host::timers` already uses).
 //!
-//! Real, with caveats:
-//! - Every `fs-*` primitive — open / read / write / close / stat /
-//!   sync / truncate / mkdir-at / unlink-at / rmdir-at / rename-at /
-//!   pread / pwrite / stat-at / symlink-at / link-at / readlink-at /
-//!   set-times / set-times-at. Preopens come from
-//!   [`HostState::with_preopens`]; opened fds live on
+//! Every leaf real. Notable per-platform caveats documented at the
+//! use site:
+//! - fs: preopens via [`HostState::with_preopens`], fds via
 //!   [`Wasip2FsCtx::fds`]. Paths are syntactically sandboxed under
 //!   the preopen root — `..`, absolute paths, and Windows path
-//!   prefixes are rejected before touching the filesystem. Symlink
-//!   creation is Unix-only for MVP; Windows returns
-//!   `HostError::Internal` until we grow a target-kind guess.
-//! - Every `net-tcp-*` / `net-udp-*` primitive — via
-//!   `socket2::Socket` configured non-blocking. TCP splits create /
-//!   bind / listen / connect / accept / send / recv / shutdown /
-//!   close cleanly; UDP splits create / bind / (connect+disconnect)
-//!   / send-{to,connected} / recv-{from,connected} / close.
+//!   prefixes are rejected before touching the filesystem. Windows
+//!   symlink-at picks between `symlink_dir` / `symlink_file` by
+//!   stat-ing the target (dangling → symlink_file, matching
+//!   Windows `mklink` default).  `fs-link-at`'s `follow_symlinks`
+//!   arg routes through `libc::linkat(AT_SYMLINK_FOLLOW)` on Unix;
+//!   silently ignored on non-Unix (stdlib exposes no equivalent).
+//! - sockets: `socket2::Socket` configured non-blocking; TCP splits
+//!   create / bind / listen / connect / accept / send / recv /
+//!   shutdown / close cleanly; UDP splits create / bind /
+//!   (connect + kernel-level AF_UNSPEC disconnect) /
+//!   send-{to,connected} / recv-{from,connected} / close.
 //! - `net-poll` is a real single-fd readiness snapshot via
 //!   `libc::poll` on Unix (timeout=0, POLLIN→readable, POLLOUT→
 //!   writable, POLLERR|POLLHUP→error). Non-Unix falls back to the
@@ -600,21 +600,15 @@ impl prim::Host for HostState {
         &mut self,
         from_dir: u32,
         from_path: String,
-        _follow_symlinks: bool,
+        follow_symlinks: bool,
         to_dir: u32,
         to_path: String,
     ) -> Result<(), HostError> {
-        // MVP note: std::fs::hard_link does not expose the
-        // AT_SYMLINK_FOLLOW distinction on Unix (it defaults to
-        // NOT following, matching POSIX linkat's default). The
-        // `follow_symlinks` arg is honored at the WIT level for
-        // shape parity; the flag is dropped in this native impl
-        // until we switch to nix::unistd::linkat or similar.
         let from_root = self.wasip2_fs.preopen_root(from_dir)?.to_path_buf();
         let from_full = resolve_under(&from_root, &from_path)?;
         let to_root = self.wasip2_fs.preopen_root(to_dir)?.to_path_buf();
         let to_full = resolve_under(&to_root, &to_path)?;
-        std::fs::hard_link(&from_full, &to_full).map_err(|e| map_io_kind(&e))
+        link_at_impl(&from_full, &to_full, follow_symlinks)
     }
 
     fn fs_readlink_at(&mut self, dir: u32, path: String) -> Result<String, HostError> {
@@ -688,16 +682,20 @@ impl prim::Host for HostState {
         &mut self,
         dir: u32,
         path: String,
-        _follow_symlinks: bool,
+        follow_symlinks: bool,
     ) -> Result<FsStatResult, HostError> {
         let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
         let full = resolve_under(&root, &path)?;
-        // MVP: symlink_metadata (follow_symlinks=false) is
-        // Unix-specific in the stdlib API surface we're using; use
-        // std::fs::metadata which follows symlinks — matches the
-        // resolve_under caveat about symlinks. Tightening this
-        // requires a per-platform match, tracked as its follow-up.
-        stat_path(&full)
+        // `std::fs::metadata` follows symlinks; `symlink_metadata`
+        // returns the link's own metadata. Both are portable across
+        // Unix + Windows in the stdlib.
+        let meta = if follow_symlinks {
+            std::fs::metadata(&full)
+        } else {
+            std::fs::symlink_metadata(&full)
+        }
+        .map_err(|e| map_io_kind(&e))?;
+        Ok(metadata_to_stat(&meta))
     }
 
     // -----------------------------------------------------------------
@@ -985,12 +983,14 @@ impl prim::Host for HostState {
     }
 
     fn net_udp_disconnect(&mut self, sock: u32) -> Result<(), HostError> {
-        // POSIX-way to disconnect an unconnected UDP socket is to
-        // connect() to AF_UNSPEC — socket2 doesn't expose that
-        // directly. Best-effort: clear the connected flag and let
-        // the OS keep its association until the next connect. Guests
-        // that need a hard reset should close and recreate.
+        // POSIX contract: `connect()` with sa_family=AF_UNSPEC clears
+        // the socket's peer association at the kernel level. socket2
+        // doesn't expose this cleanly, so we drop to libc directly on
+        // Unix. On non-Unix we soft-reset the flag; kernel state may
+        // drift but the guest-visible dispatch (connected vs
+        // unconnected receive path) stays correct.
         let entry = udp_entry_mut(self, sock)?;
+        udp_disconnect_kernel(&entry.socket)?;
         entry.connected = false;
         Ok(())
     }
@@ -1327,6 +1327,57 @@ fn udp_entry_mut<'a>(
     }
 }
 
+/// Kernel-level UDP disconnect. POSIX `connect()` with a sockaddr
+/// whose `sa_family == AF_UNSPEC` clears the socket's stored peer;
+/// after this call the socket accepts / sends datagrams to any peer
+/// again. Distinct from the soft flag flip because the OS state
+/// really changes.
+///
+/// Unix: build an AF_UNSPEC sockaddr and issue `libc::connect`. On
+/// success the kernel returns 0; some kernels return EAFNOSUPPORT
+/// (97 on Linux) for the AF_UNSPEC dance — that's the documented
+/// "success" indicator for disconnect, not a failure. Others return
+/// 0 cleanly. Treat both as OK.
+///
+/// Non-Unix: no-op; the caller-side flag flip is the only guarantee.
+#[cfg(unix)]
+fn udp_disconnect_kernel(sock: &socket2::Socket) -> Result<(), HostError> {
+    use std::os::fd::AsRawFd;
+    let fd = sock.as_raw_fd();
+    // AF_UNSPEC sockaddr — zero-initialized with the family field
+    // overwritten. libc::sockaddr is architecturally sized for the
+    // largest supported family; a zero payload is fine because the
+    // kernel only reads sa_family for the disconnect path.
+    let mut sa: libc::sockaddr = unsafe { std::mem::zeroed() };
+    sa.sa_family = libc::AF_UNSPEC as libc::sa_family_t;
+    // Safety: valid fd (we hold the Socket alive), valid sockaddr
+    // (initialized above), correct size. libc::connect either
+    // returns 0 or -1 with errno.
+    let rc = unsafe {
+        libc::connect(
+            fd,
+            &sa as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr>() as libc::socklen_t,
+        )
+    };
+    if rc == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    // Documented "success" arms for AF_UNSPEC disconnect on some
+    // kernels — treat as OK. EAFNOSUPPORT is Linux's return for
+    // the disconnect dance; NetBSD returns 0.
+    if matches!(err.raw_os_error(), Some(libc::EAFNOSUPPORT)) {
+        return Ok(());
+    }
+    Err(map_io_kind(&err))
+}
+
+#[cfg(not(unix))]
+fn udp_disconnect_kernel(_sock: &socket2::Socket) -> Result<(), HostError> {
+    Ok(())
+}
+
 /// Extract the raw OS-level socket handle from an `FdEntry` for
 /// use with `libc::poll`. Returns `None` for non-socket entries
 /// (files) so callers can distinguish "not a socket" from "socket
@@ -1532,21 +1583,89 @@ fn ns_to_filetime_opt(ns: u64) -> Option<filetime::FileTime> {
 
 /// Create a symbolic link portably. On Unix the direction is a
 /// straight `symlink(target, link)`. On Windows a symlink needs an
-/// explicit target-kind (`symlink_file` vs `symlink_dir`) which we
-/// cannot always know for a still-non-existent target — bail with
-/// `Unsupported` (surfaced as `Internal`) rather than guess.
+/// explicit target-kind (`symlink_file` vs `symlink_dir`); we pick
+/// by stat-ing the target when it exists, falling back to
+/// `symlink_file` for dangling links (matches Windows CLI `mklink`
+/// default behavior).
 #[cfg(unix)]
 fn symlink_impl(target: &str, link: &Path) -> Result<(), HostError> {
     std::os::unix::fs::symlink(target, link).map_err(|e| map_io_kind(&e))
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn symlink_impl(target: &str, link: &Path) -> Result<(), HostError> {
+    // If the target exists and is a directory, use symlink_dir;
+    // otherwise fall through to symlink_file. Windows treats these
+    // as distinct filesystem objects, so a dangling link that later
+    // resolves to a directory would be broken — the guess is
+    // best-effort matching Windows conventions.
+    let target_is_dir = std::fs::metadata(target)
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
+    if target_is_dir {
+        std::os::windows::fs::symlink_dir(target, link)
+            .map_err(|e| map_io_kind(&e))
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+            .map_err(|e| map_io_kind(&e))
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn symlink_impl(_target: &str, _link: &Path) -> Result<(), HostError> {
     Err(HostError::Internal(
-        "fs-symlink-at: platform lacks a target-kind-agnostic \
-         symlink primitive; use Unix or a per-target-kind path"
-            .into(),
+        "fs-symlink-at: platform lacks a symlink primitive".into(),
     ))
+}
+
+/// Create a hard link with control over symlink-following on the
+/// source path.
+///
+/// Unix path uses `libc::linkat(AT_FDCWD, from, AT_FDCWD, to,
+/// flags)` — the AT_FDCWD directive tells linkat to treat the
+/// paths as ordinary paths (already resolved under a preopen).
+/// `AT_SYMLINK_FOLLOW` in `flags` mirrors the WIT `follow_symlinks`
+/// semantic. Non-Unix falls back to `std::fs::hard_link` and the
+/// flag is silently ignored — the stdlib does not expose the
+/// distinction.
+#[cfg(unix)]
+fn link_at_impl(from: &Path, to: &Path, follow_symlinks: bool) -> Result<(), HostError> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let from_c = CString::new(from.as_os_str().as_bytes())
+        .map_err(|_| HostError::InvalidArgument)?;
+    let to_c = CString::new(to.as_os_str().as_bytes())
+        .map_err(|_| HostError::InvalidArgument)?;
+    let flags: libc::c_int = if follow_symlinks {
+        libc::AT_SYMLINK_FOLLOW
+    } else {
+        0
+    };
+    // Safety: two valid NUL-terminated C strings, valid AT_FDCWD
+    // sentinel, valid flags. libc::linkat returns 0 on success or
+    // -1 with errno.
+    let rc = unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            from_c.as_ptr(),
+            libc::AT_FDCWD,
+            to_c.as_ptr(),
+            flags,
+        )
+    };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(map_io_kind(&std::io::Error::last_os_error()))
+    }
+}
+
+#[cfg(not(unix))]
+fn link_at_impl(from: &Path, to: &Path, _follow_symlinks: bool) -> Result<(), HostError> {
+    // Windows stdlib doesn't expose AT_SYMLINK_FOLLOW; hard_link
+    // uses whatever the platform default is. Guest sees the
+    // documented caveat via the module-level docs.
+    std::fs::hard_link(from, to).map_err(|e| map_io_kind(&e))
 }
 
 /// Positional write implementation shared by `fs-pwrite`. Same

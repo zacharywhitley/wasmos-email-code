@@ -480,6 +480,96 @@ fn tcp_shutdown_on_bound_but_not_connected_is_rejected() {
     host.net_tcp_close(sock).expect("close");
 }
 
+#[cfg(unix)]
+#[test]
+fn udp_disconnect_kernel_level_clears_peer_association() {
+    // Bind a, b, c. Connect a → b. Send a small datagram from c to
+    // a — with a still connected to b the kernel drops it (POSIX:
+    // connected UDP filters datagrams not from the peer). After
+    // disconnect, another datagram from c must be visible via
+    // recv-from on a.
+    //
+    // This is the specific behavior a soft flag-flip would fail:
+    // send from c would land in the socket buffer only if the
+    // kernel-level connect has actually been undone.
+    let mut host = HostState::new();
+
+    let a = host.net_udp_create(0).expect("create a");
+    let b = host.net_udp_create(0).expect("create b");
+    let c = host.net_udp_create(0).expect("create c");
+    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec()).expect("bind a");
+    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec()).expect("bind b");
+    host.net_udp_bind(c, 0, 0, LOCAL_V4.to_vec()).expect("bind c");
+    let a_addr = host.net_udp_local_addr(a).expect("local a");
+    let b_addr = host.net_udp_local_addr(b).expect("local b");
+
+    host.net_udp_connect(a, 0, b_addr.port, LOCAL_V4.to_vec())
+        .expect("connect a→b");
+
+    // c sends to a — should be silently dropped while a is
+    // connected to b. Give the kernel a beat to drop it.
+    host.net_udp_send_to(
+        c,
+        b"blocked".to_vec(),
+        NetEndpoint {
+            family: 0,
+            port: a_addr.port,
+            addr: LOCAL_V4.to_vec(),
+            scope_id: 0,
+            flow_info: 0,
+        },
+    )
+    .expect("send from c pre-disconnect");
+    sleep(Duration::from_millis(50));
+    match host.net_udp_recv_from(a, 64) {
+        Ok((_, _)) => panic!("connected socket must drop off-peer datagrams"),
+        Err(HostError::WouldBlock) => {}
+        Err(e) => panic!("unexpected recv-from err: {e:?}"),
+    }
+
+    // Now disconnect a — kernel-level, not just flag.
+    host.net_udp_disconnect(a).expect("disconnect a");
+
+    // c sends again — must now be visible via recv-from.
+    let payload = b"visible".to_vec();
+    spin_wait(
+        || match host.net_udp_send_to(
+            c,
+            payload.clone(),
+            NetEndpoint {
+                family: 0,
+                port: a_addr.port,
+                addr: LOCAL_V4.to_vec(),
+                scope_id: 0,
+                flow_info: 0,
+            },
+        ) {
+            Ok(_) => Ok(true),
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "send from c post-disconnect",
+    );
+
+    let mut got = None;
+    spin_wait(
+        || match host.net_udp_recv_from(a, 64) {
+            Ok((bytes, _)) if !bytes.is_empty() => {
+                got = Some(bytes);
+                Ok(true)
+            }
+            Ok(_) | Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "recv-from on a post-disconnect",
+    );
+    assert_eq!(got.as_deref(), Some(payload.as_slice()));
+
+    host.net_udp_close(a).expect("close a");
+    host.net_udp_close(b).expect("close b");
+    host.net_udp_close(c).expect("close c");
+}
+
 #[test]
 fn cross_type_close_is_rejected() {
     let mut host = HostState::new();

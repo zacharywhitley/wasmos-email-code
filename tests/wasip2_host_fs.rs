@@ -232,6 +232,88 @@ fn read_of_missing_file_reports_not_found() {
 
 #[cfg(unix)]
 #[test]
+fn stat_at_follow_symlinks_distinguishes_link_from_target() {
+    // Create a target file and a symlink; stat-at with follow=true
+    // should see RegularFile of the target's size, with follow=false
+    // it should see Symlink.
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let fd = host
+        .fs_open(0, "target.bin".into(), 0b1110)
+        .expect("open target");
+    host.fs_write(fd, vec![0u8; 11]).expect("write 11");
+    host.fs_close(fd).expect("close");
+
+    host.fs_symlink_at(0, "target.bin".into(), "link.bin".into())
+        .expect("symlink-at");
+
+    let followed = host
+        .fs_stat_at(0, "link.bin".into(), true)
+        .expect("stat-at follow=true");
+    assert!(matches!(followed.kind, FsKind::RegularFile));
+    assert_eq!(followed.size_bytes, 11);
+
+    let not_followed = host
+        .fs_stat_at(0, "link.bin".into(), false)
+        .expect("stat-at follow=false");
+    assert!(
+        matches!(not_followed.kind, FsKind::Symlink),
+        "expected Symlink for follow=false, got {:?}",
+        not_followed.kind
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn link_at_follow_symlinks_true_hardlinks_the_target() {
+    // Set up: file `orig` + symlink `sym → orig`. hard-link
+    // with follow=true from `sym` should produce a new hardlink to
+    // `orig`; write to `orig`, read via the new hardlink, see the
+    // update. Sanity-check by stat: the hardlink is a RegularFile
+    // (not a Symlink).
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let fd = host
+        .fs_open(0, "orig".into(), 0b1110)
+        .expect("open orig");
+    host.fs_write(fd, b"v1".to_vec()).expect("write v1");
+    host.fs_close(fd).expect("close");
+
+    host.fs_symlink_at(0, "orig".into(), "sym".into())
+        .expect("symlink-at");
+
+    // follow=true: link points at orig's inode (not the symlink).
+    host.fs_link_at(0, "sym".into(), true, 0, "hard".into())
+        .expect("link-at follow=true");
+
+    // Rewrite orig; hardlink must observe the change (proves it's
+    // the same inode).
+    let fd = host
+        .fs_open(0, "orig".into(), 0b1110)
+        .expect("reopen orig");
+    host.fs_write(fd, b"v2".to_vec()).expect("write v2");
+    host.fs_close(fd).expect("close");
+
+    let fd = host
+        .fs_open(0, "hard".into(), 0b0001)
+        .expect("open hard");
+    let got = host.fs_read(fd, 8).expect("read hard");
+    assert_eq!(&got, b"v2");
+    host.fs_close(fd).expect("close hard");
+
+    // stat-at follow=false on `hard` — it must be a RegularFile,
+    // NOT a Symlink (proving link_at followed the sym before
+    // linking).
+    let s = host
+        .fs_stat_at(0, "hard".into(), false)
+        .expect("stat-at hard");
+    assert!(matches!(s.kind, FsKind::RegularFile));
+}
+
+#[cfg(unix)]
+#[test]
 fn symlink_at_and_readlink_at_round_trip() {
     let tmp = fresh_tmp();
     let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
