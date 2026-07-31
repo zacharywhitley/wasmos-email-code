@@ -258,6 +258,16 @@ pub struct SystemProjections {
     /// Feature name → (available, provider, detection method).
     /// Snapshot of what wasmos-runtime supports natively at boot.
     host_features: BTreeMap<String, HostFeature>,
+    /// Populated by bootstrap with the configuration-provider
+    /// discovery walk record (spec §7). Empty for direct
+    /// SystemProjections::new construction where no discovery ran.
+    discovery_attempts: Vec<ConfigurationAttemptRecord>,
+    /// Populated by bootstrap with the selected configuration's
+    /// provenance chain. Empty for direct construction and for
+    /// recovery-mode boots.
+    configuration_sources: Vec<ConfigurationSourceRecord>,
+    /// Append-only per-boot event log. Populated by bootstrap.
+    boot_events: Vec<BootEventRecord>,
 }
 
 #[derive(Debug, Clone)]
@@ -266,6 +276,69 @@ pub struct HostFeature {
     pub provider: String,
     pub detection_method: String,
     pub details: String,
+}
+
+/// One row for `wasmos.configuration.attempts`. Mirrors the shape
+/// bootstrap captures per DiscoveryAttempt without importing the
+/// bootstrap type (avoids the projections → bootstrap → projections
+/// circular dep — bootstrap constructs these at init time).
+#[derive(Debug, Clone)]
+pub struct ConfigurationAttemptRecord {
+    /// 0-based position in the boot's discovery walk.
+    pub attempt_index: u32,
+    /// Stable slot label — `"env-path"`, `"hardcoded-default"`, etc.
+    pub candidate: String,
+    /// One of `"skipped"`, `"failed"`, `"selected"` — the outcome
+    /// class the query planner can filter on cheaply.
+    pub outcome_kind: String,
+    /// Diagnostic detail for the outcome. Empty for `selected`;
+    /// carries the skip reason or failure message otherwise.
+    pub outcome_detail: String,
+}
+
+/// One row for `wasmos.configuration.sources`. Mirrors the shape
+/// bootstrap captures per provenance record in the selected
+/// configuration. Empty when discovery entered recovery mode.
+#[derive(Debug, Clone)]
+pub struct ConfigurationSourceRecord {
+    pub source_id: String,
+    pub source_type: String,
+    pub source_reference: String,
+    pub source_digest: String,
+    pub priority: u32,
+    /// Optional signer identity — populated for cryptographically
+    /// signed configurations; `None` for local defaults +
+    /// hardcoded fallbacks.
+    pub signer: Option<String>,
+}
+
+/// One row for `wasmos.system.boot_events`. Append-only event log
+/// covering the phases the bootstrap walked through.
+///
+/// Slice 7 captures a small fixed set (phase-0-start /
+/// phase-4-discovery-complete / phase-8-published); the eventual
+/// growth is per-phase multi-event logging as service graph
+/// resolution and per-service init grow up. Adding events is a
+/// pure `bootstrap::init()` change — no schema change here.
+#[derive(Debug, Clone)]
+pub struct BootEventRecord {
+    /// Monotonic per-boot sequence number. Zero-indexed.
+    pub sequence: u32,
+    /// Nanoseconds since Unix epoch when the event was captured.
+    pub timestamp_ns: u64,
+    /// Which bootstrap phase emitted the event (`"phase-0"`,
+    /// `"phase-4"`, `"phase-8"`, ...).
+    pub phase: String,
+    /// One of `"debug"`, `"info"`, `"warn"`, `"error"` — mirrors
+    /// the `wasmos:bootstrap-host/diagnostics.bootstrap-log-level`
+    /// enum's info-and-up levels (trace/debug flavors omitted since
+    /// the initial capture set doesn't produce them).
+    pub severity: String,
+    /// Machine-readable code — `"config.discovery.selected"`,
+    /// `"boot.record.published"`, etc. Stable for aggregation.
+    pub event_code: String,
+    /// Human-readable message. Diagnostic-only.
+    pub message: String,
 }
 
 impl SystemProjections {
@@ -301,7 +374,41 @@ impl SystemProjections {
             ready_at_ns,
             degraded,
             host_features: default_host_features(),
+            discovery_attempts: Vec::new(),
+            configuration_sources: Vec::new(),
+            boot_events: Vec::new(),
         }
+    }
+
+    /// Attach the configuration-provider discovery walk record.
+    /// Populates `wasmos.configuration.attempts` on next
+    /// materialization.
+    #[must_use]
+    pub fn with_discovery_attempts(
+        mut self,
+        attempts: Vec<ConfigurationAttemptRecord>,
+    ) -> Self {
+        self.discovery_attempts = attempts;
+        self
+    }
+
+    /// Attach the selected configuration's provenance chain.
+    /// Populates `wasmos.configuration.sources`.
+    #[must_use]
+    pub fn with_configuration_sources(
+        mut self,
+        sources: Vec<ConfigurationSourceRecord>,
+    ) -> Self {
+        self.configuration_sources = sources;
+        self
+    }
+
+    /// Attach the per-boot event log. Populates
+    /// `wasmos.system.boot_events`.
+    #[must_use]
+    pub fn with_boot_events(mut self, events: Vec<BootEventRecord>) -> Self {
+        self.boot_events = events;
+        self
     }
 
     /// Convenience: capture "now" for `started_at_ns` and default
@@ -384,6 +491,55 @@ impl SystemProjections {
                     Value::String(feat.provider.clone()),
                     Value::String(feat.detection_method.clone()),
                     Value::String(feat.details.clone()),
+                ],
+            })
+            .collect()
+    }
+
+    fn configuration_attempts_rows(&self) -> Vec<Row> {
+        self.discovery_attempts
+            .iter()
+            .map(|a| Row {
+                columns: vec![
+                    Value::S32(a.attempt_index as i32),
+                    Value::String(a.candidate.clone()),
+                    Value::String(a.outcome_kind.clone()),
+                    Value::String(a.outcome_detail.clone()),
+                ],
+            })
+            .collect()
+    }
+
+    fn configuration_sources_rows(&self) -> Vec<Row> {
+        self.configuration_sources
+            .iter()
+            .map(|s| Row {
+                columns: vec![
+                    Value::String(s.source_id.clone()),
+                    Value::String(s.source_type.clone()),
+                    Value::String(s.source_reference.clone()),
+                    Value::String(s.source_digest.clone()),
+                    Value::S32(s.priority as i32),
+                    match &s.signer {
+                        Some(sig) => Value::String(sig.clone()),
+                        None => Value::Null,
+                    },
+                ],
+            })
+            .collect()
+    }
+
+    fn boot_events_rows(&self) -> Vec<Row> {
+        self.boot_events
+            .iter()
+            .map(|e| Row {
+                columns: vec![
+                    Value::S32(e.sequence as i32),
+                    Value::TimestampNs(e.timestamp_ns),
+                    Value::String(e.phase.clone()),
+                    Value::String(e.severity.clone()),
+                    Value::String(e.event_code.clone()),
+                    Value::String(e.message.clone()),
                 ],
             })
             .collect()
@@ -537,6 +693,79 @@ impl ProjectionProvider for SystemProjections {
                     kind: RelationKind::Snapshot,
                 }],
             },
+            SchemaDefinition {
+                schema_name: "wasmos.configuration".into(),
+                relations: vec![
+                    RelationDefinition {
+                        relation_name: "attempts".into(),
+                        columns: vec![
+                            ColumnDefinition::required(
+                                "attempt_index",
+                                ColumnType::S32,
+                            ),
+                            ColumnDefinition::required("candidate", ColumnType::String),
+                            ColumnDefinition::required(
+                                "outcome_kind",
+                                ColumnType::String,
+                            ),
+                            ColumnDefinition::required(
+                                "outcome_detail",
+                                ColumnType::String,
+                            ),
+                        ],
+                        // Snapshot per boot — the walk finalizes
+                        // before init() returns and never mutates
+                        // afterward.
+                        kind: RelationKind::Snapshot,
+                    },
+                    RelationDefinition {
+                        relation_name: "sources".into(),
+                        columns: vec![
+                            ColumnDefinition::required("source_id", ColumnType::String),
+                            ColumnDefinition::required(
+                                "source_type",
+                                ColumnType::String,
+                            ),
+                            ColumnDefinition::required(
+                                "source_reference",
+                                ColumnType::String,
+                            ),
+                            ColumnDefinition::required(
+                                "source_digest",
+                                ColumnType::String,
+                            ),
+                            ColumnDefinition::required("priority", ColumnType::S32),
+                            ColumnDefinition::nullable("signer", ColumnType::String),
+                        ],
+                        kind: RelationKind::Snapshot,
+                    },
+                ],
+            },
+            SchemaDefinition {
+                schema_name: "wasmos.system.events".into(),
+                // Note: `wasmos.system.boot_events` in spec §16.1;
+                // materialized here as its own schema so the SQLite
+                // quoted-identifier maps cleanly to
+                // "wasmos.system.events.boot_events". Callers that
+                // want the flatter spec name query it as
+                // "wasmos.system.events"."boot_events".
+                relations: vec![RelationDefinition {
+                    relation_name: "boot_events".into(),
+                    columns: vec![
+                        ColumnDefinition::required("sequence", ColumnType::S32),
+                        ColumnDefinition::required("timestamp", ColumnType::TimestampNs),
+                        ColumnDefinition::required("phase", ColumnType::String),
+                        ColumnDefinition::required("severity", ColumnType::String),
+                        ColumnDefinition::required("event_code", ColumnType::String),
+                        ColumnDefinition::required("message", ColumnType::String),
+                    ],
+                    // Append-only per boot; slice-7 captures a small
+                    // fixed set so within one boot the "log" is
+                    // effectively frozen. Kind stays EventLog for
+                    // when subscribe() delivery grows up.
+                    kind: RelationKind::EventLog,
+                }],
+            },
         ]
     }
 
@@ -558,9 +787,22 @@ impl ProjectionProvider for SystemProjections {
             // Empty relation — placeholder until the component
             // manager service publishes real instance state.
             ("wasmos.components", "instances") => Ok(RowStream { rows: Vec::new() }),
+            ("wasmos.configuration", "attempts") => Ok(RowStream {
+                rows: self.configuration_attempts_rows(),
+            }),
+            ("wasmos.configuration", "sources") => Ok(RowStream {
+                rows: self.configuration_sources_rows(),
+            }),
+            ("wasmos.system.events", "boot_events") => Ok(RowStream {
+                rows: self.boot_events_rows(),
+            }),
             (schema, _) if !matches!(
                 schema,
-                "wasmos.system" | "wasmos.runtime" | "wasmos.components"
+                "wasmos.system"
+                    | "wasmos.system.events"
+                    | "wasmos.runtime"
+                    | "wasmos.components"
+                    | "wasmos.configuration"
             ) =>
             {
                 Err(ProjectionError::SchemaNotFound)

@@ -73,6 +73,84 @@ async fn two_init_calls_produce_distinct_system_ids() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn init_publishes_configuration_attempts_via_sql() {
+    // Slice 7: init()'s discovery walk lands in the
+    // wasmos.configuration.attempts relation. With no env var set
+    // (typical test env), there's exactly one attempt — the
+    // hardcoded-default that Selected.
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute(
+            "SELECT attempt_index, candidate, outcome_kind \
+             FROM \"wasmos.configuration.attempts\" \
+             ORDER BY attempt_index",
+        )
+        .expect("select attempts");
+    assert!(!out.rows.is_empty(), "attempts relation must be populated");
+    // Last row must be the Selected candidate (the walk stops there).
+    let last = out.rows.last().unwrap();
+    assert!(matches!(&last[2], Value::String(s) if s == "selected"));
+    // At least one hardcoded-default row present.
+    let has_default = out.rows.iter().any(|r| {
+        matches!(&r[1], Value::String(s) if s == "hardcoded-default")
+    });
+    assert!(has_default, "hardcoded-default must appear in attempts");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_publishes_configuration_sources_via_sql() {
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute(
+            "SELECT source_id, source_type FROM \"wasmos.configuration.sources\"",
+        )
+        .expect("select sources");
+    // Hardcoded default carries one provenance record.
+    assert_eq!(out.rows.len(), 1);
+    assert!(matches!(&out.rows[0][0], Value::String(s) if s == "hardcoded-default"));
+    assert!(matches!(&out.rows[0][1], Value::String(s) if s == "in-code"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_publishes_boot_events_via_sql_in_sequence() {
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute(
+            "SELECT sequence, phase, event_code \
+             FROM \"wasmos.system.events.boot_events\" \
+             ORDER BY sequence",
+        )
+        .expect("select boot_events");
+    // Slice 7 emits 3 events in the happy path: phase-0 context,
+    // phase-4 selected, phase-8 published.
+    assert_eq!(out.rows.len(), 3);
+    // Sequence is monotonic starting at 0.
+    for (i, row) in out.rows.iter().enumerate() {
+        assert!(matches!(&row[0], Value::S64(v) if *v == i as i64));
+    }
+    // Event codes in order.
+    let codes: Vec<String> = out
+        .rows
+        .iter()
+        .map(|r| match &r[2] {
+            Value::String(s) => s.clone(),
+            _ => panic!("string expected"),
+        })
+        .collect();
+    assert_eq!(
+        codes,
+        vec![
+            "boot.context.assigned",
+            "config.discovery.selected",
+            "boot.record.published",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_at_and_ready_at_land_in_projection() {
     // Started + ready timestamps come out of SystemTime::now() at
     // Phase 0 and Phase 8. Exact values vary per test run; check

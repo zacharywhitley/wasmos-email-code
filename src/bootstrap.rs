@@ -57,9 +57,12 @@ use wasmtime::{Config, Engine};
 
 use crate::configuration::{
     resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
-    SystemConfiguration,
+    ProvenanceRecord, SystemConfiguration,
 };
-use crate::projections::{ProjectionProvider, SystemProjections};
+use crate::projections::{
+    BootEventRecord, ConfigurationAttemptRecord, ConfigurationSourceRecord,
+    ProjectionProvider, SystemProjections,
+};
 use crate::sql::{SqlError, SqlService};
 
 /// Env var the [`ConfigurationCandidate::EnvPath`] discovery slot
@@ -433,10 +436,20 @@ pub async fn discover_configuration(ctx: &BootContext) -> DiscoveryOutcome {
 /// call configuration-provider components (which are async imports).
 /// Slice 5's implementation is synchronous internally.
 pub async fn init() -> Result<System, InitError> {
-    // Phase 0: bootstrap context — id assignment.
+    // Phase 0: bootstrap context — id assignment. Emit phase-0
+    // event so the boot-events log shows the sequence starting.
     let system_id = fresh_id("sys");
     let boot_id = fresh_id("boot");
     let started_at_ns = now_ns();
+    let mut seq: u32 = 0;
+    let mut events: Vec<BootEventRecord> = Vec::new();
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-0",
+        "info",
+        "boot.context.assigned",
+        format!("system_id={system_id} boot_id={boot_id}"),
+    ));
 
     // Phase 4: configuration-provider discovery walk. Each candidate
     // is tried in the spec §7 order; the walk stops at the first
@@ -456,21 +469,75 @@ pub async fn init() -> Result<System, InitError> {
     // architectural guarantee.
     let cfg = match discovery.selected {
         Some(c) => c,
-        None => return Ok(recovery_system(system_id, boot_id, discovery.attempts)),
+        None => {
+            events.push(make_boot_event(
+                &mut seq,
+                "phase-4",
+                "error",
+                "config.discovery.exhausted",
+                format!(
+                    "all {} candidates failed; entering recovery",
+                    discovery.attempts.len()
+                ),
+            ));
+            return Ok(recovery_system(
+                system_id,
+                boot_id,
+                discovery.attempts,
+                events,
+                started_at_ns,
+            ));
+        }
     };
 
+    let selected_candidate = discovery
+        .attempts
+        .last()
+        .map(|a| a.candidate.clone())
+        .unwrap_or_else(|| "unknown".into());
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-4",
+        "info",
+        "config.discovery.selected",
+        format!(
+            "candidate={selected_candidate} configuration_id={} version={}",
+            cfg.configuration_id, cfg.version
+        ),
+    ));
+
     let active_profile = extract_active_profile(&cfg);
+    let attempts_records = attempts_to_records(&discovery.attempts);
+    let source_records = provenance_to_records(&cfg.provenance);
 
     // Phase 6-7: build the initial service graph. Slice 6 still has
     // one service (SqlService fronting SystemProjections); the
     // configuration id/version/digest come from whichever candidate
-    // discovery picked.
+    // discovery picked. Slice 7 threads attempts + sources + events
+    // through so the SQL projections reflect the whole boot record.
+    //
+    // The event we emit BELOW isn't in the log the SqlService sees —
+    // capturing it after service graph is up would need a
+    // re-materialization pass. Instead we emit the "published"
+    // event before build_service_graph so the log stays coherent
+    // and the SqlService materializes the full sequence.
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-8",
+        "info",
+        "boot.record.published",
+        format!("state=ready degraded=false attempts={}", discovery.attempts.len()),
+    ));
+
     let (sql, providers) = build_service_graph(
         &system_id,
         &boot_id,
         &cfg,
         started_at_ns,
         false, // degraded
+        attempts_records,
+        source_records,
+        events,
     )?;
 
     let description = SystemDescription {
@@ -496,38 +563,121 @@ pub async fn init() -> Result<System, InitError> {
 /// boot fields. `ready_at` is snapshotted at the end so a slow
 /// service graph reports its actual ready time rather than the
 /// call site's.
+///
+/// Discovery attempts, configuration sources, and boot events are
+/// threaded through so the SqlService materialization surfaces the
+/// full boot record via `wasmos.configuration.attempts`,
+/// `wasmos.configuration.sources`, and
+/// `wasmos.system.events.boot_events`.
 fn build_service_graph(
     system_id: &str,
     boot_id: &str,
     cfg: &SystemConfiguration,
     started_at_ns: u64,
     degraded: bool,
+    attempts: Vec<ConfigurationAttemptRecord>,
+    sources: Vec<ConfigurationSourceRecord>,
+    boot_events: Vec<BootEventRecord>,
 ) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
     // Ready state string mirrors what SystemState::Ready serializes
     // to in the projection — "ready" for healthy, "degraded" when
     // degradation policies land.
     let state_str = if degraded { "degraded" } else { "ready" };
     let ready_at_ns = now_ns();
-    let projections = Arc::new(SystemProjections::new(
-        system_id,
-        boot_id,
-        state_str,
-        cfg.configuration_id.clone(),
-        cfg.version.clone(),
-        cfg.digest.clone(),
-        "wasmtime",
-        env!("CARGO_PKG_VERSION"),
-        "native",
-        started_at_ns,
-        Some(ready_at_ns),
-        degraded,
-    )) as Arc<dyn ProjectionProvider>;
+    let projections = Arc::new(
+        SystemProjections::new(
+            system_id,
+            boot_id,
+            state_str,
+            cfg.configuration_id.clone(),
+            cfg.version.clone(),
+            cfg.digest.clone(),
+            "wasmtime",
+            env!("CARGO_PKG_VERSION"),
+            "native",
+            started_at_ns,
+            Some(ready_at_ns),
+            degraded,
+        )
+        .with_discovery_attempts(attempts)
+        .with_configuration_sources(sources)
+        .with_boot_events(boot_events),
+    ) as Arc<dyn ProjectionProvider>;
 
     let mut sql = SqlService::new()?;
     sql.register_provider(projections.clone());
     sql.refresh()?;
 
     Ok((sql, vec![projections]))
+}
+
+/// Convert bootstrap's DiscoveryAttempt records into the projection-
+/// side ConfigurationAttemptRecord shape. Boundary layer so the
+/// projections crate stays independent of bootstrap types.
+fn attempts_to_records(
+    attempts: &[DiscoveryAttempt],
+) -> Vec<ConfigurationAttemptRecord> {
+    attempts
+        .iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let (kind, detail) = match &a.outcome {
+                DiscoveryAttemptOutcome::Skipped(reason) => {
+                    ("skipped", reason.clone())
+                }
+                DiscoveryAttemptOutcome::Failed(reason) => {
+                    ("failed", reason.clone())
+                }
+                DiscoveryAttemptOutcome::Selected => ("selected", String::new()),
+            };
+            ConfigurationAttemptRecord {
+                attempt_index: i as u32,
+                candidate: a.candidate.clone(),
+                outcome_kind: kind.into(),
+                outcome_detail: detail,
+            }
+        })
+        .collect()
+}
+
+/// Convert configuration provenance records into the projection-
+/// side ConfigurationSourceRecord shape.
+fn provenance_to_records(
+    provenance: &[ProvenanceRecord],
+) -> Vec<ConfigurationSourceRecord> {
+    provenance
+        .iter()
+        .map(|p| ConfigurationSourceRecord {
+            source_id: p.source_id.clone(),
+            source_type: p.source_type.clone(),
+            source_reference: p.source_reference.clone(),
+            source_digest: p.source_digest.clone(),
+            priority: p.priority,
+            signer: p.signer.clone(),
+        })
+        .collect()
+}
+
+/// Emit one boot-event record with the current timestamp and the
+/// next sequence number. Sequence + timestamp captured atomically
+/// per call so the boot_events relation orders deterministically.
+fn make_boot_event(
+    seq: &mut u32,
+    phase: &str,
+    severity: &str,
+    event_code: &str,
+    message: impl Into<String>,
+) -> BootEventRecord {
+    let event = BootEventRecord {
+        sequence: *seq,
+        timestamp_ns: now_ns(),
+        phase: phase.into(),
+        severity: severity.into(),
+        event_code: event_code.into(),
+        message: message.into(),
+    };
+    *seq += 1;
+    event
 }
 
 /// Build the recovery-mode System. Called when discovery exhausts
@@ -542,8 +692,9 @@ fn recovery_system(
     system_id: String,
     boot_id: String,
     attempts: Vec<DiscoveryAttempt>,
+    boot_events: Vec<BootEventRecord>,
+    started_at_ns: u64,
 ) -> System {
-    let started_at_ns = now_ns();
     let recovery_cfg = SystemConfiguration {
         configuration_id: "recovery-mode".into(),
         version: "0.0.0".into(),
@@ -552,6 +703,7 @@ fn recovery_system(
         body: Vec::new(),
         provenance: Vec::new(),
     };
+    let attempts_records = attempts_to_records(&attempts);
     // Recovery build_service_graph MAY still fail (SqlService
     // construction). If even that fails, fall back to a zero-sql
     // System — the caller sees state=Failed regardless.
@@ -561,6 +713,9 @@ fn recovery_system(
         &recovery_cfg,
         started_at_ns,
         true,
+        attempts_records,
+        Vec::new(), // no provenance in recovery
+        boot_events,
     )
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())

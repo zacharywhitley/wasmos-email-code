@@ -41,18 +41,32 @@ fn probe() -> SystemProjections {
 }
 
 #[test]
-fn schemas_advertise_the_four_slice_3_relations() {
+fn schemas_advertise_the_slice_7_catalog() {
     let p = probe();
     let schemas = p.schemas();
 
-    // Three schemas × relations: system.info + runtime.providers +
-    // runtime.features + components.instances = 4 relations across
-    // 3 schemas.
+    // Slice 7 catalog: 7 relations across 5 schemas.
+    //   wasmos.system.info                       (snapshot)
+    //   wasmos.runtime.providers                 (snapshot)
+    //   wasmos.runtime.features                  (snapshot)
+    //   wasmos.components.instances              (snapshot)
+    //   wasmos.configuration.attempts            (snapshot)
+    //   wasmos.configuration.sources             (snapshot)
+    //   wasmos.system.events.boot_events         (event-log)
     let schema_names: Vec<_> = schemas.iter().map(|s| s.schema_name.as_str()).collect();
-    assert_eq!(schema_names, vec!["wasmos.system", "wasmos.runtime", "wasmos.components"]);
+    assert_eq!(
+        schema_names,
+        vec![
+            "wasmos.system",
+            "wasmos.runtime",
+            "wasmos.components",
+            "wasmos.configuration",
+            "wasmos.system.events",
+        ]
+    );
 
     let total_relations: usize = schemas.iter().map(|s| s.relations.len()).sum();
-    assert_eq!(total_relations, 4);
+    assert_eq!(total_relations, 7);
 
     // Spot-check the system.info shape.
     let sys = schemas.iter().find(|s| s.schema_name == "wasmos.system").unwrap();
@@ -67,6 +81,13 @@ fn schemas_advertise_the_four_slice_3_relations() {
         .find(|c| c.column_name == "ready_at")
         .map(|c| c.nullable)
         .unwrap_or(false));
+
+    // Spot-check the boot_events kind is EventLog.
+    let events = schemas
+        .iter()
+        .find(|s| s.schema_name == "wasmos.system.events")
+        .unwrap();
+    assert!(matches!(events.relations[0].kind, RelationKind::EventLog));
 }
 
 #[test]
@@ -154,6 +175,114 @@ fn scan_known_schema_unknown_relation_returns_relation_not_found() {
         .scan(&empty_scan("wasmos.system", "nonexistent"))
         .expect_err("unknown relation must error");
     assert_eq!(err, ProjectionError::RelationNotFound);
+}
+
+#[test]
+fn scan_configuration_attempts_is_empty_without_builder() {
+    // Direct SystemProjections::new construction (no with_discovery_
+    // attempts) leaves the relation empty. Tests that want rows
+    // populate via the with_* builder.
+    let p = probe();
+    let out = p
+        .scan(&empty_scan("wasmos.configuration", "attempts"))
+        .expect("scan");
+    assert!(out.rows.is_empty());
+}
+
+#[test]
+fn scan_configuration_attempts_with_records() {
+    use wasmos_runtime::projections::ConfigurationAttemptRecord;
+    let p = SystemProjections::boot_snapshot("sys", "boot").with_discovery_attempts(vec![
+        ConfigurationAttemptRecord {
+            attempt_index: 0,
+            candidate: "env-path".into(),
+            outcome_kind: "skipped".into(),
+            outcome_detail: "path does not exist".into(),
+        },
+        ConfigurationAttemptRecord {
+            attempt_index: 1,
+            candidate: "hardcoded-default".into(),
+            outcome_kind: "selected".into(),
+            outcome_detail: String::new(),
+        },
+    ]);
+    let out = p
+        .scan(&empty_scan("wasmos.configuration", "attempts"))
+        .expect("scan");
+    assert_eq!(out.rows.len(), 2);
+    assert!(matches!(&out.rows[0].columns[0], Value::S32(0)));
+    assert!(matches!(&out.rows[0].columns[1], Value::String(s) if s == "env-path"));
+    assert!(matches!(&out.rows[0].columns[2], Value::String(s) if s == "skipped"));
+    assert!(matches!(&out.rows[1].columns[2], Value::String(s) if s == "selected"));
+}
+
+#[test]
+fn scan_configuration_sources_with_records() {
+    use wasmos_runtime::projections::ConfigurationSourceRecord;
+    let p = SystemProjections::boot_snapshot("sys", "boot").with_configuration_sources(
+        vec![ConfigurationSourceRecord {
+            source_id: "embedded".into(),
+            source_type: "in-code".into(),
+            source_reference: "src/bootstrap.rs".into(),
+            source_digest: "sha256:xyz".into(),
+            priority: 0,
+            signer: Some("wasmos-project".into()),
+        }],
+    );
+    let out = p
+        .scan(&empty_scan("wasmos.configuration", "sources"))
+        .expect("scan");
+    assert_eq!(out.rows.len(), 1);
+    assert!(matches!(&out.rows[0].columns[0], Value::String(s) if s == "embedded"));
+    assert!(matches!(&out.rows[0].columns[5], Value::String(s) if s == "wasmos-project"));
+
+    // Empty signer round-trips as Null.
+    let p2 = SystemProjections::boot_snapshot("sys", "boot").with_configuration_sources(
+        vec![ConfigurationSourceRecord {
+            source_id: "hardcoded".into(),
+            source_type: "in-code".into(),
+            source_reference: "src/bootstrap.rs".into(),
+            source_digest: "sha256:xyz".into(),
+            priority: 0,
+            signer: None,
+        }],
+    );
+    let out2 = p2
+        .scan(&empty_scan("wasmos.configuration", "sources"))
+        .expect("scan");
+    assert!(matches!(&out2.rows[0].columns[5], Value::Null));
+}
+
+#[test]
+fn scan_boot_events_with_records_preserves_sequence() {
+    use wasmos_runtime::projections::BootEventRecord;
+    let p = SystemProjections::boot_snapshot("sys", "boot").with_boot_events(vec![
+        BootEventRecord {
+            sequence: 0,
+            timestamp_ns: 1_700_000_000_000_000_000,
+            phase: "phase-0".into(),
+            severity: "info".into(),
+            event_code: "boot.context.assigned".into(),
+            message: "system_id=sys".into(),
+        },
+        BootEventRecord {
+            sequence: 1,
+            timestamp_ns: 1_700_000_000_500_000_000,
+            phase: "phase-4".into(),
+            severity: "info".into(),
+            event_code: "config.discovery.selected".into(),
+            message: "candidate=hardcoded-default".into(),
+        },
+    ]);
+    let out = p
+        .scan(&empty_scan("wasmos.system.events", "boot_events"))
+        .expect("scan");
+    assert_eq!(out.rows.len(), 2);
+    // sequence + phase in insertion order.
+    assert!(matches!(&out.rows[0].columns[0], Value::S32(0)));
+    assert!(matches!(&out.rows[1].columns[0], Value::S32(1)));
+    assert!(matches!(&out.rows[0].columns[2], Value::String(s) if s == "phase-0"));
+    assert!(matches!(&out.rows[1].columns[2], Value::String(s) if s == "phase-4"));
 }
 
 #[test]
