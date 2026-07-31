@@ -72,6 +72,7 @@ mod component {
         GuestDirectoryEntryStream, MetadataHashValue, NewTimestamp, OpenFlags, PathFlags,
     };
     use exports::wasi::filesystem::types::{InputStream, OutputStream};
+    use tegmentum::wasi_p2_io_cm::file_stream_factory as io_factory;
     use wasi::clocks::wall_clock::Datetime;
     use wasip2::host::primitives as host;
     use wasip2::host::primitives::HostError;
@@ -308,28 +309,49 @@ mod component {
         // These require materialising a wasi:io/streams resource we
         // import; the sandwich has no stream runtime yet, so trap.
 
-        fn read_via_stream(&self, _offset: Filesize) -> Result<InputStream, ErrorCode> {
-            unimplemented!(
-                "wasi-p2-filesystem-cm: read-via-stream needs a wasi:io/streams \
-                 runtime to construct an input-stream; the JVM sandwich does not \
-                 provide one yet"
-            );
+        fn read_via_stream(&self, offset: Filesize) -> Result<InputStream, ErrorCode> {
+            // Wall 18: bounce to wasi-p2-io-cm's file-stream-factory,
+            // which mints an owning input-stream backed by the host
+            // `fs-read` primitive against the fd we opened here. The
+            // host primitive is stream-shaped (no explicit pread), so
+            // offset == 0 is the only reliably-honoured value; a
+            // non-zero request surfaces as `invalid` so callers do
+            // not silently read from the wrong position.
+            let fd = match self.kind {
+                Kind::File { fd, .. } => fd,
+                Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
+            };
+            if offset != 0 {
+                return Err(ErrorCode::Invalid);
+            }
+            Ok(io_factory::file_input(fd, offset))
         }
 
-        fn write_via_stream(&self, _offset: Filesize) -> Result<OutputStream, ErrorCode> {
-            unimplemented!(
-                "wasi-p2-filesystem-cm: write-via-stream needs a wasi:io/streams \
-                 runtime to construct an output-stream; the JVM sandwich does not \
-                 provide one yet"
-            );
+        fn write_via_stream(&self, offset: Filesize) -> Result<OutputStream, ErrorCode> {
+            // Wall 18: mirror of `read_via_stream`. Same offset
+            // caveat as above.
+            let fd = match self.kind {
+                Kind::File { fd, .. } => fd,
+                Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
+            };
+            if offset != 0 {
+                return Err(ErrorCode::Invalid);
+            }
+            Ok(io_factory::file_output(fd, offset))
         }
 
         fn append_via_stream(&self) -> Result<OutputStream, ErrorCode> {
-            unimplemented!(
-                "wasi-p2-filesystem-cm: append-via-stream needs a wasi:io/streams \
-                 runtime to construct an output-stream; the JVM sandwich does not \
-                 provide one yet"
-            );
+            // Wall 18: the host `fs-write` primitive appends at the
+            // fd's current position; opening with `O_APPEND` (which
+            // maps to the host `open` layer) makes each write land at
+            // end-of-file. This bounce inherits that semantics — the
+            // shim relied on the fd having been opened with the
+            // matching mode.
+            let fd = match self.kind {
+                Kind::File { fd, .. } => fd,
+                Kind::Preopen { .. } => return Err(ErrorCode::IsDirectory),
+            };
+            Ok(io_factory::file_output(fd, 0))
         }
 
         // ---- advisory / sync / set-* : no host primitive ----

@@ -20,6 +20,10 @@ package tegmentum:wasi-p2-filesystem-cm;
 
 world filesystem {
     import wasip2:host/primitives@0.1.0;
+    // Wall 18: wasi-p2-io-cm exports `file-stream-factory` — see the
+    // interface-level docs in `../deps/wasi-p2-io-cm/world.wit`.
+    // `wac` composition wires this to the io shim's export.
+    import tegmentum:wasi-p2-io-cm/file-stream-factory;
 
     export wasi:filesystem/types@0.2.3;
     export wasi:filesystem/preopens@0.2.3;

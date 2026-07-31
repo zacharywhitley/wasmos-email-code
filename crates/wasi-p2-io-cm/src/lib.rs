@@ -66,6 +66,10 @@ mod component {
         Guest as StdioFactoryGuest, InputStream as FactoryInputStream,
         OutputStream as FactoryOutputStream,
     };
+    use exports::tegmentum::wasi_p2_io_cm::file_stream_factory::{
+        Guest as FileStreamFactoryGuest, InputStream as FileFactoryInputStream,
+        OutputStream as FileFactoryOutputStream,
+    };
     use exports::wasi::io::error::{Error, Guest as ErrorGuest, GuestError};
     use exports::wasi::io::poll::{Guest as PollGuest, GuestPollable, Pollable, PollableBorrow};
     use exports::wasi::io::streams::{
@@ -83,13 +87,20 @@ mod component {
     // wasi-p2-common bindings and break wasm-tools component new.
     // -----------------------------------------------------------------
 
-    // All three variants are constructed by the stdio-factory
+    // All three stdio variants are constructed by the stdio-factory
     // export below (stdio-input / stdio-output / stderr-output).
+    // Wall 18: `File` mints an fd-backed stream via the file-stream-
+    // factory export below (`file-input` / `file-output`), used by
+    // wasi-p2-filesystem-cm to implement `descriptor.read-via-stream`
+    // and `descriptor.write-via-stream` — the fd's read/write
+    // position is host-side (the primitive is sequential, no explicit
+    // pread/pwrite), so this arm carries just the fd.
     #[derive(Clone, Copy)]
     enum StdStream {
         Stdin,
         Stdout,
         Stderr,
+        File { fd: u32 },
     }
 
     // Fixed check-write budget. The host primitives have no
@@ -135,17 +146,54 @@ mod component {
     // -----------------------------------------------------------------
 
     fn do_read(kind: StdStream, len: u64) -> Result<Vec<u8>, WitStreamError> {
-        match kind {
-            StdStream::Stdin => {}
-            StdStream::Stdout | StdStream::Stderr => return Err(WitStreamError::Closed),
-        }
         if len == 0 {
             return Ok(Vec::new());
         }
-        // Cap at u32::MAX — the host primitive takes a u32 length.
+        // Cap at u32::MAX — the host primitives take a u32 length.
         let cap = len.min(u64::from(u32::MAX)) as u32;
-        host::stream_stdin_read(cap).map_err(host_err_to_stream_err)
+        match kind {
+            StdStream::Stdin => host::stream_stdin_read(cap).map_err(host_err_to_stream_err),
+            StdStream::Stdout | StdStream::Stderr => Err(WitStreamError::Closed),
+            // Wall 18: fd-backed read via the host's `fs-read` leaf,
+            // which reads at the fd's current offset (no explicit
+            // pread). Sequential reads advance the offset host-side.
+            //
+            // Additional cap: the wasmcm-runtime-guest allocates a
+            // fixed-size dispatch scratch (64 KiB — see
+            // `crates/wasmcm-runtime-guest/src/allocator.rs
+            // ::DISPATCH_STACK_BYTES`) that the host-callback result
+            // frame must fit in. A `list<u8>` with the framing
+            // overhead needs (roughly) N + 32 bytes, so anything
+            // above ~60 KiB per read trips the "dispatch scratch
+            // exhausted" trap. The stream contract explicitly
+            // permits returning fewer than `len` bytes, so we chunk
+            // large reads to `FILE_READ_CHUNK` and let the caller
+            // loop until EOF (empty read).
+            StdStream::File { fd } => {
+                let bounded = cap.min(FILE_READ_CHUNK);
+                host::fs_read(fd, bounded).map_err(host_err_to_stream_err)
+            }
+        }
     }
+
+    // Wall 18: per-call cap for `fs-read` bounces. Chosen so the
+    // encoded host-callback result frame (JS ⇢ runtime-guest ⇢ shim)
+    // fits inside the runtime-guest's 64 KiB dispatch scratch:
+    //
+    //   result<list<u8>, host-error>::ok(list<u8>) frame ≈
+    //     22 bytes envelope + 5 bytes per u8 element (per-element
+    //     tag + payload in the JS-side transport encoding — see
+    //     `web/src/adopt/codec.js` `encodeValue`).
+    //
+    // At 5-bytes-per-byte inflation, 8 KiB payload = 40 KiB frame,
+    // leaving ~24 KiB headroom for any concurrent dispatch alloc
+    // on the LIFO scratch stack. Anything larger drives us into the
+    // "dispatch scratch exhausted encoding host-callback result"
+    // trap in `wasmcm-runtime-guest/src/host_imports.rs`. Follow-up
+    // (docs/holdout/adopt-bulk-bytes.md) would introduce a compact
+    // bulk-bytes tag on the JS transport codec so this cap can go
+    // back up to a real fs-read chunk (128 KiB+).
+    const FILE_READ_CHUNK: u32 = 8 * 1024;
 
     // -----------------------------------------------------------------
     // Writes
@@ -154,7 +202,7 @@ mod component {
     fn do_check_write(kind: StdStream) -> Result<u64, WitStreamError> {
         match kind {
             StdStream::Stdin => Err(WitStreamError::Closed),
-            StdStream::Stdout | StdStream::Stderr => Ok(CHECK_WRITE_CHUNK),
+            StdStream::Stdout | StdStream::Stderr | StdStream::File { .. } => Ok(CHECK_WRITE_CHUNK),
         }
     }
 
@@ -163,6 +211,8 @@ mod component {
             StdStream::Stdin => return Err(WitStreamError::Closed),
             StdStream::Stdout => host::stream_stdout_write(contents),
             StdStream::Stderr => host::stream_stderr_write(contents),
+            // Wall 18: fd-backed write via the host's `fs-write` leaf.
+            StdStream::File { fd } => host::fs_write(fd, contents),
         };
         let accepted = rc.map_err(host_err_to_stream_err)?;
         // WIT: write consumes exactly what check-write permitted. If
@@ -374,6 +424,39 @@ mod component {
         fn stderr_output() -> FactoryOutputStream {
             OutputStream::new(ComponentOutputStream {
                 kind: StdStream::Stderr,
+            })
+        }
+    }
+
+    // -----------------------------------------------------------------
+    // tegmentum:wasi-p2-io-cm/file-stream-factory — mints owning
+    // input-stream / output-stream resources bound to an already-open
+    // file descriptor (the u32 the host's fs-open primitive returned).
+    // wasi-p2-filesystem-cm imports these to satisfy
+    // `descriptor.read-via-stream` / `descriptor.write-via-stream` /
+    // `descriptor.append-via-stream`.
+    //
+    // Offset handling: the host's fs-read / fs-write primitives operate
+    // on the fd's current position (no explicit pread). Downstream
+    // callers that need a non-zero start offset get the `offset` param
+    // ignored — spec-legal since the WIT read-via-stream description
+    // permits any offset that the host can honour, and we simply
+    // return an error when the caller asked for something the host
+    // primitives can't satisfy. `Descriptor::open-at` already returns
+    // fresh fds each time, so a caller that opens then read-via-streams
+    // gets what they'd expect.
+    // -----------------------------------------------------------------
+
+    impl FileStreamFactoryGuest for Component {
+        fn file_input(fd: u32, _offset: u64) -> FileFactoryInputStream {
+            InputStream::new(ComponentInputStream {
+                kind: StdStream::File { fd },
+            })
+        }
+
+        fn file_output(fd: u32, _offset: u64) -> FileFactoryOutputStream {
+            OutputStream::new(ComponentOutputStream {
+                kind: StdStream::File { fd },
             })
         }
     }
