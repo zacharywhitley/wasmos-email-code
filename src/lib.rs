@@ -876,6 +876,15 @@ pub fn add_to_linker<T: Send + 'static>(
 /// when the corresponding ctx has not been attached via
 /// [`HostState::with_continuity`] / [`HostState::with_host_kv`], so
 /// existing embedders that don't wire the new fields are unaffected.
+///
+/// Also wires `wasip2:host/primitives` and `wasmos:runtime/timers`
+/// via [`caps::wasip2_host`] / [`caps::wasmos_runtime_timers`] so
+/// `wasi-p3-*-cm` componentized adapters from the sibling `wasi-rs`
+/// repo can be instantiated on the resulting linker without the
+/// caller having to know the interface names by hand. Both surfaces
+/// are backed by the native impls in [`crate::wasip2_host`]; the
+/// only per-embedder input is the optional preopen list configured
+/// via [`HostState::with_preopens`].
 pub fn add_all_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     getter: fn(&mut T) -> &mut HostState,
@@ -883,6 +892,8 @@ pub fn add_all_to_linker<T: Send + 'static>(
     RuntimeHost::add_to_linker::<T, HostData>(linker, getter)?;
     caps::host_kv(linker, getter)?;
     caps::continuity(linker, getter)?;
+    caps::wasip2_host(linker, getter)?;
+    caps::wasmos_runtime_timers(linker, getter)?;
     Ok(())
 }
 
