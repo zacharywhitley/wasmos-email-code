@@ -1,10 +1,21 @@
 //! Native SQL service — slice 4 of the SQL-system-interface arc.
 //!
-//! Fronts a bundled SQLite (via rusqlite) as the SQL execution
-//! engine and dispatches SELECT queries against registered
+//! Fronts SQLink's [`sqlite-component-core`] SQLite wrapper as the
+//! SQL execution engine and dispatches SELECT queries against
+//! registered
 //! [`ProjectionProvider`](crate::projections::ProjectionProvider)s
-//! by materializing their relations into `:memory:` tables at
+//! by materializing their relations into a `:memory:` database at
 //! connection open.
+//!
+//! Uses SQLink's SQLite substrate rather than a standalone rusqlite
+//! so slice 6+ can register wasm-authored SQL extensions (scalar
+//! functions, virtual tables, dot-commands, aggregates) through
+//! SQLink's existing extension-loader pipeline. Growing the
+//! projection-materialization path from eager `INSERT`-into-temp-
+//! table to a virtual-table module implemented as a wasm component
+//! is a natural fit — the substrate is already the same.
+//!
+//! [`sqlite-component-core`]: https://github.com/tegmentum/sqlink
 //!
 //! ## Why materialize?
 //!
@@ -51,7 +62,9 @@
 
 use std::sync::Arc;
 
-use rusqlite::{params_from_iter, types::Value as SqlValue, Connection};
+use sqlite_component_core::db::{
+    Connection, Error as SqliteError, StepResult, Value as SqliteValue,
+};
 
 use crate::projections::{
     ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
@@ -123,8 +136,7 @@ impl SqlService {
     /// materialized rows. Call [`register_provider`] to add
     /// providers, then [`refresh`] to (re)materialize.
     pub fn new() -> Result<Self, SqlError> {
-        let conn = Connection::open_in_memory()
-            .map_err(|e| SqlError::Internal(format!("open in-memory: {e}")))?;
+        let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
         Ok(Self {
             providers: Vec::new(),
             conn,
@@ -152,15 +164,14 @@ impl SqlService {
                         format!("{}.{}", schema.schema_name, relation.relation_name);
                     // Drop-then-create to keep re-refresh idempotent.
                     // Quoted identifier for the dotted name.
-                    let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\"");
-                    self.conn
-                        .execute(&drop_sql, [])
-                        .map_err(|e| SqlError::Internal(format!("drop {qualified}: {e}")))?;
+                    // execute_batch handles multiple statements and
+                    // no-parameter DDL / DML in one call.
+                    let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\";");
+                    self.conn.execute_batch(&drop_sql).map_err(map_sqlite_err)?;
 
-                    let create_sql = build_create_table_sql(&qualified, &relation.columns);
-                    self.conn.execute(&create_sql, []).map_err(|e| {
-                        SqlError::Internal(format!("create {qualified}: {e}"))
-                    })?;
+                    let create_sql =
+                        build_create_table_sql(&qualified, &relation.columns);
+                    self.conn.execute_batch(&create_sql).map_err(map_sqlite_err)?;
 
                     let scan_req = ScanRequest {
                         schema_name: schema.schema_name.clone(),
@@ -175,17 +186,27 @@ impl SqlService {
                     if !stream.rows.is_empty() {
                         let insert_sql =
                             build_insert_sql(&qualified, relation.columns.len());
-                        let mut stmt = self.conn.prepare(&insert_sql).map_err(|e| {
-                            SqlError::Internal(format!("prepare insert {qualified}: {e}"))
-                        })?;
                         for row in stream.rows {
-                            let params: Vec<SqlValue> =
+                            let mut stmt = self
+                                .conn
+                                .prepare(&insert_sql)
+                                .map_err(map_sqlite_err)?;
+                            let params: Vec<SqliteValue> =
                                 row.columns.into_iter().map(value_to_sqlite).collect();
-                            stmt.execute(params_from_iter(params)).map_err(|e| {
-                                SqlError::Internal(format!(
-                                    "insert into {qualified}: {e}"
-                                ))
-                            })?;
+                            stmt.bind_all(&params).map_err(map_sqlite_err)?;
+                            // Statements are stepped to Done for
+                            // INSERTs. Any non-Done step_result on an
+                            // INSERT (unexpected Row) surfaces as
+                            // internal — safety net; INSERT never
+                            // legitimately produces rows here.
+                            match stmt.step().map_err(map_sqlite_err)? {
+                                StepResult::Done => {}
+                                StepResult::Row => {
+                                    return Err(SqlError::Internal(
+                                        "INSERT unexpectedly returned a row".into(),
+                                    ));
+                                }
+                            }
                         }
                     }
                 }
@@ -199,19 +220,24 @@ impl SqlService {
     /// UPDATE / DELETE / DDL. No parameters bound in slice 4 —
     /// prepared-statement + parameter binding land in slice 5.
     pub fn execute(&self, sql: &str) -> Result<QueryResult, SqlError> {
-        // rusqlite distinguishes prepare + query — the general path
-        // handles both SELECT and DML.
         let mut stmt = self.conn.prepare(sql).map_err(map_sqlite_err)?;
         let column_count = stmt.column_count();
-        let column_names: Vec<String> =
-            (0..column_count).map(|i| stmt.column_name(i).unwrap_or("").to_string()).collect();
+        let column_names: Vec<String> = stmt.column_names();
 
         // Empty column list is DML (INSERT / UPDATE / DELETE / DDL);
-        // use the changes()-side path. rusqlite's `execute` returns
-        // the affected-row count.
+        // step through to completion and report the change count via
+        // sqlite3_changes on the connection.
         if column_count == 0 {
-            drop(stmt);
-            let affected = self.conn.execute(sql, []).map_err(map_sqlite_err)?;
+            loop {
+                match stmt.step().map_err(map_sqlite_err)? {
+                    StepResult::Done => break,
+                    StepResult::Row => {
+                        // Non-select statement returning a row is
+                        // unusual; consume and continue.
+                    }
+                }
+            }
+            let affected = self.conn.changes();
             return Ok(QueryResult {
                 column_names: Vec::new(),
                 rows: Vec::new(),
@@ -219,15 +245,19 @@ impl SqlService {
             });
         }
 
+        // SELECT-shaped query: step through rows, converting values.
         let mut rows_out: Vec<Vec<Value>> = Vec::new();
-        let mut sqlite_rows = stmt.query([]).map_err(map_sqlite_err)?;
-        while let Some(row) = sqlite_rows.next().map_err(map_sqlite_err)? {
-            let mut values = Vec::with_capacity(column_count);
-            for i in 0..column_count {
-                let v: SqlValue = row.get(i).map_err(map_sqlite_err)?;
-                values.push(sqlite_to_value(v));
+        loop {
+            match stmt.step().map_err(map_sqlite_err)? {
+                StepResult::Row => {
+                    let mut values = Vec::with_capacity(column_count);
+                    for i in 0..column_count {
+                        values.push(sqlite_to_value(stmt.column_value(i)));
+                    }
+                    rows_out.push(values);
+                }
+                StepResult::Done => break,
             }
-            rows_out.push(values);
         }
 
         Ok(QueryResult {
@@ -242,35 +272,46 @@ impl SqlService {
 // Type + error conversions.
 // ---------------------------------------------------------------------
 
-fn value_to_sqlite(v: Value) -> SqlValue {
+fn value_to_sqlite(v: Value) -> SqliteValue {
     match v {
-        Value::Null => SqlValue::Null,
-        Value::Bool(b) => SqlValue::Integer(if b { 1 } else { 0 }),
-        Value::S32(i) => SqlValue::Integer(i as i64),
-        Value::S64(i) => SqlValue::Integer(i),
-        Value::F64(f) => SqlValue::Real(f),
-        Value::String(s) => SqlValue::Text(s),
-        Value::Bytes(b) => SqlValue::Blob(b),
+        Value::Null => SqliteValue::Null,
+        Value::Bool(b) => SqliteValue::Integer(if b { 1 } else { 0 }),
+        Value::S32(i) => SqliteValue::Integer(i as i64),
+        Value::S64(i) => SqliteValue::Integer(i),
+        Value::F64(f) => SqliteValue::Real(f),
+        Value::String(s) => SqliteValue::Text(s),
+        Value::Bytes(b) => SqliteValue::Blob(b),
         // Nanoseconds since epoch — SQLite stores as INTEGER. Cast
         // to i64 loses the top bit for timestamps past ~2262-04-11;
         // acceptable for catalog use (real timestamps here are
         // seconds-since-boot or SystemTime::now).
-        Value::TimestampNs(ns) => SqlValue::Integer(ns as i64),
-        Value::Json(s) => SqlValue::Text(s),
+        Value::TimestampNs(ns) => SqliteValue::Integer(ns as i64),
+        Value::Json(s) => SqliteValue::Text(s),
     }
 }
 
-fn sqlite_to_value(v: SqlValue) -> Value {
+fn sqlite_to_value(v: SqliteValue) -> Value {
     // SQLite doesn't preserve column-type declarations at the row
     // level; a column declared TIMESTAMP_NS still returns Integer.
     // Downstream callers that care about the semantic type consult
     // the schema definition; here we surface the wire representation.
+    //
+    // The `WitValue` arm is sqlite-component-core's carrier for
+    // WIT-encoded values produced by wasm extensions (SPI encoded
+    // record/variant payloads). Slice-4 catalog projections don't
+    // produce those — they only round-trip through the primitive
+    // Null/Integer/Real/Text/Blob classes. When wasm extensions
+    // register aggregates or scalar functions that emit WIT-shaped
+    // values, this arm grows a real conversion path; today it
+    // surfaces as a Bytes-carried opaque payload so callers see
+    // something rather than a panic.
     match v {
-        SqlValue::Null => Value::Null,
-        SqlValue::Integer(i) => Value::S64(i),
-        SqlValue::Real(f) => Value::F64(f),
-        SqlValue::Text(s) => Value::String(s),
-        SqlValue::Blob(b) => Value::Bytes(b),
+        SqliteValue::Null => Value::Null,
+        SqliteValue::Integer(i) => Value::S64(i),
+        SqliteValue::Real(f) => Value::F64(f),
+        SqliteValue::Text(s) => Value::String(s),
+        SqliteValue::Blob(b) => Value::Bytes(b),
+        SqliteValue::WitValue(payload) => Value::Bytes(payload.bytes),
     }
 }
 
@@ -334,30 +375,47 @@ fn map_projection_err(e: ProjectionError) -> SqlError {
     }
 }
 
-fn map_sqlite_err(e: rusqlite::Error) -> SqlError {
-    match &e {
-        rusqlite::Error::SqliteFailure(fe, msg) => {
-            let m = msg.clone().unwrap_or_default();
-            match fe.code {
-                // Missing table / column — surface as NotFound so the
-                // caller distinguishes it from a syntax error.
-                rusqlite::ffi::ErrorCode::Unknown if m.contains("no such table")
-                    || m.contains("no such column") =>
-                {
-                    SqlError::NotFound(m)
-                }
-                _ => SqlError::Internal(format!("sqlite: {e}")),
-            }
-        }
-        rusqlite::Error::SqlInputError { msg, .. } => SqlError::Syntax(msg.clone()),
-        // Missing-table / missing-column messages that rusqlite maps
-        // to InvalidQuery — surface as NotFound.
-        rusqlite::Error::InvalidQuery => {
-            SqlError::NotFound("invalid query — likely missing table/column".into())
-        }
-        rusqlite::Error::InvalidColumnName(name) => {
-            SqlError::NotFound(format!("column not found: {name}"))
-        }
-        _ => SqlError::Internal(format!("sqlite: {e}")),
+/// SQLite error → SqlError. sqlite-component-core surfaces a
+/// flat `Error { code, extended_code, message }` where the message
+/// carries the sqlite3_errmsg text. We classify by message-substring
+/// rather than by numeric code because SQLITE_ERROR (code 1) is the
+/// catch-all sqlite uses for both "no such table" AND generic syntax
+/// errors — the specific class only lives in the message.
+///
+/// Substring matching is brittle in principle; in practice the
+/// SQLite error messages here are stable ABI (documented in
+/// https://sqlite.org/rescode.html) and the classifications
+/// downstream callers care about (NotFound vs Syntax vs Internal)
+/// map to distinct message prefixes.
+fn map_sqlite_err(e: SqliteError) -> SqlError {
+    let m = e.message;
+    // Missing-table / missing-column → NotFound.
+    if m.contains("no such table")
+        || m.contains("no such column")
+        || m.contains("no such index")
+        || m.contains("no such view")
+    {
+        return SqlError::NotFound(m);
     }
+    // Syntax errors → Syntax. SQLite prefixes with "near "..."" +
+    // "syntax error", or "unrecognized token", or "incomplete input".
+    if m.contains("syntax error")
+        || m.contains("unrecognized token")
+        || m.contains("incomplete input")
+        || m.starts_with("near ")
+    {
+        return SqlError::Syntax(m);
+    }
+    // Type / constraint issues surface as InvalidArgument.
+    if m.contains("datatype mismatch")
+        || m.contains("constraint failed")
+        || m.contains("misuse")
+    {
+        return SqlError::InvalidArgument(m);
+    }
+    // Everything else falls through as Internal with the SQLite
+    // message preserved. Callers reading the message can still
+    // distinguish sub-classes; the enum-level classification is
+    // conservative on purpose.
+    SqlError::Internal(format!("sqlite: {m}"))
 }
