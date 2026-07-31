@@ -168,6 +168,28 @@ mod component {
         let _ = timers_cap::wait_for_nanos(POLL_INTERVAL_NS);
     }
 
+    /// WIT `interest` bit for "wait until readable".
+    const INTEREST_READABLE: u32 = 0b001;
+    /// WIT `interest` bit for "wait until writable".
+    const INTEREST_WRITABLE: u32 = 0b010;
+
+    /// Yield until `interest` fires on `fd`. Uses `net-wait` on
+    /// backends that ship a real impl (kernel-driven wake); falls
+    /// back to the timer-yield loop when the host reports
+    /// `HostError::Internal` (net-wait not wired) or any other
+    /// error (defensive — the retry loop makes the next primitive
+    /// call resurface the real error cleanly).
+    ///
+    /// The fallback preserves correctness on Endive and any other
+    /// backend that predates the net-wait WIT extension; native
+    /// wasmtime sees the fast path.
+    async fn wait_or_yield(fd: u32, interest: u32) {
+        match host::net_wait(fd, interest).await {
+            Ok(_) => {}
+            Err(_) => yield_for_poll().await,
+        }
+    }
+
     // Sockopt id catalog — mirrors wit/host-primitives.wit.
     const OPT_KEEPALIVE_ENABLED: u32 = 0;
     const OPT_KEEPALIVE_IDLE_NS: u32 = 1;
@@ -230,7 +252,9 @@ mod component {
             loop {
                 match host::net_tcp_connect_finish(fd) {
                     Ok(()) => return Ok(()),
-                    Err(e) if is_would_block(&e) => yield_for_poll().await,
+                    Err(e) if is_would_block(&e) => {
+                        wait_or_yield(fd, INTEREST_WRITABLE).await
+                    }
                     Err(e) => return Err(map_host_err(e)),
                 }
             }
@@ -253,8 +277,10 @@ mod component {
                                 break;
                             }
                         }
-                        Ok(None) => yield_for_poll().await,
-                        Err(e) if is_would_block(&e) => yield_for_poll().await,
+                        Ok(None) => wait_or_yield(listen_fd, INTEREST_READABLE).await,
+                        Err(e) if is_would_block(&e) => {
+                            wait_or_yield(listen_fd, INTEREST_READABLE).await
+                        }
                         Err(_) => break,
                     }
                 }
@@ -276,7 +302,9 @@ mod component {
                         while cursor < filled.len() {
                             match host::net_tcp_send(fd, &filled[cursor..]) {
                                 Ok(n) => cursor += n as usize,
-                                Err(e) if is_would_block(&e) => yield_for_poll().await,
+                                Err(e) if is_would_block(&e) => {
+                                    wait_or_yield(fd, INTEREST_WRITABLE).await
+                                }
                                 Err(e) => {
                                     outcome = Err(map_host_err(e));
                                     break;
@@ -316,7 +344,9 @@ mod component {
                                 break;
                             }
                         }
-                        Err(e) if is_would_block(&e) => yield_for_poll().await,
+                        Err(e) if is_would_block(&e) => {
+                            wait_or_yield(fd, INTEREST_READABLE).await
+                        }
                         Err(e) => {
                             outcome = Err(map_host_err(e));
                             break;
@@ -479,7 +509,9 @@ mod component {
                 };
                 match rc {
                     Ok(_) => return Ok(()),
-                    Err(e) if is_would_block(&e) => yield_for_poll().await,
+                    Err(e) if is_would_block(&e) => {
+                        wait_or_yield(fd, INTEREST_WRITABLE).await
+                    }
                     Err(e) => return Err(map_host_err(e)),
                 }
             }
@@ -499,7 +531,9 @@ mod component {
                             let ep = self.get_remote_address()?;
                             return Ok((bytes, ep));
                         }
-                        Err(e) if is_would_block(&e) => yield_for_poll().await,
+                        Err(e) if is_would_block(&e) => {
+                            wait_or_yield(fd, INTEREST_READABLE).await
+                        }
                         Err(e) => return Err(map_host_err(e)),
                     }
                 } else {
@@ -509,7 +543,9 @@ mod component {
                                 .ok_or(ErrorCode::InvalidArgument)?;
                             return Ok((bytes, ep));
                         }
-                        Err(e) if is_would_block(&e) => yield_for_poll().await,
+                        Err(e) if is_would_block(&e) => {
+                            wait_or_yield(fd, INTEREST_READABLE).await
+                        }
                         Err(e) => return Err(map_host_err(e)),
                     }
                 }
