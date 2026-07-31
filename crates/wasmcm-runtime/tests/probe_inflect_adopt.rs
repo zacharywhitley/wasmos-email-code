@@ -230,6 +230,46 @@ fn inflect_adopt_flat_classification_honours_interface_local_overrides() {
                  Instance arm needs to walk the shim's own instance-typed re-exports) \
                  so the deepest sub-shim's ImportedFunc binding is reachable:\n{msg}"
             );
+            // Wall 6: `synthesize_canon_lower_func`'s Instance-backed
+            // arm used to hand the wac shim's `imported_func_handle`
+            // handle back to the caller unchanged. That handle was
+            // materialised on the source side by a canon-*lift* — its
+            // core signature is `flatten_functype(_, _, 'lift')`.
+            // The current canon-lower expects
+            // `flatten_functype(_, _, 'lower')`. Those agree for
+            // scalars and for aggregates whose flat results fit inside
+            // `MAX_FLAT_RESULTS`, but diverge whenever the CM signature
+            // spills a result through the retptr rule (lift returns
+            // the retptr, lower accepts it as a trailing param). The
+            // pre-fix wire surfaced this as a generic bag-of-exports
+            // `declared FuncType { params: [I32], results: [] } but
+            // the bag-of-exports source picked a CoreFunc handle whose
+            // stored FuncType is FuncType { params: [], results:
+            // [I32] }` — the swapped-direction shape at core-instance
+            // #23 import #15 (:: '15'), which is the wac-composed
+            // `wasi:cli/environment` shim's `get-environment`
+            // re-export.
+            //
+            // Post-fix the Instance arm computes the lower shape,
+            // compares it to the shim handle's actual core sig, and
+            // refuses cleanly at synth time (naming the wac boundary)
+            // when the two disagree; the sandwich / scalar path still
+            // short-circuits with the raw handle.
+            assert!(
+                !msg.contains(
+                    "declared FuncType FuncType { params: [I32], results: [] } but the \
+                     bag-of-exports source picked a CoreFunc handle whose stored FuncType \
+                     is FuncType { params: [], results: [I32] }"
+                ),
+                "wall 6 regression — the Instance-arm of \
+                 `synthesize_canon_lower_func` is again handing a raw shim handle \
+                 through when its core signature is the lift shape but the current \
+                 canon-lower needs the lower shape (memory-mode retptr direction \
+                 mismatch); the arm needs to compare shapes and refuse cleanly \
+                 (or emit a lift-to-lower adapter) so the wac composition boundary \
+                 is named at synth time rather than surfacing anonymously at \
+                 core-instance instantiate time:\n{msg}"
+            );
         }
     }
 }

@@ -4235,7 +4235,103 @@ impl<E: HostEngine> Runtime<E> {
                 // mismatch between the interface's declared func type
                 // and the ImportedFunc's stored one surfaces there
                 // rather than needing a duplicated shape check here.
-                if let Some((handle, _)) = shim_inst.imported_func_handle(projected_name) {
+                if let Some((handle, shim_func_ty)) =
+                    shim_inst.imported_func_handle(projected_name)
+                {
+                    // Wall 6: the shim's exported handle is a raw core
+                    // func whose signature was determined by whichever
+                    // engine-side shape produced it — typically a
+                    // canon-lift target on the source side, giving the
+                    // LIFT flat form
+                    // (`flatten_functype(_, _, 'lift')` in
+                    // `CanonicalABI.md`). The *current* canon-lower
+                    // needs the LOWER flat form
+                    // (`flatten_functype(_, _, 'lower')`). The two
+                    // agree for scalars and for aggregates whose flat
+                    // results fit inside `MAX_FLAT_RESULTS`, but they
+                    // diverge whenever the CM result spills through
+                    // the retptr rule: lift returns the retptr, lower
+                    // accepts it as a trailing param. Pre-fix this
+                    // arm handed the raw handle through unchanged and
+                    // the wac-composed inflect.adopt fixture surfaced
+                    // that as an anonymous bag-of-exports refusal —
+                    // `declared FuncType { params: [I32], results: [] }
+                    // but the bag-of-exports source picked a CoreFunc
+                    // handle whose stored FuncType is FuncType { params:
+                    // [], results: [I32] }` at core-instance #23 import
+                    // #15, the swapped-direction shape for the
+                    // wac-composed `wasi:cli/environment` shim's
+                    // `get-environment` re-export.
+                    //
+                    // Post-fix: recompute the LOWER shape the current
+                    // canon-lower would produce for this interface
+                    // func + opts, compare to the shim handle's actual
+                    // core signature, and refuse cleanly at synth time
+                    // when the two disagree. The wall-6 diagnostic
+                    // names the wac composition boundary so the
+                    // next-rung agent has actionable telemetry (a
+                    // lift-to-lower adapter is the follow-up landing —
+                    // it requires the trampoline to drive the
+                    // underlying core handle through the source-side
+                    // lift's memory + retptr protocol, which
+                    // synth-time infrastructure does not yet reach
+                    // into). The sandwich (scalar-only) short-circuit
+                    // stays open — those signatures agree byte-for-
+                    // byte.
+                    let expected_iface_ty_idx = match &import_entry.ty {
+                        ExternType::Instance(idx) => Some(*idx),
+                        _ => None,
+                    };
+                    if let Some(iface_ty_idx) = expected_iface_ty_idx {
+                        if let Ok((_, expected_func_ty, expected_local_types)) =
+                            resolve_interface_func_slot(
+                                component,
+                                iface_ty_idx,
+                                projected_name,
+                            )
+                        {
+                            let local_ref: Option<&[Option<TypeDef>]> =
+                                if expected_local_types.is_empty() {
+                                    None
+                                } else {
+                                    Some(&expected_local_types)
+                                };
+                            if let Ok(expected_sig) = component_func_ty_to_core(
+                                component,
+                                local_ref,
+                                &expected_func_ty,
+                            ) {
+                                let actual_sig = self.engine.func_type_of(handle);
+                                if actual_sig != expected_sig.core_ty {
+                                    return Err(RuntimeError::Unsupported(alloc::format!(
+                                        "canon-lower target import \
+                                         '{import_name}' is satisfied through a \
+                                         wac-composed shim whose exported handle \
+                                         for '{projected_name}' has core \
+                                         signature {actual_sig:?} — the lift \
+                                         shape produced on the source side — but \
+                                         the current canon-lower's declared opts \
+                                         + type flatten to {expected_ty:?} — the \
+                                         lower shape. wasm-cm does not yet \
+                                         synthesize a lift-to-lower adapter for \
+                                         wac-composed shim hops whose CM \
+                                         signature transitively contains a \
+                                         memory-mode leaf that spills through the \
+                                         retptr rule (Wall 6 follow-up); the \
+                                         sandwich (scalar-only) path and the \
+                                         fits-in-MAX_FLAT_RESULTS aggregate path \
+                                         remain open. \
+                                         shim_stored_ft={shim_func_ty:?}",
+                                        expected_ty = expected_sig.core_ty,
+                                    )));
+                                }
+                            }
+                        }
+                    }
+                    // Shape matches (or we couldn't compute it — fall
+                    // back to the historical short-circuit and let the
+                    // downstream bag-of-exports check catch any
+                    // residual mismatch with its own diagnostic).
                     return Ok(handle);
                 }
                 return Err(RuntimeError::Unsupported(alloc::format!(
@@ -7334,11 +7430,35 @@ impl<E: HostEngine> Runtime<E> {
             )));
         }
 
+        // Bind-time canonical-opt sufficiency check. Split into
+        // memory-vs-realloc because the two live-load into guest
+        // memory on different sides of the call:
+        //
+        // - `(memory M)` is required whenever ANY param OR result
+        //   needs memory-mode marshalling (host must read/write guest
+        //   bytes at all).
+        // - `(realloc R)` is only required when a PARAM needs host-
+        //   allocated space in guest memory — the host writes the
+        //   params tuple in via realloc. For memory-mode RESULTS the
+        //   guest allocates its own buffer and hands the host a
+        //   pointer; `post-return` releases it. No host realloc needed
+        //   on the results-only path — that's the wit-bindgen shape
+        //   `() -> string` with `(memory M) string-encoding=E
+        //   (post-return N)` and no realloc.
         let needs_memory = func_signature_needs_memory(component_for_layout, func_ty)?;
-        if needs_memory && (memory.is_none() || realloc.is_none()) {
+        if needs_memory && memory.is_none() {
             return Err(RuntimeError::Unsupported(
                 "canon lift declares aggregate/string/list params or results but does not \
-                 supply both (memory) and (realloc) canon opts"
+                 supply a (memory) canon opt"
+                    .into(),
+            ));
+        }
+        let needs_realloc = func_params_need_realloc(component_for_layout, func_ty)?;
+        if needs_realloc && realloc.is_none() {
+            return Err(RuntimeError::Unsupported(
+                "canon lift's params require host-allocated storage in guest memory \
+                 (aggregate/string/list param, or params spill past the flat cap) but \
+                 no (realloc) canon opt was declared"
                     .into(),
             ));
         }
@@ -8714,6 +8834,47 @@ fn func_signature_needs_memory(component: &Component, ty: &FuncType) -> Result<b
         if result_flat.len() > MAX_FLAT_RESULTS {
             return Ok(true);
         }
+    }
+    Ok(false)
+}
+
+/// Does a canon-lift's parameter list require host-side allocation
+/// into guest memory (i.e., does the runtime need `realloc` to
+/// build the params tuple)?
+///
+/// The distinction matters because the canonical ABI splits
+/// allocation duty between caller and callee:
+///
+/// - **Host-allocates for a param:** if a param is (transitively) a
+///   `string` / `list<T>` / `error-context`, or the flat-params tuple
+///   exceeds [`wasmcm_canonical::MAX_FLAT_PARAMS`], the host writes
+///   the params tuple into guest memory via `realloc` and passes a
+///   pointer. Realloc is required.
+/// - **Guest-allocates for a result:** if a result is (transitively)
+///   a `string` / `list<T>`, the guest allocates the return buffer in
+///   its own memory and hands the host a pointer to read from —
+///   `post-return` releases it. The host never allocates for results,
+///   so realloc is NOT required.
+///
+/// This asymmetry is why wit-bindgen emits `(memory M)
+/// string-encoding=E (post-return N)` — with no `(realloc R)` — for
+/// read-only lifts like `() -> string`: no host-side allocation is
+/// ever on the path.
+fn func_params_need_realloc(component: &Component, ty: &FuncType) -> Result<bool, RuntimeError> {
+    for (_, vt) in &ty.params {
+        if type_needs_memory(component, vt)? {
+            return Ok(true);
+        }
+    }
+    // Flat-params spill: exceeds MAX_FLAT_PARAMS => canonical-ABI
+    // routes the tuple through linear memory (indirect params). The
+    // host writes that tuple via realloc.
+    let mut params_flat: Vec<wasmcm_canonical::CoreFlatType> = Vec::new();
+    for (_, vt) in &ty.params {
+        params_flat.append(&mut marshal::flatten_vt(component, vt)?);
+    }
+    if params_flat.len() > wasmcm_canonical::MAX_FLAT_PARAMS {
+        return Ok(true);
     }
     Ok(false)
 }
