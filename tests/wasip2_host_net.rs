@@ -293,6 +293,85 @@ fn net_poll_reports_ready_on_known_socket_and_rejects_unknown() {
 }
 
 #[test]
+fn tcp_send_on_fresh_socket_is_rejected() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+    let err = host
+        .net_tcp_send(sock, b"nope".to_vec())
+        .expect_err("send on Fresh must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument, got {err:?}"
+    );
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
+fn tcp_recv_on_bound_but_not_connected_is_rejected() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+    host.net_tcp_bind(sock, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind");
+    // Bound but neither listening nor connected — recv is meaningless.
+    let err = host
+        .net_tcp_recv(sock, 16)
+        .expect_err("recv on Bound must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument, got {err:?}"
+    );
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
+fn tcp_local_addr_before_bind_is_rejected() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+    // Fresh socket has no local address until bind.
+    let err = host
+        .net_tcp_local_addr(sock)
+        .expect_err("local-addr on Fresh must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument, got {err:?}"
+    );
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
+fn tcp_remote_addr_before_connect_is_rejected() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+    host.net_tcp_bind(sock, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind");
+    // Bound but not connected — remote-addr is meaningless.
+    let err = host
+        .net_tcp_remote_addr(sock)
+        .expect_err("remote-addr on Bound must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument, got {err:?}"
+    );
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
+fn tcp_shutdown_on_bound_but_not_connected_is_rejected() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+    host.net_tcp_bind(sock, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind");
+    let err = host
+        .net_tcp_shutdown(sock, 2)
+        .expect_err("shutdown on Bound must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument, got {err:?}"
+    );
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
 fn cross_type_close_is_rejected() {
     let mut host = HostState::new();
 

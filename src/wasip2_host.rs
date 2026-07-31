@@ -818,6 +818,12 @@ impl prim::Host for HostState {
 
     fn net_tcp_send(&mut self, sock: u32, bytes: Vec<u8>) -> Result<u32, HostError> {
         let entry = tcp_entry_mut(self, sock)?;
+        // POSIX send(2) on an unconnected TCP socket surfaces ENOTCONN;
+        // classify that at the boundary so the guest sees a clean
+        // invalid-argument instead of a would-block-like io.
+        if entry.role != TcpRole::Connected {
+            return Err(HostError::InvalidArgument);
+        }
         match entry.socket.send(&bytes) {
             Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -829,6 +835,9 @@ impl prim::Host for HostState {
 
     fn net_tcp_recv(&mut self, sock: u32, max_len: u32) -> Result<Vec<u8>, HostError> {
         let entry = tcp_entry_mut(self, sock)?;
+        if entry.role != TcpRole::Connected {
+            return Err(HostError::InvalidArgument);
+        }
         let mut buf = vec![std::mem::MaybeUninit::new(0u8); max_len as usize];
         match entry.socket.recv(&mut buf) {
             Ok(n) => {
@@ -849,6 +858,9 @@ impl prim::Host for HostState {
 
     fn net_tcp_shutdown(&mut self, sock: u32, how: u32) -> Result<(), HostError> {
         let entry = tcp_entry_mut(self, sock)?;
+        if entry.role != TcpRole::Connected {
+            return Err(HostError::InvalidArgument);
+        }
         let shut = match how {
             0 => std::net::Shutdown::Read,
             1 => std::net::Shutdown::Write,
@@ -1080,11 +1092,20 @@ impl prim::Host for HostState {
 
     fn net_tcp_local_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
         let entry = tcp_entry_ref(self, sock)?;
+        // A Fresh socket has no local address yet — bind assigns one.
+        // Reject at the boundary so the guest sees invalid-argument
+        // rather than an OS-specific errno on `getsockname`.
+        if entry.role == TcpRole::Fresh {
+            return Err(HostError::InvalidArgument);
+        }
         endpoint_from_socket_local(&entry.socket)
     }
 
     fn net_tcp_remote_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
         let entry = tcp_entry_ref(self, sock)?;
+        if entry.role != TcpRole::Connected {
+            return Err(HostError::InvalidArgument);
+        }
         endpoint_from_socket_peer(&entry.socket)
     }
 
