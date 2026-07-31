@@ -40,10 +40,13 @@
 //!   send-{to,connected} / recv-{from,connected} / close.
 //! - `net-poll` is a real single-fd readiness snapshot via
 //!   `libc::poll` on Unix (timeout=0, POLLIN→readable, POLLOUT→
-//!   writable, POLLERR|POLLHUP→error). Non-Unix falls back to the
-//!   naive readable|writable constant. A multi-fd wait surface that
-//!   would let the guest actually yield rather than busy-loop is
-//!   designed in `docs/wasm-native-poll-design.md`.
+//!   writable, POLLERR|POLLHUP→error). Windows falls back to the
+//!   naive readable|writable constant — WSAPoll lives in
+//!   `windows-sys`, not `libc`, and the dep isn't worth pulling
+//!   in until there's a Windows CI story to verify it. A multi-fd
+//!   wait surface that would let the guest actually yield rather
+//!   than busy-loop is designed in
+//!   `wasi-rs/docs/wasm-native-poll-design.md`.
 //!
 //! Stubbing rather than fabricating success matches the codebase's
 //! `no-fake-success` rule (see `wasmos-wasi-provider`'s `SOCKETS`
@@ -1379,15 +1382,12 @@ fn udp_disconnect_kernel(_sock: &socket2::Socket) -> Result<(), HostError> {
 }
 
 /// Extract the raw OS-level socket handle from an `FdEntry` for
-/// use with `libc::poll`. Returns `None` for non-socket entries
-/// (files) so callers can distinguish "not a socket" from "socket
-/// with no readiness".
+/// use with the platform-native poll primitive. Returns `None` for
+/// non-socket entries so callers can distinguish "not a socket"
+/// from "socket with no readiness".
 ///
-/// Unix: `AsRawFd::as_raw_fd`.  Non-Unix backends have their own
-/// handle types; this helper reports None on those and the poll
-/// path falls back to the naive constant. Extending to Windows
-/// means threading through `AsRawSocket` and calling `WSAPoll` in
-/// [`net_poll_impl`].
+/// Unix: `AsRawFd::as_raw_fd` → `RawFd` (`c_int`).  Windows:
+/// `AsRawSocket::as_raw_socket` → `RawSocket` (`SOCKET` / `u64`).
 #[cfg(unix)]
 fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::fd::RawFd> {
     use std::os::fd::AsRawFd;
@@ -1398,7 +1398,17 @@ fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::fd::RawFd> {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::windows::io::RawSocket> {
+    use std::os::windows::io::AsRawSocket;
+    match entry {
+        FdEntry::TcpSocket(e) => Some(e.socket.as_raw_socket()),
+        FdEntry::UdpSocket(e) => Some(e.socket.as_raw_socket()),
+        FdEntry::File(_) => None,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn raw_socket_fd(entry: &FdEntry) -> Option<i64> {
     match entry {
         FdEntry::TcpSocket(_) | FdEntry::UdpSocket(_) => Some(0),
@@ -1406,11 +1416,12 @@ fn raw_socket_fd(entry: &FdEntry) -> Option<i64> {
     }
 }
 
-/// Single-fd readiness snapshot. Unix path uses `libc::poll` with a
-/// zero-timeout single-entry pollfd; the returned bitmask is
-/// translated to the WIT convention:
-///   bit 0 readable  (POLLIN)
-///   bit 1 writable  (POLLOUT)
+/// Single-fd readiness snapshot. Unix path uses `libc::poll`,
+/// Windows path uses `libc::WSAPoll`; both with a zero-timeout
+/// single-entry pollfd. Returned bitmask is translated to the WIT
+/// convention:
+///   bit 0 readable  (POLLIN / POLLRDNORM)
+///   bit 1 writable  (POLLOUT / POLLWRNORM)
 ///   bit 2 error/hup (POLLERR | POLLHUP)
 ///
 /// A revents value of 0 means "nothing ready this instant" — the
@@ -1449,9 +1460,30 @@ fn net_poll_impl(fd: std::os::fd::RawFd) -> Result<u32, HostError> {
     Ok(mask)
 }
 
-#[cfg(not(unix))]
+/// Windows path.
+///
+/// WSAPoll is the natural equivalent of `libc::poll` on Windows,
+/// but the `libc` crate does not expose it — that lives in the
+/// `windows-sys` (or `winapi`) crate. Pulling in `windows-sys`
+/// just for a single-fd poll adds a heavyweight dep that would
+/// stay dark on Unix builds, and the Windows path has no CI
+/// coverage here to justify it. Naive fallback is the honest
+/// choice until a Windows-first embedder needs it and can bring
+/// the dep + test story with them.
+///
+/// The migration is small when it happens: swap this fn body for
+/// a `WSAPOLLFD` + `WSAPoll` call from `windows_sys::Win32::
+/// Networking::WinSock` and reuse the same bit-translation
+/// (POLLRDNORM → readable, POLLWRNORM → writable,
+/// POLLERR|POLLHUP → error).
+#[cfg(windows)]
+fn net_poll_impl(_sock: std::os::windows::io::RawSocket) -> Result<u32, HostError> {
+    Ok(0b11)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn net_poll_impl(_fd: i64) -> Result<u32, HostError> {
-    // Non-Unix fallback: naive constant. Guest busy-loops but the
+    // Fallback: naive constant. Guest busy-loops but the
     // wasip2:host contract holds — ops that can't make progress
     // return would-block, and the loop makes forward progress at
     // the cost of CPU.

@@ -130,11 +130,14 @@ pub mod caps {
     /// `wasi:sockets` — TCP / UDP / name-lookup. `~/git/wasi-rs/`
     /// only has `wasi-p3-sockets` (WASI 0.3 componentized), not a p2
     /// crate, so no `WasmosService`-provenance row lands for the 0.2
-    /// surface. `TODO(task-77.wasi-sockets)` — emit a p2 row once
-    /// wasi-rs adds one, or pin a wasi-p3-back-compat shim. Re-audited
-    /// 2026-07-27 against `~/git/wasi-rs/crates/`: still only
-    /// `wasi-p3-sockets` / `wasi-p3-sockets-cm`; no `wasi-p2-sockets`
-    /// and no back-compat shim crate to pin.
+    /// surface. **However**, as of 2026-07-30 wasmos ships a native
+    /// `wasip2:host/primitives` impl (see
+    /// `wasmos/src/wasip2_host.rs`) that lets `wasi-p3-sockets-cm`
+    /// run on wasmtime end-to-end. That surfaces as the
+    /// `wasmos-native-sockets` `HostNative` row emitted alongside
+    /// `wasmtime-wasi-sockets` on the `Wasmtime` runtime hint —
+    /// closes `TODO(task-77.wasi-sockets)` from the WASI-0.3-native
+    /// direction rather than the WASI-0.2-portable direction.
     pub const SOCKETS: &str = "wasi.sockets";
     /// `wasi:io/streams` — the byte-stream ABI shared by filesystem,
     /// sockets, stdio, and http (`~/git/wasi-rs/crates/wasi-p2-io/`).
@@ -235,6 +238,18 @@ pub const JCO_SHIM_PROVIDER_PREFIX: &str = "jco-shim";
 /// lane (`workerd-cli`, ...).
 pub const WORKERD_PROVIDER_PREFIX: &str = "workerd";
 
+/// Stable id prefix for the wasmos-native `HostNative` lane —
+/// subsystems routed through `wasi-p3-*-cm` componentized adapters
+/// running on wasmos's native `wasip2:host/primitives` impl
+/// (`wasmos-native-sockets`, ...).
+///
+/// Distinct from `wasmtime-wasi` because it satisfies the WASI 0.3
+/// surface (`wasi:sockets@0.3.0`, `wasi:filesystem@0.3.0`, etc.)
+/// via the componentized adapters, whereas `wasmtime-wasi` ships
+/// WASI 0.2. On the same wasmtime engine both are eligible; the
+/// resolver picks by whichever version the guest imports.
+pub const WASMOS_NATIVE_PROVIDER_PREFIX: &str = "wasmos-native";
+
 // ---------------------------------------------------------------------
 // Version pins
 // ---------------------------------------------------------------------
@@ -249,6 +264,12 @@ pub const WASI_P2_SPEC_VERSION: &str = "0.2.3";
 /// (`wasmtime-wasi = "47.0.2"`). Bump in lock-step; a mismatch here is
 /// diagnostic-only — the resolver does not enforce it.
 pub const WASMTIME_WASI_VERSION: &str = "47.0.2";
+
+/// WASI 0.3 spec version the componentized `wasi-p3-*-cm` adapters
+/// target. Vendored WIT lives under
+/// `~/git/wasi-rs/wit/wasip3/`. Bump in lock-step with a wasi-rs
+/// WIT refresh; diagnostic-only, resolver does not enforce.
+pub const WASI_P3_SPEC_VERSION: &str = "0.3.0";
 
 // ---------------------------------------------------------------------
 // Subsystem metadata table
@@ -524,6 +545,59 @@ pub fn workerd_wasi_provider(cap_id: &str, persistence: bool) -> Option<Provider
     )
 }
 
+/// Build the wasmos-native [`Provider`] for one subsystem, backed
+/// by a `wasi-p3-*-cm` componentized adapter running on wasmos's
+/// native `wasip2:host/primitives` impl.
+///
+/// Emitted only for subsystems that have a landed `wasi-p3-*-cm`
+/// adapter in the sibling wasi-rs repo AND for which the wasmos
+/// native impl covers the imports. As of 2026-07-30 that's
+/// clocks / random / filesystem / sockets — the four `-cm` adapters
+/// that pass `wasip3_native_link.rs` smoke.
+///
+/// Same wasmtime engine requirement as `wasmtime-wasi`; distinct
+/// provenance because the surface is WASI 0.3 rather than 0.2 and
+/// the code path is the componentized adapter, not the built-in
+/// `wasi:sockets` / `wasi:filesystem` etc. that `wasmtime-wasi`
+/// exposes. Both lanes are eligible on the same host; the resolver
+/// picks by whichever spec version the guest imports.
+///
+/// # Panics
+///
+/// Only on static-vocabulary invariant violation — see
+/// [`wasi_rs_provider`].
+#[must_use]
+pub fn wasmos_native_wasip2_host_provider(
+    cap_id: &str,
+    persistence: bool,
+) -> Option<Provider> {
+    // The four subsystems whose -cm adapter passes wasip3_native_link
+    // smoke on wasmtime AND whose imports the native wasip2:host
+    // covers. cli isn't listed because wasi-p3-cli-cm's exports are
+    // more shape-only in the smoke (see wasip3_smoke.rs); http-cm
+    // also carries no expected_imports (self-contained).
+    match cap_id {
+        caps::CLOCKS_MONOTONIC
+        | caps::CLOCKS_WALL
+        | caps::RANDOM
+        | caps::FILESYSTEM
+        | caps::SOCKETS => {}
+        _ => return None,
+    }
+    let row = SUBSYSTEMS.iter().find(|s| s.cap == cap_id)?;
+    let id = wasi_provider_id(WASMOS_NATIVE_PROVIDER_PREFIX, row.short);
+    Some(
+        Provider::new(id, cap(row.cap), ProviderProvenance::HostNative)
+            .with_trust(trust_for(row.cap, persistence))
+            .with_version(WASI_P3_SPEC_VERSION)
+            .with_requires(cap(REQ_ENGINE_WASMTIME))
+            .with_requires(cap(REQ_COMPONENT_MODEL))
+            .with_configuration("lane", "wasmos-native-wasip2-host")
+            .with_configuration("spec", WASI_P3_SPEC_VERSION)
+            .with_configuration("adapter", "wasi-p3-cm"),
+    )
+}
+
 // ---------------------------------------------------------------------
 // Discovery
 // ---------------------------------------------------------------------
@@ -553,15 +627,20 @@ pub struct WasiDiscoveryOptions {
 ///    crate (skips `wasi.sockets`).
 /// 2. `wasmtime-wasi` rows for every subsystem, iff `hint` admits
 ///    wasmtime.
-/// 3. jco-shim rows for every subsystem, iff `hint` admits browser.
-/// 4. `workerd` rows for the subset workerd exposes, iff `hint`
+/// 3. `wasmos-native` rows for every subsystem covered by a landed
+///    `wasi-p3-*-cm` adapter (clocks / random / filesystem /
+///    sockets), iff `hint` admits wasmtime. These satisfy the WASI
+///    0.3 surface via the componentized adapters + wasmos's native
+///    `wasip2:host/primitives` impl.
+/// 4. jco-shim rows for every subsystem, iff `hint` admits browser.
+/// 5. `workerd` rows for the subset workerd exposes, iff `hint`
 ///    admits workerd.
 ///
-/// `hint == Wasmtime` therefore returns lanes 1+2; `hint == Browser`
-/// returns lanes 1+3; `hint == Workerd` returns lanes 1+4. Lane 1 is
-/// always present because a componentized wasi-p2 module can run on
-/// any CM-capable engine; wasmtime happens to be one, workerd is one
-/// via jco, and the browser is one via jco.
+/// `hint == Wasmtime` therefore returns lanes 1+2+3; `hint ==
+/// Browser` returns lanes 1+4; `hint == Workerd` returns lanes 1+5.
+/// Lane 1 is always present because a componentized wasi-p2 module
+/// can run on any CM-capable engine; wasmtime happens to be one,
+/// workerd is one via jco, and the browser is one via jco.
 #[must_use]
 pub fn discover_wasi_providers(
     hint: RuntimeHint,
@@ -576,6 +655,13 @@ pub fn discover_wasi_providers(
     if hint.admits_wasmtime_wasi() {
         for s in SUBSYSTEMS {
             if let Some(p) = wasmtime_wasi_provider(s.cap, options.persistence) {
+                out.push(p);
+            }
+        }
+        for s in SUBSYSTEMS {
+            if let Some(p) =
+                wasmos_native_wasip2_host_provider(s.cap, options.persistence)
+            {
                 out.push(p);
             }
         }
@@ -745,10 +831,18 @@ mod tests {
     #[test]
     fn discovery_wasmtime_hint_returns_portable_plus_native() {
         let rows = discover_wasi_providers(RuntimeHint::Wasmtime, WasiDiscoveryOptions::default());
-        // 7 portable (sockets skipped) + 8 wasmtime-wasi = 15.
-        assert_eq!(rows.len(), 7 + 8);
+        // 7 portable (sockets skipped) + 8 wasmtime-wasi + 5
+        // wasmos-native (2 clocks + random + filesystem + sockets)
+        // = 20.
+        assert_eq!(rows.len(), 7 + 8 + 5);
         assert!(rows.iter().all(|r| !r.id.as_str().starts_with(JCO_SHIM_PROVIDER_PREFIX)));
         assert!(rows.iter().all(|r| !r.id.as_str().starts_with(WORKERD_PROVIDER_PREFIX)));
+        // wasmos-native rows land in the emitted set.
+        assert!(
+            rows.iter()
+                .any(|r| r.id.as_str().starts_with(WASMOS_NATIVE_PROVIDER_PREFIX)),
+            "wasmos-native lane must appear under Wasmtime hint"
+        );
     }
 
     #[test]
@@ -800,15 +894,45 @@ mod tests {
             WasiDiscoveryOptions::default(),
             &mut reg,
         );
-        assert_eq!(n, 7 + 8);
+        assert_eq!(n, 7 + 8 + 5);
         // Every subsystem has *some* provider under it.
         for c in WASI_CAPS {
             if *c == caps::SOCKETS {
-                // Sockets: no portable row, but wasmtime-wasi covers it.
+                // Sockets: no portable row, but wasmtime-wasi AND
+                // wasmos-native both cover it.
                 assert!(reg.has_provider_for(&cid(c)));
             } else {
                 assert!(reg.has_provider_for(&cid(c)), "no provider registered for {c}");
             }
+        }
+    }
+
+    #[test]
+    fn wasmos_native_covers_sockets_and_the_other_landed_p3_cm_subsystems() {
+        // Explicit citation for the wasi-p3 native lane. Any change
+        // to which subsystems the wasmos-native path covers should
+        // be a deliberate edit to this list.
+        for c in [
+            caps::CLOCKS_MONOTONIC,
+            caps::CLOCKS_WALL,
+            caps::RANDOM,
+            caps::FILESYSTEM,
+            caps::SOCKETS,
+        ] {
+            let p = wasmos_native_wasip2_host_provider(c, false)
+                .unwrap_or_else(|| panic!("wasmos-native must cover {c}"));
+            assert_eq!(p.provenance, ProviderProvenance::HostNative);
+            assert_eq!(p.version.as_deref(), Some(WASI_P3_SPEC_VERSION));
+        }
+        // Not covered by the wasmos-native lane today: cli
+        // (wasi-p3-cli-cm's smoke is shape-only, no expected imports);
+        // io.streams / io.poll (bundled inside the other adapters,
+        // not standalone -cm crates).
+        for c in [caps::CLI, caps::IO_STREAMS, caps::IO_POLL] {
+            assert!(
+                wasmos_native_wasip2_host_provider(c, false).is_none(),
+                "wasmos-native must not claim {c} it does not back with a landed -cm",
+            );
         }
     }
 
