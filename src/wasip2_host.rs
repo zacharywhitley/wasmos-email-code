@@ -44,15 +44,11 @@
 //!   naive readable|writable constant — WSAPoll lives in
 //!   `windows-sys`, not `libc`, and the dep isn't worth pulling
 //!   in until there's a Windows CI story to verify it.
-//! - `net-wait` is scaffolded (WIT declared, bindgen accepts the
-//!   `future<result<u32, host-error>>` return, `HostWithStore`
-//!   trait wired on the [`crate::HostData`] marker) but the
-//!   returned future resolves immediately to
-//!   `HostError::Internal(...)` — the real `tokio::io::unix::AsyncFd`
-//!   registration is designed in
-//!   `wasi-rs/docs/wasm-native-poll-design.md` and left for a
-//!   dedicated session. Guests that call `net-wait` today see a
-//!   clean fallback signal and can drop back to `net-poll` +
+//! - `net-wait` is real on Unix via `tokio::io::unix::AsyncFd` on a
+//!   `dup(2)`ed copy of the socket fd — kernel-driven wakes
+//!   (kqueue/epoll) so the guest resumes the instant readiness
+//!   fires. Non-Unix returns `HostError::Internal(...)` and the
+//!   guest falls back to `net-poll` +
 //!   `wasmos:runtime/timers.wait-for-nanos`.
 //!
 //! Stubbing rather than fabricating success matches the codebase's
@@ -1743,15 +1739,133 @@ fn pwrite_impl(
 // marker rather than on `HostState`, matching the shape wasmtime-wasi
 // uses for wasi-p3 concurrent methods.
 //
-// First-slice impl returns an already-resolved future carrying
-// `HostError::Internal(...)` so guests calling `net-wait` see a
-// clean fallback signal and can drop back to the
-// `net-poll` + `wasmos:runtime/timers.wait-for-nanos` loop. Real
-// tokio::io::unix::AsyncFd wiring is tracked in
-// `wasi-rs/docs/wasm-native-poll-design.md` — see the "Wasmos-side
-// concrete plumbing" section for the SlotMap + AsyncFd shape.
+// Unix impl: `tokio::io::unix::AsyncFd` on a `dup(2)`ed copy of the
+// socket fd. AsyncFd registers with the outer tokio runtime's mio
+// reactor; the returned future resolves the instant kernel readiness
+// fires (kqueue on macOS/BSD, epoll on Linux, event ports on Solaris).
+// Dropping the future unregisters — no bookkeeping needed on
+// `Wasip2FsCtx`. Duping isolates AsyncFd's own close-on-drop from
+// the socket lifetime the guest owns.
+//
+// Non-Unix impl: fallback-signaling (already-resolved future with
+// `HostError::Internal(...)`) so guests fall back to
+// `net-poll` + `wasmos:runtime/timers.wait-for-nanos`. Windows would
+// need `windows-sys` + a per-socket completion port; see
+// `wasi-rs/docs/wasm-native-poll-design.md`.
 // ---------------------------------------------------------------------
 
+#[cfg(unix)]
+impl<T> prim::HostWithStore<T> for HostData {
+    fn net_wait(
+        mut host: wasmtime::component::Access<'_, T, Self>,
+        sock: u32,
+        interest: u32,
+    ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>>
+    {
+        // Extract the raw fd BEFORE the async block so the future
+        // captures only a scalar. If the socket is closed between
+        // now and the future running, the dup() below will fail
+        // cleanly with EBADF and surface as an io error.
+        let raw_fd_result: Result<std::os::fd::RawFd, HostError> = {
+            let state = host.get();
+            match state.wasip2_fs.fds.get(&sock) {
+                Some(entry) => {
+                    raw_socket_fd(entry).ok_or(HostError::InvalidArgument)
+                }
+                None => Err(HostError::InvalidArgument),
+            }
+        };
+        let raw_fd = match raw_fd_result {
+            Ok(fd) => fd,
+            Err(e) => {
+                return wasmtime::component::FutureReader::new(
+                    &mut host,
+                    async move { wasmtime::error::Ok(Err(e)) },
+                );
+            }
+        };
+
+        // Translate WIT interest bits to tokio Interest. bit 2
+        // (error/hup) is monitored implicitly by every AsyncFd; it
+        // surfaces as `guard.ready().is_error()` alongside the
+        // requested readable/writable bits.
+        let mut tokio_interest: Option<tokio::io::Interest> = None;
+        if interest & 0b001 != 0 {
+            tokio_interest = Some(
+                tokio_interest
+                    .map(|i| i.add(tokio::io::Interest::READABLE))
+                    .unwrap_or(tokio::io::Interest::READABLE),
+            );
+        }
+        if interest & 0b010 != 0 {
+            tokio_interest = Some(
+                tokio_interest
+                    .map(|i| i.add(tokio::io::Interest::WRITABLE))
+                    .unwrap_or(tokio::io::Interest::WRITABLE),
+            );
+        }
+        // No readable/writable requested: nothing meaningful to wait
+        // for. Return immediately with a zero bitmask — matches the
+        // "you asked for nothing, here's nothing" contract.
+        let Some(tokio_interest) = tokio_interest else {
+            return wasmtime::component::FutureReader::new(
+                &mut host,
+                async move { wasmtime::error::Ok(Ok(0u32)) },
+            );
+        };
+
+        wasmtime::component::FutureReader::new(&mut host, async move {
+            wasmtime::error::Ok(net_wait_await(raw_fd, tokio_interest).await)
+        })
+    }
+}
+
+/// Async body of `net-wait` (Unix). Extracted from the trait method
+/// so tests can drive it directly without instantiating a wasmtime
+/// component.
+///
+/// Dups the raw fd, wraps in `AsyncFd`, waits for any of the
+/// interest bits to fire (or POLLERR/POLLHUP alongside), returns
+/// the WIT-convention readiness bitmask. Errors from dup / AsyncFd
+/// setup / ready surface as `HostError`.
+#[cfg(unix)]
+pub async fn net_wait_await(
+    raw_fd: std::os::fd::RawFd,
+    tokio_interest: tokio::io::Interest,
+) -> Result<u32, HostError> {
+    let dup_fd = unsafe { libc::dup(raw_fd) };
+    if dup_fd < 0 {
+        return Err(map_io_kind(&std::io::Error::last_os_error()));
+    }
+    // Safety: we own dup_fd (returned by dup); AsyncFd takes ownership
+    // and closes on drop, so the fd lifetime is bounded by the
+    // AsyncFd's lifetime.
+    let owned_fd = unsafe {
+        <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(dup_fd)
+    };
+    let async_fd = tokio::io::unix::AsyncFd::with_interest(owned_fd, tokio_interest)
+        .map_err(|e| map_io_kind(&e))?;
+    let guard = async_fd
+        .ready(tokio_interest)
+        .await
+        .map_err(|e| map_io_kind(&e))?;
+    let ready = guard.ready();
+    let mut mask = 0u32;
+    if ready.is_readable() {
+        mask |= 0b001;
+    }
+    if ready.is_writable() {
+        mask |= 0b010;
+    }
+    if ready.is_error() {
+        mask |= 0b100;
+    }
+    // Don't clear_ready(); guard drops naturally. The next net_wait
+    // re-registers via a fresh dup+AsyncFd — no shared state to leak.
+    Ok(mask)
+}
+
+#[cfg(not(unix))]
 impl<T> prim::HostWithStore<T> for HostData {
     fn net_wait(
         mut host: wasmtime::component::Access<'_, T, Self>,
@@ -1759,15 +1873,11 @@ impl<T> prim::HostWithStore<T> for HostData {
         _interest: u32,
     ) -> wasmtime::Result<wasmtime::component::FutureReader<Result<u32, HostError>>>
     {
-        // Construct a future that immediately resolves to the
-        // fallback-signaling error. `FutureReader::new` takes the
-        // store handle to allocate the future in the component
-        // instance's concurrency table.
         wasmtime::component::FutureReader::new(&mut host, async {
             wasmtime::error::Ok(Err(HostError::Internal(
-                "net-wait: real epoll-based impl not yet wired; \
-                 guest should fall back to net-poll + wasmos:runtime/\
-                 timers.wait-for-nanos"
+                "net-wait: real impl requires tokio::io::unix::AsyncFd \
+                 (Unix-only); guest should fall back to net-poll + \
+                 wasmos:runtime/timers.wait-for-nanos"
                     .into(),
             )))
         })

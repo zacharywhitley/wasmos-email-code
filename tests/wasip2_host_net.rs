@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use wasmos_runtime::wasip2_host::wasip2::host::primitives::{Host, HostError, NetEndpoint};
 use wasmos_runtime::HostState;
+#[cfg(unix)]
+use wasmos_runtime::wasip2_host::net_wait_await;
 
 const LOCAL_V4: &[u8] = &[127, 0, 0, 1];
 
@@ -478,6 +480,89 @@ fn tcp_shutdown_on_bound_but_not_connected_is_rejected() {
         "expected invalid-argument, got {err:?}"
     );
     host.net_tcp_close(sock).expect("close");
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn net_wait_wakes_when_readable_event_fires() {
+    // Real event-driven proof: a listener isn't readable until a
+    // client connects. Kick off net_wait_await(listener, READABLE)
+    // in one tokio task; in another, connect after a short delay.
+    // Assert the wait future resolves within a bounded window with
+    // the readable bit set.
+    //
+    // The naive-constant net-poll returns readable|writable
+    // immediately; net_wait_await must actually block until the
+    // kernel-level readiness event fires. If tokio's AsyncFd
+    // registration is wrong, this test hangs (backup timeout is
+    // 5 s) or resolves too fast without the readable bit.
+    use std::os::fd::AsRawFd;
+
+    let mut host = HostState::new();
+    let server = host.net_tcp_create(0).expect("create server");
+    host.net_tcp_bind(server, 0, 0, LOCAL_V4.to_vec()).expect("bind");
+    host.net_tcp_listen(server, 4).expect("listen");
+    let port = host.net_tcp_local_addr(server).expect("local").port;
+
+    // Extract server raw fd once and hand it to the wait task.
+    let server_raw = match host
+        .wasip2_fs
+        .fds
+        .get(&server)
+        .expect("fd present")
+    {
+        wasmos_runtime::wasip2_host::FdEntry::TcpSocket(e) => e.socket.as_raw_fd(),
+        _ => panic!("expected TcpSocket entry"),
+    };
+
+    // Baseline: net_wait_await must NOT be ready immediately (nothing
+    // to accept yet). Use a short timeout to enforce that; if the
+    // impl returns instantly on an idle listener the test fails.
+    let baseline = tokio::time::timeout(
+        Duration::from_millis(200),
+        net_wait_await(server_raw, tokio::io::Interest::READABLE),
+    )
+    .await;
+    assert!(
+        baseline.is_err(),
+        "net_wait_await must block on an idle listener; got {baseline:?}"
+    );
+
+    // Now spawn the real wait, then trigger a connect. The wait must
+    // resolve with the readable bit within the total-elapsed budget.
+    let wait_handle = tokio::spawn(async move {
+        net_wait_await(server_raw, tokio::io::Interest::READABLE).await
+    });
+
+    // Give the wait time to register before firing the event.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    // Client connect from a different task (using std::net for
+    // simplicity — we don't care about the client-side fd here).
+    tokio::task::spawn_blocking(move || {
+        let _ = std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port as u16));
+    });
+
+    // Wait must resolve promptly with readable set.
+    let start = Instant::now();
+    let mask = tokio::time::timeout(Duration::from_secs(3), wait_handle)
+        .await
+        .expect("wait future must resolve within 3 s")
+        .expect("wait task must not panic")
+        .expect("wait must not error");
+    let elapsed = start.elapsed();
+    assert!(
+        mask & 0b001 != 0,
+        "wait must report readable bit; got mask {mask:#b}"
+    );
+    // Real epoll wake fires within milliseconds; a busy-loop or
+    // timer-based fake would take longer. Generous but real bound.
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "wait resolved too slowly ({elapsed:?}); real epoll should be <50ms"
+    );
+
+    host.net_tcp_close(server).expect("close");
 }
 
 #[cfg(unix)]
