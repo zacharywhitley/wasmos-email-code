@@ -4289,6 +4289,7 @@ dependencies = [
  "futures",
  "futures-core",
  "futures-util",
+ "getrandom 0.3.4",
  "host-wamr",
  "http-body-util",
  "hyper",

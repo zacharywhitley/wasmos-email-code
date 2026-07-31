@@ -56,6 +56,13 @@ pub mod host_kv;
 /// and audit sink. Registered via [`caps::continuity`].
 pub mod continuity;
 
+/// Native wasmtime host impl of `wasip2:host/primitives` +
+/// `wasmos:runtime/timers`. Backs `wasi-p3-*-cm` componentized
+/// adapters from the sibling `wasi-rs` repo when they run on wasmtime
+/// (rather than on Endive / WAMR / a browser). Registered via
+/// [`caps::wasip2_host`] and [`caps::wasmos_runtime_timers`].
+pub mod wasip2_host;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
@@ -1294,6 +1301,41 @@ pub mod caps {
     /// Any wasmtime error surfaced during linker registration.
     pub fn wasmcm_component_runtime(l: &mut Linker<HostState>) -> wasmtime::Result<()> {
         wasmcm_cm_host::add_component_runtime_to_linker::<HostState>(l)
+    }
+
+    /// Register `wasip2:host/primitives` on the linker, backed by the
+    /// native wasmtime impl in [`crate::wasip2_host`]. Required before
+    /// any `wasi-p3-*-cm` componentized adapter from the sibling
+    /// `wasi-rs` repo can be instantiated on wasmtime.
+    ///
+    /// Coverage is MVP — see the module docs on
+    /// [`crate::wasip2_host`] for what is real and what stubs as
+    /// `internal("not yet wired")`. A guest exercising only clocks /
+    /// random / stdio / env / DNS links AND runs; one that touches
+    /// fs / tcp / udp gets an honest error immediately.
+    ///
+    /// # Errors
+    /// Any wasmtime error surfaced during linker registration.
+    pub fn wasip2_host<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::wasip2_host::add_wasip2_host_to_linker(l, g)
+    }
+
+    /// Register `wasmos:runtime/timers` on the linker, backed by
+    /// [`crate::wasip2_host`]'s async impl (which routes through
+    /// `tokio::time::sleep` via `spawn_blocking`). Required before
+    /// any `wasi-p3-*-cm` adapter that yields via timers on
+    /// would-block can be instantiated on wasmtime.
+    ///
+    /// # Errors
+    /// Any wasmtime error surfaced during linker registration.
+    pub fn wasmos_runtime_timers<T: Send + 'static>(
+        l: &mut Linker<T>,
+        g: fn(&mut T) -> &mut HostState,
+    ) -> wasmtime::Result<()> {
+        super::wasip2_host::add_wasmos_runtime_timers_to_linker(l, g)
     }
 }
 

@@ -173,3 +173,22 @@ world control-plane-frontend {
     export wasmos:runtime/component-model@0.2.0;
     export wasmos:runtime/run@0.2.0;
 }
+
+/// Import-only world that pulls in `wasip2:host/primitives` and
+/// `wasmos:runtime/timers`. Backs the native wasmtime host wiring
+/// for wasi-p3-*-cm components (see `src/wasip2_host.rs`).
+///
+/// Kept as a separate world so the primitives surface can be added
+/// to a wasmtime `component::Linker` on its own — the outer
+/// `runtime-host` world doesn't need this coupling.
+///
+/// The `wasip2:host/primitives` interface is the same one every
+/// `wasi-p2-*` portable crate in the sibling `wasi-rs` repo imports;
+/// vendoring it into `wasmos/wit/deps/wasip2-host/` lets wasmos
+/// implement it natively (via std / tokio) so `wasi-p3-sockets-cm`,
+/// `wasi-p3-filesystem-cm`, etc. can be instantiated on wasmtime
+/// without needing the Endive JVM adapter path.
+world wasip2-host-native {
+    import wasip2:host/primitives@0.1.0;
+    import wasmos:runtime/timers@0.2.0;
+}

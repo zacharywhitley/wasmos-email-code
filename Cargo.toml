@@ -126,6 +126,12 @@ wasm-continuity-kv-backend = { path = "../wasm-continuity/crates/wasm-continuity
 # round-trip in `continuity.rs`. Matches wasm-continuity's own pin so
 # a single Uuid type flows through the boundary.
 uuid = { version = "1", features = ["v4", "v7"] }
+# wasip2:host/primitives.random-get-bytes uses `getrandom` directly
+# rather than routing through wasmtime_wasi::WasiRandomCtx — the
+# primitives interface is decoupled from wasi-preview2 by design.
+# Version pinned to the same major already present as a transitive
+# dep via wasmtime / rustls.
+getrandom = "0.3"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }

@@ -1,0 +1,221 @@
+//! Native-link smoke: instantiate `wasi-p3-sockets-cm` on wasmtime
+//! with the new `caps::wasip2_host` + `caps::wasmos_runtime_timers`
+//! wiring.
+//!
+//! Complements `wasip3_smoke.rs`, which only asserts that each `-cm`
+//! parses + exposes the expected export/import shape. This test goes
+//! further: it actually resolves all imports natively and calls
+//! `Linker::instantiate_async`. If the `wasip2:host/primitives` /
+//! `wasmos:runtime/timers` Host trait signatures ever drift out of
+//! sync with the WIT the guest was built against, instantiation fails
+//! here with a missing-import error at test time (rather than at first
+//! use months later).
+//!
+//! Coverage is limited to instantiation on purpose: exercising the
+//! `wasi:sockets/*` exports needs a full wasi-p3 async runtime driver
+//! wired to the returned `stream<ip-address>` / `tcp-socket` resources
+//! — future work. This test is the "link succeeds and no host op was
+//! left unimplemented at the WIT level" gate.
+//!
+//! Source of the component:
+//!   $ cd ../wasi-rs && just build-wasip3-cm sockets
+//! Override the target directory with WASI_RS_TARGET (default
+//! `../wasi-rs/target/wasm32-unknown-unknown/release`), same convention
+//! as `wasip3_smoke.rs`.
+
+use std::path::PathBuf;
+
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Config, Engine, Store};
+use wasmos_runtime::{caps, HostState};
+
+fn wasip3_target_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("WASI_RS_TARGET") {
+        return PathBuf::from(v);
+    }
+    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    p.pop();
+    p.push("wasi-rs/target/wasm32-unknown-unknown/release");
+    p
+}
+
+fn sockets_cm_path() -> PathBuf {
+    let mut p = wasip3_target_dir();
+    p.push("wasi_p3_sockets_cm.component.wasm");
+    p
+}
+
+fn filesystem_cm_path() -> PathBuf {
+    let mut p = wasip3_target_dir();
+    p.push("wasi_p3_filesystem_cm.component.wasm");
+    p
+}
+
+fn clocks_cm_path() -> PathBuf {
+    let mut p = wasip3_target_dir();
+    p.push("wasi_p3_clocks_cm.component.wasm");
+    p
+}
+
+fn random_cm_path() -> PathBuf {
+    let mut p = wasip3_target_dir();
+    p.push("wasi_p3_random_cm.component.wasm");
+    p
+}
+
+fn make_engine() -> Engine {
+    let mut config = Config::new();
+    config.wasm_component_model(true);
+    // `Config::async_support` is a no-op in wasmtime 47 (async is
+    // always on when instantiate_async is called); phase1.rs still
+    // calls it under the same deprecation. Left off here.
+    Engine::new(&config).expect("engine")
+}
+
+fn wire_wasip3_imports(
+    engine: &Engine,
+    include_timers: bool,
+) -> Linker<HostState> {
+    let mut linker: Linker<HostState> = Linker::new(engine);
+    caps::wasip2_host(&mut linker, |s| s)
+        .expect("wire wasip2:host/primitives natively");
+    if include_timers {
+        caps::wasmos_runtime_timers(&mut linker, |s| s)
+            .expect("wire wasmos:runtime/timers natively");
+    }
+    linker
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasi_p3_sockets_cm_links_and_instantiates() {
+    let path = sockets_cm_path();
+    if !path.exists() {
+        eprintln!(
+            "SKIP wasi_p3_sockets_cm_links_and_instantiates: \
+             {} not found. Build via:\n  \
+             cd ../wasi-rs && just build-wasip3-cm sockets",
+            path.display()
+        );
+        return;
+    }
+
+    let engine = make_engine();
+    let component = Component::from_file(&engine, &path)
+        .expect("load wasi_p3_sockets_cm.component.wasm");
+    let linker = wire_wasip3_imports(&engine, true);
+    let mut store = Store::new(&engine, HostState::new());
+
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate wasi-p3-sockets-cm on native wasmtime");
+
+    // Sanity-check the two exports the wasip3_smoke `expected_exports`
+    // set already covers. `get_export_index` here also proves the
+    // store's ambient instance table saw them under their canonical
+    // names — matches what a downstream caller would look up.
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:sockets/types@0.3.0")
+        .expect("wasi:sockets/types@0.3.0 export must be present");
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:sockets/ip-name-lookup@0.3.0")
+        .expect("wasi:sockets/ip-name-lookup@0.3.0 export must be present");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasi_p3_filesystem_cm_links_and_instantiates() {
+    let path = filesystem_cm_path();
+    if !path.exists() {
+        eprintln!(
+            "SKIP wasi_p3_filesystem_cm_links_and_instantiates: \
+             {} not found. Build via:\n  \
+             cd ../wasi-rs && just build-wasip3-cm filesystem",
+            path.display()
+        );
+        return;
+    }
+
+    let engine = make_engine();
+    let component = Component::from_file(&engine, &path)
+        .expect("load wasi_p3_filesystem_cm.component.wasm");
+    // filesystem-cm imports wasip2:host/primitives only (no timers —
+    // fs ops in the WIT are blocking, no would-block yield loop).
+    let linker = wire_wasip3_imports(&engine, false);
+    let mut store = Store::new(&engine, HostState::new());
+
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate wasi-p3-filesystem-cm on native wasmtime");
+
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:filesystem/types@0.3.0")
+        .expect("wasi:filesystem/types@0.3.0 export must be present");
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:filesystem/preopens@0.3.0")
+        .expect("wasi:filesystem/preopens@0.3.0 export must be present");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasi_p3_clocks_cm_links_and_instantiates() {
+    let path = clocks_cm_path();
+    if !path.exists() {
+        eprintln!(
+            "SKIP wasi_p3_clocks_cm_links_and_instantiates: \
+             {} not found. Build via:\n  \
+             cd ../wasi-rs && just build-wasip3-cm clocks",
+            path.display()
+        );
+        return;
+    }
+
+    let engine = make_engine();
+    let component = Component::from_file(&engine, &path)
+        .expect("load wasi_p3_clocks_cm.component.wasm");
+    // clocks-cm imports wasip2:host/primitives AND timers (async
+    // sleep-until surface backs `subscribe-instant`).
+    let linker = wire_wasip3_imports(&engine, true);
+    let mut store = Store::new(&engine, HostState::new());
+
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate wasi-p3-clocks-cm on native wasmtime");
+
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:clocks/monotonic-clock@0.3.0")
+        .expect("wasi:clocks/monotonic-clock@0.3.0 export must be present");
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:clocks/system-clock@0.3.0")
+        .expect("wasi:clocks/system-clock@0.3.0 export must be present");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn wasi_p3_random_cm_links_and_instantiates() {
+    let path = random_cm_path();
+    if !path.exists() {
+        eprintln!(
+            "SKIP wasi_p3_random_cm_links_and_instantiates: \
+             {} not found. Build via:\n  \
+             cd ../wasi-rs && just build-wasip3-cm random",
+            path.display()
+        );
+        return;
+    }
+
+    let engine = make_engine();
+    let component = Component::from_file(&engine, &path)
+        .expect("load wasi_p3_random_cm.component.wasm");
+    // random-cm imports only wasip2:host/primitives.
+    let linker = wire_wasip3_imports(&engine, false);
+    let mut store = Store::new(&engine, HostState::new());
+
+    let instance = linker
+        .instantiate_async(&mut store, &component)
+        .await
+        .expect("instantiate wasi-p3-random-cm on native wasmtime");
+
+    let _ = instance
+        .get_export_index(&mut store, None, "wasi:random/random@0.3.0")
+        .expect("wasi:random/random@0.3.0 export must be present");
+}
