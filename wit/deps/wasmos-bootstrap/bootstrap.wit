@@ -1,0 +1,127 @@
+// Zero-argument WasmOS bootstrap ABI — see docs/design/wasmos-zero-arg-
+// bootstrap-and-sql.md §4.
+//
+// The public bootstrap contract is deliberately small: one function,
+// one resource, one error variant. Configuration is not part of this
+// package — it lives in `wasmos:configuration@1.0.0/provider`, which
+// bootstrap resolves and calls after WasmCM comes up.
+//
+// A host implementing this world DOES NOT accept a configuration
+// object, path, engine handle, linker, store, registry, or provider
+// collection from the caller. Those details are resolved by the
+// configuration provider component that bootstrap itself invokes.
+
+package wasmos:bootstrap@1.0.0;
+
+/// Type surface for the bootstrap API. Kept in its own interface so
+/// that consumers can import just the types (e.g. an admin tool
+/// wanting the `init-error` variant to render diagnostics) without
+/// pulling in the `init` function.
+interface types {
+    /// A live WasmOS instance. Returned by `init()`; the caller
+    /// holds this handle for the lifetime of the instance and drops
+    /// it when tearing down.
+    resource system {
+        /// Stable per-boot identifier assigned during Phase 8 (see
+        /// spec §6.8). Persists in the boot record.
+        id: func() -> string;
+        /// Current lifecycle state. Transitions monotonically forward
+        /// through `bootstrapping → ready` (or → `failed`), then
+        /// laterally (`ready ↔ degraded`), and finally to
+        /// `shutting-down → stopped`.
+        state: func() -> system-state;
+        /// Snapshot of the boot record. Cheap to call; the record
+        /// itself is immutable after Phase 8.
+        description: func() -> system-description;
+    }
+
+    /// Lifecycle stage a `system` handle is in.
+    enum system-state {
+        /// Pre-Phase-8 — bootstrap is still resolving.
+        bootstrapping,
+        /// Every required service is healthy.
+        ready,
+        /// One or more optional services are unavailable but the
+        /// configured degradation policy permits operation. See §10.
+        degraded,
+        /// Bootstrap failed after enough progress to publish a
+        /// diagnostic surface (recovery mode territory, §7.2).
+        failed,
+        /// `system.shutdown` (spec §17.4) invoked; services are
+        /// stopping in reverse dependency order.
+        shutting-down,
+        /// Every service has stopped. Terminal state.
+        stopped,
+    }
+
+    /// Immutable snapshot of the boot record fields useful to a
+    /// caller without SQL access.
+    record system-description {
+        system-id: string,
+        configuration-id: string,
+        configuration-version: string,
+        active-profile: option<string>,
+        degraded: bool,
+    }
+
+    /// Every failure mode the bootstrap can surface. Categorized so a
+    /// host can act on classes (retry on `runtime-unavailable`, prompt
+    /// for a replacement on `configuration-invalid`, etc.) rather than
+    /// string-matching messages.
+    variant init-error {
+        /// The Wasm runtime the host handed us is unusable (missing
+        /// a required feature, engine already broken, etc.).
+        runtime-unavailable(string),
+        /// Phase-1 primitive feature detection could not complete.
+        bootstrap-feature-detection-failed(string),
+        /// Phase-3 WasmCM initialization failed via both native and
+        /// portable paths.
+        wasmcm-bootstrap-failed(string),
+        /// Phase-4 discovery exhausted every configured lookup order
+        /// without finding a provider component.
+        configuration-provider-not-found,
+        /// Provider was found and invoked, but the load itself failed
+        /// (network, I/O, corrupt artifact, ...).
+        configuration-load-failed(string),
+        /// Phase-5 validation rejected the returned configuration.
+        configuration-invalid(string),
+        /// Phase-6 dependency resolution produced an unresolvable
+        /// graph (cycle, missing capability, ...).
+        service-graph-resolution-failed(string),
+        /// Phase-7 core-service startup failed.
+        service-initialization-failed(string),
+        /// A capability policy denied bootstrap somewhere along the
+        /// way (e.g. an unsigned configuration in a strict-policy
+        /// deployment).
+        policy-denied(string),
+        /// Catch-all for host-classified failures the taxonomy above
+        /// doesn't fit. Callers must treat as fatal.
+        internal-error(string),
+    }
+}
+
+/// The public bootstrap entry point. Every WasmOS embedder invokes
+/// exactly this function, exactly once per instance.
+interface bootstrap {
+    use types.{system, init-error};
+
+    /// Bring up a WasmOS instance. Zero arguments by design (§2-3);
+    /// every configuration knob is resolved via the configuration
+    /// provider component after WasmCM is up.
+    init: func() -> result<system, init-error>;
+}
+
+/// World a WasmOS runtime provides to its embedder. Exports the
+/// bootstrap surface; imports the narrow bootstrap-host primitive
+/// facilities the host is expected to supply (spec §5). A host
+/// implementation MAY supply only the imports meaningful to its
+/// environment — the bootstrap implementation degrades gracefully
+/// on missing imports (e.g. no `artifact-source` on a browser host
+/// that only serves embedded artifacts).
+world wasmos-bootstrap {
+    import wasmos:bootstrap-host/diagnostics@1.0.0;
+    import wasmos:bootstrap-host/artifact-source@1.0.0;
+    import wasmos:bootstrap-host/environment@1.0.0;
+
+    export bootstrap;
+}

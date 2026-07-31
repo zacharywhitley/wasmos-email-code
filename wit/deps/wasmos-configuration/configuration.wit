@@ -1,0 +1,112 @@
+// Configuration provider ABI — the component boundary the WasmOS
+// bootstrap crosses to acquire its system configuration.
+//
+// See spec §7-9 for the discovery order, composition rules, and
+// provenance model. This package declares only the interface a
+// provider implementation must satisfy; the WasmOS runtime resolves
+// a provider by name and invokes `get-configuration` in Phase 4 of
+// the boot sequence.
+//
+// Slice 1 keeps the configuration payload opaque (bytes + content
+// type). Slice 2 grows a typed `system-configuration` record whose
+// shape mirrors what the bootstrap actually consumes — until then,
+// the provider and the consumer agree on the encoding out-of-band
+// so the ABI can land before every field is nailed down.
+
+package wasmos:configuration@1.0.0;
+
+interface types {
+    /// Snapshot of the runtime environment handed to a provider on
+    /// each `get-configuration` call. Providers use this to select
+    /// between environment profiles, materialize deployment-specific
+    /// overlays, or short-circuit on unrecognized systems.
+    ///
+    /// Environment hints are `(name, value)` strings the host
+    /// supplied via `wasmos:bootstrap-host/environment` — the same
+    /// name/value pairs the bootstrap saw in Phase 0.
+    record boot-context {
+        system-id: string,
+        environment-hints: list<tuple<string, string>>,
+    }
+
+    /// Configuration payload returned by a provider. Opaque bytes
+    /// plus a content-type hint. The runtime and the provider agree
+    /// on the encoding (JSON, CBOR, protobuf, TOML, a
+    /// WasmOS-specific manifest format) out-of-band for slice 1.
+    ///
+    /// `configuration-id` and `version` are provider-assigned;
+    /// `digest` MUST be a content-addressable hash of `body` so the
+    /// runtime can record it in the boot record without re-hashing.
+    record system-configuration {
+        configuration-id: string,
+        version: string,
+        digest: string,
+        body-content-type: string,
+        body: list<u8>,
+        provenance: list<provenance-record>,
+    }
+
+    /// Per §9: each field in a composed configuration should retain
+    /// its source. For slice 1 the granularity is source-per-document
+    /// rather than source-per-field; the compose step in later slices
+    /// grows to attach these to individual fields.
+    record provenance-record {
+        source-id: string,
+        source-type: string,
+        source-reference: string,
+        source-digest: string,
+        priority: u32,
+        signer: option<string>,
+    }
+
+    /// Failure taxonomy for provider calls. Providers map internal
+    /// errors into this variant; the runtime lifts them into
+    /// `init-error` variants for the caller.
+    variant configuration-error {
+        /// No configuration is available for this boot context. The
+        /// runtime falls through to the next candidate in the
+        /// discovery order (§7).
+        not-found,
+        /// Provider-side I/O failure (disk, network, storage).
+        io(string),
+        /// Provider retrieved bytes but they didn't validate against
+        /// its own schema (encoding error, missing required field).
+        /// The runtime treats this differently from a
+        /// bootstrap-side validation failure — the provider owns the
+        /// message.
+        invalid(string),
+        /// Signature check failed. Fatal for THIS provider; the
+        /// runtime records the identity of the failed signer in the
+        /// boot record and falls through per §7.
+        signature-invalid(string),
+        /// Anything the provider can't classify. Treated as fatal
+        /// for this candidate.
+        internal(string),
+    }
+}
+
+/// The single method every configuration provider component must
+/// implement. Invoked exactly once per boot; the runtime does not
+/// retry against the same provider on failure (it moves on to the
+/// next candidate).
+interface provider {
+    use types.{boot-context, system-configuration, configuration-error};
+
+    get-configuration: func(context: boot-context)
+        -> result<system-configuration, configuration-error>;
+}
+
+/// World a configuration provider component targets. Exports the
+/// provider interface; no imports (the runtime supplies the boot
+/// context in the call, and the provider is expected to be
+/// self-contained beyond that — an embedded manifest, a remote
+/// fetch built on the runtime's HTTP capability, etc.).
+///
+/// A provider that needs to reach out (HTTP fetch, filesystem read)
+/// MUST import those capabilities via the standard WasmOS
+/// capability model in a downstream world; this world stays minimal
+/// so the trivial embedded case doesn't pay for imports it doesn't
+/// use.
+world configuration-provider {
+    export provider;
+}

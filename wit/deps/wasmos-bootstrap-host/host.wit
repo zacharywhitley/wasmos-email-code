@@ -1,0 +1,84 @@
+// Narrow bootstrap-time host primitives — see spec §5.
+//
+// These interfaces are the ONLY imports the WasmOS bootstrap
+// implementation reaches for before WasmCM is up and the
+// configuration provider component has been resolved. They exist
+// so a host can (1) surface early boot diagnostics before the full
+// logging service is available and (2) hand bootstrap a
+// discovery-time artifact source and a small string-keyed
+// environment snapshot.
+//
+// These MUST stay primitive. If we ever grow a second hidden
+// configuration API here we'll have lost the argument for
+// zero-arg init() entirely.
+
+package wasmos:bootstrap-host@1.0.0;
+
+interface types {
+    /// Severity band for bootstrap diagnostics. Deliberately smaller
+    /// than the full logging service's — bootstrap events are pre-
+    /// audit and pre-structured-logging, so the level set is the
+    /// coarse-grained minimum that lets a host emit meaningful
+    /// diagnostics from every phase.
+    enum bootstrap-log-level {
+        trace,
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Failure modes for artifact resolution.
+    variant artifact-error {
+        /// The name doesn't map to anything the host can serve.
+        /// Discovery falls through to the next candidate per §7.
+        not-found,
+        /// Host-side transport failure (network, disk, ...).
+        io(string),
+        /// Bytes were retrieved but their integrity check (signature,
+        /// digest) rejected them. Bootstrap MUST NOT retry.
+        integrity(string),
+        /// Anything the host can't classify. Bootstrap treats as
+        /// fatal for THAT discovery slot; the next slot is tried.
+        internal(string),
+    }
+}
+
+/// Bootstrap-time diagnostics. Used by the bootstrap implementation
+/// to surface phase transitions, feature-detection results, provider
+/// discovery attempts, and configuration validation outcomes BEFORE
+/// the full logging service exists.
+///
+/// Fire-and-forget by design — a host that cares about ordering
+/// (e.g. a browser writing to `console.log`) is expected to
+/// serialize internally.
+interface diagnostics {
+    use types.{bootstrap-log-level};
+
+    write: func(level: bootstrap-log-level, message: string);
+}
+
+/// Artifact source for the discovery phase (spec §7). Names are
+/// small opaque strings the bootstrap uses to look up well-known
+/// artifacts (the configuration-provider component, the WasmCM
+/// portable implementation, the recovery configuration).
+///
+/// Which names a host recognizes is host-specific; the bootstrap
+/// tries each candidate in the deterministic order documented in
+/// §7 and falls through on `not-found`.
+interface artifact-source {
+    use types.{artifact-error};
+
+    resolve-bootstrap-artifact: func(name: string)
+        -> result<list<u8>, artifact-error>;
+}
+
+/// Small string-keyed environment snapshot. Locator hints (paths,
+/// URLs, deployment ids) reach the bootstrap through here rather
+/// than through a full-blown configuration object.
+///
+/// Names are host-specific. A missing name returns `none` — hosts
+/// MUST NOT trap.
+interface environment {
+    get-bootstrap-value: func(name: string) -> option<string>;
+}
