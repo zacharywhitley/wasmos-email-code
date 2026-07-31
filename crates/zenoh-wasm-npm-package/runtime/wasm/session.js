@@ -2,23 +2,19 @@ import { Socket } from '../host-impl/websocket.js';
 import { environment, exit as exit$1, stderr, stdin, stdout } from '@bytecodealliance/preview2-shim/cli';
 import { monotonicClock, wallClock } from '@bytecodealliance/preview2-shim/clocks';
 import { preopens, types } from '@bytecodealliance/preview2-shim/filesystem';
-import { error, poll as poll$1, streams } from '@bytecodealliance/preview2-shim/io';
+import { error, streams } from '@bytecodealliance/preview2-shim/io';
 import { random } from '@bytecodealliance/preview2-shim/random';
 const { getEnvironment } = environment;
 const { exit } = exit$1;
 const { getStderr } = stderr;
 const { getStdin } = stdin;
 const { getStdout } = stdout;
-const { now,
-  subscribeDuration,
-  subscribeInstant } = monotonicClock;
+const { now } = monotonicClock;
 const { now: now$1 } = wallClock;
 const { getDirectories } = preopens;
 const { Descriptor,
   filesystemErrorCode } = types;
 const { Error: Error$1 } = error;
-const { Pollable,
-  poll } = poll$1;
 const { InputStream,
   OutputStream } = streams;
 const { getRandomBytes } = random;
@@ -853,14 +849,14 @@ const hasOwnProperty = Object.prototype.hasOwnProperty;
 
 const instantiateCore = WebAssembly.instantiate;
 
-const definedResourceTables = [,,,,,,,true,,,,,];
+const definedResourceTables = [,,,,,,true,,,,,];
 
 let exports0;
 let exports1;
-const handleTable9 = [T_FLAG, 0];
-const captureTable3= new Map();
-let captureCnt3 = 0;
-handleTables[9] = handleTable9;
+const handleTable8 = [T_FLAG, 0];
+const captureTable1= new Map();
+let captureCnt1 = 0;
+handleTables[8] = handleTable8;
 
 function trampoline7() {
   _debugLog('[iface="wasi:cli/stderr@0.2.3", function="get-stderr"] [Instruction::CallInterface] (async? sync, @ enter)');
@@ -873,9 +869,9 @@ function trampoline7() {
   }
   var handle0 = ret[symbolRscHandle];
   if (!handle0) {
-    const rep = ret[symbolRscRep] || ++captureCnt3;
-    captureTable3.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable9, rep);
+    const rep = ret[symbolRscRep] || ++captureCnt1;
+    captureTable1.set(rep, ret);
+    handle0 = rscTableCreateOwn(handleTable8, rep);
   }
   _debugLog('[iface="wasi:cli/stderr@0.2.3", function="get-stderr"][Instruction::Return]', {
     funcName: 'get-stderr',
@@ -886,10 +882,10 @@ function trampoline7() {
   return handle0;
 }
 
-const handleTable10 = [T_FLAG, 0];
+const handleTable9 = [T_FLAG, 0];
 const captureTable2= new Map();
 let captureCnt2 = 0;
-handleTables[10] = handleTable10;
+handleTables[9] = handleTable9;
 
 function trampoline8() {
   _debugLog('[iface="wasi:cli/stdin@0.2.3", function="get-stdin"] [Instruction::CallInterface] (async? sync, @ enter)');
@@ -904,7 +900,7 @@ function trampoline8() {
   if (!handle0) {
     const rep = ret[symbolRscRep] || ++captureCnt2;
     captureTable2.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable10, rep);
+    handle0 = rscTableCreateOwn(handleTable9, rep);
   }
   _debugLog('[iface="wasi:cli/stdin@0.2.3", function="get-stdin"][Instruction::Return]', {
     funcName: 'get-stdin',
@@ -927,9 +923,9 @@ function trampoline9() {
   }
   var handle0 = ret[symbolRscHandle];
   if (!handle0) {
-    const rep = ret[symbolRscRep] || ++captureCnt3;
-    captureTable3.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable9, rep);
+    const rep = ret[symbolRscRep] || ++captureCnt1;
+    captureTable1.set(rep, ret);
+    handle0 = rscTableCreateOwn(handleTable8, rep);
   }
   _debugLog('[iface="wasi:cli/stdout@0.2.3", function="get-stdout"][Instruction::Return]', {
     funcName: 'get-stdout',
@@ -979,10 +975,10 @@ let exports2;
 let memory0;
 let realloc0;
 let realloc1;
-const handleTable6 = [T_FLAG, 0];
-const captureTable5= new Map();
-let captureCnt5 = 0;
-handleTables[6] = handleTable6;
+const handleTable5 = [T_FLAG, 0];
+const captureTable4= new Map();
+let captureCnt4 = 0;
+handleTables[5] = handleTable5;
 
 function trampoline11(arg0, arg1, arg2) {
   var ptr0 = arg0;
@@ -1008,9 +1004,9 @@ function trampoline11(arg0, arg1, arg2) {
       }
       var handle1 = e[symbolRscHandle];
       if (!handle1) {
-        const rep = e[symbolRscRep] || ++captureCnt5;
-        captureTable5.set(rep, e);
-        handle1 = rscTableCreateOwn(handleTable6, rep);
+        const rep = e[symbolRscRep] || ++captureCnt4;
+        captureTable4.set(rep, e);
+        handle1 = rscTableCreateOwn(handleTable5, rep);
       }
       dataView(memory0).setInt32(arg2 + 4, handle1, true);
       break;
@@ -1072,8 +1068,8 @@ function trampoline11(arg0, arg1, arg2) {
 
 function trampoline12(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable6[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable5.get(rep2);
+  var rep2 = handleTable5[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable4.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Socket.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -1158,8 +1154,8 @@ function trampoline12(arg0, arg1) {
 
 const trampoline13 = new WebAssembly.Suspending(async function(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable6[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable5.get(rep2);
+  var rep2 = handleTable5[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable4.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Socket.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -1258,8 +1254,8 @@ const trampoline13 = new WebAssembly.Suspending(async function(arg0, arg1) {
 
 function trampoline14(arg0, arg1, arg2, arg3) {
   var handle1 = arg0;
-  var rep2 = handleTable6[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable5.get(rep2);
+  var rep2 = handleTable5[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable4.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Socket.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -1376,14 +1372,14 @@ function trampoline15(arg0) {
   });
 }
 
-const handleTable11 = [T_FLAG, 0];
+const handleTable10 = [T_FLAG, 0];
 const captureTable0= new Map();
 let captureCnt0 = 0;
-handleTables[11] = handleTable11;
+handleTables[10] = handleTable10;
 
 function trampoline16(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable11[(handle1 << 1) + 1] & ~T_FLAG;
+  var rep2 = handleTable10[(handle1 << 1) + 1] & ~T_FLAG;
   var rsc0 = captureTable0.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Error$1.prototype);
@@ -1575,15 +1571,15 @@ function trampoline16(arg0, arg1) {
   });
 }
 
-const handleTable8 = [T_FLAG, 0];
-const captureTable4= new Map();
-let captureCnt4 = 0;
-handleTables[8] = handleTable8;
+const handleTable7 = [T_FLAG, 0];
+const captureTable3= new Map();
+let captureCnt3 = 0;
+handleTables[7] = handleTable7;
 
 function trampoline17(arg0, arg1, arg2) {
   var handle1 = arg0;
-  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable7[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -1614,9 +1610,9 @@ function trampoline17(arg0, arg1, arg2) {
       }
       var handle3 = e[symbolRscHandle];
       if (!handle3) {
-        const rep = e[symbolRscRep] || ++captureCnt3;
-        captureTable3.set(rep, e);
-        handle3 = rscTableCreateOwn(handleTable9, rep);
+        const rep = e[symbolRscRep] || ++captureCnt1;
+        captureTable1.set(rep, e);
+        handle3 = rscTableCreateOwn(handleTable8, rep);
       }
       dataView(memory0).setInt32(arg2 + 4, handle3, true);
       break;
@@ -1801,8 +1797,8 @@ function trampoline17(arg0, arg1, arg2) {
 
 function trampoline18(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable7[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -1833,9 +1829,9 @@ function trampoline18(arg0, arg1) {
       }
       var handle3 = e[symbolRscHandle];
       if (!handle3) {
-        const rep = e[symbolRscRep] || ++captureCnt3;
-        captureTable3.set(rep, e);
-        handle3 = rscTableCreateOwn(handleTable9, rep);
+        const rep = e[symbolRscRep] || ++captureCnt1;
+        captureTable1.set(rep, e);
+        handle3 = rscTableCreateOwn(handleTable8, rep);
       }
       dataView(memory0).setInt32(arg1 + 4, handle3, true);
       break;
@@ -2020,8 +2016,8 @@ function trampoline18(arg0, arg1) {
 
 function trampoline19(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable7[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -2273,8 +2269,8 @@ function trampoline19(arg0, arg1) {
 
 function trampoline20(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable7[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -2559,8 +2555,8 @@ function trampoline20(arg0, arg1) {
 
 function trampoline21(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable9[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -2604,7 +2600,7 @@ function trampoline21(arg0, arg1) {
           if (!handle3) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle3 = rscTableCreateOwn(handleTable11, rep);
+            handle3 = rscTableCreateOwn(handleTable10, rep);
           }
           dataView(memory0).setInt32(arg1 + 12, handle3, true);
           break;
@@ -2634,8 +2630,8 @@ function trampoline21(arg0, arg1) {
 
 function trampoline22(arg0, arg1, arg2, arg3) {
   var handle1 = arg0;
-  var rep2 = handleTable9[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -2681,7 +2677,7 @@ function trampoline22(arg0, arg1, arg2, arg3) {
           if (!handle4) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle4 = rscTableCreateOwn(handleTable11, rep);
+            handle4 = rscTableCreateOwn(handleTable10, rep);
           }
           dataView(memory0).setInt32(arg3 + 8, handle4, true);
           break;
@@ -2711,8 +2707,8 @@ function trampoline22(arg0, arg1, arg2, arg3) {
 
 function trampoline23(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable9[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -2755,7 +2751,7 @@ function trampoline23(arg0, arg1) {
           if (!handle3) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle3 = rscTableCreateOwn(handleTable11, rep);
+            handle3 = rscTableCreateOwn(handleTable10, rep);
           }
           dataView(memory0).setInt32(arg1 + 8, handle3, true);
           break;
@@ -2785,8 +2781,8 @@ function trampoline23(arg0, arg1) {
 
 function trampoline24(arg0, arg1, arg2, arg3) {
   var handle1 = arg0;
-  var rep2 = handleTable9[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable8[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -2832,7 +2828,7 @@ function trampoline24(arg0, arg1, arg2, arg3) {
           if (!handle4) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle4 = rscTableCreateOwn(handleTable11, rep);
+            handle4 = rscTableCreateOwn(handleTable10, rep);
           }
           dataView(memory0).setInt32(arg3 + 8, handle4, true);
           break;
@@ -2877,9 +2873,9 @@ function trampoline25(arg0) {
     }
     var handle1 = tuple0_0[symbolRscHandle];
     if (!handle1) {
-      const rep = tuple0_0[symbolRscRep] || ++captureCnt4;
-      captureTable4.set(rep, tuple0_0);
-      handle1 = rscTableCreateOwn(handleTable8, rep);
+      const rep = tuple0_0[symbolRscRep] || ++captureCnt3;
+      captureTable3.set(rep, tuple0_0);
+      handle1 = rscTableCreateOwn(handleTable7, rep);
     }
     dataView(memory0).setInt32(base + 0, handle1, true);
     var ptr2 = utf8Encode(tuple0_1, realloc1, memory0);
@@ -2917,142 +2913,10 @@ function trampoline40() {
   return toUint64(ret);
 }
 
-const handleTable24 = [T_FLAG, 0];
-handleTables[24] = handleTable24;
 const handleTable21 = [T_FLAG, 0];
-const captureTable1= new Map();
-let captureCnt1 = 0;
 handleTables[21] = handleTable21;
 
-function trampoline45(arg0) {
-  var handle1 = arg0;
-  var rep2 = handleTable24[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable2.get(rep2);
-  if (!rsc0) {
-    rsc0 = Object.create(InputStream.prototype);
-    Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
-    Object.defineProperty(rsc0, symbolRscRep, { writable: true, value: rep2});
-  }
-  curResourceBorrows.push(rsc0);
-  _debugLog('[iface="wasi:io/streams@0.2.3", function="[method]input-stream.subscribe"] [Instruction::CallInterface] (async? sync, @ enter)');
-  const _interface_call_currentTaskID = startCurrentTask(4, false, '[method]input-stream.subscribe');
-  const ret = rsc0.subscribe();
-  _debugLog('[iface="wasi:io/streams@0.2.3", function="[method]input-stream.subscribe"] [Instruction::CallInterface] (sync, @ post-call)');
-  for (const rsc of curResourceBorrows) {
-    rsc[symbolRscHandle] = undefined;
-  }
-  curResourceBorrows = [];
-  endCurrentTask(4);
-  if (!(ret instanceof Pollable)) {
-    throw new TypeError('Resource error: Not a valid "Pollable" resource.');
-  }
-  var handle3 = ret[symbolRscHandle];
-  if (!handle3) {
-    const rep = ret[symbolRscRep] || ++captureCnt1;
-    captureTable1.set(rep, ret);
-    handle3 = rscTableCreateOwn(handleTable21, rep);
-  }
-  _debugLog('[iface="wasi:io/streams@0.2.3", function="[method]input-stream.subscribe"][Instruction::Return]', {
-    funcName: '[method]input-stream.subscribe',
-    paramCount: 1,
-    async: false,
-    postReturn: false
-  });
-  return handle3;
-}
-
-const handleTable23 = [T_FLAG, 0];
-handleTables[23] = handleTable23;
-
-function trampoline46(arg0) {
-  var handle1 = arg0;
-  var rep2 = handleTable23[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
-  if (!rsc0) {
-    rsc0 = Object.create(OutputStream.prototype);
-    Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
-    Object.defineProperty(rsc0, symbolRscRep, { writable: true, value: rep2});
-  }
-  curResourceBorrows.push(rsc0);
-  _debugLog('[iface="wasi:io/streams@0.2.3", function="[method]output-stream.subscribe"] [Instruction::CallInterface] (async? sync, @ enter)');
-  const _interface_call_currentTaskID = startCurrentTask(4, false, '[method]output-stream.subscribe');
-  const ret = rsc0.subscribe();
-  _debugLog('[iface="wasi:io/streams@0.2.3", function="[method]output-stream.subscribe"] [Instruction::CallInterface] (sync, @ post-call)');
-  for (const rsc of curResourceBorrows) {
-    rsc[symbolRscHandle] = undefined;
-  }
-  curResourceBorrows = [];
-  endCurrentTask(4);
-  if (!(ret instanceof Pollable)) {
-    throw new TypeError('Resource error: Not a valid "Pollable" resource.');
-  }
-  var handle3 = ret[symbolRscHandle];
-  if (!handle3) {
-    const rep = ret[symbolRscRep] || ++captureCnt1;
-    captureTable1.set(rep, ret);
-    handle3 = rscTableCreateOwn(handleTable21, rep);
-  }
-  _debugLog('[iface="wasi:io/streams@0.2.3", function="[method]output-stream.subscribe"][Instruction::Return]', {
-    funcName: '[method]output-stream.subscribe',
-    paramCount: 1,
-    async: false,
-    postReturn: false
-  });
-  return handle3;
-}
-
-
-function trampoline47(arg0) {
-  _debugLog('[iface="wasi:clocks/monotonic-clock@0.2.3", function="subscribe-duration"] [Instruction::CallInterface] (async? sync, @ enter)');
-  const _interface_call_currentTaskID = startCurrentTask(4, false, 'subscribe-duration');
-  const ret = subscribeDuration(BigInt.asUintN(64, arg0));
-  _debugLog('[iface="wasi:clocks/monotonic-clock@0.2.3", function="subscribe-duration"] [Instruction::CallInterface] (sync, @ post-call)');
-  endCurrentTask(4);
-  if (!(ret instanceof Pollable)) {
-    throw new TypeError('Resource error: Not a valid "Pollable" resource.');
-  }
-  var handle0 = ret[symbolRscHandle];
-  if (!handle0) {
-    const rep = ret[symbolRscRep] || ++captureCnt1;
-    captureTable1.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable21, rep);
-  }
-  _debugLog('[iface="wasi:clocks/monotonic-clock@0.2.3", function="subscribe-duration"][Instruction::Return]', {
-    funcName: 'subscribe-duration',
-    paramCount: 1,
-    async: false,
-    postReturn: false
-  });
-  return handle0;
-}
-
-
-function trampoline48(arg0) {
-  _debugLog('[iface="wasi:clocks/monotonic-clock@0.2.3", function="subscribe-instant"] [Instruction::CallInterface] (async? sync, @ enter)');
-  const _interface_call_currentTaskID = startCurrentTask(4, false, 'subscribe-instant');
-  const ret = subscribeInstant(BigInt.asUintN(64, arg0));
-  _debugLog('[iface="wasi:clocks/monotonic-clock@0.2.3", function="subscribe-instant"] [Instruction::CallInterface] (sync, @ post-call)');
-  endCurrentTask(4);
-  if (!(ret instanceof Pollable)) {
-    throw new TypeError('Resource error: Not a valid "Pollable" resource.');
-  }
-  var handle0 = ret[symbolRscHandle];
-  if (!handle0) {
-    const rep = ret[symbolRscRep] || ++captureCnt1;
-    captureTable1.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable21, rep);
-  }
-  _debugLog('[iface="wasi:clocks/monotonic-clock@0.2.3", function="subscribe-instant"][Instruction::Return]', {
-    funcName: 'subscribe-instant',
-    paramCount: 1,
-    async: false,
-    postReturn: false
-  });
-  return handle0;
-}
-
-
-function trampoline50() {
+function trampoline45() {
   _debugLog('[iface="wasi:cli/stderr@0.2.3", function="get-stderr"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'get-stderr');
   const ret = getStderr();
@@ -3063,9 +2927,9 @@ function trampoline50() {
   }
   var handle0 = ret[symbolRscHandle];
   if (!handle0) {
-    const rep = ret[symbolRscRep] || ++captureCnt3;
-    captureTable3.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable23, rep);
+    const rep = ret[symbolRscRep] || ++captureCnt1;
+    captureTable1.set(rep, ret);
+    handle0 = rscTableCreateOwn(handleTable21, rep);
   }
   _debugLog('[iface="wasi:cli/stderr@0.2.3", function="get-stderr"][Instruction::Return]', {
     funcName: 'get-stderr',
@@ -3076,8 +2940,10 @@ function trampoline50() {
   return handle0;
 }
 
+const handleTable22 = [T_FLAG, 0];
+handleTables[22] = handleTable22;
 
-function trampoline51() {
+function trampoline46() {
   _debugLog('[iface="wasi:cli/stdin@0.2.3", function="get-stdin"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'get-stdin');
   const ret = getStdin();
@@ -3090,7 +2956,7 @@ function trampoline51() {
   if (!handle0) {
     const rep = ret[symbolRscRep] || ++captureCnt2;
     captureTable2.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable24, rep);
+    handle0 = rscTableCreateOwn(handleTable22, rep);
   }
   _debugLog('[iface="wasi:cli/stdin@0.2.3", function="get-stdin"][Instruction::Return]', {
     funcName: 'get-stdin',
@@ -3102,7 +2968,7 @@ function trampoline51() {
 }
 
 
-function trampoline52() {
+function trampoline47() {
   _debugLog('[iface="wasi:cli/stdout@0.2.3", function="get-stdout"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'get-stdout');
   const ret = getStdout();
@@ -3113,9 +2979,9 @@ function trampoline52() {
   }
   var handle0 = ret[symbolRscHandle];
   if (!handle0) {
-    const rep = ret[symbolRscRep] || ++captureCnt3;
-    captureTable3.set(rep, ret);
-    handle0 = rscTableCreateOwn(handleTable23, rep);
+    const rep = ret[symbolRscRep] || ++captureCnt1;
+    captureTable1.set(rep, ret);
+    handle0 = rscTableCreateOwn(handleTable21, rep);
   }
   _debugLog('[iface="wasi:cli/stdout@0.2.3", function="get-stdout"][Instruction::Return]', {
     funcName: 'get-stdout',
@@ -3127,7 +2993,7 @@ function trampoline52() {
 }
 
 
-function trampoline53(arg0) {
+function trampoline48(arg0) {
   let variant0;
   switch (arg0) {
     case 0: {
@@ -3166,7 +3032,7 @@ let memory1;
 let exports8;
 let realloc2;
 
-function trampoline57(arg0) {
+function trampoline52(arg0) {
   _debugLog('[iface="wasi:cli/environment@0.2.3", function="get-environment"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'get-environment');
   const ret = getEnvironment();
@@ -3198,7 +3064,7 @@ function trampoline57(arg0) {
 }
 
 
-function trampoline58(arg0) {
+function trampoline53(arg0) {
   _debugLog('[iface="wasi:clocks/wall-clock@0.2.3", function="now"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'now');
   const ret = now$1();
@@ -3215,12 +3081,12 @@ function trampoline58(arg0) {
   });
 }
 
-const handleTable25 = [T_FLAG, 0];
-handleTables[25] = handleTable25;
+const handleTable23 = [T_FLAG, 0];
+handleTables[23] = handleTable23;
 
-function trampoline59(arg0, arg1) {
+function trampoline54(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable25[(handle1 << 1) + 1] & ~T_FLAG;
+  var rep2 = handleTable23[(handle1 << 1) + 1] & ~T_FLAG;
   var rsc0 = captureTable0.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Error$1.prototype);
@@ -3412,232 +3278,13 @@ function trampoline59(arg0, arg1) {
   });
 }
 
-const handleTable22 = [T_FLAG, 0];
-handleTables[22] = handleTable22;
+const handleTable20 = [T_FLAG, 0];
+handleTables[20] = handleTable20;
 
-function trampoline60(arg0, arg1, arg2) {
+function trampoline55(arg0, arg1, arg2) {
   var handle1 = arg0;
-  var rep2 = handleTable22[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
-  if (!rsc0) {
-    rsc0 = Object.create(Descriptor.prototype);
-    Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
-    Object.defineProperty(rsc0, symbolRscRep, { writable: true, value: rep2});
-  }
-  curResourceBorrows.push(rsc0);
-  _debugLog('[iface="wasi:filesystem/types@0.2.3", function="[method]descriptor.read-via-stream"] [Instruction::CallInterface] (async? sync, @ enter)');
-  const _interface_call_currentTaskID = startCurrentTask(4, false, '[method]descriptor.read-via-stream');
-  let ret;
-  try {
-    ret = { tag: 'ok', val: rsc0.readViaStream(BigInt.asUintN(64, arg1))};
-  } catch (e) {
-    ret = { tag: 'err', val: getErrorPayload(e) };
-  }
-  _debugLog('[iface="wasi:filesystem/types@0.2.3", function="[method]descriptor.read-via-stream"] [Instruction::CallInterface] (sync, @ post-call)');
-  for (const rsc of curResourceBorrows) {
-    rsc[symbolRscHandle] = undefined;
-  }
-  curResourceBorrows = [];
-  endCurrentTask(4);
-  var variant5 = ret;
-  switch (variant5.tag) {
-    case 'ok': {
-      const e = variant5.val;
-      dataView(memory1).setInt8(arg2 + 0, 0, true);
-      if (!(e instanceof InputStream)) {
-        throw new TypeError('Resource error: Not a valid "InputStream" resource.');
-      }
-      var handle3 = e[symbolRscHandle];
-      if (!handle3) {
-        const rep = e[symbolRscRep] || ++captureCnt2;
-        captureTable2.set(rep, e);
-        handle3 = rscTableCreateOwn(handleTable24, rep);
-      }
-      dataView(memory1).setInt32(arg2 + 4, handle3, true);
-      break;
-    }
-    case 'err': {
-      const e = variant5.val;
-      dataView(memory1).setInt8(arg2 + 0, 1, true);
-      var val4 = e;
-      let enum4;
-      switch (val4) {
-        case 'access': {
-          enum4 = 0;
-          break;
-        }
-        case 'would-block': {
-          enum4 = 1;
-          break;
-        }
-        case 'already': {
-          enum4 = 2;
-          break;
-        }
-        case 'bad-descriptor': {
-          enum4 = 3;
-          break;
-        }
-        case 'busy': {
-          enum4 = 4;
-          break;
-        }
-        case 'deadlock': {
-          enum4 = 5;
-          break;
-        }
-        case 'quota': {
-          enum4 = 6;
-          break;
-        }
-        case 'exist': {
-          enum4 = 7;
-          break;
-        }
-        case 'file-too-large': {
-          enum4 = 8;
-          break;
-        }
-        case 'illegal-byte-sequence': {
-          enum4 = 9;
-          break;
-        }
-        case 'in-progress': {
-          enum4 = 10;
-          break;
-        }
-        case 'interrupted': {
-          enum4 = 11;
-          break;
-        }
-        case 'invalid': {
-          enum4 = 12;
-          break;
-        }
-        case 'io': {
-          enum4 = 13;
-          break;
-        }
-        case 'is-directory': {
-          enum4 = 14;
-          break;
-        }
-        case 'loop': {
-          enum4 = 15;
-          break;
-        }
-        case 'too-many-links': {
-          enum4 = 16;
-          break;
-        }
-        case 'message-size': {
-          enum4 = 17;
-          break;
-        }
-        case 'name-too-long': {
-          enum4 = 18;
-          break;
-        }
-        case 'no-device': {
-          enum4 = 19;
-          break;
-        }
-        case 'no-entry': {
-          enum4 = 20;
-          break;
-        }
-        case 'no-lock': {
-          enum4 = 21;
-          break;
-        }
-        case 'insufficient-memory': {
-          enum4 = 22;
-          break;
-        }
-        case 'insufficient-space': {
-          enum4 = 23;
-          break;
-        }
-        case 'not-directory': {
-          enum4 = 24;
-          break;
-        }
-        case 'not-empty': {
-          enum4 = 25;
-          break;
-        }
-        case 'not-recoverable': {
-          enum4 = 26;
-          break;
-        }
-        case 'unsupported': {
-          enum4 = 27;
-          break;
-        }
-        case 'no-tty': {
-          enum4 = 28;
-          break;
-        }
-        case 'no-such-device': {
-          enum4 = 29;
-          break;
-        }
-        case 'overflow': {
-          enum4 = 30;
-          break;
-        }
-        case 'not-permitted': {
-          enum4 = 31;
-          break;
-        }
-        case 'pipe': {
-          enum4 = 32;
-          break;
-        }
-        case 'read-only': {
-          enum4 = 33;
-          break;
-        }
-        case 'invalid-seek': {
-          enum4 = 34;
-          break;
-        }
-        case 'text-file-busy': {
-          enum4 = 35;
-          break;
-        }
-        case 'cross-device': {
-          enum4 = 36;
-          break;
-        }
-        default: {
-          if ((e) instanceof Error) {
-            console.error(e);
-          }
-          
-          throw new TypeError(`"${val4}" is not one of the cases of error-code`);
-        }
-      }
-      dataView(memory1).setInt8(arg2 + 4, enum4, true);
-      break;
-    }
-    default: {
-      throw new TypeError('invalid variant specified for result');
-    }
-  }
-  _debugLog('[iface="wasi:filesystem/types@0.2.3", function="[method]descriptor.read-via-stream"][Instruction::Return]', {
-    funcName: '[method]descriptor.read-via-stream',
-    paramCount: 0,
-    async: false,
-    postReturn: false
-  });
-}
-
-
-function trampoline61(arg0, arg1, arg2) {
-  var handle1 = arg0;
-  var rep2 = handleTable22[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -3668,9 +3315,9 @@ function trampoline61(arg0, arg1, arg2) {
       }
       var handle3 = e[symbolRscHandle];
       if (!handle3) {
-        const rep = e[symbolRscRep] || ++captureCnt3;
-        captureTable3.set(rep, e);
-        handle3 = rscTableCreateOwn(handleTable23, rep);
+        const rep = e[symbolRscRep] || ++captureCnt1;
+        captureTable1.set(rep, e);
+        handle3 = rscTableCreateOwn(handleTable21, rep);
       }
       dataView(memory1).setInt32(arg2 + 4, handle3, true);
       break;
@@ -3853,10 +3500,10 @@ function trampoline61(arg0, arg1, arg2) {
 }
 
 
-function trampoline62(arg0, arg1) {
+function trampoline56(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable22[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -3887,9 +3534,9 @@ function trampoline62(arg0, arg1) {
       }
       var handle3 = e[symbolRscHandle];
       if (!handle3) {
-        const rep = e[symbolRscRep] || ++captureCnt3;
-        captureTable3.set(rep, e);
-        handle3 = rscTableCreateOwn(handleTable23, rep);
+        const rep = e[symbolRscRep] || ++captureCnt1;
+        captureTable1.set(rep, e);
+        handle3 = rscTableCreateOwn(handleTable21, rep);
       }
       dataView(memory1).setInt32(arg1 + 4, handle3, true);
       break;
@@ -4072,10 +3719,10 @@ function trampoline62(arg0, arg1) {
 }
 
 
-function trampoline63(arg0, arg1) {
+function trampoline57(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable22[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -4325,10 +3972,10 @@ function trampoline63(arg0, arg1) {
 }
 
 
-function trampoline64(arg0, arg1) {
+function trampoline58(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable22[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable4.get(rep2);
+  var rep2 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable3.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(Descriptor.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -4611,10 +4258,10 @@ function trampoline64(arg0, arg1) {
 }
 
 
-function trampoline65(arg0, arg1) {
+function trampoline59(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable23[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -4658,7 +4305,7 @@ function trampoline65(arg0, arg1) {
           if (!handle3) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle3 = rscTableCreateOwn(handleTable25, rep);
+            handle3 = rscTableCreateOwn(handleTable23, rep);
           }
           dataView(memory1).setInt32(arg1 + 12, handle3, true);
           break;
@@ -4686,10 +4333,10 @@ function trampoline65(arg0, arg1) {
 }
 
 
-function trampoline66(arg0, arg1, arg2, arg3) {
+function trampoline60(arg0, arg1, arg2, arg3) {
   var handle1 = arg0;
-  var rep2 = handleTable23[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -4735,7 +4382,7 @@ function trampoline66(arg0, arg1, arg2, arg3) {
           if (!handle4) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle4 = rscTableCreateOwn(handleTable25, rep);
+            handle4 = rscTableCreateOwn(handleTable23, rep);
           }
           dataView(memory1).setInt32(arg3 + 8, handle4, true);
           break;
@@ -4763,10 +4410,10 @@ function trampoline66(arg0, arg1, arg2, arg3) {
 }
 
 
-function trampoline67(arg0, arg1) {
+function trampoline61(arg0, arg1) {
   var handle1 = arg0;
-  var rep2 = handleTable23[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -4809,7 +4456,7 @@ function trampoline67(arg0, arg1) {
           if (!handle3) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle3 = rscTableCreateOwn(handleTable25, rep);
+            handle3 = rscTableCreateOwn(handleTable23, rep);
           }
           dataView(memory1).setInt32(arg1 + 8, handle3, true);
           break;
@@ -4837,10 +4484,10 @@ function trampoline67(arg0, arg1) {
 }
 
 
-function trampoline68(arg0, arg1, arg2, arg3) {
+function trampoline62(arg0, arg1, arg2, arg3) {
   var handle1 = arg0;
-  var rep2 = handleTable23[(handle1 << 1) + 1] & ~T_FLAG;
-  var rsc0 = captureTable3.get(rep2);
+  var rep2 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  var rsc0 = captureTable1.get(rep2);
   if (!rsc0) {
     rsc0 = Object.create(OutputStream.prototype);
     Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
@@ -4886,7 +4533,7 @@ function trampoline68(arg0, arg1, arg2, arg3) {
           if (!handle4) {
             const rep = e[symbolRscRep] || ++captureCnt0;
             captureTable0.set(rep, e);
-            handle4 = rscTableCreateOwn(handleTable25, rep);
+            handle4 = rscTableCreateOwn(handleTable23, rep);
           }
           dataView(memory1).setInt32(arg3 + 8, handle4, true);
           break;
@@ -4914,49 +4561,7 @@ function trampoline68(arg0, arg1, arg2, arg3) {
 }
 
 
-function trampoline69(arg0, arg1, arg2) {
-  var len3 = arg1;
-  var base3 = arg0;
-  var result3 = [];
-  for (let i = 0; i < len3; i++) {
-    const base = base3 + i * 4;
-    var handle1 = dataView(memory1).getInt32(base + 0, true);
-    var rep2 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
-    var rsc0 = captureTable1.get(rep2);
-    if (!rsc0) {
-      rsc0 = Object.create(Pollable.prototype);
-      Object.defineProperty(rsc0, symbolRscHandle, { writable: true, value: handle1});
-      Object.defineProperty(rsc0, symbolRscRep, { writable: true, value: rep2});
-    }
-    curResourceBorrows.push(rsc0);
-    result3.push(rsc0);
-  }
-  _debugLog('[iface="wasi:io/poll@0.2.3", function="poll"] [Instruction::CallInterface] (async? sync, @ enter)');
-  const _interface_call_currentTaskID = startCurrentTask(4, false, 'poll');
-  const ret = poll(result3);
-  _debugLog('[iface="wasi:io/poll@0.2.3", function="poll"] [Instruction::CallInterface] (sync, @ post-call)');
-  for (const rsc of curResourceBorrows) {
-    rsc[symbolRscHandle] = undefined;
-  }
-  curResourceBorrows = [];
-  endCurrentTask(4);
-  var val4 = ret;
-  var len4 = val4.length;
-  var ptr4 = realloc2(0, 0, 4, len4 * 4);
-  var src4 = new Uint8Array(val4.buffer, val4.byteOffset, len4 * 4);
-  (new Uint8Array(memory1.buffer, ptr4, len4 * 4)).set(src4);
-  dataView(memory1).setUint32(arg2 + 4, len4, true);
-  dataView(memory1).setUint32(arg2 + 0, ptr4, true);
-  _debugLog('[iface="wasi:io/poll@0.2.3", function="poll"][Instruction::Return]', {
-    funcName: 'poll',
-    paramCount: 0,
-    async: false,
-    postReturn: false
-  });
-}
-
-
-function trampoline70(arg0, arg1) {
+function trampoline63(arg0, arg1) {
   _debugLog('[iface="wasi:random/random@0.2.3", function="get-random-bytes"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'get-random-bytes');
   const ret = getRandomBytes(BigInt.asUintN(64, arg0));
@@ -4978,7 +4583,7 @@ function trampoline70(arg0, arg1) {
 }
 
 
-function trampoline71(arg0) {
+function trampoline64(arg0) {
   _debugLog('[iface="wasi:filesystem/preopens@0.2.3", function="get-directories"] [Instruction::CallInterface] (async? sync, @ enter)');
   const _interface_call_currentTaskID = startCurrentTask(4, false, 'get-directories');
   const ret = getDirectories();
@@ -4995,9 +4600,9 @@ function trampoline71(arg0) {
     }
     var handle1 = tuple0_0[symbolRscHandle];
     if (!handle1) {
-      const rep = tuple0_0[symbolRscRep] || ++captureCnt4;
-      captureTable4.set(rep, tuple0_0);
-      handle1 = rscTableCreateOwn(handleTable22, rep);
+      const rep = tuple0_0[symbolRscRep] || ++captureCnt3;
+      captureTable3.set(rep, tuple0_0);
+      handle1 = rscTableCreateOwn(handleTable20, rep);
     }
     dataView(memory1).setInt32(base + 0, handle1, true);
     var ptr2 = utf8Encode(tuple0_1, realloc2, memory1);
@@ -5022,62 +4627,62 @@ let postReturn2;
 let realloc3;
 let postReturn3;
 let postReturn4;
-const handleTable7 = [T_FLAG, 0];
-const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable7, handle);
+const handleTable6 = [T_FLAG, 0];
+const finalizationRegistry6 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable6, handle);
   exports0['8'](rep);
 });
 
-handleTables[7] = handleTable7;
-const trampoline0 = rscTableCreateOwn.bind(null, handleTable7);
+handleTables[6] = handleTable6;
+const trampoline0 = rscTableCreateOwn.bind(null, handleTable6);
 function trampoline1(handle) {
-  const handleEntry = rscTableRemove(handleTable7, handle);
+  const handleEntry = rscTableRemove(handleTable6, handle);
   if (handleEntry.own) {
     
     exports0['8'](handleEntry.rep);
   }
 }
 function trampoline2(handle) {
-  const handleEntry = rscTableRemove(handleTable6, handle);
-  if (handleEntry.own) {
-    
-    const rsc = captureTable5.get(handleEntry.rep);
-    if (rsc) {
-      if (rsc[symbolDispose]) rsc[symbolDispose]();
-      captureTable5.delete(handleEntry.rep);
-    } else if (Socket[symbolCabiDispose]) {
-      Socket[symbolCabiDispose](handleEntry.rep);
-    }
-  }
-}
-function trampoline3(handle) {
-  const handleEntry = rscTableRemove(handleTable8, handle);
+  const handleEntry = rscTableRemove(handleTable5, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable4.get(handleEntry.rep);
     if (rsc) {
       if (rsc[symbolDispose]) rsc[symbolDispose]();
       captureTable4.delete(handleEntry.rep);
-    } else if (Descriptor[symbolCabiDispose]) {
-      Descriptor[symbolCabiDispose](handleEntry.rep);
+    } else if (Socket[symbolCabiDispose]) {
+      Socket[symbolCabiDispose](handleEntry.rep);
     }
   }
 }
-function trampoline4(handle) {
-  const handleEntry = rscTableRemove(handleTable9, handle);
+function trampoline3(handle) {
+  const handleEntry = rscTableRemove(handleTable7, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable3.get(handleEntry.rep);
     if (rsc) {
       if (rsc[symbolDispose]) rsc[symbolDispose]();
       captureTable3.delete(handleEntry.rep);
+    } else if (Descriptor[symbolCabiDispose]) {
+      Descriptor[symbolCabiDispose](handleEntry.rep);
+    }
+  }
+}
+function trampoline4(handle) {
+  const handleEntry = rscTableRemove(handleTable8, handle);
+  if (handleEntry.own) {
+    
+    const rsc = captureTable1.get(handleEntry.rep);
+    if (rsc) {
+      if (rsc[symbolDispose]) rsc[symbolDispose]();
+      captureTable1.delete(handleEntry.rep);
     } else if (OutputStream[symbolCabiDispose]) {
       OutputStream[symbolCabiDispose](handleEntry.rep);
     }
   }
 }
 function trampoline5(handle) {
-  const handleEntry = rscTableRemove(handleTable11, handle);
+  const handleEntry = rscTableRemove(handleTable10, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable0.get(handleEntry.rep);
@@ -5090,7 +4695,7 @@ function trampoline5(handle) {
   }
 }
 function trampoline6(handle) {
-  const handleEntry = rscTableRemove(handleTable10, handle);
+  const handleEntry = rscTableRemove(handleTable9, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable2.get(handleEntry.rep);
@@ -5102,31 +4707,81 @@ function trampoline6(handle) {
     }
   }
 }
-const trampoline27 = resourceTransferBorrow;
+const handleTable14 = [T_FLAG, 0];
+const finalizationRegistry14 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable14, handle);
+  exports0['8'](rep);
+});
+
+handleTables[14] = handleTable14;
+function trampoline26(handle) {
+  const handleEntry = rscTableRemove(handleTable14, handle);
+  if (handleEntry.own) {
+    
+    exports0['8'](handleEntry.rep);
+  }
+}
+const trampoline28 = resourceTransferBorrow;
+const handleTable15 = [T_FLAG, 0];
+const finalizationRegistry15 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable15, handle);
+  exports4['12'](rep);
+});
+
+handleTables[15] = handleTable15;
+const trampoline30 = rscTableCreateOwn.bind(null, handleTable15);
+function trampoline31(handle) {
+  const handleEntry = rscTableRemove(handleTable15, handle);
+  if (handleEntry.own) {
+    
+    exports4['12'](handleEntry.rep);
+  }
+}
 const handleTable16 = [T_FLAG, 0];
 const finalizationRegistry16 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable16, handle);
-  exports4['17'](rep);
-});
-
-handleTables[16] = handleTable16;
-const trampoline29 = rscTableCreateOwn.bind(null, handleTable16);
-const handleTable17 = [T_FLAG, 0];
-const finalizationRegistry17 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable17, handle);
   exports4['13'](rep);
 });
 
-handleTables[17] = handleTable17;
-const trampoline30 = rscTableCreateOwn.bind(null, handleTable17);
-const handleTable18 = [T_FLAG, 0];
-const finalizationRegistry18 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable18, handle);
+handleTables[16] = handleTable16;
+const trampoline32 = rscTableCreateOwn.bind(null, handleTable16);
+function trampoline33(handle) {
+  const handleEntry = rscTableRemove(handleTable16, handle);
+  if (handleEntry.own) {
+    
+    exports4['13'](handleEntry.rep);
+  }
+}
+const handleTable17 = [T_FLAG, 0];
+const finalizationRegistry17 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable17, handle);
   exports4['14'](rep);
 });
 
+handleTables[17] = handleTable17;
+const trampoline34 = rscTableCreateOwn.bind(null, handleTable17);
+function trampoline35(handle) {
+  const handleEntry = rscTableRemove(handleTable17, handle);
+  if (handleEntry.own) {
+    
+    exports4['14'](handleEntry.rep);
+  }
+}
+const handleTable18 = [T_FLAG, 0];
+const finalizationRegistry18 = finalizationRegistryCreate((handle) => {
+  const { rep } = rscTableRemove(handleTable18, handle);
+  exports4['16'](rep);
+});
+
 handleTables[18] = handleTable18;
-const trampoline31 = rscTableCreateOwn.bind(null, handleTable18);
+const trampoline36 = rscTableCreateOwn.bind(null, handleTable18);
+function trampoline37(handle) {
+  const handleEntry = rscTableRemove(handleTable18, handle);
+  if (handleEntry.own) {
+    
+    exports4['16'](handleEntry.rep);
+  }
+}
 const handleTable19 = [T_FLAG, 0];
 const finalizationRegistry19 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable19, handle);
@@ -5134,92 +4789,42 @@ const finalizationRegistry19 = finalizationRegistryCreate((handle) => {
 });
 
 handleTables[19] = handleTable19;
-const trampoline32 = rscTableCreateOwn.bind(null, handleTable19);
-const handleTable20 = [T_FLAG, 0];
-const finalizationRegistry20 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable20, handle);
-  exports4['16'](rep);
-});
-
-handleTables[20] = handleTable20;
-const trampoline33 = rscTableCreateOwn.bind(null, handleTable20);
-const handleTable15 = [T_FLAG, 0];
-const finalizationRegistry15 = finalizationRegistryCreate((handle) => {
-  const { rep } = rscTableRemove(handleTable15, handle);
-  exports0['8'](rep);
-});
-
-handleTables[15] = handleTable15;
-function trampoline34(handle) {
-  const handleEntry = rscTableRemove(handleTable15, handle);
-  if (handleEntry.own) {
-    
-    exports0['8'](handleEntry.rep);
-  }
-}
-function trampoline35(handle) {
-  const handleEntry = rscTableRemove(handleTable20, handle);
-  if (handleEntry.own) {
-    
-    exports4['16'](handleEntry.rep);
-  }
-}
-function trampoline36(handle) {
+const trampoline38 = rscTableCreateOwn.bind(null, handleTable19);
+function trampoline39(handle) {
   const handleEntry = rscTableRemove(handleTable19, handle);
   if (handleEntry.own) {
     
     exports4['15'](handleEntry.rep);
   }
 }
-function trampoline37(handle) {
-  const handleEntry = rscTableRemove(handleTable16, handle);
-  if (handleEntry.own) {
-    
-    exports4['17'](handleEntry.rep);
-  }
-}
-function trampoline38(handle) {
-  const handleEntry = rscTableRemove(handleTable17, handle);
-  if (handleEntry.own) {
-    
-    exports4['13'](handleEntry.rep);
-  }
-}
-function trampoline39(handle) {
-  const handleEntry = rscTableRemove(handleTable18, handle);
-  if (handleEntry.own) {
-    
-    exports4['14'](handleEntry.rep);
-  }
-}
 function trampoline41(handle) {
-  const handleEntry = rscTableRemove(handleTable22, handle);
-  if (handleEntry.own) {
-    
-    const rsc = captureTable4.get(handleEntry.rep);
-    if (rsc) {
-      if (rsc[symbolDispose]) rsc[symbolDispose]();
-      captureTable4.delete(handleEntry.rep);
-    } else if (Descriptor[symbolCabiDispose]) {
-      Descriptor[symbolCabiDispose](handleEntry.rep);
-    }
-  }
-}
-function trampoline42(handle) {
-  const handleEntry = rscTableRemove(handleTable23, handle);
+  const handleEntry = rscTableRemove(handleTable20, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable3.get(handleEntry.rep);
     if (rsc) {
       if (rsc[symbolDispose]) rsc[symbolDispose]();
       captureTable3.delete(handleEntry.rep);
+    } else if (Descriptor[symbolCabiDispose]) {
+      Descriptor[symbolCabiDispose](handleEntry.rep);
+    }
+  }
+}
+function trampoline42(handle) {
+  const handleEntry = rscTableRemove(handleTable21, handle);
+  if (handleEntry.own) {
+    
+    const rsc = captureTable1.get(handleEntry.rep);
+    if (rsc) {
+      if (rsc[symbolDispose]) rsc[symbolDispose]();
+      captureTable1.delete(handleEntry.rep);
     } else if (OutputStream[symbolCabiDispose]) {
       OutputStream[symbolCabiDispose](handleEntry.rep);
     }
   }
 }
 function trampoline43(handle) {
-  const handleEntry = rscTableRemove(handleTable25, handle);
+  const handleEntry = rscTableRemove(handleTable23, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable0.get(handleEntry.rep);
@@ -5232,7 +4837,7 @@ function trampoline43(handle) {
   }
 }
 function trampoline44(handle) {
-  const handleEntry = rscTableRemove(handleTable24, handle);
+  const handleEntry = rscTableRemove(handleTable22, handle);
   if (handleEntry.own) {
     
     const rsc = captureTable2.get(handleEntry.rep);
@@ -5244,20 +4849,7 @@ function trampoline44(handle) {
     }
   }
 }
-function trampoline49(handle) {
-  const handleEntry = rscTableRemove(handleTable21, handle);
-  if (handleEntry.own) {
-    
-    const rsc = captureTable1.get(handleEntry.rep);
-    if (rsc) {
-      if (rsc[symbolDispose]) rsc[symbolDispose]();
-      captureTable1.delete(handleEntry.rep);
-    } else if (Pollable[symbolCabiDispose]) {
-      Pollable[symbolCabiDispose](handleEntry.rep);
-    }
-  }
-}
-const trampoline55 = resourceTransferOwn;
+const trampoline51 = resourceTransferOwn;
 let session010MethodSubscriptionNextSample;
 
 class Subscription{
@@ -5268,10 +4860,10 @@ class Subscription{
 
 Subscription.prototype.nextSample = async function nextSample() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Subscription" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.next-sample"][Instruction::CallWasm] enter', {
     funcName: '[method]subscription.next-sample',
     paramCount: 1,
@@ -5363,10 +4955,10 @@ let session010MethodSubscriptionClose;
 
 Subscription.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Subscription" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.close"][Instruction::CallWasm] enter', {
     funcName: '[method]subscription.close',
     paramCount: 1,
@@ -5393,10 +4985,10 @@ class Query{
 
 Query.prototype.keyExpr = function keyExpr() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.key-expr"][Instruction::CallWasm] enter', {
     funcName: '[method]query.key-expr',
     paramCount: 1,
@@ -5428,10 +5020,10 @@ let session010MethodQueryParameters;
 
 Query.prototype.parameters = function parameters() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.parameters"][Instruction::CallWasm] enter', {
     funcName: '[method]query.parameters',
     paramCount: 1,
@@ -5463,10 +5055,10 @@ let session010MethodQueryPayload;
 
 Query.prototype.payload = function payload() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.payload"][Instruction::CallWasm] enter', {
     funcName: '[method]query.payload',
     paramCount: 1,
@@ -5512,10 +5104,10 @@ let session010MethodQueryEncoding;
 
 Query.prototype.encoding = function encoding() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.encoding"][Instruction::CallWasm] enter', {
     funcName: '[method]query.encoding',
     paramCount: 1,
@@ -5561,10 +5153,10 @@ let session010MethodQueryReply;
 
 Query.prototype.reply = async function reply(arg1, arg2, arg3) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var val3 = arg2;
@@ -5680,10 +5272,10 @@ let session010MethodQueryReplyError;
 
 Query.prototype.replyError = async function replyError(arg1) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.reply-error"][Instruction::CallWasm] enter', {
@@ -5792,10 +5384,10 @@ let session010MethodQueryFinish;
 
 Query.prototype.finish = function finish() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable15[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable15[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.finish"][Instruction::CallWasm] enter', {
     funcName: '[method]query.finish',
     paramCount: 1,
@@ -5822,10 +5414,10 @@ class Queryable{
 
 Queryable.prototype.nextQuery = async function nextQuery() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Queryable" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]queryable.next-query"][Instruction::CallWasm] enter', {
     funcName: '[method]queryable.next-query',
     paramCount: 1,
@@ -5845,13 +5437,13 @@ Queryable.prototype.nextQuery = async function nextQuery() {
       var handle3 = dataView(memory1).getInt32(ret + 4, true);
       var rsc2 = new.target === Query ? this : Object.create(Query.prototype);
       Object.defineProperty(rsc2, symbolRscHandle, { writable: true, value: handle3});
-      finalizationRegistry17.register(rsc2, handle3, rsc2);
+      finalizationRegistry15.register(rsc2, handle3, rsc2);
       Object.defineProperty(rsc2, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry17.unregister(rsc2);
-        rscTableRemove(handleTable17, handle3);
+        finalizationRegistry15.unregister(rsc2);
+        rscTableRemove(handleTable15, handle3);
         rsc2[symbolDispose] = emptyFunc;
         rsc2[symbolRscHandle] = undefined;
-        exports4['13'](handleTable17[(handle3 << 1) + 1] & ~T_FLAG);
+        exports4['12'](handleTable15[(handle3 << 1) + 1] & ~T_FLAG);
       }});
       variant4 = rsc2;
       break;
@@ -5872,10 +5464,10 @@ let session010MethodQueryableClose;
 
 Queryable.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Queryable" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]queryable.close"][Instruction::CallWasm] enter', {
     funcName: '[method]queryable.close',
     paramCount: 1,
@@ -5902,10 +5494,10 @@ class ReplyStream{
 
 ReplyStream.prototype.nextReply = async function nextReply() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "ReplyStream" resource.');
   }
-  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]reply-stream.next-reply"][Instruction::CallWasm] enter', {
     funcName: '[method]reply-stream.next-reply',
     paramCount: 1,
@@ -6020,10 +5612,10 @@ let session010MethodReplyStreamClose;
 
 ReplyStream.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "ReplyStream" resource.');
   }
-  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]reply-stream.close"][Instruction::CallWasm] enter', {
     funcName: '[method]reply-stream.close',
     paramCount: 1,
@@ -6050,10 +5642,10 @@ class Session{
 
 Session.prototype.put = async function put(arg1, arg2) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
   }
-  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var val3 = arg2;
@@ -6167,10 +5759,10 @@ let session010MethodSessionSubscribe;
 
 Session.prototype.subscribe = async function subscribe(arg1) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
   }
-  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.subscribe"][Instruction::CallWasm] enter', {
@@ -6188,13 +5780,13 @@ Session.prototype.subscribe = async function subscribe(arg1) {
       var handle4 = dataView(memory1).getInt32(ret + 4, true);
       var rsc3 = new.target === Subscription ? this : Object.create(Subscription.prototype);
       Object.defineProperty(rsc3, symbolRscHandle, { writable: true, value: handle4});
-      finalizationRegistry16.register(rsc3, handle4, rsc3);
+      finalizationRegistry18.register(rsc3, handle4, rsc3);
       Object.defineProperty(rsc3, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry16.unregister(rsc3);
-        rscTableRemove(handleTable16, handle4);
+        finalizationRegistry18.unregister(rsc3);
+        rscTableRemove(handleTable18, handle4);
         rsc3[symbolDispose] = emptyFunc;
         rsc3[symbolRscHandle] = undefined;
-        exports4['17'](handleTable16[(handle4 << 1) + 1] & ~T_FLAG);
+        exports4['16'](handleTable18[(handle4 << 1) + 1] & ~T_FLAG);
       }});
       variant10= {
         tag: 'ok',
@@ -6290,10 +5882,10 @@ let session010MethodSessionDeclareQueryable;
 
 Session.prototype.declareQueryable = async function declareQueryable(arg1) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
   }
-  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.declare-queryable"][Instruction::CallWasm] enter', {
@@ -6311,13 +5903,13 @@ Session.prototype.declareQueryable = async function declareQueryable(arg1) {
       var handle4 = dataView(memory1).getInt32(ret + 4, true);
       var rsc3 = new.target === Queryable ? this : Object.create(Queryable.prototype);
       Object.defineProperty(rsc3, symbolRscHandle, { writable: true, value: handle4});
-      finalizationRegistry18.register(rsc3, handle4, rsc3);
+      finalizationRegistry16.register(rsc3, handle4, rsc3);
       Object.defineProperty(rsc3, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry18.unregister(rsc3);
-        rscTableRemove(handleTable18, handle4);
+        finalizationRegistry16.unregister(rsc3);
+        rscTableRemove(handleTable16, handle4);
         rsc3[symbolDispose] = emptyFunc;
         rsc3[symbolRscHandle] = undefined;
-        exports4['14'](handleTable18[(handle4 << 1) + 1] & ~T_FLAG);
+        exports4['13'](handleTable16[(handle4 << 1) + 1] & ~T_FLAG);
       }});
       variant10= {
         tag: 'ok',
@@ -6413,10 +6005,10 @@ let session010MethodSessionGet;
 
 Session.prototype.get = async function get(arg1, arg2, arg3) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
   }
-  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var variant4 = arg2;
@@ -6456,13 +6048,13 @@ Session.prototype.get = async function get(arg1, arg2, arg3) {
       var handle8 = dataView(memory1).getInt32(ret + 4, true);
       var rsc7 = new.target === ReplyStream ? this : Object.create(ReplyStream.prototype);
       Object.defineProperty(rsc7, symbolRscHandle, { writable: true, value: handle8});
-      finalizationRegistry19.register(rsc7, handle8, rsc7);
+      finalizationRegistry17.register(rsc7, handle8, rsc7);
       Object.defineProperty(rsc7, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry19.unregister(rsc7);
-        rscTableRemove(handleTable19, handle8);
+        finalizationRegistry17.unregister(rsc7);
+        rscTableRemove(handleTable17, handle8);
         rsc7[symbolDispose] = emptyFunc;
         rsc7[symbolRscHandle] = undefined;
-        exports4['15'](handleTable19[(handle8 << 1) + 1] & ~T_FLAG);
+        exports4['14'](handleTable17[(handle8 << 1) + 1] & ~T_FLAG);
       }});
       variant14= {
         tag: 'ok',
@@ -6558,10 +6150,10 @@ let session010MethodSessionClose;
 
 Session.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
   }
-  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.close"][Instruction::CallWasm] enter', {
     funcName: '[method]session.close',
     paramCount: 1,
@@ -6684,13 +6276,13 @@ async function open(arg0) {
       var handle2 = dataView(memory1).getInt32(ret + 4, true);
       var rsc1 = new.target === Session ? this : Object.create(Session.prototype);
       Object.defineProperty(rsc1, symbolRscHandle, { writable: true, value: handle2});
-      finalizationRegistry20.register(rsc1, handle2, rsc1);
+      finalizationRegistry19.register(rsc1, handle2, rsc1);
       Object.defineProperty(rsc1, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry20.unregister(rsc1);
-        rscTableRemove(handleTable20, handle2);
+        finalizationRegistry19.unregister(rsc1);
+        rscTableRemove(handleTable19, handle2);
         rsc1[symbolDispose] = emptyFunc;
         rsc1[symbolRscHandle] = undefined;
-        exports4['16'](handleTable20[(handle2 << 1) + 1] & ~T_FLAG);
+        exports4['15'](handleTable19[(handle2 << 1) + 1] & ~T_FLAG);
       }});
       variant8= {
         tag: 'ok',
@@ -6782,10 +6374,10 @@ async function open(arg0) {
   return retCopy.val;
   
 }
-function trampoline26() {
+function trampoline27() {
   scopeId++;
 }
-function trampoline28() {
+function trampoline29() {
   scopeId--;
   for (const { rid, handle } of resourceCallBorrows) {
     if (handleTables[rid][handle << 1] === scopeId)
@@ -6793,12 +6385,12 @@ function trampoline28() {
   }
   resourceCallBorrows= [];
 }
-function trampoline54(from_ptr, len, to_ptr) {
-  new Uint8Array(memory0.buffer, to_ptr, len).set(new Uint8Array(memory1.buffer, from_ptr, len));
+function trampoline49(from_ptr, len, to_ptr) {
+  new Uint8Array(memory1.buffer, to_ptr, len).set(new Uint8Array(memory0.buffer, from_ptr, len));
 }
 
-function trampoline56(from_ptr, len, to_ptr) {
-  new Uint8Array(memory1.buffer, to_ptr, len).set(new Uint8Array(memory0.buffer, from_ptr, len));
+function trampoline50(from_ptr, len, to_ptr) {
+  new Uint8Array(memory0.buffer, to_ptr, len).set(new Uint8Array(memory1.buffer, from_ptr, len));
 }
 
 
@@ -6810,10 +6402,10 @@ const $init = (() => {
     const module3 = base64Compile('AGFzbQEAAAABLwhgA39/fwBgAn9/AGAEf39/fwBgAn9/AX9gBH9/f38Bf2ABfwBgAX8AYAN/fn8AAn4VAAEwAAAAATEAAQABMgABAAEzAAIAATQAAwABNQADAAE2AAQAATcABQABOAAFAAE5AAYAAjEwAAEAAjExAAcAAjEyAAEAAjEzAAEAAjE0AAEAAjE1AAEAAjE2AAIAAjE3AAEAAjE4AAIAAjE5AAYACCRpbXBvcnRzAXABFBQJGgEAQQALFAABAgMEBQYHCAkKCwwNDg8QERITAC8JcHJvZHVjZXJzAQxwcm9jZXNzZWQtYnkBDXdpdC1jb21wb25lbnQHMC4yMjcuMQAcBG5hbWUAFRR3aXQtY29tcG9uZW50OmZpeHVwcw');
     const module4 = fetchCompile(new URL('./session.core3.wasm', import.meta.url));
     const module5 = fetchCompile(new URL('./session.core4.wasm', import.meta.url));
-    const module6 = base64Compile('AGFzbQEAAAABQQtgA39/fwBgAn9/AGADf39/AGAEf39/fwBgAn9/AX9gA39+fwF/YAR/f39/AX9gAX8AYAF/AGADf35/AGACfn8AAyIhAAEBAgEDBAQEBQYGBwcHBwcHCAgBCQkBAQEBAwEDAAoIBAUBcAEhIQenASIBMAAAATEAAQEyAAIBMwADATQABAE1AAUBNgAGATcABwE4AAgBOQAJAjEwAAoCMTEACwIxMgAMAjEzAA0CMTQADgIxNQAPAjE2ABACMTcAEQIxOAASAjE5ABMCMjAAFAIyMQAVAjIyABYCMjMAFwIyNAAYAjI1ABkCMjYAGgIyNwAbAjI4ABwCMjkAHQIzMAAeAjMxAB8CMzIAIAgkaW1wb3J0cwEACpsDIQ0AIAAgASACQQARAAALCwAgACABQQERAQALCwAgACABQQIRAQALDQAgACABIAJBAxECAAsLACAAIAFBBBEBAAsPACAAIAEgAiADQQURAwALCwAgACABQQYRBAALCwAgACABQQcRBAALCwAgACABQQgRBAALDQAgACABIAJBCREFAAsPACAAIAEgAiADQQoRBgALDwAgACABIAIgA0ELEQYACwkAIABBDBEHAAsJACAAQQ0RBwALCQAgAEEOEQcACwkAIABBDxEHAAsJACAAQRARBwALCQAgAEEREQcACwkAIABBEhEIAAsJACAAQRMRCAALCwAgACABQRQRAQALDQAgACABIAJBFREJAAsNACAAIAEgAkEWEQkACwsAIAAgAUEXEQEACwsAIAAgAUEYEQEACwsAIAAgAUEZEQEACwsAIAAgAUEaEQEACw8AIAAgASACIANBGxEDAAsLACAAIAFBHBEBAAsPACAAIAEgAiADQR0RAwALDQAgACABIAJBHhEAAAsLACAAIAFBHxEKAAsJACAAQSARCAALAC8JcHJvZHVjZXJzAQxwcm9jZXNzZWQtYnkBDXdpdC1jb21wb25lbnQHMC4yMjcuMQCDDQRuYW1lABMSd2l0LWNvbXBvbmVudDpzaGltAeYMIQAxaW5kaXJlY3QtemVub2g6cnVudGltZS9saW5rLW5ldHdvcmtAMC4xLjAtY29ubmVjdAE8aW5kaXJlY3QtemVub2g6cnVudGltZS9saW5rQDAuMS4wLVttZXRob2RdbGluay5sb2NhbC1hZGRyZXNzAj1pbmRpcmVjdC16ZW5vaDpydW50aW1lL2xpbmtAMC4xLjAtW21ldGhvZF1saW5rLnJlbW90ZS1hZGRyZXNzAzNpbmRpcmVjdC16ZW5vaDpydW50aW1lL2xpbmtAMC4xLjAtW21ldGhvZF1saW5rLnJlYWQENGluZGlyZWN0LXplbm9oOnJ1bnRpbWUvbGlua0AwLjEuMC1bbWV0aG9kXWxpbmsuY2xvc2UFNGluZGlyZWN0LXplbm9oOnJ1bnRpbWUvbGlua0AwLjEuMC1bbWV0aG9kXWxpbmsud3JpdGUGJ2FkYXB0LXdhc2lfc25hcHNob3RfcHJldmlldzEtcmFuZG9tX2dldAcoYWRhcHQtd2FzaV9zbmFwc2hvdF9wcmV2aWV3MS1lbnZpcm9uX2dldAguYWRhcHQtd2FzaV9zbmFwc2hvdF9wcmV2aWV3MS1lbnZpcm9uX3NpemVzX2dldAkrYWRhcHQtd2FzaV9zbmFwc2hvdF9wcmV2aWV3MS1jbG9ja190aW1lX2dldAolYWRhcHQtd2FzaV9zbmFwc2hvdF9wcmV2aWV3MS1mZF93cml0ZQsoYWRhcHQtd2FzaV9zbmFwc2hvdF9wcmV2aWV3MS1wb2xsX29uZW9mZgwmYWRhcHQtd2FzaV9zbmFwc2hvdF9wcmV2aWV3MS1wcm9jX2V4aXQNCmR0b3ItcXVlcnkODmR0b3ItcXVlcnlhYmxlDxFkdG9yLXJlcGx5LXN0cmVhbRAMZHRvci1zZXNzaW9uERFkdG9yLXN1YnNjcmlwdGlvbhIzaW5kaXJlY3Qtd2FzaTpjbGkvZW52aXJvbm1lbnRAMC4yLjMtZ2V0LWVudmlyb25tZW50EylpbmRpcmVjdC13YXNpOmNsb2Nrcy93YWxsLWNsb2NrQDAuMi4zLW5vdxQ6aW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLWZpbGVzeXN0ZW0tZXJyb3ItY29kZRVHaW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5yZWFkLXZpYS1zdHJlYW0WSGluZGlyZWN0LXdhc2k6ZmlsZXN5c3RlbS90eXBlc0AwLjIuMy1bbWV0aG9kXWRlc2NyaXB0b3Iud3JpdGUtdmlhLXN0cmVhbRdJaW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5hcHBlbmQtdmlhLXN0cmVhbRhAaW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5nZXQtdHlwZRk8aW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5zdGF0GkBpbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLmNoZWNrLXdyaXRlGzppbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLndyaXRlHENpbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLmJsb2NraW5nLWZsdXNoHU1pbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLmJsb2NraW5nLXdyaXRlLWFuZC1mbHVzaB4gaW5kaXJlY3Qtd2FzaTppby9wb2xsQDAuMi4zLXBvbGwfMmluZGlyZWN0LXdhc2k6cmFuZG9tL3JhbmRvbUAwLjIuMy1nZXQtcmFuZG9tLWJ5dGVzIDdpbmRpcmVjdC13YXNpOmZpbGVzeXN0ZW0vcHJlb3BlbnNAMC4yLjItZ2V0LWRpcmVjdG9yaWVz');
-    const module7 = base64Compile('AGFzbQEAAAABQQtgA39/fwBgAn9/AGADf39/AGAEf39/fwBgAn9/AX9gA39+fwF/YAR/f39/AX9gAX8AYAF/AGADf35/AGACfn8AAswBIgABMAAAAAExAAEAATIAAQABMwACAAE0AAEAATUAAwABNgAEAAE3AAQAATgABAABOQAFAAIxMAAGAAIxMQAGAAIxMgAHAAIxMwAHAAIxNAAHAAIxNQAHAAIxNgAHAAIxNwAHAAIxOAAIAAIxOQAIAAIyMAABAAIyMQAJAAIyMgAJAAIyMwABAAIyNAABAAIyNQABAAIyNgABAAIyNwADAAIyOAABAAIyOQADAAIzMAAAAAIzMQAKAAIzMgAIAAgkaW1wb3J0cwFwASEhCScBAEEACyEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAALwlwcm9kdWNlcnMBDHByb2Nlc3NlZC1ieQENd2l0LWNvbXBvbmVudAcwLjIyNy4xABwEbmFtZQAVFHdpdC1jb21wb25lbnQ6Zml4dXBz');
-    const module8 = base64Compile('AGFzbQEAAAABEANgAX8Bf2AAAGADf39/AX8CowEIBWZsYWdzCWluc3RhbmNlMQN/AQVmbGFncwlpbnN0YW5jZTQDfwEGY2FsbGVlCGFkYXB0ZXIwAAAIcmVzb3VyY2UKZW50ZXItY2FsbAABCHJlc291cmNlD3RyYW5zZmVyLWJvcnJvdwACCHJlc291cmNlCWV4aXQtY2FsbAABBmNhbGxlZQhhZGFwdGVyMQAABmNhbGxlZQhhZGFwdGVyMgAAAwQDAAAAByIDCGFkYXB0ZXIwAAYIYWRhcHRlcjEABwhhZGFwdGVyMgAICpsCA1kBAX8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAQASMAQX5xJAAgAEEPQQcQAiMAQQFyJAAQACEBIwFBfnEkASABQf//A3EjAUEBciQBIwBBAnIkABADC18BAn8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAQASMAQX5xJAAgAEEPQQcQAiMAQQFyJAAQBCEBIwFBfnEkASABIgJBAksEQAALIAIjAUEBciQBIwBBAnIkABADC18BAn8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAQASMAQX5xJAAgAEEPQQcQAiMAQQFyJAAQBSEBIwFBfnEkASABIgJBAksEQAALIAIjAUEBciQBIwBBAnIkABADCw');
-    const module9 = base64Compile('AGFzbQEAAAABSg1gBH9/f38Bf2ACf38Bf2ABfwBgA39/fwBgA39/fwF/YAF/AX9gAn9/AGAAAGAEf39/fwBgAAF/YAN/f38AYAN/f38AYAJ/fwF/ApUEGAVmbGFncwlpbnN0YW5jZTEDfwEGbWVtb3J5Am0wAgAAB3JlYWxsb2MCZjAAAAVmbGFncwlpbnN0YW5jZTQDfwEHcmVhbGxvYwJmMQAABmNhbGxlZQhhZGFwdGVyMwABC3Bvc3RfcmV0dXJuCGFkYXB0ZXIzAAIJdHJhbnNjb2RlG3V0ZjgtdG8tdXRmOCAobWVtMSA9PiBtZW0wKQADCHJlc291cmNlDHRyYW5zZmVyLW93bgAECXRyYW5zY29kZRt1dGY4LXRvLXV0ZjggKG1lbTAgPT4gbWVtMSkAAwZjYWxsZWUIYWRhcHRlcjQABQtwb3N0X3JldHVybghhZGFwdGVyNAACCHJlc291cmNlCmVudGVyLWNhbGwABwhyZXNvdXJjZQ90cmFuc2Zlci1ib3Jyb3cABAhyZXNvdXJjZQlleGl0LWNhbGwABwZjYWxsZWUIYWRhcHRlcjUABQZjYWxsZWUIYWRhcHRlcjYAAQtwb3N0X3JldHVybghhZGFwdGVyNgACBmNhbGxlZQhhZGFwdGVyNwAFBmNhbGxlZQhhZGFwdGVyOAAECGF1Z21lbnRzD21lbTEgTWVtb3J5U2l6ZQAJCGF1Z21lbnRzDm1lbTEgSTMyU3RvcmU4AAoIYXVnbWVudHMNbWVtMSBJMzJTdG9yZQALCGF1Z21lbnRzDm1lbTEgSTMyTG9hZDhVAAwDBwYDBgYDBggHQwYIYWRhcHRlcjMAFQhhZGFwdGVyNAAWCGFkYXB0ZXI1ABcIYWRhcHRlcjYAGAhhZGFwdGVyNwAZCGFkYXB0ZXI4ABoKihQGlAQBBn8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAjAEF+cSQAIAAgASEDIQQgA0GAgICAeE8EQAALIAMiBSEGQQBBAEEBIAYQACEHAkACQBARrUIQhiAErSADrXxaDQELAAsCQAJAPwCtQhCGIAetIAatfFoNAQsACyAEIAMgBxAEIAcgBSMAQQFyJAAQAiEFIwFBfnEkASAFQQNxBEAACyACQQNxBEAACwJAAkACQAJAIAUtAAAOAgECAAsACyACQQBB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');
+    const module6 = base64Compile('AGFzbQEAAAABQQtgA39/fwBgAn9/AGAEf39/fwBgA39/fwBgAn9/AX9gA39+fwF/YAR/f39/AX9gAX8AYAF/AGADf35/AGACfn8AAx8eAAEBAQIDBAQEBQYHBwcHBwcICAEJAQEBAQIBAgoIBAUBcAEeHgeYAR8BMAAAATEAAQEyAAIBMwADATQABAE1AAUBNgAGATcABwE4AAgBOQAJAjEwAAoCMTEACwIxMgAMAjEzAA0CMTQADgIxNQAPAjE2ABACMTcAEQIxOAASAjE5ABMCMjAAFAIyMQAVAjIyABYCMjMAFwIyNAAYAjI1ABkCMjYAGgIyNwAbAjI4ABwCMjkAHQgkaW1wb3J0cwEACu8CHg0AIAAgASACQQARAAALCwAgACABQQERAQALCwAgACABQQIRAQALCwAgACABQQMRAQALDwAgACABIAIgA0EEEQIACw0AIAAgASACQQURAwALCwAgACABQQYRBAALCwAgACABQQcRBAALCwAgACABQQgRBAALDQAgACABIAJBCREFAAsPACAAIAEgAiADQQoRBgALCQAgAEELEQcACwkAIABBDBEHAAsJACAAQQ0RBwALCQAgAEEOEQcACwkAIABBDxEHAAsJACAAQRARBwALCQAgAEEREQgACwkAIABBEhEIAAsLACAAIAFBExEBAAsNACAAIAEgAkEUEQkACwsAIAAgAUEVEQEACwsAIAAgAUEWEQEACwsAIAAgAUEXEQEACwsAIAAgAUEYEQEACw8AIAAgASACIANBGRECAAsLACAAIAFBGhEBAAsPACAAIAEgAiADQRsRAgALCwAgACABQRwRCgALCQAgAEEdEQgACwAvCXByb2R1Y2VycwEMcHJvY2Vzc2VkLWJ5AQ13aXQtY29tcG9uZW50BzAuMjI3LjEA7gsEbmFtZQATEndpdC1jb21wb25lbnQ6c2hpbQHRCx4AM2luZGlyZWN0LXplbm9oOnJ1bnRpbWUvbGlua0AwLjEuMC1bbWV0aG9kXWxpbmsucmVhZAE0aW5kaXJlY3QtemVub2g6cnVudGltZS9saW5rQDAuMS4wLVttZXRob2RdbGluay5jbG9zZQI8aW5kaXJlY3QtemVub2g6cnVudGltZS9saW5rQDAuMS4wLVttZXRob2RdbGluay5sb2NhbC1hZGRyZXNzAz1pbmRpcmVjdC16ZW5vaDpydW50aW1lL2xpbmtAMC4xLjAtW21ldGhvZF1saW5rLnJlbW90ZS1hZGRyZXNzBDRpbmRpcmVjdC16ZW5vaDpydW50aW1lL2xpbmtAMC4xLjAtW21ldGhvZF1saW5rLndyaXRlBTFpbmRpcmVjdC16ZW5vaDpydW50aW1lL2xpbmstbmV0d29ya0AwLjEuMC1jb25uZWN0BidhZGFwdC13YXNpX3NuYXBzaG90X3ByZXZpZXcxLXJhbmRvbV9nZXQHKGFkYXB0LXdhc2lfc25hcHNob3RfcHJldmlldzEtZW52aXJvbl9nZXQILmFkYXB0LXdhc2lfc25hcHNob3RfcHJldmlldzEtZW52aXJvbl9zaXplc19nZXQJK2FkYXB0LXdhc2lfc25hcHNob3RfcHJldmlldzEtY2xvY2tfdGltZV9nZXQKJWFkYXB0LXdhc2lfc25hcHNob3RfcHJldmlldzEtZmRfd3JpdGULJmFkYXB0LXdhc2lfc25hcHNob3RfcHJldmlldzEtcHJvY19leGl0DApkdG9yLXF1ZXJ5DQ5kdG9yLXF1ZXJ5YWJsZQ4RZHRvci1yZXBseS1zdHJlYW0PDGR0b3Itc2Vzc2lvbhARZHRvci1zdWJzY3JpcHRpb24RM2luZGlyZWN0LXdhc2k6Y2xpL2Vudmlyb25tZW50QDAuMi4zLWdldC1lbnZpcm9ubWVudBIpaW5kaXJlY3Qtd2FzaTpjbG9ja3Mvd2FsbC1jbG9ja0AwLjIuMy1ub3cTOmluZGlyZWN0LXdhc2k6ZmlsZXN5c3RlbS90eXBlc0AwLjIuMy1maWxlc3lzdGVtLWVycm9yLWNvZGUUSGluZGlyZWN0LXdhc2k6ZmlsZXN5c3RlbS90eXBlc0AwLjIuMy1bbWV0aG9kXWRlc2NyaXB0b3Iud3JpdGUtdmlhLXN0cmVhbRVJaW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5hcHBlbmQtdmlhLXN0cmVhbRZAaW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5nZXQtdHlwZRc8aW5kaXJlY3Qtd2FzaTpmaWxlc3lzdGVtL3R5cGVzQDAuMi4zLVttZXRob2RdZGVzY3JpcHRvci5zdGF0GEBpbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLmNoZWNrLXdyaXRlGTppbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLndyaXRlGkNpbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLmJsb2NraW5nLWZsdXNoG01pbmRpcmVjdC13YXNpOmlvL3N0cmVhbXNAMC4yLjMtW21ldGhvZF1vdXRwdXQtc3RyZWFtLmJsb2NraW5nLXdyaXRlLWFuZC1mbHVzaBwyaW5kaXJlY3Qtd2FzaTpyYW5kb20vcmFuZG9tQDAuMi4zLWdldC1yYW5kb20tYnl0ZXMdN2luZGlyZWN0LXdhc2k6ZmlsZXN5c3RlbS9wcmVvcGVuc0AwLjIuMi1nZXQtZGlyZWN0b3JpZXM');
+    const module7 = base64Compile('AGFzbQEAAAABQQtgA39/fwBgAn9/AGAEf39/fwBgA39/fwBgAn9/AX9gA39+fwF/YAR/f39/AX9gAX8AYAF/AGADf35/AGACfn8AAroBHwABMAAAAAExAAEAATIAAQABMwABAAE0AAIAATUAAwABNgAEAAE3AAQAATgABAABOQAFAAIxMAAGAAIxMQAHAAIxMgAHAAIxMwAHAAIxNAAHAAIxNQAHAAIxNgAHAAIxNwAIAAIxOAAIAAIxOQABAAIyMAAJAAIyMQABAAIyMgABAAIyMwABAAIyNAABAAIyNQACAAIyNgABAAIyNwACAAIyOAAKAAIyOQAIAAgkaW1wb3J0cwFwAR4eCSQBAEEACx4AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0ALwlwcm9kdWNlcnMBDHByb2Nlc3NlZC1ieQENd2l0LWNvbXBvbmVudAcwLjIyNy4xABwEbmFtZQAVFHdpdC1jb21wb25lbnQ6Zml4dXBz');
+    const module8 = base64Compile('AGFzbQEAAAABEANgAX8Bf2AAAGADf39/AX8CowEIBWZsYWdzCWluc3RhbmNlMQN/AQVmbGFncwlpbnN0YW5jZTQDfwEGY2FsbGVlCGFkYXB0ZXIwAAAIcmVzb3VyY2UKZW50ZXItY2FsbAABCHJlc291cmNlD3RyYW5zZmVyLWJvcnJvdwACCHJlc291cmNlCWV4aXQtY2FsbAABBmNhbGxlZQhhZGFwdGVyMQAABmNhbGxlZQhhZGFwdGVyMgAAAwQDAAAAByIDCGFkYXB0ZXIwAAYIYWRhcHRlcjEABwhhZGFwdGVyMgAICpsCA1kBAX8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAQASMAQX5xJAAgAEEOQQYQAiMAQQFyJAAQACEBIwFBfnEkASABQf//A3EjAUEBciQBIwBBAnIkABADC18BAn8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAQASMAQX5xJAAgAEEOQQYQAiMAQQFyJAAQBCEBIwFBfnEkASABIgJBAksEQAALIAIjAUEBciQBIwBBAnIkABADC18BAn8jAUEBcUUEQAALIwBBAnFFBEAACyMAQX1xJAAQASMAQX5xJAAgAEEOQQYQAiMAQQFyJAAQBSEBIwFBfnEkASABIgJBAksEQAALIAIjAUEBciQBIwBBAnIkABADCw');
+    const module9 = base64Compile('AGFzbQEAAAABSg1gBH9/f38Bf2ACf38Bf2ABfwBgA39/fwBgAABgA39/fwF/YAF/AX9gAn9/AGAEf39/fwBgA39/fwBgAAF/YAN/f38AYAJ/fwF/ApYEGAVmbGFncwlpbnN0YW5jZTEDfwEGbWVtb3J5Am0wAgAABWZsYWdzCWluc3RhbmNlNAN/AQdyZWFsbG9jAmYwAAAGY2FsbGVlCGFkYXB0ZXIzAAELcG9zdF9yZXR1cm4IYWRhcHRlcjMAAghyZXNvdXJjZQplbnRlci1jYWxsAAQIcmVzb3VyY2UPdHJhbnNmZXItYm9ycm93AAUJdHJhbnNjb2RlG3V0ZjgtdG8tdXRmOCAobWVtMCA9PiBtZW0xKQADCHJlc291cmNlCWV4aXQtY2FsbAAEBmNhbGxlZQhhZGFwdGVyNAAGC3Bvc3RfcmV0dXJuCGFkYXB0ZXI0AAIGY2FsbGVlCGFkYXB0ZXI1AAYLcG9zdF9yZXR1cm4IYWRhcHRlcjUAAgZjYWxsZWUIYWRhcHRlcjYABgdyZWFsbG9jA2YxMgAABmNhbGxlZQhhZGFwdGVyNwAFBmNhbGxlZQhhZGFwdGVyOAABCXRyYW5zY29kZRt1dGY4LXRvLXV0ZjggKG1lbTEgPT4gbWVtMCkAAwhyZXNvdXJjZQx0cmFuc2Zlci1vd24ABQhhdWdtZW50cw5tZW0xIEkzMlN0b3JlOAAJCGF1Z21lbnRzD21lbTEgTWVtb3J5U2l6ZQAKCGF1Z21lbnRzDW1lbTEgSTMyU3RvcmUACwhhdWdtZW50cw5tZW0xIEkzMkxvYWQ4VQAMAwcGAwcHBwgDB0MGCGFkYXB0ZXIzABUIYWRhcHRlcjQAFghhZGFwdGVyNQAXCGFkYXB0ZXI2ABgIYWRhcHRlcjcAGQhhZGFwdGVyOAAaCooUBscEAQd/IwFBAXFFBEAACyMAQQJxRQRAAAsjAEF9cSQAEAMjAEF+cSQAIABBDkEGEAQgASMAQQFyJAAQASEDIwFBfnEkASADQQNxBEAACyACQQNxBEAACwJAAkACQAJAIAMtAAAOAgECAAsACyACQQBBABARIAMoAgQgAygCCCEEIQUgBCEGIAYhB0EAQQBBASAHEAAhCAJAAkA/AK1CEIYgBa0gBq18Wg0BCwALAkACQBASrUIQhiAIrSAHrXxaDQELAAsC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');
     const instanceFlags1 = new WebAssembly.Global({ value: "i32", mutable: true }, 3);
     const instanceFlags4 = new WebAssembly.Global({ value: "i32", mutable: true }, 3);
     ({ exports: exports0 } = yield instantiateCore(yield module2));
@@ -6921,46 +6513,45 @@ const $init = (() => {
         instance4: instanceFlags4,
       },
       resource: {
-        'enter-call': trampoline26,
-        'exit-call': trampoline28,
-        'transfer-borrow': trampoline27,
+        'enter-call': trampoline27,
+        'exit-call': trampoline29,
+        'transfer-borrow': trampoline28,
       },
     }));
     ({ exports: exports6 } = yield instantiateCore(yield module4, {
       '[export]zenoh:runtime/session@0.1.0': {
-        '[resource-drop]query': trampoline38,
-        '[resource-drop]queryable': trampoline39,
-        '[resource-drop]reply-stream': trampoline36,
-        '[resource-drop]session': trampoline35,
+        '[resource-drop]query': trampoline31,
+        '[resource-drop]queryable': trampoline33,
+        '[resource-drop]reply-stream': trampoline35,
+        '[resource-drop]session': trampoline39,
         '[resource-drop]subscription': trampoline37,
         '[resource-new]query': trampoline30,
-        '[resource-new]queryable': trampoline31,
-        '[resource-new]reply-stream': trampoline32,
-        '[resource-new]session': trampoline33,
-        '[resource-new]subscription': trampoline29,
+        '[resource-new]queryable': trampoline32,
+        '[resource-new]reply-stream': trampoline34,
+        '[resource-new]session': trampoline38,
+        '[resource-new]subscription': trampoline36,
       },
       wasi_snapshot_preview1: {
         clock_time_get: exports4['9'],
         environ_get: exports4['7'],
         environ_sizes_get: exports4['8'],
         fd_write: exports4['10'],
-        poll_oneoff: exports4['11'],
-        proc_exit: exports4['12'],
+        proc_exit: exports4['11'],
         random_get: exports4['6'],
       },
       'zenoh:runtime/link-network@0.1.0': {
-        connect: exports4['0'],
+        connect: exports4['5'],
       },
       'zenoh:runtime/link@0.1.0': {
-        '[method]link.close': exports4['4'],
+        '[method]link.close': exports4['1'],
         '[method]link.framing': exports5.adapter2,
-        '[method]link.local-address': exports4['1'],
+        '[method]link.local-address': exports4['2'],
         '[method]link.mtu': exports5.adapter0,
-        '[method]link.read': exports4['3'],
+        '[method]link.read': exports4['0'],
         '[method]link.reliability': exports5.adapter1,
-        '[method]link.remote-address': exports4['2'],
-        '[method]link.write': exports4['5'],
-        '[resource-drop]link': trampoline34,
+        '[method]link.remote-address': exports4['3'],
+        '[method]link.write': exports4['4'],
+        '[resource-drop]link': trampoline26,
       },
     }));
     ({ exports: exports7 } = yield instantiateCore(yield module5, {
@@ -6971,59 +6562,50 @@ const $init = (() => {
         memory: exports6.memory,
       },
       'wasi:cli/environment@0.2.3': {
-        'get-environment': exports4['18'],
+        'get-environment': exports4['17'],
       },
       'wasi:cli/exit@0.2.3': {
-        exit: trampoline53,
+        exit: trampoline48,
       },
       'wasi:cli/stderr@0.2.3': {
-        'get-stderr': trampoline50,
+        'get-stderr': trampoline45,
       },
       'wasi:cli/stdin@0.2.3': {
-        'get-stdin': trampoline51,
+        'get-stdin': trampoline46,
       },
       'wasi:cli/stdout@0.2.3': {
-        'get-stdout': trampoline52,
+        'get-stdout': trampoline47,
       },
       'wasi:clocks/monotonic-clock@0.2.3': {
         now: trampoline40,
-        'subscribe-duration': trampoline47,
-        'subscribe-instant': trampoline48,
       },
       'wasi:clocks/wall-clock@0.2.3': {
-        now: exports4['19'],
+        now: exports4['18'],
       },
       'wasi:filesystem/preopens@0.2.2': {
-        'get-directories': exports4['32'],
+        'get-directories': exports4['29'],
       },
       'wasi:filesystem/types@0.2.3': {
-        '[method]descriptor.append-via-stream': exports4['23'],
-        '[method]descriptor.get-type': exports4['24'],
-        '[method]descriptor.read-via-stream': exports4['21'],
-        '[method]descriptor.stat': exports4['25'],
-        '[method]descriptor.write-via-stream': exports4['22'],
+        '[method]descriptor.append-via-stream': exports4['21'],
+        '[method]descriptor.get-type': exports4['22'],
+        '[method]descriptor.stat': exports4['23'],
+        '[method]descriptor.write-via-stream': exports4['20'],
         '[resource-drop]descriptor': trampoline41,
-        'filesystem-error-code': exports4['20'],
+        'filesystem-error-code': exports4['19'],
       },
       'wasi:io/error@0.2.3': {
         '[resource-drop]error': trampoline43,
       },
-      'wasi:io/poll@0.2.3': {
-        '[resource-drop]pollable': trampoline49,
-        poll: exports4['30'],
-      },
       'wasi:io/streams@0.2.3': {
-        '[method]input-stream.subscribe': trampoline45,
-        '[method]output-stream.blocking-flush': exports4['28'],
-        '[method]output-stream.blocking-write-and-flush': exports4['29'],
-        '[method]output-stream.check-write': exports4['26'],
-        '[method]output-stream.subscribe': trampoline46,
-        '[method]output-stream.write': exports4['27'],
+        '[method]output-stream.blocking-flush': exports4['26'],
+        '[method]output-stream.blocking-write-and-flush': exports4['27'],
+        '[method]output-stream.check-write': exports4['24'],
+        '[method]output-stream.write': exports4['25'],
         '[resource-drop]input-stream': trampoline44,
         '[resource-drop]output-stream': trampoline42,
       },
       'wasi:random/random@0.2.3': {
-        'get-random-bytes': exports4['31'],
+        'get-random-bytes': exports4['28'],
       },
     }));
     memory1 = exports6.memory;
@@ -7039,12 +6621,12 @@ const $init = (() => {
         'mem1 MemorySize': ptr => exports6.memory.buffer.byteLength / 65536,
       },
       callee: {
-        adapter3: exports1['zenoh:runtime/link-network@0.1.0#connect'],
-        adapter4: exports1['zenoh:runtime/link@0.1.0#[method]link.local-address'],
-        adapter5: exports1['zenoh:runtime/link@0.1.0#[method]link.remote-address'],
-        adapter6: exports1['zenoh:runtime/link@0.1.0#[method]link.read'],
-        adapter7: exports1['zenoh:runtime/link@0.1.0#[method]link.close'],
-        adapter8: exports1['zenoh:runtime/link@0.1.0#[method]link.write'],
+        adapter3: exports1['zenoh:runtime/link@0.1.0#[method]link.read'],
+        adapter4: exports1['zenoh:runtime/link@0.1.0#[method]link.close'],
+        adapter5: exports1['zenoh:runtime/link@0.1.0#[method]link.local-address'],
+        adapter6: exports1['zenoh:runtime/link@0.1.0#[method]link.remote-address'],
+        adapter7: exports1['zenoh:runtime/link@0.1.0#[method]link.write'],
+        adapter8: exports1['zenoh:runtime/link-network@0.1.0#connect'],
       },
       flags: {
         instance1: instanceFlags1,
@@ -7054,23 +6636,23 @@ const $init = (() => {
         m0: exports1.memory,
       },
       post_return: {
-        adapter3: exports1['cabi_post_zenoh:runtime/link-network@0.1.0#connect'],
-        adapter4: exports1['cabi_post_zenoh:runtime/link@0.1.0#[method]link.local-address'],
-        adapter6: exports1['cabi_post_zenoh:runtime/link@0.1.0#[method]link.read'],
+        adapter3: exports1['cabi_post_zenoh:runtime/link@0.1.0#[method]link.read'],
+        adapter4: exports1['cabi_post_zenoh:runtime/link-network@0.1.0#connect'],
+        adapter5: exports1['cabi_post_zenoh:runtime/link@0.1.0#[method]link.local-address'],
       },
       realloc: {
-        f0: exports1.cabi_realloc,
-        f1: exports6.cabi_realloc,
+        f0: exports6.cabi_realloc,
+        f12: exports1.cabi_realloc,
       },
       resource: {
-        'enter-call': trampoline26,
-        'exit-call': trampoline28,
-        'transfer-borrow': trampoline27,
-        'transfer-own': trampoline55,
+        'enter-call': trampoline27,
+        'exit-call': trampoline29,
+        'transfer-borrow': trampoline28,
+        'transfer-own': trampoline51,
       },
       transcode: {
-        'utf8-to-utf8 (mem0 => mem1)': trampoline56,
-        'utf8-to-utf8 (mem1 => mem0)': trampoline54,
+        'utf8-to-utf8 (mem0 => mem1)': trampoline49,
+        'utf8-to-utf8 (mem1 => mem0)': trampoline50,
       },
     }));
     realloc2 = exports7.cabi_import_realloc;
@@ -7080,30 +6662,27 @@ const $init = (() => {
         '0': exports8.adapter3,
         '1': exports8.adapter4,
         '10': exports7.fd_write,
-        '11': exports7.poll_oneoff,
-        '12': exports7.proc_exit,
-        '13': exports6['zenoh:runtime/session@0.1.0#[dtor]query'],
-        '14': exports6['zenoh:runtime/session@0.1.0#[dtor]queryable'],
-        '15': exports6['zenoh:runtime/session@0.1.0#[dtor]reply-stream'],
-        '16': exports6['zenoh:runtime/session@0.1.0#[dtor]session'],
-        '17': exports6['zenoh:runtime/session@0.1.0#[dtor]subscription'],
-        '18': trampoline57,
-        '19': trampoline58,
+        '11': exports7.proc_exit,
+        '12': exports6['zenoh:runtime/session@0.1.0#[dtor]query'],
+        '13': exports6['zenoh:runtime/session@0.1.0#[dtor]queryable'],
+        '14': exports6['zenoh:runtime/session@0.1.0#[dtor]reply-stream'],
+        '15': exports6['zenoh:runtime/session@0.1.0#[dtor]session'],
+        '16': exports6['zenoh:runtime/session@0.1.0#[dtor]subscription'],
+        '17': trampoline52,
+        '18': trampoline53,
+        '19': trampoline54,
         '2': exports8.adapter5,
-        '20': trampoline59,
-        '21': trampoline60,
-        '22': trampoline61,
-        '23': trampoline62,
-        '24': trampoline63,
-        '25': trampoline64,
-        '26': trampoline65,
-        '27': trampoline66,
-        '28': trampoline67,
-        '29': trampoline68,
+        '20': trampoline55,
+        '21': trampoline56,
+        '22': trampoline57,
+        '23': trampoline58,
+        '24': trampoline59,
+        '25': trampoline60,
+        '26': trampoline61,
+        '27': trampoline62,
+        '28': trampoline63,
+        '29': trampoline64,
         '3': exports8.adapter6,
-        '30': trampoline69,
-        '31': trampoline70,
-        '32': trampoline71,
         '4': exports8.adapter7,
         '5': exports8.adapter8,
         '6': exports7.random_get,

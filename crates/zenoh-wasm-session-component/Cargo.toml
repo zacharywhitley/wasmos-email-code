@@ -152,3 +152,39 @@ package = "zenoh:runtime"
 # world `session-component` defined in ../../wit/session.wit.
 path = "../../wit"
 world = "session-component"
+
+# ---------------------------------------------------------------------------
+# Milestone 8 — size-optimized release profile
+# ---------------------------------------------------------------------------
+# These knobs are applied only when this crate is the root of the cargo
+# invocation (`cargo component build --release --manifest-path <this>`).
+# The workspace-root `Cargo.toml` intentionally has no `[profile.release]`
+# block, so all other crates in the workspace continue to build with the
+# stock defaults.
+#
+#   opt-level = "z"       Size-optimized codegen (favors shorter
+#                         instruction sequences over speed). "s" is
+#                         slightly larger, "3" is speed-first and
+#                         significantly larger. On zenoh's monomorphized
+#                         async chains, "z" wins.
+#   lto = "fat"           Cross-crate LTO — critical for tokio/serde/
+#                         zenoh dead-code stripping across crate
+#                         boundaries. `codegen-units = 1` is required
+#                         to make LTO actually deliver.
+#   codegen-units = 1     Serializes codegen but allows the fat-LTO pass
+#                         to see the whole program. ~2-3× slower build,
+#                         significantly smaller output.
+#   panic = "abort"       Removes ~50-100 KiB of unwinding tables and
+#                         landing pads. On wasm32-wasip2 there's no
+#                         `std::panic::catch_unwind` code path in the
+#                         session guest, so `abort` is a free win.
+#   strip = "symbols"     Strips DWARF + wasm name section at cargo
+#                         level. Redundant with the post-build
+#                         `wasm-strip` in scripts/regen-runtime.sh but
+#                         keeps the raw target/*.wasm small too.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
