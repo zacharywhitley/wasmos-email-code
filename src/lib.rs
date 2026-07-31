@@ -79,11 +79,18 @@ pub mod configuration;
 pub mod projections;
 
 /// Native SQL service — slice 4 of the SQL-system-interface arc.
-/// Fronts a bundled SQLite (via rusqlite) for SELECT execution and
-/// dispatches queries against registered
+/// Fronts SQLink's sqlite-component-core wrapper for SELECT
+/// execution and dispatches queries against registered
 /// [`projections::ProjectionProvider`]s. First real end-to-end
 /// SELECT against the catalog projections landed in slice 3.
 pub mod sql;
+
+/// Zero-argument WasmOS bootstrap — slice 5 of the arc. Public
+/// `init()` entry point returns a [`bootstrap::System`] handle
+/// carrying the boot record + a live SqlService with the catalog
+/// projections materialized. Non-breaking; existing embedders
+/// keep the [`HostState`] builder path.
+pub mod bootstrap;
 
 /// Per-store state for guest-created wasmtime stores.
 ///
