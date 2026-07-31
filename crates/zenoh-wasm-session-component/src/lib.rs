@@ -61,6 +61,22 @@
 //! a tokio context, so upstream's `Handle::block_on` calls are free
 //! to enter their own runtimes. Same executor the wasi-tcp / memory /
 //! ws-browser link components use for the same reason.
+//!
+//! # Milestone 11 — cross-session pub/sub status
+//!
+//! M11 attempted to swap this executor to
+//! `zenoh_runtime::ZRuntime::Application.block_on(...)` so that
+//! patch 0022's wasm-side ZRuntime handover (TX / RX / Net / Acceptor
+//! all fold onto Application) would drive the per-link `write_loop` /
+//! `read_loop` tasks and unblock cross-session pub/sub. **That
+//! approach was empirically proven not to work** — see
+//! `docs/milestone-11-net-zruntime-fix.md` for the definitive
+//! finding: `Handle::block_on` on wasm current_thread runtime does
+//! NOT drive the scheduler's queued tasks; only `Runtime::block_on`
+//! does. `zenoh-runtime` only exposes `&Handle` (not `&Runtime`),
+//! so the M10 Option A path cannot succeed inside the "no new
+//! upstream patch" constraint. The M11 doc proposes the M12 approach
+//! (Option D — cfg-splitting spawn sites) as the remediation.
 
 // cargo-component generates bindings for the `session-component`
 // world into this module. See ../../wit/session.wit and the
