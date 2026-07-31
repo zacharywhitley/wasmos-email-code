@@ -22,8 +22,12 @@
 //!   `tokio::time::sleep` via `spawn_blocking` (matches the pattern
 //!   `wasmos::host::timers` already uses).
 //!
-//! Every leaf real. Notable per-platform caveats documented at the
-//! use site:
+//! Every leaf real. Windows-only paths (fs-symlink-at kind guess,
+//! net-poll via WSAPoll) are cross-compile-verified against
+//! `x86_64-pc-windows-gnu` via mingw; runtime behavior is not
+//! exercised on the workstations that produced this impl.
+//!
+//! Per-platform notes at the use site:
 //! - fs: preopens via [`HostState::with_preopens`], fds via
 //!   [`Wasip2FsCtx::fds`]. Paths are syntactically sandboxed under
 //!   the preopen root — `..`, absolute paths, and Windows path
@@ -40,10 +44,9 @@
 //!   send-{to,connected} / recv-{from,connected} / close.
 //! - `net-poll` is a real single-fd readiness snapshot via
 //!   `libc::poll` on Unix (timeout=0, POLLIN→readable, POLLOUT→
-//!   writable, POLLERR|POLLHUP→error) and `WSAPoll` on Windows
-//!   (POLLRDNORM/POLLWRNORM, same bit translation). The Windows
-//!   path is Cargo-wise fine but not exercised by CI on the
-//!   workstations that produced this impl.
+//!   writable, POLLERR|POLLHUP→error) and `windows-sys`'s
+//!   `WSAPoll` on Windows (POLLRDNORM/POLLWRNORM, same bit
+//!   translation).
 //! - `net-wait` is real on Unix via `tokio::io::unix::AsyncFd` on a
 //!   `dup(2)`ed copy of the socket fd — kernel-driven wakes
 //!   (kqueue/epoll) so the guest resumes the instant readiness
@@ -1472,10 +1475,10 @@ fn net_poll_impl(fd: std::os::fd::RawFd) -> Result<u32, HostError> {
 /// on x86) and casts cleanly to `SOCKET` (`usize`) as `windows-sys`
 /// expects.
 ///
-/// Not exercised on the workstations that produced this impl (all
-/// macOS/Linux). If a Windows workload surfaces a bug, this is the
-/// first place to look — the syscall shape is textbook per the
-/// MSDN WSAPoll docs.
+/// Cross-compile-verified against `x86_64-pc-windows-gnu` via mingw;
+/// runtime behavior is not exercised by CI on this host. If a real
+/// Windows workload surfaces a bug, this is the first place to
+/// look — the syscall shape is textbook per the MSDN WSAPoll docs.
 #[cfg(windows)]
 fn net_poll_impl(sock: std::os::windows::io::RawSocket) -> Result<u32, HostError> {
     use windows_sys::Win32::Networking::WinSock::{
