@@ -1,19 +1,25 @@
-//! Native SQL service — slice 4 of the SQL-system-interface arc.
+//! Native SQL service — slices 4 (SQLite substrate) and 9a (dual-
+//! engine routing) of the SQL-system-interface arc.
 //!
-//! Fronts SQLink's [`sqlite-component-core`] SQLite wrapper as the
-//! SQL execution engine and dispatches SELECT queries against
-//! registered
-//! [`ProjectionProvider`](crate::projections::ProjectionProvider)s
-//! by materializing their relations into a `:memory:` database at
-//! connection open.
+//! Fronts TWO execution engines:
 //!
-//! Uses SQLink's SQLite substrate rather than a standalone rusqlite
-//! so slice 6+ can register wasm-authored SQL extensions (scalar
-//! functions, virtual tables, dot-commands, aggregates) through
-//! SQLink's existing extension-loader pipeline. Growing the
-//! projection-materialization path from eager `INSERT`-into-temp-
-//! table to a virtual-table module implemented as a wasm component
-//! is a natural fit — the substrate is already the same.
+//! - SQLink's [`sqlite-component-core`] SQLite wrapper for
+//!   `wasmos.*` schemas (system state, joins matter, tiny row
+//!   counts, no columnar advantage). Slice 6+ can register wasm-
+//!   authored SQL extensions through SQLink's extension-loader
+//!   without touching this file.
+//! - The `duckdb` Rust crate (bundled) for `wasmos_history.*` and
+//!   `telemetry.*` schemas per spec §24 (global-eventual analytical
+//!   data). Slice 9c will layer DuckLink's WASM-authored extensions
+//!   over the same duckdb::Connection once its wasmtime pin
+//!   catches up with wasmos-runtime's.
+//!
+//! Query router: each SELECT's referenced tables map to owning
+//! engines via a static schema-prefix rule (wasmos.* → SQLite;
+//! wasmos_history.* / telemetry.* → DuckDB). If every reference
+//! resolves to the same engine, the query runs there. Cross-engine
+//! queries fail cleanly in slice 9a with a specific InvalidArgument
+//! — the materialization-based JOIN path lands as slice 9b.
 //!
 //! [`sqlite-component-core`]: https://github.com/tegmentum/sqlink
 //!
@@ -60,15 +66,47 @@
 //!   `QueryResult`; the WIT `query-result` shape agrees. A cursor
 //!   grows here later without an ABI change.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use duckdb::types::Value as DuckValue;
+use duckdb::Connection as DuckConn;
 use sqlite_component_core::db::{
-    Connection, Error as SqliteError, StepResult, Value as SqliteValue,
+    Connection as SqliteConn, Error as SqliteError, StepResult, Value as SqliteValue,
 };
 
 use crate::projections::{
     ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
 };
+
+/// One of the two SQL execution engines the SqlService fronts.
+/// Ownership of a relation is fixed at materialization time via
+/// [`engine_for_schema`]; the query router uses the same rule to
+/// pick which engine gets a given SELECT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Engine {
+    /// SQLite via SQLink's sqlite-component-core. Owns wasmos.*
+    /// schemas — control-plane state, small row counts, cross-
+    /// service joins the norm.
+    Sqlite,
+    /// DuckDB via the `duckdb` crate (bundled). Owns
+    /// wasmos_history.* + telemetry.* — analytical / append-only /
+    /// columnar-friendly workloads.
+    DuckDb,
+}
+
+/// Schema-prefix ownership rule. Stable per spec §24; adding new
+/// analytical namespaces means growing the DuckDb arm rather than
+/// changing the routing model.
+pub fn engine_for_schema(schema_name: &str) -> Engine {
+    if schema_name.starts_with("wasmos_history")
+        || schema_name.starts_with("telemetry")
+    {
+        Engine::DuckDb
+    } else {
+        Engine::Sqlite
+    }
+}
 
 /// Owned mirror of the WIT `wasmos:sql/types.query-result` record.
 #[derive(Debug, Clone)]
@@ -106,26 +144,35 @@ impl std::fmt::Display for SqlError {
 
 impl std::error::Error for SqlError {}
 
-/// SQL service that fronts SQLite for SELECT execution against
-/// registered projection providers. Public surface deliberately
-/// small for slice 4 — `new()` + `register_provider()` +
-/// `execute()`; connection lifecycle is implicit (one :memory:
-/// database per SqlService instance for now, so `execute` sees
-/// the eagerly-materialized snapshot).
+/// SQL service that fronts BOTH SQLite (for wasmos.*) and DuckDB
+/// (for wasmos_history.* / telemetry.*) execution against
+/// registered projection providers. Public surface unchanged
+/// across the slice-4 → slice-9a refactor — `new()` +
+/// `register_provider()` + `refresh()` + `execute()` — with the
+/// dual-engine details entirely internal.
 ///
 /// Slice 5+ grows an explicit `connection` type when procedure
 /// invocation + session state land.
 pub struct SqlService {
     providers: Vec<Arc<dyn ProjectionProvider>>,
-    /// Cached :memory: connection with every registered relation
-    /// materialized. Rebuilt on `refresh()` — for slice 4 the
-    /// caller triggers refresh explicitly since the catalog data
-    /// doesn't change within a boot for the initial 4 relations.
-    conn: Connection,
+    /// SQLite :memory: connection — home for wasmos.* relations.
+    sqlite: SqliteConn,
+    /// DuckDB in-memory connection — home for wasmos_history.* +
+    /// telemetry.* relations.
+    duckdb: DuckConn,
+    /// Table → engine map maintained by `refresh()`. Populated at
+    /// materialization time from each provider's schemas +
+    /// [`engine_for_schema`]; consulted by [`Self::execute`] to
+    /// route SELECT queries.
+    ///
+    /// Key format is the fully-qualified table name including the
+    /// dotted schema prefix, e.g. `wasmos.system.info`. Values
+    /// are the owning [`Engine`] variant.
+    table_engines: HashMap<String, Engine>,
     /// Cached principal / capability snapshot passed to
-    /// `ProjectionProvider::scan`. Zero values in slice 4 (the
-    /// initial catalog has no row-level authorization); slice 4+
-    /// grows a per-connection session context that populates
+    /// `ProjectionProvider::scan`. Zero values in slice 4/9a (the
+    /// initial catalog has no row-level authorization); later
+    /// slices grow a per-connection session context that populates
     /// these.
     principal: String,
     capabilities: Vec<String>,
@@ -135,11 +182,20 @@ impl SqlService {
     /// Construct a service with an empty provider list and no
     /// materialized rows. Call [`register_provider`] to add
     /// providers, then [`refresh`] to (re)materialize.
+    ///
+    /// Opens both a SQLite :memory: connection and a DuckDB
+    /// in-memory connection eagerly — cheap for both engines, and
+    /// keeps the refresh path from having to conditionally
+    /// initialize an engine based on which providers registered
+    /// which schemas.
     pub fn new() -> Result<Self, SqlError> {
-        let conn = Connection::open_in_memory().map_err(map_sqlite_err)?;
+        let sqlite = SqliteConn::open_in_memory().map_err(map_sqlite_err)?;
+        let duckdb = DuckConn::open_in_memory().map_err(map_duckdb_err)?;
         Ok(Self {
             providers: Vec::new(),
-            conn,
+            sqlite,
+            duckdb,
+            table_engines: HashMap::new(),
             principal: "wasmos-runtime".into(),
             capabilities: Vec::new(),
         })
@@ -151,28 +207,35 @@ impl SqlService {
         self.providers.push(provider);
     }
 
-    /// (Re)materialize every registered relation into the internal
-    /// :memory: SQLite. Drops any previously-materialized tables
-    /// with the same name so callers can update a provider's data
-    /// (test injection, boot record refresh, ...) by re-registering
-    /// and refreshing.
+    /// (Re)materialize every registered relation into the engine
+    /// its schema owns per [`engine_for_schema`]. Drops any
+    /// previously-materialized tables with the same name so
+    /// re-refresh is idempotent — callers can update a provider's
+    /// data by re-registering and refreshing.
+    ///
+    /// The `table_engines` map is rebuilt from scratch each call so
+    /// an engine-assignment change (a schema moved from wasmos.* to
+    /// wasmos_history.*, or vice versa) picks up cleanly.
     pub fn refresh(&mut self) -> Result<(), SqlError> {
+        self.table_engines.clear();
+        // Collect per-relation work in one pass so we can iterate
+        // without holding a borrow on `self.providers` across engine
+        // calls (borrow-checker friendly + easier reasoning about
+        // ordering).
+        let mut work: Vec<(
+            String,
+            Engine,
+            Vec<crate::projections::ColumnDefinition>,
+            Vec<crate::projections::Row>,
+        )> = Vec::new();
         for provider in &self.providers {
             for schema in provider.schemas() {
+                let engine = engine_for_schema(&schema.schema_name);
                 for relation in schema.relations {
-                    let qualified =
-                        format!("{}.{}", schema.schema_name, relation.relation_name);
-                    // Drop-then-create to keep re-refresh idempotent.
-                    // Quoted identifier for the dotted name.
-                    // execute_batch handles multiple statements and
-                    // no-parameter DDL / DML in one call.
-                    let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\";");
-                    self.conn.execute_batch(&drop_sql).map_err(map_sqlite_err)?;
-
-                    let create_sql =
-                        build_create_table_sql(&qualified, &relation.columns);
-                    self.conn.execute_batch(&create_sql).map_err(map_sqlite_err)?;
-
+                    let qualified = format!(
+                        "{}.{}",
+                        schema.schema_name, relation.relation_name
+                    );
                     let scan_req = ScanRequest {
                         schema_name: schema.schema_name.clone(),
                         relation_name: relation.relation_name.clone(),
@@ -181,46 +244,129 @@ impl SqlService {
                         principal: self.principal.clone(),
                         capabilities: self.capabilities.clone(),
                     };
-                    let stream = provider.scan(&scan_req).map_err(map_projection_err)?;
+                    let stream =
+                        provider.scan(&scan_req).map_err(map_projection_err)?;
+                    work.push((qualified, engine, relation.columns, stream.rows));
+                }
+            }
+        }
+        for (qualified, engine, columns, rows) in work {
+            match engine {
+                Engine::Sqlite => {
+                    self.materialize_sqlite(&qualified, &columns, rows)?
+                }
+                Engine::DuckDb => {
+                    self.materialize_duckdb(&qualified, &columns, rows)?
+                }
+            }
+            self.table_engines.insert(qualified, engine);
+        }
+        Ok(())
+    }
 
-                    if !stream.rows.is_empty() {
-                        let insert_sql =
-                            build_insert_sql(&qualified, relation.columns.len());
-                        for row in stream.rows {
-                            let mut stmt = self
-                                .conn
-                                .prepare(&insert_sql)
-                                .map_err(map_sqlite_err)?;
-                            let params: Vec<SqliteValue> =
-                                row.columns.into_iter().map(value_to_sqlite).collect();
-                            stmt.bind_all(&params).map_err(map_sqlite_err)?;
-                            // Statements are stepped to Done for
-                            // INSERTs. Any non-Done step_result on an
-                            // INSERT (unexpected Row) surfaces as
-                            // internal — safety net; INSERT never
-                            // legitimately produces rows here.
-                            match stmt.step().map_err(map_sqlite_err)? {
-                                StepResult::Done => {}
-                                StepResult::Row => {
-                                    return Err(SqlError::Internal(
-                                        "INSERT unexpectedly returned a row".into(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
+    fn materialize_sqlite(
+        &self,
+        qualified: &str,
+        columns: &[crate::projections::ColumnDefinition],
+        rows: Vec<crate::projections::Row>,
+    ) -> Result<(), SqlError> {
+        let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\";");
+        self.sqlite.execute_batch(&drop_sql).map_err(map_sqlite_err)?;
+        let create_sql = build_create_table_sql(qualified, columns);
+        self.sqlite.execute_batch(&create_sql).map_err(map_sqlite_err)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let insert_sql = build_insert_sql(qualified, columns.len());
+        for row in rows {
+            let mut stmt =
+                self.sqlite.prepare(&insert_sql).map_err(map_sqlite_err)?;
+            let params: Vec<SqliteValue> =
+                row.columns.into_iter().map(value_to_sqlite).collect();
+            stmt.bind_all(&params).map_err(map_sqlite_err)?;
+            match stmt.step().map_err(map_sqlite_err)? {
+                StepResult::Done => {}
+                StepResult::Row => {
+                    return Err(SqlError::Internal(
+                        "INSERT unexpectedly returned a row".into(),
+                    ));
                 }
             }
         }
         Ok(())
     }
 
-    /// Execute a SQL query against the materialized catalog.
-    /// Returns column names + rows for SELECT; `rows_affected` for
-    /// UPDATE / DELETE / DDL. No parameters bound in slice 4 —
-    /// prepared-statement + parameter binding land in slice 5.
+    fn materialize_duckdb(
+        &self,
+        qualified: &str,
+        columns: &[crate::projections::ColumnDefinition],
+        rows: Vec<crate::projections::Row>,
+    ) -> Result<(), SqlError> {
+        // DuckDB accepts quoted-dotted identifiers in DDL, matching
+        // the SQLite path.
+        let drop_sql = format!("DROP TABLE IF EXISTS \"{qualified}\"");
+        self.duckdb.execute(&drop_sql, []).map_err(map_duckdb_err)?;
+        let create_sql = build_create_table_sql_duckdb(qualified, columns);
+        self.duckdb.execute(&create_sql, []).map_err(map_duckdb_err)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let insert_sql = build_insert_sql(qualified, columns.len());
+        for row in rows {
+            let params: Vec<DuckValue> =
+                row.columns.into_iter().map(value_to_duckdb).collect();
+            self.duckdb
+                .execute(&insert_sql, duckdb::params_from_iter(params))
+                .map_err(map_duckdb_err)?;
+        }
+        Ok(())
+    }
+
+    /// Execute a SQL query. Extracts quoted table references from
+    /// the SQL text, looks up each in the table→engine map, and
+    /// routes the query to the appropriate engine. Cross-engine
+    /// queries fail with `InvalidArgument` in slice 9a — the
+    /// materialization-based JOIN path lands as slice 9b.
+    ///
+    /// Queries with no known table reference (`PRAGMA`,
+    /// `sqlite_master` queries, expression evaluation) default to
+    /// SQLite — the same behavior slices 4-8 exhibited.
     pub fn execute(&self, sql: &str) -> Result<QueryResult, SqlError> {
-        let mut stmt = self.conn.prepare(sql).map_err(map_sqlite_err)?;
+        let engine = self.route_query(sql)?;
+        match engine {
+            Engine::Sqlite => self.execute_sqlite(sql),
+            Engine::DuckDb => self.execute_duckdb(sql),
+        }
+    }
+
+    /// Choose the engine for a query based on its quoted table
+    /// references. Returns `Sqlite` when there are no known
+    /// references (fallback); the specific owning engine when every
+    /// referenced table maps there; an error when references cross
+    /// engines.
+    fn route_query(&self, sql: &str) -> Result<Engine, SqlError> {
+        let refs = extract_quoted_refs(sql);
+        let mut engines: std::collections::BTreeSet<Engine> =
+            std::collections::BTreeSet::new();
+        for r in &refs {
+            if let Some(&e) = self.table_engines.get(r) {
+                engines.insert(e);
+            }
+        }
+        match engines.len() {
+            0 => Ok(Engine::Sqlite),
+            1 => Ok(*engines.iter().next().unwrap()),
+            _ => Err(SqlError::InvalidArgument(format!(
+                "cross-engine query not supported in slice 9a \
+                 (references span {:?}); slice 9b will handle via \
+                 side-materialization",
+                engines
+            ))),
+        }
+    }
+
+    fn execute_sqlite(&self, sql: &str) -> Result<QueryResult, SqlError> {
+        let mut stmt = self.sqlite.prepare(sql).map_err(map_sqlite_err)?;
         let column_count = stmt.column_count();
         let column_names: Vec<String> = stmt.column_names();
 
@@ -237,7 +383,7 @@ impl SqlService {
                     }
                 }
             }
-            let affected = self.conn.changes();
+            let affected = self.sqlite.changes();
             return Ok(QueryResult {
                 column_names: Vec::new(),
                 rows: Vec::new(),
@@ -245,7 +391,6 @@ impl SqlService {
             });
         }
 
-        // SELECT-shaped query: step through rows, converting values.
         let mut rows_out: Vec<Vec<Value>> = Vec::new();
         loop {
             match stmt.step().map_err(map_sqlite_err)? {
@@ -266,6 +411,117 @@ impl SqlService {
             rows_affected: 0,
         })
     }
+
+    fn execute_duckdb(&self, sql: &str) -> Result<QueryResult, SqlError> {
+        let mut stmt = self.duckdb.prepare(sql).map_err(map_duckdb_err)?;
+        // DuckDB requires the statement to be executed before
+        // column_count / column_name return sensible values. query()
+        // is the executor for SELECT-shaped statements; DML uses
+        // execute() and reports affected rows separately.
+        //
+        // Distinguish by looking at the SQL prefix — good enough for
+        // slice 9a's controlled inputs (all queries flow from
+        // in-process callers, no user-typed DML today). A more
+        // principled approach parses the statement kind; falls out of
+        // the sqlparser adoption in slice 9b or later.
+        let is_query = looks_like_select_or_metadata(sql);
+        if !is_query {
+            let affected = self
+                .duckdb
+                .execute(sql, [])
+                .map_err(map_duckdb_err)?;
+            return Ok(QueryResult {
+                column_names: Vec::new(),
+                rows: Vec::new(),
+                rows_affected: affected as u64,
+            });
+        }
+
+        // query() executes and returns a Rows iterator. Column
+        // metadata comes from the iterator once we've established
+        // the query ran.
+        let mut rows_iter = stmt.query([]).map_err(map_duckdb_err)?;
+        let column_count = rows_iter.as_ref().map(|s| s.column_count()).unwrap_or(0);
+        let column_names: Vec<String> = rows_iter
+            .as_ref()
+            .map(|s| {
+                (0..s.column_count())
+                    .map(|i| s.column_name(i).cloned().unwrap_or_default())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut rows_out: Vec<Vec<Value>> = Vec::new();
+        while let Some(row) = rows_iter.next().map_err(map_duckdb_err)? {
+            let mut values = Vec::with_capacity(column_count);
+            for i in 0..column_count {
+                let dv: DuckValue = row.get(i).map_err(map_duckdb_err)?;
+                values.push(duckdb_to_value(dv));
+            }
+            rows_out.push(values);
+        }
+
+        Ok(QueryResult {
+            column_names,
+            rows: rows_out,
+            rows_affected: 0,
+        })
+    }
+}
+
+/// Cheap heuristic — returns true for statements that produce
+/// tabular results (SELECT + a handful of SQL utility surfaces).
+/// Slice 9a inputs are entirely controlled; slice 9b or later
+/// swaps this for a real parse-tree check.
+fn looks_like_select_or_metadata(sql: &str) -> bool {
+    let trimmed = sql.trim_start().to_lowercase();
+    trimmed.starts_with("select")
+        || trimmed.starts_with("with")
+        || trimmed.starts_with("show")
+        || trimmed.starts_with("describe")
+        || trimmed.starts_with("explain")
+        || trimmed.starts_with("pragma")
+}
+
+/// Extract quoted table references from a SQL string. The SqlService
+/// routes on these — every catalog table uses quoted dotted
+/// identifiers like `"wasmos.system.info"`, so quote-matching is a
+/// good-enough parser for slice 9a. Unquoted identifiers (SQLite /
+/// DuckDB built-ins like `sqlite_master`, `duckdb_tables`) don't
+/// match and fall through to the default engine.
+///
+/// Slice 9b or later swaps this for a real SQL parser (sqlparser-rs)
+/// when the routing needs to handle unquoted refs, CTEs, or
+/// sub-queries with independent FROM lists.
+fn extract_quoted_refs(sql: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && bytes[end] != b'"' {
+                end += 1;
+            }
+            if end < bytes.len() {
+                if let Ok(s) = std::str::from_utf8(&bytes[start..end]) {
+                    // Filter to identifiers that look like a
+                    // catalog table (contain a dot). Excludes
+                    // stringy quoted literals SQL might carry.
+                    if s.contains('.') {
+                        out.push(s.to_string());
+                    }
+                }
+                i = end + 1;
+            } else {
+                break;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------------
@@ -356,6 +612,121 @@ fn build_insert_sql(qualified: &str, column_count: usize) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("INSERT INTO \"{qualified}\" VALUES ({placeholders})")
+}
+
+// ---------------------------------------------------------------------
+// DuckDB engine helpers.
+// ---------------------------------------------------------------------
+
+/// DuckDB has a richer type surface than SQLite (real BOOLEAN,
+/// TIMESTAMP, JSON, DECIMAL). For slice 9a we stay conservative
+/// and match the projection ColumnType 1:1 with DuckDB's closest
+/// primitive; downstream slices can migrate specific columns to
+/// DuckDB-native types (real TIMESTAMP for timestamp_ns, real
+/// JSON with dot-access) as the analytical workload demands.
+fn column_type_duckdb(ct: ColumnType) -> &'static str {
+    match ct {
+        ColumnType::Bool => "BOOLEAN",
+        ColumnType::S32 => "INTEGER",
+        ColumnType::S64 => "BIGINT",
+        ColumnType::F64 => "DOUBLE",
+        ColumnType::String => "VARCHAR",
+        ColumnType::Bytes => "BLOB",
+        // Native TIMESTAMP would be nicer but changes the wire
+        // representation on read — stay with BIGINT-ns for now.
+        ColumnType::TimestampNs => "BIGINT",
+        // Slice 9a: JSON as VARCHAR. Native DuckDB JSON extension
+        // lands when we register it via DuckLink (slice 9c).
+        ColumnType::Json => "VARCHAR",
+    }
+}
+
+fn build_create_table_sql_duckdb(
+    qualified: &str,
+    columns: &[crate::projections::ColumnDefinition],
+) -> String {
+    let cols: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            let null_clause = if c.nullable { "" } else { " NOT NULL" };
+            format!(
+                "\"{}\" {}{}",
+                c.column_name,
+                column_type_duckdb(c.column_type),
+                null_clause
+            )
+        })
+        .collect();
+    format!("CREATE TABLE \"{qualified}\" ({})", cols.join(", "))
+}
+
+fn value_to_duckdb(v: Value) -> DuckValue {
+    match v {
+        Value::Null => DuckValue::Null,
+        Value::Bool(b) => DuckValue::Boolean(b),
+        Value::S32(i) => DuckValue::Int(i),
+        Value::S64(i) => DuckValue::BigInt(i),
+        Value::F64(f) => DuckValue::Double(f),
+        Value::String(s) => DuckValue::Text(s),
+        Value::Bytes(b) => DuckValue::Blob(b),
+        Value::TimestampNs(ns) => DuckValue::BigInt(ns as i64),
+        Value::Json(s) => DuckValue::Text(s),
+    }
+}
+
+/// DuckDB value → projection Value. DuckDB's value type is rich;
+/// we surface the primitives we know about and coerce unknown
+/// variants into Bytes so callers see something reasonable rather
+/// than losing data. When we adopt DuckDB-native TIMESTAMP / JSON
+/// column declarations, the mapping here grows correspondingly.
+fn duckdb_to_value(v: DuckValue) -> Value {
+    match v {
+        DuckValue::Null => Value::Null,
+        DuckValue::Boolean(b) => Value::Bool(b),
+        DuckValue::TinyInt(i) => Value::S32(i as i32),
+        DuckValue::SmallInt(i) => Value::S32(i as i32),
+        DuckValue::Int(i) => Value::S32(i),
+        DuckValue::BigInt(i) => Value::S64(i),
+        DuckValue::HugeInt(i) => Value::S64(i as i64),
+        DuckValue::UTinyInt(i) => Value::S32(i as i32),
+        DuckValue::USmallInt(i) => Value::S32(i as i32),
+        DuckValue::UInt(i) => Value::S64(i as i64),
+        DuckValue::UBigInt(i) => Value::S64(i as i64),
+        DuckValue::Float(f) => Value::F64(f as f64),
+        DuckValue::Double(f) => Value::F64(f),
+        DuckValue::Text(s) => Value::String(s),
+        DuckValue::Blob(b) => Value::Bytes(b),
+        // Everything else — Decimal, Timestamp, Date, Time,
+        // Interval, List, Struct, Map, Union, Array, Enum — round-
+        // trips through Debug into a string. Loses type fidelity;
+        // acceptable for slice 9a's empty projections. Real fidelity
+        // lands when DuckLink extensions register typed conversions.
+        other => Value::String(format!("{other:?}")),
+    }
+}
+
+fn map_duckdb_err(e: duckdb::Error) -> SqlError {
+    let m = format!("{e}");
+    if m.contains("does not exist")
+        || m.contains("no such table")
+        || m.contains("Catalog Error")
+        || m.contains("Referenced column")
+    {
+        return SqlError::NotFound(m);
+    }
+    if m.contains("syntax error")
+        || m.contains("Parser Error")
+        || m.contains("unrecognized")
+    {
+        return SqlError::Syntax(m);
+    }
+    if m.contains("Type Error")
+        || m.contains("Conversion Error")
+        || m.contains("Constraint Error")
+    {
+        return SqlError::InvalidArgument(m);
+    }
+    SqlError::Internal(format!("duckdb: {m}"))
 }
 
 fn map_projection_err(e: ProjectionError) -> SqlError {

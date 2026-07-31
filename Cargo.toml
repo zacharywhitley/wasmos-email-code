@@ -142,6 +142,16 @@ getrandom = "0.3"
 # extension-loader pipeline without a second SQL substrate. The
 # underlying libsqlite3-sys is bundled — no system libsqlite dep.
 sqlite-component-core = { path = "../sqlink/sqlite-wasm/core" }
+# Slice 9 of the SQL-system-interface arc — the SqlService gains a
+# second execution engine for the wasmos_history.* and telemetry.*
+# schemas per spec §24 (global-eventual analytical data). Chose the
+# `duckdb` crate directly rather than pulling in ducklink-runtime
+# because ducklink pins wasmtime 46.0.1 and wasmos-runtime is on
+# 47.0.2 — bringing both wasmtime versions into one binary would
+# be a real cost for no immediate win. When ducklink's wasmtime
+# pin catches up (slice 9c: the B2 follow-on), the extension model
+# registers over this same duckdb::Connection.
+duckdb = { version = "1.4", features = ["bundled"] }
 # wasip2:host/primitives.fs-set-times{,-at} — portable file-time
 # metadata setter. Handles the UTIME_OMIT-equivalent via
 # `FileTime::from_unix_time` and the two setter fns that take

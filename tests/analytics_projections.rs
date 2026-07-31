@@ -116,52 +116,88 @@ async fn init_makes_telemetry_metrics_queryable_via_sql() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_providers_tables_coexist_in_one_sqlite() {
-    // Slice 8 payoff: prove the multi-provider registration path
-    // works. UNION across wasmos.system.info (from
-    // SystemProjections) and wasmos_history.audit_events (from
-    // AnalyticsProjections) — if the two providers' tables weren't
-    // co-materialized, the query would fail with no-such-table on
-    // one of them.
+async fn cross_engine_query_fails_cleanly_in_slice_9a() {
+    // Slice 9a payoff: dual-engine routing means a query that
+    // references tables from both engines fails with a specific
+    // InvalidArgument rather than a no-such-table trap. Slice 9b
+    // will handle this via side-materialization.
     let system = wasmos_runtime::bootstrap::init().await.expect("init");
-    let out = system
+    let err = system
         .sql()
         .execute(
             "SELECT 'system' AS src, system_id AS id FROM \"wasmos.system.info\" \
              UNION ALL \
              SELECT 'history' AS src, event_id AS id FROM \"wasmos_history.audit_events\"",
         )
-        .expect("union across providers");
-    // SystemProjections has 1 row; AnalyticsProjections has 0. So
-    // exactly 1 row comes back.
-    assert_eq!(out.rows.len(), 1);
-    assert!(matches!(&out.rows[0][0], Value::String(s) if s == "system"));
+        .expect_err("cross-engine query must fail in slice 9a");
+    match err {
+        wasmos_runtime::sql::SqlError::InvalidArgument(msg) => {
+            assert!(
+                msg.contains("cross-engine"),
+                "error should mention cross-engine routing: {msg}"
+            );
+        }
+        other => panic!("expected InvalidArgument, got {other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn total_schema_count_across_both_providers() {
-    // Sanity: init()-materialized SqlService knows about every
-    // registered provider's schemas. sqlite_master reports one
-    // entry per table — count the wasmos.* / wasmos_history.* /
-    // telemetry.* namespaces.
+async fn sqlite_engine_owns_wasmos_star() {
+    // The 7 wasmos.* tables live in the SQLite engine; sqlite_master
+    // counts them. wasmos_history.* / telemetry.* aren't here — they
+    // live in DuckDB, invisible to sqlite_master.
     let system = wasmos_runtime::bootstrap::init().await.expect("init");
     let out = system
         .sql()
         .execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' \
-             AND (name LIKE 'wasmos.%' OR name LIKE 'wasmos_history.%' \
-                  OR name LIKE 'telemetry.%') \
              ORDER BY name",
         )
-        .expect("select master");
-    // Slice 8 total: 7 wasmos.* (system.info, runtime.providers/features,
-    // components.instances, configuration.attempts/sources,
-    // system.events.boot_events) + 2 wasmos_history.* (audit_events,
-    // instance_events) + 1 telemetry.* (metrics) = 10.
+        .expect("sqlite_master");
+    // 7 wasmos.* tables per slice 7.
     assert_eq!(
         out.rows.len(),
-        10,
-        "expected 10 catalog tables, got {}",
+        7,
+        "expected 7 wasmos.* tables in the SQLite engine, got {}",
         out.rows.len()
     );
+    // None of them should be wasmos_history / telemetry — those
+    // belong to DuckDB.
+    for row in &out.rows {
+        if let Value::String(name) = &row[0] {
+            assert!(!name.starts_with("wasmos_history"), "SQLite owns wasmos.* only, saw {name}");
+            assert!(!name.starts_with("telemetry"), "SQLite owns wasmos.* only, saw {name}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duckdb_engine_owns_wasmos_history_and_telemetry() {
+    // Symmetric check: each of the 3 analytical tables IS in the
+    // DuckDB engine — a UNION ALL of COUNT(*) queries touches
+    // every table and confirms it exists (no "table not found"
+    // error path) while yielding 3 rows of zero (empty
+    // placeholder rows in slice 9a).
+    //
+    // Only-DuckDB refs → router picks DuckDB → succeeds. If any
+    // of these tables had accidentally been assigned to SQLite by
+    // a misconfiguration, this query would trap on one of them.
+    let system = wasmos_runtime::bootstrap::init().await.expect("init");
+    let out = system
+        .sql()
+        .execute(
+            "SELECT COUNT(*) AS c FROM \"wasmos_history.audit_events\" \
+             UNION ALL \
+             SELECT COUNT(*) AS c FROM \"wasmos_history.instance_events\" \
+             UNION ALL \
+             SELECT COUNT(*) AS c FROM \"telemetry.metrics\"",
+        )
+        .expect("count analytical tables");
+    assert_eq!(out.rows.len(), 3, "expected one COUNT row per analytical table");
+    for row in &out.rows {
+        assert!(
+            matches!(&row[0], Value::S64(0)),
+            "all analytical tables are empty placeholders in slice 9a"
+        );
+    }
 }
