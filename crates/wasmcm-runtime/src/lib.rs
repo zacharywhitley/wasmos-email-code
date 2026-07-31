@@ -2442,7 +2442,28 @@ impl<E: HostEngine> Runtime<E> {
                             if let ExternBinding::CoreFunc(fh) = &binding {
                                 if let wasmcm_host_api::ExternalType::Func(expected) = ext_ty {
                                     let actual = self.engine.func_type_of(*fh);
-                                    if &actual != expected {
+                                    // Same sentinel-skip as the sibling
+                                    // validation site around line 2970:
+                                    // engines whose introspection cannot
+                                    // see a core-func's signature return
+                                    // `FuncType { params: [], results: [] }`
+                                    // from [`HostEngine::func_type_of`]
+                                    // (documented on the trait method).
+                                    // The runtime-guest engine on JS
+                                    // hosts hits this whenever
+                                    // `WebAssembly.Function.type()` is
+                                    // unavailable (production Node,
+                                    // Safari, Firefox); we cannot tell
+                                    // that sentinel from a genuine
+                                    // `() -> ()` handle, so the pre-
+                                    // check has nothing reliable to
+                                    // test — skip. The downstream
+                                    // engine's linker still raises
+                                    // `unlinkable` on a real mismatch
+                                    // (with a less specific message).
+                                    let actual_is_unknown =
+                                        actual.params.is_empty() && actual.results.is_empty();
+                                    if !actual_is_unknown && &actual != expected {
                                         let bag_dump = match src {
                                             RuntimeCoreInstance::Inline(inline) => {
                                                 let mut rows: alloc::vec::Vec<alloc::string::String> =
@@ -4376,7 +4397,49 @@ impl<E: HostEngine> Runtime<E> {
                                 &expected_func_ty,
                             ) {
                                 let actual_sig = self.engine.func_type_of(handle);
-                                if actual_sig != expected_sig.core_ty {
+                                // Sentinel handling: engines whose
+                                // introspection can't see a core-func's
+                                // signature (JS `WebAssembly.Function`
+                                // without the `.type()` accessor —
+                                // production Node / Safari / Firefox)
+                                // return `FuncType { params: [],
+                                // results: [] }` from
+                                // [`HostEngine::func_type_of`]. Under
+                                // that sentinel we cannot tell whether
+                                // the shim's raw LIFT-shaped handle
+                                // matches the canon-lower's LOWER shape
+                                // by direct comparison — but we can
+                                // decide structurally from the CM
+                                // spill rules alone, without asking the
+                                // engine: LIFT and LOWER core wires
+                                // structurally diverge iff the func
+                                // spills results through the retptr
+                                // rule (LIFT returns `[i32]` retptr,
+                                // LOWER accepts `[i32]` trailing param
+                                // — different arity), OR any param is
+                                // memory-mode (wire agrees but pointer-
+                                // target memory differs — silent
+                                // read/write against the wrong side
+                                // without an adapter). Every other CM
+                                // shape shares a byte-identical LIFT
+                                // and LOWER wire and the raw handle
+                                // is a safe pass-through.  On engines
+                                // that DO introspect, honour the direct
+                                // comparison as before.
+                                let actual_is_unknown = actual_sig.params.is_empty()
+                                    && actual_sig.results.is_empty();
+                                let any_memmode_param = expected_sig
+                                    .param_shapes
+                                    .iter()
+                                    .any(|s| matches!(s, ValShape::MemoryMode { .. }));
+                                let structural_mismatch =
+                                    expected_sig.results_spilled || any_memmode_param;
+                                let sig_mismatch = if actual_is_unknown {
+                                    structural_mismatch
+                                } else {
+                                    actual_sig != expected_sig.core_ty
+                                };
+                                if sig_mismatch {
                                     // Wall 7: try to synthesize a
                                     // lift-to-lower adapter for this
                                     // shape. If the adapter walker can
