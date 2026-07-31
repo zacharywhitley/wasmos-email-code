@@ -145,8 +145,7 @@ pub enum RuntimeError {
     /// The export declared a memory-mode return type but its canon
     /// lift does not supply a `post-return` opt (M5 conformance).
     ///
-    /// Surfaces only through the opt-in
-    /// [`RuntimeInstance::verify_post_return_conformance`] pass —
+    /// Surfaces only through the opt-in post-return conformance pass —
     /// standard `instantiate` remains lenient to preserve parity with
     /// wasmtime, which likewise does not enforce this at bind time.
     #[error(
@@ -246,11 +245,11 @@ pub enum RuntimeError {
     /// [`wasmcm_host_api::EngineCapabilities::caller_mediated_call`] as
     /// `true`, but the underlying engine reports it as `false`.
     ///
-    /// Landed for ADR-015 INV-3 (Gap E). Currently raised at
-    /// bind-time by [`RuntimeInstance::mint_host_callback_handle_async`]
-    /// so an async-callback trampoline whose sync re-entry the backend
-    /// cannot absorb refuses to bind, rather than surviving synthesis
-    /// and trapping later when `opts.callback` actually fires.
+    /// Landed for ADR-015 INV-3 (Gap E). Currently raised at bind-time
+    /// by the host-callback trampoline mint on [`Runtime`] so an
+    /// async-callback trampoline whose sync re-entry the backend cannot
+    /// absorb refuses to bind, rather than surviving synthesis and
+    /// trapping later when `opts.callback` actually fires.
     #[error(
         "operation '{operation}' requires a caller-mediated `HostEngine::call` \
          surface but the underlying engine reports `caller_mediated_call = false`"
@@ -2166,10 +2165,10 @@ impl<E: HostEngine> Runtime<E> {
     /// instantiate time the runtime checks that every import in
     /// `component.imports` has a corresponding entry in the map and
     /// (for func-typed imports) that the referenced instance exports
-    /// something under the same name. The mutable borrow on
-    /// [`ImportedInstance::instance`] is only live for the duration of
-    /// this call — the returned [`RuntimeInstance`] does not retain
-    /// it.
+    /// something under the same name. The mutable borrow on the
+    /// [`ImportedInstance::Instance`] variant's `instance` field is
+    /// only live for the duration of this call — the returned
+    /// [`RuntimeInstance`] does not retain it.
     ///
     /// # Deferred at M7
     ///
@@ -6391,6 +6390,35 @@ impl<E: HostEngine> Runtime<E> {
     /// a `canon resource.new` in a core-func slot surfaced as an
     /// `Unsupported` synthesis error even at instantiate time, blocking
     /// the P3 adapter-component parse-and-instantiate probe.
+    ///
+    /// # Wire convention
+    ///
+    /// wit-bindgen 0.36-emitted guest code stores the returned wire
+    /// verbatim and dereferences it directly as a `*mut T` (the `rep`
+    /// value it just passed in — typically a `Box::into_raw` pointer)
+    /// — the generated bodies never call `[resource-rep]` and never
+    /// import it. Confirmed empirically by tracing the wasi-p2-fs
+    /// shim's `descriptor.get-type` / `.get-flags` bodies (they
+    /// `i32.load` at `wire + 0` for the `Kind` discriminant, `+12`
+    /// for the flags byte — layout of the Rust `DescriptorImpl`).
+    ///
+    /// So this trampoline must return the *rep itself* as the wire
+    /// under `[resource-new]` — otherwise the shim treats a
+    /// packed-slot-generation handle as if it were a pointer and
+    /// reads garbage from low memory (address 0..0x100000 is all
+    /// zeros pre-data-segment, so a small handle like `1` silently
+    /// resolves to `Kind::Preopen { index: 0 }` on every method
+    /// call, which explains why `open-at` returns a wire that later
+    /// resolves to the preopen — the M6 no-registry counter fixture
+    /// happens to pass because its own reps are the same small ints
+    /// as the packed handles).
+    ///
+    /// The registry entry is still minted so `resource_live_count`
+    /// and the M6/M7 defined-resource paths continue to book-keep.
+    /// The handle numeric value is intentionally discarded here —
+    /// the wire is the rep, and `adopt_wire_handle` / `wire_of_by_id`
+    /// on the LIFT/LOWER side of the wac boundary already pass raw
+    /// values through for imported-resource conduits.
     fn synthesize_resource_new_trampoline(
         &mut self,
         component: &Component,
@@ -6407,13 +6435,13 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let rep_u64 = read_rep_arg(args, rep_ty).map_err(wasmcm_host_api::Error::Invalid)?;
                 let mut reg = registry.lock();
-                let handle = reg.new_own(target, rep_u64).map_err(|e| {
+                let _handle = reg.new_own(target, rep_u64).map_err(|e| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
                         "canon resource.new trampoline: {e}"
                     )))
                 })?;
-                #[allow(clippy::cast_possible_wrap)]
-                Ok(alloc::vec![Value::I32(handle.as_u32() as i32)])
+                #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
+                Ok(alloc::vec![Value::I32(rep_u64 as u32 as i32)])
             },
         );
         self.engine

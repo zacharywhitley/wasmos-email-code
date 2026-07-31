@@ -4552,13 +4552,26 @@ pub(crate) fn store_value_at_dyn(
             let elem_align = align_of_vt_local(component, local_types, elem_ty)?;
             #[allow(clippy::cast_possible_truncation)]
             let count = items.len() as u32;
-            let ptr = if count == 0 {
-                0
-            } else {
-                let total = elem_size
-                    .checked_mul(count)
-                    .ok_or_else(|| unsupported_overflow("list payload size"))?;
-                let ptr = call_realloc_dyn(engine, realloc, elem_align, total)?;
+            // Wall 18: always call `cabi_realloc` even for empty
+            // lists, so the wasi-preview1 adapter's
+            // `with_one_import_alloc(ptr, len, callback)` override
+            // (see the vendored `wasi-preview1-component-adapter`
+            // `cabi_import_realloc` → `ImportAlloc::OneAlloc`) sees
+            // its one expected allocation happen and returns the
+            // caller-fixed `ptr`. Without this, an empty read (EOF
+            // from `input-stream.blocking-read`) writes a `(0, 0)`
+            // list header, wit-bindgen materialises a Vec<u8> whose
+            // `data.as_ptr()` is `null`, and the adapter's
+            // `assert_eq!(data.as_ptr(), ptr)` at ~line 1257 of
+            // `wasi-preview1-component-adapter/src/lib.rs` traps
+            // with `unreachable` — surfacing as the "assertion
+            // failed at adapter line 1257" text the adapter writes
+            // to stderr right before its wasm32 `unreachable()`.
+            let total = elem_size
+                .checked_mul(count)
+                .ok_or_else(|| unsupported_overflow("list payload size"))?;
+            let ptr = call_realloc_dyn(engine, realloc, elem_align, total)?;
+            if count > 0 {
                 for (i, item) in items.iter().enumerate() {
                     #[allow(clippy::cast_possible_truncation)]
                     let step = (i as u32)
@@ -4572,8 +4585,7 @@ pub(crate) fn store_value_at_dyn(
                         realloc, encoding, resources,
                     )?;
                 }
-                ptr
-            };
+            }
             let mut header = [0u8; 8];
             header[..4].copy_from_slice(&ptr.to_le_bytes());
             header[4..].copy_from_slice(&count.to_le_bytes());

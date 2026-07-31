@@ -15,10 +15,29 @@
 use core::cell::UnsafeCell;
 use core::ptr;
 
-/// Size of the dispatch-scratch stack in bytes. Frames are small
-/// (worst case: a fully-loaded params list of v128s), so 64 KiB is
-/// generous.
-const DISPATCH_STACK_BYTES: usize = 64 * 1024;
+/// Size of the dispatch-scratch stack in bytes.
+///
+/// Wall 18 revisit: the pre-adopt sizing of 64 KiB comfortably held
+/// every frame the M11 sandwich exercised, but the adopt-mode
+/// pipeline routes `session.load(model-bytes: list<u8>)` (Inflect ⇢
+/// host:onnx-runtime, `session.load` is func_idx=0 in the JS
+/// provider — see `web/src/adopt/hosts.js::makeOnnxRuntimeRouter`)
+/// through a `list<u8>` whose per-element codec encoding
+/// (`web/src/adopt/codec.js::encodeValue` writes a 4-byte tag +
+/// 1-byte payload for every `u8`) inflates 5× before it lands in
+/// scratch. Inflect's nano encoder + decoder run to ~4 MiB combined,
+/// so we need at least 20 MiB of headroom to survive
+/// `session.load(encoder.onnx)`. 32 MiB gives a comfortable margin
+/// for `session.load(decoder.onnx)` and stream chunks in flight.
+///
+/// Follow-up (see the `FILE_READ_CHUNK` doc in
+/// `wasi-p2-io-cm/src/lib.rs`): a compact bulk-bytes tag on the
+/// codec would push per-element overhead back to ~1×, and let this
+/// cap return to 64 KiB. Sizing at 32 MiB in the meantime — that's
+/// wasm linear memory (grown on demand from initial=17), not
+/// binary size, and 32 MiB fits every one-shot ONNX blob the adopt
+/// pipeline currently loads.
+const DISPATCH_STACK_BYTES: usize = 32 * 1024 * 1024;
 
 #[repr(C, align(16))]
 struct HeapRegion<const N: usize> {
