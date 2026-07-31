@@ -37,16 +37,12 @@ function log(msg) {
 
 async function main() {
     log(`opening session to ${WS_URL}`);
-    const sess = await Session.open(
-        {
-            mode: 'client',
-            connect: { endpoints: [`ext/${WS_URL}`] },
-        },
-        {
-            // M15: see the sub-side example for the pump rationale.
-            pump: true,
-        },
-    );
+    // M16-c: pump is now auto-enabled by default for client/peer
+    // modes — no opt-in needed. See docs/milestone-16c-wake-polish.md.
+    const sess = await Session.open({
+        mode: 'client',
+        connect: { endpoints: [`ext/${WS_URL}`] },
+    });
     log('session opened');
 
     // Give the subscriber some head-room to declare its subscription

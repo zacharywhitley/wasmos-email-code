@@ -41,23 +41,16 @@ function log(msg) {
 
 async function main() {
     log(`opening session to ${WS_URL}`);
-    const sess = await Session.open(
-        {
-            mode: 'client',
-            connect: { endpoints: [`ext/${WS_URL}`] },
-        },
-        {
-            // M15: pump drives the wasm session's spawned read_loop /
-            // write_loop tasks between WIT calls. Without it the JS
-            // side never re-enters block_on, so the tasks are alive
-            // but never polled — KeepAlives never fire, samples
-            // never dispatch. Wake injection at
-            // host-impl/websocket.js provides the extra scheduling
-            // opportunities INSIDE each block_on cycle so the JSPI-
-            // suspending recv can be unstuck.
-            pump: true,
-        },
-    );
+    // M16-c: pump is now auto-enabled by default for client/peer
+    // modes — no explicit `pump: true` required. Together with the
+    // M15 wake injection (host-impl/websocket.js) and the M16-c
+    // adaptive tuning / shared dispatcher, a plain client-mode
+    // Session.open works end-to-end without ceremony.
+    // See docs/milestone-16c-wake-polish.md.
+    const sess = await Session.open({
+        mode: 'client',
+        connect: { endpoints: [`ext/${WS_URL}`] },
+    });
     log('session opened');
 
     const sub = await sess.subscribe(SEL);

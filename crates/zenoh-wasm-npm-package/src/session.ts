@@ -91,23 +91,49 @@ export interface OpenOptions {
      */
     strictConcurrency?: boolean;
     /**
-     * Milestone 14 — persistent Application-scheduler pump. When
-     * `true`, the wrapper starts a `setInterval` that calls
-     * `session.pump(200ms)` every 500ms to drive upstream Zenoh's
-     * TX/RX loops and keep-alive timers between consumer calls.
+     * Milestone 14 — persistent Application-scheduler pump. Starts
+     * a `setInterval` that calls `session.pump(...)` on the raw
+     * session to drive upstream Zenoh's TX/RX loops and keep-alive
+     * timers between consumer calls.
      *
-     * **Default: false**. M14 shipped the pump architecture but
-     * empirically it does NOT fix distributed pub/sub — pump #0
-     * stalls ~10s on JSPI-suspended `socket.recv` in read_loop,
-     * during which the router closes both transports at 10s lease
-     * expiry (H8 confirmed). See docs/milestone-14-net-zruntime-
-     * pump.md for the empirical trace and next-milestone plan.
+     * **Default (M16-c): auto-enabled for `client` and `peer` modes**
+     * — the only cases where a wasm consumer talks to a router or
+     * a peer over a real network. `router` mode defaults OFF (router
+     * mode is unusual for wasm consumers and the pump is only
+     * strictly required for JSPI-suspending host-side transports).
      *
-     * Enable for experimentation only. The `pump` WIT export and
-     * session-component implementation are in-tree and will be
-     * driven correctly by M15 once H8 is resolved.
+     * Explicit `pump: false` opts out of the automatic default (e.g.
+     * for benchmarks measuring un-pumped baseline). Explicit
+     * `pump: true` forces on even when the mode heuristic would have
+     * disabled it.
+     *
+     * M15 shipped the wake-injection glue that lets the pump actually
+     * unstick JSPI-suspending recv (see
+     * docs/milestone-15-net-zruntime-distributed-pubsub.md); M16-c
+     * defaulted it on so a bare `Session.open({ mode: 'client',
+     * connect: {...} })` Just Works end-to-end without a mystery
+     * opt-in that most consumers forgot. See
+     * docs/milestone-16c-wake-polish.md.
      */
     pump?: boolean;
+    /**
+     * Milestone 16-c — pin the wake-injection interval to a fixed
+     * value (in milliseconds) instead of using adaptive tuning.
+     *
+     * Default: undefined → the host-impl uses adaptive tuning
+     * starting at 800ms, bounded [200, 2000]. Extends on quiescent
+     * traffic, shrinks on real messages.
+     *
+     * Set a fixed value only if you have a hard latency budget or
+     * are benchmarking a specific cadence. `wakeInterval: 200` cuts
+     * worst-case first-sample latency roughly in half at the cost
+     * of steady CPU wake-tick load; `wakeInterval: 2000` minimizes
+     * that load at the cost of latency.
+     *
+     * Applies process-wide (the host-impl is a module-level singleton).
+     * See docs/milestone-16c-wake-polish.md §"Adaptive wake tuning".
+     */
+    wakeInterval?: number;
 }
 
 /**
@@ -335,11 +361,33 @@ export class Session implements SessionGate {
         // and gives future consumers a session object they can use
         // for INTRA-session workloads (which work) even while
         // cross-session TX is blocked.
-        // M14: pump is opt-in. See OpenOptions.pump — empirically the
-        // pump doesn't currently fix distributed pub/sub (H8 blocker),
-        // so auto-starting it would regress cross-session from M12/M13's
-        // 1/25 baseline to 0/25. Consumers can opt in for M15+ iteration.
-        if (options.pump === true) {
+        // M16-c: pump auto-enable.
+        //
+        // Post-M15, the wake+yield+pump combo is what makes distributed
+        // pub/sub work on wasm. Forcing consumers to opt into `pump:
+        // true` was a leftover safety valve from M14's exploratory
+        // shape and became a footgun the moment M15 shipped. The
+        // default is now:
+        //
+        //   * mode='client' → pump ON (the common case; talks to
+        //     a router that KeepAlives every 2.5s).
+        //   * mode='peer'  → pump ON (WebRTC-router / peer-mode
+        //     scenarios per M9 patch 0021 findings; same
+        //     JSPI-suspending recv shape).
+        //   * mode='router' → pump OFF (router-in-wasm is unusual;
+        //     if someone builds a router on wasm they'll be doing
+        //     their own scheduling. Explicit `pump: true` opts in).
+        //   * mode unset → treat as client-ish; upstream default is
+        //     'peer' but for the wasm consumer surface, the observed
+        //     failure mode of leaving pump off is worse than the
+        //     observed cost of leaving it on (~0.1% CPU idle per the
+        //     M15 measurement). Default ON.
+        //
+        // Explicit `pump: false` still disables. Explicit `pump: true`
+        // still enables even in router mode. See
+        // docs/milestone-16c-wake-polish.md §"Auto-enable pump".
+        const wantPump = decidePumpDefault(config, options);
+        if (wantPump) {
             session.startPump();
         }
         return session;
@@ -954,6 +1002,64 @@ interface SubscriptionInternal {
 // ---- helpers ----
 
 /**
+ * @internal — resolve the effective pump-default for a given
+ * `Session.open` invocation. See the M16-c comment inside
+ * `Session.open` for the rationale table.
+ *
+ *   * explicit `pump === false` → OFF (opt-out wins).
+ *   * explicit `pump === true`  → ON  (opt-in wins).
+ *   * router mode + unset       → OFF (unusual for wasm consumers).
+ *   * client / peer / unset     → ON  (the common case).
+ */
+function decidePumpDefault(
+    config: SessionConfig | RawConfig,
+    options: OpenOptions,
+): boolean {
+    if (options.pump === true) return true;
+    if (options.pump === false) return false;
+    // Auto-detect from mode.
+    let mode: string | undefined;
+    if (isRawConfig(config)) {
+        try {
+            const parsed = JSON.parse(config.configJson5) as { mode?: string };
+            mode = parsed.mode;
+        } catch {
+            mode = undefined;
+        }
+    } else {
+        mode = config.mode;
+    }
+    return mode !== 'router';
+}
+
+/**
+ * @internal — apply a consumer-supplied `wakeInterval` to the
+ * host-impl before we open any sockets. The host-impl is a
+ * module-level singleton (one per process), so this pins the
+ * interval for every subsequently-constructed Socket regardless of
+ * which Session created it. Idempotent when called with the same
+ * value; ignored when `wakeInterval` is undefined.
+ */
+async function applyWakeInterval(options: OpenOptions): Promise<void> {
+    if (options.wakeInterval === undefined) return;
+    if (
+        !Number.isFinite(options.wakeInterval)
+        || options.wakeInterval <= 0
+    ) {
+        throw new ZenohSessionError(
+            'other',
+            `bad wakeInterval ${options.wakeInterval} (must be a positive number)`,
+            null,
+        );
+    }
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mod = (await import('../runtime/host-impl/websocket.js' as any)) as {
+        setFixedWakeIntervalMs(ms: number): void;
+    };
+    mod.setFixedWakeIntervalMs(options.wakeInterval);
+}
+
+/**
  * @internal — the raw session-open flow, factored out so both
  * `Session.open` and the reconnect state machine can share it.
  *
@@ -971,6 +1077,11 @@ async function openRawSession(
     const configJson5 = isRawConfig(config) ? config.configJson5 : serializeConfig(config);
     const binding = await resolveBinding(options.wsBinding ?? 'auto');
     await binding.prepare();
+
+    // Apply consumer-supplied wake-interval override before any
+    // Socket construction — the host-impl reads the module-level
+    // WAKE_FIXED_MS at Socket ctor time.
+    await applyWakeInterval(options);
 
     const endpoints = getExtEndpoints(config);
     const preconnectTimeoutMs = options.preconnectTimeoutMs ?? DEFAULT_PRECONNECT_TIMEOUT_MS;
