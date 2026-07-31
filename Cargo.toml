@@ -153,6 +153,10 @@ tokio-stream = "0.1"
 # to exercise the wasmos:host/websocket Layer-1 primitive end-to-end
 # against a real ws:// endpoint on 127.0.0.1.
 tokio-tungstenite = "0.29"
+# Scratch directories for the wasip2:host/primitives fs tests
+# (`tests/wasip2_host_fs.rs`) — one preopen per test, auto-cleaned on
+# drop.
+tempfile = "3"
 
 [profile.release]
 opt-level = 3

@@ -541,6 +541,11 @@ pub struct HostState {
     /// story as `continuity` — populate via [`HostState::with_host_kv`]
     /// (or its default via [`HostState::with_default_host_kv`]).
     pub host_kv: Option<host_kv::HostKvCtx>,
+    /// Preopens + fd table backing the fs-* leaves of
+    /// `wasip2:host/primitives`. Populate preopens via
+    /// [`HostState::with_preopens`]; the fd table starts empty and
+    /// grows on `fs-open` calls. See [`wasip2_host::Wasip2FsCtx`].
+    pub wasip2_fs: wasip2_host::Wasip2FsCtx,
 }
 
 /// State backing the `host:bootstrap` interface. Zero-value default:
@@ -670,7 +675,22 @@ impl HostState {
             wasmcm_table: ResourceTable::new(),
             continuity: None,
             host_kv: None,
+            wasip2_fs: wasip2_host::Wasip2FsCtx::default(),
         }
+    }
+
+    /// Attach a preopen list to the wasip2:host fs surface. Each
+    /// entry is a (guest-visible name, host path) pair; the guest
+    /// sees the name via `fs-preopen-name(index)` and the host side
+    /// resolves `fs-open(dir, path)` under the corresponding path
+    /// when `dir` is that index.
+    ///
+    /// Existing fs fd-table entries are left in place; only the
+    /// preopen list is replaced.
+    #[must_use]
+    pub fn with_preopens(mut self, preopens: Vec<(String, std::path::PathBuf)>) -> Self {
+        self.wasip2_fs.preopens = preopens;
+        self
     }
 
     /// Attach a continuity context. Required before

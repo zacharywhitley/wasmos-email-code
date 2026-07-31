@@ -1,0 +1,243 @@
+//! Direct-Host-trait tests for the fs-* leaves of
+//! `wasip2:host/primitives`.
+//!
+//! Bypasses the WIT boundary (no wasi-p3-filesystem-cm needed) — calls
+//! `Host::fs_open` / `fs_write` / `fs_read` etc. directly on
+//! `HostState`. Same mission and shape as `e2e_wasmos_host.rs`
+//! (Layer-1 primitive direct-trait tests): fast, offline, no fixture
+//! wasm required.
+//!
+//! What's covered:
+//! - Preopen list is reported honestly via
+//!   `fs-preopen-count` / `fs-preopen-name`.
+//! - `fs-open` under a preopen resolves relative paths correctly and
+//!   allocates fds from the disjoint [`FD_TABLE_BASE`] range.
+//! - Round-trip: write → sync → close → open-for-read → read matches.
+//! - Positional I/O: pwrite followed by pread returns the written
+//!   bytes and does not clobber the file's current position.
+//! - `fs-stat` on both a preopen id (dir) and an opened file fd.
+//! - `fs-mkdir-at` / `fs-unlink-at` / `fs-rmdir-at` / `fs-rename-at`.
+//! - Sandbox enforcement: `..` and absolute paths are rejected before
+//!   the filesystem is touched (invalid-argument, NotFound would
+//!   leak whether the escape target exists).
+
+use std::path::PathBuf;
+
+use wasmos_runtime::wasip2_host::wasip2::host::primitives::{FsKind, Host, HostError};
+use wasmos_runtime::HostState;
+
+fn fresh_tmp() -> tempfile::TempDir {
+    tempfile::tempdir().expect("mktemp")
+}
+
+fn host_with_one_preopen(name: &str, path: PathBuf) -> HostState {
+    HostState::new().with_preopens(vec![(name.into(), path)])
+}
+
+#[test]
+fn preopen_count_and_name_reflect_the_configured_list() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+    assert_eq!(host.fs_preopen_count(), 1);
+    assert_eq!(host.fs_preopen_name(0), "/");
+    // Out-of-range: honest empty string rather than trap.
+    assert_eq!(host.fs_preopen_name(1), "");
+}
+
+#[test]
+fn write_close_reopen_read_round_trip() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    // Open for write+create+truncate (bits 1|2|3 = 0b1110 = 14).
+    let fd = host
+        .fs_open(0, "hello.txt".into(), 0b1110)
+        .expect("open hello.txt for write");
+    // Freshly-allocated fds sit above the preopen id range.
+    assert!(
+        fd >= 1024,
+        "expected allocated fd >= FD_TABLE_BASE(1024), got {fd}"
+    );
+
+    let n = host
+        .fs_write(fd, b"hello wasmos".to_vec())
+        .expect("write");
+    assert_eq!(n, 12);
+    host.fs_sync(fd).expect("sync");
+    host.fs_close(fd).expect("close");
+
+    // Reopen read-only (bit 0 = 0b0001).
+    let fd2 = host
+        .fs_open(0, "hello.txt".into(), 0b0001)
+        .expect("open hello.txt for read");
+    let buf = host.fs_read(fd2, 1024).expect("read");
+    assert_eq!(&buf, b"hello wasmos");
+    // Second read at EOF returns empty.
+    let eof = host.fs_read(fd2, 1024).expect("read at eof");
+    assert!(eof.is_empty(), "expected EOF, got {eof:?}");
+    host.fs_close(fd2).expect("close");
+}
+
+#[test]
+fn pread_and_pwrite_preserve_current_position() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    // Open read+write+create+truncate.
+    let fd = host
+        .fs_open(0, "positional.bin".into(), 0b1111)
+        .expect("open positional.bin");
+
+    // Sequential write establishes a current position.
+    let n = host
+        .fs_write(fd, b"AAAA".to_vec())
+        .expect("initial write");
+    assert_eq!(n, 4);
+
+    // pwrite at offset 8 (past current position 4). Should NOT move
+    // the current position.
+    let n = host
+        .fs_pwrite(fd, 8, b"BBBB".to_vec())
+        .expect("pwrite");
+    assert_eq!(n, 4);
+
+    // Fill the gap by writing at the current position (which is
+    // still 4 — pwrite must not have moved it).
+    let n = host
+        .fs_write(fd, b"----".to_vec())
+        .expect("gap write");
+    assert_eq!(n, 4);
+
+    // Now the file should read AAAA----BBBB.
+    let buf = host.fs_pread(fd, 0, 16).expect("pread whole");
+    assert_eq!(&buf, b"AAAA----BBBB");
+
+    // pread at offset 8 grabs the BBBB tail.
+    let buf = host.fs_pread(fd, 8, 4).expect("pread tail");
+    assert_eq!(&buf, b"BBBB");
+
+    host.fs_close(fd).expect("close");
+}
+
+#[test]
+fn stat_on_preopen_id_returns_directory_kind() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let s = host.fs_stat(0).expect("stat preopen");
+    assert!(matches!(s.kind, FsKind::Directory));
+}
+
+#[test]
+fn stat_on_opened_file_returns_regular_file_kind_and_size() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let fd = host
+        .fs_open(0, "sized.bin".into(), 0b1110)
+        .expect("open sized.bin");
+    host.fs_write(fd, vec![0u8; 42]).expect("write 42 bytes");
+    let s = host.fs_stat(fd).expect("stat fd");
+    assert!(matches!(s.kind, FsKind::RegularFile));
+    assert_eq!(s.size_bytes, 42);
+    host.fs_close(fd).expect("close");
+}
+
+#[test]
+fn mkdir_unlink_rmdir_rename_at_round_trip() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    host.fs_mkdir_at(0, "subdir".into()).expect("mkdir subdir");
+    assert!(tmp.path().join("subdir").is_dir());
+
+    // Create a file inside the new dir via a two-level path.
+    let fd = host
+        .fs_open(0, "subdir/x.txt".into(), 0b1110)
+        .expect("open subdir/x.txt");
+    host.fs_write(fd, b"x".to_vec()).expect("write");
+    host.fs_close(fd).expect("close");
+
+    // Rename x.txt → y.txt within the same preopen.
+    host.fs_rename_at(0, "subdir/x.txt".into(), 0, "subdir/y.txt".into())
+        .expect("rename");
+    assert!(tmp.path().join("subdir/y.txt").exists());
+    assert!(!tmp.path().join("subdir/x.txt").exists());
+
+    // Unlink y.txt then rmdir subdir.
+    host.fs_unlink_at(0, "subdir/y.txt".into()).expect("unlink");
+    host.fs_rmdir_at(0, "subdir".into()).expect("rmdir");
+    assert!(!tmp.path().join("subdir").exists());
+}
+
+#[test]
+fn parent_dir_escape_is_rejected_at_the_boundary() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let err = host
+        .fs_open(0, "../etc/passwd".into(), 0b0001)
+        .expect_err("`..` must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument for `..`, got {err:?}"
+    );
+}
+
+#[test]
+fn absolute_path_is_rejected_at_the_boundary() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let err = host
+        .fs_open(0, "/etc/passwd".into(), 0b0001)
+        .expect_err("absolute path must be rejected");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument for absolute path, got {err:?}"
+    );
+}
+
+#[test]
+fn stat_at_returns_regular_file_kind_for_a_written_file() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let fd = host
+        .fs_open(0, "s.bin".into(), 0b1110)
+        .expect("open s.bin");
+    host.fs_write(fd, vec![0u8; 7]).expect("write 7");
+    host.fs_close(fd).expect("close");
+
+    let s = host
+        .fs_stat_at(0, "s.bin".into(), true)
+        .expect("stat-at s.bin");
+    assert!(matches!(s.kind, FsKind::RegularFile));
+    assert_eq!(s.size_bytes, 7);
+}
+
+#[test]
+fn read_of_missing_file_reports_not_found() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let err = host
+        .fs_open(0, "does-not-exist".into(), 0b0001)
+        .expect_err("open missing file must fail");
+    assert!(
+        matches!(err, HostError::NotFound),
+        "expected not-found for missing file, got {err:?}"
+    );
+}
+
+#[test]
+fn close_of_preopen_id_is_a_noop() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+    // Repeated close on the preopen id must succeed — preopens
+    // outlive the guest's close calls.
+    host.fs_close(0).expect("close preopen");
+    host.fs_close(0).expect("close preopen again");
+    // And the preopen list is still there.
+    assert_eq!(host.fs_preopen_count(), 1);
+}

@@ -22,9 +22,19 @@
 //!   `tokio::time::sleep` via `spawn_blocking` (matches the pattern
 //!   `wasmos::host::timers` already uses).
 //!
+//! Real, with caveats:
+//! - Most `fs-*` primitives — open / read / write / close / stat /
+//!   sync / truncate / mkdir-at / unlink-at / rmdir-at / rename-at /
+//!   pread / pwrite / stat-at. Preopens come from
+//!   [`HostState::with_preopens`]; opened fds live on
+//!   [`Wasip2FsCtx::fds`]. Paths are syntactically sandboxed under
+//!   the preopen root — `..`, absolute paths, and Windows path
+//!   prefixes are rejected before touching the filesystem.
+//!
 //! Stubbed as `HostError::internal("not yet wired in native adapter")`:
-//! - All `fs-*` primitives. Real impls need a preopen-cap policy and
-//!   an fd table, tracked as its own follow-up.
+//! - `fs-symlink-at`, `fs-link-at`, `fs-readlink-at`, `fs-set-times`,
+//!   `fs-set-times-at` — need bespoke per-platform code (Unix
+//!   `symlinkat` / `utimensat`); tracked as its own follow-up.
 //! - All `net-tcp-*` / `net-udp-*` primitives except DNS. Real impls
 //!   need tokio's mio-backed sockets and a per-socket state machine
 //!   for the guest's poll-and-retry loop; tracked as its own follow-up.
@@ -43,7 +53,107 @@
 //! wants to instantiate a `wasi-p3-*-cm` explicitly opts in via the
 //! new cap fns.
 
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
 use crate::{HostData, HostState};
+
+// ---------------------------------------------------------------------
+// fs preopen + fd table.
+// ---------------------------------------------------------------------
+
+/// State backing the fs-* leaves of `wasip2:host/primitives`.
+///
+/// - `preopens`: guest-visible preopen directories. Indexed access,
+///   in-order — the `dir` argument of `fs-open` / `fs-*-at` accepts
+///   any index in `[0, preopens.len())`, and the primitives return
+///   that index directly (rather than through the fd table) for
+///   `fs-preopen-name(index)`. Populate via
+///   [`HostState::with_preopens`].
+/// - `fds`: sparse table of opened files. Keys start at
+///   [`FD_TABLE_BASE`] to keep the preopen id range disjoint. Each
+///   entry is a [`FdEntry`] carrying whatever the host handle needs
+///   to keep alive.
+/// - `next_fd`: monotonic counter; wraps to `FD_TABLE_BASE` at
+///   `u32::MAX` (a MVP compromise — the guest is expected to close
+///   fds; wrapping is a defense against unbounded allocation).
+#[derive(Default)]
+pub struct Wasip2FsCtx {
+    /// Preopened directories, in insertion order. `.0` is the
+    /// guest-visible name (e.g. `"/"`); `.1` is the host-side path
+    /// under which `fs-open`'s `path` argument is resolved.
+    pub preopens: Vec<(String, PathBuf)>,
+    /// Open file handles. Indexed by fd id (starting at
+    /// `FD_TABLE_BASE`).
+    pub fds: BTreeMap<u32, FdEntry>,
+    /// Next fd id to allocate. Starts at `FD_TABLE_BASE` on
+    /// construction (via `Default`).
+    pub next_fd: u32,
+}
+
+/// Base fd id for entries in the [`Wasip2FsCtx::fds`] table. Kept
+/// disjoint from the `[0, preopens.len())` range so a caller passing
+/// a fresh fd to a `-at`-shaped op cannot collide with a preopen id
+/// by accident.
+///
+/// 1024 is small enough that `u32` overflow is only a real concern if
+/// the guest leaks fds; wrapping back to base on overflow is the
+/// defensive fallback.
+pub const FD_TABLE_BASE: u32 = 1024;
+
+/// One entry in the fd table.
+pub enum FdEntry {
+    /// Regular file opened via `fs-open`.
+    File(std::fs::File),
+}
+
+impl Wasip2FsCtx {
+    /// Allocate a fresh fd id.
+    fn allocate_fd(&mut self) -> u32 {
+        if self.next_fd < FD_TABLE_BASE {
+            self.next_fd = FD_TABLE_BASE;
+        }
+        let id = self.next_fd;
+        self.next_fd = self.next_fd.checked_add(1).unwrap_or(FD_TABLE_BASE);
+        id
+    }
+
+    /// Resolve `dir` to a preopened-root path. Returns
+    /// `HostError::InvalidArgument` if `dir` is not a preopen id — the
+    /// MVP intentionally does not treat a previously-opened `File` fd
+    /// as a directory for `-at`-shaped ops (that requires `openat` and
+    /// a `Dir` FdEntry variant, tracked as a follow-up).
+    fn preopen_root(&self, dir: u32) -> Result<&Path, HostError> {
+        self.preopens
+            .get(dir as usize)
+            .map(|(_, p)| p.as_path())
+            .ok_or(HostError::InvalidArgument)
+    }
+}
+
+/// Syntactically sandbox `relative` under `root`.
+///
+/// Reject absolute paths, `..` components, and Windows path prefixes
+/// so a malicious guest can't reach outside its preopen. Symlinks are
+/// NOT resolved here — `std::fs` follows symlinks by default, and if
+/// the host places a symlink inside a preopen that escapes, that's
+/// the embedder's choice (mirrors POSIX `openat`-without-nofollow
+/// semantics). If the tightening becomes worth the cost, gate
+/// symlink-following behind an explicit flag on `Wasip2FsCtx`.
+fn resolve_under(root: &Path, relative: &str) -> Result<PathBuf, HostError> {
+    let rel = Path::new(relative);
+    let mut out = root.to_path_buf();
+    for c in rel.components() {
+        match c {
+            Component::Normal(x) => out.push(x),
+            Component::CurDir => continue,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                return Err(HostError::InvalidArgument);
+            }
+        }
+    }
+    Ok(out)
+}
 
 wasmtime::component::bindgen!({
     path: "wit",
@@ -217,104 +327,187 @@ impl prim::Host for HostState {
     }
 
     // -----------------------------------------------------------------
-    // Filesystem — stubbed. Real impls need a preopen-cap policy
-    // (which paths under which prefix the guest may reach), an fd
-    // table on `HostState`, and per-op mapping to std::fs. Tracked as
-    // its own follow-up alongside the wasmos-wasi-provider FILESYSTEM
-    // lane.
+    // Filesystem — real, backed by `std::fs` under the preopen roots
+    // on [`crate::HostState::wasip2_fs`]. Symlink primitives
+    // (`fs-symlink-at`, `fs-link-at`, `fs-readlink-at`) and time
+    // metadata (`fs-set-times`, `fs-set-times-at`) stay stubbed for
+    // now — they need bespoke platform code (Unix `symlinkat` /
+    // `utimensat`), tracked as their own follow-up.
     // -----------------------------------------------------------------
 
     fn fs_open(
         &mut self,
-        _dir: u32,
-        _path: String,
-        _open_flags: u32,
+        dir: u32,
+        path: String,
+        open_flags: u32,
     ) -> Result<u32, HostError> {
-        Err(not_wired("fs-open"))
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        let read = open_flags & 0b0001 != 0;
+        let write = open_flags & 0b0010 != 0;
+        let create = open_flags & 0b0100 != 0;
+        let truncate = open_flags & 0b1000 != 0;
+        // Guest that asks for no access at all: default to read-only.
+        // Matches POSIX open(O_RDONLY) semantics — the "no flag" case
+        // isn't error-worthy.
+        let (r, w) = if !read && !write { (true, false) } else { (read, write) };
+        let file = std::fs::OpenOptions::new()
+            .read(r)
+            .write(w)
+            .create(create)
+            .truncate(truncate)
+            .open(&full)
+            .map_err(|e| map_io_kind(&e))?;
+        let id = self.wasip2_fs.allocate_fd();
+        self.wasip2_fs.fds.insert(id, FdEntry::File(file));
+        Ok(id)
     }
 
-    fn fs_read(&mut self, _fd: u32, _max_len: u32) -> Result<Vec<u8>, HostError> {
-        Err(not_wired("fs-read"))
+    fn fs_read(&mut self, fd: u32, max_len: u32) -> Result<Vec<u8>, HostError> {
+        use std::io::Read;
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get_mut(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        let mut buf = vec![0u8; max_len as usize];
+        let n = file.read(&mut buf).map_err(|e| map_io_kind(&e))?;
+        buf.truncate(n);
+        Ok(buf)
     }
 
-    fn fs_write(&mut self, _fd: u32, _bytes: Vec<u8>) -> Result<u32, HostError> {
-        Err(not_wired("fs-write"))
+    fn fs_write(&mut self, fd: u32, bytes: Vec<u8>) -> Result<u32, HostError> {
+        use std::io::Write;
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get_mut(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        let n = file.write(&bytes).map_err(|e| map_io_kind(&e))?;
+        Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
 
-    fn fs_close(&mut self, _fd: u32) -> Result<(), HostError> {
-        Err(not_wired("fs-close"))
+    fn fs_close(&mut self, fd: u32) -> Result<(), HostError> {
+        // Closing a preopen id is a no-op — preopens survive the
+        // guest closing them.
+        if (fd as usize) < self.wasip2_fs.preopens.len() {
+            return Ok(());
+        }
+        self.wasip2_fs
+            .fds
+            .remove(&fd)
+            .map(|_| ())
+            .ok_or(HostError::InvalidArgument)
     }
 
-    fn fs_stat(&mut self, _fd: u32) -> Result<FsStatResult, HostError> {
-        // Include an unused arm so the trait matches even when the
-        // enum grows: fabricate a value only touched through the
-        // error arm below.
-        let _ = FsKind::RegularFile;
-        Err(not_wired("fs-stat"))
+    fn fs_stat(&mut self, fd: u32) -> Result<FsStatResult, HostError> {
+        // Preopen id → stat the preopen's host path.
+        if (fd as usize) < self.wasip2_fs.preopens.len() {
+            let path = self.wasip2_fs.preopens[fd as usize].1.clone();
+            return stat_path(&path);
+        }
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        let meta = file.metadata().map_err(|e| map_io_kind(&e))?;
+        Ok(metadata_to_stat(&meta))
     }
 
     fn fs_preopen_count(&mut self) -> u32 {
-        // No preopens surfaced today; guest sees an empty preopen set,
-        // matching the "no fake success" rule.
-        0
+        u32::try_from(self.wasip2_fs.preopens.len()).unwrap_or(u32::MAX)
     }
 
-    fn fs_preopen_name(&mut self, _index: u32) -> String {
-        // Unreachable in practice — count() returns 0 so no valid index
-        // exists. Return "" defensively rather than panicking.
-        String::new()
+    fn fs_preopen_name(&mut self, index: u32) -> String {
+        self.wasip2_fs
+            .preopens
+            .get(index as usize)
+            .map(|(name, _)| name.clone())
+            .unwrap_or_default()
     }
 
-    fn fs_sync(&mut self, _fd: u32) -> Result<(), HostError> {
-        Err(not_wired("fs-sync"))
+    fn fs_sync(&mut self, fd: u32) -> Result<(), HostError> {
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        file.sync_all().map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_sync_data(&mut self, _fd: u32) -> Result<(), HostError> {
-        Err(not_wired("fs-sync-data"))
+    fn fs_sync_data(&mut self, fd: u32) -> Result<(), HostError> {
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        file.sync_data().map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_truncate(&mut self, _fd: u32, _size: u64) -> Result<(), HostError> {
-        Err(not_wired("fs-truncate"))
+    fn fs_truncate(&mut self, fd: u32, size: u64) -> Result<(), HostError> {
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        file.set_len(size).map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_mkdir_at(&mut self, _dir: u32, _path: String) -> Result<(), HostError> {
-        Err(not_wired("fs-mkdir-at"))
+    fn fs_mkdir_at(&mut self, dir: u32, path: String) -> Result<(), HostError> {
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        std::fs::create_dir(&full).map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_unlink_at(&mut self, _dir: u32, _path: String) -> Result<(), HostError> {
-        Err(not_wired("fs-unlink-at"))
+    fn fs_unlink_at(&mut self, dir: u32, path: String) -> Result<(), HostError> {
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        std::fs::remove_file(&full).map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_rmdir_at(&mut self, _dir: u32, _path: String) -> Result<(), HostError> {
-        Err(not_wired("fs-rmdir-at"))
+    fn fs_rmdir_at(&mut self, dir: u32, path: String) -> Result<(), HostError> {
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        std::fs::remove_dir(&full).map_err(|e| map_io_kind(&e))
     }
 
     fn fs_rename_at(
         &mut self,
-        _from_dir: u32,
-        _from_path: String,
-        _to_dir: u32,
-        _to_path: String,
+        from_dir: u32,
+        from_path: String,
+        to_dir: u32,
+        to_path: String,
     ) -> Result<(), HostError> {
-        Err(not_wired("fs-rename-at"))
+        let from_root = self.wasip2_fs.preopen_root(from_dir)?.to_path_buf();
+        let from_full = resolve_under(&from_root, &from_path)?;
+        let to_root = self.wasip2_fs.preopen_root(to_dir)?.to_path_buf();
+        let to_full = resolve_under(&to_root, &to_path)?;
+        std::fs::rename(&from_full, &to_full).map_err(|e| map_io_kind(&e))
     }
 
     fn fs_pread(
         &mut self,
-        _fd: u32,
-        _offset: u64,
-        _max_len: u32,
+        fd: u32,
+        offset: u64,
+        max_len: u32,
     ) -> Result<Vec<u8>, HostError> {
-        Err(not_wired("fs-pread"))
+        pread_impl(self, fd, offset, max_len)
     }
 
     fn fs_pwrite(
         &mut self,
-        _fd: u32,
-        _offset: u64,
-        _bytes: Vec<u8>,
+        fd: u32,
+        offset: u64,
+        bytes: Vec<u8>,
     ) -> Result<u32, HostError> {
-        Err(not_wired("fs-pwrite"))
+        pwrite_impl(self, fd, offset, &bytes)
     }
 
     fn fs_symlink_at(
@@ -363,11 +556,18 @@ impl prim::Host for HostState {
 
     fn fs_stat_at(
         &mut self,
-        _dir: u32,
-        _path: String,
+        dir: u32,
+        path: String,
         _follow_symlinks: bool,
     ) -> Result<FsStatResult, HostError> {
-        Err(not_wired("fs-stat-at"))
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        // MVP: symlink_metadata (follow_symlinks=false) is
+        // Unix-specific in the stdlib API surface we're using; use
+        // std::fs::metadata which follows symlinks — matches the
+        // resolve_under caveat about symlinks. Tightening this
+        // requires a per-platform match, tracked as its follow-up.
+        stat_path(&full)
     }
 
     // -----------------------------------------------------------------
@@ -585,6 +785,95 @@ fn sockaddr_to_endpoint(a: &std::net::SocketAddr) -> NetEndpoint {
             flow_info: v6.flowinfo(),
         },
     }
+}
+
+// ---------------------------------------------------------------------
+// Filesystem helpers.
+// ---------------------------------------------------------------------
+
+/// Convert a `std::fs::Metadata` into the wire-format `FsStatResult`
+/// the wasip2:host/primitives WIT expects.
+fn metadata_to_stat(meta: &std::fs::Metadata) -> FsStatResult {
+    let kind = if meta.is_file() {
+        FsKind::RegularFile
+    } else if meta.is_dir() {
+        FsKind::Directory
+    } else if meta.file_type().is_symlink() {
+        FsKind::Symlink
+    } else {
+        FsKind::Other
+    };
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0);
+    FsStatResult {
+        kind,
+        size_bytes: meta.len(),
+        mtime_ns,
+    }
+}
+
+/// Stat a host path, mapping io errors through `map_io_kind`.
+fn stat_path(p: &Path) -> Result<FsStatResult, HostError> {
+    let meta = std::fs::metadata(p).map_err(|e| map_io_kind(&e))?;
+    Ok(metadata_to_stat(&meta))
+}
+
+/// Positional read implementation shared by `fs-pread`. Uses
+/// `Seek + Read` rather than the platform-specific `FileExt::read_at`
+/// because the latter is Unix / Windows split (`std::os::unix::fs` vs
+/// `std::os::windows::fs`); a seek-round-trip is portable and the
+/// fd-per-op locking cost is acceptable at MVP throughput.
+///
+/// Preserves the file's current position — snapshots before, restores
+/// after. Matches POSIX `pread` semantics.
+fn pread_impl(
+    state: &mut HostState,
+    fd: u32,
+    offset: u64,
+    max_len: u32,
+) -> Result<Vec<u8>, HostError> {
+    use std::io::{Read, Seek, SeekFrom};
+    let entry = state
+        .wasip2_fs
+        .fds
+        .get_mut(&fd)
+        .ok_or(HostError::InvalidArgument)?;
+    let FdEntry::File(file) = entry;
+    let saved = file.stream_position().map_err(|e| map_io_kind(&e))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| map_io_kind(&e))?;
+    let mut buf = vec![0u8; max_len as usize];
+    let n = file.read(&mut buf).map_err(|e| map_io_kind(&e))?;
+    buf.truncate(n);
+    let _ = file.seek(SeekFrom::Start(saved));
+    Ok(buf)
+}
+
+/// Positional write implementation shared by `fs-pwrite`. Same
+/// seek-and-restore contract as [`pread_impl`].
+fn pwrite_impl(
+    state: &mut HostState,
+    fd: u32,
+    offset: u64,
+    bytes: &[u8],
+) -> Result<u32, HostError> {
+    use std::io::{Seek, SeekFrom, Write};
+    let entry = state
+        .wasip2_fs
+        .fds
+        .get_mut(&fd)
+        .ok_or(HostError::InvalidArgument)?;
+    let FdEntry::File(file) = entry;
+    let saved = file.stream_position().map_err(|e| map_io_kind(&e))?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| map_io_kind(&e))?;
+    let n = file.write(bytes).map_err(|e| map_io_kind(&e))?;
+    let _ = file.seek(SeekFrom::Start(saved));
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
 // ---------------------------------------------------------------------
