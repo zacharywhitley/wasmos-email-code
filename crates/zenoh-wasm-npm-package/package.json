@@ -1,6 +1,6 @@
 {
     "name": "@tegmentum/zenoh-wasm",
-    "version": "0.1.0-alpha.1",
+    "version": "0.1.0-alpha.2",
     "description": "Zenoh pub/sub over WASM Components + JSPI. Ergonomic TypeScript surface around a jco-transpiled session component; runs in browsers (Chrome 137+, Firefox 141+ with pref), Node.js 22.4+, and Deno 2+. Ships a ~7 MiB self-contained wasm artifact — no cargo/wasm-tools/jco toolchain needed at install time.",
     "keywords": [
         "zenoh",

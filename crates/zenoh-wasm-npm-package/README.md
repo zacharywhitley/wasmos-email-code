@@ -2,6 +2,27 @@
 
 Zenoh pub/sub over WebAssembly Components + [JSPI](https://github.com/WebAssembly/js-promise-integration).
 
+## What's new in `0.1.0-alpha.2`
+
+- **Cross-session pub/sub works** — two independent wasm sessions can
+  pub/sub through a shared `zenohd`. Opt in via `Session.open({
+  pump: true })`; see the "Cross-session pub/sub" section below.
+- **`session.get` / `session.declareQueryable`** — full query/reply
+  surface on the wrapper (M8-wrapper; WIT landed in M7).
+- **`session.closeAsync` + `session.closeWithAck`** — awaitable close
+  and application-layer goodbye handshake (M8 + M9-close-ack).
+- **Auto-reconnect** — `Session.open({ reconnect: { enabled: true }})`
+  re-opens the raw session and re-declares subscriptions on
+  WebSocket close (M8).
+- **JSPI concurrency guard** — overlapping suspending calls no longer
+  deadlock; the wrapper serializes them per-session (M10-interim).
+- **~5× smaller bundle** — 828 KiB gzipped, down from 1.56 MiB
+  (M8-size; `wasm-opt -Oz` + size-tuned `[profile.release]`).
+- **~180× faster `Session.open`** — ~55 ms, down from ~10 s (M14
+  patch 0023).
+
+Full detail in [`CHANGELOG.md`](./CHANGELOG.md).
+
 A friendly TypeScript surface around a jco-transpiled Zenoh session
 component. Runs in:
 
@@ -123,13 +144,61 @@ await sess.close();
 
 Full runnable examples in [`examples/`](./examples).
 
+## Cross-session pub/sub (`pump: true`)
+
+Two independent wasm sessions can pub/sub through a shared `zenohd`
+router — but the wasm side needs to opt into a scheduler-drive pump
+so tokio's timer wheel keeps advancing between JSPI-suspending
+`recv` calls. Without the pump, the router's KeepAlive lease
+expires at t≈10 s and the link drops:
+
+```ts
+const pub = await Session.open({
+    mode: 'client',
+    connect: { endpoints: ['ext/ws://127.0.0.1:7447'] },
+    pump: true,                          // required for cross-session
+});
+
+const sub = await Session.open({
+    mode: 'client',
+    connect: { endpoints: ['ext/ws://127.0.0.1:7447'] },
+    pump: true,
+});
+
+const rx = await sub.subscribe('demo/cross/**');
+await pub.put('demo/cross/hello', 'world');
+for await (const sample of rx) {
+    console.log(sample.keyExpr, payloadAsString(sample));
+    break;
+}
+```
+
+The pump runs a persistent `setInterval` (500 ms) that calls a WIT
+export driving one iteration of the wasm-side tokio scheduler. CPU
+cost at idle is effectively unmeasurable (`0.0 – 0.1 %` on Node).
+See [`docs/milestone-15-net-zruntime-distributed-pubsub.md`](../../docs/milestone-15-net-zruntime-distributed-pubsub.md)
+for the design and
+[`examples/m11-cross-session-{pub,sub}.mjs`](./examples) for
+runnable demos.
+
+**Default is `false`** — single-session consumers (e.g. a wasm session
+subscribing to samples published inside the same session) don't need
+it. A future milestone may flip the default for `client` mode.
+
 ## API surface
 
 - `Session.open(config, options?)` → open a session. `config` is a JS
   object (typed as `SessionConfig`); the wrapper serializes it to
-  JSON5. `options.wsBinding` picks between `'auto'` (default), `'web'`
-  (`globalThis.WebSocket`), `'ws'` (npm `ws` package), or a custom
-  `WebSocketBinding`.
+  JSON5. Options include:
+  - `wsBinding` — `'auto'` (default), `'web'` (`globalThis.WebSocket`),
+    `'ws'` (npm `ws` package), or a custom `WebSocketBinding`.
+  - `pump` — `true` starts a scheduler-drive interval required for
+    **cross-session** pub/sub. Default `false`. See the "Cross-session
+    pub/sub" section above.
+  - `reconnect` — `{ enabled, maxRetries?, backoffMs?, maxBackoffMs? }`
+    for automatic reconnect + resubscribe on WebSocket close.
+  - `debugConcurrency` / `strictConcurrency` — diagnostic toggles for
+    the JSPI concurrency guard (see "Concurrency" below).
 - `session.put(keyExpr, payload)` — publish. `payload` is
   `Uint8Array | string` (strings are UTF-8-encoded).
 - `session.subscribe(keyExpr, options?)` → `Subscription` — an
@@ -294,22 +363,30 @@ before `session.open()` runs — no consumer wiring required.
 
 ## Bundle size
 
-Measured on the shipped v0.1.0-alpha.1 build (gzip -9):
+Measured on the shipped v0.1.0-alpha.2 build (`gzip -9`). The M8 size
+pass (`docs/milestone-8-size-optimization.md`) shipped a
+size-optimized `[profile.release]` on the session component plus a
+`wasm-strip` + `wasm-opt -Oz` pass in `scripts/regen-runtime.sh`; the
+result is ~5× smaller than the alpha.1 baseline.
 
-| Component | Uncompressed | Gzipped |
-|---|---|---|
-| Session .wasm (core3, main)      | 6.27 MiB | 1.50 MiB |
-| ws-browser .wasm (core, guest)   |   55 KiB |   20 KiB |
-| WASI adapters (core2, core4)     |   28 KiB |   12 KiB |
-| jco JS glue (session.js)         |  193 KiB |   25 KiB |
-| TypeScript wrapper (dist/)       |   27 KiB |   12 KiB |
-| Vendored host-impl (websocket.js)|    6 KiB |    2 KiB |
-| **Total shipped**                | **6.57 MiB** | **1.57 MiB** |
+| Component                            | Uncompressed | Gzipped |
+|--------------------------------------|-------------:|--------:|
+| Session .wasm (core3, main)          |   2.02 MiB   | 784 KiB |
+| ws-browser .wasm (core, guest)       |     34 KiB   |  14 KiB |
+| WASI adapters (core2, core4)         |     16 KiB   |   8 KiB |
+| jco JS glue (session.js)             |    234 KiB   |  27 KiB |
+| Vendored host-impl (websocket.js)    |     10 KiB   |   4 KiB |
+| **Total runtime (excl. wrapper)**    | **~2.32 MiB**| **~837 KiB** |
 
-Not currently `wasm-opt`-ed or `strip`-ed. Quick check with
-`wasm-strip` on the main core3 wasm shaves ~1.4 MiB uncompressed
-(→ 4.87 MiB / 1.34 MiB gzipped). Full `wasm-opt -Oz` pass is a
-future optimization (target: <3 MiB gzipped).
+The TypeScript wrapper (`dist/`) adds ~30 KiB uncompressed / ~13 KiB
+gzipped on top; the `npm pack` tarball comes in around 900 KiB
+(see `npm pack --dry-run` for the exact number of the shipped
+version — recorded in the CHANGELOG entry for each release).
+
+Alpha.1 baseline was 6.57 MiB uncompressed / 1.57 MiB gzipped. Further
+lift potential (dead-code stripping in upstream Zenoh, `wasm-opt`
+`--enable-bulk-memory` passes, feature-gating unused transports)
+tracked as post-beta work — target: <500 KiB gzipped.
 
 ## What's inside
 
