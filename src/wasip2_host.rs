@@ -23,18 +23,18 @@
 //!   `wasmos::host::timers` already uses).
 //!
 //! Real, with caveats:
-//! - Most `fs-*` primitives — open / read / write / close / stat /
+//! - Every `fs-*` primitive — open / read / write / close / stat /
 //!   sync / truncate / mkdir-at / unlink-at / rmdir-at / rename-at /
-//!   pread / pwrite / stat-at. Preopens come from
+//!   pread / pwrite / stat-at / symlink-at / link-at / readlink-at /
+//!   set-times / set-times-at. Preopens come from
 //!   [`HostState::with_preopens`]; opened fds live on
 //!   [`Wasip2FsCtx::fds`]. Paths are syntactically sandboxed under
 //!   the preopen root — `..`, absolute paths, and Windows path
-//!   prefixes are rejected before touching the filesystem.
+//!   prefixes are rejected before touching the filesystem. Symlink
+//!   creation is Unix-only for MVP; Windows returns
+//!   `HostError::Internal` until we grow a target-kind guess.
 //!
 //! Stubbed as `HostError::internal("not yet wired in native adapter")`:
-//! - `fs-symlink-at`, `fs-link-at`, `fs-readlink-at`, `fs-set-times`,
-//!   `fs-set-times-at` — need bespoke per-platform code (Unix
-//!   `symlinkat` / `utimensat`); tracked as its own follow-up.
 //! - All `net-tcp-*` / `net-udp-*` primitives except DNS. Real impls
 //!   need tokio's mio-backed sockets and a per-socket state machine
 //!   for the guest's poll-and-retry loop; tracked as its own follow-up.
@@ -512,46 +512,104 @@ impl prim::Host for HostState {
 
     fn fs_symlink_at(
         &mut self,
-        _dir: u32,
-        _target_path: String,
-        _link_path: String,
+        dir: u32,
+        target_path: String,
+        link_path: String,
     ) -> Result<(), HostError> {
-        Err(not_wired("fs-symlink-at"))
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let link_full = resolve_under(&root, &link_path)?;
+        // target-path is stored verbatim per the WIT contract — no
+        // resolution, no canonicalization. It may point outside the
+        // preopen (POSIX symlinks don't have to be relative). Trust
+        // the guest; a follow-symlink `fs-open` still sees the
+        // sandbox rejection on the resolved final path.
+        symlink_impl(&target_path, &link_full)
     }
 
     fn fs_link_at(
         &mut self,
-        _from_dir: u32,
-        _from_path: String,
+        from_dir: u32,
+        from_path: String,
         _follow_symlinks: bool,
-        _to_dir: u32,
-        _to_path: String,
+        to_dir: u32,
+        to_path: String,
     ) -> Result<(), HostError> {
-        Err(not_wired("fs-link-at"))
+        // MVP note: std::fs::hard_link does not expose the
+        // AT_SYMLINK_FOLLOW distinction on Unix (it defaults to
+        // NOT following, matching POSIX linkat's default). The
+        // `follow_symlinks` arg is honored at the WIT level for
+        // shape parity; the flag is dropped in this native impl
+        // until we switch to nix::unistd::linkat or similar.
+        let from_root = self.wasip2_fs.preopen_root(from_dir)?.to_path_buf();
+        let from_full = resolve_under(&from_root, &from_path)?;
+        let to_root = self.wasip2_fs.preopen_root(to_dir)?.to_path_buf();
+        let to_full = resolve_under(&to_root, &to_path)?;
+        std::fs::hard_link(&from_full, &to_full).map_err(|e| map_io_kind(&e))
     }
 
-    fn fs_readlink_at(&mut self, _dir: u32, _path: String) -> Result<String, HostError> {
-        Err(not_wired("fs-readlink-at"))
+    fn fs_readlink_at(&mut self, dir: u32, path: String) -> Result<String, HostError> {
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        let target = std::fs::read_link(&full).map_err(|e| map_io_kind(&e))?;
+        // WIT surface is `string`; return the target as it was
+        // stored, converting through String. Non-UTF8 targets get
+        // reported as invalid-argument rather than a lossy conversion
+        // — the guest's `wasi:filesystem` decoder wants clean UTF-8.
+        target
+            .into_os_string()
+            .into_string()
+            .map_err(|_| HostError::InvalidArgument)
     }
 
     fn fs_set_times(
         &mut self,
-        _fd: u32,
-        _atime_ns: u64,
-        _mtime_ns: u64,
+        fd: u32,
+        atime_ns: u64,
+        mtime_ns: u64,
     ) -> Result<(), HostError> {
-        Err(not_wired("fs-set-times"))
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get(&fd)
+            .ok_or(HostError::InvalidArgument)?;
+        let FdEntry::File(file) = entry;
+        // `filetime::set_file_handle_times` takes Option<FileTime>;
+        // None = "leave alone" — perfect fit for the u64::MAX ~
+        // UTIME_OMIT convention documented in the WIT.
+        let at = ns_to_filetime_opt(atime_ns);
+        let mt = ns_to_filetime_opt(mtime_ns);
+        filetime::set_file_handle_times(file, at, mt).map_err(|e| map_io_kind(&e))
     }
 
     fn fs_set_times_at(
         &mut self,
-        _dir: u32,
-        _path: String,
-        _atime_ns: u64,
-        _mtime_ns: u64,
-        _follow_symlinks: bool,
+        dir: u32,
+        path: String,
+        atime_ns: u64,
+        mtime_ns: u64,
+        follow_symlinks: bool,
     ) -> Result<(), HostError> {
-        Err(not_wired("fs-set-times-at"))
+        let root = self.wasip2_fs.preopen_root(dir)?.to_path_buf();
+        let full = resolve_under(&root, &path)?;
+        let at = ns_to_filetime_opt(atime_ns);
+        let mt = ns_to_filetime_opt(mtime_ns);
+        // filetime::set_file_times() follows symlinks;
+        // set_symlink_file_times() operates on the link itself. Both
+        // are portable across Unix + Windows.
+        let res = if follow_symlinks {
+            filetime::set_file_times(
+                &full,
+                at.unwrap_or_else(filetime::FileTime::now),
+                mt.unwrap_or_else(filetime::FileTime::now),
+            )
+        } else {
+            filetime::set_symlink_file_times(
+                &full,
+                at.unwrap_or_else(filetime::FileTime::now),
+                mt.unwrap_or_else(filetime::FileTime::now),
+            )
+        };
+        res.map_err(|e| map_io_kind(&e))
     }
 
     fn fs_stat_at(
@@ -851,6 +909,37 @@ fn pread_impl(
     buf.truncate(n);
     let _ = file.seek(SeekFrom::Start(saved));
     Ok(buf)
+}
+
+/// Convert a nanoseconds-since-Unix-epoch value to
+/// `Option<FileTime>` using the WIT-documented `u64::MAX = preserve`
+/// convention (POSIX `UTIME_OMIT` equivalent).
+fn ns_to_filetime_opt(ns: u64) -> Option<filetime::FileTime> {
+    if ns == u64::MAX {
+        return None;
+    }
+    let secs = (ns / 1_000_000_000) as i64;
+    let nsec = (ns % 1_000_000_000) as u32;
+    Some(filetime::FileTime::from_unix_time(secs, nsec))
+}
+
+/// Create a symbolic link portably. On Unix the direction is a
+/// straight `symlink(target, link)`. On Windows a symlink needs an
+/// explicit target-kind (`symlink_file` vs `symlink_dir`) which we
+/// cannot always know for a still-non-existent target — bail with
+/// `Unsupported` (surfaced as `Internal`) rather than guess.
+#[cfg(unix)]
+fn symlink_impl(target: &str, link: &Path) -> Result<(), HostError> {
+    std::os::unix::fs::symlink(target, link).map_err(|e| map_io_kind(&e))
+}
+
+#[cfg(not(unix))]
+fn symlink_impl(_target: &str, _link: &Path) -> Result<(), HostError> {
+    Err(HostError::Internal(
+        "fs-symlink-at: platform lacks a target-kind-agnostic \
+         symlink primitive; use Unix or a per-target-kind path"
+            .into(),
+    ))
 }
 
 /// Positional write implementation shared by `fs-pwrite`. Same

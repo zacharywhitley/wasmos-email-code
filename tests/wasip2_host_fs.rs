@@ -230,6 +230,102 @@ fn read_of_missing_file_reports_not_found() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn symlink_at_and_readlink_at_round_trip() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    // Create the target file so the link points somewhere real. Not
+    // required for symlink creation (POSIX allows dangling links) but
+    // makes the test more realistic.
+    let fd = host
+        .fs_open(0, "target.txt".into(), 0b1110)
+        .expect("open target");
+    host.fs_write(fd, b"payload".to_vec()).expect("write");
+    host.fs_close(fd).expect("close");
+
+    host.fs_symlink_at(0, "target.txt".into(), "link.txt".into())
+        .expect("symlink-at");
+
+    // Reading the link back returns the target-path verbatim (no
+    // resolution).
+    let read = host
+        .fs_readlink_at(0, "link.txt".into())
+        .expect("readlink-at");
+    assert_eq!(read, "target.txt");
+
+    // Opening the link follows it and returns the target's bytes.
+    let fd = host
+        .fs_open(0, "link.txt".into(), 0b0001)
+        .expect("open link");
+    let buf = host.fs_read(fd, 32).expect("read");
+    assert_eq!(&buf, b"payload");
+    host.fs_close(fd).expect("close");
+}
+
+#[test]
+fn link_at_creates_a_hard_link_that_shares_content() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let fd = host
+        .fs_open(0, "src.txt".into(), 0b1110)
+        .expect("open src");
+    host.fs_write(fd, b"shared".to_vec()).expect("write src");
+    host.fs_close(fd).expect("close src");
+
+    // follow-symlinks is ignored in the native impl; pass true to
+    // match the guest-visible default.
+    host.fs_link_at(0, "src.txt".into(), true, 0, "hlink.txt".into())
+        .expect("link-at");
+
+    // Modify via the original; the hard-linked path sees the change.
+    let fd = host
+        .fs_open(0, "src.txt".into(), 0b1110)
+        .expect("reopen src for truncate+write");
+    host.fs_write(fd, b"MUTATED".to_vec()).expect("write");
+    host.fs_close(fd).expect("close");
+
+    let fd = host
+        .fs_open(0, "hlink.txt".into(), 0b0001)
+        .expect("open hlink");
+    let buf = host.fs_read(fd, 32).expect("read hlink");
+    assert_eq!(&buf, b"MUTATED");
+    host.fs_close(fd).expect("close hlink");
+}
+
+#[test]
+fn set_times_and_set_times_at_round_trip() {
+    let tmp = fresh_tmp();
+    let mut host = host_with_one_preopen("/", tmp.path().to_path_buf());
+
+    let fd = host
+        .fs_open(0, "t.txt".into(), 0b1110)
+        .expect("open t.txt");
+    host.fs_write(fd, b"body".to_vec()).expect("write");
+
+    // Pick a fixed timestamp — 2001-09-09 01:46:40 UTC (1_000_000_000
+    // seconds since epoch). Distinct from any real mtime the mkstemp
+    // dance could produce, so drift is easy to spot.
+    let ns = 1_000_000_000u64 * 1_000_000_000; // 1e18
+    host.fs_set_times(fd, u64::MAX, ns)
+        .expect("set-times (atime preserved, mtime set)");
+    let s = host.fs_stat(fd).expect("stat after set-times");
+    assert_eq!(s.mtime_ns, ns, "mtime should round-trip");
+    host.fs_close(fd).expect("close");
+
+    // Now use set-times-at against the same file via path.
+    let ns2 = ns + 42_000_000_000; // +42s
+    host.fs_set_times_at(0, "t.txt".into(), u64::MAX, ns2, true)
+        .expect("set-times-at");
+
+    let s = host
+        .fs_stat_at(0, "t.txt".into(), true)
+        .expect("stat-at after set-times-at");
+    assert_eq!(s.mtime_ns, ns2, "mtime via path should round-trip");
+}
+
 #[test]
 fn close_of_preopen_id_is_a_noop() {
     let tmp = fresh_tmp();

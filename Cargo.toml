@@ -132,6 +132,11 @@ uuid = { version = "1", features = ["v4", "v7"] }
 # Version pinned to the same major already present as a transitive
 # dep via wasmtime / rustls.
 getrandom = "0.3"
+# wasip2:host/primitives.fs-set-times{,-at} — portable file-time
+# metadata setter. Handles the UTIME_OMIT-equivalent via
+# `FileTime::from_unix_time` and the two setter fns that take
+# `Option<FileTime>` (None = preserve).
+filetime = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }

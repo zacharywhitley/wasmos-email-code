@@ -141,19 +141,71 @@ async fn wasi_p3_filesystem_cm_links_and_instantiates() {
     // filesystem-cm imports wasip2:host/primitives only (no timers —
     // fs ops in the WIT are blocking, no would-block yield loop).
     let linker = wire_wasip3_imports(&engine, false);
-    let mut store = Store::new(&engine, HostState::new());
+
+    // Wire one preopen so `wasi:filesystem/preopens.get-directories`
+    // reaches our native `fs-preopen-count` / `fs-preopen-name`
+    // impls and returns a non-empty list.
+    let tmp = tempfile::tempdir().expect("mktemp preopen");
+    let host = HostState::new().with_preopens(vec![
+        ("/preopen".to_string(), tmp.path().to_path_buf()),
+    ]);
+    let mut store = Store::new(&engine, host);
 
     let instance = linker
         .instantiate_async(&mut store, &component)
         .await
         .expect("instantiate wasi-p3-filesystem-cm on native wasmtime");
 
-    let _ = instance
+    // Presence checks — same set the wasip3_smoke expected_exports
+    // asserts.
+    let types_ix = instance
         .get_export_index(&mut store, None, "wasi:filesystem/types@0.3.0")
         .expect("wasi:filesystem/types@0.3.0 export must be present");
-    let _ = instance
+    let _ = types_ix;
+    let preopens_ix = instance
         .get_export_index(&mut store, None, "wasi:filesystem/preopens@0.3.0")
         .expect("wasi:filesystem/preopens@0.3.0 export must be present");
+
+    // End-to-end: call get-directories() and inspect the returned
+    // list<tuple<descriptor, string>>. Descriptors are opaque
+    // resources — we only unpack the string component to prove the
+    // preopen names round-trip through wit-bindgen canonical-ABI
+    // lift/lower AND our fs-preopen-name Host impl.
+    let get_dirs_ix = instance
+        .get_export_index(
+            &mut store,
+            Some(&preopens_ix),
+            "get-directories",
+        )
+        .expect("find preopens.get-directories");
+    let get_dirs = instance
+        .get_func(&mut store, get_dirs_ix)
+        .expect("get get-directories func");
+    let mut out = vec![Val::Bool(false)];
+    get_dirs
+        .call_async(&mut store, &[], &mut out)
+        .await
+        .expect("call get-directories");
+
+    let items = match &out[0] {
+        Val::List(v) => v,
+        other => panic!("expected List, got {other:?}"),
+    };
+    assert_eq!(
+        items.len(),
+        1,
+        "expected 1 preopen, got {}",
+        items.len()
+    );
+    // Each item is a (descriptor, string) tuple.
+    let name = match &items[0] {
+        Val::Tuple(t) => match &t[1] {
+            Val::String(s) => s.as_str(),
+            other => panic!("expected String at tuple[1], got {other:?}"),
+        },
+        other => panic!("expected Tuple, got {other:?}"),
+    };
+    assert_eq!(name, "/preopen", "preopen name must round-trip");
 }
 
 #[tokio::test(flavor = "multi_thread")]
