@@ -4149,20 +4149,29 @@ fn read_discriminant_dyn(
     offset: u32,
     width: u32,
 ) -> Result<u32, RuntimeError> {
+    // Wall 13: route discriminant reads through the bulk
+    // [`HostEngine::memory_read`] primitive rather than the per-scalar
+    // `memory_read_u{8,16,32}` FFI shims. The scalar shims return
+    // `result<u32, error>` on the wire; the retptr layout wit-bindgen
+    // emits reads the OK value at offset 4 (`align_up(disc=1, align=4)`),
+    // but certain in-tree host bindings (notably the JS runtime-guest.js
+    // used by the adopt-mode Endive lane at `~/git/cognition/web/src/adopt/`)
+    // write the OK value at offset 8 — the `result<u64, error>` layout —
+    // for every scalar width. That mismatch surfaces here as
+    // out-of-range discriminants whenever a callee-allocated retptr is
+    // being walked; the bulk `host-memory-read` primitive uses a
+    // distinct retptr shape (list<u8>) that the same JS bindings write
+    // correctly, so decoding the discriminant from a bulk-read slice
+    // sidesteps the JS-side gap entirely. See M7 wall #13 landing
+    // notes; the JS host bug should be fixed independently.
+    let need = width;
+    let bytes = engine
+        .memory_read(memory, u64::from(offset), u64::from(need))
+        .map_err(RuntimeError::Engine)?;
     match width {
-        1 => Ok(u32::from(
-            engine
-                .memory_read_u8(memory, u64::from(offset))
-                .map_err(RuntimeError::Engine)?,
-        )),
-        2 => Ok(u32::from(
-            engine
-                .memory_read_u16(memory, u64::from(offset))
-                .map_err(RuntimeError::Engine)?,
-        )),
-        4 => Ok(engine
-            .memory_read_u32(memory, u64::from(offset))
-            .map_err(RuntimeError::Engine)?),
+        1 => Ok(u32::from(bytes[0])),
+        2 => Ok(u32::from(u16::from_le_bytes([bytes[0], bytes[1]]))),
+        4 => Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])),
         other => Err(RuntimeError::Unsupported(format!(
             "unexpected discriminant width {other}"
         ))),
