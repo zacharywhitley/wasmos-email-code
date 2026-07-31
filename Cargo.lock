@@ -4295,6 +4295,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "libc",
  "log",
  "object_store",
  "reqwest 0.12.28",

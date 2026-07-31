@@ -275,21 +275,130 @@ fn udp_unconnected_send_to_recv_from_round_trip() {
 }
 
 #[test]
-fn net_poll_reports_ready_on_known_socket_and_rejects_unknown() {
+fn net_poll_rejects_unknown_fd() {
     let mut host = HostState::new();
-    let sock = host.net_tcp_create(0).expect("create");
-
-    let mask = host.net_poll(sock).expect("poll known");
-    // MVP always reports readable|writable (0b11) — see impl doc.
-    assert_eq!(mask & 0b11, 0b11);
-
     let err = host.net_poll(9_999_999).expect_err("poll unknown");
     assert!(
         matches!(err, HostError::InvalidArgument),
         "expected invalid-argument for unknown sock, got {err:?}"
     );
+}
 
-    host.net_tcp_close(sock).expect("close");
+#[cfg(unix)]
+#[test]
+fn net_poll_reflects_readable_when_data_pending() {
+    let mut host = HostState::new();
+
+    // -- server + client set-up (same pattern as the round-trip
+    //    test, but we care about net-poll transitions rather than
+    //    the send/recv payload). --
+    let server = host.net_tcp_create(0).expect("create server");
+    host.net_tcp_bind(server, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind server");
+    host.net_tcp_listen(server, 4).expect("listen server");
+    let port = host.net_tcp_local_addr(server).expect("local").port;
+
+    let client = host.net_tcp_create(0).expect("create client");
+    if matches!(
+        host.net_tcp_connect(client, 0, port, LOCAL_V4.to_vec()),
+        Err(HostError::WouldBlock)
+    ) {
+        spin_wait(
+            || match host.net_tcp_connect_finish(client) {
+                Ok(()) => Ok(true),
+                Err(HostError::WouldBlock) => Ok(false),
+                Err(e) => Err(e),
+            },
+            "connect-finish",
+        );
+    }
+
+    // Listener becomes readable once the connect materializes. Poll
+    // in a loop so we don't race the OS.
+    spin_wait(
+        || {
+            let mask = host.net_poll(server).expect("poll server");
+            // bit 0 = readable
+            Ok(mask & 0b001 != 0)
+        },
+        "listener readable",
+    );
+
+    let accepted = spin_accept(&mut host, server);
+
+    // Freshly-accepted socket should be writable but NOT yet
+    // readable (nothing sent). Real poll must distinguish this
+    // from "readable" — the naive constant would falsely report
+    // both bits set.
+    let mask = host.net_poll(accepted).expect("poll accepted pre-send");
+    assert!(
+        mask & 0b010 != 0,
+        "accepted socket should be writable pre-send; got mask {mask:#b}"
+    );
+    assert_eq!(
+        mask & 0b001,
+        0,
+        "accepted socket must NOT be readable before any data is sent; got mask {mask:#b}"
+    );
+
+    // Send from the client, then poll the server-side socket until
+    // it flips readable. This is the property the busy-loop-vs-real
+    // distinction hinges on.
+    spin_wait(
+        || match host.net_tcp_send(client, b"ping".to_vec()) {
+            Ok(_) => Ok(true),
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "send",
+    );
+    spin_wait(
+        || {
+            let mask = host.net_poll(accepted).expect("poll accepted");
+            Ok(mask & 0b001 != 0)
+        },
+        "accepted readable post-send",
+    );
+
+    // Drain, then confirm readable clears.
+    spin_wait(
+        || match host.net_tcp_recv(accepted, 64) {
+            Ok(b) if !b.is_empty() => Ok(true),
+            Ok(_) => Ok(false),
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "recv drain",
+    );
+    // After drain, another poll should report NOT readable (nothing
+    // pending). If the impl still reports readable here, we have the
+    // naive-constant bug.
+    let mask_after = host.net_poll(accepted).expect("poll accepted post-drain");
+    assert_eq!(
+        mask_after & 0b001,
+        0,
+        "accepted socket must NOT be readable after draining all pending data; got mask {mask_after:#b}"
+    );
+
+    host.net_tcp_close(client).expect("close client");
+    host.net_tcp_close(accepted).expect("close accepted");
+    host.net_tcp_close(server).expect("close server");
+}
+
+fn spin_accept(host: &mut HostState, server: u32) -> u32 {
+    let mut got = None;
+    spin_wait(
+        || match host.net_tcp_accept(server) {
+            Ok(Some(fd)) => {
+                got = Some(fd);
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "spin_accept",
+    );
+    got.expect("spin_accept produced an fd")
 }
 
 #[test]

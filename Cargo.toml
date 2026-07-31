@@ -145,6 +145,11 @@ filetime = "0.2"
 # after its role is known. Standard low-level socket crate; small,
 # widely used, no async.
 socket2 = "0.6"
+# wasip2:host/primitives.net-poll — single-fd readiness snapshot via
+# libc::poll (Unix) with timeout=0. Already a transitive dep via
+# many wasmtime dependencies; pinned explicitly here so the impl
+# has a public dep to lean on.
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }

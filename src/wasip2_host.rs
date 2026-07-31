@@ -38,10 +38,12 @@
 //!   bind / listen / connect / accept / send / recv / shutdown /
 //!   close cleanly; UDP splits create / bind / (connect+disconnect)
 //!   / send-{to,connected} / recv-{from,connected} / close.
-//!   `net-poll` is a stub that always reports readable|writable so
-//!   the guest's poll-and-retry loop always retries (correct, just
-//!   busy-loops — real epoll integration is
-//!   `docs/wasm-native-poll-design.md`).
+//! - `net-poll` is a real single-fd readiness snapshot via
+//!   `libc::poll` on Unix (timeout=0, POLLIN→readable, POLLOUT→
+//!   writable, POLLERR|POLLHUP→error). Non-Unix falls back to the
+//!   naive readable|writable constant. A multi-fd wait surface that
+//!   would let the guest actually yield rather than busy-loop is
+//!   designed in `docs/wasm-native-poll-design.md`.
 //!
 //! Stubbing rather than fabricating success matches the codebase's
 //! `no-fake-success` rule (see `wasmos-wasi-provider`'s `SOCKETS`
@@ -707,11 +709,13 @@ impl prim::Host for HostState {
     // integration needed at this layer — the guest's yielding
     // strategy is already the coordination point.
     //
-    // `net-poll` uses a per-socket `Socket::poll_for_events`
-    // equivalent implemented via libc::poll (Unix) or WSAPoll
-    // (Windows) — MVP just reports "readable|writable" always so the
-    // guest's loop always retries. Real epoll integration is the
-    // design doc `docs/wasm-native-poll-design.md`.
+    // `net-poll` on Unix routes to a single-fd libc::poll snapshot
+    // with timeout=0 (POLLIN → bit 0, POLLOUT → bit 1, POLLERR |
+    // POLLHUP → bit 2). On non-Unix it falls back to the naive
+    // readable|writable constant — Windows WSAPoll wiring is
+    // beyond MVP scope; the design doc for a multi-fd poll surface
+    // that replaces the timer-yield fallback lives at
+    // `docs/wasm-native-poll-design.md`.
     // -----------------------------------------------------------------
 
     fn net_tcp_create(&mut self, family: u32) -> Result<u32, HostError> {
@@ -1077,17 +1081,13 @@ impl prim::Host for HostState {
     }
 
     fn net_poll(&mut self, sock: u32) -> Result<u32, HostError> {
-        // MVP: any known socket reports "readable|writable" so the
-        // guest's poll-and-retry loop always retries. Real epoll /
-        // kqueue / IOCP integration is
-        // `docs/wasm-native-poll-design.md`. Correctness is fine —
-        // ops surface would-block until progress; the busy-loop is
-        // just inefficient. Reject unknown fds with invalid-arg so
-        // the guest can distinguish "socket gone" from "no events".
-        if !self.wasip2_fs.fds.contains_key(&sock) {
-            return Err(HostError::InvalidArgument);
-        }
-        Ok(0b11)
+        let entry = self
+            .wasip2_fs
+            .fds
+            .get(&sock)
+            .ok_or(HostError::InvalidArgument)?;
+        let raw = raw_socket_fd(entry).ok_or(HostError::InvalidArgument)?;
+        net_poll_impl(raw)
     }
 
     fn net_tcp_local_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
@@ -1325,6 +1325,86 @@ fn udp_entry_mut<'a>(
         FdEntry::UdpSocket(e) => Ok(e),
         _ => Err(HostError::InvalidArgument),
     }
+}
+
+/// Extract the raw OS-level socket handle from an `FdEntry` for
+/// use with `libc::poll`. Returns `None` for non-socket entries
+/// (files) so callers can distinguish "not a socket" from "socket
+/// with no readiness".
+///
+/// Unix: `AsRawFd::as_raw_fd`.  Non-Unix backends have their own
+/// handle types; this helper reports None on those and the poll
+/// path falls back to the naive constant. Extending to Windows
+/// means threading through `AsRawSocket` and calling `WSAPoll` in
+/// [`net_poll_impl`].
+#[cfg(unix)]
+fn raw_socket_fd(entry: &FdEntry) -> Option<std::os::fd::RawFd> {
+    use std::os::fd::AsRawFd;
+    match entry {
+        FdEntry::TcpSocket(e) => Some(e.socket.as_raw_fd()),
+        FdEntry::UdpSocket(e) => Some(e.socket.as_raw_fd()),
+        FdEntry::File(_) => None,
+    }
+}
+
+#[cfg(not(unix))]
+fn raw_socket_fd(entry: &FdEntry) -> Option<i64> {
+    match entry {
+        FdEntry::TcpSocket(_) | FdEntry::UdpSocket(_) => Some(0),
+        FdEntry::File(_) => None,
+    }
+}
+
+/// Single-fd readiness snapshot. Unix path uses `libc::poll` with a
+/// zero-timeout single-entry pollfd; the returned bitmask is
+/// translated to the WIT convention:
+///   bit 0 readable  (POLLIN)
+///   bit 1 writable  (POLLOUT)
+///   bit 2 error/hup (POLLERR | POLLHUP)
+///
+/// A revents value of 0 means "nothing ready this instant" — the
+/// guest's loop should yield via wasmos:runtime/timers before
+/// retrying.
+#[cfg(unix)]
+fn net_poll_impl(fd: std::os::fd::RawFd) -> Result<u32, HostError> {
+    let mut pfd = libc::pollfd {
+        fd,
+        events: libc::POLLIN | libc::POLLOUT,
+        revents: 0,
+    };
+    // Safety: single-entry pollfd, valid fd, zero timeout — libc::poll
+    // returns immediately with the current readiness snapshot. No
+    // pointer aliasing, no blocking.
+    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+    if rc < 0 {
+        return Err(map_io_kind(&std::io::Error::last_os_error()));
+    }
+    let re = pfd.revents;
+    let mut mask = 0u32;
+    if re & libc::POLLIN != 0 {
+        mask |= 0b001;
+    }
+    if re & libc::POLLOUT != 0 {
+        mask |= 0b010;
+    }
+    if re & (libc::POLLERR | libc::POLLHUP) != 0 {
+        mask |= 0b100;
+    }
+    // POLLNVAL (bad fd) shouldn't happen — we hold the socket alive
+    // through the FdEntry — but surface as error for safety.
+    if re & libc::POLLNVAL != 0 {
+        return Err(HostError::InvalidArgument);
+    }
+    Ok(mask)
+}
+
+#[cfg(not(unix))]
+fn net_poll_impl(_fd: i64) -> Result<u32, HostError> {
+    // Non-Unix fallback: naive constant. Guest busy-loops but the
+    // wasip2:host contract holds — ops that can't make progress
+    // return would-block, and the loop makes forward progress at
+    // the cost of CPU.
+    Ok(0b11)
 }
 
 /// Query `local_addr()` on a socket and encode as `NetEndpoint`.
