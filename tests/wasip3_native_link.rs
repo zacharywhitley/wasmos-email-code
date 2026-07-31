@@ -25,7 +25,7 @@
 
 use std::path::PathBuf;
 
-use wasmtime::component::{Component, Linker};
+use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Config, Engine, Store};
 use wasmos_runtime::{caps, HostState};
 
@@ -182,9 +182,39 @@ async fn wasi_p3_clocks_cm_links_and_instantiates() {
         .await
         .expect("instantiate wasi-p3-clocks-cm on native wasmtime");
 
-    let _ = instance
+    // End-to-end: call monotonic-clock.now twice and assert
+    // non-decreasing. Round-trips through wit-bindgen canonical-ABI
+    // lift/lower AND the guest's wasip2_host.clock_monotonic_now_ns
+    // import → our native Host::clock_monotonic_now_ns impl.
+    let mono_iface = instance
         .get_export_index(&mut store, None, "wasi:clocks/monotonic-clock@0.3.0")
         .expect("wasi:clocks/monotonic-clock@0.3.0 export must be present");
+    let now_ix = instance
+        .get_export_index(&mut store, Some(&mono_iface), "now")
+        .expect("find monotonic-clock.now");
+    let now = instance
+        .get_func(&mut store, now_ix)
+        .expect("get now func");
+    let mut out = vec![Val::U64(0)];
+    now.call_async(&mut store, &[], &mut out)
+        .await
+        .expect("call monotonic-clock.now");
+    let a = match &out[0] {
+        Val::U64(v) => *v,
+        other => panic!("expected U64 from now(), got {other:?}"),
+    };
+    now.call_async(&mut store, &[], &mut out)
+        .await
+        .expect("call monotonic-clock.now again");
+    let b = match &out[0] {
+        Val::U64(v) => *v,
+        other => panic!("expected U64 from now(), got {other:?}"),
+    };
+    assert!(
+        b >= a,
+        "monotonic-clock.now must be non-decreasing: a={a} b={b}"
+    );
+
     let _ = instance
         .get_export_index(&mut store, None, "wasi:clocks/system-clock@0.3.0")
         .expect("wasi:clocks/system-clock@0.3.0 export must be present");
@@ -215,7 +245,44 @@ async fn wasi_p3_random_cm_links_and_instantiates() {
         .await
         .expect("instantiate wasi-p3-random-cm on native wasmtime");
 
-    let _ = instance
+    // End-to-end: call get-random-u64. Round-trips through the guest's
+    // wasip2_host.random_get_bytes import → our native Host impl
+    // (which fills 8 bytes via getrandom). u64 chosen over
+    // get-random-bytes for simpler value marshalling (no list<u8>
+    // decode).
+    let random_iface = instance
         .get_export_index(&mut store, None, "wasi:random/random@0.3.0")
         .expect("wasi:random/random@0.3.0 export must be present");
+    let get_u64_ix = instance
+        .get_export_index(&mut store, Some(&random_iface), "get-random-u64")
+        .expect("find random.get-random-u64");
+    let get_u64 = instance
+        .get_func(&mut store, get_u64_ix)
+        .expect("get get-random-u64 func");
+    // Collect several samples; even bad RNGs produce non-zero often
+    // enough that "all zero across N calls" is essentially impossible.
+    let mut samples: Vec<u64> = Vec::new();
+    for _ in 0..4 {
+        let mut out = vec![Val::U64(0)];
+        get_u64
+            .call_async(&mut store, &[], &mut out)
+            .await
+            .expect("call random.get-random-u64");
+        match out[0] {
+            Val::U64(v) => samples.push(v),
+            ref other => panic!("expected U64, got {other:?}"),
+        }
+    }
+    assert!(
+        samples.iter().any(|s| *s != 0),
+        "get-random-u64 returned all-zero across {} samples: {samples:?}",
+        samples.len()
+    );
+    // High probability that two consecutive samples differ; catches a
+    // constant-response stub if one were ever introduced.
+    assert!(
+        samples.windows(2).any(|w| w[0] != w[1]),
+        "get-random-u64 returned the same value {} times: {samples:?}",
+        samples.len()
+    );
 }
