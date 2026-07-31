@@ -67,7 +67,7 @@
 //!   grows here later without an ABI change.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use duckdb::types::Value as DuckValue;
 use duckdb::Connection as DuckConn;
@@ -75,6 +75,10 @@ use sqlite_component_core::db::{
     Connection as SqliteConn, Error as SqliteError, StepResult, Value as SqliteValue,
 };
 
+use crate::procedures::{
+    ExecutionClass, InvocationContext, ProcedureDefinition, ProcedureError,
+    ProcedureProvider, ProcedureResult, ReturnShape,
+};
 use crate::projections::{
     ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
 };
@@ -155,6 +159,11 @@ impl std::error::Error for SqlError {}
 /// invocation + session state land.
 pub struct SqlService {
     providers: Vec<Arc<dyn ProjectionProvider>>,
+    /// External procedure providers registered via
+    /// [`Self::register_procedure_provider`]. Intrinsic procedures
+    /// (`wasmos.system.*`) are dispatched directly by
+    /// [`Self::execute`] and don't appear here.
+    procedure_providers: Vec<Arc<dyn ProcedureProvider>>,
     /// SQLite :memory: connection — home for wasmos.* relations.
     sqlite: SqliteConn,
     /// DuckDB in-memory connection — home for wasmos_history.* +
@@ -168,7 +177,12 @@ pub struct SqlService {
     /// Key format is the fully-qualified table name including the
     /// dotted schema prefix, e.g. `wasmos.system.info`. Values
     /// are the owning [`Engine`] variant.
-    table_engines: HashMap<String, Engine>,
+    ///
+    /// Mutex so `CALL wasmos.system.refresh()` can rebuild the map
+    /// through a shared `&self` receiver — refresh needs to mutate
+    /// this state, but the CALL surface passes `&self` all the
+    /// way down.
+    table_engines: Mutex<HashMap<String, Engine>>,
     /// Cached principal / capability snapshot passed to
     /// `ProjectionProvider::scan`. Zero values in slice 4/9a (the
     /// initial catalog has no row-level authorization); later
@@ -193,9 +207,10 @@ impl SqlService {
         let duckdb = DuckConn::open_in_memory().map_err(map_duckdb_err)?;
         Ok(Self {
             providers: Vec::new(),
+            procedure_providers: Vec::new(),
             sqlite,
             duckdb,
-            table_engines: HashMap::new(),
+            table_engines: Mutex::new(HashMap::new()),
             principal: "wasmos-runtime".into(),
             capabilities: Vec::new(),
         })
@@ -207,6 +222,16 @@ impl SqlService {
         self.providers.push(provider);
     }
 
+    /// Register an external procedure provider. Intrinsic procedures
+    /// (`wasmos.system.*`) are handled directly by the SqlService
+    /// and don't need registration.
+    pub fn register_procedure_provider(
+        &mut self,
+        provider: Arc<dyn ProcedureProvider>,
+    ) {
+        self.procedure_providers.push(provider);
+    }
+
     /// (Re)materialize every registered relation into the engine
     /// its schema owns per [`engine_for_schema`]. Drops any
     /// previously-materialized tables with the same name so
@@ -216,8 +241,19 @@ impl SqlService {
     /// The `table_engines` map is rebuilt from scratch each call so
     /// an engine-assignment change (a schema moved from wasmos.* to
     /// wasmos_history.*, or vice versa) picks up cleanly.
-    pub fn refresh(&mut self) -> Result<(), SqlError> {
-        self.table_engines.clear();
+    ///
+    /// Takes `&self` rather than `&mut self` so it can run from the
+    /// intrinsic `CALL wasmos.system.refresh()` dispatch path (which
+    /// only holds `&self` from execute()). The state that changes
+    /// lives behind a Mutex (`table_engines`) or uses interior
+    /// mutability (sqlite / duckdb connections use their own
+    /// internal synchronization).
+    pub fn refresh(&self) -> Result<(), SqlError> {
+        let mut engines_map = self
+            .table_engines
+            .lock()
+            .expect("table_engines mutex poisoned");
+        engines_map.clear();
         // Collect per-relation work in one pass so we can iterate
         // without holding a borrow on `self.providers` across engine
         // calls (borrow-checker friendly + easier reasoning about
@@ -259,7 +295,7 @@ impl SqlService {
                     self.materialize_duckdb(&qualified, &columns, rows)?
                 }
             }
-            self.table_engines.insert(qualified, engine);
+            engines_map.insert(qualified, engine);
         }
         Ok(())
     }
@@ -322,16 +358,26 @@ impl SqlService {
         Ok(())
     }
 
-    /// Execute a SQL query. Extracts quoted table references from
-    /// the SQL text, looks up each in the table→engine map, and
-    /// routes the query to the appropriate engine. Cross-engine
-    /// queries fail with `InvalidArgument` in slice 9a — the
-    /// materialization-based JOIN path lands as slice 9b.
+    /// Execute a SQL query. For SELECT / DML, extracts quoted table
+    /// references from the SQL text, looks up each in the table→
+    /// engine map, and routes the query to the appropriate engine.
+    /// Cross-engine queries fail with `InvalidArgument` in slice 9a
+    /// — the materialization-based JOIN path lands as slice 9b.
     ///
     /// Queries with no known table reference (`PRAGMA`,
     /// `sqlite_master` queries, expression evaluation) default to
     /// SQLite — the same behavior slices 4-8 exhibited.
+    ///
+    /// CALL statements route through [`Self::execute_call`] instead
+    /// — dispatched to the intrinsic `wasmos.system.*` procedure
+    /// set or to registered [`ProcedureProvider`]s (slice 11).
     pub fn execute(&self, sql: &str) -> Result<QueryResult, SqlError> {
+        // Detect CALL prefix before routing — CALL doesn't reference
+        // catalog tables, and running it through the query router
+        // would default to SQLite (wrong) or fail (also wrong).
+        if is_call_statement(sql) {
+            return self.execute_call(sql);
+        }
         let engine = self.route_query(sql)?;
         match engine {
             Engine::Sqlite => self.execute_sqlite(sql),
@@ -348,8 +394,12 @@ impl SqlService {
         let refs = extract_quoted_refs(sql);
         let mut engines: std::collections::BTreeSet<Engine> =
             std::collections::BTreeSet::new();
+        let engines_map = self
+            .table_engines
+            .lock()
+            .expect("table_engines mutex poisoned");
         for r in &refs {
-            if let Some(&e) = self.table_engines.get(r) {
+            if let Some(&e) = engines_map.get(r) {
                 engines.insert(e);
             }
         }
@@ -466,6 +516,235 @@ impl SqlService {
             rows: rows_out,
             rows_affected: 0,
         })
+    }
+
+    /// Route a CALL statement to either an intrinsic procedure or
+    /// a registered external [`ProcedureProvider`]. Slice 11 ships
+    /// with one intrinsic (`wasmos.system.refresh`); external
+    /// providers register via [`Self::register_procedure_provider`].
+    ///
+    /// Central authorization would check the procedure's
+    /// `required_capability` against the session's capability set
+    /// here; slice 11 stubs this as always-allow (the intrinsic
+    /// refresh + the mock test provider both accept any principal),
+    /// with real capability enforcement landing alongside the
+    /// capability authority service.
+    fn execute_call(&self, sql: &str) -> Result<QueryResult, SqlError> {
+        let (schema, procedure, args) = parse_call(sql)?;
+        let fqn = format!("{schema}.{procedure}");
+
+        let ctx = InvocationContext {
+            principal: self.principal.clone(),
+            capabilities: self.capabilities.clone(),
+            // Slice 11 stub — future slices grow real per-invocation
+            // correlation ids threaded through audit.
+            correlation_id: format!("corr-{fqn}"),
+            operation_id: None,
+        };
+
+        // Try intrinsic dispatch first. Intrinsic procedures live
+        // on the SqlService directly since they operate on its own
+        // state; external procedures fall through to the provider
+        // registry.
+        if schema == "wasmos.system" {
+            return self.invoke_intrinsic(&procedure, &args, &ctx);
+        }
+
+        // External-provider dispatch.
+        for p in &self.procedure_providers {
+            for def in p.procedures() {
+                if def.schema_name == schema && def.procedure_name == procedure {
+                    // Central capability check would go here — see
+                    // module doc; slice 11 accepts all.
+                    let result = p.invoke(&procedure, &args, &ctx).map_err(|e| {
+                        map_procedure_err(e, &fqn)
+                    })?;
+                    return Ok(procedure_result_to_query_result(result));
+                }
+            }
+        }
+
+        Err(SqlError::NotFound(format!("procedure not found: {fqn}")))
+    }
+
+    /// Invoke an intrinsic procedure implemented directly by the
+    /// SqlService. These operate on SqlService state and thus can't
+    /// register as external providers without a circular reference.
+    fn invoke_intrinsic(
+        &self,
+        procedure: &str,
+        _args: &[Value],
+        _ctx: &InvocationContext,
+    ) -> Result<QueryResult, SqlError> {
+        match procedure {
+            "refresh" => {
+                self.refresh()?;
+                Ok(QueryResult {
+                    column_names: Vec::new(),
+                    rows: Vec::new(),
+                    rows_affected: 0,
+                })
+            }
+            _ => Err(SqlError::NotFound(format!(
+                "unknown intrinsic procedure: wasmos.system.{procedure}"
+            ))),
+        }
+    }
+
+    /// Enumerate intrinsic + external procedure definitions. Useful
+    /// for a future `wasmos.sql.procedures` projection.
+    pub fn procedures(&self) -> Vec<ProcedureDefinition> {
+        let mut out: Vec<ProcedureDefinition> = intrinsic_procedures();
+        for p in &self.procedure_providers {
+            out.extend(p.procedures());
+        }
+        out
+    }
+}
+
+/// Intrinsic procedures the SqlService hosts directly. Slice 11
+/// ships `wasmos.system.refresh`; the same list backs both the
+/// dispatch table and the eventual `wasmos.sql.procedures`
+/// projection.
+fn intrinsic_procedures() -> Vec<ProcedureDefinition> {
+    vec![ProcedureDefinition {
+        schema_name: "wasmos.system".into(),
+        procedure_name: "refresh".into(),
+        parameters: Vec::new(),
+        returns: Some(ReturnShape {
+            shape_kind: "void".into(),
+        }),
+        required_capability: "wasmos.system.admin".into(),
+        // Refresh is idempotent — re-materialization is safe to
+        // retry; the second call produces the same catalog state.
+        execution_class: ExecutionClass::Idempotent,
+    }]
+}
+
+/// True iff the SQL text is a CALL statement. Case-insensitive
+/// prefix match on the trimmed input; adequate for slice 11 since
+/// callers feed the SqlService controlled text.
+fn is_call_statement(sql: &str) -> bool {
+    let trimmed = sql.trim_start();
+    if trimmed.len() < 5 {
+        return false;
+    }
+    trimmed[..5].eq_ignore_ascii_case("call ")
+        || trimmed[..4].eq_ignore_ascii_case("call")
+            && matches!(trimmed.as_bytes().get(4), Some(b'\t' | b'\n' | b'('))
+}
+
+/// Parse `CALL "schema.procedure"()` or `CALL schema.procedure(arg,
+/// arg)` into (schema, procedure, args). Slice 11 supports:
+///
+/// - Fully-qualified quoted names: `CALL "wasmos.system.refresh"()`
+/// - Fully-qualified unquoted names: `CALL wasmos.system.refresh()`
+/// - Argument literals: string ('foo'), integer, no expressions
+///
+/// Real SQL parsing lands with sqlparser-rs adoption; slice 11's
+/// controlled callers don't exercise the edge cases a full parser
+/// would need to handle.
+fn parse_call(sql: &str) -> Result<(String, String, Vec<Value>), SqlError> {
+    let trimmed = sql.trim().trim_end_matches(';').trim();
+    // Strip the CALL keyword.
+    if trimmed.len() < 4 || !trimmed[..4].eq_ignore_ascii_case("call") {
+        return Err(SqlError::Syntax(format!(
+            "expected CALL statement, got: {sql}"
+        )));
+    }
+    let rest = trimmed[4..].trim_start();
+
+    // Find opening paren.
+    let paren = rest
+        .find('(')
+        .ok_or_else(|| SqlError::Syntax("CALL: missing '('".into()))?;
+    let fqn_raw = rest[..paren].trim();
+    let args_raw = rest[paren + 1..]
+        .trim_end_matches(')')
+        .trim_end()
+        .trim_end_matches(')')
+        .trim();
+
+    // Unquote the FQN if quoted.
+    let fqn = if fqn_raw.starts_with('"') && fqn_raw.ends_with('"') {
+        &fqn_raw[1..fqn_raw.len() - 1]
+    } else {
+        fqn_raw
+    };
+
+    // Split fully-qualified name on the LAST dot: everything before is
+    // the schema, last segment is the procedure. Handles nested
+    // schema names like `wasmos.system.refresh` → schema=
+    // `wasmos.system`, procedure=`refresh`.
+    let last_dot = fqn
+        .rfind('.')
+        .ok_or_else(|| SqlError::Syntax(format!("CALL: name missing schema: {fqn}")))?;
+    let schema = fqn[..last_dot].to_string();
+    let procedure = fqn[last_dot + 1..].to_string();
+
+    // Parse args — slice 11 supports string literals and integers.
+    let args = if args_raw.is_empty() {
+        Vec::new()
+    } else {
+        parse_call_args(args_raw)?
+    };
+
+    Ok((schema, procedure, args))
+}
+
+fn parse_call_args(input: &str) -> Result<Vec<Value>, SqlError> {
+    // Simple comma-splitting; doesn't handle commas inside strings.
+    // Adequate for slice 11's demonstrating procedure (which takes
+    // zero args). Full arg parsing lands with sqlparser-rs.
+    let mut args = Vec::new();
+    for raw in input.split(',') {
+        let s = raw.trim();
+        if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
+            args.push(Value::String(s[1..s.len() - 1].to_string()));
+        } else if let Ok(n) = s.parse::<i64>() {
+            args.push(Value::S64(n));
+        } else if let Ok(f) = s.parse::<f64>() {
+            args.push(Value::F64(f));
+        } else if s.eq_ignore_ascii_case("null") {
+            args.push(Value::Null);
+        } else {
+            return Err(SqlError::InvalidArgument(format!(
+                "cannot parse CALL argument: {s}"
+            )));
+        }
+    }
+    Ok(args)
+}
+
+fn procedure_result_to_query_result(r: ProcedureResult) -> QueryResult {
+    match r {
+        ProcedureResult::Void => QueryResult {
+            column_names: Vec::new(),
+            rows: Vec::new(),
+            rows_affected: 0,
+        },
+        ProcedureResult::Rows(values) => QueryResult {
+            column_names: vec!["result".into()],
+            rows: values.into_iter().map(|v| vec![v]).collect(),
+            rows_affected: 0,
+        },
+        ProcedureResult::WorkflowId(id) => QueryResult {
+            column_names: vec!["workflow_id".into()],
+            rows: vec![vec![Value::String(id)]],
+            rows_affected: 0,
+        },
+    }
+}
+
+fn map_procedure_err(e: ProcedureError, fqn: &str) -> SqlError {
+    match e {
+        ProcedureError::NotFound => SqlError::NotFound(format!("procedure: {fqn}")),
+        ProcedureError::Unauthorized => {
+            SqlError::Unauthorized(format!("procedure: {fqn}"))
+        }
+        ProcedureError::InvalidArgument(s) => SqlError::InvalidArgument(s),
+        ProcedureError::Conflict(s) => SqlError::Conflict(s),
+        ProcedureError::Internal(s) => SqlError::Internal(s),
     }
 }
 

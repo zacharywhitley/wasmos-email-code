@@ -126,6 +126,13 @@ pub mod bootstrap;
 /// SqlService's multi-provider path works.
 pub mod analytics;
 
+/// Native Rust `ProcedureProvider` trait mirroring
+/// `wasmos:sql-procedure/provider@1.0.0` — slice 11. The interface
+/// real service crates (component manager, capability authority,
+/// scheduler) will implement to publish CALL-invokable
+/// administrative operations to the SQL catalog.
+pub mod procedures;
+
 /// Opt-in low-level API — the acknowledged migration target for
 /// callers of the pre-init() `HostState` / `caps::*` /
 /// `add_all_to_linker` shape. Deprecated in place at the crate
