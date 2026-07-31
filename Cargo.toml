@@ -142,16 +142,18 @@ getrandom = "0.3"
 # extension-loader pipeline without a second SQL substrate. The
 # underlying libsqlite3-sys is bundled — no system libsqlite dep.
 sqlite-component-core = { path = "../sqlink/sqlite-wasm/core" }
-# Slice 9 of the SQL-system-interface arc — the SqlService gains a
-# second execution engine for the wasmos_history.* and telemetry.*
-# schemas per spec §24 (global-eventual analytical data). Chose the
-# `duckdb` crate directly rather than pulling in ducklink-runtime
-# because ducklink pins wasmtime 46.0.1 and wasmos-runtime is on
-# 47.0.2 — bringing both wasmtime versions into one binary would
-# be a real cost for no immediate win. When ducklink's wasmtime
-# pin catches up (slice 9c: the B2 follow-on), the extension model
-# registers over this same duckdb::Connection.
+# Slice 9 of the SQL-system-interface arc — the SqlService fronts
+# DuckDB (via the `duckdb` crate, bundled) as the second execution
+# engine for the wasmos_history.* and telemetry.* schemas per spec
+# §24. Slice 9c-1 adds ducklink-runtime as a peer dep so wasm-
+# authored DuckDB extensions (scalar fns, table fns, aggregates,
+# virtual tables) can register over this same duckdb::Connection
+# via a downstream ExtensionServices impl. Now that ducklink's
+# wasmtime pin is 47.0.2 (matches wasmos-runtime), the two share
+# one wasmtime + libduckdb-sys in the workspace — no duplicate
+# transitive versions.
 duckdb = { version = "1.4", features = ["bundled"] }
+ducklink-runtime = { path = "../ducklink/crates/ducklink-runtime" }
 # wasip2:host/primitives.fs-set-times{,-at} — portable file-time
 # metadata setter. Handles the UTIME_OMIT-equivalent via
 # `FileTime::from_unix_time` and the two setter fns that take
