@@ -37,10 +37,16 @@ function log(msg) {
 
 async function main() {
     log(`opening session to ${WS_URL}`);
-    const sess = await Session.open({
-        mode: 'client',
-        connect: { endpoints: [`ext/${WS_URL}`] },
-    });
+    const sess = await Session.open(
+        {
+            mode: 'client',
+            connect: { endpoints: [`ext/${WS_URL}`] },
+        },
+        {
+            // M15: see the sub-side example for the pump rationale.
+            pump: true,
+        },
+    );
     log('session opened');
 
     // Give the subscriber some head-room to declare its subscription

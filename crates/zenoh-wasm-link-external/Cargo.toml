@@ -86,6 +86,12 @@ zenoh-link-commons = { path = "../../upstream/zenoh/io/zenoh-link-commons", opti
 zenoh-protocol = { path = "../../upstream/zenoh/commons/zenoh-protocol", optional = true }
 zenoh-result = { path = "../../upstream/zenoh/commons/zenoh-result", optional = true }
 
+# M15 wake-injection yield: PortableLink::read absorbs would-block by
+# yielding via tokio::task::yield_now(). Cfg-gated at the call site to
+# wasm-only, so on native builds the dep is present but unused (tokio
+# is already in the dep tree via zenoh-link-commons — no size cost).
+tokio = { version = "1", default-features = false, features = ["rt"] }
+
 # Native-only dev-deps for the roundtrip tests. Target-cfg is safe here —
 # tokio and zenoh-wasm-link-memory don't hit the `{ workspace = true }`
 # path-dep bug. `zenoh-wasm-link-memory` supplies a concrete `Link` impl

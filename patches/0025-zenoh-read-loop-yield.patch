@@ -1,0 +1,57 @@
+diff --git a/io/zenoh-transport/src/unicast/universal/link.rs b/io/zenoh-transport/src/unicast/universal/link.rs
+index cdabeae4b..755bb1ea4 100644
+--- a/io/zenoh-transport/src/unicast/universal/link.rs
++++ b/io/zenoh-transport/src/unicast/universal/link.rs
+@@ -319,6 +319,19 @@ async fn write_loop(
+ 
+                     // Reinsert the batch into the queue
+                     pipeline.refill(batch, priority);
++                    // Patch 0025 (M15 — wake + yield): symmetric to the
++                    // read_loop yield below. On wasm, the send_batch()
++                    // path also crosses the WIT boundary into JS
++                    // (`zenoh:host/websocket.send`) via a synchronous
++                    // WIT call, and although that side does not JSPI-
++                    // suspend today, the write pipeline can still
++                    // starve the scheduler under sustained publish
++                    // load. Explicit yield keeps the scheduler poll
++                    // window bounded on the tx hot path too. Cfg-gated
++                    // to wasm; native's TX runtime handles this via
++                    // multi-thread scheduling.
++                    #[cfg(target_family = "wasm")]
++                    tokio::task::yield_now().await;
+                 },
+                 _ = keep_alive_tracker.wait_if(write_priority.unwrap_or(Priority::Control) == Priority::Control) => {
+                     // A timeout occurred, no control/data messages have been sent during
+@@ -470,6 +483,32 @@ async fn read_loop<F: Fn() -> Box<[u8]>>(
+                     stats.inc_bytes(zenoh_stats::Rx, header_bytes + batch.len() as u64);
+                 }
+                 transport.read_messages(batch, &l, #[cfg(feature = "stats")] &stats)?;
++                // Patch 0025 (M15 — wake + yield): on wasm, JSPI-suspending host
++                // imports (e.g. `zenoh:host/websocket.recv`) freeze tokio's
++                // current-thread scheduler from polling its timer wheel for the
++                // duration of the suspension. The wheel keeps advancing against
++                // wall-clock but never fires — so `sleep(500ms)` registered
++                // before the JSPI suspend does not fire until the suspending
++                // recv returns. See docs/milestone-15-verify-h8.md for the H8
++                // confirmation and docs/milestone-15-verify-wake.md for the
++                // wake-injection fix.
++                //
++                // The fix: after each successful recv+parse, explicitly yield
++                // so the scheduler regains a poll cycle. Combined with JS-side
++                // wake-sentinel injection at `host-impl/websocket.js` (which
++                // resolves the pending recv promise every ~800 ms so recv
++                // returns without real data), the wheel gets a chance to poll
++                // pending timers at least once per wake window instead of once
++                // per real recv completion (which is unbounded — tens of
++                // seconds under KeepAlive-only traffic).
++                //
++                // Cfg-gated to wasm: on native the current-thread scheduler
++                // (or the multi-threaded runtime) polls the timer driver
++                // during its normal park cycle and this extra yield is a
++                // no-op noise. Kept off-native both to minimize churn and to
++                // keep the observation surface bounded to the wasm hot path.
++                #[cfg(target_family = "wasm")]
++                tokio::task::yield_now().await;
+             }
+             _ = lease_tracker.wait_if(priority.unwrap_or(Priority::Control) == Priority::Control) => {
+                 bail!("{link}: expired after {} milliseconds", lease_tracker.timeout().as_millis());

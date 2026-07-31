@@ -41,10 +41,23 @@ function log(msg) {
 
 async function main() {
     log(`opening session to ${WS_URL}`);
-    const sess = await Session.open({
-        mode: 'client',
-        connect: { endpoints: [`ext/${WS_URL}`] },
-    });
+    const sess = await Session.open(
+        {
+            mode: 'client',
+            connect: { endpoints: [`ext/${WS_URL}`] },
+        },
+        {
+            // M15: pump drives the wasm session's spawned read_loop /
+            // write_loop tasks between WIT calls. Without it the JS
+            // side never re-enters block_on, so the tasks are alive
+            // but never polled — KeepAlives never fire, samples
+            // never dispatch. Wake injection at
+            // host-impl/websocket.js provides the extra scheduling
+            // opportunities INSIDE each block_on cycle so the JSPI-
+            // suspending recv can be unstuck.
+            pump: true,
+        },
+    );
     log('session opened');
 
     const sub = await sess.subscribe(SEL);

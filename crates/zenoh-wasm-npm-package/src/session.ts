@@ -760,7 +760,21 @@ export class Session implements SessionGate {
             // reverts to M12/M13's 1/25 sample-delivery ceiling.
             return;
         }
-        const PARK_MS = 200;
+        // M15 (2026-07-31): reduced PARK_MS 200 → 1 to bound pump-call
+        // duration when the wake+yield loop is engaged. Rationale: with
+        // wake injection at host-impl/websocket.js firing every 800 ms
+        // and PortableLink::read absorbing would-block with a
+        // tokio::task::yield_now retry, each pump.yield_now() iteration
+        // ends up waiting for a full wake window because the scheduler
+        // round-robins pump and the read_loop task; a 200-iter pump
+        // took ~160 s under M15 conditions (empirical: pub-side put #1
+        // stalled 121 s in a first-pass smoke test). PARK_MS=1 caps
+        // one pump call at one wake cycle (~800 ms), which is small
+        // enough for putters to slot in. INTERVAL_MS unchanged; wake
+        // provides the fine-grained scheduling now, so pump only needs
+        // to periodically re-enter block_on rather than drive the
+        // wheel itself.
+        const PARK_MS = 1;
         const INTERVAL_MS = 500;
         this.pumpInterval = setInterval(() => {
             if (this.state === 'closed' || this.state === 'failed') {

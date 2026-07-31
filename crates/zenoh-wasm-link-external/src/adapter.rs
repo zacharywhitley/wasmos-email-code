@@ -255,11 +255,78 @@ impl LinkUnicastTrait for PortableLink {
         // callers that want streamed-EOF semantics get an error rather
         // than Ok(0). This matches how upstream's Ws/UnixPipe/Vsock
         // impls surface peer-close today.
-        self.inner.read(buffer).await.map_err(map_link_err)
+        //
+        // M15 wake-injection loop (wasm only): the WIT-based ws-browser
+        // link surfaces would-block conditions as
+        // `LinkError::Other("would-block")` — that is EXACTLY what a
+        // JS-side wake sentinel triggers (resolves the pending recv
+        // promise with `undefined`; guest sees `None`; the ws-browser-
+        // component then reports would-block). Rather than propagate
+        // that as an error which upstream would treat as fatal (killing
+        // the link), we absorb it: yield to give tokio's current-thread
+        // scheduler a poll cycle (during which the timer wheel fires
+        // any overdue entries — the whole point of the wake), then
+        // re-attempt the read. When real data lands the inner read
+        // returns `Ok(n)` and we forward it upstream unchanged.
+        //
+        // See docs/milestone-15-verify-wake.md for the empirical
+        // motivation and docs/milestone-15-verify-h8.md for the H8
+        // mechanism the wake+yield combo works around. Cfg-gated to
+        // wasm because on native the would-block signal cannot arise
+        // (no JSPI, no wake injection); the plain map_link_err path
+        // handles native traffic byte-for-byte as before.
+        #[cfg(target_family = "wasm")]
+        {
+            loop {
+                match self.inner.read(buffer).await {
+                    Ok(n) => return Ok(n),
+                    Err(LinkError::Other(ref msg)) if msg == "would-block" => {
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
+                    Err(e) => return Err(map_link_err(e)),
+                }
+            }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.inner.read(buffer).await.map_err(map_link_err)
+        }
     }
 
     async fn read_exact(&self, buffer: &mut [u8], _priority: Option<Priority>) -> ZResult<()> {
-        self.inner.read_exact(buffer).await.map_err(map_link_err)
+        // M15 wake-injection loop (wasm only): mirror the read() variant.
+        // read_exact composes multiple reads until the buffer is filled;
+        // each underlying read may see a wake-sentinel would-block, and
+        // we must absorb those just as read() does. Delegating to
+        // self.inner.read_exact would bypass the yield_now — the
+        // inner adapter's read_exact loops on read() and returns the
+        // first would-block error verbatim. So we hand-roll the loop
+        // here to intercept.
+        #[cfg(target_family = "wasm")]
+        {
+            let mut read = 0usize;
+            while read < buffer.len() {
+                match self.inner.read(&mut buffer[read..]).await {
+                    Ok(0) => {
+                        return Err(map_link_err(LinkError::Closed));
+                    }
+                    Ok(n) => {
+                        read += n;
+                    }
+                    Err(LinkError::Other(ref msg)) if msg == "would-block" => {
+                        tokio::task::yield_now().await;
+                        continue;
+                    }
+                    Err(e) => return Err(map_link_err(e)),
+                }
+            }
+            Ok(())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.inner.read_exact(buffer).await.map_err(map_link_err)
+        }
     }
 
     async fn close(&self) -> ZResult<()> {
