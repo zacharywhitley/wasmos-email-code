@@ -280,7 +280,7 @@ async fn perf_http_sandwich_vs_native() {
         linker
             .define_unknown_imports_as_traps(&component)
             .expect("trap-stub imports (baseline)");
-        wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+        wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
             .expect("wire wasmos:host/*");
         let _ = caps::wasi_p2(&mut linker);
 
@@ -301,7 +301,7 @@ async fn perf_http_sandwich_vs_native() {
     linker
         .define_unknown_imports_as_traps(&component)
         .expect("trap-stub imports (baseline)");
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire wasmos:host/*");
     let _ = caps::wasi_p2(&mut linker);
 

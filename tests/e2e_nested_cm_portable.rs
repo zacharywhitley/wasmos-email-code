@@ -64,7 +64,7 @@ async fn e2e_nested_component_via_wit_level_portable_path() {
         .expect("load runtime-guest.wasm — build it in wasm-cm first");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants");
     caps::wasi_p2(&mut linker).expect("wire wasi:p2 for the adapter");
     caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");

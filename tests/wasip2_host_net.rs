@@ -25,7 +25,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use wasmos_runtime::wasip2_host::wasip2::host::primitives::{Host, HostError, NetEndpoint};
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 #[cfg(unix)]
 use wasmos_runtime::wasip2_host::net_wait_await;
 

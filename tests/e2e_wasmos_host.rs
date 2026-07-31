@@ -39,7 +39,7 @@ use wasmos_runtime::wasmos::host::http::{
 };
 use wasmos_runtime::wasmos::host::timers::Host as TimersHost;
 use wasmos_runtime::wasmos::runtime::types::ErrorCategory;
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn timers_wait_for_nanos_zero_returns_immediately() {
@@ -250,9 +250,9 @@ fn caps_host_timers_and_http_register_on_a_component_linker() {
         wasmtime::component::Linker::new(&engine);
     // Guard against a future refactor that drops the caps functions.
     // If the WIT gets renamed on the wire we'd fail earlier at bindgen.
-    wasmos_runtime::caps::host_timers(&mut linker, |s| s)
+    wasmos_runtime::internal::caps::host_timers(&mut linker, |s| s)
         .expect("host_timers registration should succeed");
-    wasmos_runtime::caps::host_http(&mut linker, |s| s)
+    wasmos_runtime::internal::caps::host_http(&mut linker, |s| s)
         .expect("host_http registration should succeed");
     // Use the linker so the compiler doesn't optimise it away.
     let _ = Arc::new(Mutex::new(linker));

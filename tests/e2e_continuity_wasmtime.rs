@@ -43,7 +43,7 @@ use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
 
 use wasmos_runtime::continuity::ContinuityCtx;
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 // Bindgen for the guest-facing world. Only used inside this test file
 // to give us typed helpers for calling the guest's exports and typed
@@ -159,7 +159,7 @@ fn linker_for_test(engine: &Engine) -> Linker<HostState> {
     // Only wire what the counter-workload guest actually imports:
     // `wasmos:continuity/{substrate,kv}`. The `types` interface has
     // no functions and needs no linker handler.
-    wasmos_runtime::caps::continuity(&mut linker, |s| s)
+    wasmos_runtime::internal::caps::continuity(&mut linker, |s| s)
         .expect("wire wasmos:continuity/{substrate,kv}");
     linker
 }

@@ -165,7 +165,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames() {
     linker
         .define_unknown_imports_as_traps(&component)
         .expect("trap-stub imports (baseline)");
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + wasmos:host/*");
     let _ = caps::wasi_p2(&mut linker);
 

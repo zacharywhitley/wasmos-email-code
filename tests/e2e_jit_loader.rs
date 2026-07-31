@@ -43,7 +43,7 @@ async fn e2e_jit_loader_installs_inner_funcref_into_outer_table() {
         .expect("load guest-demo-jit-loader component");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants");
     // wit-bindgen-rt's default cdylib pulls wasi:cli/environment (and a few
     // sibling p2 interfaces) — wire the WASI p2 impls so instantiate_async

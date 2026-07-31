@@ -24,7 +24,7 @@
 use std::path::PathBuf;
 
 use wasmos_runtime::wasip2_host::wasip2::host::primitives::{FsKind, Host, HostError};
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 fn fresh_tmp() -> tempfile::TempDir {
     tempfile::tempdir().expect("mktemp")

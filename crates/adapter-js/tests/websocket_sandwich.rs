@@ -50,7 +50,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
 
@@ -191,9 +191,9 @@ async fn adapter_js_websocket_sandwich_roundtrips_text_and_binary_frames() {
     linker
         .define_unknown_imports_as_traps(&component)
         .expect("trap-stub imports (baseline)");
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + wasmos:host/*");
-    let _ = wasmos_runtime::caps::wasi_p2(&mut linker);
+    let _ = wasmos_runtime::internal::caps::wasi_p2(&mut linker);
 
     let state = HostState::new().with_engine(engine.clone());
     let mut store = Store::new(&engine, state);

@@ -2,6 +2,34 @@
 //!
 //! Guest components import interfaces from the `host:wasmtime` package to
 //! drive a nested `wasmtime::*` runtime; this crate satisfies those imports.
+//!
+//! ## Public API surface (slice 5+)
+//!
+//! - [`bootstrap::init`] — the supported zero-argument entry point.
+//!   Returns a [`bootstrap::System`] carrying the boot record and a
+//!   live [`sql::SqlService`] with the catalog projections
+//!   materialized.
+//! - [`configuration`], [`projections`], [`sql`], [`analytics`] —
+//!   the WIT-adjacent Rust surfaces the boot flow assembles.
+//!
+//! ## Deprecated low-level API (moving out in 2.0)
+//!
+//! [`HostState`] / [`caps`] / [`add_all_to_linker`] and friends
+//! predate the zero-argument bootstrap. They are marked
+//! `#[deprecated(since = "0.2.0")]` and re-exported via
+//! [`internal`] as the acknowledged opt-in path for callers that
+//! genuinely need direct linker access (test harnesses, embedders
+//! composing wasmos into a caller-controlled wasmtime runtime).
+//! Scheduled for removal in wasmos-runtime 2.0.
+
+// Silence deprecation warnings from wasmos-runtime's OWN internal
+// uses of the deprecated low-level items — bootstrap.rs +
+// wasip2_host.rs + configuration.rs + host_kv.rs + continuity.rs +
+// http_streaming.rs + zerofs.rs + boot.rs all still touch HostState
+// / caps / etc. as implementation detail. External callers still
+// see the warnings normally; this attribute only affects the
+// current crate.
+#![allow(deprecated)]
 
 use wasmtime::component::{HasData, Linker, Resource, ResourceTable};
 
@@ -98,11 +126,23 @@ pub mod bootstrap;
 /// SqlService's multi-provider path works.
 pub mod analytics;
 
+/// Opt-in low-level API — the acknowledged migration target for
+/// callers of the pre-init() `HostState` / `caps::*` /
+/// `add_all_to_linker` shape. Deprecated in place at the crate
+/// root and re-exported here so external callers can rename their
+/// imports to signal they've read the deprecation. Slated for
+/// removal in wasmos-runtime 2.0; see `internal` module docs.
+pub mod internal;
+
 /// Per-store state for guest-created wasmtime stores.
 ///
 /// Holds a preview-1 WASI ctx so any core-wasm module the guest instantiates
 /// via the linker can import `wasi_snapshot_preview1.*`. Starts empty; the
 /// guest customizes it through `wasi-ctx-builder`.
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::GuestStoreState. Scheduled for removal in 2.0."
+)]
 pub struct GuestStoreState {
     /// Preview-1 WASI ctx used by any core-wasm module the guest instantiates
     /// via the (core) linker. Customized by wasi-ctx-builder.attach-to.
@@ -507,6 +547,10 @@ use w::types::{Error, Mutability, ValType};
 ///
 /// See `tests/phase1.rs::phase12_2_multi_thread_concurrent_stores` for a
 /// worked example.
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::HostState. Scheduled for removal in 2.0."
+)]
 pub struct HostState {
     table: ResourceTable,
     linker_table: ResourceTable,
@@ -824,6 +868,10 @@ impl wasmtime_wasi::WasiView for HostState {
 }
 
 /// Marker used to plumb `&mut HostState` through `bindgen!`'s `HasData` layer.
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use wasmos_runtime::internal::HostData. Scheduled for removal in 2.0."
+)]
 pub struct HostData;
 
 impl HasData for HostData {
@@ -837,6 +885,10 @@ impl HasData for HostData {
 /// loaded through the control-plane can call those host surfaces
 /// against the inner GuestStoreState (which inherits the outer
 /// HostState's bootstrap + caps at store creation).
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use wasmos_runtime::internal::GuestData. Scheduled for removal in 2.0."
+)]
 pub struct GuestData;
 
 impl HasData for GuestData {
@@ -855,6 +907,10 @@ impl HasData for GuestData {
 /// that should be granted deliberately.
 ///
 /// For a full-trust convenience use [`add_all_to_linker`].
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_to_linker. Scheduled for removal in 2.0."
+)]
 pub fn add_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     getter: fn(&mut T) -> &mut HostState,
@@ -920,6 +976,10 @@ pub fn add_to_linker<T: Send + 'static>(
 /// are backed by the native impls in [`crate::wasip2_host`]; the
 /// only per-embedder input is the optional preopen list configured
 /// via [`HostState::with_preopens`].
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::add_all_to_linker. Scheduled for removal in 2.0."
+)]
 pub fn add_all_to_linker<T: Send + 'static>(
     linker: &mut Linker<T>,
     getter: fn(&mut T) -> &mut HostState,
@@ -943,6 +1003,10 @@ pub fn add_all_to_linker<T: Send + 'static>(
 /// caps::component(&mut linker, |s| s)?; // let the guest instantiate components
 /// // (deliberately not exposing cache/logging)
 /// ```
+#[deprecated(
+    since = "0.2.0",
+    note = "Low-level API — use bootstrap::init() for supported embedding, or opt into low-level access via wasmos_runtime::internal::caps. Scheduled for removal in 2.0."
+)]
 pub mod caps {
     use super::{host, HostData, HostState};
     use wasmtime::component::Linker;

@@ -47,7 +47,7 @@ async fn e2e_nested_cm_u32_signature_coerces() {
         .expect("load composed nested-cm-u32 component");
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants");
     caps::wasi_p2(&mut linker).expect("wire wasi:p2 for the adapter");
 

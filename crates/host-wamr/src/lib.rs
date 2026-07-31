@@ -128,7 +128,7 @@ pub struct WamrFunction {
 }
 
 /// State passed to wasmtime's linker for host:wamr registration.
-/// Matches the shape of `wasmos_runtime::HostState` — a
+/// Matches the shape of `wasmos_runtime::internal::HostState` — a
 /// `ResourceTable` for wasm-facing resource handles and enough
 /// context to look them up.
 pub struct HostState {
@@ -2108,7 +2108,7 @@ fn portable_err(e: WamrError) -> host::wamr::types::Error {
 }
 
 /// Register every host:wamr interface on a wasmtime component linker.
-/// Companion to `wasmos_runtime::add_to_linker` — call from a
+/// Companion to `wasmos_runtime::internal::add_to_linker` — call from a
 /// native embedder to serve adapter-wamr.wasm's `host:wamr` imports.
 ///
 /// Also registers the ADR-0004 Layer-1 uniform host primitives

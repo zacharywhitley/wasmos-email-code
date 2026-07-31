@@ -62,7 +62,7 @@ use wasmtime::component::{Component, Linker};
 use wasmtime::{Engine, Store};
 
 use wasmos_runtime::continuity::ContinuityCtx;
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 // Bindgen for the guest-facing world — same shape the sibling
 // wasmtime-only test uses. Gives typed helpers for calling the guest's
@@ -553,7 +553,7 @@ fn run_destination(guest_wasm: &Path, envelope: &WcContinuityEnvelope) -> Result
         .map_err(|e| format!("load guest component: {e}"))?;
 
     let mut linker: Linker<HostState> = Linker::new(&engine);
-    wasmos_runtime::caps::continuity(&mut linker, |s| s)
+    wasmos_runtime::internal::caps::continuity(&mut linker, |s| s)
         .map_err(|e| format!("wire wasmos:continuity/*: {e}"))?;
 
     // Bootstrap a fresh continuity ctx at generation 0. The workload

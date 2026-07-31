@@ -31,7 +31,7 @@ use wasmos_runtime::continuity::{
     ContinuityCtx,
 };
 use wasmos_runtime::host_kv::kv_wit as host_kv_wit;
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
 fn wit_workload_id(w: WorkloadId) -> types_wit::WorkloadId {
     let bytes = *w.as_uuid().as_bytes();

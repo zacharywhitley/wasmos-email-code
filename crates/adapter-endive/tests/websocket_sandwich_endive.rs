@@ -5,7 +5,7 @@
 //! (commit b66de6c) exactly in shape — same dynamic wasmtime Val API,
 //! same tokio-tungstenite echo server, same text + binary round-trip
 //! assertions — but points at
-//! `target/wasm32-unknown-unknown/release/adapter_endive.wasm`.
+//! `target/wasm32-unknown-unknown/release/adapter_endive.component.wasm`.
 //!
 //! The full sandwich under test:
 //!
@@ -48,10 +48,12 @@
 //! and a binary frame (`[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x7F, 0xFF]`).
 //! Both must arrive back byte-for-byte with their type-tag preserved.
 //!
-//! Skipped if `adapter_endive.wasm` isn't on disk. Build first with:
+//! Skipped if `adapter_endive.component.wasm` isn't on disk. Build first
+//! with the two-step recipe (bare `cargo build` + `wasm-tools component
+//! new`) — same shape adapter-wasm-cm uses:
 //!
 //! ```sh
-//! cargo component build -p adapter-endive --target wasm32-unknown-unknown --release
+//! just build-adapter-endive
 //! ```
 //!
 //! Env override: `WASMOS_ADAPTER_ENDIVE` — absolute path to the
@@ -73,12 +75,14 @@ use tokio_tungstenite::tungstenite::Message;
 
 use wasmtime::component::{Component, Linker, Val};
 use wasmtime::{Engine, Store};
-use wasmos_runtime::HostState;
+use wasmos_runtime::internal::HostState;
 
-/// Locate the built `adapter_endive.wasm` component. cargo-component's
-/// output is a real .wasm component (not a bare module), so no
-/// `wasm-tools component new` step is needed for adapter-endive — the
-/// `.wasm` file is directly loadable as a component.
+/// Locate the built `adapter_endive.component.wasm` component. Since
+/// commit 841f7b8 the adapter-endive build recipe (`just
+/// build-adapter-endive`) uses bare `cargo build` + `wasm-tools
+/// component new` — same shape adapter-wasm-cm uses — so the raw
+/// `adapter_endive.wasm` on disk is a bare core module and the
+/// componentized artefact lives at `adapter_endive.component.wasm`.
 fn adapter_endive_path() -> PathBuf {
     if let Ok(v) = std::env::var("WASMOS_ADAPTER_ENDIVE") {
         return PathBuf::from(v);
@@ -88,14 +92,14 @@ fn adapter_endive_path() -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.pop(); // crates/
     p.pop(); // workspace root
-    p.push("target/wasm32-unknown-unknown/release/adapter_endive.wasm");
+    p.push("target/wasm32-unknown-unknown/release/adapter_endive.component.wasm");
     p
 }
 
 fn skip_if_missing(path: &Path) -> bool {
     if !path.exists() {
         eprintln!(
-            "SKIP: adapter_endive.wasm not found at {}\n    build with: cargo component build -p adapter-endive --target wasm32-unknown-unknown --release",
+            "SKIP: adapter_endive.component.wasm not found at {}\n    build with: just build-adapter-endive",
             path.display()
         );
         return true;
@@ -202,7 +206,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_en
 
     let engine = Engine::default();
     let component =
-        Component::from_file(&engine, &adapter).expect("load adapter_endive.wasm");
+        Component::from_file(&engine, &adapter).expect("load adapter_endive.component.wasm");
 
     // Same linker recipe as the adapter-wasm-cm / adapter-wamr sandwich
     // tests: trap-stub every import baseline (belt-and-suspenders — the
@@ -216,7 +220,7 @@ async fn websocket_sandwich_roundtrips_text_and_binary_frames_through_adapter_en
     linker
         .define_unknown_imports_as_traps(&component)
         .expect("trap-stub imports (baseline)");
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + wasmos:host/*");
 
     let state = HostState::new().with_engine(engine.clone());

@@ -207,7 +207,7 @@ async fn sandwich_composes_and_instantiates() {
     linker
         .define_unknown_imports_as_traps(&component)
         .expect("trap-stub imports (baseline)");
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + host:bootstrap + host:caps + host:grants + wasmos:host/*");
     caps::wasi_p2(&mut linker).expect("wire wasi:p2 for adapter");
     caps::wasmcm_host(&mut linker).expect("wire wasmcm:host/core-engine");
@@ -327,7 +327,7 @@ async fn middle_layer_fetch_roundtrips_via_reqwest() {
     // covers those. Everything else (wasmos:runtime/core,
     // wasmcm:host/*, wasi:*) stays trap-stubbed — fetch's code path
     // doesn't touch them.
-    wasmos_runtime::add_all_to_linker(&mut linker, |s| s)
+    wasmos_runtime::internal::add_all_to_linker(&mut linker, |s| s)
         .expect("wire host:wasmtime + wasmos:host/*");
     // Best-effort: wire wasi:p2 too so any WASI stdio the adapter
     // pulls in at runtime resolves. If the wasip1 adapter emitted
