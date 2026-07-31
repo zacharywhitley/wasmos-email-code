@@ -10,7 +10,22 @@ duration of the beta; `1.0.0` and beyond follow strict semver).
 
 ## [Unreleased]
 
-Nothing yet.
+### Changed
+
+-   **`OpenOptions.pump` default flipped from `false` to `true`**
+    for `client` and `peer` mode (and for configs whose mode we
+    can't determine). `router` mode still defaults to `false`. Opt
+    out with `Session.open(cfg, { pump: false })` for strictly
+    single-session workloads. M16-c —
+    `docs/milestone-16c-auto-pump.md`. Addresses M16-a friction #1:
+    pre-M16c consumers who forgot the opt-in got a session that
+    opened, subscribed, then silently received zero samples, looking
+    identical to the pre-M15 failure mode.
+
+### Simplified
+
+-   `examples/m11-cross-session-{pub,sub}.mjs` no longer pass
+    `{ pump: true }` — the auto-enable default covers them.
 
 ## [0.1.0-alpha.2] — 2026-07-31
 
