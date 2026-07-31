@@ -9,7 +9,14 @@
 // under named exports so `import { Session } from '@tegmentum/zenoh-wasm'`
 // stays clean.
 
-export { Session, type OpenOptions, type WebSocketBindingChoice } from './session.js';
+export {
+    Session,
+    type OpenOptions,
+    type WebSocketBindingChoice,
+    type ReconnectConfig,
+    type DisconnectHandler,
+    type ReconnectHandler,
+} from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';
 export { Queryable, type QueryableOptions } from './queryable.js';

@@ -112,6 +112,7 @@ export class Session {
   declareQueryable(keyExpr: string): Queryable;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
   close(): void;
+  closeAsync(timeoutMs: number): void;
 }
 
 export class Subscription {

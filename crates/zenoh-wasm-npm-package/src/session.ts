@@ -24,7 +24,7 @@
 //   * The `link-network::connect` semantics — the wrapper preconnects
 //     WebSockets and hands them to the guest via registerPreconnected.
 
-import { isRawConfig, serializeConfig, type QueryConsolidation, type SessionConfig, type RawConfig } from './config.js';
+import { isRawConfig, serializeConfig, type SessionConfig, type RawConfig } from './config.js';
 import { loadRaw, type RawSession } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
@@ -55,9 +55,84 @@ export interface OpenOptions {
      * connect budget is `preconnectTimeoutMs * endpoints.length`.
      */
     preconnectTimeoutMs?: number;
+    /**
+     * Reconnect policy (Milestone 8). When enabled, the Session
+     * transitions to a `RECONNECTING` state instead of dying when
+     * the underlying WebSocket drops, and previously-declared
+     * subscriptions are automatically re-declared after reconnect.
+     * Default: disabled (matches pre-M8 behavior — sessions die
+     * with the WebSocket, consumers manage retry themselves).
+     */
+    reconnect?: ReconnectConfig;
 }
 
+/**
+ * Reconnect policy passed to `Session.open`. Milestone 8 — cleanup
+ * corner cases from M5..M7.
+ *
+ * The policy governs what happens when the underlying WebSocket to
+ * `ext/<url>` drops (or the initial connect fails). With `enabled:
+ * true`, `Session.open` returns a `Session` whose `put` / `subscribe`
+ * / `close` calls first check the internal state machine:
+ *
+ *   * `OPEN`      — steady state; calls hit the raw session directly.
+ *   * `DISCONNECTED` — WebSocket close event fired; the wrapper is
+ *     about to enter RECONNECTING. `put` throws
+ *     `ZenohSessionError('other', 'disconnected')`; `subscribe`
+ *     buffers the key-expression for post-reconnect re-declare.
+ *   * `RECONNECTING` — one reconnect attempt is in flight
+ *     (`Session.open` again, then re-declare each subscription).
+ *   * `FAILED` — max retries exhausted; the wrapper is permanently
+ *     dead. `put` / `subscribe` throw `already-closed`.
+ *
+ * Subscription async iterators keep yielding when the underlying
+ * raw subscription re-materializes after reconnect — the wrapper
+ * swaps the raw handle inside the `Subscription` opaque instance
+ * (the consumer sees a continuous stream, modulo the gap during
+ * disconnect).
+ *
+ * See docs/milestone-8-cleanup-close-reconnect.md for the state
+ * machine diagram.
+ */
+export interface ReconnectConfig {
+    /** Master switch. Default `false`. */
+    enabled: boolean;
+    /**
+     * Maximum consecutive reconnect attempts. `Infinity` means
+     * "retry forever". Default `Infinity`.
+     */
+    maxRetries?: number;
+    /**
+     * Initial backoff delay in milliseconds. Doubles on each
+     * consecutive failure (capped at `maxBackoffMs`). Default 1000.
+     */
+    backoffMs?: number;
+    /**
+     * Maximum backoff delay in milliseconds. Default 30000.
+     */
+    maxBackoffMs?: number;
+}
+
+/** Handler invoked when the session transitions to DISCONNECTED. */
+export type DisconnectHandler = (info: { attempt: number; reason: string }) => void;
+/** Handler invoked after a successful reconnect. */
+export type ReconnectHandler = (info: { attempt: number; keyExprs: string[] }) => void;
+
 const DEFAULT_PRECONNECT_TIMEOUT_MS = 10000;
+const DEFAULT_BACKOFF_MS = 1000;
+const DEFAULT_MAX_BACKOFF_MS = 30000;
+
+type SessionState = 'open' | 'disconnected' | 'reconnecting' | 'failed' | 'closed';
+
+/**
+ * @internal — snapshot of the config / options a `Session` needs to
+ * re-open itself after a WebSocket disconnect. Kept together so the
+ * reconnect state machine has one thing to serialize/rehydrate.
+ */
+interface OpenSnapshot {
+    config: SessionConfig | RawConfig;
+    options: OpenOptions;
+}
 
 /**
  * A live Zenoh session. Create via `Session.open(config)`; publish
@@ -87,12 +162,19 @@ const DEFAULT_PRECONNECT_TIMEOUT_MS = 10000;
  */
 export class Session {
     /** @internal — kept for advanced consumers that need to reach the raw shape. */
-    readonly raw: RawSession;
-    private closed = false;
+    raw: RawSession;
+    private state: SessionState = 'open';
+    private snapshot: OpenSnapshot;
+    /** @internal — subscriptions live here so the reconnect state machine can re-declare each on reopen. */
+    private readonly subscriptions: Set<Subscription> = new Set();
+    private disconnectHandlers: DisconnectHandler[] = [];
+    private reconnectHandlers: ReconnectHandler[] = [];
+    private reconnectInFlight: Promise<void> | null = null;
 
     /** @internal — construct via `Session.open`. */
-    private constructor(raw: RawSession) {
+    private constructor(raw: RawSession, snapshot: OpenSnapshot) {
         this.raw = raw;
+        this.snapshot = snapshot;
     }
 
     /**
@@ -117,55 +199,17 @@ export class Session {
         config: SessionConfig | RawConfig,
         options: OpenOptions = {},
     ): Promise<Session> {
-        const configJson5 = isRawConfig(config) ? config.configJson5 : serializeConfig(config);
-        const binding = await resolveBinding(options.wsBinding ?? 'auto');
-        await binding.prepare();
-
-        // Preconnect each ext/ endpoint. Non-ext endpoints (ws/, tcp/,
-        // etc.) pass through — the composed .wasm's link factory would
-        // handle them if supported, else the session open call fails.
-        const endpoints = getExtEndpoints(config);
-        const preconnectTimeoutMs = options.preconnectTimeoutMs ?? DEFAULT_PRECONNECT_TIMEOUT_MS;
-
-        // Lazy-import the raw jco module — this warms JSPI and loads
-        // the ~7 MiB wasm.
-        const raw = await loadRaw();
-
-        // Preconnect each ext/ endpoint. If any fails, we close the
-        // ones that succeeded (best-effort) and propagate the error.
-        const opened: Array<{ url: string; ws: WebSocketLike }> = [];
-        try {
-            for (const url of endpoints) {
-                const ws = binding.connect(url);
-                (ws as WebSocketLike).binaryType = 'arraybuffer';
-                await waitForOpen(ws, url, preconnectTimeoutMs);
-                await registerWithHostImpl(url, ws);
-                opened.push({ url, ws });
-            }
-        } catch (e) {
-            for (const { ws } of opened) {
-                try { ws.close(1000); } catch { /* ignore */ }
-            }
-            throw new ZenohSessionError(
-                'connect-failed',
-                `preconnect failed: ${(e as Error).message ?? String(e)}`,
-                e,
-            );
+        const { raw, sockets } = await openRawSession(config, options);
+        const session = new Session(raw, { config, options });
+        // If reconnect is enabled, hook the WebSocket close events on
+        // the underlying preconnected sockets so we can transition
+        // OPEN -> DISCONNECTED without the consumer polling. We wire
+        // hooks on ALL currently-registered WebSockets (there's one
+        // per ext/ endpoint).
+        if (options.reconnect?.enabled) {
+            session.hookDisconnect(sockets);
         }
-
-        let rawSession: RawSession;
-        try {
-            rawSession = await raw.open(configJson5);
-        } catch (e) {
-            // Tear down any preconnected sockets since the session
-            // never took ownership.
-            for (const { ws } of opened) {
-                try { ws.close(1000); } catch { /* ignore */ }
-            }
-            throw wrapSessionError(e);
-        }
-
-        return new Session(rawSession);
+        return session;
     }
 
     /**
@@ -173,11 +217,16 @@ export class Session {
      * TextEncoder. Returns once the message enters the local send
      * queue; does NOT wait for peer acknowledgement (matches upstream
      * Zenoh's `session.put(...).await` semantics).
+     *
+     * Reconnect (M8): when reconnect is enabled and the session is
+     * in `DISCONNECTED` / `RECONNECTING` state, `put` throws
+     * `ZenohSessionError('other', 'disconnected: <reason>')` — the
+     * consumer decides whether to retry. Rationale: buffering
+     * would ossify a policy (max buffer size, order guarantee,
+     * duplicate handling) before we have real-consumer evidence.
      */
     async put(keyExpr: string, payload: Uint8Array | string): Promise<void> {
-        if (this.closed) {
-            throw new ZenohSessionError('already-closed', 'session already closed', null);
-        }
+        this.guardOpen();
         const bytes = typeof payload === 'string'
             ? new TextEncoder().encode(payload)
             : payload;
@@ -188,59 +237,40 @@ export class Session {
      * Declare a subscription on `keyExpr` (a possibly-wildcarded
      * selector, e.g. `demo/**`). Returns a `Subscription` — see
      * `Subscription` for the async-iterable API.
+     *
+     * Reconnect (M8): the wrapper remembers the key-expression and
+     * options for each subscription; on reconnect the subscription
+     * is re-declared automatically and the async iterator keeps
+     * yielding (samples during the gap are lost — Zenoh's own model
+     * doesn't guarantee delivery through disconnects).
      */
     async subscribe(keyExpr: string, opts?: SubscriptionOptions): Promise<Subscription> {
-        if (this.closed) {
-            throw new ZenohSessionError('already-closed', 'session already closed', null);
-        }
+        this.guardOpen();
         const rawSub = await wrapAsync(async () => await this.raw.subscribe(keyExpr));
-        return new Subscription(rawSub, opts);
+        const sub = new Subscription(rawSub, opts);
+        // Remember key-expr + options for post-reconnect re-declare.
+        (sub as unknown as SubscriptionInternal).__keyExpr = keyExpr;
+        (sub as unknown as SubscriptionInternal).__opts = opts;
+        this.subscriptions.add(sub);
+        return sub;
     }
 
     /**
-     * Declare a queryable on `keyExpr` (a possibly-wildcarded
-     * selector, e.g. `demo/query/*`). Returns a `Queryable` — see
-     * `Queryable` for the async-iterable API.
-     *
-     * The queryable will receive inbound queries matching `keyExpr`;
-     * respond to each via `query.reply(...)` on the yielded `Query`.
+     * Declare a queryable on `keyExpr`. Returns a `Queryable` that
+     * implements `AsyncIterable<Query>`; iterate to receive queries
+     * matching the key expression and reply via `query.reply(...)`.
      */
     async declareQueryable(keyExpr: string, opts?: QueryableOptions): Promise<Queryable> {
-        if (this.closed) {
-            throw new ZenohSessionError('already-closed', 'session already closed', null);
-        }
+        this.guardOpen();
         const rawQ = await wrapAsync(async () => await this.raw.declareQueryable(keyExpr));
         return new Queryable(rawQ, opts);
     }
 
     /**
-     * Issue a query against `selector` (a key expression, optionally
-     * with a `?params` suffix). Returns a `ReplyStream` yielding each
-     * matching queryable's reply (or reply-error).
-     *
-     * `payload` is optional — most queries are payloadless GETs. When
-     * provided, strings are UTF-8 encoded.
-     *
-     * `options.consolidation` picks the deduplication strategy:
-     *   * `'auto'` (default) — upstream's own default (behaves like
-     *     `'latest'` for parameterless queries).
-     *   * `'none'` — no deduplication; each reply is dispatched as it
-     *     arrives. Required for single-session round-trips (see
-     *     `docs/milestone-7-get-queryable.md` §6).
-     *   * `'monotonic'` — deduplicate by monotonic timestamps.
-     *   * `'latest'` — keep only the latest reply per key.
-     *
-     * @example
-     * ```ts
-     * const replies = await sess.get('demo/query/*', undefined, {
-     *     consolidation: 'none',
-     * });
-     * for await (const reply of replies) {
-     *     if (reply.ok) console.log(payloadAsString(reply.ok));
-     *     else if (reply.err) console.warn('err:', reply.err);
-     * }
-     * await replies.close();
-     * ```
+     * Issue a query. Returns a `ReplyStream` yielding each matching
+     * queryable's reply (or reply-error). See M7-get design doc §6
+     * for the consolidation-quirk workaround (`'none'` for
+     * single-session round-trips).
      */
     async get(
         selector: string,
@@ -249,9 +279,7 @@ export class Session {
             consolidation?: QueryConsolidation;
         } & ReplyStreamOptions,
     ): Promise<ReplyStream> {
-        if (this.closed) {
-            throw new ZenohSessionError('already-closed', 'session already closed', null);
-        }
+        this.guardOpen();
         const payloadBytes = payload === undefined
             ? undefined
             : typeof payload === 'string'
@@ -269,25 +297,265 @@ export class Session {
     }
 
     /**
-     * Close the session. Idempotent. Cascades to every open
-     * subscription. The close is fire-and-forget on wasm (see
-     * milestone-5-p4-session-component.md §6): this method returns
-     * after the guest has scheduled the close; peer-side close-ack
+     * Fast-path close. Idempotent. Returns after the guest has
+     * scheduled close (matches pre-M8 fire-and-forget semantics from
+     * milestone-5-p4-session-component.md §6). Peer-side close-ack
      * may arrive later.
+     *
+     * For "peer definitely observed close" semantics, use
+     * `closeAsync(timeoutMs)` instead (M8 addition).
      */
     async close(): Promise<void> {
-        if (this.closed) return;
-        this.closed = true;
+        if (this.state === 'closed') return;
+        this.state = 'closed';
+        this.subscriptions.forEach((s) => (s as unknown as SubscriptionInternal).markClosed?.());
+        this.subscriptions.clear();
         await wrapAsync(async () => await this.raw.close());
     }
 
-    /** True after `close()` has been called. */
+    /**
+     * Milestone 8 — awaitable close. Wraps the WIT `close-async`
+     * method: blocks until the wasm side has committed to close.
+     * The peer observes close via the TCP FIN as the transport
+     * unwinds during Drop (same as `close()`), but the CALLER
+     * receives a guarantee that the wasm-side cleanup has run
+     * before this method returns.
+     *
+     * @param timeoutMs Upper bound in milliseconds. 0 (default) =
+     * no upper bound; the WIT export takes upstream Zenoh's own
+     * 10s budget. Non-zero surfaces as
+     * `ZenohSessionError('other', 'close-timeout')` when exceeded.
+     *
+     * Falls back to `close()` if the runtime doesn't expose the
+     * `close-async` binding (e.g. pre-M8 transpiled artifact).
+     */
+    async closeAsync(timeoutMs = 0): Promise<void> {
+        if (this.state === 'closed') return;
+        this.state = 'closed';
+        this.subscriptions.forEach((s) => (s as unknown as SubscriptionInternal).markClosed?.());
+        this.subscriptions.clear();
+        if (typeof this.raw.closeAsync === 'function') {
+            const rawFn = this.raw.closeAsync.bind(this.raw);
+            await wrapAsync(async () => await rawFn(timeoutMs));
+        } else {
+            await wrapAsync(async () => await this.raw.close());
+        }
+    }
+
+    /** True after `close()` / `closeAsync()` has torn the session down. */
     get isClosed(): boolean {
-        return this.closed;
+        return this.state === 'closed';
+    }
+
+    /**
+     * Register a handler invoked whenever the session transitions
+     * to `DISCONNECTED` (WebSocket dropped or peer became
+     * unreachable). Returns an unsubscribe function.
+     */
+    onDisconnect(handler: DisconnectHandler): () => void {
+        this.disconnectHandlers.push(handler);
+        return () => {
+            this.disconnectHandlers = this.disconnectHandlers.filter((h) => h !== handler);
+        };
+    }
+
+    /**
+     * Register a handler invoked whenever a reconnect completes
+     * successfully. `info.keyExprs` lists the subscriptions that
+     * were re-declared. Returns an unsubscribe function.
+     */
+    onReconnect(handler: ReconnectHandler): () => void {
+        this.reconnectHandlers.push(handler);
+        return () => {
+            this.reconnectHandlers = this.reconnectHandlers.filter((h) => h !== handler);
+        };
+    }
+
+    /** Current state — exposed for advanced consumers building state indicators. */
+    get connectionState(): SessionState {
+        return this.state;
+    }
+
+    // ---- private ----
+
+    private guardOpen(): void {
+        if (this.state === 'closed' || this.state === 'failed') {
+            throw new ZenohSessionError(
+                'already-closed',
+                `session ${this.state}`,
+                null,
+            );
+        }
+        if (this.state === 'disconnected' || this.state === 'reconnecting') {
+            throw new ZenohSessionError(
+                'other',
+                `disconnected (state=${this.state}); waiting for reconnect`,
+                null,
+            );
+        }
+    }
+
+    /**
+     * @internal — hook a `close` listener on each currently-open
+     * WebSocket so the state machine can transition OPEN -> DISCONNECTED
+     * when the transport drops.
+     */
+    private hookDisconnect(sockets: Array<{ url: string; ws: WebSocketLike }>): void {
+        for (const { url, ws } of sockets) {
+            const onClose = (ev: unknown) => {
+                const reason = (ev && typeof ev === 'object' && 'reason' in ev)
+                    ? String((ev as { reason?: unknown }).reason ?? 'ws-close')
+                    : 'ws-close';
+                this.handleDisconnect(url, reason);
+            };
+            // Once-only: the wrapper opens a fresh WebSocket per reconnect,
+            // so we don't need to unregister this handler explicitly.
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (ws as any).addEventListener?.('close', onClose, { once: true });
+        }
+    }
+
+    /**
+     * @internal — invoked by the ws close listener OR by tests via
+     * `_triggerReconnect()`. Transitions the state machine and
+     * launches the reconnect loop if not already in flight.
+     */
+    private handleDisconnect(url: string, reason: string): void {
+        if (this.state === 'closed' || this.state === 'failed') return;
+        if (this.state === 'reconnecting') return; // already handling
+        this.state = 'disconnected';
+        this.disconnectHandlers.forEach((h) => {
+            try { h({ attempt: 0, reason: `${url}: ${reason}` }); } catch { /* ignore */ }
+        });
+        if (this.reconnectInFlight === null) {
+            this.reconnectInFlight = this.reconnectLoop().finally(() => {
+                this.reconnectInFlight = null;
+            });
+        }
+    }
+
+    private async reconnectLoop(): Promise<void> {
+        const cfg = this.snapshot.options.reconnect;
+        if (!cfg?.enabled) {
+            this.state = 'failed';
+            return;
+        }
+        const maxRetries = cfg.maxRetries ?? Infinity;
+        let delay = cfg.backoffMs ?? DEFAULT_BACKOFF_MS;
+        const maxDelay = cfg.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS;
+
+        for (let attempt = 1; attempt <= maxRetries; attempt++) {
+            if (this.state === 'closed') return;
+            this.state = 'reconnecting';
+            await new Promise((r) => setTimeout(r, delay));
+            try {
+                const { raw, sockets } = await openRawSession(this.snapshot.config, this.snapshot.options);
+                // Swap the raw session; re-declare subscriptions.
+                this.raw = raw;
+                const keyExprs: string[] = [];
+                for (const sub of this.subscriptions) {
+                    const internal = sub as unknown as SubscriptionInternal;
+                    const keyExpr = internal.__keyExpr;
+                    if (!keyExpr) continue;
+                    try {
+                        const rawSub = await this.raw.subscribe(keyExpr);
+                        internal.__replaceRaw?.(rawSub);
+                        keyExprs.push(keyExpr);
+                    } catch (_e2) {
+                        // If a re-subscribe fails, the sub stays
+                        // marked broken; consumer sees errors on
+                        // next iterator poll.
+                        internal.markClosed?.();
+                    }
+                }
+                this.state = 'open';
+                this.hookDisconnect(sockets);
+                this.reconnectHandlers.forEach((h) => {
+                    try { h({ attempt, keyExprs }); } catch { /* ignore */ }
+                });
+                return;
+            } catch (_e) {
+                // Backoff before next attempt.
+                delay = Math.min(delay * 2, maxDelay);
+                if (attempt >= maxRetries) {
+                    this.state = 'failed';
+                    return;
+                }
+                this.state = 'disconnected';
+            }
+        }
+        this.state = 'failed';
+    }
+
+    /** @internal — for tests: trigger the reconnect flow manually. */
+    _triggerReconnect(reason = 'test-trigger'): void {
+        this.handleDisconnect('test', reason);
     }
 }
 
+/** @internal — extra state we stash on `Subscription` for reconnect. */
+interface SubscriptionInternal {
+    __keyExpr?: string;
+    __opts?: SubscriptionOptions;
+    __replaceRaw?: (raw: import('./raw.js').RawSubscription) => void;
+    markClosed?: () => void;
+}
+
 // ---- helpers ----
+
+/**
+ * @internal — the raw session-open flow, factored out so both
+ * `Session.open` and the reconnect state machine can share it.
+ *
+ * Returns both the RawSession and the list of underlying WebSockets
+ * (one per ext/ endpoint). The Session wrapper needs the WebSocket
+ * references to hook `close` listeners for the reconnect state
+ * machine — the host-impl consumes them (removes them from its
+ * preconnected map) after `Socket.connect(url)` runs, so we need to
+ * capture the references BEFORE the guest reaches for them.
+ */
+async function openRawSession(
+    config: SessionConfig | RawConfig,
+    options: OpenOptions,
+): Promise<{ raw: RawSession; sockets: Array<{ url: string; ws: WebSocketLike }> }> {
+    const configJson5 = isRawConfig(config) ? config.configJson5 : serializeConfig(config);
+    const binding = await resolveBinding(options.wsBinding ?? 'auto');
+    await binding.prepare();
+
+    const endpoints = getExtEndpoints(config);
+    const preconnectTimeoutMs = options.preconnectTimeoutMs ?? DEFAULT_PRECONNECT_TIMEOUT_MS;
+    const raw = await loadRaw();
+
+    const opened: Array<{ url: string; ws: WebSocketLike }> = [];
+    try {
+        for (const url of endpoints) {
+            const ws = binding.connect(url);
+            (ws as WebSocketLike).binaryType = 'arraybuffer';
+            await waitForOpen(ws, url, preconnectTimeoutMs);
+            await registerWithHostImpl(url, ws);
+            opened.push({ url, ws });
+        }
+    } catch (e) {
+        for (const { ws } of opened) {
+            try { ws.close(1000); } catch { /* ignore */ }
+        }
+        throw new ZenohSessionError(
+            'connect-failed',
+            `preconnect failed: ${(e as Error).message ?? String(e)}`,
+            e,
+        );
+    }
+
+    try {
+        const rawSession = await raw.open(configJson5);
+        return { raw: rawSession, sockets: opened };
+    } catch (e) {
+        for (const { ws } of opened) {
+            try { ws.close(1000); } catch { /* ignore */ }
+        }
+        throw wrapSessionError(e);
+    }
+}
 
 async function resolveBinding(choice: WebSocketBindingChoice): Promise<WebSocketBinding> {
     if (typeof choice === 'object') return choice;

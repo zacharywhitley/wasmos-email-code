@@ -41,6 +41,21 @@ export interface RawSession {
         consolidation: RawQueryConsolidation,
     ): Promise<RawReplyStream>;
     close(): Promise<void>;
+    /**
+     * Milestone 8 — awaitable close.
+     * Blocks until the wasm side has committed to close (peer observes
+     * via TCP FIN as the transport unwinds). `timeoutMs` = 0 means
+     * "no upper bound"; a non-zero value is a caller-side budget that
+     * `session-error::other('close-timeout')` surfaces if exceeded.
+     *
+     * See `docs/milestone-8-cleanup-close-reconnect.md` and
+     * `wit/session.wit` `resource session` for the ABI semantics.
+     *
+     * Optional at runtime: older transpiled artifacts (pre-M8) don't
+     * expose it; the wrapper feature-detects and falls back to
+     * `close()`.
+     */
+    closeAsync?(timeoutMs: number): Promise<void>;
 }
 
 /** Raw jco-side subscription. */

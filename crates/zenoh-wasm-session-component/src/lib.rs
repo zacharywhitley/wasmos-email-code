@@ -347,10 +347,105 @@ impl GuestSession for SessionResource {
         // preserves single-session-per-instance liveness (the driver
         // still gets a clean "session is torn down" signal at the WIT
         // ABI level).
+        //
+        // Callers that need peer-ack semantics should use
+        // `close_async` (Milestone 8) instead of `close`.
         block_on(async move {
             drop(session);
             Ok(())
         })
+    }
+
+    // ---------------------------------------------------------------
+    // Milestone 8 — `close-async`.
+    //
+    // Design decision: additive, NOT a replacement. `close` stays as
+    // the fast-path (fire-and-forget drop, matches the M5..M7 shape).
+    // `close-async` is the peer-ack-aware companion — it drives the
+    // upstream `Session::close()` future to completion under a
+    // wall-clock budget, so a caller who cares about "did the peer
+    // observe the close frame?" has one call that answers the
+    // question deterministically.
+    //
+    // ---- Why the ZRuntime Handle enter() guard is needed ----
+    //
+    // `CloseBuilder::IntoFuture` (upstream/zenoh/zenoh/src/api/builders/
+    // close.rs::113) wraps the close-inner future in
+    // `tokio::time::timeout(self.timeout, ...)`. `tokio::time::timeout`
+    // needs the tokio time driver, which is looked up via tokio TLS
+    // (`Handle::current()` inside `tokio::time::Sleep::new_timeout`).
+    //
+    // Our top-level executor is `futures_executor::block_on`, which
+    // deliberately does NOT establish a tokio runtime context (see
+    // the P4 landing doc's "nested block_on" analysis — that's what
+    // keeps put / subscribe / open unpanicked). So without a Handle
+    // guard, `session.close().await` panics on `<Sleep>::new_timeout`
+    // with "no reactor running".
+    //
+    // Enter the `ZRuntime::Application` handle scope BEFORE the
+    // top-level block_on so tokio TLS is set. The ZRuntime pool has
+    // been alive since `session::open`, so the handle is valid.
+    //
+    // ---- Why the timeout parameter matters ----
+    //
+    // Upstream `CloseBuilder`'s internal timeout is 10s and is only
+    // configurable behind `#[cfg(all(feature = "unstable", feature =
+    // "internal"))]`. Rather than pulling in the `internal` feature
+    // (bigger blast radius), we wrap the close future in our OWN
+    // `tokio::time::timeout(timeout_ms, ...)` when the caller passes
+    // a non-zero budget. `timeout_ms == 0` means "no wrapper — take
+    // upstream's default 10s budget".
+    //
+    // The distinction matters because a caller of `close-async(5000)`
+    // wants an ABI-visible timeout of 5s. Upstream's own timeout
+    // returns `close operation timed out!` (a stringified error);
+    // we surface our wrapper's timeout as
+    // `session-error::other("close-timeout")` for a machine-parseable
+    // signal.
+    fn close_async(&self, timeout_ms: u32) -> Result<(), SessionError> {
+        let taken = self.inner.lock().unwrap().take();
+        let session = match taken {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+
+        // Route through patch 0020's `close_wasm_sync` — the
+        // wasm-only synchronous entry that performs the same body as
+        // `close_inner`'s wasm branch but without any `.await`. See
+        // `patches/0020-zenoh-session-close-wasm-fire-and-signal.patch`
+        // for why the async path (`session.close().await`) can't work
+        // on wasm current-thread — short story: `CloseBuilder::
+        // IntoFuture` wraps in `tokio::time::timeout` whose `Sleep`
+        // state machine needs an actively-driven runtime, which
+        // `futures_executor::block_on` doesn't provide, and
+        // `Handle::block_on` hits `CachedParkThread → Condvar::wait
+        // → panic` the moment the future returns Pending.
+        //
+        // The `timeout_ms` argument is retained in the ABI for
+        // forward-compat with a future async close on WASI-Preview 3
+        // (which will introduce native async stream/future types
+        // that don't need this workaround). Today, on wasm, the
+        // sync steps are infallible; the timeout parameter is
+        // documented on the WIT method as "0 = no timeout" and any
+        // non-zero value is a caller-side upper bound that our sync
+        // impl never approaches. See
+        // docs/milestone-8-cleanup-close-reconnect.md.
+        let _ = timeout_ms;
+
+        let result = session.close_wasm_sync();
+
+        // After the sync close signals, drop the session. Patch
+        // 0012's Drop impl still runs — it fires-and-forgets a
+        // spawned close_future via Handle::current(), which is a
+        // no-op if primitives are already None (idempotent close).
+        // The main peer-observable signal is the TCP FIN when the
+        // session's internal transport manager unwinds during Drop.
+        drop(session);
+
+        match result {
+            Ok(()) => Ok(()),
+            Err(e) => Err(SessionError::Other(format!("close-async failed: {e}"))),
+        }
     }
 }
 

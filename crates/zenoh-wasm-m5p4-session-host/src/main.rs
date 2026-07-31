@@ -391,15 +391,43 @@ fn main() -> Result<()> {
     eprintln!("[m5p4] queryable closed + dropped");
 
     // -------------------------------------------------------------
-    // Step 13: session teardown.
+    // Step 13: session teardown via close-async (Milestone 8).
+    //
+    // Uses `call_close_async(5000)` — waits up to 5s for the peer to
+    // observe the close frame. Compare with pre-M8, which used
+    // `call_close()` (fire-and-forget). The m8-cleanup e2e script
+    // verifies the zenohd log shows the peer's close-frame handling
+    // ("Close" event, "session close" trace, or explicit terminate
+    // message), rather than the "early eof" pattern the fire-and-
+    // forget path produced.
+    //
+    // If the environment sets ZENOH_M5P4_USE_LEGACY_CLOSE=1 the old
+    // `call_close()` path runs instead — useful for A/B comparison of
+    // zenohd's log on close-async vs. close.
     // -------------------------------------------------------------
-    match session_ops.call_close(&mut store, session)? {
-        Ok(()) => eprintln!("[m5p4] session closed"),
-        Err(e) => bail!("[m5p4] session close failed: {e:?}"),
+    let use_legacy = std::env::var("ZENOH_M5P4_USE_LEGACY_CLOSE")
+        .map(|v| !v.is_empty() && v != "0")
+        .unwrap_or(false);
+
+    if use_legacy {
+        eprintln!("[m5p4] tearing down via close() (legacy fire-and-forget)");
+        match session_ops.call_close(&mut store, session)? {
+            Ok(()) => eprintln!("[m5p4] session closed"),
+            Err(e) => bail!("[m5p4] session close failed: {e:?}"),
+        }
+    } else {
+        eprintln!("[m5p4] tearing down via close-async(5000)");
+        match session_ops.call_close_async(&mut store, session, 5000)? {
+            Ok(()) => eprintln!("[m5p4] session closed (close-async returned Ok)"),
+            Err(e) => bail!("[m5p4] session close-async failed: {e:?}"),
+        }
     }
     session.resource_drop(&mut store)?;
     eprintln!("[m5p4] session dropped");
 
     println!("get/queryable roundtrip OK");
+    if !use_legacy {
+        println!("close-async roundtrip OK");
+    }
     Ok(())
 }

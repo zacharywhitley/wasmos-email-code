@@ -48,7 +48,7 @@ export interface SubscriptionOptions {
  */
 export class Subscription implements AsyncIterable<Sample> {
     /** @internal — kept for downstream escape-hatches. */
-    readonly raw: RawSubscription;
+    raw: RawSubscription;
     private closed = false;
     private readonly pollIntervalMs: number;
 
@@ -56,6 +56,20 @@ export class Subscription implements AsyncIterable<Sample> {
     constructor(raw: RawSubscription, opts: SubscriptionOptions = {}) {
         this.raw = raw;
         this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    }
+
+    // ---- Milestone 8 — reconnect hooks (private, exposed as
+    //      __-prefixed for the Session state machine to call across
+    //      module boundaries). ----
+
+    /** @internal — Session's reconnect swaps the raw handle here. */
+    __replaceRaw(newRaw: RawSubscription): void {
+        this.raw = newRaw;
+        this.closed = false;
+    }
+    /** @internal — Session's teardown marks this closed. */
+    markClosed(): void {
+        this.closed = true;
     }
 
     /**

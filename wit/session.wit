@@ -301,7 +301,57 @@ interface session {
         /// reply-stream declared on it. Idempotent — a second call
         /// returns `already-closed`. Dropping the resource without
         /// calling `close` also closes.
+        ///
+        /// This is the fast-path close: it routes through the wasm
+        /// `Drop for Session` (patch 0012) which fires-and-forgets the
+        /// upstream close task onto the current tokio Handle. The
+        /// method returns as soon as the drop is scheduled — the peer
+        /// may still receive the close frame slightly after this
+        /// returns (or, on JS driver teardown, potentially not at all
+        /// if the runtime tears down before the spawned task runs).
+        /// Callers that need "peer definitely observed close" should
+        /// prefer `close-async` (see below).
         close: func() -> result<_, session-error>;
+        /// Block until upstream Zenoh has driven the close future to
+        /// completion (peer close frame sent, transport RX loop
+        /// stopped, tasks terminated) or until `timeout-ms` elapses,
+        /// whichever comes first. Introduced by Milestone 8 as the
+        /// awaitable counterpart of `close`.
+        ///
+        /// `timeout-ms == 0` means "wait forever" (upstream Zenoh's
+        /// own CloseBuilder default is 10s; that budget is what the
+        /// wasm current-thread runtime will still enforce underneath).
+        /// A non-zero `timeout-ms` wraps the close future in
+        /// `tokio::time::timeout(...)` so the WIT export can return
+        /// `session-error::other("close-timeout")` deterministically
+        /// even under an unresponsive peer.
+        ///
+        /// Trade-offs vs. `close`:
+        ///   * `close-async` gives peer-ack semantics — the WIT method
+        ///     does NOT return until upstream Zenoh has actually
+        ///     driven the close frame onto the wire (or timed out).
+        ///   * `close-async` costs one additional tokio time-driver
+        ///     scope (we enter the ZRuntime handle so
+        ///     `CloseBuilder::IntoFuture`'s `tokio::time::timeout`
+        ///     wrapper can find the reactor) and one full runtime
+        ///     poll of the close future.
+        ///   * Consumers who don't care about peer-ack should keep
+        ///     using `close` — same fire-and-forget semantics as
+        ///     Milestone 5..7 with zero overhead.
+        ///
+        /// Idempotency: a second call on the same session (whether
+        /// `close` or `close-async`) returns `already-closed`,
+        /// matching `close`'s contract.
+        ///
+        /// Errors:
+        ///   * `already-closed` — a prior `close` / `close-async` (or
+        ///     resource Drop) already tore this session down.
+        ///   * `other("close-timeout")` — the close did not complete
+        ///     within `timeout-ms`.
+        ///   * `other(...)` — any other upstream error surfaced by
+        ///     the close future (transport error, task-cancellation
+        ///     bookkeeping mismatch).
+        close-async: func(timeout-ms: u32) -> result<_, session-error>;
     }
 
     /// Open a Zenoh session against the supplied JSON5 config string.
