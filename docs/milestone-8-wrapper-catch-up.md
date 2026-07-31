@@ -181,6 +181,19 @@ in the JSDoc — for multi-query queryables in a real app, the pattern
 would be: declare the queryable once, drain queries in a `for await`,
 process each fully (including reply) before yielding to the next.
 
+**Update (Milestone 10-interim):** the "one JSPI call in flight at a
+time per session" invariant is now enforced by a per-`Session` async
+mutex that serializes every wasm-crossing call — `put`, `subscribe`,
+`declareQueryable`, `get`, close variants, and every resource
+`nextX` / `reply` / `close`. The concurrent-drain shape is safe now;
+callers can fire `session.get(...)` while a background `for await
+sub` polls without silent starvation. See
+[`docs/milestone-10-interim-concurrency-guard.md`](./milestone-10-interim-concurrency-guard.md)
+for the design + measurements. Sequential remains the recommended
+pattern for latency-sensitive flows (mutex adds ~microseconds per
+call for uncontested acquires; contested acquires wait for the
+current holder to release).
+
 ---
 
 ## Regen story: runtime/wasm/ needed regen

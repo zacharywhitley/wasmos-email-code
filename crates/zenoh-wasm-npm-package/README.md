@@ -211,6 +211,60 @@ for a runnable same-process demo and
 [`docs/milestone-9-close-ack.md`](../../docs/milestone-9-close-ack.md)
 for the design rationale.
 
+## Concurrency
+
+All Session operations are serialized internally by a per-Session async
+mutex. Calling `session.get(...)` while a `for await sub` loop is
+polling in the background is safe — the get will queue behind the poll
+and run when the wrapper is idle:
+
+```ts
+// Fine — the mutex prevents JSPI starvation.
+const sub = await sess.subscribe('demo/**');
+(async () => { for await (const s of sub) { /* ... */ } })();
+const replies = await sess.get('demo/query/*'); // queues, does not deadlock
+```
+
+The underlying wasm is JSPI-suspending; two concurrent suspend points
+would deadlock the shared wasm instance (jco's `--async-mode jspi`
+model serializes suspenders per instance — see
+[`docs/milestone-9-demo-app.md`](../../docs/milestone-9-demo-app.md#3-sessionget-a-concurrent-subscription-for-await-starves-the-beat-pump-s1)
+§"friction 3"). The mutex added in Milestone 10-interim prevents this
+transparently, at the cost of one microtask hop for uncontested calls
+and one call-duration wait for contested calls.
+
+**Debug logging.** Pass `debugConcurrency: true` to
+`Session.open({...})` to log a `console.warn` line every time a call
+queues behind another:
+
+```
+[zenoh-wasm] concurrent call queued: session.get(demo/answer) waiting for subscription.nextSample to complete
+```
+
+Off by default — mixing an in-flight get with a background subscription
+drain always triggers the warning, which would be noise for consumers
+not actively debugging.
+
+**Fail-fast for diagnostics.** For reproducing a concurrency bug,
+opt into a strict mode that throws instead of queueing:
+
+```ts
+sess.setStrictConcurrency(true);            // toggle at runtime
+// -> ZenohSessionError('other',
+//    'strict-concurrency: session.get(...) rejected —
+//     mutex held by subscription.nextSample')
+```
+
+The thrown `ZenohSessionError.message` names the offending call site
+AND the holder. Toggle back with `sess.setStrictConcurrency(false)` or
+pass `strictConcurrency: true` to `Session.open` for a permanently
+strict session.
+
+See [`examples/concurrent-safe.mjs`](./examples/concurrent-safe.mjs)
+for a runnable demo and
+[`docs/milestone-10-interim-concurrency-guard.md`](../../docs/milestone-10-interim-concurrency-guard.md)
+for the design rationale.
+
 ## Config
 
 Accepts an idiomatic JS object serialized to JSON5 via

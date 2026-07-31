@@ -16,6 +16,7 @@ export {
     type ReconnectConfig,
     type DisconnectHandler,
     type ReconnectHandler,
+    type SessionGate,
 } from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';

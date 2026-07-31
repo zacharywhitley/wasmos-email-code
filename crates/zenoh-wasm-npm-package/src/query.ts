@@ -20,7 +20,20 @@
 // API mapping) for the raw shape.
 
 import type { RawQuery } from './raw.js';
+import type { SessionGate } from './session.js';
 import { wrapAsync, ZenohSessionError } from './errors.js';
+
+/**
+ * @internal — no-op gate used when a Query is constructed without a
+ * parent Session (test helpers, adapters). Real `Query.fromRaw`
+ * callers (i.e. `Queryable`) always supply a gate threaded down
+ * from `Session.declareQueryable`.
+ */
+const NOOP_GATE: SessionGate = {
+    async runGuarded<T>(_label: string, fn: () => Promise<T>): Promise<T> {
+        return fn();
+    },
+};
 
 /**
  * One inbound query delivered to a queryable. Property fields
@@ -64,6 +77,13 @@ export class Query {
     readonly encoding?: string;
 
     private finished = false;
+    /**
+     * @internal — the parent Session's `runGuarded` hook so
+     * `reply`/`replyError` calls into wasm serialize through the
+     * same per-Session mutex as `nextSample`/`nextQuery`/`nextReply`.
+     * See docs/milestone-10-interim-concurrency-guard.md.
+     */
+    private readonly gate: SessionGate;
 
     /** @internal — construct via `Query.fromRaw`. */
     private constructor(
@@ -72,27 +92,35 @@ export class Query {
         parameters: string,
         payload: Uint8Array | undefined,
         encoding: string | undefined,
+        gate: SessionGate,
     ) {
         this.raw = raw;
         this.keyExpr = keyExpr;
         this.parameters = parameters;
         this.payload = payload;
         this.encoding = encoding;
+        this.gate = gate;
     }
 
     /**
      * @internal — resolve the raw resource's accessor methods and
      * return a fully-populated `Query`. Called by `Queryable`'s async
      * iterator so consumers read fields synchronously.
+     *
+     * The four accessor methods (`keyExpr` / `parameters` / `payload`
+     * / `encoding`) are sync on the WIT side (see raw.ts JSDoc), so
+     * they don't need mutex guarding — `Promise.all` here is only
+     * defensive in case a future WIT extension promotes any of them
+     * to async.
      */
-    static async fromRaw(raw: RawQuery): Promise<Query> {
+    static async fromRaw(raw: RawQuery, gate: SessionGate = NOOP_GATE): Promise<Query> {
         const [keyExpr, parameters, payload, encoding] = await Promise.all([
             raw.keyExpr(),
             raw.parameters(),
             raw.payload(),
             raw.encoding(),
         ]);
-        return new Query(raw, keyExpr, parameters, payload, encoding);
+        return new Query(raw, keyExpr, parameters, payload, encoding, gate);
     }
 
     /**
@@ -113,7 +141,10 @@ export class Query {
         const bytes = typeof payload === 'string'
             ? new TextEncoder().encode(payload)
             : payload;
-        await wrapAsync(async () => await this.raw.reply(this.keyExpr, bytes, encoding));
+        await this.gate.runGuarded(
+            `query.reply(${this.keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.reply(this.keyExpr, bytes, encoding)),
+        );
     }
 
     /**
@@ -128,7 +159,10 @@ export class Query {
         if (this.finished) {
             throw new ZenohSessionError('already-closed', 'query already finished', null);
         }
-        await wrapAsync(async () => await this.raw.replyError(message));
+        await this.gate.runGuarded(
+            `query.replyError(${this.keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.replyError(message)),
+        );
     }
 
     /**

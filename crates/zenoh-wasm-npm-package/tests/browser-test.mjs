@@ -134,19 +134,75 @@ try {
     log('query/queryable roundtrip OK');
 
     // -----------------------------------------------------------------
-    // M9: closeWithAck round-trip. Uses the SAME session's own queryable
-    // as its "peer" — a same-session smoke test of the wrapper's
-    // orchestration (the mechanism, not the two-peer topology). A full
-    // two-process demo of the cross-peer flow lives in
-    // examples/close-ack-example.mjs; the browser wrapper reuses the
-    // single-session query/reply routing that browser-hello.html already
-    // depends on.
-    //
-    // Ordering: closeWithAck fires the get, awaits an ok reply, then
-    // closes. So the queryable-drainer must run in parallel with the
-    // closeWithAck call (not after) — otherwise the queryable never
-    // gets driven and the get times out.
+    // M10-interim: JSPI concurrency guard. Fire session.get(...) IN
+    // PARALLEL with a background subscription-drain and a queryable
+    // drain — the exact shape M9 friction #3 documented as silently
+    // hanging. With the per-Session mutex added in M10-interim this
+    // completes deterministically. Runs BEFORE closeWithAck (which
+    // owns the session teardown) so the concurrent-guard block gets
+    // to close its own resources cleanly.
     // -----------------------------------------------------------------
+    log('---- M10-interim concurrency guard ----');
+    const CC_SUB_SEL = 'demo/m10i/**';
+    const CC_SUB_KEY = 'demo/m10i/beat';
+    const CC_Q_KEY = 'demo/m10i/answer';
+    const ccSub = await sess.subscribe(CC_SUB_SEL);
+    log(`subscribed to ${CC_SUB_SEL}`);
+    const ccQueryable = await sess.declareQueryable(CC_Q_KEY);
+    log(`queryable declared on ${CC_Q_KEY}`);
+
+    // Background drainers — one for the sub, one for the queryable.
+    let ccSampleGot = null;
+    const ccDrainS = (async () => {
+        for await (const s of ccSub) {
+            ccSampleGot = payloadAsString(s);
+            log(`m10i sub got sample "${ccSampleGot}"`);
+            return true;
+        }
+        return false;
+    })();
+    let ccQueryHandled = false;
+    const ccDrainQ = (async () => {
+        for await (const q of ccQueryable) {
+            log(`m10i queryable got query on ${q.keyExpr}`);
+            await q.reply('pong-m10i', 'text/plain');
+            q.finish();
+            ccQueryHandled = true;
+            return true;
+        }
+        return false;
+    })();
+
+    // Fire put + get concurrently. With mutex serialization both run
+    // to completion; pre-M10i this pattern silently hung.
+    const ccT0 = performance.now();
+    const [_ccPut, ccReplies] = await Promise.all([
+        sess.put(CC_SUB_KEY, 'beat-m10i'),
+        sess.get(CC_Q_KEY, undefined, { consolidation: 'none' }),
+    ]);
+    let ccReplyGot = null;
+    for await (const r of ccReplies) {
+        if (r.ok) {
+            ccReplyGot = payloadAsString(r.ok);
+            log(`m10i reply "${ccReplyGot}"`);
+            break;
+        } else if (r.err) {
+            throw new Error(`m10i unexpected reply err: ${r.err}`);
+        }
+    }
+    const [ccQOk, ccSOk] = await Promise.all([ccDrainQ, ccDrainS]);
+    const ccDt = performance.now() - ccT0;
+    log(`m10i concurrent round-trip in ${Math.round(ccDt)}ms`);
+    if (!ccQOk) throw new Error('m10i: queryable drain never returned');
+    if (!ccSOk) throw new Error('m10i: subscription drain never returned');
+    if (!ccQueryHandled) throw new Error('m10i: query never handled');
+    if (ccReplyGot !== 'pong-m10i') throw new Error(`m10i reply mismatch: ${ccReplyGot}`);
+    if (ccSampleGot !== 'beat-m10i') throw new Error(`m10i sample mismatch: ${ccSampleGot}`);
+    await ccReplies.close();
+    await ccSub.close();
+    await ccQueryable.close();
+    log('m10i concurrency-guard roundtrip OK');
+
     log('---- M9 closeWithAck ----');
     const CA_KEY = 'sys/close-ack/self';
     const caQueryable = await sess.declareQueryable(CA_KEY);

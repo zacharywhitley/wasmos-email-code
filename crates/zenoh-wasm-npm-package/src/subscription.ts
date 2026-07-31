@@ -21,7 +21,19 @@
 
 import type { RawSubscription } from './raw.js';
 import type { Sample } from './sample.js';
+import type { SessionGate } from './session.js';
 import { wrapAsync, wrapSessionError } from './errors.js';
+
+/**
+ * @internal — no-op gate for legacy call sites that construct
+ * `Subscription` without going through a `Session` (tests, adapters
+ * mocking the raw surface). Real Sessions always pass a real gate.
+ */
+const NOOP_GATE: SessionGate = {
+    async runGuarded<T>(_label: string, fn: () => Promise<T>): Promise<T> {
+        return fn();
+    },
+};
 
 const DEFAULT_POLL_INTERVAL_MS = 5;
 
@@ -51,11 +63,20 @@ export class Subscription implements AsyncIterable<Sample> {
     raw: RawSubscription;
     private closed = false;
     private readonly pollIntervalMs: number;
+    /**
+     * @internal — the parent Session's `runGuarded` hook, so every
+     * `nextSample` / `close` call this subscription makes into wasm
+     * serializes through the same per-Session mutex that the Session
+     * uses for `put` / `subscribe` / `get`. See
+     * docs/milestone-10-interim-concurrency-guard.md.
+     */
+    private readonly gate: SessionGate;
 
     /** @internal — do not construct directly; use `Session.subscribe`. */
-    constructor(raw: RawSubscription, opts: SubscriptionOptions = {}) {
+    constructor(raw: RawSubscription, opts: SubscriptionOptions = {}, gate: SessionGate = NOOP_GATE) {
         this.raw = raw;
         this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+        this.gate = gate;
     }
 
     // ---- Milestone 8 — reconnect hooks (private, exposed as
@@ -80,7 +101,10 @@ export class Subscription implements AsyncIterable<Sample> {
      */
     async nextSample(): Promise<Sample | undefined> {
         if (this.closed) return undefined;
-        return await wrapAsync(async () => await this.raw.nextSample());
+        return await this.gate.runGuarded(
+            'subscription.nextSample',
+            async () => wrapAsync(async () => await this.raw.nextSample()),
+        );
     }
 
     /**
@@ -103,7 +127,10 @@ export class Subscription implements AsyncIterable<Sample> {
         while (!this.closed) {
             let sample: Sample | undefined;
             try {
-                sample = await this.raw.nextSample();
+                sample = await this.gate.runGuarded(
+                    'subscription.nextSample',
+                    async () => await this.raw.nextSample(),
+                );
             } catch (e) {
                 throw wrapSessionError(e);
             }
@@ -124,7 +151,10 @@ export class Subscription implements AsyncIterable<Sample> {
     async close(): Promise<void> {
         if (this.closed) return;
         this.closed = true;
-        await wrapAsync(async () => await this.raw.close());
+        await this.gate.runGuarded(
+            'subscription.close',
+            async () => wrapAsync(async () => await this.raw.close()),
+        );
     }
 
     /** True after `close()` (or session cascade) has torn this down. */

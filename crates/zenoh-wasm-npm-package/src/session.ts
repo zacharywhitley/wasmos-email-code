@@ -30,6 +30,7 @@ import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
 import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
 import { wrapAsync, wrapSessionError, ZenohSessionError } from './errors.js';
+import { AsyncMutex } from './async-mutex.js';
 import { webSocketBinding, type WebSocketBinding, type WebSocketLike } from './host-impls/websocket-web.js';
 import { wsPackageBinding } from './host-impls/websocket-ws.js';
 
@@ -64,6 +65,31 @@ export interface OpenOptions {
      * with the WebSocket, consumers manage retry themselves).
      */
     reconnect?: ReconnectConfig;
+    /**
+     * Milestone 10-interim — JSPI concurrency diagnostic hook. When
+     * `true`, every time a wasm-crossing call has to wait behind
+     * another (i.e. the per-Session mutex is contended), the wrapper
+     * emits a `console.warn` describing the queued caller and the
+     * current holder. Off by default (uncontested queueing is common
+     * in real workloads — mixing `session.get()` with a background
+     * `for await sub` will trigger it — and the warnings would be
+     * noise for consumers not actively debugging concurrency).
+     *
+     * See `docs/milestone-10-interim-concurrency-guard.md`.
+     */
+    debugConcurrency?: boolean;
+    /**
+     * Milestone 10-interim — fail-fast opt-in. When `true`, a
+     * wasm-crossing call that finds the mutex held throws
+     * `ZenohSessionError('other', 'strict-concurrency: ...')`
+     * immediately instead of queueing behind the current holder.
+     * Off by default (queueing is the friendlier failure mode for
+     * ordinary consumers). Toggle at runtime via
+     * `session.setStrictConcurrency(true)` when reproducing a
+     * concurrency bug — the error carries the current holder's
+     * label so the offending call site is obvious.
+     */
+    strictConcurrency?: boolean;
 }
 
 /**
@@ -135,6 +161,27 @@ interface OpenSnapshot {
 }
 
 /**
+ * @internal — the object we hand to `Subscription`, `Queryable`,
+ * `ReplyStream`, `Query` so those resources can serialize their own
+ * `nextX` / `reply` / `close` calls through the parent Session's
+ * mutex without a circular import on `Session` itself.
+ *
+ * `runGuarded` is the single entry point — it accepts the async
+ * closure the resource wants to run and a label describing the
+ * caller for the diagnostic hook. Every wasm-crossing call in the
+ * wrapper flows through this method.
+ */
+export interface SessionGate {
+    /**
+     * Serialize `fn` behind the Session's per-instance mutex. The
+     * `label` string surfaces in the `debugConcurrency` warning /
+     * `strictConcurrency` error message; keep it short and
+     * caller-recognizable (e.g. `'sub.nextSample'`).
+     */
+    runGuarded<T>(label: string, fn: () => Promise<T>): Promise<T>;
+}
+
+/**
  * A live Zenoh session. Create via `Session.open(config)`; publish
  * with `put`; subscribe with `subscribe`; tear down with `close`.
  * All methods are async — the underlying wasm is JSPI-suspending.
@@ -160,7 +207,7 @@ interface OpenSnapshot {
  * await sess.close();
  * ```
  */
-export class Session {
+export class Session implements SessionGate {
     /** @internal — kept for advanced consumers that need to reach the raw shape. */
     raw: RawSession;
     private state: SessionState = 'open';
@@ -170,11 +217,26 @@ export class Session {
     private disconnectHandlers: DisconnectHandler[] = [];
     private reconnectHandlers: ReconnectHandler[] = [];
     private reconnectInFlight: Promise<void> | null = null;
+    /**
+     * @internal — per-Session async mutex serializing every wasm
+     * crossing (see docs/milestone-10-interim-concurrency-guard.md).
+     * All raw.* calls flow through `runGuarded`, which acquires this.
+     */
+    private readonly wasmMutex = new AsyncMutex();
+    /** @internal — mirror of `options.debugConcurrency` after `open`. */
+    private debugConcurrency = false;
+    /**
+     * @internal — mirror of `options.strictConcurrency` after `open`.
+     * Mutable at runtime via `setStrictConcurrency`.
+     */
+    private strictConcurrency = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
         this.raw = raw;
         this.snapshot = snapshot;
+        this.debugConcurrency = snapshot.options.debugConcurrency === true;
+        this.strictConcurrency = snapshot.options.strictConcurrency === true;
     }
 
     /**
@@ -230,7 +292,10 @@ export class Session {
         const bytes = typeof payload === 'string'
             ? new TextEncoder().encode(payload)
             : payload;
-        await wrapAsync(async () => await this.raw.put(keyExpr, bytes));
+        await this.runGuarded(
+            `session.put(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.put(keyExpr, bytes)),
+        );
     }
 
     /**
@@ -246,8 +311,11 @@ export class Session {
      */
     async subscribe(keyExpr: string, opts?: SubscriptionOptions): Promise<Subscription> {
         this.guardOpen();
-        const rawSub = await wrapAsync(async () => await this.raw.subscribe(keyExpr));
-        const sub = new Subscription(rawSub, opts);
+        const rawSub = await this.runGuarded(
+            `session.subscribe(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.subscribe(keyExpr)),
+        );
+        const sub = new Subscription(rawSub, opts, this);
         // Remember key-expr + options for post-reconnect re-declare.
         (sub as unknown as SubscriptionInternal).__keyExpr = keyExpr;
         (sub as unknown as SubscriptionInternal).__opts = opts;
@@ -262,8 +330,11 @@ export class Session {
      */
     async declareQueryable(keyExpr: string, opts?: QueryableOptions): Promise<Queryable> {
         this.guardOpen();
-        const rawQ = await wrapAsync(async () => await this.raw.declareQueryable(keyExpr));
-        return new Queryable(rawQ, opts);
+        const rawQ = await this.runGuarded(
+            `session.declareQueryable(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.declareQueryable(keyExpr)),
+        );
+        return new Queryable(rawQ, opts, this);
     }
 
     /**
@@ -286,14 +357,15 @@ export class Session {
                 ? new TextEncoder().encode(payload)
                 : payload;
         const mode = options?.consolidation ?? 'auto';
-        const rawStream = await wrapAsync(async () =>
-            await this.raw.get(selector, payloadBytes, { mode }),
+        const rawStream = await this.runGuarded(
+            `session.get(${selector})`,
+            async () => wrapAsync(async () => await this.raw.get(selector, payloadBytes, { mode })),
         );
         const streamOpts: ReplyStreamOptions = {};
         if (options?.pollIntervalMs !== undefined) {
             streamOpts.pollIntervalMs = options.pollIntervalMs;
         }
-        return new ReplyStream(rawStream, streamOpts);
+        return new ReplyStream(rawStream, streamOpts, this);
     }
 
     /**
@@ -310,7 +382,12 @@ export class Session {
         this.state = 'closed';
         this.subscriptions.forEach((s) => (s as unknown as SubscriptionInternal).markClosed?.());
         this.subscriptions.clear();
-        await wrapAsync(async () => await this.raw.close());
+        // Route through the mutex so a pending nextSample/nextQuery
+        // on the same session doesn't stomp on the close call.
+        await this.runGuarded(
+            'session.close',
+            async () => wrapAsync(async () => await this.raw.close()),
+        );
     }
 
     /**
@@ -336,9 +413,15 @@ export class Session {
         this.subscriptions.clear();
         if (typeof this.raw.closeAsync === 'function') {
             const rawFn = this.raw.closeAsync.bind(this.raw);
-            await wrapAsync(async () => await rawFn(timeoutMs));
+            await this.runGuarded(
+                `session.closeAsync(${timeoutMs})`,
+                async () => wrapAsync(async () => await rawFn(timeoutMs)),
+            );
         } else {
-            await wrapAsync(async () => await this.raw.close());
+            await this.runGuarded(
+                'session.close (closeAsync-fallback)',
+                async () => wrapAsync(async () => await this.raw.close()),
+            );
         }
     }
 
@@ -508,6 +591,65 @@ export class Session {
         return this.state;
     }
 
+    /**
+     * Milestone 10-interim — toggle fail-fast concurrency at runtime.
+     * When `on = true`, subsequent wasm-crossing calls that find the
+     * mutex held throw immediately instead of queueing. Useful for
+     * repro'ing a concurrency bug without restarting the process;
+     * flip back to `false` to restore normal serialized behavior.
+     *
+     * Also flips `debugConcurrency` on when strict mode is turned on
+     * — a strict-mode consumer almost always wants the diagnostic
+     * warning too (they'd otherwise see the throw without the "who
+     * was holding it" context).
+     */
+    setStrictConcurrency(on: boolean): void {
+        this.strictConcurrency = on;
+        if (on) this.debugConcurrency = true;
+    }
+
+    /** Whether strict-concurrency mode is currently active. */
+    get isStrictConcurrency(): boolean {
+        return this.strictConcurrency;
+    }
+
+    /**
+     * Milestone 10-interim — internal helper used by every resource
+     * class (`Subscription`, `Queryable`, `ReplyStream`, `Query`) to
+     * serialize its own wasm-crossing calls through this session's
+     * mutex. Also exposed publicly for consumers who reach for
+     * `session.raw.*` directly and want to opt into the same guard —
+     * they wrap the raw call in `session.runGuarded('my-label', () =>
+     * session.raw.foo())` and get the same starvation-safety.
+     *
+     * @param label A short human-readable label for the call site.
+     * Surfaces in `debugConcurrency` warnings and
+     * `strictConcurrency` errors.
+     * @param fn The async operation to serialize.
+     */
+    async runGuarded<T>(label: string, fn: () => Promise<T>): Promise<T> {
+        // Fast fail-fast path: strict mode + mutex already busy.
+        if (this.strictConcurrency && this.wasmMutex.busy) {
+            throw new ZenohSessionError(
+                'other',
+                `strict-concurrency: ${label} rejected — mutex held by ${this.wasmMutex.currentLabel ?? '(unknown)'}`,
+                null,
+            );
+        }
+        const onQueued = this.debugConcurrency
+            ? (holderLabel: string | null) => {
+                // Single line, prefixed for easy grep; use console.warn
+                // (not error — the queue-then-run behavior is correct,
+                // just informative).
+                // eslint-disable-next-line no-console
+                console.warn(
+                    `[zenoh-wasm] concurrent call queued: ${label} waiting for ${holderLabel ?? '(unknown)'} to complete`,
+                );
+            }
+            : undefined;
+        return this.wasmMutex.runExclusive(fn, onQueued, label);
+    }
+
     // ---- private ----
 
     private guardOpen(): void {
@@ -590,7 +732,10 @@ export class Session {
                     const keyExpr = internal.__keyExpr;
                     if (!keyExpr) continue;
                     try {
-                        const rawSub = await this.raw.subscribe(keyExpr);
+                        const rawSub = await this.runGuarded(
+                            `session.subscribe(${keyExpr}) [reconnect]`,
+                            async () => await this.raw.subscribe(keyExpr),
+                        );
                         internal.__replaceRaw?.(rawSub);
                         keyExprs.push(keyExpr);
                     } catch (_e2) {

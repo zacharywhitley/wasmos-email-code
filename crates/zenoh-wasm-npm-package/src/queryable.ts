@@ -20,8 +20,20 @@
 // overridable via `Session.declareQueryable(keyExpr, { pollIntervalMs })`.
 
 import type { RawQueryable } from './raw.js';
+import type { SessionGate } from './session.js';
 import { Query } from './query.js';
 import { wrapAsync, wrapSessionError } from './errors.js';
+
+/**
+ * @internal — no-op gate used when a Queryable is constructed
+ * without a parent Session (test helpers, legacy adapters). Real
+ * `Session.declareQueryable` always supplies its own gate.
+ */
+const NOOP_GATE: SessionGate = {
+    async runGuarded<T>(_label: string, fn: () => Promise<T>): Promise<T> {
+        return fn();
+    },
+};
 
 const DEFAULT_POLL_INTERVAL_MS = 5;
 
@@ -60,11 +72,20 @@ export class Queryable implements AsyncIterable<Query> {
     readonly raw: RawQueryable;
     private closed = false;
     private readonly pollIntervalMs: number;
+    /**
+     * @internal — the parent Session's `runGuarded` hook. Every
+     * `nextQuery` and `close` call this queryable makes into wasm
+     * — plus every `reply`/`replyError`/`finish` on the queries it
+     * yields — flows through the same per-Session mutex. See
+     * docs/milestone-10-interim-concurrency-guard.md.
+     */
+    private readonly gate: SessionGate;
 
     /** @internal — do not construct directly; use `Session.declareQueryable`. */
-    constructor(raw: RawQueryable, opts: QueryableOptions = {}) {
+    constructor(raw: RawQueryable, opts: QueryableOptions = {}, gate: SessionGate = NOOP_GATE) {
         this.raw = raw;
         this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+        this.gate = gate;
     }
 
     /**
@@ -75,9 +96,12 @@ export class Queryable implements AsyncIterable<Query> {
      */
     async nextQuery(): Promise<Query | undefined> {
         if (this.closed) return undefined;
-        const raw = await wrapAsync(async () => await this.raw.nextQuery());
+        const raw = await this.gate.runGuarded(
+            'queryable.nextQuery',
+            async () => wrapAsync(async () => await this.raw.nextQuery()),
+        );
         if (!raw) return undefined;
-        return await Query.fromRaw(raw);
+        return await Query.fromRaw(raw, this.gate);
     }
 
     /**
@@ -94,12 +118,15 @@ export class Queryable implements AsyncIterable<Query> {
         while (!this.closed) {
             let raw;
             try {
-                raw = await this.raw.nextQuery();
+                raw = await this.gate.runGuarded(
+                    'queryable.nextQuery',
+                    async () => await this.raw.nextQuery(),
+                );
             } catch (e) {
                 throw wrapSessionError(e);
             }
             if (raw) {
-                yield await Query.fromRaw(raw);
+                yield await Query.fromRaw(raw, this.gate);
             } else {
                 if (this.closed) break;
                 await new Promise((r) => setTimeout(r, this.pollIntervalMs));
@@ -115,7 +142,10 @@ export class Queryable implements AsyncIterable<Query> {
     async close(): Promise<void> {
         if (this.closed) return;
         this.closed = true;
-        await wrapAsync(async () => await this.raw.close());
+        await this.gate.runGuarded(
+            'queryable.close',
+            async () => wrapAsync(async () => await this.raw.close()),
+        );
     }
 
     /** True after `close()` (or session cascade) has torn this down. */

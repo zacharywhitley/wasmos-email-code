@@ -21,7 +21,19 @@
 
 import type { RawReplyResult, RawReplyStream } from './raw.js';
 import type { Sample } from './sample.js';
+import type { SessionGate } from './session.js';
 import { wrapAsync, wrapSessionError } from './errors.js';
+
+/**
+ * @internal — no-op gate used when a ReplyStream is constructed
+ * without a parent Session (test helpers, adapters). Real
+ * `Session.get` always supplies a gate.
+ */
+const NOOP_GATE: SessionGate = {
+    async runGuarded<T>(_label: string, fn: () => Promise<T>): Promise<T> {
+        return fn();
+    },
+};
 
 const DEFAULT_POLL_INTERVAL_MS = 5;
 
@@ -90,11 +102,19 @@ export class ReplyStream implements AsyncIterable<Reply> {
     readonly raw: RawReplyStream;
     private closed = false;
     private readonly pollIntervalMs: number;
+    /**
+     * @internal — the parent Session's `runGuarded` hook. Every
+     * `nextReply` and `close` call this stream makes into wasm
+     * flows through the same per-Session mutex. See
+     * docs/milestone-10-interim-concurrency-guard.md.
+     */
+    private readonly gate: SessionGate;
 
     /** @internal — do not construct directly; use `Session.get`. */
-    constructor(raw: RawReplyStream, opts: ReplyStreamOptions = {}) {
+    constructor(raw: RawReplyStream, opts: ReplyStreamOptions = {}, gate: SessionGate = NOOP_GATE) {
         this.raw = raw;
         this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+        this.gate = gate;
     }
 
     /**
@@ -104,7 +124,10 @@ export class ReplyStream implements AsyncIterable<Reply> {
      */
     async nextReply(): Promise<Reply | undefined> {
         if (this.closed) return undefined;
-        const raw = await wrapAsync(async () => await this.raw.nextReply());
+        const raw = await this.gate.runGuarded(
+            'replyStream.nextReply',
+            async () => wrapAsync(async () => await this.raw.nextReply()),
+        );
         if (!raw) return undefined;
         return normalizeReplyResult(raw);
     }
@@ -118,7 +141,10 @@ export class ReplyStream implements AsyncIterable<Reply> {
         while (!this.closed) {
             let raw;
             try {
-                raw = await this.raw.nextReply();
+                raw = await this.gate.runGuarded(
+                    'replyStream.nextReply',
+                    async () => await this.raw.nextReply(),
+                );
             } catch (e) {
                 throw wrapSessionError(e);
             }
@@ -139,7 +165,10 @@ export class ReplyStream implements AsyncIterable<Reply> {
     async close(): Promise<void> {
         if (this.closed) return;
         this.closed = true;
-        await wrapAsync(async () => await this.raw.close());
+        await this.gate.runGuarded(
+            'replyStream.close',
+            async () => wrapAsync(async () => await this.raw.close()),
+        );
     }
 
     /** True after `close()` (or session cascade) has torn this down. */
