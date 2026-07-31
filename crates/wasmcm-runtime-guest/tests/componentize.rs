@@ -266,8 +266,17 @@ fn component_blob_is_deterministic() {
 // `wasmcm-runtime`'s compiled code into every embedder that pulls it in
 // as a dependency, including this crate's `wasm32-unknown-unknown`
 // build — new wire on the resource lower side, new SHA.
+//
+// Wall 21 refresh (2026-07-31): grew `DISPATCH_STACK_BYTES` in
+// [`crate::allocator`] from 32 MiB to 128 MiB so the 5×-inflated
+// `list<u8>` for `session.load(decoder.onnx)` (~12.5 MiB source →
+// ~62 MiB encoded callback frame) fits in the runtime-guest's
+// dispatch scratch when it re-encodes memfull HostCallback args for
+// `wasmos:host/embedder-callbacks.host-call`. The static bss reservation
+// grew (initial memory 531 → 2067 pages) so the deterministic SHA
+// shifts.
 const EXPECTED_TASK36_SHA: &str =
-    "5482452017d0056121445c943d3515d87d160f073fbb83cf00d2c1e341e725bb";
+    "58ab24396db1137de336e66999a53e7cbff06359700350292c2ce12ac71683bc";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -275,9 +284,9 @@ const EXPECTED_TASK36_SHA: &str =
 /// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
-// Refreshed 2026-07-31 alongside EXPECTED_TASK36_SHA (wall 20 landing).
+// Refreshed 2026-07-31 alongside EXPECTED_TASK36_SHA (wall 21 landing).
 const PRE_WASM_OPT_SHA: &str =
-    "0a59004aa081252dfc4417b6a5e169ab35d32602f4f448195c409634f988e78e";
+    "be95f616a1f28a1897aa5dc5706807b41bd7e957f8362f7aea96dc2aa9029e13";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

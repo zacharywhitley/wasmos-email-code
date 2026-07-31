@@ -27,17 +27,32 @@ use core::ptr;
 /// 1-byte payload for every `u8`) inflates 5× before it lands in
 /// scratch. Inflect's nano encoder + decoder run to ~4 MiB combined,
 /// so we need at least 20 MiB of headroom to survive
-/// `session.load(encoder.onnx)`. 32 MiB gives a comfortable margin
-/// for `session.load(decoder.onnx)` and stream chunks in flight.
+/// `session.load(encoder.onnx)`. Wall 17's 32 MiB fit the
+/// composed-instance scratch (see [`crate::exports::wasmcm_call_export_v2`])
+/// which carries the export args frame.
+///
+/// Wall 21 revisit: the same 5× inflation blows past 32 MiB for the
+/// OUT-going callback path in [`crate::exports::host_callback_dispatch`].
+/// The composed component's `session.load(decoder.onnx)` fires a
+/// canon-lower memfull HostCallback back into the JS host provider;
+/// the runtime-guest re-encodes the lifted `list<u8>` (~12.5 MiB
+/// decoder.onnx from Inflect's `nano` model) into a codec frame
+/// before handing it to `wasmos:host/embedder-callbacks.host-call`.
+/// 12.5 MiB × 5 ≈ 62 MiB just for the args frame, and it stacks on
+/// top of the outer export scratch. 128 MiB gives comfortable
+/// headroom for that plus the surrounding call frames, and leaves
+/// margin for whatever streaming byte payloads the M12 pipeline
+/// routes over the same wire.
 ///
 /// Follow-up (see the `FILE_READ_CHUNK` doc in
 /// `wasi-p2-io-cm/src/lib.rs`): a compact bulk-bytes tag on the
 /// codec would push per-element overhead back to ~1×, and let this
-/// cap return to 64 KiB. Sizing at 32 MiB in the meantime — that's
-/// wasm linear memory (grown on demand from initial=17), not
-/// binary size, and 32 MiB fits every one-shot ONNX blob the adopt
-/// pipeline currently loads.
-const DISPATCH_STACK_BYTES: usize = 32 * 1024 * 1024;
+/// cap return to 64 KiB. Sizing at 128 MiB in the meantime — that's
+/// wasm linear memory (grown on demand; initial memory pages grow
+/// with the static reservation), not binary size (bss zeros are not
+/// stored), and 128 MiB fits every one-shot ONNX blob the adopt
+/// pipeline currently loads under the 5×-inflation regime.
+const DISPATCH_STACK_BYTES: usize = 128 * 1024 * 1024;
 
 #[repr(C, align(16))]
 struct HeapRegion<const N: usize> {
