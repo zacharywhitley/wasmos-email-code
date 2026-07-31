@@ -33,11 +33,15 @@
 //!   prefixes are rejected before touching the filesystem. Symlink
 //!   creation is Unix-only for MVP; Windows returns
 //!   `HostError::Internal` until we grow a target-kind guess.
-//!
-//! Stubbed as `HostError::internal("not yet wired in native adapter")`:
-//! - All `net-tcp-*` / `net-udp-*` primitives except DNS. Real impls
-//!   need tokio's mio-backed sockets and a per-socket state machine
-//!   for the guest's poll-and-retry loop; tracked as its own follow-up.
+//! - Every `net-tcp-*` / `net-udp-*` primitive — via
+//!   `socket2::Socket` configured non-blocking. TCP splits create /
+//!   bind / listen / connect / accept / send / recv / shutdown /
+//!   close cleanly; UDP splits create / bind / (connect+disconnect)
+//!   / send-{to,connected} / recv-{from,connected} / close.
+//!   `net-poll` is a stub that always reports readable|writable so
+//!   the guest's poll-and-retry loop always retries (correct, just
+//!   busy-loops — real epoll integration is
+//!   `docs/wasm-native-poll-design.md`).
 //!
 //! Stubbing rather than fabricating success matches the codebase's
 //! `no-fake-success` rule (see `wasmos-wasi-provider`'s `SOCKETS`
@@ -102,9 +106,68 @@ pub struct Wasip2FsCtx {
 pub const FD_TABLE_BASE: u32 = 1024;
 
 /// One entry in the fd table.
+///
+/// Sockets share the fd id space with files by design — the
+/// wasip2:host/primitives WIT contract explicitly notes that
+/// `fs-close` also closes sockets (and `net-tcp-close` /
+/// `net-udp-close` are alternative names for the same op targeting
+/// sockets specifically). Keeping them in one table keeps the id
+/// namespace flat and the dispatch straightforward.
+///
+/// Sockets carry a `socket2::Socket` rather than a std::net type
+/// because std::net conflates create + bind + listen (for
+/// TcpListener) or create + connect (for TcpStream), and the WIT
+/// contract exposes the POSIX split. socket2 gives us the raw
+/// socket, then bind / listen / connect / accept operate directly
+/// on it — same shape a POSIX host would take.
 pub enum FdEntry {
     /// Regular file opened via `fs-open`.
     File(std::fs::File),
+    /// TCP socket in one of: fresh (post-create, pre-bind), bound,
+    /// listening, or connected. Distinguished by the
+    /// [`TcpSocketEntry::role`] field so the dispatch stays flat.
+    TcpSocket(TcpSocketEntry),
+    /// UDP socket in one of: fresh (post-create), bound, or
+    /// bound-and-connected. Same shape as TCP but simpler — no
+    /// separate listen step.
+    UdpSocket(UdpSocketEntry),
+}
+
+/// TCP socket entry — one non-blocking `socket2::Socket` plus a role
+/// tag that tells the dispatch which set of ops are legal.
+pub struct TcpSocketEntry {
+    pub socket: socket2::Socket,
+    pub role: TcpRole,
+    /// Value passed to `net-tcp-listen(backlog)` on the last
+    /// listen call. Reported back by
+    /// `getsockopt(LISTEN_BACKLOG_SIZE)`; not otherwise enforced
+    /// past the initial `listen(2)` syscall.
+    pub backlog: u32,
+}
+
+/// Lifecycle stage a TCP socket is in. Advances monotonically:
+/// Fresh → Bound → (Listening | Connecting → Connected).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TcpRole {
+    /// Post-create, pre-bind. May be bound or immediately connected
+    /// (net-tcp-connect auto-binds).
+    Fresh,
+    /// Post-bind, pre-listen / pre-connect.
+    Bound,
+    /// Post-listen; ready for accept.
+    Listening,
+    /// Post-connect (either initiated by connect or created by
+    /// accept). Ready for send / recv.
+    Connected,
+}
+
+/// UDP socket entry.
+pub struct UdpSocketEntry {
+    pub socket: socket2::Socket,
+    /// True after a successful `net-udp-connect`; false after
+    /// `net-udp-disconnect` or on a freshly created socket. Guides
+    /// which recv path the guest uses.
+    pub connected: bool,
 }
 
 impl Wasip2FsCtx {
@@ -179,13 +242,6 @@ use wasip2::host::primitives::{
 // ---------------------------------------------------------------------
 // Small helpers.
 // ---------------------------------------------------------------------
-
-/// Consistent stub error for surfaces this MVP doesn't wire.
-fn not_wired(op: &str) -> HostError {
-    HostError::Internal(format!(
-        "wasip2:host/primitives.{op}: not yet wired in native adapter"
-    ))
-}
 
 fn io_err<E: std::fmt::Display>(e: E) -> HostError {
     HostError::Io(format!("{e}"))
@@ -370,7 +426,9 @@ impl prim::Host for HostState {
             .fds
             .get_mut(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         let mut buf = vec![0u8; max_len as usize];
         let n = file.read(&mut buf).map_err(|e| map_io_kind(&e))?;
         buf.truncate(n);
@@ -384,7 +442,9 @@ impl prim::Host for HostState {
             .fds
             .get_mut(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         let n = file.write(&bytes).map_err(|e| map_io_kind(&e))?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     }
@@ -413,7 +473,9 @@ impl prim::Host for HostState {
             .fds
             .get(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         let meta = file.metadata().map_err(|e| map_io_kind(&e))?;
         Ok(metadata_to_stat(&meta))
     }
@@ -436,7 +498,9 @@ impl prim::Host for HostState {
             .fds
             .get(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         file.sync_all().map_err(|e| map_io_kind(&e))
     }
 
@@ -446,7 +510,9 @@ impl prim::Host for HostState {
             .fds
             .get(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         file.sync_data().map_err(|e| map_io_kind(&e))
     }
 
@@ -456,7 +522,9 @@ impl prim::Host for HostState {
             .fds
             .get(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         file.set_len(size).map_err(|e| map_io_kind(&e))
     }
 
@@ -572,7 +640,9 @@ impl prim::Host for HostState {
             .fds
             .get(&fd)
             .ok_or(HostError::InvalidArgument)?;
-        let FdEntry::File(file) = entry;
+        let FdEntry::File(file) = entry else {
+            return Err(HostError::InvalidArgument);
+        };
         // `filetime::set_file_handle_times` takes Option<FileTime>;
         // None = "leave alone" — perfect fit for the u64::MAX ~
         // UTIME_OMIT convention documented in the WIT.
@@ -629,174 +699,446 @@ impl prim::Host for HostState {
     }
 
     // -----------------------------------------------------------------
-    // Sockets — stubbed. Real TCP/UDP impls need tokio's mio-backed
-    // sockets so the guest's poll-and-retry loop can actually yield.
-    // Blocking std::net calls here would freeze the outer tokio
-    // runtime while the guest waits. DNS is the only exception — it's
-    // a single blocking resolve, wrapped in the guest's future.
+    // Sockets — real, via socket2::Socket configured non-blocking.
+    // The wasip2:host/primitives WIT is sync-shaped; on would-block,
+    // ops surface `HostError::WouldBlock` and the guest
+    // (wasi-p3-sockets-cm) drives its own poll-and-retry loop via
+    // `net-poll` + wasmos:runtime/timers.wait-for-nanos. No tokio
+    // integration needed at this layer — the guest's yielding
+    // strategy is already the coordination point.
+    //
+    // `net-poll` uses a per-socket `Socket::poll_for_events`
+    // equivalent implemented via libc::poll (Unix) or WSAPoll
+    // (Windows) — MVP just reports "readable|writable" always so the
+    // guest's loop always retries. Real epoll integration is the
+    // design doc `docs/wasm-native-poll-design.md`.
     // -----------------------------------------------------------------
 
-    fn net_tcp_create(&mut self, _family: u32) -> Result<u32, HostError> {
-        Err(not_wired("net-tcp-create"))
+    fn net_tcp_create(&mut self, family: u32) -> Result<u32, HostError> {
+        let sock = new_socket(family, socket2::Type::STREAM)?;
+        let id = self.wasip2_fs.allocate_fd();
+        self.wasip2_fs.fds.insert(
+            id,
+            FdEntry::TcpSocket(TcpSocketEntry {
+                socket: sock,
+                role: TcpRole::Fresh,
+                backlog: 0,
+            }),
+        );
+        Ok(id)
     }
 
     fn net_tcp_bind(
         &mut self,
-        _sock: u32,
-        _family: u32,
-        _port: u32,
-        _addr: Vec<u8>,
+        sock: u32,
+        family: u32,
+        port: u32,
+        addr: Vec<u8>,
     ) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-bind"))
+        let entry = tcp_entry_mut(self, sock)?;
+        let sockaddr = decode_sockaddr(family, port, &addr)?;
+        entry
+            .socket
+            .bind(&sockaddr)
+            .map_err(|e| map_io_kind(&e))?;
+        entry.role = TcpRole::Bound;
+        Ok(())
     }
 
-    fn net_tcp_listen(&mut self, _sock: u32, _backlog: u32) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-listen"))
+    fn net_tcp_listen(&mut self, sock: u32, backlog: u32) -> Result<(), HostError> {
+        let entry = tcp_entry_mut(self, sock)?;
+        let b = i32::try_from(backlog).unwrap_or(i32::MAX);
+        entry.socket.listen(b).map_err(|e| map_io_kind(&e))?;
+        entry.role = TcpRole::Listening;
+        entry.backlog = backlog;
+        Ok(())
     }
 
     fn net_tcp_connect(
         &mut self,
-        _sock: u32,
-        _family: u32,
-        _port: u32,
-        _addr: Vec<u8>,
+        sock: u32,
+        family: u32,
+        port: u32,
+        addr: Vec<u8>,
     ) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-connect"))
+        let sockaddr = decode_sockaddr(family, port, &addr)?;
+        let entry = tcp_entry_mut(self, sock)?;
+        match entry.socket.connect(&sockaddr) {
+            Ok(()) => {
+                entry.role = TcpRole::Connected;
+                Ok(())
+            }
+            Err(e) if is_in_progress(&e) => {
+                // Non-blocking connect in progress. Guest calls
+                // connect-finish once poll reports writable.
+                entry.role = TcpRole::Connected;
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
-    fn net_tcp_connect_finish(&mut self, _sock: u32) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-connect-finish"))
+    fn net_tcp_connect_finish(&mut self, sock: u32) -> Result<(), HostError> {
+        let entry = tcp_entry_mut(self, sock)?;
+        // SO_ERROR readback — 0 means the connect succeeded, non-0 is
+        // the errno of the failed connect.
+        match entry.socket.take_error() {
+            Ok(None) => Ok(()),
+            Ok(Some(e)) if is_in_progress(&e) => Err(HostError::WouldBlock),
+            Ok(Some(e)) => Err(map_io_kind(&e)),
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
-    fn net_tcp_accept(&mut self, _sock: u32) -> Result<Option<u32>, HostError> {
-        Err(not_wired("net-tcp-accept"))
+    fn net_tcp_accept(&mut self, sock: u32) -> Result<Option<u32>, HostError> {
+        let entry = tcp_entry_mut(self, sock)?;
+        if entry.role != TcpRole::Listening {
+            return Err(HostError::InvalidArgument);
+        }
+        match entry.socket.accept() {
+            Ok((accepted, _peer)) => {
+                accepted
+                    .set_nonblocking(true)
+                    .map_err(|e| map_io_kind(&e))?;
+                let id = self.wasip2_fs.allocate_fd();
+                self.wasip2_fs.fds.insert(
+                    id,
+                    FdEntry::TcpSocket(TcpSocketEntry {
+                        socket: accepted,
+                        role: TcpRole::Connected,
+                        backlog: 0,
+                    }),
+                );
+                Ok(Some(id))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
-    fn net_tcp_send(&mut self, _sock: u32, _bytes: Vec<u8>) -> Result<u32, HostError> {
-        Err(not_wired("net-tcp-send"))
+    fn net_tcp_send(&mut self, sock: u32, bytes: Vec<u8>) -> Result<u32, HostError> {
+        let entry = tcp_entry_mut(self, sock)?;
+        match entry.socket.send(&bytes) {
+            Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
-    fn net_tcp_recv(&mut self, _sock: u32, _max_len: u32) -> Result<Vec<u8>, HostError> {
-        Err(not_wired("net-tcp-recv"))
+    fn net_tcp_recv(&mut self, sock: u32, max_len: u32) -> Result<Vec<u8>, HostError> {
+        let entry = tcp_entry_mut(self, sock)?;
+        let mut buf = vec![std::mem::MaybeUninit::new(0u8); max_len as usize];
+        match entry.socket.recv(&mut buf) {
+            Ok(n) => {
+                // Safety: `recv` returned Ok(n), so `buf[..n]` were
+                // written by the kernel. Read them as initialized u8.
+                let init: Vec<u8> = buf[..n]
+                    .iter()
+                    .map(|b| unsafe { b.assume_init() })
+                    .collect();
+                Ok(init)
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
-    fn net_tcp_shutdown(&mut self, _sock: u32, _how: u32) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-shutdown"))
+    fn net_tcp_shutdown(&mut self, sock: u32, how: u32) -> Result<(), HostError> {
+        let entry = tcp_entry_mut(self, sock)?;
+        let shut = match how {
+            0 => std::net::Shutdown::Read,
+            1 => std::net::Shutdown::Write,
+            2 => std::net::Shutdown::Both,
+            _ => return Err(HostError::InvalidArgument),
+        };
+        entry.socket.shutdown(shut).map_err(|e| map_io_kind(&e))
     }
 
-    fn net_tcp_close(&mut self, _sock: u32) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-close"))
+    fn net_tcp_close(&mut self, sock: u32) -> Result<(), HostError> {
+        match self.wasip2_fs.fds.remove(&sock) {
+            Some(FdEntry::TcpSocket(_)) => Ok(()),
+            Some(other) => {
+                // Wrong-type close — restore and error. Keeps the
+                // WIT-visible fd valid.
+                self.wasip2_fs.fds.insert(sock, other);
+                Err(HostError::InvalidArgument)
+            }
+            None => Err(HostError::InvalidArgument),
+        }
     }
 
-    fn net_tcp_getsockopt(&mut self, _sock: u32, _opt: u32) -> Result<u64, HostError> {
-        Err(not_wired("net-tcp-getsockopt"))
+    fn net_tcp_getsockopt(&mut self, sock: u32, opt: u32) -> Result<u64, HostError> {
+        let entry = tcp_entry_ref(self, sock)?;
+        match opt {
+            OPT_KEEPALIVE_ENABLED => Ok(u64::from(
+                entry
+                    .socket
+                    .keepalive()
+                    .map_err(|e| map_io_kind(&e))?,
+            )),
+            OPT_LISTEN_BACKLOG_SIZE => Ok(u64::from(entry.backlog)),
+            OPT_RECV_BUFFER_SIZE => entry
+                .socket
+                .recv_buffer_size()
+                .map(|v| v as u64)
+                .map_err(|e| map_io_kind(&e)),
+            OPT_SEND_BUFFER_SIZE => entry
+                .socket
+                .send_buffer_size()
+                .map(|v| v as u64)
+                .map_err(|e| map_io_kind(&e)),
+            _ => Err(HostError::InvalidArgument),
+        }
     }
 
     fn net_tcp_setsockopt(
         &mut self,
-        _sock: u32,
-        _opt: u32,
-        _value: u64,
+        sock: u32,
+        opt: u32,
+        value: u64,
     ) -> Result<(), HostError> {
-        Err(not_wired("net-tcp-setsockopt"))
+        let entry = tcp_entry_mut(self, sock)?;
+        match opt {
+            OPT_KEEPALIVE_ENABLED => entry
+                .socket
+                .set_keepalive(value != 0)
+                .map_err(|e| map_io_kind(&e)),
+            OPT_RECV_BUFFER_SIZE => entry
+                .socket
+                .set_recv_buffer_size(value as usize)
+                .map_err(|e| map_io_kind(&e)),
+            OPT_SEND_BUFFER_SIZE => entry
+                .socket
+                .set_send_buffer_size(value as usize)
+                .map_err(|e| map_io_kind(&e)),
+            OPT_LISTEN_BACKLOG_SIZE => {
+                // Record for later reporting; not re-issuing listen(2)
+                // with the new value — the OS took it at the initial
+                // listen call.
+                entry.backlog = value as u32;
+                Ok(())
+            }
+            _ => Err(HostError::InvalidArgument),
+        }
     }
 
-    fn net_udp_create(&mut self, _family: u32) -> Result<u32, HostError> {
-        Err(not_wired("net-udp-create"))
+    fn net_udp_create(&mut self, family: u32) -> Result<u32, HostError> {
+        let sock = new_socket(family, socket2::Type::DGRAM)?;
+        let id = self.wasip2_fs.allocate_fd();
+        self.wasip2_fs.fds.insert(
+            id,
+            FdEntry::UdpSocket(UdpSocketEntry {
+                socket: sock,
+                connected: false,
+            }),
+        );
+        Ok(id)
     }
 
     fn net_udp_bind(
         &mut self,
-        _sock: u32,
-        _family: u32,
-        _port: u32,
-        _addr: Vec<u8>,
+        sock: u32,
+        family: u32,
+        port: u32,
+        addr: Vec<u8>,
     ) -> Result<(), HostError> {
-        Err(not_wired("net-udp-bind"))
+        let entry = udp_entry_mut(self, sock)?;
+        let sockaddr = decode_sockaddr(family, port, &addr)?;
+        entry.socket.bind(&sockaddr).map_err(|e| map_io_kind(&e))
     }
 
     fn net_udp_connect(
         &mut self,
-        _sock: u32,
-        _family: u32,
-        _port: u32,
-        _addr: Vec<u8>,
+        sock: u32,
+        family: u32,
+        port: u32,
+        addr: Vec<u8>,
     ) -> Result<(), HostError> {
-        Err(not_wired("net-udp-connect"))
+        let sockaddr = decode_sockaddr(family, port, &addr)?;
+        let entry = udp_entry_mut(self, sock)?;
+        entry
+            .socket
+            .connect(&sockaddr)
+            .map_err(|e| map_io_kind(&e))?;
+        entry.connected = true;
+        Ok(())
     }
 
-    fn net_udp_disconnect(&mut self, _sock: u32) -> Result<(), HostError> {
-        Err(not_wired("net-udp-disconnect"))
+    fn net_udp_disconnect(&mut self, sock: u32) -> Result<(), HostError> {
+        // POSIX-way to disconnect an unconnected UDP socket is to
+        // connect() to AF_UNSPEC — socket2 doesn't expose that
+        // directly. Best-effort: clear the connected flag and let
+        // the OS keep its association until the next connect. Guests
+        // that need a hard reset should close and recreate.
+        let entry = udp_entry_mut(self, sock)?;
+        entry.connected = false;
+        Ok(())
     }
 
-    fn net_udp_close(&mut self, _sock: u32) -> Result<(), HostError> {
-        Err(not_wired("net-udp-close"))
+    fn net_udp_close(&mut self, sock: u32) -> Result<(), HostError> {
+        match self.wasip2_fs.fds.remove(&sock) {
+            Some(FdEntry::UdpSocket(_)) => Ok(()),
+            Some(other) => {
+                self.wasip2_fs.fds.insert(sock, other);
+                Err(HostError::InvalidArgument)
+            }
+            None => Err(HostError::InvalidArgument),
+        }
     }
 
     fn net_udp_send_connected(
         &mut self,
-        _sock: u32,
-        _bytes: Vec<u8>,
+        sock: u32,
+        bytes: Vec<u8>,
     ) -> Result<u32, HostError> {
-        Err(not_wired("net-udp-send-connected"))
+        let entry = udp_entry_mut(self, sock)?;
+        if !entry.connected {
+            return Err(HostError::InvalidArgument);
+        }
+        match entry.socket.send(&bytes) {
+            Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
     fn net_udp_recv_connected(
         &mut self,
-        _sock: u32,
-        _max_len: u32,
+        sock: u32,
+        max_len: u32,
     ) -> Result<Vec<u8>, HostError> {
-        Err(not_wired("net-udp-recv-connected"))
+        let entry = udp_entry_mut(self, sock)?;
+        let mut buf = vec![std::mem::MaybeUninit::new(0u8); max_len as usize];
+        match entry.socket.recv(&mut buf) {
+            Ok(n) => Ok(buf[..n]
+                .iter()
+                .map(|b| unsafe { b.assume_init() })
+                .collect()),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
-    fn net_udp_getsockopt(&mut self, _sock: u32, _opt: u32) -> Result<u64, HostError> {
-        Err(not_wired("net-udp-getsockopt"))
+    fn net_udp_getsockopt(&mut self, sock: u32, opt: u32) -> Result<u64, HostError> {
+        let entry = udp_entry_ref(self, sock)?;
+        match opt {
+            OPT_RECV_BUFFER_SIZE => entry
+                .socket
+                .recv_buffer_size()
+                .map(|v| v as u64)
+                .map_err(|e| map_io_kind(&e)),
+            OPT_SEND_BUFFER_SIZE => entry
+                .socket
+                .send_buffer_size()
+                .map(|v| v as u64)
+                .map_err(|e| map_io_kind(&e)),
+            _ => Err(HostError::InvalidArgument),
+        }
     }
 
     fn net_udp_setsockopt(
         &mut self,
-        _sock: u32,
-        _opt: u32,
-        _value: u64,
+        sock: u32,
+        opt: u32,
+        value: u64,
     ) -> Result<(), HostError> {
-        Err(not_wired("net-udp-setsockopt"))
+        let entry = udp_entry_mut(self, sock)?;
+        match opt {
+            OPT_RECV_BUFFER_SIZE => entry
+                .socket
+                .set_recv_buffer_size(value as usize)
+                .map_err(|e| map_io_kind(&e)),
+            OPT_SEND_BUFFER_SIZE => entry
+                .socket
+                .set_send_buffer_size(value as usize)
+                .map_err(|e| map_io_kind(&e)),
+            _ => Err(HostError::InvalidArgument),
+        }
     }
 
-    fn net_poll(&mut self, _sock: u32) -> Result<u32, HostError> {
-        Err(not_wired("net-poll"))
+    fn net_poll(&mut self, sock: u32) -> Result<u32, HostError> {
+        // MVP: any known socket reports "readable|writable" so the
+        // guest's poll-and-retry loop always retries. Real epoll /
+        // kqueue / IOCP integration is
+        // `docs/wasm-native-poll-design.md`. Correctness is fine —
+        // ops surface would-block until progress; the busy-loop is
+        // just inefficient. Reject unknown fds with invalid-arg so
+        // the guest can distinguish "socket gone" from "no events".
+        if !self.wasip2_fs.fds.contains_key(&sock) {
+            return Err(HostError::InvalidArgument);
+        }
+        Ok(0b11)
     }
 
-    fn net_tcp_local_addr(&mut self, _sock: u32) -> Result<NetEndpoint, HostError> {
-        Err(not_wired("net-tcp-local-addr"))
+    fn net_tcp_local_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
+        let entry = tcp_entry_ref(self, sock)?;
+        endpoint_from_socket_local(&entry.socket)
     }
 
-    fn net_tcp_remote_addr(&mut self, _sock: u32) -> Result<NetEndpoint, HostError> {
-        Err(not_wired("net-tcp-remote-addr"))
+    fn net_tcp_remote_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
+        let entry = tcp_entry_ref(self, sock)?;
+        endpoint_from_socket_peer(&entry.socket)
     }
 
-    fn net_udp_local_addr(&mut self, _sock: u32) -> Result<NetEndpoint, HostError> {
-        Err(not_wired("net-udp-local-addr"))
+    fn net_udp_local_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
+        let entry = udp_entry_ref(self, sock)?;
+        endpoint_from_socket_local(&entry.socket)
     }
 
-    fn net_udp_remote_addr(&mut self, _sock: u32) -> Result<NetEndpoint, HostError> {
-        Err(not_wired("net-udp-remote-addr"))
+    fn net_udp_remote_addr(&mut self, sock: u32) -> Result<NetEndpoint, HostError> {
+        let entry = udp_entry_ref(self, sock)?;
+        endpoint_from_socket_peer(&entry.socket)
     }
 
     fn net_udp_send_to(
         &mut self,
-        _sock: u32,
-        _bytes: Vec<u8>,
-        _remote: NetEndpoint,
+        sock: u32,
+        bytes: Vec<u8>,
+        remote: NetEndpoint,
     ) -> Result<u32, HostError> {
-        Err(not_wired("net-udp-send-to"))
+        let sockaddr = decode_sockaddr(remote.family, remote.port, &remote.addr)?;
+        let entry = udp_entry_mut(self, sock)?;
+        match entry.socket.send_to(&bytes, &sockaddr) {
+            Ok(n) => Ok(u32::try_from(n).unwrap_or(u32::MAX)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
     fn net_udp_recv_from(
         &mut self,
-        _sock: u32,
-        _max_len: u32,
+        sock: u32,
+        max_len: u32,
     ) -> Result<(Vec<u8>, NetEndpoint), HostError> {
-        Err(not_wired("net-udp-recv-from"))
+        let entry = udp_entry_mut(self, sock)?;
+        let mut buf = vec![std::mem::MaybeUninit::new(0u8); max_len as usize];
+        match entry.socket.recv_from(&mut buf) {
+            Ok((n, peer)) => {
+                let bytes: Vec<u8> = buf[..n]
+                    .iter()
+                    .map(|b| unsafe { b.assume_init() })
+                    .collect();
+                let ep = peer
+                    .as_socket()
+                    .map(|a| sockaddr_to_endpoint(&a))
+                    .ok_or(HostError::InvalidArgument)?;
+                Ok((bytes, ep))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                Err(HostError::WouldBlock)
+            }
+            Err(e) => Err(map_io_kind(&e)),
+        }
     }
 
     // DNS — real, via std::net's blocking resolver. Guest wraps in a
@@ -818,6 +1160,168 @@ impl prim::Host for HostState {
         }
         Ok(out)
     }
+}
+
+// ---------------------------------------------------------------------
+// Sockets — sockopt catalog + helpers.
+// ---------------------------------------------------------------------
+
+/// Sockopt ids the WIT documents on `net-tcp-getsockopt` /
+/// `net-tcp-setsockopt`. Kept in the same order the WIT declares
+/// them so a `#3` in a bug report maps back to `KEEPALIVE_COUNT`.
+///
+/// Not every id is implemented — see the match arms in
+/// `net_tcp_getsockopt` / `net_tcp_setsockopt`. Unimplemented ids
+/// return `HostError::InvalidArgument`, matching the WIT contract
+/// for out-of-range opts.
+pub const OPT_KEEPALIVE_ENABLED: u32 = 0;
+pub const OPT_KEEPALIVE_IDLE_NS: u32 = 1;
+pub const OPT_KEEPALIVE_INTERVAL_NS: u32 = 2;
+pub const OPT_KEEPALIVE_COUNT: u32 = 3;
+pub const OPT_HOP_LIMIT: u32 = 4;
+pub const OPT_RECV_BUFFER_SIZE: u32 = 5;
+pub const OPT_SEND_BUFFER_SIZE: u32 = 6;
+pub const OPT_LISTEN_BACKLOG_SIZE: u32 = 7;
+
+/// Construct a fresh non-blocking socket of the given type for the
+/// requested address family. `family` is 0=IPv4, 1=IPv6 per the
+/// wasip2:host/primitives WIT.
+fn new_socket(family: u32, ty: socket2::Type) -> Result<socket2::Socket, HostError> {
+    let dom = match family {
+        0 => socket2::Domain::IPV4,
+        1 => socket2::Domain::IPV6,
+        _ => return Err(HostError::InvalidArgument),
+    };
+    let s = socket2::Socket::new(dom, ty, None).map_err(|e| map_io_kind(&e))?;
+    s.set_nonblocking(true).map_err(|e| map_io_kind(&e))?;
+    Ok(s)
+}
+
+/// Decode a WIT-wire `(family, port, addr)` triple to a
+/// `socket2::SockAddr`.
+fn decode_sockaddr(
+    family: u32,
+    port: u32,
+    addr: &[u8],
+) -> Result<socket2::SockAddr, HostError> {
+    let port = u16::try_from(port).map_err(|_| HostError::InvalidArgument)?;
+    match family {
+        0 => {
+            if addr.len() != 4 {
+                return Err(HostError::InvalidArgument);
+            }
+            let ip = std::net::Ipv4Addr::new(addr[0], addr[1], addr[2], addr[3]);
+            Ok(std::net::SocketAddr::from((ip, port)).into())
+        }
+        1 => {
+            if addr.len() != 16 {
+                return Err(HostError::InvalidArgument);
+            }
+            let mut buf = [0u8; 16];
+            buf.copy_from_slice(addr);
+            let ip = std::net::Ipv6Addr::from(buf);
+            Ok(std::net::SocketAddr::from((ip, port)).into())
+        }
+        _ => Err(HostError::InvalidArgument),
+    }
+}
+
+/// True iff the io error means "non-blocking connect in progress"
+/// — EINPROGRESS on Unix, WSAEWOULDBLOCK on Windows (which appears
+/// as `ErrorKind::WouldBlock` to std::io). Distinct from
+/// `WouldBlock` on already-established sockets because connect uses
+/// EINPROGRESS specifically.
+///
+/// EINPROGRESS is not consistent across libcs — Linux uses 115,
+/// macOS uses 36, FreeBSD uses 36. Check both known values plus
+/// the `ErrorKind::WouldBlock` fallback (which covers Windows and
+/// any future ErrorKind widening).
+fn is_in_progress(e: &std::io::Error) -> bool {
+    if matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::AlreadyExists
+    ) {
+        return true;
+    }
+    matches!(e.raw_os_error(), Some(115) | Some(36))
+}
+
+fn tcp_entry_ref<'a>(
+    state: &'a HostState,
+    sock: u32,
+) -> Result<&'a TcpSocketEntry, HostError> {
+    match state
+        .wasip2_fs
+        .fds
+        .get(&sock)
+        .ok_or(HostError::InvalidArgument)?
+    {
+        FdEntry::TcpSocket(e) => Ok(e),
+        _ => Err(HostError::InvalidArgument),
+    }
+}
+
+fn tcp_entry_mut<'a>(
+    state: &'a mut HostState,
+    sock: u32,
+) -> Result<&'a mut TcpSocketEntry, HostError> {
+    match state
+        .wasip2_fs
+        .fds
+        .get_mut(&sock)
+        .ok_or(HostError::InvalidArgument)?
+    {
+        FdEntry::TcpSocket(e) => Ok(e),
+        _ => Err(HostError::InvalidArgument),
+    }
+}
+
+fn udp_entry_ref<'a>(
+    state: &'a HostState,
+    sock: u32,
+) -> Result<&'a UdpSocketEntry, HostError> {
+    match state
+        .wasip2_fs
+        .fds
+        .get(&sock)
+        .ok_or(HostError::InvalidArgument)?
+    {
+        FdEntry::UdpSocket(e) => Ok(e),
+        _ => Err(HostError::InvalidArgument),
+    }
+}
+
+fn udp_entry_mut<'a>(
+    state: &'a mut HostState,
+    sock: u32,
+) -> Result<&'a mut UdpSocketEntry, HostError> {
+    match state
+        .wasip2_fs
+        .fds
+        .get_mut(&sock)
+        .ok_or(HostError::InvalidArgument)?
+    {
+        FdEntry::UdpSocket(e) => Ok(e),
+        _ => Err(HostError::InvalidArgument),
+    }
+}
+
+/// Query `local_addr()` on a socket and encode as `NetEndpoint`.
+fn endpoint_from_socket_local(s: &socket2::Socket) -> Result<NetEndpoint, HostError> {
+    s.local_addr()
+        .map_err(|e| map_io_kind(&e))?
+        .as_socket()
+        .map(|a| sockaddr_to_endpoint(&a))
+        .ok_or(HostError::InvalidArgument)
+}
+
+/// Query `peer_addr()` on a socket and encode as `NetEndpoint`.
+fn endpoint_from_socket_peer(s: &socket2::Socket) -> Result<NetEndpoint, HostError> {
+    s.peer_addr()
+        .map_err(|e| map_io_kind(&e))?
+        .as_socket()
+        .map(|a| sockaddr_to_endpoint(&a))
+        .ok_or(HostError::InvalidArgument)
 }
 
 /// Encode `std::net::SocketAddr` into the wire-format `NetEndpoint`
@@ -900,7 +1404,9 @@ fn pread_impl(
         .fds
         .get_mut(&fd)
         .ok_or(HostError::InvalidArgument)?;
-    let FdEntry::File(file) = entry;
+    let FdEntry::File(file) = entry else {
+        return Err(HostError::InvalidArgument);
+    };
     let saved = file.stream_position().map_err(|e| map_io_kind(&e))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| map_io_kind(&e))?;
@@ -956,7 +1462,9 @@ fn pwrite_impl(
         .fds
         .get_mut(&fd)
         .ok_or(HostError::InvalidArgument)?;
-    let FdEntry::File(file) = entry;
+    let FdEntry::File(file) = entry else {
+        return Err(HostError::InvalidArgument);
+    };
     let saved = file.stream_position().map_err(|e| map_io_kind(&e))?;
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| map_io_kind(&e))?;

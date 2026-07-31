@@ -137,6 +137,14 @@ getrandom = "0.3"
 # `FileTime::from_unix_time` and the two setter fns that take
 # `Option<FileTime>` (None = preserve).
 filetime = "0.2"
+# wasip2:host/primitives net-tcp-* / net-udp-* — needs POSIX-like
+# split of create → bind → listen → connect that std::net doesn't
+# expose (std::net conflates them into TcpListener::bind /
+# TcpStream::connect). socket2 gives us a raw socket that can be
+# bound, listened on, connected, and converted to a std::net type
+# after its role is known. Standard low-level socket crate; small,
+# widely used, no async.
+socket2 = "0.6"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }

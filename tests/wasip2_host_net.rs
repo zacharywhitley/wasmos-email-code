@@ -1,0 +1,311 @@
+//! Direct-Host-trait tests for the net-* leaves of
+//! `wasip2:host/primitives`.
+//!
+//! Same shape as `wasip2_host_fs.rs`: bypass the WIT boundary,
+//! exercise the Host impls on `HostState` directly. Fast, offline,
+//! localhost-only.
+//!
+//! What's covered:
+//! - TCP: create → bind → listen → accept round-trip against a
+//!   parallel connect, followed by a send / recv exchange and
+//!   clean shutdown / close.
+//! - TCP local-addr / remote-addr introspection.
+//! - TCP sockopt: send-buffer-size set + read-back.
+//! - UDP connected: bind on both ends, connect one to the other,
+//!   send-connected → recv-connected round-trip.
+//! - UDP unconnected: send-to on one socket, recv-from on another,
+//!   verify bytes + peer endpoint round-trip.
+//! - `net-poll` reports the naive readable|writable bitmask on any
+//!   known socket and rejects unknown ids with invalid-argument.
+//! - Sockets share the fd id-space with files — `net-tcp-close` on
+//!   a UDP fd errors with invalid-argument (rather than silently
+//!   closing).
+
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use wasmos_runtime::wasip2_host::wasip2::host::primitives::{Host, HostError, NetEndpoint};
+use wasmos_runtime::HostState;
+
+const LOCAL_V4: &[u8] = &[127, 0, 0, 1];
+
+fn spin_wait<F: FnMut() -> Result<bool, HostError>>(mut f: F, label: &str) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        match f() {
+            Ok(true) => return,
+            Ok(false) => sleep(Duration::from_millis(5)),
+            Err(HostError::WouldBlock) => sleep(Duration::from_millis(5)),
+            Err(e) => panic!("{label}: {e:?}"),
+        }
+    }
+    panic!("{label} timed out after 5s");
+}
+
+#[test]
+fn tcp_server_client_round_trip_over_loopback() {
+    let mut host = HostState::new();
+
+    // -- server: create, bind to 127.0.0.1:0 (ephemeral), listen --
+    let server = host.net_tcp_create(0).expect("create server sock");
+    host.net_tcp_bind(server, 0, 0, LOCAL_V4.to_vec())
+        .expect("bind server");
+    let addr = host
+        .net_tcp_local_addr(server)
+        .expect("local-addr on bound server");
+    let port = addr.port;
+    assert_eq!(addr.family, 0);
+    assert_eq!(&addr.addr, LOCAL_V4);
+    assert!(port > 0, "OS must have assigned an ephemeral port");
+    host.net_tcp_listen(server, 4).expect("listen server");
+
+    // -- client: create, connect to the server port. Non-blocking
+    //    connect either succeeds immediately or reports would-block.
+    let client = host.net_tcp_create(0).expect("create client sock");
+    match host.net_tcp_connect(client, 0, port, LOCAL_V4.to_vec()) {
+        Ok(()) => {}
+        Err(HostError::WouldBlock) => {
+            spin_wait(
+                || match host.net_tcp_connect_finish(client) {
+                    Ok(()) => Ok(true),
+                    Err(HostError::WouldBlock) => Ok(false),
+                    Err(e) => Err(e),
+                },
+                "connect-finish",
+            );
+        }
+        Err(e) => panic!("connect: {e:?}"),
+    }
+
+    // -- server-side: accept. Poll-and-retry until the pending
+    //    connect materializes.
+    let mut accepted = None;
+    spin_wait(
+        || match host.net_tcp_accept(server) {
+            Ok(Some(fd)) => {
+                accepted = Some(fd);
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "accept",
+    );
+    let accepted = accepted.expect("accept produced an fd");
+
+    // Peer / local addr on the accepted socket should be a matched
+    // pair to the client's (with swapped local/remote).
+    let acc_peer = host
+        .net_tcp_remote_addr(accepted)
+        .expect("remote-addr on accepted");
+    let client_local = host
+        .net_tcp_local_addr(client)
+        .expect("local-addr on client");
+    assert_eq!(acc_peer.port, client_local.port);
+    assert_eq!(&acc_peer.addr, &client_local.addr);
+
+    // -- client → server data. Retry on would-block for both send
+    //    and recv, since we're non-blocking on both ends.
+    let payload = b"hello sockets";
+    spin_wait(
+        || match host.net_tcp_send(client, payload.to_vec()) {
+            Ok(n) => {
+                assert_eq!(n as usize, payload.len(), "short send");
+                Ok(true)
+            }
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "send",
+    );
+
+    let mut received = Vec::new();
+    spin_wait(
+        || match host.net_tcp_recv(accepted, 64) {
+            Ok(buf) if buf.is_empty() => Ok(false), // EOF-ish; wait
+            Ok(buf) => {
+                received.extend_from_slice(&buf);
+                Ok(received.len() >= payload.len())
+            }
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "recv",
+    );
+    assert_eq!(&received, payload);
+
+    // -- shutdown + close both ends --
+    host.net_tcp_shutdown(client, 2).expect("shutdown client");
+    host.net_tcp_close(client).expect("close client");
+    host.net_tcp_close(accepted).expect("close accepted");
+    host.net_tcp_close(server).expect("close server");
+}
+
+#[test]
+fn tcp_sockopt_send_buffer_round_trip() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+
+    // send-buffer opt id = 6. Ask for a size the kernel is virtually
+    // guaranteed to accept. Read it back — kernels commonly return
+    // 2× the requested value on Linux (undocumented doubling for
+    // metadata overhead), so accept >= requested.
+    host.net_tcp_setsockopt(sock, 6, 65_536)
+        .expect("setsockopt send-buf");
+    let got = host
+        .net_tcp_getsockopt(sock, 6)
+        .expect("getsockopt send-buf");
+    assert!(
+        got >= 65_536,
+        "kernel-returned send-buf ({got}) below the requested 65536"
+    );
+
+    // listen-backlog-size (opt 7) — we track it manually since the
+    // kernel doesn't expose readback.
+    host.net_tcp_bind(sock, 0, 0, LOCAL_V4.to_vec()).expect("bind");
+    host.net_tcp_listen(sock, 42).expect("listen");
+    let bl = host
+        .net_tcp_getsockopt(sock, 7)
+        .expect("getsockopt backlog");
+    assert_eq!(bl, 42);
+
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
+fn udp_connected_send_recv_round_trip() {
+    let mut host = HostState::new();
+
+    let a = host.net_udp_create(0).expect("create a");
+    let b = host.net_udp_create(0).expect("create b");
+
+    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec()).expect("bind a");
+    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec()).expect("bind b");
+
+    let a_addr = host.net_udp_local_addr(a).expect("local a");
+    let b_addr = host.net_udp_local_addr(b).expect("local b");
+
+    // Connect each end to the other's local addr.
+    host.net_udp_connect(a, 0, b_addr.port, LOCAL_V4.to_vec())
+        .expect("connect a→b");
+    host.net_udp_connect(b, 0, a_addr.port, LOCAL_V4.to_vec())
+        .expect("connect b→a");
+
+    // send-connected on a, recv-connected on b.
+    let payload = b"hi udp";
+    spin_wait(
+        || match host.net_udp_send_connected(a, payload.to_vec()) {
+            Ok(_) => Ok(true),
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "udp send-connected",
+    );
+
+    let mut got = Vec::new();
+    spin_wait(
+        || match host.net_udp_recv_connected(b, 64) {
+            Ok(buf) => {
+                got = buf;
+                Ok(!got.is_empty())
+            }
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "udp recv-connected",
+    );
+    assert_eq!(&got, payload);
+
+    host.net_udp_close(a).expect("close a");
+    host.net_udp_close(b).expect("close b");
+}
+
+#[test]
+fn udp_unconnected_send_to_recv_from_round_trip() {
+    let mut host = HostState::new();
+
+    let a = host.net_udp_create(0).expect("create a");
+    let b = host.net_udp_create(0).expect("create b");
+
+    host.net_udp_bind(a, 0, 0, LOCAL_V4.to_vec()).expect("bind a");
+    host.net_udp_bind(b, 0, 0, LOCAL_V4.to_vec()).expect("bind b");
+
+    let a_addr = host.net_udp_local_addr(a).expect("local a");
+    let b_addr = host.net_udp_local_addr(b).expect("local b");
+
+    let payload = b"unc";
+    spin_wait(
+        || match host.net_udp_send_to(
+            a,
+            payload.to_vec(),
+            NetEndpoint {
+                family: 0,
+                port: b_addr.port,
+                addr: LOCAL_V4.to_vec(),
+                scope_id: 0,
+                flow_info: 0,
+            },
+        ) {
+            Ok(_) => Ok(true),
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "udp send-to",
+    );
+
+    let mut got = (Vec::new(), None);
+    spin_wait(
+        || match host.net_udp_recv_from(b, 64) {
+            Ok((buf, peer)) => {
+                got = (buf, Some(peer));
+                Ok(!got.0.is_empty())
+            }
+            Err(HostError::WouldBlock) => Ok(false),
+            Err(e) => Err(e),
+        },
+        "udp recv-from",
+    );
+    assert_eq!(&got.0, payload);
+    let peer = got.1.expect("peer set");
+    assert_eq!(peer.port, a_addr.port);
+    assert_eq!(&peer.addr, LOCAL_V4);
+
+    host.net_udp_close(a).expect("close a");
+    host.net_udp_close(b).expect("close b");
+}
+
+#[test]
+fn net_poll_reports_ready_on_known_socket_and_rejects_unknown() {
+    let mut host = HostState::new();
+    let sock = host.net_tcp_create(0).expect("create");
+
+    let mask = host.net_poll(sock).expect("poll known");
+    // MVP always reports readable|writable (0b11) — see impl doc.
+    assert_eq!(mask & 0b11, 0b11);
+
+    let err = host.net_poll(9_999_999).expect_err("poll unknown");
+    assert!(
+        matches!(err, HostError::InvalidArgument),
+        "expected invalid-argument for unknown sock, got {err:?}"
+    );
+
+    host.net_tcp_close(sock).expect("close");
+}
+
+#[test]
+fn cross_type_close_is_rejected() {
+    let mut host = HostState::new();
+
+    let tcp = host.net_tcp_create(0).expect("create tcp");
+    // net-udp-close on a TCP fd must not silently drop it.
+    let err = host.net_udp_close(tcp).expect_err("udp-close on tcp fd");
+    assert!(matches!(err, HostError::InvalidArgument), "{err:?}");
+
+    let udp = host.net_udp_create(0).expect("create udp");
+    let err = host.net_tcp_close(udp).expect_err("tcp-close on udp fd");
+    assert!(matches!(err, HostError::InvalidArgument), "{err:?}");
+
+    // Original fds are still live and closable through the right op.
+    host.net_tcp_close(tcp).expect("close tcp");
+    host.net_udp_close(udp).expect("close udp");
+}
