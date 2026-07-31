@@ -64,11 +64,14 @@
 //! tree (see the per-constant citations below), the [`caps`] constant
 //! stays but no `WasmosService`-provenance row is emitted for it. The
 //! host-native / host-interface rows still appear because the outer
-//! embedder is responsible for those. Skipped rows carry a
-//! `TODO(task-77.wasi-*)` in the constant docs; today the only fully
-//! skipped WasmosService lane is `wasi.sockets` — wasi-rs has
-//! `wasi-p3-sockets` (WASI 0.3, componentized), but no
-//! `wasi-p2-sockets`, so the 0.2 row is TODO.
+//! embedder is responsible for those. Historically the only skipped
+//! `WasmosService` lane was `wasi.sockets` — wasi-rs still has no
+//! `wasi-p2-sockets` crate — but the sockets capability is now
+//! satisfied under the `Wasmtime` runtime hint via the
+//! `wasmos-native` `HostNative` lane (see
+//! [`wasmos_native_wasip2_host_provider`]) which routes
+//! wasi:sockets@0.3.0 through the `wasi-p3-sockets-cm` componentized
+//! adapter on top of wasmos's native `wasip2:host/primitives` impl.
 
 #![no_std]
 #![warn(clippy::pedantic)]
@@ -307,9 +310,14 @@ struct Subsystem {
 ///   (covers both monotonic and wall in one crate).
 /// * `wasi-p2-random` — `~/git/wasi-rs/crates/wasi-p2-random/`.
 /// * `wasi-p2-sockets` — **absent**. Only `wasi-p3-sockets` exists.
-///   `TODO(task-77.wasi-sockets)` (re-audited 2026-07-27 against
-///   `~/git/wasi-rs/crates/`: still absent; no back-compat shim
-///   crate to pin either).
+///   `portable_available: false` here reflects that literal state.
+///   The sockets capability is nonetheless satisfied under the
+///   `Wasmtime` runtime hint via the `wasmos-native` `HostNative`
+///   lane (see [`wasmos_native_wasip2_host_provider`]) — that
+///   routes wasi:sockets@0.3.0 through the `wasi-p3-sockets-cm`
+///   componentized adapter on wasmos's native `wasip2:host/
+///   primitives` impl, closing the historical
+///   `TODO(task-77.wasi-sockets)` from the WASI-0.3-native side.
 /// * `wasi-p2-io` — `~/git/wasi-rs/crates/wasi-p2-io/`
 ///   (covers both `streams` and `poll` in one crate).
 const SUBSYSTEMS: &[Subsystem] = &[

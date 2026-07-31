@@ -396,11 +396,12 @@ impl prim::Host for HostState {
 
     // -----------------------------------------------------------------
     // Filesystem — real, backed by `std::fs` under the preopen roots
-    // on [`crate::HostState::wasip2_fs`]. Symlink primitives
-    // (`fs-symlink-at`, `fs-link-at`, `fs-readlink-at`) and time
-    // metadata (`fs-set-times`, `fs-set-times-at`) stay stubbed for
-    // now — they need bespoke platform code (Unix `symlinkat` /
-    // `utimensat`), tracked as their own follow-up.
+    // on [`crate::HostState::wasip2_fs`]. All 20 leaves land here
+    // including the symlink primitives (`fs-symlink-at`,
+    // `fs-link-at`, `fs-readlink-at`) and time metadata
+    // (`fs-set-times`, `fs-set-times-at`); see the per-leaf per-
+    // platform notes at each impl site for the `libc::linkat` /
+    // `filetime` / Windows-symlink-kind-guess details.
     // -----------------------------------------------------------------
 
     fn fs_open(
@@ -719,11 +720,11 @@ impl prim::Host for HostState {
     //
     // `net-poll` on Unix routes to a single-fd libc::poll snapshot
     // with timeout=0 (POLLIN → bit 0, POLLOUT → bit 1, POLLERR |
-    // POLLHUP → bit 2). On non-Unix it falls back to the naive
-    // readable|writable constant — Windows WSAPoll wiring is
-    // beyond MVP scope; the design doc for a multi-fd poll surface
-    // that replaces the timer-yield fallback lives at
-    // `docs/wasm-native-poll-design.md`.
+    // POLLHUP → bit 2). Windows uses windows-sys::WSAPoll with the
+    // POLLRDNORM/POLLWRNORM translation. The design for the
+    // multi-fd wait surface `net-wait` (implemented via
+    // tokio::io::unix::AsyncFd on Unix; fallback-signaling on
+    // Windows) lives at `wasi-rs/docs/wasm-native-poll-design.md`.
     // -----------------------------------------------------------------
 
     fn net_tcp_create(&mut self, family: u32) -> Result<u32, HostError> {
