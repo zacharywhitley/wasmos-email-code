@@ -128,15 +128,23 @@ fi
 echo "  ok: patch 0019 canary present"
 
 # ---- (3) build components ----
+# M17-a fix: always run `cargo component build` (not `if [[ ! -f ... ]]`).
+# The earlier file-exists guard was a load-bearing correctness bug — it
+# would happily reuse a stale `.wasm` that predates upstream source
+# changes and lockfile updates (e.g. the M15 `PortableLink::read`
+# `would-block`-absorption loop, which requires `tokio` on
+# `zenoh-wasm-link-external`'s Cargo.toml). A stale bundle without
+# that absorption fails M16-b's session round-trip at 0/25 samples
+# because the wake sentinel error propagates up the read_loop and
+# closes the link at ~800 ms. Cargo's own incremental detection is
+# fast on no-source-change (~1–2 s of cache-hit overhead) and is the
+# authoritative source of truth for "is this artifact current". See
+# docs/milestone-17a-m16b-repro-investigation.md for the full retro.
 WEBRTC_CRATE="crates/zenoh-wasm-link-webrtc-component"
 WEBRTC_WASM="${WEBRTC_CRATE}/target/wasm32-wasip1/release/zenoh_wasm_link_webrtc_component.wasm"
-if [[ ! -f "$WEBRTC_WASM" ]]; then
-    echo "[m8-e2e] step 3/6: build webrtc link component"
-    cargo component build --release --target wasm32-wasip2 \
-        --manifest-path "${WEBRTC_CRATE}/Cargo.toml" >&2
-else
-    echo "[m8-e2e] step 3/6: webrtc component already built"
-fi
+echo "[m8-e2e] step 3/6: build webrtc link component (cargo incremental)"
+cargo component build --release --target wasm32-wasip2 \
+    --manifest-path "${WEBRTC_CRATE}/Cargo.toml" >&2
 echo "[m8-e2e]   webrtc: $WEBRTC_WASM ($(wc -c < "$WEBRTC_WASM" | tr -d ' ') bytes)"
 
 # For the session-level (attempted) path, also build the composed
@@ -148,11 +156,9 @@ if [[ "$M8_LEVEL" == "session" ]]; then
     fi
     SESSION_CRATE="crates/zenoh-wasm-session-component"
     SESSION_WASM="${SESSION_CRATE}/target/wasm32-wasip1/release/zenoh_wasm_session_component.wasm"
-    if [[ ! -f "$SESSION_WASM" ]]; then
-        echo "[m8-e2e]   building session component (this may take a while)"
-        cargo component build --release --target wasm32-wasip2 \
-            --manifest-path "${SESSION_CRATE}/Cargo.toml" >&2
-    fi
+    echo "[m8-e2e]   building session component (cargo incremental)"
+    cargo component build --release --target wasm32-wasip2 \
+        --manifest-path "${SESSION_CRATE}/Cargo.toml" >&2
     mkdir -p target/m8
     COMPOSED_WASM="target/m8/session-webrtc.wasm"
     wac plug "$SESSION_WASM" --plug "$WEBRTC_WASM" -o "$COMPOSED_WASM"
