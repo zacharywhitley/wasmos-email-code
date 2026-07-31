@@ -151,6 +151,12 @@ socket2 = "0.6"
 # has a public dep to lean on.
 libc = "0.2"
 
+# Windows-only: WSAPoll for the net-poll primitive. The libc crate
+# doesn't expose WSAPoll — it lives in windows-sys. Feature-gated
+# so the crate isn't pulled in on any other target.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = ["Win32_Networking_WinSock", "Win32_Foundation"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "net", "sync"] }
 # Phase-4 finale (`tests/e2e_node_to_wasmtime.rs`) — HTTP transport for

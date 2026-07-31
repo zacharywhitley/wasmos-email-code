@@ -40,10 +40,10 @@
 //!   send-{to,connected} / recv-{from,connected} / close.
 //! - `net-poll` is a real single-fd readiness snapshot via
 //!   `libc::poll` on Unix (timeout=0, POLLIN→readable, POLLOUT→
-//!   writable, POLLERR|POLLHUP→error). Windows falls back to the
-//!   naive readable|writable constant — WSAPoll lives in
-//!   `windows-sys`, not `libc`, and the dep isn't worth pulling
-//!   in until there's a Windows CI story to verify it.
+//!   writable, POLLERR|POLLHUP→error) and `WSAPoll` on Windows
+//!   (POLLRDNORM/POLLWRNORM, same bit translation). The Windows
+//!   path is Cargo-wise fine but not exercised by CI on the
+//!   workstations that produced this impl.
 //! - `net-wait` is real on Unix via `tokio::io::unix::AsyncFd` on a
 //!   `dup(2)`ed copy of the socket fd — kernel-driven wakes
 //!   (kqueue/epoll) so the guest resumes the instant readiness
@@ -1464,25 +1464,51 @@ fn net_poll_impl(fd: std::os::fd::RawFd) -> Result<u32, HostError> {
     Ok(mask)
 }
 
-/// Windows path.
+/// Windows path via `WSAPoll`.
 ///
-/// WSAPoll is the natural equivalent of `libc::poll` on Windows,
-/// but the `libc` crate does not expose it — that lives in the
-/// `windows-sys` (or `winapi`) crate. Pulling in `windows-sys`
-/// just for a single-fd poll adds a heavyweight dep that would
-/// stay dark on Unix builds, and the Windows path has no CI
-/// coverage here to justify it. Naive fallback is the honest
-/// choice until a Windows-first embedder needs it and can bring
-/// the dep + test story with them.
+/// Symmetric with the Unix `libc::poll` path — single-fd
+/// pollfd, zero timeout, revents translated to the WIT bitmask.
+/// The socket handle comes in as `RawSocket` (`u64` on x64, `u32`
+/// on x86) and casts cleanly to `SOCKET` (`usize`) as `windows-sys`
+/// expects.
 ///
-/// The migration is small when it happens: swap this fn body for
-/// a `WSAPOLLFD` + `WSAPoll` call from `windows_sys::Win32::
-/// Networking::WinSock` and reuse the same bit-translation
-/// (POLLRDNORM → readable, POLLWRNORM → writable,
-/// POLLERR|POLLHUP → error).
+/// Not exercised on the workstations that produced this impl (all
+/// macOS/Linux). If a Windows workload surfaces a bug, this is the
+/// first place to look — the syscall shape is textbook per the
+/// MSDN WSAPoll docs.
 #[cfg(windows)]
-fn net_poll_impl(_sock: std::os::windows::io::RawSocket) -> Result<u32, HostError> {
-    Ok(0b11)
+fn net_poll_impl(sock: std::os::windows::io::RawSocket) -> Result<u32, HostError> {
+    use windows_sys::Win32::Networking::WinSock::{
+        WSAPoll, POLLERR, POLLHUP, POLLNVAL, POLLRDNORM, POLLWRNORM, SOCKET,
+        SOCKET_ERROR, WSAPOLLFD,
+    };
+    let mut pfd = WSAPOLLFD {
+        fd: sock as SOCKET,
+        events: POLLRDNORM | POLLWRNORM,
+        revents: 0,
+    };
+    // Safety: single-entry pollfd, valid socket handle (we hold the
+    // Socket alive through the FdEntry), zero timeout — WSAPoll
+    // returns immediately with the current readiness snapshot.
+    let rc = unsafe { WSAPoll(&mut pfd, 1, 0) };
+    if rc == SOCKET_ERROR {
+        return Err(map_io_kind(&std::io::Error::last_os_error()));
+    }
+    let re = pfd.revents;
+    let mut mask = 0u32;
+    if re & POLLRDNORM != 0 {
+        mask |= 0b001;
+    }
+    if re & POLLWRNORM != 0 {
+        mask |= 0b010;
+    }
+    if re & (POLLERR | POLLHUP) != 0 {
+        mask |= 0b100;
+    }
+    if re & POLLNVAL != 0 {
+        return Err(HostError::InvalidArgument);
+    }
+    Ok(mask)
 }
 
 #[cfg(not(any(unix, windows)))]
