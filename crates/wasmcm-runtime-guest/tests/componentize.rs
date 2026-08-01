@@ -275,8 +275,18 @@ fn component_blob_is_deterministic() {
 // `wasmos:host/embedder-callbacks.host-call`. The static bss reservation
 // grew (initial memory 531 → 2067 pages) so the deterministic SHA
 // shifts.
+//
+// Wall 26 refresh (2026-08-01): swapped every `spin::Mutex` sitting on
+// the runtime-guest hot path for `wasmcm-runtime::nospin::Mutex` — a
+// `RefCell`-backed shim on `wasm32-unknown-unknown` that panics on
+// re-entry instead of entering the non-atomic spinner rustc emits when
+// `AtomicBool` degrades on the atomics-less target. The wasm-opt'd blob
+// no longer contains the `loop @2 / loop @4 { load8_u; br_if 0 (;@4;) }`
+// spinlock body — 39 sites in the wall-21 blob, zero here — so the
+// deterministic SHA shifts. See `crates/wasmcm-runtime/src/nospin.rs`
+// for the codegen story.
 const EXPECTED_TASK36_SHA: &str =
-    "58ab24396db1137de336e66999a53e7cbff06359700350292c2ce12ac71683bc";
+    "bc93b5a3eabf63be55d78967cb177df30959317e9af8d69db57d29ac85150cba";
 
 /// SHA of the profile-tuned cargo output BEFORE wasm-opt runs. When the
 /// developer built via plain `cargo build -p wasmcm-runtime-guest
@@ -284,9 +294,9 @@ const EXPECTED_TASK36_SHA: &str =
 /// build-runtime-guest`), this SHA — not `EXPECTED_TASK36_SHA` — is
 /// what's on disk. The test recognizes this and skips with a hint
 /// rather than failing loudly.
-// Refreshed 2026-07-31 alongside EXPECTED_TASK36_SHA (wall 21 landing).
+// Refreshed 2026-08-01 alongside EXPECTED_TASK36_SHA (wall 26 landing).
 const PRE_WASM_OPT_SHA: &str =
-    "be95f616a1f28a1897aa5dc5706807b41bd7e957f8362f7aea96dc2aa9029e13";
+    "583e3117c6cfdedf948cd75060a81a0d23b3208ce6bd29c86394eae4a4e948e0";
 
 #[test]
 fn guest_blob_sha_matches_task36_receipt() {

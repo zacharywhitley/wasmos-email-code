@@ -56,7 +56,11 @@
 use alloc::collections::BTreeSet;
 use alloc::sync::Arc;
 
-use spin::Mutex;
+// Wall 26: route through the target-conditional `nospin` shim rather
+// than `spin::Mutex` directly. On `wasm32-unknown-unknown` the shim
+// is a `RefCell` that panics on re-entry instead of spinning on a
+// non-atomic byte the single-thread runtime can never release.
+use crate::nospin::Mutex;
 use wasmcm_resources::InstanceOwner;
 
 use crate::{ReentrancyKind, RuntimeError};

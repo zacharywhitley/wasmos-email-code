@@ -44,7 +44,7 @@
 //! the engine methods for every aggregate variant we support at M4.
 
 use alloc::borrow::Cow;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -63,14 +63,34 @@ use wasmcm_ir::{
     Component, DefValType, PrimValType, RecordField, ResourceId, ResourceType, TypeDef, TypeIdx,
     ValType, VariantCase,
 };
-use wasmcm_resources::{InstanceOwner, ResourceTable};
-
-use crate::RuntimeError;
+use crate::{CanonResourceRegistry, RuntimeError, SharedResourceRegistry};
 
 /// M6 resource-lift/lower bag threaded through every recursive
-/// marshalling call. Holds mutable access to the per-resource-type
-/// tables plus the `typeidx -> ResourceId` map that resolves
-/// `own<T>` / `borrow<T>` targets in constant time.
+/// marshalling call. Holds a shared reference to the per-instance
+/// [`SharedResourceRegistry`] so leaf handle ops can lock, mutate,
+/// and immediately release — every access is a single
+/// [`Self::with_registry`] call.
+///
+/// # Wall 27 (release the guard across `engine.call`)
+///
+/// Previous shape held `&'a mut CanonResourceRegistry` fields
+/// (`tables`, `type_idx_to_id`, `owner`) borrowed from a
+/// [`nospin::MutexGuard`](crate::nospin::MutexGuard) that the
+/// trampoline / outer-lower callsite held for the whole marshalling
+/// walk. That held the guard across every `engine.call(realloc)` the
+/// walker fired for `string` / `list<T>` payloads — on the
+/// `wasm32-unknown-unknown` JSPI build, the outer wasm activation
+/// then parked lock-held while a fresh `dispatch-host-callback`
+/// activation tried to re-lock the same registry and tripped the
+/// `nospin::Mutex` re-entry panic.
+///
+/// The refactor moved every registry touch behind [`Self::with_registry`]
+/// (which locks, calls the closure, drops the guard on the closure's
+/// return path), leaving `call_realloc` and the memory ops naturally
+/// outside any live guard. `engine.call` is now always invoked with
+/// no wasmcm-owned lock held; a JSPI yield mid-realloc still parks
+/// the outer activation, but the incoming re-entry can freshly lock
+/// the registry without contending.
 ///
 /// # Wall 12 (interface-local resource identity)
 ///
@@ -81,10 +101,11 @@ use crate::RuntimeError;
 /// bodies in `local_types`; their outer counterpart is an
 /// `Alias::InstanceExport { sort: Type, instance, name }` slot in
 /// the enclosing component's `types_by_idx`, and only that outer
-/// slot is keyed in [`Self::type_idx_to_id`]. Without the preimage
-/// mapping the adapter walker would see a `DefValType::Own(TypeIdx(k))`
-/// whose `k` is a local index colliding with an unrelated outer slot,
-/// surfacing as `UnknownResourceType` at call time.
+/// slot is keyed in the registry's `type_idx_to_id`. Without the
+/// preimage mapping the adapter walker would see a
+/// `DefValType::Own(TypeIdx(k))` whose `k` is a local index
+/// colliding with an unrelated outer slot, surfacing as
+/// `UnknownResourceType` at call time.
 ///
 /// Non-wall-7 call sites pass `None` — no local-space Refs reach
 /// [`resolve_resource_id_local`], the outer's `type_idx_to_id` is
@@ -100,9 +121,11 @@ use crate::RuntimeError;
 /// hand-authorable — the full guest-side canon-builtin import wiring
 /// lands with the M7 cross-component transfer round.
 pub(crate) struct ResourceCtx<'a> {
-    pub(crate) tables: &'a mut BTreeMap<ResourceId, ResourceTable>,
-    pub(crate) type_idx_to_id: &'a BTreeMap<u32, ResourceId>,
-    pub(crate) owner: InstanceOwner,
+    /// Shared per-instance registry — locked in tight scopes via
+    /// [`Self::with_registry`] on every leaf handle op. See the type-
+    /// level Wall 27 doc for why this replaced the previous
+    /// long-lived borrowed guard.
+    pub(crate) registry: &'a SharedResourceRegistry,
     /// Wall 12: interface-local slot → outer [`TypeIdx`] preimage. See
     /// the type-level doc for the wac-composed shim shape that
     /// motivates it. `None` (the historical shape) short-circuits
@@ -111,30 +134,71 @@ pub(crate) struct ResourceCtx<'a> {
 }
 
 impl ResourceCtx<'_> {
+    /// Wall 27: lock the shared registry, run `f`, drop the guard on
+    /// return. Every leaf handle op goes through here so no wasmcm-
+    /// owned guard is ever live across an `engine.call` — the
+    /// realloc / memory-op leaves that surround these calls sit
+    /// naturally outside any `with_registry` scope.
+    ///
+    /// The lock is honest exclusive access on multi-threaded backends
+    /// (`spin::Mutex`) and a `RefCell::borrow_mut` on the
+    /// `wasm32-unknown-unknown` single-thread build. Re-entry on
+    /// wasm32 (a leaf op that itself locks) would panic loudly — the
+    /// nospin re-entry check catches that immediately. Callers must
+    /// not nest `with_registry` calls.
+    fn with_registry<F, R>(&self, f: F) -> R
+    where
+        F: FnOnce(&mut CanonResourceRegistry) -> R,
+    {
+        let mut guard = self.registry.lock();
+        f(&mut *guard)
+    }
+
     fn resource_id(&self, ty: TypeIdx) -> Result<ResourceId, RuntimeError> {
-        self.type_idx_to_id
+        self.with_registry(|reg| Self::resource_id_locked(reg, ty))
+    }
+
+    fn resource_id_locked(
+        reg: &CanonResourceRegistry,
+        ty: TypeIdx,
+    ) -> Result<ResourceId, RuntimeError> {
+        reg.type_idx_to_id
             .get(&ty.0)
             .copied()
             .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })
     }
 
-    fn new_own(&mut self, ty: TypeIdx, rep_value: u64) -> Result<ResourceHandle, RuntimeError> {
-        let id = self.resource_id(ty)?;
-        let table = self
+    #[allow(dead_code)]
+    fn new_own(&self, ty: TypeIdx, rep_value: u64) -> Result<ResourceHandle, RuntimeError> {
+        self.with_registry(|reg| Self::new_own_locked(reg, ty, rep_value))
+    }
+
+    #[allow(dead_code)]
+    fn new_own_locked(
+        reg: &mut CanonResourceRegistry,
+        ty: TypeIdx,
+        rep_value: u64,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let id = Self::resource_id_locked(reg, ty)?;
+        let table = reg
             .tables
             .get_mut(&id)
             .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
-        // Ignore the owner slot for M6 — every table in an instance
-        // shares `owner`, so mismatches are impossible. The table's
-        // API still records the owner alongside each entry for the
-        // M7 cross-instance transfer round.
-        let _ = self.owner;
         Ok(table.new_own(rep_value)?)
     }
 
+    #[allow(dead_code)]
     fn rep_of(&self, ty: TypeIdx, handle: ResourceHandle) -> Result<u64, RuntimeError> {
-        let id = self.resource_id(ty)?;
-        let table = self
+        self.with_registry(|reg| Self::rep_of_locked(reg, ty, handle))
+    }
+
+    fn rep_of_locked(
+        reg: &CanonResourceRegistry,
+        ty: TypeIdx,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let id = Self::resource_id_locked(reg, ty)?;
+        let table = reg
             .tables
             .get(&id)
             .ok_or(RuntimeError::UnknownResourceType { type_idx: ty })?;
@@ -149,28 +213,45 @@ impl ResourceCtx<'_> {
     /// `target` there is a *local* [`TypeIdx`], not a numeric index
     /// into the outer's `type_idx_to_id`, so the id must be resolved
     /// via [`resolve_resource_id_local`] first.
+    #[allow(dead_code)]
     pub(crate) fn new_own_by_id(
-        &mut self,
+        &self,
         id: ResourceId,
         rep_value: u64,
     ) -> Result<ResourceHandle, RuntimeError> {
-        let table = self
+        self.with_registry(|reg| Self::new_own_by_id_locked(reg, id, rep_value))
+    }
+
+    fn new_own_by_id_locked(
+        reg: &mut CanonResourceRegistry,
+        id: ResourceId,
+        rep_value: u64,
+    ) -> Result<ResourceHandle, RuntimeError> {
+        let table = reg
             .tables
             .get_mut(&id)
             .ok_or(RuntimeError::Unsupported(alloc::format!(
                 "resource id {id:?} has no live table in this instance"
             )))?;
-        let _ = self.owner;
         Ok(table.new_own(rep_value)?)
     }
 
     /// Wall 12 mirror of [`Self::new_own_by_id`] for the lower path.
+    #[allow(dead_code)]
     pub(crate) fn rep_of_by_id(
         &self,
         id: ResourceId,
         handle: ResourceHandle,
     ) -> Result<u64, RuntimeError> {
-        let table = self
+        self.with_registry(|reg| Self::rep_of_by_id_locked(reg, id, handle))
+    }
+
+    fn rep_of_by_id_locked(
+        reg: &CanonResourceRegistry,
+        id: ResourceId,
+        handle: ResourceHandle,
+    ) -> Result<u64, RuntimeError> {
+        let table = reg
             .tables
             .get(&id)
             .ok_or(RuntimeError::Unsupported(alloc::format!(
@@ -188,7 +269,7 @@ impl ResourceCtx<'_> {
     /// deleted so the M10 R3 patch is additive.
     #[allow(dead_code)]
     pub(crate) fn new_own_pub(
-        &mut self,
+        &self,
         ty: TypeIdx,
         rep_value: u64,
     ) -> Result<ResourceHandle, RuntimeError> {
@@ -210,7 +291,7 @@ impl ResourceCtx<'_> {
     /// Wall 15: public-in-crate view of [`Self::adopt_wire_handle_by_ty`]
     /// for [`crate::plan`]'s executor.
     pub(crate) fn adopt_wire_handle_pub(
-        &mut self,
+        &self,
         ty: TypeIdx,
         raw: u32,
     ) -> Result<ResourceHandle, RuntimeError> {
@@ -312,21 +393,23 @@ impl ResourceCtx<'_> {
     /// so a repeat call from the M6 fixture path re-uses the earlier
     /// mint instead of stacking duplicate entries.
     pub(crate) fn adopt_wire_handle(
-        &mut self,
+        &self,
         id: ResourceId,
         raw: u32,
     ) -> Result<ResourceHandle, RuntimeError> {
         if Self::is_imported_resource(id) {
             return Ok(ResourceHandle::new(raw));
         }
-        if !self.tables.contains_key(&id) {
-            return Ok(ResourceHandle::new(raw));
-        }
-        let candidate = ResourceHandle::new(raw);
-        match self.rep_of_by_id(id, candidate) {
-            Ok(_) => Ok(candidate),
-            Err(_) => self.new_own_by_id(id, u64::from(raw)),
-        }
+        self.with_registry(|reg| {
+            if !reg.tables.contains_key(&id) {
+                return Ok(ResourceHandle::new(raw));
+            }
+            let candidate = ResourceHandle::new(raw);
+            match Self::rep_of_by_id_locked(reg, id, candidate) {
+                Ok(_) => Ok(candidate),
+                Err(_) => Self::new_own_by_id_locked(reg, id, u64::from(raw)),
+            }
+        })
     }
 
     /// Wall 15: `adopt_wire_handle` for lift sites whose target
@@ -334,12 +417,27 @@ impl ResourceCtx<'_> {
     /// interface-local override). Kept parallel to [`Self::new_own`]
     /// / [`Self::rep_of`].
     pub(crate) fn adopt_wire_handle_by_ty(
-        &mut self,
+        &self,
         ty: TypeIdx,
         raw: u32,
     ) -> Result<ResourceHandle, RuntimeError> {
-        let id = self.resource_id(ty)?;
-        self.adopt_wire_handle(id, raw)
+        // Resolve the type ordinal under the same guard scope as the
+        // adopt op so a concurrent registry mutation from a sibling
+        // trampoline cannot race the two halves apart.
+        self.with_registry(|reg| {
+            let id = Self::resource_id_locked(reg, ty)?;
+            if Self::is_imported_resource(id) {
+                return Ok(ResourceHandle::new(raw));
+            }
+            if !reg.tables.contains_key(&id) {
+                return Ok(ResourceHandle::new(raw));
+            }
+            let candidate = ResourceHandle::new(raw);
+            match Self::rep_of_by_id_locked(reg, id, candidate) {
+                Ok(_) => Ok(candidate),
+                Err(_) => Self::new_own_by_id_locked(reg, id, u64::from(raw)),
+            }
+        })
     }
 
     /// Wall 15 + Wall 17 companion to [`Self::adopt_wire_handle`]:
@@ -379,18 +477,20 @@ impl ResourceCtx<'_> {
             // Wall 17: byte-identical pass-through, no table touch.
             return Ok(handle.as_u32());
         }
-        // Wall 17: same conduit-only escape as
-        // [`Self::adopt_wire_handle`]. When the id belongs to a
-        // sibling nested component's registry (reached here via a
-        // local-space alias chain), this component holds no
-        // authoritative entry to stalness-check against — emit the
-        // wire verbatim and let the defining component's registry
-        // enforce ownership when the wire reaches back to it.
-        if !self.tables.contains_key(&id) {
-            return Ok(handle.as_u32());
-        }
-        let _rep = self.rep_of_by_id(id, handle)?;
-        Ok(handle.as_u32())
+        self.with_registry(|reg| {
+            // Wall 17: same conduit-only escape as
+            // [`Self::adopt_wire_handle`]. When the id belongs to a
+            // sibling nested component's registry (reached here via a
+            // local-space alias chain), this component holds no
+            // authoritative entry to stalness-check against — emit the
+            // wire verbatim and let the defining component's registry
+            // enforce ownership when the wire reaches back to it.
+            if !reg.tables.contains_key(&id) {
+                return Ok(handle.as_u32());
+            }
+            let _rep = Self::rep_of_by_id_locked(reg, id, handle)?;
+            Ok(handle.as_u32())
+        })
     }
 
     /// Wall 15 + Wall 17: [`Self::wire_of_by_id`] for lower sites
@@ -400,18 +500,20 @@ impl ResourceCtx<'_> {
         ty: TypeIdx,
         handle: ResourceHandle,
     ) -> Result<u32, RuntimeError> {
-        let id = self.resource_id(ty)?;
-        if Self::is_imported_resource(id) {
-            // Wall 17: byte-identical pass-through, no table touch.
-            return Ok(handle.as_u32());
-        }
-        // Wall 17: conduit-only escape, same as
-        // [`Self::wire_of_by_id`].
-        if !self.tables.contains_key(&id) {
-            return Ok(handle.as_u32());
-        }
-        let _rep = self.rep_of(ty, handle)?;
-        Ok(handle.as_u32())
+        self.with_registry(|reg| {
+            let id = Self::resource_id_locked(reg, ty)?;
+            if Self::is_imported_resource(id) {
+                // Wall 17: byte-identical pass-through, no table touch.
+                return Ok(handle.as_u32());
+            }
+            // Wall 17: conduit-only escape, same as
+            // [`Self::wire_of_by_id`].
+            if !reg.tables.contains_key(&id) {
+                return Ok(handle.as_u32());
+            }
+            let _rep = Self::rep_of_locked(reg, ty, handle)?;
+            Ok(handle.as_u32())
+        })
     }
 }
 
@@ -5584,12 +5686,22 @@ mod wall_12_layout_tests {
         let outer_res_id = wasmcm_ir::ResourceId::new(comp.resource_scope, 42);
         let mut type_idx_to_id = alloc::collections::BTreeMap::new();
         type_idx_to_id.insert(7u32, outer_res_id);
-        let mut tables = alloc::collections::BTreeMap::new();
-        let owner = wasmcm_resources::InstanceOwner::new(0);
+        // Wall 27: ResourceCtx now holds a &SharedResourceRegistry
+        // rather than borrowed guard fields. Build a minimal registry
+        // populated with just the outer preimage entry the test needs.
+        let registry: SharedResourceRegistry =
+            alloc::sync::Arc::new(crate::nospin::Mutex::new(CanonResourceRegistry {
+                tables: alloc::collections::BTreeMap::new(),
+                type_idx_to_id,
+                owner: wasmcm_resources::InstanceOwner::new(0),
+                error_contexts: crate::ErrorContextTable::new(),
+                futures: crate::FutureTable::default(),
+                waitable_sets: crate::WaitableSetTable::default(),
+                streams: crate::StreamTable::default(),
+                async_task: crate::AsyncTaskTable::default(),
+            }));
         let ctx = ResourceCtx {
-            tables: &mut tables,
-            type_idx_to_id: &type_idx_to_id,
-            owner,
+            registry: &registry,
             local_to_outer_res: Some(&local_to_outer),
         };
         // Target the local abstract slot; the preimage vec directs us

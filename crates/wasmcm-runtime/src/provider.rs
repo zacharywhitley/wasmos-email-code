@@ -32,7 +32,11 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-use spin::Mutex;
+// Wall 26: route through the target-conditional `nospin` shim rather
+// than `spin::Mutex` directly. On `wasm32-unknown-unknown` the shim is
+// a `RefCell` that panics on re-entry instead of entering the
+// non-atomic spinner that would deadlock a JSPI-driven callback.
+use crate::nospin::Mutex;
 
 use wasmcm_canonical::ComponentValue as CanonicalValue;
 use wasmcm_host_api::HostEngine;
