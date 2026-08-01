@@ -62,12 +62,25 @@ export interface ReplyResultErr {
   tag: 'err',
   val: string,
 }
+export interface DropsByReason {
+  queueFull: bigint,
+  faceClosed: bigint,
+  unknownSubscriber: bigint,
+  timeout: bigint,
+  other: bigint,
+}
+export interface DropsBySubscriberEntry {
+  zid: string,
+  count: bigint,
+}
 export interface PutStats {
   totalPuts: bigint,
   putErrors: bigint,
   lastPutTimestampNs?: bigint,
   dropped: bigint,
   subscriberDrops: bigint,
+  dropsByReason: DropsByReason,
+  dropsBySubscriber: Array<DropsBySubscriberEntry>,
 }
 
 export class Link {
@@ -116,6 +129,7 @@ export class Session {
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
   putStats(): PutStats;
+  resetPutStats(): void;
   subscribe(keyExpr: string): Subscription;
   declareQueryable(keyExpr: string): Queryable;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;

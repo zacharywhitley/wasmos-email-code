@@ -59,6 +59,44 @@ export interface RawPutStats {
      * `subscriber-drops` field. Invariant: `subscriberDrops <=
      * dropped`. See docs/milestone-19-upstream-rebroadcast-drop.md. */
     subscriberDrops?: bigint;
+    /** Milestone 20-upstream — per-reason drop breakdown. `undefined`
+     * when running against a pre-M20 runtime whose WIT `put-stats`
+     * record has no `drops-by-reason` field. Slot names match
+     * upstream `DropReason` variants (patch 0029). Today only
+     * `queueFull` is non-zero; the other slots are reserved for
+     * future patches. Invariant when all patches present:
+     * `queueFull + faceClosed + unknownSubscriber + timeout + other
+     * == dropped`. */
+    dropsByReason?: RawDropsByReason;
+    /** Milestone 20-upstream — per-subscriber drop breakdown.
+     * `undefined` when running against a pre-M20 runtime whose WIT
+     * `put-stats` record has no `drops-by-subscriber` field. One
+     * entry per destination ZID that has EVER seen at least one
+     * drop; subscribers with zero drops elided. Invariant when all
+     * patches present: `sum(entries.count) == dropped`. */
+    dropsBySubscriber?: RawDropsBySubscriberEntry[];
+}
+
+/** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
+ * Shape mirrors the WIT `drops-by-reason` record; slot order matches
+ * upstream `DropReason` enum discriminants (0=QueueFull, 1=FaceClosed,
+ * 2=UnknownSubscriber, 3=Timeout, 4=Other). */
+export interface RawDropsByReason {
+    queueFull: bigint;
+    faceClosed: bigint;
+    unknownSubscriber: bigint;
+    timeout: bigint;
+    other: bigint;
+}
+
+/** Milestone 20-upstream — one entry of the raw jco-side
+ * per-subscriber drop breakdown. `zid` is the destination face's
+ * ZID as lowercase hex; `count` is the drop count charged to that
+ * subscriber, monotonic until the consumer calls
+ * `Session.resetPutStats()`. */
+export interface RawDropsBySubscriberEntry {
+    zid: string;
+    count: bigint;
 }
 
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */

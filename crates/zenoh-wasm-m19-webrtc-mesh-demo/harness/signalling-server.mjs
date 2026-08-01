@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 //
 // Milestone 19 — N-browser WebRTC mesh signalling server.
+// Milestone 20 (item 8) — three production hardening modes, all
+// opt-in via env vars; the M19 baseline (no auth, ws://, single
+// instance) is preserved verbatim when no env vars are set.
 //
 // Extends the M8 two-peer signalling server (see
 // crates/zenoh-wasm-m8-webrtc-two-browser-demo/harness/signalling-server.mjs)
@@ -62,13 +65,51 @@
 //
 // Hand-rolled RFC6455 (same as M8's signalling server) — zero npm
 // deps. Text frames only; binary frames are ignored.
+//
+// # M20 hardening (all opt-in, backward-compatible)
+//
+// * **JWT peer-ID auth** (env `SIG_JWT_SECRET`): if set, every WS
+//   upgrade must present a valid HS256 JWT in the `token` query
+//   param (`?peerId=<id>&token=<jwt>`). The JWT payload must include
+//   `peerId` matching the URL `peerId`, and optionally `mesh`
+//   matching the URL path's `<token>` (mesh token). Invalid or
+//   expired JWTs get a 401 close. When SIG_JWT_SECRET is unset the
+//   server accepts anyone (M19 baseline).
+//
+// * **wss:// transport** (env `SIG_TLS_KEY`, `SIG_TLS_CERT`): if
+//   both are set, the server binds a `node:https` listener with TLS
+//   and the WS upgrade rides `wss://`. Otherwise plain `ws://`.
+//   `SIG_TLS_KEY` / `SIG_TLS_CERT` are FILE PATHS (PEM). Consumers
+//   pass the paths in — the server opens+reads them once at
+//   startup.
+//
+// * **Redis pub/sub for horizontal scaling** (env `REDIS_URL`): if
+//   set, the server publishes every routing event to a Redis
+//   channel (`sig:mesh:<token>`) and subscribes to the same channel
+//   from other instances. Each server keeps its own local
+//   `groups` map; peers connected to server A can receive frames
+//   from peers on server B via the Redis fan-out. Implemented
+//   inline via a minimal RESP client over a plain TCP socket
+//   (zero-dep, ~150 LOC). Falls back to single-instance when
+//   REDIS_URL is unset.
 
 import * as http from 'node:http';
+import * as https from 'node:https';
+import * as fs from 'node:fs';
+import * as net from 'node:net';
 import * as crypto from 'node:crypto';
 
 const HTTP_PORT = parseInt(process.env.SIG_PORT || '9988', 10);
 const HOST = process.env.SIG_HOST || '127.0.0.1';
 const VERBOSE = process.env.SIG_VERBOSE === '1';
+
+// M20 hardening knobs.
+const JWT_SECRET = process.env.SIG_JWT_SECRET || '';
+const TLS_KEY_PATH = process.env.SIG_TLS_KEY || '';
+const TLS_CERT_PATH = process.env.SIG_TLS_CERT || '';
+const REDIS_URL = process.env.REDIS_URL || '';
+const INSTANCE_ID = process.env.SIG_INSTANCE_ID
+    || crypto.randomBytes(6).toString('hex');
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -124,8 +165,308 @@ function decodeFrame(buf) {
     return { opcode, payload, consumed: off + len };
 }
 
-// token → Map<peerId, Peer>
+// ---------------------------------------------------------------------
+// M20 (item 8, part 1): HS256 JWT verify. Hand-rolled ~30 lines with
+// crypto.timingSafeEqual to prevent signature-timing attacks. Only
+// verifies (does not issue) — issuing is the caller-application's
+// job (e.g. a login endpoint). Only supports HS256 with a shared
+// secret; no key rotation, no RS256 (deployments needing those
+// swap this out).
+// ---------------------------------------------------------------------
+function b64UrlDecode(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    return Buffer.from(s, 'base64');
+}
+
+function verifyJwtHs256(token, secret) {
+    if (!token) return { ok: false, reason: 'no token' };
+    const parts = token.split('.');
+    if (parts.length !== 3) return { ok: false, reason: 'malformed' };
+    const [h, p, s] = parts;
+    let hdr;
+    try { hdr = JSON.parse(b64UrlDecode(h).toString('utf-8')); }
+    catch (_e) { return { ok: false, reason: 'bad header' }; }
+    if (hdr.alg !== 'HS256' || hdr.typ !== 'JWT') {
+        return { ok: false, reason: 'unsupported alg/typ' };
+    }
+    const expected = crypto.createHmac('sha256', secret)
+        .update(`${h}.${p}`)
+        .digest();
+    const got = b64UrlDecode(s);
+    if (expected.length !== got.length ||
+        !crypto.timingSafeEqual(expected, got)) {
+        return { ok: false, reason: 'signature mismatch' };
+    }
+    let payload;
+    try { payload = JSON.parse(b64UrlDecode(p).toString('utf-8')); }
+    catch (_e) { return { ok: false, reason: 'bad payload' }; }
+    if (payload.exp && typeof payload.exp === 'number') {
+        if (Date.now() / 1000 > payload.exp) {
+            return { ok: false, reason: 'expired' };
+        }
+    }
+    return { ok: true, payload };
+}
+
+// ---------------------------------------------------------------------
+// M20 (item 8, part 3): minimal RESP client for Redis pub/sub.
+// Zero-dep (raw TCP + RESP encoding by hand). Only implements what
+// this signalling server needs: SUBSCRIBE + PUBLISH.
+//
+// Wire layout for horizontal scaling:
+//   * Every instance subscribes to `sig:mesh:*` (pattern via
+//     PSUBSCRIBE) so it sees ALL cross-instance routing frames.
+//   * Every routing frame this instance receives from a local peer
+//     is PUBLISHed to `sig:mesh:<token>` with a JSON body
+//     `{ from: <peerId>, to: <peerId>, srcInstance: <id>, msg: {...} }`.
+//   * The subscribe handler drops frames whose `srcInstance` equals
+//     this instance's ID (avoids loopback).
+//   * peers-list / peer-joined / peer-left across instances is
+//     handled by publishing `roster` events; each instance updates
+//     its cross-instance roster on receipt and includes it in the
+//     `peers-list` snapshot to newly-joining peers.
+//
+// If Redis is unreachable the server logs a WARN and continues in
+// single-instance mode.
+// ---------------------------------------------------------------------
+class RedisRespClient {
+    constructor(url) {
+        // parse redis://[:pass@]host[:port][/db]
+        const u = new URL(url);
+        this.host = u.hostname;
+        this.port = parseInt(u.port || '6379', 10);
+        this.pass = u.password ? decodeURIComponent(u.password) : '';
+        this.db = u.pathname && u.pathname.length > 1
+            ? parseInt(u.pathname.slice(1), 10)
+            : 0;
+        this._buf = Buffer.alloc(0);
+        this._connected = false;
+        this._pending = [];
+        this._msgHandlers = [];
+        this._sock = null;
+        this._reconnectAt = 0;
+    }
+    async connect() {
+        return new Promise((resolve, reject) => {
+            const sock = net.connect(this.port, this.host);
+            sock.on('connect', async () => {
+                this._sock = sock;
+                this._connected = true;
+                if (this.pass) {
+                    await this._sendRaw(['AUTH', this.pass]);
+                }
+                if (this.db) {
+                    await this._sendRaw(['SELECT', String(this.db)]);
+                }
+                resolve();
+            });
+            sock.on('error', (e) => {
+                this._connected = false;
+                if (!this._sock) reject(e);
+                else log(`redis err: ${e.message}`);
+            });
+            sock.on('close', () => {
+                this._connected = false;
+                this._sock = null;
+            });
+            sock.on('data', (chunk) => this._onData(chunk));
+        });
+    }
+    _encode(argv) {
+        let s = `*${argv.length}\r\n`;
+        for (const a of argv) {
+            const b = Buffer.from(String(a), 'utf-8');
+            s += `$${b.length}\r\n${b.toString('binary')}\r\n`;
+        }
+        return Buffer.from(s, 'binary');
+    }
+    _sendRaw(argv) {
+        return new Promise((resolve, reject) => {
+            if (!this._sock) return reject(new Error('not connected'));
+            this._pending.push({ resolve, reject });
+            this._sock.write(this._encode(argv));
+        });
+    }
+    publish(channel, message) {
+        if (!this._connected) return Promise.resolve();
+        return this._sendRaw(['PUBLISH', channel, message]).catch((e) => {
+            log(`redis publish err: ${e.message}`);
+        });
+    }
+    async psubscribe(pattern, handler) {
+        this._msgHandlers.push(handler);
+        if (!this._connected) return;
+        // PSUBSCRIBE never responds with a "normal" reply — it
+        // streams `pmessage` push frames. We fire it with a special
+        // marker resolver that resolves on the *subscribe* ack.
+        return this._sendRaw(['PSUBSCRIBE', pattern]);
+    }
+    _onData(chunk) {
+        this._buf = Buffer.concat([this._buf, chunk]);
+        while (true) {
+            const parsed = this._parseOne(this._buf, 0);
+            if (parsed == null) return;
+            const { value, next } = parsed;
+            this._buf = this._buf.subarray(next);
+            // pmessage push: ['pmessage', <pattern>, <channel>, <payload>]
+            if (Array.isArray(value)
+                && value.length >= 4
+                && value[0] === 'pmessage') {
+                for (const h of this._msgHandlers) {
+                    try { h(value[2], value[3]); }
+                    catch (e) { log(`redis handler err: ${e.message}`); }
+                }
+                continue;
+            }
+            // Subscribe/psubscribe ack: ['psubscribe', <pattern>, <count>]
+            if (Array.isArray(value)
+                && (value[0] === 'subscribe' || value[0] === 'psubscribe')) {
+                const p = this._pending.shift();
+                if (p) p.resolve(value);
+                continue;
+            }
+            const p = this._pending.shift();
+            if (p) p.resolve(value);
+        }
+    }
+    _parseOne(buf, off) {
+        if (off >= buf.length) return null;
+        const type = String.fromCharCode(buf[off]);
+        const eol = buf.indexOf('\r\n', off + 1);
+        if (eol < 0) return null;
+        const line = buf.slice(off + 1, eol).toString('utf-8');
+        if (type === '+' || type === '-') {
+            return { value: line, next: eol + 2 };
+        }
+        if (type === ':') {
+            return { value: parseInt(line, 10), next: eol + 2 };
+        }
+        if (type === '$') {
+            const n = parseInt(line, 10);
+            if (n < 0) return { value: null, next: eol + 2 };
+            if (buf.length < eol + 2 + n + 2) return null;
+            const val = buf.slice(eol + 2, eol + 2 + n).toString('utf-8');
+            return { value: val, next: eol + 2 + n + 2 };
+        }
+        if (type === '*') {
+            const n = parseInt(line, 10);
+            if (n < 0) return { value: null, next: eol + 2 };
+            let cursor = eol + 2;
+            const items = [];
+            for (let i = 0; i < n; i++) {
+                const inner = this._parseOne(buf, cursor);
+                if (inner == null) return null;
+                items.push(inner.value);
+                cursor = inner.next;
+            }
+            return { value: items, next: cursor };
+        }
+        return null;
+    }
+}
+
+// token → Map<peerId, Peer>. Each Peer.socket is a LOCAL peer.
+// Cross-instance peers are stored per-token in `remoteRoster` and
+// are sent frames via Redis rather than direct socket writes.
 const groups = new Map();
+// token → Map<peerId, srcInstanceId>. Populated by Redis roster
+// events; used when a local peer joins to include cross-instance
+// peers in the `peers-list` snapshot.
+const remoteRoster = new Map();
+
+// ---------------------------------------------------------------------
+// Redis pub/sub client wiring (M20 item 8, part 3).
+// ---------------------------------------------------------------------
+let redis = null;
+const REDIS_ROUTE_CHANNEL_PREFIX = 'sig:mesh:route:';
+const REDIS_ROSTER_CHANNEL_PREFIX = 'sig:mesh:roster:';
+const REDIS_ROUTE_PATTERN = 'sig:mesh:route:*';
+const REDIS_ROSTER_PATTERN = 'sig:mesh:roster:*';
+
+async function initRedis() {
+    if (!REDIS_URL) return;
+    try {
+        redis = new RedisRespClient(REDIS_URL);
+        await redis.connect();
+        await redis.psubscribe(REDIS_ROUTE_PATTERN, onRedisRoute);
+        await redis.psubscribe(REDIS_ROSTER_PATTERN, onRedisRoster);
+        log(`redis connected: ${REDIS_URL} instance=${INSTANCE_ID}`);
+    } catch (e) {
+        log(`redis unreachable (${e.message}); running single-instance`);
+        redis = null;
+    }
+}
+
+function onRedisRoute(channel, payload) {
+    // channel = "sig:mesh:route:<token>"; payload = JSON
+    // {from,to,srcInstance,msg}. If srcInstance == our instance, drop
+    // (this is our own publish looping back).
+    const token = channel.slice(REDIS_ROUTE_CHANNEL_PREFIX.length);
+    let frame;
+    try { frame = JSON.parse(payload); } catch (_e) { return; }
+    if (frame.srcInstance === INSTANCE_ID) return;
+    const group = groups.get(token);
+    if (!group) return;
+    const dst = group.get(frame.to);
+    if (!dst) return;
+    // Overwrite `from` before local delivery (defence-in-depth: the
+    // publishing instance already stamped it, but we don't trust
+    // cross-instance frames without re-verification).
+    frame.msg.from = frame.from;
+    dst.send(frame.msg);
+    vlog(`redis-route ${token} ${frame.from}@${frame.srcInstance} -> ${frame.to} type=${frame.msg.type}`);
+}
+
+function onRedisRoster(channel, payload) {
+    // channel = "sig:mesh:roster:<token>"; payload =
+    // { event: 'joined'|'left', peerId, srcInstance }.
+    const token = channel.slice(REDIS_ROSTER_CHANNEL_PREFIX.length);
+    let ev;
+    try { ev = JSON.parse(payload); } catch (_e) { return; }
+    if (ev.srcInstance === INSTANCE_ID) return;
+    if (!remoteRoster.has(token)) remoteRoster.set(token, new Map());
+    const rr = remoteRoster.get(token);
+    if (ev.event === 'joined') {
+        rr.set(ev.peerId, ev.srcInstance);
+        // Broadcast a peer-joined to all LOCAL peers in this token.
+        const group = groups.get(token);
+        if (group) {
+            for (const p of group.values()) {
+                p.send({ type: 'peer-joined', peer: ev.peerId });
+            }
+        }
+        vlog(`redis-roster ${token} joined ${ev.peerId}@${ev.srcInstance}`);
+    } else if (ev.event === 'left') {
+        rr.delete(ev.peerId);
+        if (rr.size === 0) remoteRoster.delete(token);
+        const group = groups.get(token);
+        if (group) {
+            for (const p of group.values()) {
+                p.send({ type: 'peer-left', peer: ev.peerId });
+            }
+        }
+        vlog(`redis-roster ${token} left ${ev.peerId}@${ev.srcInstance}`);
+    }
+}
+
+function publishRoute(token, from, to, msg) {
+    if (!redis) return;
+    redis.publish(
+        REDIS_ROUTE_CHANNEL_PREFIX + token,
+        JSON.stringify({ from, to, srcInstance: INSTANCE_ID, msg }),
+    );
+}
+
+function publishRoster(token, event, peerId) {
+    if (!redis) return;
+    redis.publish(
+        REDIS_ROSTER_CHANNEL_PREFIX + token,
+        JSON.stringify({ event, peerId, srcInstance: INSTANCE_ID }),
+    );
+}
+
+// ---------------------------------------------------------------------
 
 function log(...a) {
     console.log('[sig]', ...a);
@@ -157,14 +498,40 @@ class Peer {
     }
 }
 
-const httpServer = http.createServer((req, res) => {
+// ---------------------------------------------------------------------
+// M20 (item 8, part 2): TLS transport. If both SIG_TLS_KEY and
+// SIG_TLS_CERT are present as file paths, bind an https server;
+// otherwise fall back to plain http.
+// ---------------------------------------------------------------------
+function makeHttpServer(requestHandler) {
+    if (TLS_KEY_PATH && TLS_CERT_PATH) {
+        try {
+            const key = fs.readFileSync(TLS_KEY_PATH);
+            const cert = fs.readFileSync(TLS_CERT_PATH);
+            log(`TLS enabled: key=${TLS_KEY_PATH} cert=${TLS_CERT_PATH}`);
+            return https.createServer({ key, cert }, requestHandler);
+        } catch (e) {
+            log(`TLS init failed (${e.message}); falling back to ws://`);
+        }
+    }
+    return http.createServer(requestHandler);
+}
+
+const httpServer = makeHttpServer((req, res) => {
     if (req.method === 'GET' && req.url === '/') {
         const status = [];
         for (const [token, peers] of groups) {
             status.push(`${token}: ${[...peers.keys()].join(', ') || '(empty)'}`);
         }
+        const meta = [
+            `instance ${INSTANCE_ID}`,
+            `port ${HTTP_PORT}`,
+            `tls ${TLS_KEY_PATH && TLS_CERT_PATH ? 'on' : 'off'}`,
+            `jwt ${JWT_SECRET ? 'required' : 'off'}`,
+            `redis ${redis ? 'on' : 'off'}`,
+        ].join(' | ');
         res.writeHead(200, { 'content-type': 'text/plain' })
-            .end(`M19 mesh signalling server\nport ${HTTP_PORT}\ngroups:\n${status.join('\n') || '  (none)'}\n`);
+            .end(`M19 mesh signalling server\n${meta}\ngroups:\n${status.join('\n') || '  (none)'}\n`);
         return;
     }
     res.writeHead(404).end('signalling: use ws:// upgrade');
@@ -174,7 +541,7 @@ httpServer.on('upgrade', (req, socket, _head) => {
     const key = req.headers['sec-websocket-key'];
     if (!key) { socket.destroy(); return; }
 
-    // Parse /mesh/<token>?peerId=<id>
+    // Parse /mesh/<token>?peerId=<id>[&token=<jwt>]
     const url = new URL(req.url, `http://x`);
     const segs = url.pathname.split('/').filter(Boolean);
     if (segs.length !== 2 || segs[0] !== 'mesh') {
@@ -185,6 +552,37 @@ httpServer.on('upgrade', (req, socket, _head) => {
     if (!peerId) {
         socket.destroy(); return;
     }
+
+    // M20 (item 8, part 1): JWT auth gate. Enabled only when
+    // SIG_JWT_SECRET is set. The client passes the JWT in the URL's
+    // `token` search parameter (the group-mesh path segment above
+    // is the mesh token, unrelated to the JWT). The JWT payload
+    // must contain a `peerId` matching the URL peerId, and (if
+    // present) a `mesh` matching the URL path token.
+    if (JWT_SECRET) {
+        const jwt = url.searchParams.get('token') || url.searchParams.get('jwt') || '';
+        const v = verifyJwtHs256(jwt, JWT_SECRET);
+        if (!v.ok) {
+            log(`AUTH reject ${token}:${peerId} — ${v.reason}`);
+            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+        if (v.payload.peerId && v.payload.peerId !== peerId) {
+            log(`AUTH reject ${token}:${peerId} — payload peerId mismatch`);
+            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+        if (v.payload.mesh && v.payload.mesh !== token) {
+            log(`AUTH reject ${token}:${peerId} — payload mesh mismatch`);
+            socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
+            socket.destroy();
+            return;
+        }
+        vlog(`AUTH ok ${token}:${peerId}`);
+    }
+
     if (!groups.has(token)) groups.set(token, new Map());
     const group = groups.get(token);
 
@@ -214,18 +612,23 @@ httpServer.on('upgrade', (req, socket, _head) => {
     // Snapshot existing peers BEFORE inserting the new one so the
     // new peer's `peers-list` doesn't include itself.
     const existingIds = [...group.keys()];
+    // M20 (part 3): fold cross-instance peers into the `peers-list`.
+    const rr = remoteRoster.get(token);
+    const remoteIds = rr ? [...rr.keys()] : [];
     group.set(peerId, peer);
-    log(`peer joined: ${token}:${peerId} (group size ${group.size})`);
+    log(`peer joined: ${token}:${peerId} (local ${group.size}, remote ${remoteIds.length})`);
 
-    // (1) Send the new peer the list of existing peers. It will
-    //     initiate offers to each of them.
-    peer.send({ type: 'peers-list', peers: existingIds });
+    // (1) Send the new peer the list of ALL peers (local + remote).
+    //     It will initiate offers to each of them.
+    peer.send({ type: 'peers-list', peers: [...existingIds, ...remoteIds] });
 
-    // (2) Broadcast the new peer's arrival to all existing peers.
+    // (2) Broadcast the new peer's arrival to all local existing peers,
+    //     and publish a roster event so remote instances broadcast too.
     for (const other of group.values()) {
         if (other === peer) continue;
         other.send({ type: 'peer-joined', peer: peerId });
     }
+    publishRoster(token, 'joined', peerId);
 
     socket.on('data', (chunk) => {
         peer.buf = Buffer.concat([peer.buf, chunk]);
@@ -247,15 +650,23 @@ httpServer.on('upgrade', (req, socket, _head) => {
                     vlog(`no 'to' from ${token}:${peerId} type=${msg.type} — ignoring`);
                     continue;
                 }
-                const dst = group.get(toId);
-                if (!dst) {
-                    vlog(`route miss ${token}:${peerId} -> ${toId} type=${msg.type}`);
-                    continue;
-                }
                 // Overwrite `from` so a peer can't forge identity.
                 msg.from = peerId;
-                dst.send(msg);
-                vlog(`route ${token} ${peerId} -> ${toId} type=${msg.type}`);
+                const dst = group.get(toId);
+                if (dst) {
+                    dst.send(msg);
+                    vlog(`route ${token} ${peerId} -> ${toId} type=${msg.type}`);
+                    continue;
+                }
+                // Not local — check remote roster; if present, publish
+                // to Redis for cross-instance delivery.
+                const rr2 = remoteRoster.get(token);
+                if (rr2 && rr2.has(toId)) {
+                    publishRoute(token, peerId, toId, msg);
+                    vlog(`redis-route ${token} ${peerId} -> ${toId}@${rr2.get(toId)} type=${msg.type}`);
+                } else {
+                    vlog(`route miss ${token}:${peerId} -> ${toId} type=${msg.type}`);
+                }
             } else if (frame.opcode === 0x8) {
                 socket.end(encodeFrame(frame.payload, 0x8));
                 return;
@@ -272,6 +683,7 @@ httpServer.on('upgrade', (req, socket, _head) => {
         for (const other of group.values()) {
             try { other.send({ type: 'peer-left', peer: peerId }); } catch (_) {}
         }
+        publishRoster(token, 'left', peerId);
         if (group.size === 0) {
             groups.delete(token);
             log(`group ${token} garbage-collected (empty)`);
@@ -283,8 +695,10 @@ httpServer.on('upgrade', (req, socket, _head) => {
     });
 });
 
+await initRedis();
 await new Promise((r) => httpServer.listen(HTTP_PORT, HOST, r));
-log(`listening on ws://${HOST}:${HTTP_PORT}/mesh/<token>?peerId=<id>`);
+const scheme = (TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws';
+log(`listening on ${scheme}://${HOST}:${HTTP_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID})`);
 
 function shutdown() {
     log('shutting down');

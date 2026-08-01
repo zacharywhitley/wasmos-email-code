@@ -251,7 +251,17 @@ function makePairConn(sig, remotePeerId, mode) {
         return { pc, dc: openedDc, pairToken };
     }
 
-    return { open, handleAnswer, handleOffer, handleIce, mode, pairToken, remoteId: remotePeerId };
+    // M20 (item 10): graceful teardown. Called from the peer-left
+    // handler after the signalling server broadcasts the leaver's
+    // absence. Closes the DC first (best-effort — may already be
+    // closed by the remote side) then the PC. Idempotent so callers
+    // don't need to guard.
+    function close() {
+        try { if (dc && dc.readyState !== 'closed') dc.close(); } catch (_) {}
+        try { if (pc && pc.connectionState !== 'closed') pc.close(); } catch (_) {}
+    }
+
+    return { open, close, handleAnswer, handleOffer, handleIce, mode, pairToken, remoteId: remotePeerId };
 }
 
 // ---------------------------------------------------------------------
@@ -260,6 +270,13 @@ function makePairConn(sig, remotePeerId, mode) {
 // ---------------------------------------------------------------------
 async function establishMesh(sig, expectedPeers) {
     const pairs = new Map(); // remotePeerId → pairHandle
+    // M20 (item 10): optional callback invoked from the peer-left
+    // handler after the pair's PC/DC are closed and the pair is
+    // removed from `pairs`. The mesh-demo's runMeshSession installs
+    // this to tear down the pair's Zenoh session cleanly (drainers,
+    // subscribers, session.close) — without it the sample loop
+    // would keep polling a dead `sub` and spin forever.
+    let onPeerLeftCb = null;
 
     // Multiplex signalling frames by `msg.from`.
     function dispatchByFrom(msg) {
@@ -315,8 +332,30 @@ async function establishMesh(sig, expectedPeers) {
         });
         sig.on('peer-left', (msg) => {
             log(`sig: peer-left peer=${msg.peer}`);
-            // Cleanup could go here; for the demo we let the session
-            // teardown handle it.
+            // M20 (item 10): graceful peer-left. The peer is GONE
+            // (WS closed on the sig server), not merely disconnected —
+            // so M8's reconnect logic wouldn't help. Instead, close
+            // this side's PC + DC cleanly, evict the pair from `pairs`,
+            // and fire the mesh-demo's `onPeerLeft` callback so the
+            // caller (runMeshSession) can drain and close the pair's
+            // Zenoh session. See the M20 landing doc §"Item 10 —
+            // graceful peer-left" for the state-machine walkthrough.
+            const remoteId = msg.peer;
+            const pair = pairs.get(remoteId);
+            if (!pair) {
+                log(`peer-left: no pair for ${remoteId} — nothing to do`);
+                return;
+            }
+            pair.leftSignalled = true;
+            try { pair.close(); } catch (e) { log(`peer-left: close warn for ${remoteId}: ${e.message}`); }
+            pairs.delete(remoteId);
+            // Fire the mesh-demo's callback (installed by
+            // runMeshSession) so it can tear down the session-layer
+            // resources bound to this pair.
+            if (typeof onPeerLeftCb === 'function') {
+                try { onPeerLeftCb(remoteId); }
+                catch (e) { log(`peer-left: onPeerLeftCb err for ${remoteId}: ${e.message}`); }
+            }
         });
 
         setTimeout(() => reject(new Error(`mesh setup timeout (${openedPairs.size}/${targetPairs} pairs)`)), 60000);
@@ -324,7 +363,12 @@ async function establishMesh(sig, expectedPeers) {
 
     await meshReadyP;
     log(`mesh: all ${pairs.size} pair(s) open`);
-    return pairs;
+    return {
+        pairs,
+        // M20 (item 10): callback setter for runMeshSession to install
+        // its per-pair-session teardown routine.
+        setOnPeerLeft(fn) { onPeerLeftCb = fn; },
+    };
 }
 
 // ---------------------------------------------------------------------
@@ -473,7 +517,8 @@ async function openPairSession(pair) {
     return { sess, sub, mutex: wasmMutex, stopPump, pair };
 }
 
-async function runMeshSession(pairs) {
+async function runMeshSession(mesh) {
+    const { pairs, setOnPeerLeft } = mesh;
     // Open ALL pair-sessions in PARALLEL — each with its own fresh
     // wasm instance so there's no cross-pair contention. Both sides
     // of every pair fire session.open concurrently, so the Init/Open
@@ -484,6 +529,34 @@ async function runMeshSession(pairs) {
         [...pairs.values()].map((pair) => openPairSession(pair))
     );
     log(`mesh: all ${pairSessions.length} session(s) opened`);
+
+    // M20 (item 10): index pair-sessions by remoteId for peer-left
+    // callback lookup, and install the teardown routine. Peer-left
+    // arrives as a signalling event; the callback closes the pair's
+    // sub + sess + pump so the sample loop's drainer for that pair
+    // exits cleanly (rather than spinning on a dead sub).
+    const pairSessionByRemoteId = new Map(
+        pairSessions.map((ps) => [ps.pair.remoteId, ps]),
+    );
+    const leftRemoteIds = new Set();
+    if (typeof setOnPeerLeft === 'function') {
+        setOnPeerLeft(async (remoteId) => {
+            log(`peer-left: tearing down pair session for ${remoteId}`);
+            const ps = pairSessionByRemoteId.get(remoteId);
+            if (!ps) {
+                log(`peer-left: no pair session for ${remoteId}`);
+                return;
+            }
+            leftRemoteIds.add(remoteId);
+            pairSessionByRemoteId.delete(remoteId);
+            try { ps.stopPump(); } catch (_) {}
+            try { await ps.mutex.runExclusive(() => ps.sub.close()); }
+            catch (e) { log(`peer-left: sub close warn ${remoteId}: ${e}`); }
+            try { await ps.mutex.runExclusive(() => ps.sess.close()); }
+            catch (e) { log(`peer-left: sess close warn ${remoteId}: ${e}`); }
+            log(`peer-left: tore down pair session for ${remoteId}`);
+        });
+    }
 
     // Give both sides of every pair a moment to propagate subscription
     // declarations across the pair-session's TX/RX loops.
@@ -581,8 +654,16 @@ async function runMeshSession(pairs) {
         }
     } finally {
         drainStopped = true;
-        // Stop pumps + close subs + close sessions for every pair.
+        // Stop pumps + close subs + close sessions for every pair
+        // still present. Pairs already torn down by the peer-left
+        // handler (M20 item 10) are skipped via the leftRemoteIds
+        // set — attempting to close them again would race the async
+        // teardown already in flight.
         for (const ps of pairSessions) {
+            if (leftRemoteIds.has(ps.pair.remoteId)) {
+                log(`pair[${ps.pair.remoteId}]: skip close (already torn down via peer-left)`);
+                continue;
+            }
             ps.stopPump();
             try { await ps.mutex.runExclusive(() => ps.sub.close()); }
             catch (e) { log(`pair[${ps.pair.remoteId}]: sub close warn: ${e}`); }
@@ -612,11 +693,11 @@ async function runMeshSession(pairs) {
         log('sig: open');
 
         // Establish the mesh of RTCDataChannels.
-        const pairs = await establishMesh(sig, EXPECTED_PEERS);
-        log(`mesh: ready with ${pairs.size} pair(s)`);
+        const mesh = await establishMesh(sig, EXPECTED_PEERS);
+        log(`mesh: ready with ${mesh.pairs.size} pair(s)`);
 
         // Run the session-level publisher+subscriber loop.
-        await runMeshSession(pairs);
+        await runMeshSession(mesh);
 
         try { sig.close(); } catch (_) {}
         await reportResult('ok', `mesh roundtrip OK peerId=${peerId}`);

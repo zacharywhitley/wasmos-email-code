@@ -111,6 +111,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bindings::exports::zenoh::runtime::session::{
+    DropsByReason as WitDropsByReason, DropsBySubscriberEntry as WitDropsBySubscriberEntry,
     Guest as SessionGuest, GuestQuery, GuestQueryable, GuestReplyStream, GuestSession,
     GuestSubscription, PutStats as WitPutStats, Query as QueryResourceHandle,
     QueryConsolidation as WitQueryConsolidation, Queryable as QueryableResourceHandle,
@@ -384,13 +385,49 @@ impl GuestSession for SessionResource {
         // observability polling shape (see the WIT record's design
         // note on why `putStats()` sits outside the wrapper-level
         // mutex).
-        let (dropped, subscriber_drops) = match self.inner.lock().unwrap().as_ref() {
-            Some(session) => (
-                session.push_drop_count().unwrap_or(0),
-                session.rebroadcast_drop_count().unwrap_or(0),
-            ),
-            None => (0, 0),
+        // Milestone 20-upstream — pull the M18 flat + M19 flat +
+        // the new M20 per-reason array and per-subscriber map under
+        // a single mutex acquisition, so the snapshot is atomic vs.
+        // session close. Each Session::* call is lock-free once
+        // inside (Relaxed AtomicU64 loads, an Arc<RwLock<HashMap>>
+        // read-lock briefly acquired for the per-subscriber
+        // materialization). If the session was closed we return
+        // zeroed / empty counters — the caller already has
+        // put_errors as the "session unhealthy" signal.
+        let (dropped, subscriber_drops, drops_by_reason_arr, drops_by_subscriber_vec) =
+            match self.inner.lock().unwrap().as_ref() {
+                Some(session) => (
+                    session.push_drop_count().unwrap_or(0),
+                    session.rebroadcast_drop_count().unwrap_or(0),
+                    session.drops_by_reason().unwrap_or([0u64; 5]),
+                    session.drops_by_subscriber().unwrap_or_default(),
+                ),
+                None => (0, 0, [0u64; 5], Vec::new()),
+            };
+        // Map upstream `[u64; DropReason::COUNT]` -> WIT record slot
+        // by array position. The DropReason discriminant order in
+        // primitives/mod.rs is (QueueFull=0, FaceClosed=1,
+        // UnknownSubscriber=2, Timeout=3, Other=4), matched by the
+        // wit record field order in wit/session.wit — see the WIT
+        // record's doc-comment for the invariant.
+        let drops_by_reason = WitDropsByReason {
+            queue_full: drops_by_reason_arr[0],
+            face_closed: drops_by_reason_arr[1],
+            unknown_subscriber: drops_by_reason_arr[2],
+            timeout: drops_by_reason_arr[3],
+            other: drops_by_reason_arr[4],
         };
+        // Map upstream `Vec<(ZenohIdProto, u64)>` -> WIT list of
+        // entries. `ZenohIdProto`'s Display impl produces the
+        // canonical lowercase-hex string; that's the shape the WIT
+        // record documents.
+        let drops_by_subscriber = drops_by_subscriber_vec
+            .into_iter()
+            .map(|(zid, count)| WitDropsBySubscriberEntry {
+                zid: zid.to_string(),
+                count,
+            })
+            .collect();
         WitPutStats {
             total_puts: total,
             put_errors: errors,
@@ -400,7 +437,31 @@ impl GuestSession for SessionResource {
             last_put_timestamp_ns: if ts == 0 { None } else { Some(ts) },
             dropped,
             subscriber_drops,
+            drops_by_reason,
+            drops_by_subscriber,
         }
+    }
+
+    /// Milestone 20-upstream — zero every upstream-sourced push-drop
+    /// counter on this session's source face. Wrapper-only counters
+    /// (`total_puts`, `put_errors`, `last_put_ts_ns`) are
+    /// deliberately preserved — they mean "since session open" and
+    /// consumers expect them monotonic across the session lifetime.
+    /// See the WIT `reset-put-stats` doc-comment for the race
+    /// semantics note.
+    fn reset_put_stats(&self) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        // Session::reset_put_stats is synchronous (all counter
+        // stores are `AtomicU64::store(Relaxed)` + a brief RwLock
+        // write-clear on the per-subscriber map), so no `drive`
+        // wrapper is needed.
+        session
+            .reset_put_stats()
+            .map_err(|e| SessionError::Other(format!("reset-put-stats failed: {e}")))
     }
 
     fn subscribe(&self, key_expr: String) -> Result<SubscriptionResourceHandle, SessionError> {

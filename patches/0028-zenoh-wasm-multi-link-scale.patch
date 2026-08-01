@@ -1,0 +1,225 @@
+Patch 0028 — wasm multi-link scale (single-session multi-link for
+mesh N ≥ 3).
+
+Two wasm-cfg-gated fixes to unblock "one Zenoh session per browser
+with N-1 links via ext/ endpoints" — the topology M19-webrtc-scale
+identified as blocked by two independent upstream constraints, both
+called out in the M19 landing doc §"What M20-webrtc would need for
+N=5+ scaling".
+
+## Site 1: `Runtime::connect_peers_single_link` (orchestrator.rs)
+
+Prior to 0028, on the zero-timeout path (which is the only path wasm
+callers reach — patch 0021 wires wasm peer-mode through here with
+`connect.timeout_ms: 0`), the function returns `Ok(())` after the
+FIRST successful `peer_connector`. That semantic is right for native
+client mode ("connect to any of these routers, first hit wins" — a
+fallback list), but wasm peer-mode's connect list is a set of
+DISTINCT ext/ endpoints, one per RTCDataChannel pair. Early return
+silently drops every endpoint past the first.
+
+0028 wasm-cfg-gates the early return: on wasm, the loop continues
+through all zero-timeout endpoints, records whether ANY succeeded,
+and returns `Ok(())` iff at least one succeeded and there is nothing
+to retry. On native the behaviour is byte-identical to pre-0028.
+
+## Site 2: `TransportManager::accept_external_endpoints` (manager.rs)
+
+Patch 0021 introduced this method as a wasm-only helper drained by
+`Runtime::start_peer`'s responder side, sequentially inlining
+`accept_link` per endpoint. That serialisation is fatal for N ≥ 3
+mesh: peer p1 accepts pair (p1,p2) first, but pair (p1,p2)'s
+Init/Open FSM depends on p1's remote peer (p2) driving its side,
+while p2's own accept-loop is stuck on (p2,p3)'s Init/Open — a
+mutual dead-wait across three peers.
+
+0028 refactors the inner loop into per-endpoint accept futures
+collected into a `Vec` and driven concurrently with
+`futures::future::join_all`. Every future runs on the caller's App
+runtime (same as pre-0028), so no extra ZRuntime is required; the
+change only alters WHEN each future gets polled. The
+`accept_pending` DoS gate, the `accept_timeout` bound, and the
+non-ext/ + missing-registration warn-and-skip semantics are all
+preserved unchanged. Native builds are untouched — the whole method
+is already `#[cfg(target_family = "wasm")]` (patch 0021).
+
+## Landing check (see docs/milestone-20-webrtc-mesh.md)
+
+* Native `cargo check --features zenoh/unstable`: unchanged output
+  since only wasm-cfg-gated code paths were altered.
+* Wasm `cargo component build --target wasm32-wasip2`: builds
+  clean.
+* N=3 mesh demo with single-session multi-link config succeeds
+  (each peer opens ONE session with N-1 ext/ endpoints instead of
+  N-1 sessions with 1 endpoint each). See landing doc for
+  transcript.
+
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -606,6 +606,19 @@
+     }
+
+     async fn connect_peers_single_link(&self, peers: &[EndPoint]) -> ZResult<()> {
++        // Patch 0028 (wasm multi-link): on wasm we drop the early return
++        // after the first successful `peer_connector`. Native client-mode
++        // semantics are "connect to any of these routers, first hit wins"
++        // — an implicit fallback list. Wasm peer-mode (patch 0021) uses
++        // this same function to establish a DISTINCT link per ext/
++        // endpoint (one per RTCDataChannel), so early return silently
++        // drops every endpoint past the first. On wasm we accumulate
++        // successes and only bail if ALL zero-timeout endpoints fail.
++        // The retry path (`peers_to_retry` → `peers_connector_retry`)
++        // isn't touched — wasm callers set `connect.timeout_ms: 0` so
++        // that path is empty anyway.
++        #[cfg(target_family = "wasm")]
++        let mut _any_wasm_ok = false;
+         let mut peers_to_retry = Vec::new();
+         for peer in peers {
+             let endpoint = peer.clone();
+@@ -619,12 +632,26 @@
+                 );
+                 // try to connect and exit immediately without retry
+                 if self.peer_connector(endpoint).await.is_ok() {
++                    #[cfg(not(target_family = "wasm"))]
+                     return Ok(());
++                    #[cfg(target_family = "wasm")]
++                    {
++                        _any_wasm_ok = true;
++                    }
+                 }
+             } else {
+                 peers_to_retry.push(endpoint);
+             }
+         }
++        // Wasm multi-link short-circuit: if at least one zero-timeout
++        // endpoint connected AND there is nothing to retry, the wasm
++        // caller has all the links it asked for. Return success without
++        // dropping into the retry loop (which would just warn on the
++        // empty vec).
++        #[cfg(target_family = "wasm")]
++        if _any_wasm_ok && peers_to_retry.is_empty() {
++            return Ok(());
++        }
+         // sequentially try to connect to one of the remaining peers
+         // respecting connection retry delays
+         match self.peers_connector_retry(peers_to_retry, true).await {
+diff --git a/io/zenoh-transport/src/unicast/manager.rs b/io/zenoh-transport/src/unicast/manager.rs
+--- a/io/zenoh-transport/src/unicast/manager.rs
++++ b/io/zenoh-transport/src/unicast/manager.rs
+@@ -1060,41 +1060,70 @@
+                 .as_ref()
+                 .cloned()
+                 .unwrap_or_else(ExternalLinkRegistry::shared);
+-            for endpoint in endpoints {
+-                if endpoint.protocol().as_str() != EXTERNAL_LOCATOR_PREFIX {
+-                    tracing::warn!(
+-                        "Wasm peer accept: skipping non-ext listen endpoint {}",
+-                        endpoint
+-                    );
+-                    continue;
+-                }
+-                let key = canonical_key(endpoint);
+-                match registry.take_pub(&key) {
+-                    Some(link) => {
+-                        tracing::debug!(
+-                            "Wasm peer accept: injecting external link for {}",
+-                            key
++            // Patch 0028 (wasm multi-link): parallelise the per-endpoint
++            // accept via `join_all`. Prior to 0028 this was a sequential
++            // `for` loop that awaited each pair's Init/Open FSM to
++            // completion before starting the next. That serialisation is
++            // fatal for N ≥ 3 mesh: peer p1 accepts pair (p1,p2) first,
++            // but pair (p1,p2)'s Init/Open depends on p1's remote peer
++            // (p2) driving its side of the FSM — and p2 is in the same
++            // situation for pair (p2,p3), etc. With sequential accept
++            // the mesh deadlocks. `join_all` lets every endpoint's
++            // accept_link progress cooperatively on the caller's runtime
++            // (the App runtime driven by the outer block_on), matching
++            // the interleaving semantics of native's TCP-listener-fed
++            // accept flow where each accepted socket spawns its own
++            // Acceptor task.
++            //
++            // Semantics preserved from 0021: non-ext/ endpoints emit a
++            // warning + skip; missing registrations emit a warning +
++            // skip; every ext/ endpoint whose link is registered runs
++            // its own inline accept future, subject to the same
++            // `accept_pending` DoS gate and `accept_timeout` bound.
++            let accept_futures: Vec<_> = endpoints
++                .iter()
++                .filter_map(|endpoint| {
++                    if endpoint.protocol().as_str() != EXTERNAL_LOCATOR_PREFIX {
++                        tracing::warn!(
++                            "Wasm peer accept: skipping non-ext listen endpoint {}",
++                            endpoint
+                         );
+-                        // Inline body: same shape as
+-                        // `handle_new_link_unicast` but running the
+-                        // accept future directly on the caller's
+-                        // runtime instead of spawning on Acceptor.
+-                        let link = LinkUnicast::from(link);
+-                        let incoming_counter = self.state.unicast.incoming.clone();
+-                        if incoming_counter.load(SeqCst) >= self.config.unicast.accept_pending {
++                        return None;
++                    }
++                    let key = canonical_key(endpoint);
++                    let link = match registry.take_pub(&key) {
++                        Some(link) => link,
++                        None => {
++                            tracing::warn!(
++                                "Wasm peer accept: no external link registered for {}",
++                                key
++                            );
++                            return None;
++                        }
++                    };
++                    tracing::debug!(
++                        "Wasm peer accept: injecting external link for {}",
++                        key
++                    );
++                    let link = LinkUnicast::from(link);
++                    let incoming_counter = self.state.unicast.incoming.clone();
++                    let accept_pending = self.config.unicast.accept_pending;
++                    let accept_timeout = self.config.unicast.accept_timeout;
++                    let manager = self;
++                    Some(async move {
++                        if incoming_counter.load(SeqCst) >= accept_pending {
+                             tracing::trace!(
+                                 "Closing link for preventing potential DoS: {}",
+                                 link
+                             );
+                             let _ = link.close().await;
+-                            continue;
++                            return;
+                         }
+                         tracing::trace!("Accepting link (wasm inline)... {}", link);
+-                        self.state.unicast.incoming.fetch_add(1, SeqCst);
+-                        let accept_timeout = self.config.unicast.accept_timeout;
++                        incoming_counter.fetch_add(1, SeqCst);
+                         let res = tokio::time::timeout(
+                             accept_timeout,
+-                            super::establishment::accept::accept_link(link, self),
++                            super::establishment::accept::accept_link(link, manager),
+                         )
+                         .await;
+                         incoming_counter.fetch_sub(1, SeqCst);
+@@ -1104,15 +1133,10 @@
+                                 accept_timeout.as_millis()
+                             );
+                         }
+-                    }
+-                    None => {
+-                        tracing::warn!(
+-                            "Wasm peer accept: no external link registered for {}",
+-                            key
+-                        );
+-                    }
+-                }
+-            }
++                    })
++                })
++                .collect();
++            futures::future::join_all(accept_futures).await;
+         }
+         #[cfg(not(feature = "transport_external"))]
+         {
