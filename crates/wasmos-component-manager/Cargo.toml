@@ -1,0 +1,49 @@
+[package]
+name = "wasmos-component-manager"
+version = "0.1.0"
+edition = "2021"
+description = "Component manager for WasmOS — Slice A of ADR-0010 (`wasmos.components.*` procedure surface). Publishes seven administrative procedures under the `wasmos.components` schema as a native Rust `ProcedureProvider`. Slice A ships the crate skeleton, an in-memory registry, and the seven-procedure surface with fabricated UUIDv7 handles; slices B onward wire the real `wasmtime::component` / WasmCM `RuntimeGuest` load and instantiate paths. Deliberately does not depend on `wasmos-runtime` so a future runtime → component-manager boot arrow closes without a workspace cycle."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Shared `ProcedureProvider` + `Value` surface extracted from
+# `wasmos-runtime` (Phase 0 of the unified ProcedureProvider roadmap).
+# This is the only wasmos crate we depend on for Slice A — keeps the
+# component manager cycle-free with `wasmos-runtime`, which will
+# eventually import this crate for boot wiring.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+# UUIDv7 handles for `component-id` / `instance-id`. Version matches
+# the pin already in the workspace root so a single `uuid` crate flows
+# through the tree.
+uuid = { version = "1", features = ["v7"] }
+serde = { version = "1", features = ["derive"] }
+# `load` / `instantiate` / `start` accept `policy-json` envelopes
+# (`{"bytes": "<base64>"} | {"path": "<abs-path>"} | {"cas": "<digest>"}`)
+# per ADR-0010 §Notes; the JSON is parsed inside `invoke`. `list` /
+# `instances` also serialize their row records to JSON strings so they
+# can flow through the `procedure-result::rows(list<value>)` shape the
+# WIT permits today.
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+# The end-to-end integration test drives `CALL wasmos.components.*`
+# through a real `SqlService::execute` pipeline. `wasmos-runtime`
+# is a dev-dep only — production consumers do the wiring the other
+# way (runtime → component-manager) once boot wiring lands, keeping
+# the crate itself cycle-free with the runtime.
+wasmos-runtime = { path = "../.." }
+# UUIDv7 parsing in the tests. Kept out of the [dependencies]
+# `features` list on `uuid` to avoid pulling `parse` machinery into
+# the production build — Slice A's crate code only needs `now_v7`.
+uuid = { version = "1", features = ["v7"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose uses WasmOS / WasmCM / WebAssembly as brand nouns
+# rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

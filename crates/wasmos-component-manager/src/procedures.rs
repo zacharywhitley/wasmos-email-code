@@ -1,0 +1,707 @@
+//! Per-procedure argument decode + dispatch.
+//!
+//! One entry point ([`dispatch`]) fans out to seven per-CALL
+//! handlers. Each handler:
+//!
+//! 1. Decodes positional arguments from `&[Value]` into typed
+//!    parameters. Rejects with [`ProcedureError::InvalidArgument`]
+//!    on shape mismatch — arity and per-slot [`Value`] variant are
+//!    both checked.
+//! 2. For `idempotent`-class procedures with an
+//!    [`InvocationContext::operation_id`], consults the
+//!    [`IdempotencyCache`] first and returns the stored
+//!    [`ProcedureResult`] on hit (per ADR-0010 §Notes — repeated
+//!    `operation-id` returns the previously assigned handle rather
+//!    than creating a new one).
+//! 3. Runs against the registry / loader.
+//! 4. Records the fresh result in the idempotency cache before
+//!    returning, so a same-context retry short-circuits at (2).
+//!
+//! The [`IdempotencyCache`] is a fixed 16-slot ring — enough for
+//! sequential control-plane retries without unbounded growth.
+//! Older entries fall off silently; a caller whose retry window
+//! exceeds 16 intervening calls re-executes the operation. Slice-A
+//! bound is intentional; a persistent cache lives with the workflow
+//! substrate (ADR-0010 Slice-E).
+
+use std::collections::VecDeque;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use wasmos_sql_types::procedures::{
+    InvocationContext, ProcedureError, ProcedureResult,
+};
+use wasmos_sql_types::Value;
+
+use crate::loader::load_into_registry;
+use crate::provider::ComponentManager;
+use crate::registry::{ComponentRecord, InstanceRecord, RegistryError};
+
+/// Fixed capacity of the [`IdempotencyCache`] ring buffer — small
+/// on purpose so Slice A stays bounded without a durability story.
+pub const IDEMPOTENCY_SLOTS: usize = 16;
+
+/// Fixed-size LRU-ish memoisation of `(operation_id -> result)` for
+/// `idempotent`-class procedures. Insertion evicts the oldest
+/// entry once the ring is full; lookup is O(N) with N ≤
+/// [`IDEMPOTENCY_SLOTS`], so cost is negligible.
+#[derive(Debug, Default)]
+pub struct IdempotencyCache {
+    slots: VecDeque<(String, ProcedureResult)>,
+}
+
+impl IdempotencyCache {
+    /// Return a clone of the cached result if `operation_id` is
+    /// present.
+    #[must_use]
+    pub fn get(&self, operation_id: &str) -> Option<ProcedureResult> {
+        self.slots
+            .iter()
+            .find(|(k, _)| k == operation_id)
+            .map(|(_, v)| v.clone())
+    }
+
+    /// Insert `(operation_id, result)`. Evicts the oldest entry if
+    /// the ring is full. Does nothing if `operation_id` already
+    /// exists (first-write-wins matches "return the previously
+    /// assigned handle").
+    pub fn put(&mut self, operation_id: String, result: ProcedureResult) {
+        if self.slots.iter().any(|(k, _)| k == &operation_id) {
+            return;
+        }
+        if self.slots.len() >= IDEMPOTENCY_SLOTS {
+            self.slots.pop_front();
+        }
+        self.slots.push_back((operation_id, result));
+    }
+
+    /// Number of cached entries. Test-facing.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    /// True when the cache holds no entries.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+}
+
+/// Route a CALL to its per-procedure handler. Called from
+/// [`ComponentManager::invoke`].
+///
+/// # Errors
+///
+/// See individual handlers; propagated verbatim.
+pub fn dispatch(
+    cm: &ComponentManager,
+    procedure: &str,
+    arguments: &[Value],
+    context: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    match procedure {
+        "list" => handle_list(cm),
+        "load" => handle_load(cm, arguments, context),
+        "unload" => handle_unload(cm, arguments),
+        "instantiate" => handle_instantiate(cm, arguments, context),
+        "instances" => handle_instances(cm, arguments),
+        "stop" => handle_stop(cm, arguments),
+        "start" => handle_start(cm, arguments, context),
+        _ => {
+            // Return the payload-free NotFound the trait defines.
+            // The dispatcher above (SqlService::execute_call) already
+            // wraps this in a `SqlError::NotFound` carrying the FQN
+            // `wasmos.components.<procedure>`, so the audit record
+            // preserves the specific name without a redundant log
+            // dep here.
+            Err(ProcedureError::NotFound)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// list — table of ComponentRecord rows, one JSON per row.
+// ---------------------------------------------------------------------
+
+fn handle_list(cm: &ComponentManager) -> Result<ProcedureResult, ProcedureError> {
+    let state = cm.state.lock().map_err(poisoned)?;
+    let rows: Vec<Value> = state
+        .registry
+        .components()
+        .map(|c| Value::Json(component_row_json(c)))
+        .collect();
+    Ok(ProcedureResult::Rows(rows))
+}
+
+// ---------------------------------------------------------------------
+// load — fabricates a component-id.
+// ---------------------------------------------------------------------
+
+fn handle_load(
+    cm: &ComponentManager,
+    args: &[Value],
+    ctx: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    let (name, source, provenance) = decode_load_args(args)?;
+    let mut state = cm.state.lock().map_err(poisoned)?;
+
+    // Idempotency: repeated operation_id returns the previously
+    // assigned handle rather than creating a second component.
+    if let Some(op) = ctx.operation_id.as_deref() {
+        if let Some(cached) = state.idempotency.get(op) {
+            return Ok(cached);
+        }
+    }
+
+    let outcome = load_into_registry(
+        &mut state.registry,
+        name,
+        source,
+        provenance,
+        ctx.principal.clone(),
+    );
+    let result = ProcedureResult::Rows(vec![Value::String(
+        outcome.component_id.to_string(),
+    )]);
+    if let Some(op) = ctx.operation_id.as_deref() {
+        state.idempotency.put(op.into(), result.clone());
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------
+// unload — atomic; drops the component + cascades instances.
+// ---------------------------------------------------------------------
+
+fn handle_unload(
+    cm: &ComponentManager,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let id = decode_single_uuid(args, "component_id")?;
+    let mut state = cm.state.lock().map_err(poisoned)?;
+    state.registry.remove_component(id).map_err(registry_err)?;
+    Ok(ProcedureResult::Void)
+}
+
+// ---------------------------------------------------------------------
+// instantiate — fabricates an instance-id against an existing
+// component. Same idempotency shape as `load`.
+// ---------------------------------------------------------------------
+
+fn handle_instantiate(
+    cm: &ComponentManager,
+    args: &[Value],
+    ctx: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    let (component_id, config) = decode_instantiate_args(args)?;
+    let mut state = cm.state.lock().map_err(poisoned)?;
+
+    if let Some(op) = ctx.operation_id.as_deref() {
+        if let Some(cached) = state.idempotency.get(op) {
+            return Ok(cached);
+        }
+    }
+
+    let instance_id = Uuid::now_v7();
+    let record = InstanceRecord {
+        id: instance_id,
+        component_id,
+        config,
+        started_at_ns: wall_clock_ns(),
+        principal: ctx.principal.clone(),
+    };
+    state
+        .registry
+        .insert_instance(record)
+        .map_err(registry_err)?;
+    let result = ProcedureResult::Rows(vec![Value::String(instance_id.to_string())]);
+    if let Some(op) = ctx.operation_id.as_deref() {
+        state.idempotency.put(op.into(), result.clone());
+    }
+    Ok(result)
+}
+
+// ---------------------------------------------------------------------
+// instances — filtered table read.
+// ---------------------------------------------------------------------
+
+fn handle_instances(
+    cm: &ComponentManager,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    // Zero args → no filter; one arg → filter by component_id
+    // (matches the `component_id?` optional parameter shape).
+    let filter = match args {
+        [] => None,
+        [Value::Null] => None,
+        [only] => Some(value_to_uuid(only, "component_id")?),
+        _ => {
+            return Err(ProcedureError::InvalidArgument(format!(
+                "instances(): expected 0 or 1 argument, got {}",
+                args.len()
+            )));
+        }
+    };
+    let state = cm.state.lock().map_err(poisoned)?;
+    let rows: Vec<Value> = state
+        .registry
+        .instances(filter)
+        .map(|i| Value::Json(instance_row_json(i)))
+        .collect();
+    Ok(ProcedureResult::Rows(rows))
+}
+
+// ---------------------------------------------------------------------
+// stop — atomic instance removal.
+// ---------------------------------------------------------------------
+
+fn handle_stop(
+    cm: &ComponentManager,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let id = decode_single_uuid(args, "instance_id")?;
+    let mut state = cm.state.lock().map_err(poisoned)?;
+    state.registry.remove_instance(id).map_err(registry_err)?;
+    Ok(ProcedureResult::Void)
+}
+
+// ---------------------------------------------------------------------
+// start — workflow-class; Slice A returns a synthetic terminal id.
+// ---------------------------------------------------------------------
+
+fn handle_start(
+    cm: &ComponentManager,
+    args: &[Value],
+    ctx: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    // Same shape as load(name, source, provenance) but with the
+    // third arg tagged `config` instead of `provenance` in the ADR.
+    let (name, source, config) = decode_load_args(args)?;
+    let mut state = cm.state.lock().map_err(poisoned)?;
+
+    // start is workflow-class, not idempotent-class, so it does not
+    // consult the idempotency cache. It DOES still record the
+    // fabricated load so a later `list()` sees the intent.
+    let _outcome = load_into_registry(
+        &mut state.registry,
+        name,
+        source,
+        config,
+        ctx.principal.clone(),
+    );
+
+    // ADR-0010 §Notes: until the workflow substrate lands, `start`
+    // returns a synthetic already-terminal workflow-id. UUIDv7 keeps
+    // the id shape stable across the Slice-E flip.
+    let workflow_id = Uuid::now_v7();
+    Ok(ProcedureResult::WorkflowId(workflow_id.to_string()))
+}
+
+// ---------------------------------------------------------------------
+// Argument decode helpers.
+// ---------------------------------------------------------------------
+
+fn decode_load_args(
+    args: &[Value],
+) -> Result<(String, String, String), ProcedureError> {
+    if args.len() != 3 {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "expected 3 arguments (name, source, provenance|config), got {}",
+            args.len()
+        )));
+    }
+    let name = string_arg(&args[0], "name")?;
+    let source = string_arg(&args[1], "source")?;
+    let third = string_arg(&args[2], "provenance/config")?;
+    Ok((name, source, third))
+}
+
+fn decode_instantiate_args(
+    args: &[Value],
+) -> Result<(Uuid, String), ProcedureError> {
+    if args.len() != 2 {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "expected 2 arguments (component_id, config), got {}",
+            args.len()
+        )));
+    }
+    let cid = value_to_uuid(&args[0], "component_id")?;
+    let config = string_arg(&args[1], "config")?;
+    Ok((cid, config))
+}
+
+fn decode_single_uuid(
+    args: &[Value],
+    name: &'static str,
+) -> Result<Uuid, ProcedureError> {
+    if args.len() != 1 {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "expected 1 argument ({name}), got {}",
+            args.len()
+        )));
+    }
+    value_to_uuid(&args[0], name)
+}
+
+fn string_arg(v: &Value, name: &str) -> Result<String, ProcedureError> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Json(s) => Ok(s.clone()),
+        other => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected string, got {other:?}"
+        ))),
+    }
+}
+
+fn value_to_uuid(v: &Value, name: &str) -> Result<Uuid, ProcedureError> {
+    let s = match v {
+        Value::String(s) => s.as_str(),
+        other => {
+            return Err(ProcedureError::InvalidArgument(format!(
+                "{name}: expected uuid string, got {other:?}"
+            )));
+        }
+    };
+    Uuid::parse_str(s)
+        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: bad uuid: {e}")))
+}
+
+// ---------------------------------------------------------------------
+// Row serialization.
+// ---------------------------------------------------------------------
+
+/// Row shape published by `list()`. Matches the ADR-0010 table
+/// definition (`id, name, sha256, size, loaded_at, principal`) plus
+/// the Slice-A `lane` field so tests can observe deferred lane
+/// selection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ComponentRow<'a> {
+    id: String,
+    name: &'a str,
+    sha256: &'a str,
+    size: u64,
+    loaded_at: u64,
+    principal: &'a str,
+    lane: &'static str,
+}
+
+fn component_row_json(c: &ComponentRecord) -> String {
+    let row = ComponentRow {
+        id: c.id.to_string(),
+        name: &c.name,
+        sha256: &c.sha256,
+        size: c.size,
+        loaded_at: c.loaded_at_ns,
+        principal: &c.principal,
+        lane: match c.lane {
+            crate::registry::LaneHint::Unresolved => "unresolved",
+            crate::registry::LaneHint::Native => "native",
+            crate::registry::LaneHint::WasmCm => "wasmcm",
+        },
+    };
+    // serde_json::to_string over a struct backed by borrowed
+    // references only fails on non-string map keys / non-finite
+    // floats — this struct has neither, so the result is
+    // always Ok. Fall back to a minimal JSON literal on the
+    // pathological arm rather than unwrap so a bug never panics
+    // a `list()` call.
+    serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
+}
+
+/// Row shape published by `instances()`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct InstanceRow<'a> {
+    instance_id: String,
+    component_id: String,
+    started_at: u64,
+    principal: &'a str,
+}
+
+fn instance_row_json(i: &InstanceRecord) -> String {
+    let row = InstanceRow {
+        instance_id: i.id.to_string(),
+        component_id: i.component_id.to_string(),
+        started_at: i.started_at_ns,
+        principal: &i.principal,
+    };
+    serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
+}
+
+// ---------------------------------------------------------------------
+// Error mapping.
+// ---------------------------------------------------------------------
+
+fn registry_err(e: RegistryError) -> ProcedureError {
+    match e {
+        RegistryError::NotFound { .. } => ProcedureError::NotFound,
+        RegistryError::ComponentNotLoaded(_) => {
+            ProcedureError::InvalidArgument(format!("{e}"))
+        }
+    }
+}
+
+/// Mutex poison → Internal. A poisoned mutex means an earlier
+/// `invoke` panicked mid-mutation; safest is to refuse further
+/// operations rather than potentially observe partial state.
+fn poisoned<T>(_e: std::sync::PoisonError<T>) -> ProcedureError {
+    ProcedureError::Internal(
+        "component-manager: registry mutex poisoned (a prior invoke panicked)".into(),
+    )
+}
+
+fn wall_clock_ns() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmos_sql_types::procedures::ProcedureProvider;
+
+    fn ctx(op: Option<&str>) -> InvocationContext {
+        InvocationContext {
+            principal: "test-principal".into(),
+            capabilities: vec!["wasmos:component-manager/load".into()],
+            correlation_id: "corr-unit".into(),
+            operation_id: op.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn load_returns_fabricated_uuid_and_list_sees_it() {
+        let cm = ComponentManager::default();
+        let out = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("demo".into()),
+                    Value::String(r#"{"path":"/opt/demo.wasm"}"#.into()),
+                    Value::String(r#"{}"#.into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load");
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("expected Rows");
+        };
+        assert_eq!(rows.len(), 1);
+        let Value::String(id_str) = &rows[0] else {
+            panic!("expected string handle");
+        };
+        let id = Uuid::parse_str(id_str).expect("parseable uuid");
+        assert_eq!(id.get_version_num(), 7);
+
+        let listed = cm.invoke("list", &[], &ctx(None)).expect("list");
+        let ProcedureResult::Rows(list_rows) = listed else {
+            panic!("expected Rows");
+        };
+        assert_eq!(list_rows.len(), 1);
+        let Value::Json(row) = &list_rows[0] else {
+            panic!("expected Json cell");
+        };
+        assert!(row.contains(id_str), "list row must include fabricated id");
+    }
+
+    #[test]
+    fn idempotent_load_returns_same_handle() {
+        let cm = ComponentManager::default();
+        let call = |op: &str| {
+            cm.invoke(
+                "load",
+                &[
+                    Value::String("demo".into()),
+                    Value::String("{}".into()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(Some(op)),
+            )
+            .expect("load")
+        };
+        let first = call("op-1");
+        let second = call("op-1");
+        assert_eq!(format!("{first:?}"), format!("{second:?}"));
+        // A fresh operation_id creates a new handle.
+        let third = call("op-2");
+        assert_ne!(format!("{first:?}"), format!("{third:?}"));
+    }
+
+    #[test]
+    fn instantiate_requires_loaded_component() {
+        let cm = ComponentManager::default();
+        let bogus = Uuid::now_v7().to_string();
+        let err = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(bogus), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .expect_err("must reject dangling instantiate");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
+    }
+
+    #[test]
+    fn unload_cascades_and_stop_removes_instance() {
+        let cm = ComponentManager::default();
+        let ProcedureResult::Rows(rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("c".into()),
+                    Value::String("{}".into()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .unwrap()
+        else {
+            panic!("expected Rows");
+        };
+        let Value::String(cid) = &rows[0] else {
+            panic!("string");
+        };
+        let inst = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(cid.clone()), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .unwrap();
+        let ProcedureResult::Rows(inst_rows) = inst else {
+            panic!("Rows");
+        };
+        let Value::String(iid) = &inst_rows[0] else {
+            panic!("string");
+        };
+
+        // stop the instance
+        cm.invoke("stop", &[Value::String(iid.clone())], &ctx(None))
+            .expect("stop");
+        let ProcedureResult::Rows(list) =
+            cm.invoke("instances", &[], &ctx(None)).unwrap()
+        else {
+            panic!("Rows");
+        };
+        assert!(list.is_empty(), "stop must remove the instance");
+
+        // unload the component; cascades if we had left an instance.
+        cm.invoke("unload", &[Value::String(cid.clone())], &ctx(None))
+            .expect("unload");
+        let ProcedureResult::Rows(list) =
+            cm.invoke("list", &[], &ctx(None)).unwrap()
+        else {
+            panic!("Rows");
+        };
+        assert!(list.is_empty(), "unload must remove the component");
+    }
+
+    #[test]
+    fn instances_filter_by_component_id() {
+        let cm = ComponentManager::default();
+        let load = |name: &str| {
+            let ProcedureResult::Rows(rows) = cm
+                .invoke(
+                    "load",
+                    &[
+                        Value::String(name.into()),
+                        Value::String("{}".into()),
+                        Value::String("{}".into()),
+                    ],
+                    &ctx(None),
+                )
+                .unwrap()
+            else {
+                panic!()
+            };
+            let Value::String(id) = &rows[0] else {
+                panic!()
+            };
+            id.clone()
+        };
+        let c1 = load("c1");
+        let c2 = load("c2");
+
+        let instantiate = |cid: &str| {
+            cm.invoke(
+                "instantiate",
+                &[Value::String(cid.into()), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .unwrap();
+        };
+        instantiate(&c1);
+        instantiate(&c1);
+        instantiate(&c2);
+
+        let count = |arg: Vec<Value>| {
+            let ProcedureResult::Rows(rows) =
+                cm.invoke("instances", &arg, &ctx(None)).unwrap()
+            else {
+                panic!()
+            };
+            rows.len()
+        };
+        assert_eq!(count(vec![]), 3);
+        assert_eq!(count(vec![Value::String(c1)]), 2);
+        assert_eq!(count(vec![Value::String(c2)]), 1);
+    }
+
+    #[test]
+    fn start_returns_synthetic_workflow_id_and_records_component() {
+        let cm = ComponentManager::default();
+        let out = cm
+            .invoke(
+                "start",
+                &[
+                    Value::String("boot-me".into()),
+                    Value::String("{}".into()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("start");
+        let ProcedureResult::WorkflowId(id) = out else {
+            panic!("expected WorkflowId, got {out:?}");
+        };
+        let wf = Uuid::parse_str(&id).expect("workflow id parseable");
+        assert_eq!(wf.get_version_num(), 7);
+
+        // The synchronous `start` should have side-effected a
+        // component row so operators can inspect what was launched.
+        let ProcedureResult::Rows(rows) =
+            cm.invoke("list", &[], &ctx(None)).unwrap()
+        else {
+            panic!("Rows")
+        };
+        assert_eq!(rows.len(), 1);
+    }
+
+    #[test]
+    fn idempotency_ring_evicts_after_capacity() {
+        let mut cache = IdempotencyCache::default();
+        for i in 0..(IDEMPOTENCY_SLOTS + 5) {
+            cache.put(format!("op-{i}"), ProcedureResult::Void);
+        }
+        assert_eq!(cache.len(), IDEMPOTENCY_SLOTS);
+        // Earliest 5 entries evicted.
+        assert!(cache.get("op-0").is_none());
+        assert!(cache.get("op-4").is_none());
+        assert!(cache.get("op-5").is_some());
+        assert!(cache
+            .get(&format!("op-{}", IDEMPOTENCY_SLOTS + 4))
+            .is_some());
+    }
+
+    #[test]
+    fn unknown_procedure_returns_not_found() {
+        let cm = ComponentManager::default();
+        let err = cm
+            .invoke("nope", &[], &ctx(None))
+            .expect_err("unknown must NotFound");
+        assert_eq!(err, ProcedureError::NotFound);
+    }
+}
