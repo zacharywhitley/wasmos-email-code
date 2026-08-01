@@ -1,0 +1,58 @@
+[package]
+name = "wasmos-capability-authority"
+version = "0.1.0"
+edition = "2021"
+description = "Capability authority for WasmOS — ADR-0011 Slice S1 (types + SQLite grant store + stub ProcedureProvider under the `wasmos.capabilities` schema). Ships the four §17 CALLs (`grant`, `revoke`, `list`, `check`) with permissive `check` semantics so downstream providers can declare `required_capability` strings against a real authority-shaped surface without waiting on the S7 enforcement flip. Sits *above* the Phase-4 `wasmos-capability` no_std bootstrap types (owns persistence + policy in `std`). Deliberately does not depend on `wasmos-runtime` so a future runtime → authority boot arrow closes without a workspace cycle."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Shared `ProcedureProvider` + `Value` surface (Phase 0 of the unified
+# ProcedureProvider roadmap). Same dep the component-manager crate
+# takes for exactly the same reason — keeps the authority cycle-free
+# with `wasmos-runtime`, which will later import this crate for boot
+# wiring.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+# Phase-4 CapabilityId — ADR-0011 §Rationale calls out that the
+# authority reuses this grammar verbatim. Depended on here so the
+# public authority `check(...)` API can accept the same type the
+# Phase-5 resolver already produces. Serde support isn't derived on
+# `wasmos_capability::CapabilityId` yet, so grants are persisted with
+# the capability column as a plain TEXT column carrying the string
+# form (no per-column serde-with adapter needed for S1); when
+# `wasmos-capability` grows serde derives or is extracted for shared
+# std use, the storage path collapses onto its serde impl unchanged.
+wasmos-capability = { path = "../wasmos-capability" }
+# Grant persistence. Kept behind the authority's own `Connection`
+# (see `src/store.rs`) — deliberately NOT the SqlService's
+# `:memory:` engine, per ADR-0011 §Persistence. `bundled` links a
+# private libsqlite3-sys so authoring doesn't drift with whatever
+# the SqlService substrate picks.
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+# `constraints` decoded to `Vec<Constraint>` from a `policy-json`
+# argument; the grant row's principal + granted_by columns store
+# JSON blobs too.
+serde_json = "1"
+# UUIDv7 handles for `grant-id`; v4 kept enabled for future
+# use-cases (e.g. correlation-id fabrication in tests) without a
+# feature bump. Matches the workspace-root pin.
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+thiserror = "2"
+
+[dev-dependencies]
+# Integration test drives `CALL wasmos.capabilities.*` through a
+# real SqlService::execute pipeline — same pattern as
+# `wasmos-component-manager`'s tests. Kept as a dev-dep only so
+# production consumers wire the other way (runtime → authority) once
+# boot wiring lands.
+wasmos-runtime = { path = "../.." }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose uses WasmOS / ADR-0011 / ADR-0012 as brand nouns
+# rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

@@ -1,0 +1,584 @@
+//! Per-procedure argument decode + dispatch for the four §17 CALLs.
+//!
+//! One entry point ([`dispatch`]) fans out to four per-CALL handlers.
+//! The shape mirrors `wasmos-component-manager::procedures::dispatch`
+//! so the two providers read identically to future readers:
+//!
+//! 1. Decode positional [`Value`] arguments into typed fields.
+//! 2. Perform the store mutation / read.
+//! 3. Update the in-memory index (grant / revoke) or serialize rows
+//!    (list) or return the S1 permissive `true` (check).
+//!
+//! # S1 caveats
+//!
+//! - `check` returns `Bool(true)` unconditionally. Real matching
+//!   lands with S3; the signature the S7 central check will lean on
+//!   already flows through [`crate::authority::CapabilityAuthority::check`].
+//! - `list` filters are best-effort — the caller passes stringly-
+//!   typed principal / capability filters and this module hands them
+//!   to the store; malformed filters surface as
+//!   `ProcedureError::InvalidArgument`.
+//! - No idempotency-cache. The four CALLs are either Atomic
+//!   (grant/revoke) or Idempotent (list/check); grant fabricates a
+//!   fresh UUIDv7 on every call by design, and revoke's soft-delete
+//!   is naturally idempotent at the store level. If a persistent
+//!   `operation-id → grant-id` memoisation is wanted later it can
+//!   land the same way the CM crate does it.
+
+use uuid::Uuid;
+use wasmos_capability::CapabilityId;
+use wasmos_sql_types::procedures::{
+    InvocationContext, ProcedureError, ProcedureResult,
+};
+use wasmos_sql_types::Value;
+
+use crate::authority::CapabilityAuthority;
+use crate::grant::{Constraint, Grant};
+use crate::principal::{Principal, PrincipalKind};
+use crate::store::{GrantFilter, StoreError};
+
+/// Route a CALL to its per-procedure handler.
+///
+/// # Errors
+///
+/// Per-handler; see individual `handle_*` functions.
+pub fn dispatch(
+    auth: &CapabilityAuthority,
+    procedure: &str,
+    arguments: &[Value],
+    context: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    match procedure {
+        "grant" => handle_grant(auth, arguments, context),
+        "revoke" => handle_revoke(auth, arguments),
+        "list" => handle_list(auth, arguments),
+        "check" => handle_check(auth, arguments),
+        _ => Err(ProcedureError::NotFound),
+    }
+}
+
+// ---------------------------------------------------------------------
+// grant
+// ---------------------------------------------------------------------
+
+fn handle_grant(
+    auth: &CapabilityAuthority,
+    args: &[Value],
+    ctx: &InvocationContext,
+) -> Result<ProcedureResult, ProcedureError> {
+    if !(3..=4).contains(&args.len()) {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "grant(principal, capability, constraints_json, ttl_secs?): expected 3-4 args, got {}",
+            args.len()
+        )));
+    }
+    let principal = decode_principal(&args[0], "principal")?;
+    let capability = decode_capability(&args[1], "capability")?;
+    let constraints = decode_constraints(&args[2], "constraints")?;
+    let ttl_secs = if args.len() == 4 {
+        decode_optional_u32(&args[3], "ttl_secs")?
+    } else {
+        None
+    };
+
+    let granted_at = wall_clock_ns();
+    let expires_at =
+        ttl_secs.map(|s| granted_at.saturating_add(u64::from(s).saturating_mul(1_000_000_000)));
+    let granted_by = ctx_principal(&ctx.principal);
+
+    let grant = Grant {
+        grant_id: Uuid::now_v7(),
+        principal,
+        capability,
+        constraints,
+        expires_at,
+        granted_by,
+        granted_at,
+        revoked_at: None,
+        provenance: None,
+    };
+
+    auth.store()
+        .put(&grant)
+        .map_err(store_err_to_procedure_err)?;
+    // Mirror into the in-memory index.
+    {
+        let mut idx = auth.index.lock().map_err(poisoned)?;
+        idx.insert(grant.clone());
+    }
+    Ok(ProcedureResult::Rows(vec![Value::String(
+        grant.grant_id.to_string(),
+    )]))
+}
+
+// ---------------------------------------------------------------------
+// revoke
+// ---------------------------------------------------------------------
+
+fn handle_revoke(
+    auth: &CapabilityAuthority,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    let id = decode_single_uuid(args, "grant_id")?;
+    let now = wall_clock_ns();
+    auth.store()
+        .delete(id, now)
+        .map_err(store_err_to_procedure_err)?;
+    {
+        let mut idx = auth.index.lock().map_err(poisoned)?;
+        idx.revoke(id, now);
+    }
+    Ok(ProcedureResult::Void)
+}
+
+// ---------------------------------------------------------------------
+// list
+// ---------------------------------------------------------------------
+
+fn handle_list(
+    auth: &CapabilityAuthority,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    // list(principal?, capability?) — both optional; positional
+    // arity 0..=2. `Null` is treated as "no filter" so callers can
+    // pass `(NULL, 'wasmos:...')` when the SQL parser insists on
+    // filling every slot.
+    let (principal_filter, cap_filter) = match args {
+        [] => (None, None),
+        [only] => (optional_string_filter(only, "principal")?, None),
+        [p, c] => (
+            optional_string_filter(p, "principal")?,
+            optional_string_filter(c, "capability")?,
+        ),
+        _ => {
+            return Err(ProcedureError::InvalidArgument(format!(
+                "list(principal?, capability?): expected 0-2 args, got {}",
+                args.len()
+            )));
+        }
+    };
+    let filter = GrantFilter {
+        principal: principal_filter.as_deref(),
+        capability: cap_filter.as_deref(),
+    };
+    let rows = auth
+        .store()
+        .list(filter)
+        .map_err(store_err_to_procedure_err)?;
+    let rendered: Vec<Value> = rows
+        .into_iter()
+        .map(|g| {
+            // The row is JSON so the SqlService can flow it through
+            // the `procedure-result::rows(list<value>)` shape today
+            // without a per-column schema. Same convention CM uses.
+            let json = serde_json::to_string(&g).unwrap_or_else(|_| "{}".into());
+            Value::Json(json)
+        })
+        .collect();
+    Ok(ProcedureResult::Rows(rendered))
+}
+
+// ---------------------------------------------------------------------
+// check — permissive in S1 (always true)
+// ---------------------------------------------------------------------
+
+fn handle_check(
+    auth: &CapabilityAuthority,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    // Validate arguments so a caller passing the wrong shape still
+    // gets a real error, even though the answer is always Bool(true).
+    if args.len() != 3 {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "check(principal, capability, constraints_json): expected 3 args, got {}",
+            args.len()
+        )));
+    }
+    let principal = decode_principal(&args[0], "principal")?;
+    let capability = decode_capability(&args[1], "capability")?;
+    let constraints = decode_constraints(&args[2], "constraints")?;
+    // Route through the authority helper so the S7 central check
+    // reads the exact function that turns real in S3.
+    let _ = auth.check(&principal, &capability, &constraints);
+    Ok(ProcedureResult::Rows(vec![Value::Bool(true)]))
+}
+
+// ---------------------------------------------------------------------
+// Argument decoders.
+// ---------------------------------------------------------------------
+
+fn decode_principal(v: &Value, name: &str) -> Result<Principal, ProcedureError> {
+    let s = string_arg(v, name)?;
+    // "kind:id" is the wire form. Kind is kebab-case (matches the
+    // serde tag on PrincipalKind).
+    let (kind, id) = s.split_once(':').ok_or_else(|| {
+        ProcedureError::InvalidArgument(format!(
+            "{name}: expected 'kind:id', got {s:?}"
+        ))
+    })?;
+    let kind = parse_kind(kind).ok_or_else(|| {
+        ProcedureError::InvalidArgument(format!("{name}: unknown kind {kind:?}"))
+    })?;
+    if id.is_empty() {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "{name}: id must not be empty"
+        )));
+    }
+    Ok(Principal::new(kind, id))
+}
+
+fn parse_kind(s: &str) -> Option<PrincipalKind> {
+    Some(match s {
+        "boot" => PrincipalKind::Boot,
+        "component" => PrincipalKind::Component,
+        "session" => PrincipalKind::Session,
+        "service" => PrincipalKind::Service,
+        "user" => PrincipalKind::User,
+        _ => return None,
+    })
+}
+
+fn decode_capability(v: &Value, name: &str) -> Result<CapabilityId, ProcedureError> {
+    let s = string_arg(v, name)?;
+    CapabilityId::new(s).map_err(|e| {
+        ProcedureError::InvalidArgument(format!("{name}: {e}"))
+    })
+}
+
+fn decode_constraints(v: &Value, name: &str) -> Result<Vec<Constraint>, ProcedureError> {
+    // Accept either the empty string or "null" as "no constraints"
+    // so operator-driven CALLs don't have to shell-escape a JSON
+    // literal for the common case.
+    let s = string_arg(v, name)?;
+    if s.is_empty() || s == "null" {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<Constraint>>(&s).map_err(|e| {
+        ProcedureError::InvalidArgument(format!("{name}: {e}"))
+    })
+}
+
+fn decode_optional_u32(v: &Value, name: &str) -> Result<Option<u32>, ProcedureError> {
+    match v {
+        Value::Null => Ok(None),
+        Value::S32(i) if *i >= 0 => Ok(Some(u32::try_from(*i).unwrap_or(0))),
+        Value::S64(i) if *i >= 0 && *i <= i64::from(u32::MAX) => {
+            Ok(Some(u32::try_from(*i).unwrap_or(0)))
+        }
+        Value::String(s) => {
+            let parsed: u32 = s.parse().map_err(|e| {
+                ProcedureError::InvalidArgument(format!("{name}: {e}"))
+            })?;
+            Ok(Some(parsed))
+        }
+        other => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected u32 or NULL, got {other:?}"
+        ))),
+    }
+}
+
+fn optional_string_filter(v: &Value, name: &str) -> Result<Option<String>, ProcedureError> {
+    match v {
+        Value::Null => Ok(None),
+        Value::String(s) if s.is_empty() => Ok(None),
+        Value::String(s) => Ok(Some(s.clone())),
+        Value::Json(s) if s.is_empty() => Ok(None),
+        Value::Json(s) => Ok(Some(s.clone())),
+        other => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected string or NULL, got {other:?}"
+        ))),
+    }
+}
+
+fn decode_single_uuid(args: &[Value], name: &'static str) -> Result<Uuid, ProcedureError> {
+    if args.len() != 1 {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "expected 1 argument ({name}), got {}",
+            args.len()
+        )));
+    }
+    let s = string_arg(&args[0], name)?;
+    Uuid::parse_str(&s)
+        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: bad uuid: {e}")))
+}
+
+fn string_arg(v: &Value, name: &str) -> Result<String, ProcedureError> {
+    match v {
+        Value::String(s) => Ok(s.clone()),
+        Value::Json(s) => Ok(s.clone()),
+        other => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected string, got {other:?}"
+        ))),
+    }
+}
+
+fn ctx_principal(raw: &str) -> Principal {
+    // The InvocationContext.principal is a stringly-typed slot;
+    // parse it as our wire form when possible, otherwise fall back
+    // to Service(raw) so a legacy caller (Slice-11 SqlService today
+    // hands a bare "session" string) still produces a well-typed
+    // granted_by column rather than crashing.
+    if let Some((kind, id)) = raw.split_once(':') {
+        if let Some(kind) = parse_kind(kind) {
+            if !id.is_empty() {
+                return Principal::new(kind, id);
+            }
+        }
+    }
+    Principal::service(raw)
+}
+
+fn store_err_to_procedure_err(e: StoreError) -> ProcedureError {
+    match e {
+        StoreError::NotFound(_) => ProcedureError::NotFound,
+        StoreError::IdConflict(id) => {
+            ProcedureError::Conflict(format!("grant id conflict: {id}"))
+        }
+        StoreError::InvalidFilter(msg) => {
+            ProcedureError::InvalidArgument(format!("filter: {msg}"))
+        }
+        StoreError::Codec(msg) => ProcedureError::Internal(format!("codec: {msg}")),
+        StoreError::Sqlite(err) => ProcedureError::Internal(format!("sqlite: {err}")),
+        StoreError::Poisoned => {
+            ProcedureError::Internal("store mutex poisoned".into())
+        }
+    }
+}
+
+/// Same recovery posture as the CM `poisoned` helper — refuse
+/// further mutations rather than observe partial state after a
+/// prior panic.
+fn poisoned<T>(_e: std::sync::PoisonError<T>) -> ProcedureError {
+    ProcedureError::Internal(
+        "capability-authority: index mutex poisoned (a prior invoke panicked)".into(),
+    )
+}
+
+fn wall_clock_ns() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::authority::{CapabilityAuthority, GenesisPolicy};
+    use crate::store::{GrantStore, SqliteGrantStore};
+    use std::sync::Arc;
+    use wasmos_sql_types::procedures::ProcedureProvider;
+
+    fn open() -> Arc<CapabilityAuthority> {
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).unwrap())
+    }
+
+    fn ctx() -> InvocationContext {
+        InvocationContext {
+            principal: "service:wasmos-runtime".into(),
+            capabilities: vec!["wasmos:capability-authority/admin".into()],
+            correlation_id: "corr-unit".into(),
+            operation_id: None,
+        }
+    }
+
+    #[test]
+    fn grant_returns_uuidv7_and_list_sees_it() {
+        let auth = open();
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:alice".into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .expect("grant");
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        assert_eq!(rows.len(), 1);
+        let Value::String(id_str) = &rows[0] else {
+            panic!("string");
+        };
+        let id = Uuid::parse_str(id_str).unwrap();
+        assert_eq!(id.get_version_num(), 7);
+
+        // list sees the grant.
+        let ProcedureResult::Rows(list_rows) =
+            auth.invoke("list", &[], &ctx()).unwrap()
+        else {
+            panic!("Rows");
+        };
+        assert_eq!(list_rows.len(), 1);
+        let Value::Json(row) = &list_rows[0] else {
+            panic!("Json");
+        };
+        assert!(row.contains(id_str));
+        assert!(row.contains("\"kind\":\"user\""));
+    }
+
+    #[test]
+    fn revoke_soft_deletes_and_list_still_sees_row() {
+        let auth = open();
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:bob".into()),
+                    Value::String("wasmos:capability-authority/read".into()),
+                    Value::String("null".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        let Value::String(id) = &rows[0] else {
+            panic!("string");
+        };
+        auth.invoke("revoke", &[Value::String(id.clone())], &ctx())
+            .expect("revoke");
+        let ProcedureResult::Rows(list_rows) =
+            auth.invoke("list", &[], &ctx()).unwrap()
+        else {
+            panic!("Rows");
+        };
+        assert_eq!(list_rows.len(), 1, "soft-revoke keeps the row visible");
+        let Value::Json(row) = &list_rows[0] else {
+            panic!("Json");
+        };
+        // revoked_at must be populated post-revoke.
+        assert!(
+            !row.contains("\"revoked_at\":null"),
+            "revoked_at must be stamped: {row}"
+        );
+    }
+
+    #[test]
+    fn check_is_bool_true_regardless_of_grants() {
+        let auth = open();
+        let out = auth
+            .invoke(
+                "check",
+                &[
+                    Value::String("user:nobody".into()),
+                    Value::String("wasmos:whatever/x".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .expect("check");
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0], Value::Bool(true));
+    }
+
+    #[test]
+    fn ttl_secs_populates_expires_at() {
+        let auth = open();
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:carol".into()),
+                    Value::String("wasmos:component-manager/read".into()),
+                    Value::String("[]".into()),
+                    Value::S32(60),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        let Value::String(id_str) = &rows[0] else {
+            panic!("string");
+        };
+        let id = Uuid::parse_str(id_str).unwrap();
+        let loaded = auth.store().load(id).unwrap();
+        assert!(
+            loaded.expires_at.is_some(),
+            "ttl_secs must populate expires_at"
+        );
+    }
+
+    #[test]
+    fn grant_rejects_bad_capability_grammar() {
+        let auth = open();
+        let err = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:alice".into()),
+                    Value::String("has whitespace".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .expect_err("must reject whitespace in capability");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
+    }
+
+    #[test]
+    fn list_filter_by_capability() {
+        let auth = open();
+        for (who, cap) in [
+            ("user:alice", "wasmos:component-manager/load"),
+            ("user:bob", "wasmos:component-manager/load"),
+            ("user:alice", "wasmos:capability-authority/admin"),
+        ] {
+            auth.invoke(
+                "grant",
+                &[
+                    Value::String(who.into()),
+                    Value::String(cap.into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        }
+        let ProcedureResult::Rows(rows) = auth
+            .invoke(
+                "list",
+                &[
+                    Value::Null,
+                    Value::String("wasmos:component-manager/load".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap()
+        else {
+            panic!("Rows");
+        };
+        assert_eq!(rows.len(), 2);
+    }
+
+    #[test]
+    fn revoke_missing_reports_not_found() {
+        let auth = open();
+        let missing = Uuid::now_v7().to_string();
+        let err = auth
+            .invoke("revoke", &[Value::String(missing)], &ctx())
+            .expect_err("must be not-found");
+        assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    #[test]
+    fn unknown_procedure_is_not_found() {
+        let auth = open();
+        let err = auth
+            .invoke("nope", &[], &ctx())
+            .expect_err("unknown must NotFound");
+        assert_eq!(err, ProcedureError::NotFound);
+    }
+}
