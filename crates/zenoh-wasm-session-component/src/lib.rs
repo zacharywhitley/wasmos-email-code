@@ -370,17 +370,26 @@ impl GuestSession for SessionResource {
         let total = self.put_total.load(Ordering::Relaxed);
         let errors = self.put_errors.load(Ordering::Relaxed);
         let ts = self.last_put_ts_ns.load(Ordering::Relaxed);
-        // Milestone 18-upstream — pull the real push-drop counter
-        // through patch 0026's `Session::push_drop_count`. Held
-        // behind the same `inner` mutex we use for `put()` because
-        // the accessor lives on `ZenohSession` and dropping the
-        // session mid-call would panic on an unwrap; the mutex is
-        // uncontended in the observability polling shape (see the
-        // WIT record's design note on why `putStats()` sits outside
-        // the wrapper-level mutex).
-        let dropped = match self.inner.lock().unwrap().as_ref() {
-            Some(session) => session.push_drop_count().unwrap_or(0),
-            None => 0,
+        // Milestone 18-upstream / 19-upstream — pull the real
+        // push-drop AND re-broadcast-drop counters through patches
+        // 0026 / 0027 (`Session::push_drop_count` /
+        // `Session::rebroadcast_drop_count`). Both accessors read
+        // the same `Arc<AtomicU64>` counters on the source-side
+        // `FaceState`; both are lock-free once inside the upstream
+        // Session::* call. We hold the `inner` mutex once and issue
+        // both reads back-to-back to keep the snapshot atomic
+        // relative to session close (if `inner` transitioned to
+        // `None` between reads we would return an inconsistent
+        // partial snapshot). The mutex is uncontended in the
+        // observability polling shape (see the WIT record's design
+        // note on why `putStats()` sits outside the wrapper-level
+        // mutex).
+        let (dropped, subscriber_drops) = match self.inner.lock().unwrap().as_ref() {
+            Some(session) => (
+                session.push_drop_count().unwrap_or(0),
+                session.rebroadcast_drop_count().unwrap_or(0),
+            ),
+            None => (0, 0),
         };
         WitPutStats {
             total_puts: total,
@@ -390,6 +399,7 @@ impl GuestSession for SessionResource {
             // types don't compose with Option without a Mutex).
             last_put_timestamp_ns: if ts == 0 { None } else { Some(ts) },
             dropped,
+            subscriber_drops,
         }
     }
 

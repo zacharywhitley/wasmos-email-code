@@ -359,15 +359,55 @@ export interface PutStats {
      * a pre-M18 runtime whose `put-stats` WIT record has no
      * `dropped` field.
      *
-     * This does NOT track ROUTER-SIDE re-broadcast drops (which
-     * happen after the router has accepted our Push, when it
-     * re-fans out to subscribers whose faces are congested).
-     * Those are still silent to the publisher without an
-     * application-level ack channel; see
-     * docs/milestone-18-upstream-router-drop.md for the
-     * distinction and what per-key breakdowns would need.
+     * Under M19-upstream (patch 0027), `dropped` is the AGGREGATE
+     * total — every downstream drop event bumps it, regardless of
+     * whether the msg was going to a single dst (pure client-outbound
+     * wire congestion) or being fanned out to multiple subscribers
+     * (router-side re-broadcast). Use `subscriberDrops` below to
+     * isolate the fan-out subset; compute
+     * `dropped - subscriberDrops` for the pure single-destination
+     * client-outbound subset.
+     *
+     * Prior to M19, this field also carried the caveat that it did
+     * NOT track ROUTER-SIDE re-broadcast drops. That gap is now
+     * closed for the LOCAL mini-router (peer mode): a wasm session
+     * fanning out to more than one in-runtime destination will see
+     * its fan-out drops reflected in `subscriberDrops`. Remote-router
+     * fan-out drops (msgs already handed off to the wire) remain
+     * silent — see docs/milestone-19-upstream-rebroadcast-drop.md
+     * for the exact scope and what still requires an
+     * application-level ack channel.
      */
     dropped: bigint;
+    /**
+     * Milestone 19-upstream — count of Push messages this session
+     * originated that were dropped downstream WHILE being fanned-out
+     * to more than one destination. Isolates the router-side
+     * re-broadcast case (some subscriber's face-out TX pipeline
+     * refused a fanned-out copy) from the single-destination
+     * client-outbound wire drop that `dropped` alone captures.
+     *
+     * Sourced from upstream Zenoh patch 0027 (adds
+     * `Face::rebroadcast_drops: AtomicU64` and exposes it through
+     * `Primitives::rebroadcast_drop_count()`). `0n` when running
+     * against a pre-M19 runtime whose `put-stats` WIT record has
+     * no `subscriber-drops` field.
+     *
+     * Invariant: `subscriberDrops <= dropped`. Callers can derive
+     * `dropped - subscriberDrops` for the pure single-destination
+     * client-outbound subset.
+     *
+     * Scope caveats: only counts fan-out drops that happen INSIDE
+     * this session's LOCAL mini-router (peer-mode in-process
+     * destinations). Fan-out drops that happen on a REMOTE router
+     * after the wire hand-off remain silent — the publisher's
+     * counter has no way to observe them without an
+     * application-level ack channel. See
+     * docs/milestone-19-upstream-rebroadcast-drop.md for the full
+     * analysis, including what a per-subscriber breakdown or a
+     * drop-reason enum would still require.
+     */
+    subscriberDrops: bigint;
 }
 
 /**
@@ -1115,6 +1155,7 @@ export class Session implements SessionGate {
                 putErrors: 0n,
                 lastPutTimestampNs: undefined,
                 dropped: 0n,
+                subscriberDrops: 0n,
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -1125,12 +1166,16 @@ export class Session implements SessionGate {
         // between raw and wrapper shapes doesn't leak. Milestone
         // 18-upstream — `dropped` is defaulted to `0n` when the raw
         // shape is pre-M18 (older transpiled artifact whose
-        // `RawPutStats` has no `dropped` property).
+        // `RawPutStats` has no `dropped` property). Milestone
+        // 19-upstream — same defaulting story for `subscriberDrops`
+        // (pre-M19 transpiled artifacts have no `subscriberDrops` /
+        // `subscriber-drops` field).
         return {
             totalPuts: raw.totalPuts,
             putErrors: raw.putErrors,
             lastPutTimestampNs: raw.lastPutTimestampNs,
             dropped: raw.dropped ?? 0n,
+            subscriberDrops: raw.subscriberDrops ?? 0n,
         };
     }
 

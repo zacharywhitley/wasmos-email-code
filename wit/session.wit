@@ -366,6 +366,26 @@ interface session {
         /// for the distinction and what a per-key breakdown would
         /// need.
         dropped: u64,
+        /// Milestone 19-upstream — count of Push messages that were
+        /// dropped downstream WHILE being fanned-out to MORE THAN ONE
+        /// destination — i.e., the router-side re-broadcast case:
+        /// this session's Push reached the local mini-router, the
+        /// route contained multiple subscribers, and at least one of
+        /// those subscribers' faces refused the fanned-out copy.
+        /// Sourced from the upstream patch 0027 counter
+        /// (`Face::rebroadcast_drop_count`); zero when running
+        /// against a pre-0027 upstream or when no fan-out ever
+        /// happened (single-destination routes drop into `dropped`
+        /// above only).
+        ///
+        /// Invariant: `subscriber-drops <= dropped` — every fan-out
+        /// drop also increments `dropped`. Callers can derive the
+        /// pure single-destination client-outbound drop count as
+        /// `dropped - subscriber-drops`. See
+        /// docs/milestone-19-upstream-rebroadcast-drop.md for the
+        /// full analysis, including what a per-subscriber breakdown
+        /// or a drop-reason enum would still require.
+        subscriber-drops: u64,
     }
 
     /// A live Zenoh session. State — including the tokio runtime, the

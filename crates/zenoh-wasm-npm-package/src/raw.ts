@@ -52,6 +52,13 @@ export interface RawPutStats {
      * pre-M18 runtime whose WIT `put-stats` record has no
      * `dropped` field. */
     dropped?: bigint;
+    /** Milestone 19-upstream — count of Push messages dropped
+     * downstream while being fanned-out to more than one destination
+     * (router-side re-broadcast case). `undefined` when running
+     * against a pre-M19 runtime whose WIT `put-stats` record has no
+     * `subscriber-drops` field. Invariant: `subscriberDrops <=
+     * dropped`. See docs/milestone-19-upstream-rebroadcast-drop.md. */
+    subscriberDrops?: bigint;
 }
 
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */
