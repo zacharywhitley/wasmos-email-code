@@ -1,0 +1,77 @@
+// Downstream world for a scheduler procedure provider.
+//
+// This is the S6 world of the scheduler rollout described in
+// `docs/adr/0013-scheduler-procedures.md` (Rollout §S6). It composes
+// the SQL-side ABI a scheduler exposes (`wasmos:sql-procedure/provider`)
+// with the host-side imports a real dynamic scheduler needs at runtime.
+//
+// # What this world composes
+//
+// - EXPORTS `wasmos:sql-procedure/provider@1.0.0` — the ABI the wasmos
+//   SQL service dispatches `CALL wasmos.scheduler.*(...)` through.
+//   Central capability the SQL service enforces on entry is
+//   `wasmos:scheduler/admin`; per-procedure domain checks
+//   (own-job vs foreign-job) run inside `provider.invoke`.
+// - IMPORTS `wasmcm:host/core-engine@0.1.0` — Layer-1 core-Wasm engine
+//   primitive. A scheduler that later grows the ability to instantiate
+//   a job's target itself (currently deferred: the v1 model dispatches
+//   through a re-entrant `Arc<SqlServiceClient>` handed in at Rust
+//   construction time — see ADR-0013 §Sync-`invoke` → async-tokio
+//   bridging) resolves that reach-back through this import rather than
+//   through a language-level back-channel. Imported now so the world
+//   sets the pattern the other two `ProcedureProvider` consumers
+//   (component-manager, capability-authority) will reuse in their own
+//   downstream worlds.
+// - IMPORTS `wasmos:host/kv@0.1.0` — the KV persistence path ADR-0013
+//   §Persistence pins for `KvStore<K: KvProvider>`. Reuses the exact
+//   primitive `wasmos-continuity-provider` already registers, so a
+//   scheduler-as-wasm-component adds zero new Layer-1 host capabilities
+//   over the current native provider.
+// - IMPORTS `wasmos:host/timers@0.1.0` — the monotonic-clock + sleep
+//   primitive the async firing engine's `tokio::time::sleep_until`
+//   loop projects onto in a wasm-guest world. Native Rust
+//   scheduler-engine holds the timers directly; the wasm variant
+//   holds them through this import.
+//
+// # What a consumer looks like
+//
+// The native `crates/wasmos-scheduler` implementation of Slice-S1..S5
+// wires the same three concerns (SQL provider export + KV + timers +
+// eventual core-engine reach-back) through Rust traits. A future
+// wasm-component build of the scheduler targets this world verbatim
+// — the SQL surface (`wasmos.scheduler.*`) stays stable across the
+// native → wasm swap because `wasmos:sql-procedure/provider` is the
+// contract. That is the "provider swap deferred (S6 of the plan)"
+// consequence ADR-0013 §Consequences calls out.
+//
+// # Relation to Slice-S6 rollout
+//
+// This landing is WIT authoring only — no Rust binding generation, no
+// guest that targets it, no changes to the native scheduler crate.
+// A downstream landing (call it Slice-9c-2 per the ADR-0013 rollout
+// ordering, or the guest-targeting fan-out that follows) picks this
+// world up as a `bindgen!` root and produces the first wasm-component
+// scheduler. The other two named `ProcedureProvider` consumers
+// (component-manager, capability-authority) reuse the same shape —
+// their own downstream worlds swap `wasmos:scheduler/admin` for the
+// analogous admin capability and keep the core-engine + kv + timers
+// import triple identical.
+
+package wasmos:scheduler@0.1.0;
+
+/// Downstream world a scheduler procedure provider component targets.
+///
+/// Exports the SQL procedure ABI (`wasmos:sql-procedure/provider`)
+/// and imports the host primitives the async firing engine needs to
+/// persist jobs, fire on time, and — in a future revision — reach
+/// back into the component engine for direct instantiation rather
+/// than SQL-CALL dispatch. See file header for the composition
+/// rationale and how this template extends to the other two named
+/// `ProcedureProvider` consumers.
+world scheduler-admin {
+    import wasmcm:host/core-engine@0.1.0;
+    import wasmos:host/kv@0.1.0;
+    import wasmos:host/timers@0.1.0;
+
+    export wasmos:sql-procedure/provider@1.0.0;
+}
