@@ -95,11 +95,14 @@ if [[ "$M23_RUN_UNIT" == "1" ]]; then
     # added 6 more (m24_uniform_zids_balance_across_shards,
     # m24_skewed_zids_cap_per_shard, m24_configurable_cap_widens,
     # m24_configurable_cap_shrinks, m24_shard_idx_stable_low_nibble,
-    # m24_with_cap_zero_clamps) for 11 total. Accept either count
-    # so this script is portable across the M23-only and M23+M24
-    # patch stacks.
-    if ! grep -qE "test result: ok\. (5|11) passed" "$U_LOG"; then
-        echo "FAIL: phase A — expected 5 (M23) or 11 (M23+M24) passing LRU unit tests"
+    # m24_with_cap_zero_clamps) for 11 total; patch 0035
+    # (M25-shard-cap-config) added 3 more (m25_builder_cap_none_*,
+    # m25_builder_cap_some_widens, m25_builder_cap_some_shrinks)
+    # for 14 total. Accept any of these counts so this script is
+    # portable across the M23-only, M23+M24, and M23+M24+M25 patch
+    # stacks.
+    if ! grep -qE "test result: ok\. (5|11|14) passed" "$U_LOG"; then
+        echo "FAIL: phase A — expected 5 (M23), 11 (M23+M24), or 14 (M23+M24+M25) passing LRU unit tests"
         exit 1
     fi
     LRU_TEST_COUNT=$(grep -oE "test result: ok\. [0-9]+ passed" "$U_LOG" \

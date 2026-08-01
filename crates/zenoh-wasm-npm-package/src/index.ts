@@ -42,6 +42,7 @@ export {
     type SessionConfig,
     type SessionMode,
     type EndpointSet,
+    type ObservabilityConfig,
     type QueryConsolidation,
     type RawConfig,
     serializeConfig,
