@@ -1,20 +1,31 @@
 //! [`ExtensionInstance`] — a discovered / loaded WASM-authored DuckDB
 //! extension.
 //!
-//! ## Stage 9c-2a shape (placeholder)
+//! ## Stage 9c-2a shape (still holds)
 //!
-//! This stage holds only the **discovery metadata** the boot walk
-//! produces: the extension name (derived from the `.wasm` filename),
-//! the on-disk path, the file size, and the [`ExtensionConfig`] the
-//! caller passed. NO `wasmtime::Store` is created; NO ducklink
-//! `load_component` is called. `install_extensions()` on the
-//! SqlService iterates this list and logs — proving the discovery
-//! path threads end-to-end without ducklink dragging live-wasm
-//! instantiation into the boot critical path.
+//! This module carries only the **discovery metadata** the boot walk
+//! produces: the extension name (from the config-provider spec or
+//! derived from the `.wasm` filename), the on-disk path, the file
+//! size, and the caller-provided [`ExtensionConfig`]. NO
+//! `wasmtime::Store` is created; NO ducklink `load_component` is
+//! called. `install_extensions()` on the SqlService iterates this list
+//! and logs — proving the discovery path threads end-to-end without
+//! ducklink dragging live-wasm instantiation into the boot critical
+//! path.
 //!
-//! ## Stage 9c-2b evolution
+//! ## Stage 9c-2b evolution (this stage)
 //!
-//! Grows to hold:
+//! Grows [`ExtensionConfig`] into a typed record with a
+//! `config_map: HashMap<String, String>` and threads it through to
+//! [`SqlHostServices`](super::SqlHostServices) via [`Self::services`].
+//! Stage 9c-2a's `Ok(None)` getters become real map lookups; the
+//! config-provider slot in [`super::discover`] populates the map from
+//! the JSON `sql_extensions` array (see
+//! [`super::config`](crate::sql_extensions::config)).
+//!
+//! ## Stage 9c-2c evolution
+//!
+//! Grows further to hold:
 //!
 //! ```ignore
 //! store: Mutex<wasmtime::Store<SqlHostServices>>,
@@ -26,40 +37,60 @@
 //!  callback_registry, name)`. The `Mutex` is per-instance (not global)
 //! so unrelated extensions don't serialize; DuckDB callbacks acquire
 //! it via `try_lock()` to prevent re-entrancy deadlock.
-//!
-//! ## Stage 9c-2c evolution
-//!
-//! Adds a `dispatch_scalar()` method wrapping ducklink's
-//! `ExtensionInstance::dispatch_scalar()`; `SqlService::install_
-//! extensions()` uses this to bind each scalar registration onto the
-//! owned `duckdb::Connection` via
-//! `Connection::create_scalar_function()`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use super::ExtensionError;
+use super::{ExtensionError, SqlHostServices};
 
 /// Configuration a caller hands an extension at load time.
 ///
-/// Stage 9c-2a keeps this shape open-ended (no fields consumed yet)
-/// so the type is stable across 9c-2b/c evolution. Stage 9c-2b
-/// populates `SqlHostServices` from typed values under `values`;
-/// `principal` is threaded so log records + audit entries know who
-/// requested the extension load.
+/// Stage 9c-2b typing:
+///
+/// - `name` — optional caller-supplied name. When present, overrides
+///   the file-stem-derived name; the configuration-provider slot uses
+///   this to keep names stable across path renames.
+/// - `principal` — who requested this extension load. Threaded into
+///   log-record + audit-entry targets in Stage 9c-3's observability
+///   pass; recorded here to keep the boundary stable.
+/// - `config_map` — flat `String → String` map handed to
+///   [`SqlHostServices`](super::SqlHostServices) via [`Self::services`].
+///   Values feed the ducklink `duckdb-extension-config.get-*` surface;
+///   typed getters (`get_bool` / `get_i64` / …) parse the raw string
+///   on read and surface parse failures as
+///   [`ConfigError::TypeMismatch`](ducklink_runtime::extension::ConfigError::TypeMismatch).
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionConfig {
-    /// Principal that requested this extension load. Falls into log
-    /// record `target` prefixes in Stage 9c-2b; unused in 9c-2a.
+    /// Extension name override. `None` falls back to the `.wasm`
+    /// file stem in [`ExtensionInstance::load`].
+    pub name: Option<String>,
+    /// Principal that requested this extension load. Threaded into
+    /// log-record + audit-entry targets in Stage 9c-3; unused
+    /// operationally in 9c-2b beyond being carried through.
     pub principal: Option<String>,
+    /// Key → value config map handed to the extension. All values
+    /// are strings — see the module docs on
+    /// [`super::config`](crate::sql_extensions::config) for the
+    /// string↔string rationale.
+    pub config_map: HashMap<String, String>,
 }
 
-/// A discovered WASM extension. Stage 9c-2a holds only discovery
-/// metadata; live wasm state lands in Stage 9c-2b.
+impl ExtensionConfig {
+    /// Number of configured keys. Feeds the `config_keys=N` payload
+    /// on the `sql.extensions.discovered` boot event.
+    pub fn key_count(&self) -> usize {
+        self.config_map.len()
+    }
+}
+
+/// A discovered WASM extension. Stage 9c-2a/b hold only discovery
+/// metadata + the typed config; live wasm state lands in Stage 9c-2c.
 #[derive(Debug)]
 pub struct ExtensionInstance {
-    /// Extension name. Derived from the `.wasm` file stem when
-    /// [`load`](Self::load) is used. Also the `target` prefix on log
-    /// records emitted by [`SqlHostServices`](super::SqlHostServices).
+    /// Extension name — either the caller-supplied
+    /// [`ExtensionConfig::name`] or the file stem when none was
+    /// supplied. Also the `target` prefix on log records emitted by
+    /// [`SqlHostServices`].
     name: String,
     /// Absolute path the boot walk found this extension at.
     path: PathBuf,
@@ -67,20 +98,22 @@ pub struct ExtensionInstance {
     /// `wasmos.system.sql_extensions` projection.
     size_bytes: u64,
     /// Caller-provided config. Retained across `load()` so Stage
-    /// 9c-2b can consume it when populating the `SqlHostServices`.
-    #[allow(dead_code)]
+    /// 9c-2b can hand a fresh [`SqlHostServices`] to callers via
+    /// [`Self::services`] with the config already populated.
     config: ExtensionConfig,
 }
 
 impl ExtensionInstance {
     /// Discover an extension at `path`. Verifies the file exists and
     /// reads its metadata; DOES NOT load the wasm component (Stage
-    /// 9c-2b concern).
+    /// 9c-2c concern).
     ///
-    /// The derived `name` is the path's file stem — for
-    /// `/opt/wasmos/extensions/reverse.wasm` the name is `reverse`.
-    /// If the stem is missing or non-UTF-8, `"unnamed"` is used and a
-    /// debug log records the coarser identity.
+    /// Name resolution:
+    /// - If `config.name` is set to a non-empty value, use it.
+    /// - Otherwise, derive from the path's file stem — for
+    ///   `/opt/wasmos/extensions/reverse.wasm` the name is `reverse`.
+    /// - If the stem is missing or non-UTF-8, `"unnamed"` is used
+    ///   and a debug log records the coarser identity.
     pub fn load(
         path: impl Into<PathBuf>,
         config: ExtensionConfig,
@@ -95,10 +128,13 @@ impl ExtensionInstance {
                 path.display()
             )));
         }
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_string())
+        let name = config
+            .name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                path.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string())
+            })
             .unwrap_or_else(|| {
                 log::debug!(
                     target: "wasmos.sql.extension",
@@ -130,6 +166,26 @@ impl ExtensionInstance {
     pub fn size_bytes(&self) -> u64 {
         self.size_bytes
     }
+
+    /// The [`ExtensionConfig`] the caller passed at [`Self::load`].
+    /// Stable public accessor — Stage 9c-3's audit projection reads
+    /// principal + config-key count from here.
+    pub fn config(&self) -> &ExtensionConfig {
+        &self.config
+    }
+
+    /// Build a fresh [`SqlHostServices`] backed by this extension's
+    /// name + config map. Stage 9c-2c hands the returned sink to
+    /// wasmtime via `Store::new`; 9c-2b callers use it to prove
+    /// configuration flows end-to-end into the getters without any
+    /// live wasm.
+    ///
+    /// Cheap — the map is cloned per call because ducklink's
+    /// `ExtensionServices` sink takes ownership (moves into the
+    /// wasmtime store).
+    pub fn services(&self) -> SqlHostServices {
+        SqlHostServices::with_config(self.name.clone(), self.config.config_map.clone())
+    }
 }
 
 #[cfg(test)]
@@ -138,28 +194,29 @@ mod tests {
 
     fn write_stub_wasm(tmp: &Path, name: &str) -> PathBuf {
         let p = tmp.join(name);
-        // Just a byte payload — Stage 9c-2a doesn't parse the file;
-        // Stage 9c-2b's `load_component` will start rejecting non-
+        // Just a byte payload — Stage 9c-2a/b don't parse the file;
+        // Stage 9c-2c's `load_component` will start rejecting non-
         // components with a ducklink error.
-        std::fs::write(&p, b"\x00asm\x01\x00\x00\x00placeholder-for-9c-2a").unwrap();
+        std::fs::write(&p, b"\x00asm\x01\x00\x00\x00placeholder-for-9c-2b").unwrap();
         p
     }
 
     #[test]
     fn load_records_metadata_from_disk() {
         let tmp = std::env::temp_dir();
-        let path = write_stub_wasm(&tmp, "wasmos-9c2a-loadmeta.wasm");
+        let path = write_stub_wasm(&tmp, "wasmos-9c2b-loadmeta.wasm");
         let inst = ExtensionInstance::load(&path, ExtensionConfig::default())
             .expect("load");
-        assert_eq!(inst.name(), "wasmos-9c2a-loadmeta");
+        assert_eq!(inst.name(), "wasmos-9c2b-loadmeta");
         assert_eq!(inst.path(), path);
         assert!(inst.size_bytes() > 0);
+        assert_eq!(inst.config().key_count(), 0);
         let _ = std::fs::remove_file(&path);
     }
 
     #[test]
     fn load_missing_file_returns_not_found() {
-        let missing = std::env::temp_dir().join("wasmos-9c2a-does-not-exist.wasm");
+        let missing = std::env::temp_dir().join("wasmos-9c2b-does-not-exist.wasm");
         let err = ExtensionInstance::load(&missing, ExtensionConfig::default())
             .expect_err("expected NotFound");
         assert!(matches!(err, ExtensionError::NotFound(_)));
@@ -169,11 +226,41 @@ mod tests {
     fn load_directory_rejected_as_load_failed() {
         // A directory satisfies "path exists" but not "is a regular
         // file"; must not be treated as a valid extension.
-        let dir = std::env::temp_dir().join("wasmos-9c2a-dir-check");
+        let dir = std::env::temp_dir().join("wasmos-9c2b-dir-check");
         std::fs::create_dir_all(&dir).unwrap();
         let err = ExtensionInstance::load(&dir, ExtensionConfig::default())
             .expect_err("expected LoadFailed");
         assert!(matches!(err, ExtensionError::LoadFailed(_)));
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn config_name_overrides_file_stem() {
+        let tmp = std::env::temp_dir();
+        let path = write_stub_wasm(&tmp, "wasmos-9c2b-nameoverride.wasm");
+        let mut cfg = ExtensionConfig::default();
+        cfg.name = Some("custom-name".to_string());
+        let inst = ExtensionInstance::load(&path, cfg).expect("load");
+        assert_eq!(inst.name(), "custom-name");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn services_carries_config_map_forward() {
+        let tmp = std::env::temp_dir();
+        let path = write_stub_wasm(&tmp, "wasmos-9c2b-services.wasm");
+        let mut cfg = ExtensionConfig::default();
+        cfg.config_map.insert("greeting".into(), "hello".into());
+        let inst = ExtensionInstance::load(&path, cfg).expect("load");
+        let _ = std::fs::remove_file(&path);
+        // Sink is a fresh clone per call — mutating one does not
+        // affect subsequent .services() calls.
+        let mut svc = inst.services();
+        use ducklink_runtime::extension::ExtensionServices;
+        assert_eq!(
+            svc.get_string("greeting").expect("get_string"),
+            Some("hello".to_string()),
+        );
+        assert!(svc.get_string("missing").expect("get_string").is_none());
     }
 }

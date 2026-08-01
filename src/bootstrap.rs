@@ -66,7 +66,8 @@ use crate::projections::{
 };
 use crate::sql::{SqlError, SqlService};
 use crate::sql_extensions::{
-    discover_sql_extensions, DiscoveredExtension, ExtensionInstance,
+    discover_sql_extensions, parse_sql_extensions_from_body, DiscoveredExtension,
+    ExtensionInstance,
 };
 
 /// Env var the [`ConfigurationCandidate::EnvPath`] discovery slot
@@ -510,13 +511,25 @@ pub async fn init() -> Result<System, InitError> {
         ),
     ));
 
-    // Slice 9c-2a — walk WASMOS_SQL_EXTENSIONS_PATH to discover any
-    // WASM-authored DuckDB extensions the operator wants pre-
-    // installed onto the SqlService's DuckDB engine. Failed entries
-    // (missing / non-file) land as `Failed` outcomes so the boot
-    // record surfaces them; successful entries flow into
+    // Slice 9c-2b — walk both discovery slots for WASM-authored
+    // DuckDB extensions:
+    //
+    //   1. Configuration-provider slot — the `sql_extensions[]`
+    //      array parsed out of the selected configuration's JSON
+    //      body via `parse_sql_extensions_from_body`. Each entry
+    //      carries `{name, path, config_map}` so the ExtensionConfig
+    //      flows real values into `SqlHostServices::get_*`.
+    //   2. Env-var operator override — `WASMOS_SQL_EXTENSIONS_PATH`
+    //      (colon/semicolon list of `.wasm` paths). Extensions from
+    //      this slot land with an empty config map — the env-var
+    //      shape can't express key/values.
+    //
+    // Failed entries (missing / non-file) land as `Failed` outcomes
+    // so the boot record surfaces them; successful entries flow into
     // `build_service_graph` for install-once semantics.
-    let discovered_exts = discover_sql_extensions(&boot_ctx);
+    let provider_specs =
+        parse_sql_extensions_from_body(&cfg.body, &cfg.body_content_type);
+    let discovered_exts = discover_sql_extensions(&boot_ctx, &provider_specs);
     let (loaded_exts, failed_exts): (Vec<_>, Vec<_>) = discovered_exts
         .into_iter()
         .partition(|d| d.is_loaded());
@@ -524,15 +537,27 @@ pub async fn init() -> Result<System, InitError> {
         .iter()
         .map(|d| d.path().display().to_string())
         .collect();
+    // Total configured keys across every loaded extension. Feeds the
+    // Stage 9c-2b `config_keys=N` payload so operators can spot a
+    // silent config-provider drop (loaded=1 config_keys=0 when the
+    // spec declared keys is a red flag).
+    let total_config_keys: usize = loaded_exts
+        .iter()
+        .map(|d| match d {
+            DiscoveredExtension::Loaded(inst) => inst.config().key_count(),
+            DiscoveredExtension::Failed { .. } => 0,
+        })
+        .sum();
     events.push(make_boot_event(
         &mut seq,
         "phase-6a",
         "info",
         "sql.extensions.discovered",
         format!(
-            "loaded={} failed={} paths=[{}]",
+            "loaded={} failed={} config_keys={} paths=[{}]",
             loaded_exts.len(),
             failed_exts.len(),
+            total_config_keys,
             ext_paths.join(", "),
         ),
     ));
