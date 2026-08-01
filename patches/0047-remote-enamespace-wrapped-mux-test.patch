@@ -1,0 +1,567 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: m30 <m30@local>
+Date: Sat, 1 Aug 2026 20:00:00 -0400
+Subject: [PATCH] test(m30-remote-enamespace): remote-peer
+ ENamespace(Mux) ingress-mismatch charges Other
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Closes the M29-followup coverage gap for the ONE remaining shape M29
+did not exercise: a REMOTE peer whose `FaceState::primitives` is an
+`ENamespace(namespace, Mux(transport))` composition — the production
+shape a namespaced peer/router accepting an inbound connection would
+take. M29 patch 0045 covered the analogous LOCAL-session shape
+(`ENamespace(namespace, RecordingPrimitives)`) via
+`Gateway::new_session` (which already accepts an arbitrary
+`Arc<dyn EPrimitives + Send + Sync>`); this patch closes the coverage
+claim to strictness by exercising the REMOTE-peer shape at the same
+`route_data` counter-attribution site.
+
+Design (Option 1 from `docs/milestone-29-enamespace-other.md`'s M30-
+followup, restated in `docs/milestone-30-remote-enamespace.md`'s
+Option decision — chose the narrower test-gated
+`Gateway::new_transport_unicast_wrapped` seam over the wider
+`ArcSwap<FaceState::primitives>` change of Option 2, because
+Option 2 would ripple through every production caller of
+`FaceState::primitives` for a coverage claim confined to
+`#[cfg(feature = "test")]` code):
+
+* `zenoh/src/net/routing/gateway.rs`:
+  * New `#[cfg(feature = "test")]`
+    `Gateway::new_transport_unicast_wrapped<F>` method. Mirrors
+    `Gateway::new_transport_unicast` but takes a wrap closure
+    `FnOnce(Arc<Mux>) -> Arc<dyn EPrimitives + Send + Sync>` and
+    stores the WRAPPED primitives on `FaceState::primitives`
+    instead of the raw `Arc<Mux>`. The `mux.face` weak reference is
+    still populated locally so the inner `Mux` retains face-linked
+    semantics production faces have — the wrap only changes which
+    `EPrimitives` implementation `route_data` dispatches through.
+    Production `new_transport_unicast` is unchanged.
+
+* `zenoh/src/net/tests/regions/mod.rs`:
+  * New `Harness::new_face_with_namespace(cfg, namespace)` helper.
+    Constructs a REMOTE (transport-unicast) mock face whose
+    `FaceState::primitives` is
+    `Arc::new(ENamespace::new(namespace, Arc::new(Mux::new(...))))`
+    — the same construction path a namespaced production peer
+    accepting an inbound connection takes, translated to the test
+    mock-transport. Only `MockScheduleMode::Healthy` is supported
+    (the ENamespace short-circuits before the wrapped Mux's
+    schedule outcome would be consulted; any non-Healthy mode
+    would be dead code under the invariant asserted by the test).
+
+* `zenoh/src/net/tests/regions/pubsub_invariants.rs`:
+  * Module doc-comment extended with the M30 row of the coverage
+    matrix and the REMOTE ENamespace(Mux) observable at this layer.
+  * One new test appended below the M29 test:
+    `remote_enamespace_wrapped_mux_ingress_mismatch_charges_other`
+    — single-destination fan-out to a REMOTE ENamespace-wrapped-Mux
+    subscriber whose namespace does NOT cover the pushed wire_expr.
+    Asserts `push_drops == drops_by_reason[Other] == 100`, every
+    other slot 0, per-sub map has one entry at 100, and — specific
+    to the ENamespace-Other axis — the destination recorder is
+    EMPTY (the ENamespace short-circuits at
+    `handle_namespace_ingress` BEFORE forwarding to the wrapped
+    inner Mux; the underlying mock transport's on_schedule callback
+    that populates the recorder therefore never fires).
+
+Verification:
+
+* `cargo test -p zenoh --features test --lib pubsub_invariants` —
+  11/11 PASS (4 M26 + 3 M27 + 2 M28 + 1 M29 + 1 M30).
+* `cargo test -p zenoh --features test --lib` — 105/105 PASS (104
+  pre-existing + 1 new).
+* `cargo check -p zenoh` native (default features) — clean.
+* `cargo check -p zenoh --target wasm32-wasip2 --no-default-features
+  --features link-memory` — clean.
+* Test-only additions (`#[cfg(feature = "test")]` gate on both the
+  new Gateway method and `zenoh::net::tests::regions`). No wasm
+  regen — no runtime source changed, the new helper lives entirely
+  under the test harness. Same reasoning as the M26 / M27 / M28 /
+  M29 landing docs.
+* Baselines untouched — the M11 / M21 e2e scripts were not re-run
+  because no source under `crates/zenoh-wasm-*` changed and the
+  patch's blast radius is confined to `#[cfg(feature = "test")]`
+  code in `zenoh`. Same precedent as M26 / M27 / M28 / M29.
+---
+ zenoh/src/net/routing/gateway.rs              | 125 ++++++++++++
+ zenoh/src/net/tests/regions/mod.rs            |  86 ++++++++
+ .../net/tests/regions/pubsub_invariants.rs    | 194 ++++++++++++++++--
+ 3 files changed, 393 insertions(+), 12 deletions(-)
+
+diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
+--- a/zenoh/src/net/routing/gateway.rs
++++ b/zenoh/src/net/routing/gateway.rs
+@@ -353,7 +353,132 @@
+             this_zid,
+         )))
+     }
++
++    /// Patch 0047 (M30-remote-enamespace): test-only variant of
++    /// [`Gateway::new_transport_unicast`] that lets a caller wrap the
++    /// per-face [`Mux`] in an arbitrary [`EPrimitives`] before it is
++    /// stored on `FaceState::primitives`. The `wrap` closure receives
++    /// the freshly-constructed `Arc<Mux>` and returns the
++    /// `Arc<dyn EPrimitives + Send + Sync>` that will be stored.
++    ///
++    /// Rationale: the production `new_transport_unicast` path
++    /// constructs the `Mux` internally and passes it directly to the
++    /// `FaceStateBuilder`, so there is no seam for a test to observe
++    /// or wrap the transport-side primitives. M29 (patch 0045) closed
++    /// the local-session `ENamespace(RecordingPrimitives)` shape via
++    /// [`Gateway::new_session`], which already accepts an arbitrary
++    /// `Arc<dyn EPrimitives + Send + Sync>`. This method closes the
++    /// remaining `ENamespace(Mux)` shape a namespaced remote-peer
++    /// transport-unicast destination would take — the one shape the
++    /// M29 local-session helper cannot exercise.
++    ///
++    /// The `mux.face` weak reference is still populated locally so
++    /// the inner `Mux` retains the same face-linked semantics
++    /// production faces have — the wrap only changes which
++    /// `EPrimitives` implementation `route_data` dispatches through.
++    ///
++    /// [`FaceState::set_interceptors_from_factories`] downcasts
++    /// `self.primitives` to `Mux` (or `McastMux`) and silently
++    /// no-ops otherwise; a wrapped primitives will therefore leave
++    /// the wrapped `Mux`'s interceptor slot `None`. For pubsub
++    /// invariant tests that assert on `ENamespace`-ingress rejection
++    /// this is desirable — no test factory should perturb the
++    /// counters. Production `new_transport_unicast` is unchanged.
++    #[cfg(feature = "test")]
++    pub(crate) fn new_transport_unicast_wrapped<F>(
++        &self,
++        transport: TransportUnicast,
++        region: Region,
++        remote_bound: Bound,
++        wrap: F,
++    ) -> ZResult<Arc<DeMux>>
++    where
++        F: FnOnce(Arc<Mux>) -> Arc<dyn EPrimitives + Send + Sync>,
++    {
++        let ctrl_lock = zlock!(self.tables.ctrl_lock);
++        let mut wtables = zwrite!(self.tables.tables);
++        let tables = &mut *wtables;
+ 
++        let whatami = transport.get_whatami()?;
++        let fid = tables.data.new_face_id();
++        let zid = transport.get_zid()?;
++        let this_zid = tables.data.zid;
++
++        let ingress = Arc::new(ArcSwapOption::new(InterceptorsChain::empty().into()));
++        let mux = Arc::new(Mux::new(transport.clone(), InterceptorsChain::empty()));
++        // Wrap the mux before it is captured by the FaceStateBuilder.
++        // The local `mux` binding still holds a strong reference to
++        // the underlying Mux, so `mux.face.set(...)` below wires the
++        // same instance the wrapped primitives forwards to.
++        let wrapped: Arc<dyn EPrimitives + Send + Sync> = wrap(mux.clone());
++
++        // Patch 0035 (M25-shard-cap-config): see the same-milestone
++        // comment on `new_session` above for the drop-cap plumbing.
++        let drops_cap = tables.data.push_drops_by_subscriber_cap;
++        let newface = tables
++            .data
++            .faces
++            .entry(fid)
++            .or_insert_with(|| {
++                let builder = FaceStateBuilder::new(
++                    fid,
++                    zid,
++                    region,
++                    remote_bound,
++                    wrapped,
++                    tables.hats.map_ref(|hat| hat.new_face()),
++                )
++                .whatami(whatami)
++                .ingress_interceptors(ingress.clone())
++                .drops_by_subscriber_cap(drops_cap);
++
++                Arc::new(builder.build())
++            })
++            .clone();
++
++        newface.set_interceptors_from_factories(
++            &tables.data.interceptors,
++            tables.data.next_interceptor_version.load(Ordering::SeqCst),
++        );
++        tracing::debug!("New {}", newface);
++
++        let mut face = Face {
++            tables: self.tables.clone(),
++            state: newface,
++        };
++
++        let _ = mux.face.set(Face::downgrade(&face));
++
++        let mut declares = vec![];
++        let (owner_hat, other_hats) = tables
++            .hats
++            .partition_mut(&region)
++            .expect("computed transport region should have a corresponding hat");
++        let ctx = DispatcherContext {
++            tables_lock: &face.tables,
++            tables: &mut tables.data,
++            src_face: &mut face.state,
++            send_declare: &mut |p, m| declares.push((p.clone(), m)),
++        };
++        owner_hat.new_transport_unicast_face(
++            ctx,
++            &transport,
++            other_hats.map(|hat| &**hat as &dyn HatTrait),
++        )?;
++        drop(wtables);
++        drop(ctrl_lock);
++        for (p, m) in declares {
++            m.with_mut(|m| p.send_declare(m));
++        }
++
++        Ok(Arc::new(DeMux::new(
++            face,
++            Some(transport),
++            ingress,
++            this_zid,
++        )))
++    }
++
+     pub fn new_transport_multicast(
+         &self,
+         transport: TransportMulticast,
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -971,6 +971,92 @@
+             recorder,
+             demux: None,
+             _data: None,
++        }
++    }
++
++    /// Patch 0047 (M30-remote-enamespace): construct a remote
++    /// (transport-unicast) face whose [`FaceState::primitives`] is an
++    /// [`ENamespace`] wrapping the per-face [`Mux`]. Mirrors the
++    /// production shape a namespaced peer/router accepting an inbound
++    /// connection would take (`ENamespace(namespace, Mux(transport))`),
++    /// which the M29 [`Self::new_session_with_namespace`] helper — a
++    /// LOCAL session — cannot exercise because its wrapped inner
++    /// primitives is the test recorder, not a `Mux`.
++    ///
++    /// Uses [`Gateway::new_transport_unicast_wrapped`] (patch 0047,
++    /// `#[cfg(feature = "test")]`), the narrower of the two options
++    /// enumerated in `docs/milestone-29-enamespace-other.md`'s M30-
++    /// followup: adds a test-only seam to `Gateway` instead of
++    /// widening `FaceState::primitives` to an `ArcSwap` (which would
++    /// change the production ABI). See
++    /// `docs/milestone-30-remote-enamespace.md` for the option
++    /// decision and the counter-invariant test that exercises this
++    /// helper.
++    ///
++    /// Only the [`MockScheduleMode::Healthy`] transport mode is
++    /// supported: the `ENamespace` short-circuits at
++    /// `handle_namespace_ingress` BEFORE forwarding to the wrapped
++    /// inner `Mux`, so any non-Healthy schedule outcome on the inner
++    /// transport is dead code under the invariant this helper
++    /// exists to test. Callers wanting a queue-full or broken remote
++    /// face should use [`Self::new_face`] instead.
++    ///
++    /// Test-only. Callers that don't need namespace enforcement on a
++    /// remote face keep using [`Self::new_face`].
++    pub(crate) fn new_face_with_namespace(
++        &self,
++        cfg: FaceDef,
++        namespace: zenoh_keyexpr::OwnedNonWildKeyExpr,
++    ) -> MockFace {
++        let recorder = Arc::new(RecordingPrimitives::new());
++
++        assert_ne!(cfg.region, Region::Local);
++        assert_eq!(
++            cfg.mock_mode,
++            MockScheduleMode::Healthy,
++            "new_face_with_namespace: only MockScheduleMode::Healthy is supported — \
++             ENamespace rejection short-circuits before the wrapped Mux's schedule \
++             outcome would be consulted",
++        );
++
++        use zenoh_transport::unicast::test_helpers::mock_transport_unicast;
++
++        let rec = recorder.clone();
++        let on_schedule: Arc<dyn Fn(zenoh_protocol::network::NetworkMessage) + Send + Sync> =
++            Arc::new(move |msg| match msg.body {
++                NetworkBody::Push(mut p) => {
++                    Primitives::send_push_consume(&*rec, &mut p, msg.reliability, true)
++                }
++                NetworkBody::Declare(mut d) => Primitives::send_declare(&*rec, &mut d),
++                NetworkBody::Interest(mut i) => Primitives::send_interest(&*rec, &mut i),
++                NetworkBody::Request(mut r) => Primitives::send_request(&*rec, &mut r),
++                NetworkBody::Response(mut r) => Primitives::send_response(&*rec, &mut r),
++                NetworkBody::ResponseFinal(mut r) => {
++                    Primitives::send_response_final(&*rec, &mut r)
++                }
++                NetworkBody::OAM(o) => rec.messages.lock().unwrap().push(Message::Oam(o)),
++            });
++
++        let (mock_transport, mock_inner) =
++            mock_transport_unicast(cfg.zid, cfg.mode, on_schedule);
++
++        let demux = self
++            .gateway
++            .new_transport_unicast_wrapped(
++                mock_transport,
++                cfg.region,
++                cfg.remote_bound,
++                move |mux| Arc::new(ENamespace::new(namespace, mux)),
++            )
++            .unwrap();
++
++        let face = Arc::new(demux.face.clone());
++
++        MockFace {
++            face,
++            recorder,
++            demux: Some(demux),
++            _data: Some(mock_inner),
+         }
+     }
+ 
+diff --git a/zenoh/src/net/tests/regions/pubsub_invariants.rs b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+--- a/zenoh/src/net/tests/regions/pubsub_invariants.rs
++++ b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+@@ -14,8 +14,9 @@
+ 
+ //! Patch 0038 (M26-invariant-test) + patch 0040 (M27-invariant-queue)
+ //! + patch 0043 (M28-other-drop-test) + patch 0045
+-//! (M29-enamespace-other): counter-invariant integration tests at the
+-//! `route_data` fan-out layer.
++//! (M29-enamespace-other) + patch 0047 (M30-remote-enamespace):
++//! counter-invariant integration tests at the `route_data` fan-out
++//! layer.
+ //!
+ //! `Mux::send_push_with_reason` (patch 0030, M22-upstream — drop-reason
+ //! enrichment) has four observable outcomes:
+@@ -34,15 +35,16 @@
+ //! not cover the pushed `wire_expr`. Both `Other` sources converge on
+ //! the same `route_data` counter-attribution site.
+ //!
+-//! After M29 the coverage matrix at this layer is:
++//! After M30 the coverage matrix at this layer is:
+ //!
+-//! | DropReason axis        | M26 patch 0038 | M27 patch 0040 | M28 patch 0043 | M29 patch 0045 |
+-//! |------------------------|---------------|---------------|---------------|----------------|
+-//! | `FaceClosed`           | Broken        | mixed         | mixed all-4   |                |
+-//! | `QueueFull`            |               | all + alt     | mixed all-4   |                |
+-//! | `Other` (Mux)          |               |               | dedicated + mixed |            |
+-//! | `Other` (ENamespace)   |               |               |               | dedicated      |
+-//! | Healthy control        | mixed         | alt           | mixed all-4   |                |
++//! | DropReason axis                 | M26 patch 0038 | M27 patch 0040 | M28 patch 0043 | M29 patch 0045 | M30 patch 0047 |
++//! |---------------------------------|---------------|---------------|---------------|----------------|----------------|
++//! | `FaceClosed`                    | Broken        | mixed         | mixed all-4   |                |                |
++//! | `QueueFull`                     |               | all + alt     | mixed all-4   |                |                |
++//! | `Other` (Mux)                   |               |               | dedicated + mixed |            |                |
++//! | `Other` (ENamespace local)      |               |               |               | dedicated      |                |
++//! | `Other` (ENamespace remote-Mux) |               |               |               |                | dedicated      |
++//! | Healthy control                 | mixed         | alt           | mixed all-4   |                |                |
+ //!
+ //! `UnknownSubscriber` and `Timeout` remain unwired at the source
+ //! (see the `DropReason` enum doc in `net::primitives::mod.rs`) — no
+@@ -71,9 +73,15 @@
+ //! namespace` (patch 0045 addition), which constructs a local session
+ //! whose `FaceState::primitives` is an `ENamespace::new(namespace,
+ //! recorder)` — the same construction path production wasm sessions
+-//! with a namespace take through `Runtime::new_primitives`. See
+-//! `docs/milestone-28-other-drop-test.md` and
+-//! `docs/milestone-29-enamespace-other.md` for the designs.
++//! with a namespace take through `Runtime::new_primitives`. The M30
++//! remote-ENamespace test uses `Harness::new_face_with_namespace`
++//! (patch 0047 addition), which under the hood calls the new
++//! test-gated `Gateway::new_transport_unicast_wrapped` — the composition
++//! `FaceState::primitives == ENamespace(namespace, Mux(transport))` a
++//! namespaced peer accepting an inbound connection would take. See
++//! `docs/milestone-28-other-drop-test.md`,
++//! `docs/milestone-29-enamespace-other.md`, and
++//! `docs/milestone-30-remote-enamespace.md` for the designs.
+ 
+ use std::sync::atomic::Ordering;
+ 
+@@ -1321,5 +1329,181 @@
+     assert!(
+         sub_face.recorder().pushes().is_empty(),
+         "ENamespace-rejected pushes must never reach the wrapped inner primitives",
++    );
++}
++
++// -----------------------------------------------------------------------------
++// M30-remote-enamespace (patch 0047): closes the last coverage gap left open by
++// M29. M29 exercised the LOCAL-session ENamespace shape
++// (`FaceState::primitives == ENamespace(namespace, RecordingPrimitives)`). This
++// test exercises the REMOTE-peer shape
++// (`FaceState::primitives == ENamespace(namespace, Mux(transport))`) — the
++// composition a namespaced peer/router accepting an inbound connection would
++// take in production. Both compositions store the ENamespace at the same
++// `FaceState::primitives` slot the `route_data` counter site consults, so a
++// regression at that site would break both — but a dedicated remote-peer test
++// closes the M29 coverage claim to strictness.
++//
++// Uses the `Harness::new_face_with_namespace` helper (patch 0047 addition),
++// which under the hood calls the new `Gateway::new_transport_unicast_wrapped`
++// method (test-gated, `#[cfg(feature = "test")]`) — Option 1 of the two
++// options enumerated in the M29 doc's M30-followup. See
++// `docs/milestone-30-remote-enamespace.md` for the Option 1 vs Option 2
++// decision.
++// -----------------------------------------------------------------------------
++
++/// Every drop on a fan-out to a single REMOTE ENamespace-wrapped-Mux destination
++/// whose namespace prefix does NOT match the pushed `wire_expr` must bump
++/// `push_drops` AND `drops_by_reason[Other]` in lockstep, and no other slot
++/// of `drops_by_reason` may bump. Remote-peer analogue of the M29
++/// `enamespace_ingress_mismatch_charges_other` test, for the second `Other`
++/// source patch 0030 wired, exercising the composition
++/// `ENamespace(namespace, Mux(transport))` that a namespaced remote peer /
++/// router accepting an inbound connection takes in production.
++///
++/// Because ENamespace short-circuits at `handle_namespace_ingress` BEFORE
++/// forwarding to the wrapped inner `Mux`, the wrapped `Mux`'s transport
++/// pipeline is never consulted — the underlying mock transport's
++/// `on_schedule` callback (which populates the destination's recorder) never
++/// fires for pushes. Recorder must therefore stay empty for pushes, same
++/// observable as M29 and M28 at the layer(s) below.
++#[test]
++fn remote_enamespace_wrapped_mux_ingress_mismatch_charges_other() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // `[S1, S2]` — S1 for the publishing peer, S2 for the
++    // ENamespace-wrapped remote-peer subscriber. Same-harness routing
++    // fans out pushes from the S1 face to matching subscribers on S2.
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++
++    // ENamespace-wrapped REMOTE (transport-unicast) subscriber face.
++    // The wrap composition is `ENamespace("allowed", Mux(mock_transport))` —
++    // the production shape a namespaced peer accepting an inbound
++    // connection would take. Any push whose `wire_expr` does NOT begin
++    // with `allowed/` gets rejected at `ENamespace::handle_namespace_ingress`
++    // and charged to `Other` — the wrapped Mux (and therefore the
++    // underlying transport pipeline) is never consulted.
++    let namespace = OwnedNonWildKeyExpr::try_from("allowed".to_string())
++        .expect("`allowed` is a valid non-wild key expression");
++    let sub_face =
++        g.new_face_with_namespace(FaceDef::default().mode(WhatAmI::Peer).region(S2), namespace);
++
++    // Subscriber declares a keyexpr OUTSIDE the namespace. The declare
++    // is injected via `Face::send_declare` (session→router direction),
++    // which does NOT pass through `ENamespace::send_declare` (which
++    // guards the router→session direction only) — so the router
++    // registers the subscription against `denied/x` on this face. Every
++    // subsequent push matching `denied/x` therefore routes to this
++    // face's `FaceState::primitives` (== ENamespace(Mux)), which then
++    // rejects the wire_expr as not starting with `allowed/` and returns
++    // `Err(DropReason::Other)` before the inner Mux is consulted.
++    let ke = "denied/x";
++    sub_face.declare_subscriber(None, 1, ke);
++
++    // Clear the recorder so any setup-time OAM / Declare traffic the
++    // router HAT exchanged during `new_face_with_namespace` doesn't
++    // pollute the post-push recorder-empty assertion below. Pushes to
++    // this face bypass the recorder anyway (the ENamespace short-
++    // circuits before the Mux would schedule), but a clean slate makes
++    // the assertion's intent unambiguous.
++    sub_face.recorder().clear();
++
++    // Sanity: no drops before we start, and the Other slot is clean.
++    assert_eq!(pub_face.face.state.push_drops.load(Ordering::Relaxed), 0);
++    assert_eq!(
++        pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++            .load(Ordering::Relaxed),
++        0
+     );
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let other = pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops, N_PUSHES,
++        "every push to a REMOTE ENamespace-rejecting fanout must bump push_drops",
++    );
++    assert_eq!(
++        other, N_PUSHES,
++        "every drop from a REMOTE ENamespace-rejecting face must attribute to Other",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant: sum(drops_by_reason) == push_drops",
++    );
++    assert_eq!(
++        rebroadcast, 0,
++        "single-destination fan-out (route.len() == 1) must not bump rebroadcast_drops",
++    );
++
++    // No other DropReason slot should have bumped.
++    for reason in [
++        DropReason::QueueFull,
++        DropReason::FaceClosed,
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump when only ENamespace-Other drops occur",
++        );
++    }
++
++    // Per-subscriber breakdown: one entry, keyed by the ENamespace-
++    // wrapped remote-peer sub_face's ZID, count == N_PUSHES.
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(
++        by_sub.len(),
++        1,
++        "one ENamespace-rejecting remote subscriber → exactly one entry in per-subscriber breakdown",
++    );
++    let (zid, count) = by_sub[0];
++    assert_eq!(
++        zid, sub_face.face.state.zid,
++        "per-subscriber entry must be keyed by the ENamespace-wrapped remote destination's ZID",
++    );
++    assert_eq!(
++        count, N_PUSHES,
++        "per-subscriber count must equal push_drops for the sole subscriber",
++    );
++
++    // The ENamespace rejection short-circuits at `handle_namespace_ingress`
++    // BEFORE forwarding to the wrapped inner Mux; the underlying mock
++    // transport's `on_schedule` callback (which is what populates the
++    // recorder for remote faces) therefore never fires for pushes. The
++    // recorder must be empty — same observable as M29 (ENamespace layer)
++    // and M28 (Mux::can_schedule interceptor branch) at the layers below.
++    assert!(
++        sub_face.recorder().pushes().is_empty(),
++        "REMOTE ENamespace-rejected pushes must never reach the wrapped inner Mux",
++    );
+ }
+-- 
+2.55.0
