@@ -535,6 +535,36 @@ export interface PutStats {
         /** Interceptor / ACL rejected before transport; also catch-all. */
         other: bigint;
     };
+    /**
+     * Milestone 23-lru — number of destination-ZID entries that
+     * have been evicted from the bounded per-subscriber drop map
+     * since the last `resetPutStats()` (or since session open).
+     *
+     * Upstream patch 0031 caps the per-subscriber drop map at 256
+     * entries with an LRU (least-recently-incremented) eviction
+     * policy so a churny workload with unbounded unique subscriber
+     * ZIDs can't grow the router-side map without bound. A non-
+     * zero value here means:
+     *
+     *   * The workload's unique-subscriber-with-drops cardinality
+     *     exceeded the 256-entry cap since the last reset.
+     *   * Per-subscriber drop counts for the evicted subscribers
+     *     are LOST for the current observation window — they will
+     *     not appear in `dropsBySubscriber`.
+     *   * The aggregate `dropped` counter STILL includes drops
+     *     attributed to evicted subscribers, so:
+     *     `sum(dropsBySubscriber.values()) +
+     *      drops-attributed-to-evicted-subscribers == dropped`.
+     *     The second term is unobservable per-ZID; you only see
+     *     it in the aggregate.
+     *
+     * Consumers observing a rising `dropsBySubscriberEvicted` know
+     * the cap is too low for the workload and can plan the M24
+     * followup (configurable cap or per-shard cap). `0n` on a
+     * pre-M23 runtime whose raw shape has no
+     * `dropsBySubscriberEvicted` property.
+     */
+    dropsBySubscriberEvicted: bigint;
 }
 
 /**
@@ -1371,6 +1401,7 @@ export class Session implements SessionGate {
                     timeout: 0n,
                     other: 0n,
                 },
+                dropsBySubscriberEvicted: 0n,
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -1412,6 +1443,11 @@ export class Session implements SessionGate {
             subscriberDrops: raw.subscriberDrops ?? 0n,
             dropsBySubscriber,
             dropsByReason,
+            // Milestone 23-lru — LRU eviction counter on the
+            // bounded per-subscriber drop map. `??` defaulting for
+            // pre-M23 raw runtimes whose transpiled shape lacks
+            // `dropsBySubscriberEvicted`.
+            dropsBySubscriberEvicted: raw.dropsBySubscriberEvicted ?? 0n,
         };
     }
 

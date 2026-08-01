@@ -6317,6 +6317,7 @@ Session.prototype.putStats = function putStats() {
       other: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 80, true)),
     },
     dropsBySubscriber: result4,
+    dropsBySubscriberEvicted: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 96, true)),
   };
   
   let cstate = getOrCreateAsyncState(4);

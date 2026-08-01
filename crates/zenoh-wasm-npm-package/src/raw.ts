@@ -72,9 +72,26 @@ export interface RawPutStats {
      * `undefined` when running against a pre-M20 runtime whose WIT
      * `put-stats` record has no `drops-by-subscriber` field. One
      * entry per destination ZID that has EVER seen at least one
-     * drop; subscribers with zero drops elided. Invariant when all
-     * patches present: `sum(entries.count) == dropped`. */
+     * drop; subscribers with zero drops elided. Bounded by M23-lru
+     * (patch 0031) to 256 entries with LRU eviction; entries
+     * evicted since the last `resetPutStats()` do NOT appear here
+     * (see `dropsBySubscriberEvicted` for the eviction count).
+     * Invariant when all patches present:
+     * `sum(entries.count) + drops-attributed-to-evicted-subscribers
+     * == dropped`. */
     dropsBySubscriber?: RawDropsBySubscriberEntry[];
+    /** Milestone 23-lru — number of destination-ZID entries that
+     * have been evicted from the bounded per-subscriber drop map
+     * since the last `resetPutStats()` call. The map is capped at
+     * 256 entries with an LRU eviction policy (upstream patch
+     * 0031). A non-zero value here means the workload's unique-
+     * subscriber-with-drops cardinality exceeded the cap; the
+     * evicted subscribers' per-ZID counts are LOST for the current
+     * observation window (though `dropped` still includes them in
+     * aggregate). `undefined` when running against a pre-M23
+     * runtime whose WIT `put-stats` record has no
+     * `drops-by-subscriber-evicted` field. */
+    dropsBySubscriberEvicted?: bigint;
 }
 
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.

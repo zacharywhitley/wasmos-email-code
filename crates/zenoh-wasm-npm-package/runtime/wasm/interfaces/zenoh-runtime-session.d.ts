@@ -81,6 +81,7 @@ export interface PutStats {
   subscriberDrops: bigint,
   dropsByReason: DropsByReason,
   dropsBySubscriber: Array<DropsBySubscriberEntry>,
+  dropsBySubscriberEvicted: bigint,
 }
 
 export class Link {

@@ -428,6 +428,25 @@ interface session {
         /// Invariant when all patches are present:
         /// `sum(entries.count) == dropped`.
         drops-by-subscriber: list<drops-by-subscriber-entry>,
+        /// Milestone 23-lru — number of destination-ZID entries that
+        /// have been evicted from the per-subscriber drop map since
+        /// the last `reset-put-stats` call. The map is bounded to
+        /// 256 entries with an LRU eviction policy (patch 0031); a
+        /// non-zero value here means the workload's unique-subscriber-
+        /// with-drops cardinality exceeded the cap and per-subscriber
+        /// drop counts for the evicted subscribers are LOST for the
+        /// current observation window. The aggregate `dropped` counter
+        /// still includes drops attributed to evicted subscribers, so
+        /// `sum(drops-by-subscriber.count) + drops-attributed-to-
+        /// evicted-subscribers == dropped` — but the second term is
+        /// unobservable per-ZID; you only see it in the aggregate.
+        ///
+        /// Consumers observing a rising `drops-by-subscriber-evicted`
+        /// know the cap is too low for the workload and can plan the
+        /// M24 followup (configurable cap or per-shard cap). Zero
+        /// when running against a pre-M23 upstream whose WIT record
+        /// has no `drops-by-subscriber-evicted` field.
+        drops-by-subscriber-evicted: u64,
     }
 
     /// Milestone 20-upstream — per-reason drop breakdown record,

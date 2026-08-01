@@ -1778,6 +1778,25 @@ pub mod exports {
                     /// Invariant when all patches are present:
                     /// `sum(entries.count) == dropped`.
                     pub drops_by_subscriber: _rt::Vec<DropsBySubscriberEntry>,
+                    /// Milestone 23-lru — number of destination-ZID entries that
+                    /// have been evicted from the per-subscriber drop map since
+                    /// the last `reset-put-stats` call. The map is bounded to
+                    /// 256 entries with an LRU eviction policy (patch 0031); a
+                    /// non-zero value here means the workload's unique-subscriber-
+                    /// with-drops cardinality exceeded the cap and per-subscriber
+                    /// drop counts for the evicted subscribers are LOST for the
+                    /// current observation window. The aggregate `dropped` counter
+                    /// still includes drops attributed to evicted subscribers, so
+                    /// `sum(drops-by-subscriber.count) + drops-attributed-to-
+                    /// evicted-subscribers == dropped` — but the second term is
+                    /// unobservable per-ZID; you only see it in the aggregate.
+                    ///
+                    /// Consumers observing a rising `drops-by-subscriber-evicted`
+                    /// know the cap is too low for the workload and can plan the
+                    /// M24 followup (configurable cap or per-shard cap). Zero
+                    /// when running against a pre-M23 upstream whose WIT record
+                    /// has no `drops-by-subscriber-evicted` field.
+                    pub drops_by_subscriber_evicted: u64,
                 }
                 impl ::core::fmt::Debug for PutStats {
                     fn fmt(
@@ -1792,6 +1811,10 @@ pub mod exports {
                             .field("subscriber-drops", &self.subscriber_drops)
                             .field("drops-by-reason", &self.drops_by_reason)
                             .field("drops-by-subscriber", &self.drops_by_subscriber)
+                            .field(
+                                "drops-by-subscriber-evicted",
+                                &self.drops_by_subscriber_evicted,
+                            )
                             .finish()
                     }
                 }
@@ -3110,6 +3133,7 @@ pub mod exports {
                         subscriber_drops: subscriber_drops2,
                         drops_by_reason: drops_by_reason2,
                         drops_by_subscriber: drops_by_subscriber2,
+                        drops_by_subscriber_evicted: drops_by_subscriber_evicted2,
                     } = result0;
                     *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
                     *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
@@ -3173,6 +3197,9 @@ pub mod exports {
                         .add(88 + 1 * ::core::mem::size_of::<*const u8>())
                         .cast::<usize>() = len6;
                     *ptr1.add(88).cast::<*mut u8>() = result6;
+                    *ptr1
+                        .add(88 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(drops_by_subscriber_evicted2);
                     ptr1
                 }
                 #[doc(hidden)]
@@ -4766,28 +4793,80 @@ pub mod exports {
                     /// the final counters after a `close` without having to snapshot
                     /// them beforehand.
                     fn put_stats(&self) -> PutStats;
-                    /// Milestone 20-upstream — zero every M18/M19/M20 push-drop
-                    /// counter on this session's source face (the flat
-                    /// `dropped` and `subscriber-drops` aggregates, the
-                    /// per-reason `drops-by-reason` record, and the
-                    /// per-subscriber breakdown map). The wrapper-only counters
-                    /// (`total-puts`, `put-errors`, `last-put-timestamp-ns`) are
-                    /// deliberately NOT reset — they mean "since session open"
-                    /// and consumers expect them monotonic across the session
-                    /// lifetime.
+                    /// Milestone 20-upstream — zero the M18/M19/M20 push-drop
+                    /// counters on this session's source face.
                     ///
-                    /// Reset is NOT atomic vs. a concurrent `put`: a Push
-                    /// arriving on the wire between the reset call and its
-                    /// atomic-store completion may race and bump a counter that
-                    /// then reads slightly non-zero on the next `put-stats()`
-                    /// call. This is a deliberate observability primitive
-                    /// trade-off — a strict atomic snapshot-reset would need a
-                    /// lock over the increment site that would perturb the
-                    /// per-put latency budget the counters were designed to
-                    /// stay out of. Consumers that need exact snapshot deltas
-                    /// capture the counters BEFORE calling reset and subtract
-                    /// on subsequent reads (see the wrapper's `PutStats`
-                    /// doc-comment for the epoch pattern).
+                    /// # What CLEARS
+                    ///
+                    /// Every drop-side counter in `put-stats` returns to zero on
+                    /// the NEXT `put-stats()` call after this returns:
+                    ///
+                    ///   * `dropped` — the aggregate downstream-drop counter
+                    ///     (client-outbound + router-side re-broadcast).
+                    ///   * `subscriber-drops` — the router-side re-broadcast
+                    ///     subset.
+                    ///   * `drops-by-reason.queue-full` and every reserved slot
+                    ///     (`face-closed`, `unknown-subscriber`, `timeout`,
+                    ///     `other`).
+                    ///   * `drops-by-subscriber` — the per-ZID
+                    ///     `push_drops_per_subscriber` map is drained; entries
+                    ///     re-materialize on the first fresh drop for that ZID.
+                    ///
+                    /// # What does NOT CLEAR
+                    ///
+                    /// The wrapper-only "since-session-open" counters are
+                    /// deliberately preserved — consumers expect them
+                    /// monotonically increasing across the whole session
+                    /// lifetime, and monotonicity is load-bearing for the
+                    /// wrapper's `put-backoff` advance-detection heuristic:
+                    ///
+                    ///   * `total-puts` — running lifetime count of `put` calls.
+                    ///   * `put-errors` — running lifetime count of `put`
+                    ///     rejections.
+                    ///   * `last-put-timestamp-ns` — wall-clock ns of the most
+                    ///     recent successful `put`.
+                    ///
+                    /// If a caller needs to zero those too, they must capture
+                    /// them BEFORE `reset-put-stats` and subtract on subsequent
+                    /// reads. There is no "full reset" variant.
+                    ///
+                    /// # Race semantics (NOT ATOMIC)
+                    ///
+                    /// Reset is NOT atomic with respect to concurrent `put`
+                    /// calls; the wrapper documents the same contract at the
+                    /// TypeScript layer:
+                    ///
+                    ///   * A Push arriving on the wire between the reset call
+                    ///     and the atomic-store completion may race and bump a
+                    ///     counter that then reads slightly non-zero on the
+                    ///     next `put-stats()` call. The window is bounded by
+                    ///     the number of concurrent puts straddling the reset
+                    ///     — usually a handful, sometimes zero.
+                    ///   * A `put-stats()` call issued between the reset
+                    ///     scheduling and the atomic-store completion MAY read
+                    ///     pre-reset values.
+                    ///
+                    /// A strict atomic snapshot-reset would need a lock over
+                    /// the increment site — that would perturb the per-put
+                    /// latency budget the counters were designed to stay out
+                    /// of. The observability primitive is intentionally
+                    /// best-effort.
+                    ///
+                    /// # Recommended usage
+                    ///
+                    ///   * Call `reset-put-stats` at known-quiescent points
+                    ///     (application-controlled epochs, e.g. end of a
+                    ///     workload phase) so the race window is empty.
+                    ///   * For windowed rates over a live workload, use the
+                    ///     wrapper's `PutStatsRateReporter` (or a
+                    ///     consumer-owned diff loop over `put-stats()`) — that
+                    ///     avoids the reset race entirely by diffing snapshots
+                    ///     instead of zeroing.
+                    ///   * Do NOT rely on `reset-put-stats` as a fence for
+                    ///     put-side traffic. Nothing about the reset affects
+                    ///     in-flight or subsequent `put` semantics.
+                    ///
+                    /// # Return
                     ///
                     /// Idempotent — a second call on an already-zero counter
                     /// set is a no-op that returns `Ok(())`. Returns
@@ -5181,11 +5260,11 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 80 + 4 * ::core::mem::size_of::<*const u8>()],
+                    >; 96 + 2 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 80
-                        + 4 * ::core::mem::size_of::<*const u8>()],
+                    [::core::mem::MaybeUninit::uninit(); 96
+                        + 2 * ::core::mem::size_of::<*const u8>()],
                 );
             }
         }
@@ -5417,8 +5496,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2748] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb4\x14\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2777] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd1\x14\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -5445,36 +5524,36 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
 reply-stream\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unknown-subscrib\
 erw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x17\x01r\x02\x03zids\x05\
-countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x07\x0atotal-p\
+countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x08\x0atotal-p\
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
-w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x04\0\x09put-stats\x03\0\x1c\
-\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self\x1f\0\x20\x04\0\x20\
-[method]subscription.next-sample\x01!\x01p\x0c\x01@\x02\x04self\x1f\x09max-count\
-y\0\"\x04\0&[method]subscription.next-sample-batch\x01#\x01@\x01\x04self\x1f\x01\
-\0\x04\0\x1a[method]subscription.close\x01$\x01h\x14\x01@\x01\x04self%\0s\x04\0\x16\
-[method]query.key-expr\x01&\x04\0\x18[method]query.parameters\x01&\x01k\x08\x01@\
-\x01\x04self%\0'\x04\0\x15[method]query.payload\x01(\x01ks\x01@\x01\x04self%\0)\x04\
-\0\x16[method]query.encoding\x01*\x01j\0\x01\x05\x01@\x04\x04self%\x08key-exprs\x07\
-payload\x08\x08encodings\0+\x04\0\x13[method]query.reply\x01,\x01@\x02\x04self%\x07\
-messages\0+\x04\0\x19[method]query.reply-error\x01-\x01@\x01\x04self%\x01\0\x04\0\
-\x14[method]query.finish\x01.\x01h\x15\x01i\x14\x01k0\x01@\x01\x04self/\01\x04\0\
-\x1c[method]queryable.next-query\x012\x01@\x01\x04self/\x01\0\x04\0\x17[method]q\
-ueryable.close\x013\x01h\x16\x01k\x13\x01@\x01\x04self4\05\x04\0\x1f[method]repl\
-y-stream.next-reply\x016\x01@\x01\x04self4\x01\0\x04\0\x1a[method]reply-stream.c\
-lose\x017\x01h\x1e\x01@\x03\x04self8\x08key-exprs\x07payload\x08\0+\x04\0\x13[me\
-thod]session.put\x019\x01@\x01\x04self8\0\x1d\x04\0\x19[method]session.put-stats\
-\x01:\x01@\x01\x04self8\0+\x04\0\x1f[method]session.reset-put-stats\x01;\x01i\x0d\
-\x01j\x01<\x01\x05\x01@\x02\x04self8\x08key-exprs\0=\x04\0\x19[method]session.su\
-bscribe\x01>\x01i\x15\x01j\x01?\x01\x05\x01@\x02\x04self8\x08key-exprs\0\xc0\0\x04\
-\0![method]session.declare-queryable\x01A\x01i\x16\x01j\x01\xc2\0\x01\x05\x01@\x04\
-\x04self8\x08selectors\x07payload'\x0dconsolidation\x0f\0\xc3\0\x04\0\x13[method\
-]session.get\x01D\x04\0\x15[method]session.close\x01;\x01@\x02\x04self8\x0atimeo\
-ut-msy\0+\x04\0\x1b[method]session.close-async\x01E\x01@\x02\x04self8\x07park-ms\
-y\0+\x04\0\x14[method]session.pump\x01F\x01i\x1e\x01j\x01\xc7\0\x01\x05\x01@\x01\
-\x0cconfig-json5s\0\xc8\0\x04\0\x04open\x01I\x04\0\x1bzenoh:runtime/session@0.1.\
-0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11ses\
-sion-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x07\
-0.227.1\x10wit-bindgen-rust\x060.41.0";
+w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
+edw\x04\0\x09put-stats\x03\0\x1c\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\
+\x01\x04self\x1f\0\x20\x04\0\x20[method]subscription.next-sample\x01!\x01p\x0c\x01\
+@\x02\x04self\x1f\x09max-county\0\"\x04\0&[method]subscription.next-sample-batch\
+\x01#\x01@\x01\x04self\x1f\x01\0\x04\0\x1a[method]subscription.close\x01$\x01h\x14\
+\x01@\x01\x04self%\0s\x04\0\x16[method]query.key-expr\x01&\x04\0\x18[method]quer\
+y.parameters\x01&\x01k\x08\x01@\x01\x04self%\0'\x04\0\x15[method]query.payload\x01\
+(\x01ks\x01@\x01\x04self%\0)\x04\0\x16[method]query.encoding\x01*\x01j\0\x01\x05\
+\x01@\x04\x04self%\x08key-exprs\x07payload\x08\x08encodings\0+\x04\0\x13[method]\
+query.reply\x01,\x01@\x02\x04self%\x07messages\0+\x04\0\x19[method]query.reply-e\
+rror\x01-\x01@\x01\x04self%\x01\0\x04\0\x14[method]query.finish\x01.\x01h\x15\x01\
+i\x14\x01k0\x01@\x01\x04self/\01\x04\0\x1c[method]queryable.next-query\x012\x01@\
+\x01\x04self/\x01\0\x04\0\x17[method]queryable.close\x013\x01h\x16\x01k\x13\x01@\
+\x01\x04self4\05\x04\0\x1f[method]reply-stream.next-reply\x016\x01@\x01\x04self4\
+\x01\0\x04\0\x1a[method]reply-stream.close\x017\x01h\x1e\x01@\x03\x04self8\x08ke\
+y-exprs\x07payload\x08\0+\x04\0\x13[method]session.put\x019\x01@\x01\x04self8\0\x1d\
+\x04\0\x19[method]session.put-stats\x01:\x01@\x01\x04self8\0+\x04\0\x1f[method]s\
+ession.reset-put-stats\x01;\x01i\x0d\x01j\x01<\x01\x05\x01@\x02\x04self8\x08key-\
+exprs\0=\x04\0\x19[method]session.subscribe\x01>\x01i\x15\x01j\x01?\x01\x05\x01@\
+\x02\x04self8\x08key-exprs\0\xc0\0\x04\0![method]session.declare-queryable\x01A\x01\
+i\x16\x01j\x01\xc2\0\x01\x05\x01@\x04\x04self8\x08selectors\x07payload'\x0dconso\
+lidation\x0f\0\xc3\0\x04\0\x13[method]session.get\x01D\x04\0\x15[method]session.\
+close\x01;\x01@\x02\x04self8\x0atimeout-msy\0+\x04\0\x1b[method]session.close-as\
+ync\x01E\x01@\x02\x04self8\x07park-msy\0+\x04\0\x14[method]session.pump\x01F\x01\
+i\x1e\x01j\x01\xc7\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xc8\0\x04\0\x04open\x01\
+I\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-compo\
+nent@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0c\
+processed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

@@ -394,16 +394,27 @@ impl GuestSession for SessionResource {
         // materialization). If the session was closed we return
         // zeroed / empty counters — the caller already has
         // put_errors as the "session unhealthy" signal.
-        let (dropped, subscriber_drops, drops_by_reason_arr, drops_by_subscriber_vec) =
-            match self.inner.lock().unwrap().as_ref() {
-                Some(session) => (
-                    session.push_drop_count().unwrap_or(0),
-                    session.rebroadcast_drop_count().unwrap_or(0),
-                    session.drops_by_reason().unwrap_or([0u64; 5]),
-                    session.drops_by_subscriber().unwrap_or_default(),
-                ),
-                None => (0, 0, [0u64; 5], Vec::new()),
-            };
+        // Milestone 23-lru — also pull the bounded per-subscriber
+        // map's eviction counter (patch 0031
+        // `Session::drops_by_subscriber_evicted`). Same mutex
+        // acquisition as the other reads so the whole snapshot is
+        // atomic vs. session close.
+        let (
+            dropped,
+            subscriber_drops,
+            drops_by_reason_arr,
+            drops_by_subscriber_vec,
+            drops_by_subscriber_evicted,
+        ) = match self.inner.lock().unwrap().as_ref() {
+            Some(session) => (
+                session.push_drop_count().unwrap_or(0),
+                session.rebroadcast_drop_count().unwrap_or(0),
+                session.drops_by_reason().unwrap_or([0u64; 5]),
+                session.drops_by_subscriber().unwrap_or_default(),
+                session.drops_by_subscriber_evicted().unwrap_or(0),
+            ),
+            None => (0, 0, [0u64; 5], Vec::new(), 0),
+        };
         // Map upstream `[u64; DropReason::COUNT]` -> WIT record slot
         // by array position. The DropReason discriminant order in
         // primitives/mod.rs is (QueueFull=0, FaceClosed=1,
@@ -439,6 +450,15 @@ impl GuestSession for SessionResource {
             subscriber_drops,
             drops_by_reason,
             drops_by_subscriber,
+            // Milestone 23-lru — the LRU eviction counter on the
+            // bounded per-subscriber drop map. Non-zero means the
+            // workload's subscriber cardinality exceeded the cap
+            // (currently 256); wrapper consumers surface this to
+            // `PutStats.dropsBySubscriberEvicted` so operators know
+            // when the cap needs widening. See the WIT record's
+            // `drops-by-subscriber-evicted` doc-comment for the
+            // full semantics.
+            drops_by_subscriber_evicted,
         }
     }
 
