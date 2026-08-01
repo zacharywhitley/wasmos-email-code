@@ -1,5 +1,13 @@
 # zenoh-wasm
 
+[![Nightly](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/tegmentum/zenoh-wasm/main/.github/badges/nightly.json)](https://github.com/tegmentum/zenoh-wasm/issues?q=is%3Aissue+is%3Aopen+label%3Anightly-status)
+
+Rolls the last seven scheduled `cross-browser.yml` runs (chromium × firefox
+× webkit) into an "X/N green" summary; the badge links to the pinned
+`nightly-status` tracking issue that carries the full 7-day per-browser
+table. See `docs/milestone-30-nightly-badge.md` and
+`docs/milestone-31-readme-badge.md`.
+
 A wasm-native build of [Eclipse Zenoh](https://zenoh.io/) 1.9.0. The Zenoh
 protocol engine runs *as WebAssembly* — the same protocol crate binary
 runs in a native binary, under `wasmtime` as a `wasm32-wasip2` component,

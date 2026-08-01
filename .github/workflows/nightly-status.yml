@@ -49,14 +49,20 @@
 #   * `issues: write` — needed to create the tracking label (first
 #     fire only), find-or-create the tracking issue, and rewrite its
 #     body each run.
-#   * `contents: read` — default; the `github-script` inline JS only
-#     reads repo metadata via the REST API and does not touch the
-#     working tree.
+#   * `contents: write` — upgraded from `read` in M31-readme-badge
+#     so the second `github-script` step can commit and push the
+#     regenerated `.github/badges/nightly.json` back to `main` for
+#     the shields.io endpoint URL in `README.md` to serve. Commits
+#     use `[skip ci]` and are pushed via the default `GITHUB_TOKEN`
+#     — GitHub does not fire follow-on workflows off `GITHUB_TOKEN`
+#     pushes (see docs/milestone-31-readme-badge.md §"commit-push
+#     loop"), so the marker is belt-and-braces.
 #   * Least-privilege — `cross-browser.yml` deliberately does NOT
-#     get the `issues: write` grant this workflow needs. Scoping the
-#     write here keeps the blast radius of the browser install /
-#     Playwright / wasm-build surface (which is what the nightly
-#     matrix actually runs) unchanged.
+#     get the `issues: write` or `contents: write` grants this
+#     workflow needs. Scoping the writes here keeps the blast
+#     radius of the browser install / Playwright / wasm-build
+#     surface (which is what the nightly matrix actually runs)
+#     unchanged.
 
 name: Nightly status
 
@@ -82,7 +88,7 @@ concurrency:
     cancel-in-progress: false
 
 permissions:
-    contents: read
+    contents: write
     issues: write
 
 jobs:
@@ -91,7 +97,18 @@ jobs:
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
-            - name: Update nightly-status tracking issue
+            # Needed for the badge-commit step below to have a working
+            # tree; the API-only rollup step does not itself need a
+            # checkout, but folding one in up front is cheaper than
+            # two conditional steps. `fetch-depth: 1` — the badge
+            # commit is one file against the tip of the default branch;
+            # no history rewrite, no rebase.
+            - name: Checkout repo
+              uses: actions/checkout@v4
+              with:
+                  fetch-depth: 1
+
+            - name: Update nightly-status tracking issue and write badge JSON
               uses: actions/github-script@v7
               env:
                   RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -255,3 +272,83 @@ jobs:
                           });
                           console.log(`Opened tracking issue #${created.number}: ${created.html_url}`);
                       }
+
+                      // ---- M31-readme-badge -----------------------
+                      //
+                      // Compute a compact "X/N green" summary and
+                      // emit a shields.io endpoint-schema JSON to
+                      // `.github/badges/nightly.json` for the README
+                      // badge. See docs/milestone-31-readme-badge.md.
+                      //
+                      // "Green" here is per-RUN, not per-cell: a run
+                      // counts green only when all three browsers
+                      // succeeded. `success` is the only conclusion
+                      // that reads as "cell green"; `skipped`,
+                      // `cancelled`, `null`, and anything else count
+                      // as not-green — matching the table's `pass`
+                      // symbol.
+                      const totalRuns = rows.length;
+                      let greenRuns = 0;
+                      for (const r of rows) {
+                          if (browsers.every(b => r.perBrowser[b] === 'success')) {
+                              greenRuns++;
+                          }
+                      }
+                      let badgeMessage;
+                      let badgeColor;
+                      if (totalRuns === 0) {
+                          badgeMessage = 'no data';
+                          badgeColor = 'lightgrey';
+                      } else {
+                          badgeMessage = `${greenRuns}/${totalRuns} green`;
+                          if (greenRuns === totalRuns) {
+                              badgeColor = 'brightgreen';
+                          } else if (greenRuns * 2 >= totalRuns) {
+                              // >= 50% green: still mostly-passing.
+                              badgeColor = 'yellow';
+                          } else if (greenRuns > 0) {
+                              badgeColor = 'orange';
+                          } else {
+                              badgeColor = 'red';
+                          }
+                      }
+                      const badge = {
+                          schemaVersion: 1,
+                          label: 'nightly',
+                          message: badgeMessage,
+                          color: badgeColor,
+                      };
+                      const fs = require('fs');
+                      const path = require('path');
+                      const badgePath = '.github/badges/nightly.json';
+                      fs.mkdirSync(path.dirname(badgePath), {recursive: true});
+                      fs.writeFileSync(badgePath, JSON.stringify(badge, null, 2) + '\n');
+                      console.log(`Wrote ${badgePath}: ${JSON.stringify(badge)}`);
+
+            # Commit-push `.github/badges/nightly.json` if it changed.
+            #
+            # `git diff --quiet` short-circuits with exit 0 when the
+            # regenerated JSON matches what's on disk — the common
+            # boring-day case (all seven runs green, counts unchanged)
+            # produces no commit at all, so `git log` on `main` stays
+            # clean when the signal is stable.
+            #
+            # Commit message carries `[skip ci]`. `GITHUB_TOKEN`-authored
+            # pushes already do not fire follow-on workflows in the
+            # first place (GitHub's anti-recursion default), so the
+            # marker is belt-and-braces documentation for the human
+            # reader scrolling `git log`.
+            #
+            # Author is `github-actions[bot]` with the standard noreply
+            # address so the commit is clearly attributable to CI.
+            - name: Commit updated badge JSON
+              run: |
+                  if git diff --quiet -- .github/badges/nightly.json; then
+                      echo "Badge JSON unchanged — skipping commit."
+                      exit 0
+                  fi
+                  git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+                  git config user.name "github-actions[bot]"
+                  git add .github/badges/nightly.json
+                  git commit -m "chore(ci): update nightly badge [skip ci]"
+                  git push
