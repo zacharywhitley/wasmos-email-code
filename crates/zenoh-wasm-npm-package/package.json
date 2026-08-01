@@ -41,6 +41,7 @@
     "files": [
         "dist/",
         "runtime/",
+        "pkg/",
         "CHANGELOG.md",
         "README.md",
         "LICENSE"

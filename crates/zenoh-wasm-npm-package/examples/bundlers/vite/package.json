@@ -1,0 +1,19 @@
+{
+    "name": "zenoh-wasm-vite-example",
+    "private": true,
+    "version": "0.0.0",
+    "type": "module",
+    "description": "Vite consumer for @tegmentum/zenoh-wasm — session.open + put + subscribe.",
+    "scripts": {
+        "dev": "vite",
+        "build": "vite build",
+        "preview": "vite preview --port 5175 --strictPort"
+    },
+    "dependencies": {
+        "@tegmentum/zenoh-wasm": "file:../../.."
+    },
+    "devDependencies": {
+        "typescript": "^5.6.0",
+        "vite": "^5.4.10"
+    }
+}

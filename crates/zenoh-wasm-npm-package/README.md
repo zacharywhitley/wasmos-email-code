@@ -424,15 +424,46 @@ tracked as post-beta work — target: <500 KiB gzipped.
 
 The transpiled bundle uses relative import paths to reach its
 `.core.wasm` sibling files (`new URL('./session.core.wasm',
-import.meta.url)`). Bundlers must be told to preserve this shape:
+import.meta.url)`). Bundlers must be told to preserve this shape.
 
-- **Vite**: add `assetsInclude: ['**/*.wasm']` to `vite.config.ts`.
-- **Webpack**: use `asset/resource` for `.wasm` files (Webpack 5+).
-- **esbuild**: use the `--loader:.wasm=file` flag.
-- **Rollup**: use `@rollup/plugin-url` with `include: ['**/*.wasm']`.
+Three worked examples ship under
+[`examples/bundlers/`](./examples/bundlers) — each installs cleanly,
+builds cleanly, and passes a Firefox-headless session.open + put +
+subscribe round-trip via
+[`scripts/m18-bundlers-e2e.sh`](../../scripts/m18-bundlers-e2e.sh):
 
-Or just do nothing — Node ESM and the browser's importmap example
-resolve the URLs natively via `import.meta.url`.
+- [`examples/bundlers/vite/`](./examples/bundlers/vite) — Vite 5.x.
+  Needs `optimizeDeps.exclude`, `assetsInclude: ['**/*.wasm']`,
+  `build.target: 'esnext'`, and — for local `file:` deps —
+  `server.fs.allow`.
+- [`examples/bundlers/webpack/`](./examples/bundlers/webpack) —
+  Webpack 5. Needs `experiments.{asyncWebAssembly, topLevelAwait}`,
+  `asset/resource` for `.wasm`, `parser.javascript.url: 'relative'`,
+  `resolve.symlinks: false`, and a `NormalModuleReplacementPlugin`
+  for `node:*` imports.
+- [`examples/bundlers/esbuild/`](./examples/bundlers/esbuild) —
+  esbuild ≥ 0.24. Needs `loader: { '.wasm': 'file' }` (NOT
+  `binary`), `external: ['node:*']`, and a small copy plugin for
+  the four wasm siblings.
+
+Full landing doc + friction retro:
+[`docs/milestone-18-bundlers.md`](../../docs/milestone-18-bundlers.md).
+
+## Bundler-less (importmap)
+
+Consumers who prefer a plain `<script type="module">` (no build
+step) can copy [`pkg/importmap.snippet.html`](./pkg/importmap.snippet.html)
+verbatim. Ships in two shapes:
+
+- **Shape A (jsdelivr CDN)** — jsdelivr URLs; works once the package
+  is on npmjs.com.
+- **Shape B (locally installed)** — points at `/dist/...` and
+  `/node_modules/@bytecodealliance/preview2-shim/...`; the exact
+  layout the M9-M16a demo consumer app has always used.
+
+Live regression test:
+[`examples/importmap-hello.html`](./examples/importmap-hello.html)
+(driven by the m18 e2e script's importmap step).
 
 ## Wire it up manually (advanced)
 
