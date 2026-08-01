@@ -565,6 +565,45 @@ export interface PutStats {
      * `dropsBySubscriberEvicted` property.
      */
     dropsBySubscriberEvicted: bigint;
+
+    /**
+     * Milestone 23-epoch-reset — cursor stamped by the most recent
+     * `Session.resetPutStatsAtEpoch(epoch)` call, or `0n` when
+     * either that method was never called on this session or
+     * only the plain unstamped `Session.resetPutStats()` variant
+     * was used (that variant deliberately leaves this slot
+     * alone, so a consumer that mixes both variants sees a `0n`
+     * snapshot for the plain reset).
+     *
+     * Sourced from upstream Zenoh patch 0032 (adds
+     * `Face::reset_epoch: AtomicU64` + `Session::reset_epoch()`).
+     * `0n` on pre-M23 raw runtimes; the wrapper feature-detects
+     * and coerces `undefined` at the raw boundary to `0n` for a
+     * stable downstream shape.
+     *
+     * ## Consumer usage
+     *
+     * Callers pair `resetEpoch` with the drop counters
+     * (`dropped`, `dropsByReason.*`, `dropsBySubscriber`) to
+     * distinguish "42 drops since session open" from "42 drops
+     * since epoch N." Typical shape: at the start of a workload
+     * phase, call `resetPutStatsAtEpoch(epochN)`; on every
+     * subsequent `putStats()` snapshot, check `resetEpoch` to
+     * confirm the counters are being read against the expected
+     * baseline (a rolling-restart scenario, a peer reconnect,
+     * or a concurrent consumer that also issues its own resets
+     * can otherwise surprise a caller that assumes its
+     * `resetPutStats` was the last one).
+     *
+     * ## `0n` sentinel
+     *
+     * `0n` is the "unset" sentinel — callers that need to
+     * distinguish "epoch 0 was explicitly stamped" from "no
+     * epoch was ever stamped" MUST NOT use `0n` as a live epoch
+     * (same convention `lastPutTimestampNs` uses for
+     * `undefined`).
+     */
+    resetEpoch: bigint;
 }
 
 /**
@@ -785,6 +824,14 @@ export class Session implements SessionGate {
      * warning instead of flooding the console.
      */
     private warnedNoResetPutStats = false;
+    /**
+     * @internal — M23 wrapper — one-shot flag so a
+     * `resetPutStatsAtEpoch()` caller on a pre-M23 raw runtime
+     * gets exactly one warning instead of flooding the console.
+     * Independent of `warnedNoResetPutStats` — the two methods
+     * degrade separately.
+     */
+    private warnedNoResetPutStatsAtEpoch = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -1402,6 +1449,8 @@ export class Session implements SessionGate {
                     other: 0n,
                 },
                 dropsBySubscriberEvicted: 0n,
+                // M23 — unset sentinel when the raw side is pre-M17-bc.
+                resetEpoch: 0n,
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -1448,6 +1497,13 @@ export class Session implements SessionGate {
             // pre-M23 raw runtimes whose transpiled shape lacks
             // `dropsBySubscriberEvicted`.
             dropsBySubscriberEvicted: raw.dropsBySubscriberEvicted ?? 0n,
+            // Milestone 23-epoch-reset — cursor-anchored reset. `0n`
+            // when the raw side is pre-M23 OR when neither
+            // `resetPutStatsAtEpoch` has been called nor a previous
+            // epoch is still stored on the source face. See the
+            // wrapper `PutStats.resetEpoch` doc for the "0n = unset"
+            // convention.
+            resetEpoch: raw.resetEpoch ?? 0n,
         };
     }
 
@@ -1533,6 +1589,25 @@ export class Session implements SessionGate {
      * writing forward-compatible code can call this in a loop without
      * a runtime exception on older artifacts.
      *
+     * ## When to use this vs. `resetPutStatsAtEpoch`
+     *
+     * This plain variant leaves the `putStats().resetEpoch` slot
+     * alone — a `putStats()` snapshot taken after `resetPutStats()`
+     * returns the same `resetEpoch` value it did before (whatever
+     * the last `resetPutStatsAtEpoch()` call stamped, or `0n` if
+     * none has been called). Use it when you just need to zero
+     * the drop counters without correlating the reset with an
+     * application-supplied epoch.
+     *
+     * When you DO need that correlation — e.g. to prove a
+     * `dropped == 42` reading came AFTER a specific workload-phase
+     * reset rather than the previous one, or to survive a
+     * concurrent consumer that also resets — use
+     * `resetPutStatsAtEpoch(epoch)` (M23) instead. That variant
+     * stamps `epoch` on the same source-face slot the
+     * `resetEpoch` field surfaces, so a subsequent `putStats()`
+     * carries the value back and the caller can check for it.
+     *
      * @example
      * ```ts
      * // Application-epoch reset pattern:
@@ -1561,6 +1636,94 @@ export class Session implements SessionGate {
         // Await for future-proofing so a WIT extension that promotes
         // it to async doesn't break callers.
         await Promise.resolve(this.raw.resetPutStats());
+    }
+
+    /**
+     * Milestone 23-epoch-reset — cursor-anchored variant of
+     * `resetPutStats`. Performs the same counter clear (see the
+     * `resetPutStats` doc for the exhaustive list of what
+     * clears vs. what is preserved and the race semantics) AND
+     * stamps `epoch` on the source face's monotonic reset-cursor
+     * slot. Subsequent `putStats()` snapshots surface the stored
+     * value back through `PutStats.resetEpoch`.
+     *
+     * ## Epoch semantics
+     *
+     * The `epoch` argument is an opaque `u64` chosen by the
+     * caller — wall-clock milliseconds (`Date.now()`), seconds-
+     * since-startup, an application-defined logical clock, a
+     * workload-phase index — interpreted only by the caller's
+     * own diff logic. Monotonically-increasing convention is
+     * recommended but not enforced at any layer (upstream, WIT,
+     * or wrapper): a caller passing a decreasing epoch stores
+     * the smaller value.
+     *
+     * `0` / `0n` is the "unset" sentinel on the read side; a
+     * caller reading `putStats().resetEpoch == 0n` cannot tell
+     * from that alone whether "epoch 0 was stamped" or "no
+     * epoch was ever stamped." Callers who need the distinction
+     * MUST NOT use `0` as a live epoch.
+     *
+     * ## `number` vs `bigint`
+     *
+     * Accepts either — a `number` is coerced via `BigInt(...)`
+     * so millisecond timestamps from `Date.now()` don't force
+     * every caller to spell `BigInt(Date.now())`. Values that
+     * lose precision as a JS `number` (beyond
+     * `Number.MAX_SAFE_INTEGER`, i.e. year ~285474 AD in
+     * milliseconds) MUST be passed as `bigint` — the wrapper
+     * does NOT throw on lossy coerce; the guest just stamps the
+     * lossily-rounded value.
+     *
+     * ## Runtime routing + fallback
+     *
+     * Same routing as `resetPutStats` — not routed through the
+     * per-Session mutex; sync at the raw layer. Falls back to a
+     * warn-once no-op when the raw runtime doesn't expose
+     * `resetPutStatsAtEpoch` (pre-M23 transpiled artifact) so
+     * forward-compatible consumers can call this in a loop
+     * without a runtime exception on older artifacts. Distinct
+     * one-shot warn from the `resetPutStats` fallback — the two
+     * methods degrade separately (a pre-M23 raw runtime may
+     * still have `resetPutStats` from M20).
+     *
+     * @param epoch The application-supplied epoch. Passed as
+     * `bigint` for cursor-safety (JS `number` is 53-bit safe);
+     * a `number` argument is coerced via `BigInt(Math.trunc(...))`
+     * for the common `Date.now()` case.
+     *
+     * @example
+     * ```ts
+     * // Wall-clock-anchored reset:
+     * const epoch = Date.now();
+     * await sess.resetPutStatsAtEpoch(epoch);
+     * // ... run workload phase ...
+     * const stats = await sess.putStats();
+     * if (stats.resetEpoch !== BigInt(epoch)) {
+     *     throw new Error('a concurrent consumer re-reset us');
+     * }
+     * console.log(`dropped=${stats.dropped} since epoch=${epoch}`);
+     * ```
+     */
+    async resetPutStatsAtEpoch(epoch: bigint | number): Promise<void> {
+        if (typeof this.raw.resetPutStatsAtEpoch !== 'function') {
+            if (!this.warnedNoResetPutStatsAtEpoch) {
+                this.warnedNoResetPutStatsAtEpoch = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.resetPutStatsAtEpoch: raw runtime is pre-M23; ' +
+                    'no-op. Re-run regen-runtime.sh to enable.',
+                );
+            }
+            return;
+        }
+        // Coerce number → bigint at the boundary. Values above
+        // Number.MAX_SAFE_INTEGER lose precision here but are
+        // stamped as-is; the guest doesn't validate the epoch.
+        const epochBig = typeof epoch === 'bigint'
+            ? epoch
+            : BigInt(Math.trunc(epoch));
+        await Promise.resolve(this.raw.resetPutStatsAtEpoch(epochBig));
     }
 
     /**

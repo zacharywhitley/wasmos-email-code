@@ -394,17 +394,22 @@ impl GuestSession for SessionResource {
         // materialization). If the session was closed we return
         // zeroed / empty counters — the caller already has
         // put_errors as the "session unhealthy" signal.
-        // Milestone 23-lru — also pull the bounded per-subscriber
+        // Milestone 23-lru — pull the bounded per-subscriber
         // map's eviction counter (patch 0031
-        // `Session::drops_by_subscriber_evicted`). Same mutex
-        // acquisition as the other reads so the whole snapshot is
-        // atomic vs. session close.
+        // `Session::drops_by_subscriber_evicted`).
+        // Milestone 23-epoch-reset — pull the source face's
+        // reset-cursor slot (patch 0032 `Session::reset_epoch`).
+        // Both are included in the same mutex acquisition as the
+        // counters so the whole snapshot is atomic vs session close
+        // and a consumer that observes a delta on `dropped` can
+        // tell which epoch that delta was measured against.
         let (
             dropped,
             subscriber_drops,
             drops_by_reason_arr,
             drops_by_subscriber_vec,
             drops_by_subscriber_evicted,
+            reset_epoch,
         ) = match self.inner.lock().unwrap().as_ref() {
             Some(session) => (
                 session.push_drop_count().unwrap_or(0),
@@ -412,8 +417,9 @@ impl GuestSession for SessionResource {
                 session.drops_by_reason().unwrap_or([0u64; 5]),
                 session.drops_by_subscriber().unwrap_or_default(),
                 session.drops_by_subscriber_evicted().unwrap_or(0),
+                session.reset_epoch().unwrap_or(0),
             ),
-            None => (0, 0, [0u64; 5], Vec::new(), 0),
+            None => (0, 0, [0u64; 5], Vec::new(), 0, 0),
         };
         // Map upstream `[u64; DropReason::COUNT]` -> WIT record slot
         // by array position. The DropReason discriminant order in
@@ -450,15 +456,8 @@ impl GuestSession for SessionResource {
             subscriber_drops,
             drops_by_reason,
             drops_by_subscriber,
-            // Milestone 23-lru — the LRU eviction counter on the
-            // bounded per-subscriber drop map. Non-zero means the
-            // workload's subscriber cardinality exceeded the cap
-            // (currently 256); wrapper consumers surface this to
-            // `PutStats.dropsBySubscriberEvicted` so operators know
-            // when the cap needs widening. See the WIT record's
-            // `drops-by-subscriber-evicted` doc-comment for the
-            // full semantics.
             drops_by_subscriber_evicted,
+            reset_epoch,
         }
     }
 
@@ -482,6 +481,27 @@ impl GuestSession for SessionResource {
         session
             .reset_put_stats()
             .map_err(|e| SessionError::Other(format!("reset-put-stats failed: {e}")))
+    }
+
+    /// Milestone 23-epoch-reset — cursor-anchored variant of
+    /// `reset_put_stats`. Performs the same counter clear AND
+    /// stamps `epoch` on the source face's monotonic reset-cursor
+    /// slot (patch 0031). Same-shape sync body as
+    /// `reset_put_stats` — the underlying upstream call is a pair
+    /// of Relaxed atomic stores + a brief RwLock write-clear on
+    /// the per-subscriber map + one more Relaxed store for the
+    /// epoch; no `drive` needed. See wit/session.wit
+    /// `reset-put-stats-at-epoch` for epoch semantics and the
+    /// `put-stats.reset-epoch` read-back path.
+    fn reset_put_stats_at_epoch(&self, epoch: u64) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        session
+            .reset_put_stats_at_epoch(epoch)
+            .map_err(|e| SessionError::Other(format!("reset-put-stats-at-epoch failed: {e}")))
     }
 
     fn subscribe(&self, key_expr: String) -> Result<SubscriptionResourceHandle, SessionError> {

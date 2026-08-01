@@ -1797,6 +1797,25 @@ pub mod exports {
                     /// when running against a pre-M23 upstream whose WIT record
                     /// has no `drops-by-subscriber-evicted` field.
                     pub drops_by_subscriber_evicted: u64,
+                    /// Milestone 23-epoch-reset — cursor stamped by the most
+                    /// recent `reset-put-stats-at-epoch` call, or `0` when
+                    /// either `reset-put-stats-at-epoch` has never been called
+                    /// or only the unstamped `reset-put-stats` variant was
+                    /// used (that variant deliberately leaves this slot alone,
+                    /// so a consumer that mixes both variants gets a `0`
+                    /// snapshot for the plain reset). Sourced from upstream
+                    /// patch 0032 (adds `Face::reset_epoch: AtomicU64` +
+                    /// `Session::reset_epoch()`). Consumers pair this with
+                    /// `dropped` / `drops-by-reason` / `drops-by-subscriber`
+                    /// to distinguish "counters since session open" from
+                    /// "counters since epoch N".
+                    ///
+                    /// Convention: `0` is the "unset" sentinel — callers that
+                    /// need to distinguish "epoch 0 was explicitly stamped"
+                    /// from "no epoch stamped" MUST NOT use `0` as a live
+                    /// epoch (same convention `last-put-timestamp-ns` uses
+                    /// for its `None`).
+                    pub reset_epoch: u64,
                 }
                 impl ::core::fmt::Debug for PutStats {
                     fn fmt(
@@ -1815,6 +1834,7 @@ pub mod exports {
                                 "drops-by-subscriber-evicted",
                                 &self.drops_by_subscriber_evicted,
                             )
+                            .field("reset-epoch", &self.reset_epoch)
                             .finish()
                     }
                 }
@@ -3134,6 +3154,7 @@ pub mod exports {
                         drops_by_reason: drops_by_reason2,
                         drops_by_subscriber: drops_by_subscriber2,
                         drops_by_subscriber_evicted: drops_by_subscriber_evicted2,
+                        reset_epoch: reset_epoch2,
                     } = result0;
                     *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
                     *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
@@ -3200,6 +3221,9 @@ pub mod exports {
                     *ptr1
                         .add(88 + 2 * ::core::mem::size_of::<*const u8>())
                         .cast::<i64>() = _rt::as_i64(drops_by_subscriber_evicted2);
+                    *ptr1
+                        .add(96 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(reset_epoch2);
                     ptr1
                 }
                 #[doc(hidden)]
@@ -3320,6 +3344,148 @@ pub mod exports {
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
                 pub unsafe fn __post_return_method_session_reset_put_stats<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_reset_put_stats_at_epoch_cabi<
+                    T: GuestSession,
+                >(arg0: *mut u8, arg1: i64) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::reset_put_stats_at_epoch(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        arg1 as u64,
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(_) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec2 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                                    let len2 = vec2.len();
+                                    ::core::mem::forget(vec2);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len2;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr2.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_reset_put_stats_at_epoch<
                     T: GuestSession,
                 >(arg0: *mut u8) {
                     let l0 = i32::from(*arg0.add(0).cast::<u8>());
@@ -4871,7 +5037,69 @@ pub mod exports {
                     /// Idempotent — a second call on an already-zero counter
                     /// set is a no-op that returns `Ok(())`. Returns
                     /// `already-closed` if the session has been closed.
+                    ///
+                    /// # When to use this vs. `reset-put-stats-at-epoch`
+                    ///
+                    /// This plain variant is fine for the "one-shot reset at
+                    /// application startup" or "wipe counters before the next
+                    /// benchmark phase" use-case. It does NOT stamp any
+                    /// epoch — the next `put-stats()` snapshot's
+                    /// `reset-epoch` slot stays at whatever value the last
+                    /// epoch-anchored reset left there (or `0` if none was
+                    /// ever issued). Callers that need to correlate a reset
+                    /// with an application epoch — a timestamp, sequence
+                    /// number, workload-phase index — should use the M23
+                    /// `reset-put-stats-at-epoch` companion below.
                     fn reset_put_stats(&self) -> Result<(), SessionError>;
+                    /// Milestone 23-epoch-reset — cursor-anchored variant of
+                    /// `reset-put-stats` above. Performs the same counter
+                    /// clear AND stamps `epoch` on the source face's
+                    /// monotonic reset-cursor slot; subsequent `put-stats()`
+                    /// snapshots surface it back via `put-stats.reset-epoch`.
+                    ///
+                    /// # Epoch semantics
+                    ///
+                    /// The `epoch` argument is an opaque `u64` chosen by the
+                    /// caller — wall-clock milliseconds, seconds-since-
+                    /// startup, an application-defined logical clock —
+                    /// interpreted only by the caller's own diff logic.
+                    /// Monotonically-increasing convention is recommended
+                    /// but not enforced upstream: a caller passing a
+                    /// decreasing epoch stores the smaller value. The
+                    /// wrapper does not clamp either — a decreasing epoch is
+                    /// treated as intentional.
+                    ///
+                    /// `0` is the "unset" sentinel on the read side — a
+                    /// caller that reads `put-stats.reset-epoch == 0` cannot
+                    /// tell from that alone whether "epoch 0 was stamped" or
+                    /// "no epoch was ever stamped." Callers who need the
+                    /// distinction MUST NOT use `0` as a live epoch (same
+                    /// convention `last-put-timestamp-ns` uses for `None`).
+                    ///
+                    /// # Idempotency
+                    ///
+                    /// Calling `reset-put-stats-at-epoch(N)` twice in a row
+                    /// with the same `N` is idempotent — the counter clear
+                    /// on the second call is a no-op on already-zero
+                    /// counters, and the epoch store re-stamps the same
+                    /// value. Returns `Ok(())` both times.
+                    ///
+                    /// # Race semantics
+                    ///
+                    /// Identical to `reset-put-stats` (see above): the
+                    /// counter clear is NOT atomic vs. concurrent `put`
+                    /// calls, and the epoch store is a plain Relaxed
+                    /// atomic — a `put` in flight during the reset may bump
+                    /// a counter that then reads slightly non-zero on the
+                    /// next snapshot. Use at application-controlled
+                    /// quiescent points for best-effort atomicity.
+                    ///
+                    /// Returns `already-closed` if the session has been
+                    /// closed.
+                    fn reset_put_stats_at_epoch(
+                        &self,
+                        epoch: u64,
+                    ) -> Result<(), SessionError>;
                     /// Declare a subscription on `key-expr` (a possibly-wildcarded
                     /// selector, e.g. `demo/**`). Returns a `subscription` resource
                     /// whose `next-sample` yields incoming samples. See design §G
@@ -5150,6 +5378,20 @@ pub mod exports {
                         __post_return_method_session_reset_put_stats::<<$ty as
                         $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
                         (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.reset-put-stats-at-epoch")]
+                        unsafe extern "C" fn
+                        export_method_session_reset_put_stats_at_epoch(arg0 : * mut u8,
+                        arg1 : i64,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_session_reset_put_stats_at_epoch_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0, arg1) } } #[unsafe
+                        (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.reset-put-stats-at-epoch")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_reset_put_stats_at_epoch(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_session_reset_put_stats_at_epoch::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.subscribe")] unsafe
                         extern "C" fn export_method_session_subscribe(arg0 : * mut u8,
                         arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
@@ -5260,10 +5502,10 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 96 + 2 * ::core::mem::size_of::<*const u8>()],
+                    >; 104 + 2 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 96
+                    [::core::mem::MaybeUninit::uninit(); 104
                         + 2 * ::core::mem::size_of::<*const u8>()],
                 );
             }
@@ -5496,8 +5738,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2777] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd1\x14\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2854] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x9e\x15\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -5512,7 +5754,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01Bb\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
+-network@0.1.0\x05\x03\x01Bd\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
 \x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0econnec\
 t-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01s\0\
 \x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -5524,36 +5766,38 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
 reply-stream\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unknown-subscrib\
 erw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x17\x01r\x02\x03zids\x05\
-countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x08\x0atotal-p\
+countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x09\x0atotal-p\
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
 w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
-edw\x04\0\x09put-stats\x03\0\x1c\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\
-\x01\x04self\x1f\0\x20\x04\0\x20[method]subscription.next-sample\x01!\x01p\x0c\x01\
-@\x02\x04self\x1f\x09max-county\0\"\x04\0&[method]subscription.next-sample-batch\
-\x01#\x01@\x01\x04self\x1f\x01\0\x04\0\x1a[method]subscription.close\x01$\x01h\x14\
-\x01@\x01\x04self%\0s\x04\0\x16[method]query.key-expr\x01&\x04\0\x18[method]quer\
-y.parameters\x01&\x01k\x08\x01@\x01\x04self%\0'\x04\0\x15[method]query.payload\x01\
-(\x01ks\x01@\x01\x04self%\0)\x04\0\x16[method]query.encoding\x01*\x01j\0\x01\x05\
-\x01@\x04\x04self%\x08key-exprs\x07payload\x08\x08encodings\0+\x04\0\x13[method]\
-query.reply\x01,\x01@\x02\x04self%\x07messages\0+\x04\0\x19[method]query.reply-e\
-rror\x01-\x01@\x01\x04self%\x01\0\x04\0\x14[method]query.finish\x01.\x01h\x15\x01\
-i\x14\x01k0\x01@\x01\x04self/\01\x04\0\x1c[method]queryable.next-query\x012\x01@\
-\x01\x04self/\x01\0\x04\0\x17[method]queryable.close\x013\x01h\x16\x01k\x13\x01@\
-\x01\x04self4\05\x04\0\x1f[method]reply-stream.next-reply\x016\x01@\x01\x04self4\
-\x01\0\x04\0\x1a[method]reply-stream.close\x017\x01h\x1e\x01@\x03\x04self8\x08ke\
-y-exprs\x07payload\x08\0+\x04\0\x13[method]session.put\x019\x01@\x01\x04self8\0\x1d\
-\x04\0\x19[method]session.put-stats\x01:\x01@\x01\x04self8\0+\x04\0\x1f[method]s\
-ession.reset-put-stats\x01;\x01i\x0d\x01j\x01<\x01\x05\x01@\x02\x04self8\x08key-\
-exprs\0=\x04\0\x19[method]session.subscribe\x01>\x01i\x15\x01j\x01?\x01\x05\x01@\
-\x02\x04self8\x08key-exprs\0\xc0\0\x04\0![method]session.declare-queryable\x01A\x01\
-i\x16\x01j\x01\xc2\0\x01\x05\x01@\x04\x04self8\x08selectors\x07payload'\x0dconso\
-lidation\x0f\0\xc3\0\x04\0\x13[method]session.get\x01D\x04\0\x15[method]session.\
-close\x01;\x01@\x02\x04self8\x0atimeout-msy\0+\x04\0\x1b[method]session.close-as\
-ync\x01E\x01@\x02\x04self8\x07park-msy\0+\x04\0\x14[method]session.pump\x01F\x01\
-i\x1e\x01j\x01\xc7\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xc8\0\x04\0\x04open\x01\
-I\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-compo\
-nent@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0c\
-processed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+edw\x0breset-epochw\x04\0\x09put-stats\x03\0\x1c\x04\0\x07session\x03\x01\x01h\x0d\
+\x01k\x0c\x01@\x01\x04self\x1f\0\x20\x04\0\x20[method]subscription.next-sample\x01\
+!\x01p\x0c\x01@\x02\x04self\x1f\x09max-county\0\"\x04\0&[method]subscription.nex\
+t-sample-batch\x01#\x01@\x01\x04self\x1f\x01\0\x04\0\x1a[method]subscription.clo\
+se\x01$\x01h\x14\x01@\x01\x04self%\0s\x04\0\x16[method]query.key-expr\x01&\x04\0\
+\x18[method]query.parameters\x01&\x01k\x08\x01@\x01\x04self%\0'\x04\0\x15[method\
+]query.payload\x01(\x01ks\x01@\x01\x04self%\0)\x04\0\x16[method]query.encoding\x01\
+*\x01j\0\x01\x05\x01@\x04\x04self%\x08key-exprs\x07payload\x08\x08encodings\0+\x04\
+\0\x13[method]query.reply\x01,\x01@\x02\x04self%\x07messages\0+\x04\0\x19[method\
+]query.reply-error\x01-\x01@\x01\x04self%\x01\0\x04\0\x14[method]query.finish\x01\
+.\x01h\x15\x01i\x14\x01k0\x01@\x01\x04self/\01\x04\0\x1c[method]queryable.next-q\
+uery\x012\x01@\x01\x04self/\x01\0\x04\0\x17[method]queryable.close\x013\x01h\x16\
+\x01k\x13\x01@\x01\x04self4\05\x04\0\x1f[method]reply-stream.next-reply\x016\x01\
+@\x01\x04self4\x01\0\x04\0\x1a[method]reply-stream.close\x017\x01h\x1e\x01@\x03\x04\
+self8\x08key-exprs\x07payload\x08\0+\x04\0\x13[method]session.put\x019\x01@\x01\x04\
+self8\0\x1d\x04\0\x19[method]session.put-stats\x01:\x01@\x01\x04self8\0+\x04\0\x1f\
+[method]session.reset-put-stats\x01;\x01@\x02\x04self8\x05epochw\0+\x04\0([metho\
+d]session.reset-put-stats-at-epoch\x01<\x01i\x0d\x01j\x01=\x01\x05\x01@\x02\x04s\
+elf8\x08key-exprs\0>\x04\0\x19[method]session.subscribe\x01?\x01i\x15\x01j\x01\xc0\
+\0\x01\x05\x01@\x02\x04self8\x08key-exprs\0\xc1\0\x04\0![method]session.declare-\
+queryable\x01B\x01i\x16\x01j\x01\xc3\0\x01\x05\x01@\x04\x04self8\x08selectors\x07\
+payload'\x0dconsolidation\x0f\0\xc4\0\x04\0\x13[method]session.get\x01E\x04\0\x15\
+[method]session.close\x01;\x01@\x02\x04self8\x0atimeout-msy\0+\x04\0\x1b[method]\
+session.close-async\x01F\x01@\x02\x04self8\x07park-msy\0+\x04\0\x14[method]sessi\
+on.pump\x01G\x01i\x1e\x01j\x01\xc8\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xc9\0\x04\
+\0\x04open\x01J\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime\
+/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09\
+producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rus\
+t\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

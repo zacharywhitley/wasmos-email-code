@@ -447,6 +447,26 @@ interface session {
         /// when running against a pre-M23 upstream whose WIT record
         /// has no `drops-by-subscriber-evicted` field.
         drops-by-subscriber-evicted: u64,
+
+        /// Milestone 23-epoch-reset — cursor stamped by the most
+        /// recent `reset-put-stats-at-epoch` call, or `0` when
+        /// either `reset-put-stats-at-epoch` has never been called
+        /// or only the unstamped `reset-put-stats` variant was
+        /// used (that variant deliberately leaves this slot alone,
+        /// so a consumer that mixes both variants gets a `0`
+        /// snapshot for the plain reset). Sourced from upstream
+        /// patch 0032 (adds `Face::reset_epoch: AtomicU64` +
+        /// `Session::reset_epoch()`). Consumers pair this with
+        /// `dropped` / `drops-by-reason` / `drops-by-subscriber`
+        /// to distinguish "counters since session open" from
+        /// "counters since epoch N".
+        ///
+        /// Convention: `0` is the "unset" sentinel — callers that
+        /// need to distinguish "epoch 0 was explicitly stamped"
+        /// from "no epoch stamped" MUST NOT use `0` as a live
+        /// epoch (same convention `last-put-timestamp-ns` uses
+        /// for its `None`).
+        reset-epoch: u64,
     }
 
     /// Milestone 20-upstream — per-reason drop breakdown record,
@@ -607,7 +627,67 @@ interface session {
         /// Idempotent — a second call on an already-zero counter
         /// set is a no-op that returns `Ok(())`. Returns
         /// `already-closed` if the session has been closed.
+        ///
+        /// # When to use this vs. `reset-put-stats-at-epoch`
+        ///
+        /// This plain variant is fine for the "one-shot reset at
+        /// application startup" or "wipe counters before the next
+        /// benchmark phase" use-case. It does NOT stamp any
+        /// epoch — the next `put-stats()` snapshot's
+        /// `reset-epoch` slot stays at whatever value the last
+        /// epoch-anchored reset left there (or `0` if none was
+        /// ever issued). Callers that need to correlate a reset
+        /// with an application epoch — a timestamp, sequence
+        /// number, workload-phase index — should use the M23
+        /// `reset-put-stats-at-epoch` companion below.
         reset-put-stats: func() -> result<_, session-error>;
+
+        /// Milestone 23-epoch-reset — cursor-anchored variant of
+        /// `reset-put-stats` above. Performs the same counter
+        /// clear AND stamps `epoch` on the source face's
+        /// monotonic reset-cursor slot; subsequent `put-stats()`
+        /// snapshots surface it back via `put-stats.reset-epoch`.
+        ///
+        /// # Epoch semantics
+        ///
+        /// The `epoch` argument is an opaque `u64` chosen by the
+        /// caller — wall-clock milliseconds, seconds-since-
+        /// startup, an application-defined logical clock —
+        /// interpreted only by the caller's own diff logic.
+        /// Monotonically-increasing convention is recommended
+        /// but not enforced upstream: a caller passing a
+        /// decreasing epoch stores the smaller value. The
+        /// wrapper does not clamp either — a decreasing epoch is
+        /// treated as intentional.
+        ///
+        /// `0` is the "unset" sentinel on the read side — a
+        /// caller that reads `put-stats.reset-epoch == 0` cannot
+        /// tell from that alone whether "epoch 0 was stamped" or
+        /// "no epoch was ever stamped." Callers who need the
+        /// distinction MUST NOT use `0` as a live epoch (same
+        /// convention `last-put-timestamp-ns` uses for `None`).
+        ///
+        /// # Idempotency
+        ///
+        /// Calling `reset-put-stats-at-epoch(N)` twice in a row
+        /// with the same `N` is idempotent — the counter clear
+        /// on the second call is a no-op on already-zero
+        /// counters, and the epoch store re-stamps the same
+        /// value. Returns `Ok(())` both times.
+        ///
+        /// # Race semantics
+        ///
+        /// Identical to `reset-put-stats` (see above): the
+        /// counter clear is NOT atomic vs. concurrent `put`
+        /// calls, and the epoch store is a plain Relaxed
+        /// atomic — a `put` in flight during the reset may bump
+        /// a counter that then reads slightly non-zero on the
+        /// next snapshot. Use at application-controlled
+        /// quiescent points for best-effort atomicity.
+        ///
+        /// Returns `already-closed` if the session has been
+        /// closed.
+        reset-put-stats-at-epoch: func(epoch: u64) -> result<_, session-error>;
 
         /// Declare a subscription on `key-expr` (a possibly-wildcarded
         /// selector, e.g. `demo/**`). Returns a `subscription` resource

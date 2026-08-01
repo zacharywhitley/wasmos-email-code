@@ -92,6 +92,19 @@ export interface RawPutStats {
      * runtime whose WIT `put-stats` record has no
      * `drops-by-subscriber-evicted` field. */
     dropsBySubscriberEvicted?: bigint;
+    /** Milestone 23-epoch-reset — cursor stamped by the most recent
+     * `resetPutStatsAtEpoch()` call, or `0n` when either that
+     * method was never called on this session or only the
+     * unstamped `resetPutStats()` variant was used (that variant
+     * deliberately leaves this slot alone). `undefined` when
+     * running against a pre-M23 runtime whose WIT `put-stats`
+     * record has no `reset-epoch` field — the wrapper feature-
+     * detects and coerces to `0n` at the boundary so downstream
+     * consumers see a stable `bigint` shape. Sourced from upstream
+     * patch 0032 (`Face::reset_epoch: AtomicU64` +
+     * `Session::reset_epoch()`). See wit/session.wit
+     * `put-stats.reset-epoch` for the "0 = unset" convention. */
+    resetEpoch?: bigint;
 }
 
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
@@ -143,6 +156,23 @@ export interface RawSession {
      * calls the wrapper-side warn-once path in that case.
      */
     resetPutStats?(): void;
+    /**
+     * Milestone 23-epoch-reset — cursor-anchored variant of
+     * `resetPutStats`. Performs the same counter clear AND stamps
+     * `epoch` on the guest source face's monotonic reset-cursor
+     * slot (patch 0031); the next `putStats()` snapshot's
+     * `resetEpoch` field surfaces the stored value back to the
+     * caller.
+     *
+     * Sync at the raw layer for the same reason `resetPutStats`
+     * is sync (just an atomic-clear on the counters + one Relaxed
+     * store for the epoch); returns void.
+     *
+     * Optional at runtime: pre-M23 transpiled artifacts don't
+     * expose it. The wrapper `Session.resetPutStatsAtEpoch`
+     * feature-detects and warns-once when the raw side is missing.
+     */
+    resetPutStatsAtEpoch?(epoch: bigint): void;
     subscribe(keyExpr: string): Promise<RawSubscription>;
     declareQueryable(keyExpr: string): Promise<RawQueryable>;
     get(
