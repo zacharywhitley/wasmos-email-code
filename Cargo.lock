@@ -5063,6 +5063,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmos-scheduler"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.18",
+ "uuid",
+ "wasmos-runtime",
+ "wasmos-sql-types",
+]
+
+[[package]]
 name = "wasmos-security"
 version = "0.1.0"
 dependencies = [
