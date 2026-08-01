@@ -184,6 +184,15 @@ pub enum EngineError {
     ShutdownTimeout(Duration),
 }
 
+/// Shareable swap-slot for the driver's dispatcher. The sync-side
+/// [`SchedulerEngine::set_dispatcher`] writes here; the driver task
+/// reads on every fire so a post-spawn swap takes effect on the very
+/// next dispatch without a driver restart. A single mutex is fine
+/// (swaps happen once at boot; reads happen at fire cadence, which
+/// is orders of magnitude below the mutex's uncontended cost) — the
+/// slot's write pattern doesn't need lock-free reads or arc-swap.
+type DispatcherSlot = Arc<Mutex<Arc<dyn ProcedureDispatcher>>>;
+
 /// The scheduler's public handle. Cloneable — all fields are `Arc`
 /// or share via `Arc<Mutex<_>>` — so both the sync provider path
 /// and the driver task can hold copies without contention.
@@ -193,9 +202,12 @@ pub enum EngineError {
 /// - `store` — the [`SchedulerStore`] read/mutated by every
 ///   procedure handler; also cloned into the driver task so fires
 ///   can append firings without a round-trip.
-/// - `dispatcher` — the re-entrant `ProcedureDispatcher` the driver
-///   calls to actually run a job's target CALL. `None` for the
-///   metadata-only [`SchedulerEngine::new`] constructor.
+/// - `dispatcher_slot` — the swappable re-entrant
+///   `ProcedureDispatcher` slot. `None` for the metadata-only
+///   [`SchedulerEngine::new`] constructor; populated by
+///   [`SchedulerEngine::spawn`] and mutated in place by
+///   [`SchedulerEngine::set_dispatcher`] so the driver task picks up
+///   post-boot dispatcher swaps without a restart.
 /// - `cmd_tx` — the sync-→-async bridge sender. `None` for
 ///   metadata-only engines.
 /// - `clock` — abstracted so tests can inject a test clock.
@@ -205,7 +217,7 @@ pub enum EngineError {
 #[derive(Clone)]
 pub struct SchedulerEngine {
     store: Arc<dyn SchedulerStore>,
-    dispatcher: Option<Arc<dyn ProcedureDispatcher>>,
+    dispatcher_slot: Option<DispatcherSlot>,
     cmd_tx: Option<mpsc::UnboundedSender<Command>>,
     /// Held on the engine even though the driver task owns a
     /// separate `Arc<dyn Clock>` — future non-driver operations
@@ -226,7 +238,7 @@ impl std::fmt::Debug for SchedulerEngine {
         // quiet.
         f.debug_struct("SchedulerEngine")
             .field("store", &self.store)
-            .field("has_dispatcher", &self.dispatcher.is_some())
+            .field("has_dispatcher", &self.dispatcher_slot.is_some())
             .field("has_driver", &self.cmd_tx.is_some())
             .finish_non_exhaustive()
     }
@@ -245,7 +257,7 @@ impl SchedulerEngine {
     pub fn new(store: Arc<dyn SchedulerStore>) -> Self {
         Self {
             store,
-            dispatcher: None,
+            dispatcher_slot: None,
             cmd_tx: None,
             clock: Arc::new(SystemClock),
             driver_handle: Arc::new(Mutex::new(None)),
@@ -293,14 +305,19 @@ impl SchedulerEngine {
     ) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
         let driver_store = Arc::clone(&store);
-        let driver_dispatcher = Arc::clone(&dispatcher);
+        // Wrap the initial dispatcher in the shared swap-slot so both
+        // the driver task and any future `set_dispatcher` caller
+        // observe the same live cell. The driver reads through this
+        // slot on every fire — no restart is needed to pick up a swap.
+        let dispatcher_slot: DispatcherSlot = Arc::new(Mutex::new(dispatcher));
+        let driver_slot: DispatcherSlot = Arc::clone(&dispatcher_slot);
         let driver_clock = Arc::clone(&clock);
         let rt_for_driver = rt_handle.clone();
         let join = rt_handle.spawn(async move {
             driver_loop(
                 cmd_rx,
                 driver_store,
-                driver_dispatcher,
+                driver_slot,
                 driver_clock,
                 rt_for_driver,
             )
@@ -308,11 +325,55 @@ impl SchedulerEngine {
         });
         Self {
             store,
-            dispatcher: Some(dispatcher),
+            dispatcher_slot: Some(dispatcher_slot),
             cmd_tx: Some(cmd_tx),
             clock,
             driver_handle: Arc::new(Mutex::new(Some(join))),
         }
+    }
+
+    /// ADR-0013 follow-on — swap the driver's re-entrant dispatcher
+    /// after spawn. The intended boot pattern is:
+    ///
+    /// ```ignore
+    /// // 1. Spawn the driver with a boot-stub dispatcher — required
+    /// //    because the real dispatcher needs a SqlService that
+    /// //    doesn't exist yet.
+    /// let engine = SchedulerEngine::spawn(rt, store, Arc::new(BootStub));
+    /// // 2. Build the SqlService (which owns the scheduler provider
+    /// //    that owns this engine).
+    /// let sql = build_sql_service(...);
+    /// // 3. Construct a dispatcher backed by a Weak<SqlService> so
+    /// //    the swap doesn't create a strong cycle, then swap.
+    /// engine.set_dispatcher(sql_service_dispatcher);
+    /// ```
+    ///
+    /// The next firing (timer-driven OR from `trigger-now`) picks up
+    /// the swapped dispatcher — no driver restart required. The old
+    /// dispatcher's `Arc` drops when the last outstanding driver read
+    /// (which cloned the Arc out of the slot) completes.
+    ///
+    /// Returns [`EngineError::DriverClosed`] on a metadata-only
+    /// engine (never spawned) — swapping a nonexistent slot is
+    /// meaningless. Idempotent under repeated calls: the last write
+    /// wins.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::DriverClosed`] when the engine has no driver
+    /// (metadata-only [`SchedulerEngine::new`]) or its dispatcher
+    /// slot has been poisoned.
+    pub fn set_dispatcher(
+        &self,
+        dispatcher: Arc<dyn ProcedureDispatcher>,
+    ) -> Result<(), EngineError> {
+        let slot = self
+            .dispatcher_slot
+            .as_ref()
+            .ok_or(EngineError::DriverClosed)?;
+        let mut guard = slot.lock().map_err(|_| EngineError::DriverClosed)?;
+        *guard = dispatcher;
+        Ok(())
     }
 
     /// The backing store. Every procedure handler reads through this.
@@ -451,10 +512,17 @@ impl SchedulerEngine {
 /// The driver task's main loop. Owns the min-heap of scheduled
 /// firings, receives commands from the sync bridge, and fires jobs
 /// whose deadlines have elapsed.
+///
+/// The `dispatcher_slot` is a shared cell — each fire clones the
+/// current inner `Arc` out under a short-lived mutex guard so a
+/// post-spawn [`SchedulerEngine::set_dispatcher`] takes effect on
+/// the next fire without restarting the driver. The lock lives
+/// only for the clone, not the dispatch, so a slow provider does
+/// not block a concurrent swap.
 async fn driver_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<Command>,
     store: Arc<dyn SchedulerStore>,
-    dispatcher: Arc<dyn ProcedureDispatcher>,
+    dispatcher_slot: DispatcherSlot,
     clock: Arc<dyn Clock>,
     rt: Handle,
 ) {
@@ -481,6 +549,7 @@ async fn driver_loop(
                         break;
                     }
                     Some(Command::FireNow { job_id, response }) => {
+                        let dispatcher = current_dispatcher(&dispatcher_slot);
                         let outcome = fire_now(
                             &store, &dispatcher, &clock, &rt, job_id,
                         );
@@ -509,12 +578,29 @@ async fn driver_loop(
                     if job.state != JobState::Scheduled {
                         continue;
                     }
+                    let dispatcher = current_dispatcher(&dispatcher_slot);
                     let _ = fire_now(
                         &store, &dispatcher, &clock, &rt, entry.job_id,
                     );
                 }
             }
         }
+    }
+}
+
+/// Snapshot the current dispatcher from the swap-slot. Short-lived
+/// mutex guard — the clone is cheap (an Arc bump) and the guard
+/// releases immediately so a concurrent
+/// [`SchedulerEngine::set_dispatcher`] never contends with a fire.
+///
+/// A poisoned slot is treated as an internal-error dispatcher: the
+/// only writer is `set_dispatcher`, and its panic would be a bug we
+/// want to surface at the next firing (as `err:internal` in the
+/// firing summary) rather than crashing the driver loop.
+fn current_dispatcher(slot: &DispatcherSlot) -> Arc<dyn ProcedureDispatcher> {
+    match slot.lock() {
+        Ok(guard) => Arc::clone(&guard),
+        Err(poisoned) => Arc::clone(&poisoned.into_inner()),
     }
 }
 

@@ -139,6 +139,17 @@ pub mod capability_authority_boot;
 /// keep the [`HostState`] builder path.
 pub mod bootstrap;
 
+/// Bootstrap-side re-entrant [`wasmos_sql_types::dispatcher::ProcedureDispatcher`]
+/// backed by a [`std::sync::Weak`] handle to the boot-time
+/// SqlService. Wired into the scheduler's driver task via
+/// [`wasmos_scheduler::SchedulerEngine::set_dispatcher`] after
+/// `build_service_graph` finishes so a scheduler firing routes
+/// through the SqlService's dispatch surface under the same
+/// central capability check an external CALL would go through.
+/// See the module docs for the SqlService → scheduler-provider →
+/// engine → dispatcher cycle-breaking rationale.
+pub mod scheduler_dispatcher;
+
 /// Analytical projection provider — slice 8. Publishes empty
 /// `wasmos_history.*` + `telemetry.*` schemas as the placeholder
 /// shape that DuckLink integration will plug into. Proves the

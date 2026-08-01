@@ -248,6 +248,34 @@ async fn init_boot_event_includes_capability_authority_wired() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn init_wires_component_manager_projections_at_boot() {
+    // ADR-0010 Slice-E — the component manager's ProjectionProvider
+    // is registered so `SELECT * FROM "wasmos.components.components"`
+    // + `SELECT * FROM "wasmos.instances.instances"` reach the same
+    // in-memory registry the CALL surface mutates. A fresh boot has
+    // zero components loaded and zero instances live.
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute("SELECT * FROM \"wasmos.components.components\"")
+        .expect("SELECT must reach the component-manager projection");
+    assert!(
+        out.rows.is_empty(),
+        "fresh boot must have 0 rows in wasmos.components.components; got {}",
+        out.rows.len()
+    );
+    let out = system
+        .sql()
+        .execute("SELECT * FROM \"wasmos.instances.instances\"")
+        .expect("SELECT must reach the component-manager projection");
+    assert!(
+        out.rows.is_empty(),
+        "fresh boot must have 0 rows in wasmos.instances.instances; got {}",
+        out.rows.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn started_at_and_ready_at_land_in_projection() {
     // Started + ready timestamps come out of SystemTime::now() at
     // Phase 0 and Phase 8. Exact values vary per test run; check

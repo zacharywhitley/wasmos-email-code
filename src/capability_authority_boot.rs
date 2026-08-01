@@ -74,6 +74,14 @@ use crate::configuration::SystemConfiguration;
 pub const CAPABILITY_AUTHORITY_GENESIS_ENV_VAR: &str =
     "WASMOS_CAPABILITY_AUTHORITY_GENESIS_JSON";
 
+/// Env-var fallback for the ADR-0011 §Rollout S7 enforcement flip.
+/// Truthy values (`"true"` / `"1"`, case-insensitive) turn the
+/// central capability check on when the configuration-provider body
+/// does not carry `capability_authority.enforce`. See
+/// [`load_enforce_flag`] for the resolution order.
+pub const CAPABILITY_AUTHORITY_ENFORCE_ENV_VAR: &str =
+    "WASMOS_CAPABILITY_AUTHORITY_ENFORCE";
+
 /// Parse the `capability_authority.genesis_grants` array out of a
 /// configuration-provider JSON body.
 ///
@@ -210,6 +218,67 @@ pub fn genesis_grant_count(policy: &GenesisPolicy) -> usize {
     }
 }
 
+/// Parse the `capability_authority.enforce` boolean out of a
+/// configuration-provider JSON body.
+///
+/// Returns `None` when the key is absent, when the body is not
+/// JSON, when the JSON is malformed, or when the key exists but is
+/// not a boolean. `None` means "no opinion from the config body"
+/// — the caller falls through to the env-var source.
+///
+/// The JSON shape (informal, S7 flip):
+///
+/// ```json
+/// { "capability_authority": { "enforce": true } }
+/// ```
+///
+/// Coexists with the sibling `genesis_grants` array under the same
+/// `capability_authority` key — the two knobs live in one nest so a
+/// deployment's authority posture is a single JSON subtree.
+#[must_use]
+pub fn parse_enforce_from_body(body: &[u8], content_type: &str) -> Option<bool> {
+    if content_type != "application/json" {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    value.get("capability_authority")?.get("enforce")?.as_bool()
+}
+
+/// Parse the `WASMOS_CAPABILITY_AUTHORITY_ENFORCE` env-var into a
+/// boolean. Accepts `"true"` / `"1"` (case-insensitive) as truthy;
+/// every other value (including unset) is falsy. Kept narrow so an
+/// operator can flip enforcement on with a single-token shell export
+/// without threading JSON through the config-provider.
+#[must_use]
+pub fn parse_enforce_from_env() -> bool {
+    match std::env::var(CAPABILITY_AUTHORITY_ENFORCE_ENV_VAR) {
+        Ok(raw) => matches!(raw.trim().to_ascii_lowercase().as_str(), "true" | "1"),
+        Err(_) => false,
+    }
+}
+
+/// Resolve the S7 enforcement flag for a given
+/// [`SystemConfiguration`].
+///
+/// Preference order (matches [`load_genesis_policy`]):
+///
+/// 1. Configuration-provider body via [`parse_enforce_from_body`] —
+///    the declared posture an operator ships in the config. Wins
+///    unconditionally when present, so an explicit `enforce = false`
+///    in the config beats a truthy env var (operators can pin
+///    enforcement OFF deployment-wide without unsetting the env
+///    var per test).
+/// 2. Env-var via [`parse_enforce_from_env`] — the fallback for
+///    operators who cannot (or don't want to) edit the config.
+/// 3. `false` — no seed, no enforcement (present-but-permissive).
+#[must_use]
+pub fn load_enforce_flag(cfg: &SystemConfiguration) -> bool {
+    if let Some(v) = parse_enforce_from_body(&cfg.body, &cfg.body_content_type) {
+        return v;
+    }
+    parse_enforce_from_env()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +396,41 @@ mod tests {
             genesis_grant_count(&GenesisPolicy::Config(vec![sample_grant()])),
             1
         );
+    }
+
+    #[test]
+    fn enforce_from_body_reads_boolean() {
+        let body = br#"{"capability_authority":{"enforce":true}}"#;
+        assert_eq!(
+            parse_enforce_from_body(body, "application/json"),
+            Some(true)
+        );
+        let body = br#"{"capability_authority":{"enforce":false}}"#;
+        assert_eq!(
+            parse_enforce_from_body(body, "application/json"),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn enforce_from_body_returns_none_on_missing_or_non_bool() {
+        assert!(parse_enforce_from_body(b"{}", "application/json").is_none());
+        assert!(parse_enforce_from_body(
+            br#"{"capability_authority":{}}"#,
+            "application/json"
+        )
+        .is_none());
+        // Wrong type — not a boolean.
+        assert!(parse_enforce_from_body(
+            br#"{"capability_authority":{"enforce":"true"}}"#,
+            "application/json"
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn enforce_from_body_returns_none_on_non_json_or_malformed() {
+        assert!(parse_enforce_from_body(b"true", "text/plain").is_none());
+        assert!(parse_enforce_from_body(b"{not-json", "application/json").is_none());
     }
 }

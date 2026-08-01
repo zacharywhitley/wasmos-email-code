@@ -59,7 +59,8 @@ use wasmos_capability_authority::{
     CapabilityAuthority,
 };
 use wasmos_component_manager::{
-    install as install_component_manager, ComponentManager,
+    install as install_component_manager,
+    install_projections as install_component_manager_projections, ComponentManager,
     Config as ComponentManagerConfig,
 };
 use wasmos_scheduler::{
@@ -74,7 +75,7 @@ use wasmos_sql_types::Value as ProcValue;
 
 use crate::analytics::AnalyticsProjections;
 use crate::capability_authority_boot::{
-    genesis_grant_count, load_genesis_policy, open_authority,
+    genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
 };
 use crate::configuration::{
     resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
@@ -712,15 +713,38 @@ pub async fn init() -> Result<System, InitError> {
     let genesis = load_genesis_policy(&cfg);
     let genesis_count = genesis_grant_count(&genesis);
     let authority = open_authority(genesis)?;
+    // Resolve the S7 enforcement flag ahead of the wiring event so
+    // its payload records the boot-observed posture (rather than the
+    // stale "enforce=false" the S5 slice hardcoded). Env var vs
+    // config-body precedence lives in `load_enforce_flag`; the
+    // enforce=true case also emits its own `enforce_flipped` event
+    // below so operators see the flip as a distinct log record.
+    let enforce_capabilities = load_enforce_flag(&cfg);
     events.push(make_boot_event(
         &mut seq,
         "phase-6b",
         "info",
         "system.capability_authority.wired",
         format!(
-            "genesis_grants={genesis_count} enforce=false store=in-memory"
+            "genesis_grants={genesis_count} enforce={enforce_capabilities} store=in-memory"
         ),
     ));
+    if enforce_capabilities {
+        // Emit the flip event only when enforce=true — a fresh boot
+        // with the default (permissive) posture keeps the boot_events
+        // count stable so downstream tests don't have to gate on the
+        // config-provider shape. The event name mirrors the sibling
+        // `authority.wired` payload so a `WHERE event_code LIKE
+        // 'system.capability_authority.%'` operator query surfaces
+        // both the wiring and the flip in one scan.
+        events.push(make_boot_event(
+            &mut seq,
+            "phase-6b",
+            "info",
+            "system.capability_authority.enforce_flipped",
+            "enforce=true source=configuration_or_env".to_string(),
+        ));
+    }
 
     // ADR-0010 Slice-C — construct the component manager. `Config`
     // is the empty Slice-B placeholder; a real config-derived shape
@@ -739,21 +763,27 @@ pub async fn init() -> Result<System, InitError> {
         "engine=wasmtime registry=in-memory".to_string(),
     ));
 
-    // ADR-0013 Slice-S1/S2 — construct the scheduler engine behind
-    // an in-memory store. Boot deliberately wires the metadata-only
-    // engine (no driver task) and pairs it with the
-    // internal-error `BootDispatcher` stub: the real dispatcher
-    // requires a SqlService self-reference that does not exist yet
-    // in `init()` (the SqlService is built two steps down in
-    // `build_service_graph`). Swapping in `SchedulerEngine::spawn`
-    // is a follow-on slice that owns the self-reference plumbing.
-    let scheduler = build_scheduler();
+    // ADR-0013 Slice-S1/S2 — spawn the scheduler engine's driver on
+    // the current tokio runtime, initialized with the internal-error
+    // `BootDispatcher` stub. The real dispatcher requires a
+    // SqlService self-reference that does not exist yet in `init()`
+    // (the SqlService is built two steps down in
+    // `build_service_graph`); after the graph is up we swap the
+    // stub for a `SqlServiceDispatcher` backed by a
+    // [`std::sync::Weak<SqlService>`] via
+    // [`SchedulerEngine::set_dispatcher`], so the SqlService →
+    // scheduler-provider → engine → dispatcher path does not form a
+    // strong cycle. Spawning early lets the sync-side
+    // `SchedulerEngine::trigger_now` bridge stay live in the same
+    // Arc the SqlService's provider vector holds — no post-boot
+    // reach-in required.
+    let scheduler = spawn_scheduler(tokio::runtime::Handle::current());
     events.push(make_boot_event(
         &mut seq,
         "phase-6d",
         "info",
         "system.scheduler.wired",
-        "store=in-memory driver=none dispatcher=stub".to_string(),
+        "store=in-memory driver=spawned dispatcher=stub".to_string(),
     ));
 
     // Phase 6-7: build the initial service graph. Slice 6 still has
@@ -786,9 +816,38 @@ pub async fn init() -> Result<System, InitError> {
         events,
         extension_instances,
         authority.clone(),
+        enforce_capabilities,
         component_manager.clone(),
         scheduler.clone(),
     )?;
+
+    // ADR-0013 dispatcher swap — the scheduler's driver was spawned
+    // above with the internal-error `BootDispatcher` stub because
+    // `build_service_graph` hadn't produced the SqlService yet. Now
+    // that the SqlService is populated, snapshot its provider
+    // registry + authority + enforce flag into a real re-entrant
+    // dispatcher and swap it in. The snapshot approach sidesteps
+    // the `SqlService: !Sync` blocker (see
+    // `scheduler_dispatcher.rs` module doc) — every element of the
+    // snapshot is already `Arc<...+Send+Sync>` so the resulting
+    // dispatcher lands cleanly as `Arc<dyn ProcedureDispatcher>`
+    // for the scheduler's slot.
+    //
+    // `set_dispatcher` on a spawned engine is infallible-in-practice
+    // — the failure paths are "metadata-only engine" (we spawned
+    // above) and "poisoned mutex" (nothing has taken the slot's lock
+    // yet). Log a warning if it ever fails; the boot proceeds
+    // regardless (dispatch would fall back to the stub and firings
+    // would report err:internal).
+    let dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(
+        crate::scheduler_dispatcher::SqlServiceDispatcher::from_sql_service(&sql),
+    );
+    if let Err(e) = scheduler.set_dispatcher(dispatcher) {
+        log::warn!(
+            "scheduler dispatcher swap failed at boot: {e}; \
+             scheduler firings will hit the BootDispatcher stub"
+        );
+    }
 
     let description = SystemDescription {
         system_id: system_id.clone(),
@@ -827,9 +886,33 @@ fn build_component_manager() -> Result<Arc<ComponentManager>, InitError> {
 /// and the engine's dispatch slot lands on the internal-error
 /// [`BootDispatcher`] stub. See `BootDispatcher`'s doc for the
 /// self-reference deferral rationale.
+///
+/// Retained for the recovery-mode boot path — a Failed system does
+/// NOT need a live driver task, and the metadata-only mode still
+/// keeps the CALL / SELECT surfaces of the scheduler queryable so
+/// operators inspecting the recovery boot see the (empty) catalog.
 fn build_scheduler() -> Arc<SchedulerEngine> {
     let store: Arc<dyn SchedulerStore> = Arc::new(SchedulerInMemoryStore::new());
     Arc::new(SchedulerEngine::new(store))
+}
+
+/// Happy-path boot's scheduler builder — spawns the driver task on
+/// the current tokio runtime, initialized with the internal-error
+/// [`BootDispatcher`] stub. The boot-flow then swaps to the real
+/// dispatcher via [`SchedulerEngine::set_dispatcher`] after the
+/// SqlService is constructed (breaking the SqlService → scheduler-
+/// provider → engine → dispatcher cycle by using a
+/// [`std::sync::Weak`] back-reference on the dispatcher side).
+///
+/// Spawning at boot with the stub — rather than deferring the
+/// spawn until after `set_dispatcher` — keeps the `cmd_tx` bridge
+/// live in the same Arc the SqlService's provider vector holds, so
+/// the swap does not have to reach in and mutate handles the
+/// provider has already captured.
+fn spawn_scheduler(rt_handle: tokio::runtime::Handle) -> Arc<SchedulerEngine> {
+    let store: Arc<dyn SchedulerStore> = Arc::new(SchedulerInMemoryStore::new());
+    let stub: Arc<dyn ProcedureDispatcher> = Arc::new(BootDispatcher);
+    Arc::new(SchedulerEngine::spawn(rt_handle, store, stub))
 }
 
 impl From<wasmos_component_manager::EngineInitError> for InitError {
@@ -871,10 +954,20 @@ fn build_service_graph(
     // Recovery-mode boot passes an authority too so the observability
     // surfaces are live in Failed state — operators inspecting a
     // recovery boot get to see the (empty) grant catalog through the
-    // same SELECT / CALL surface a healthy boot exposes. No
-    // enforcement is on (Slice 11 permissive check stays); the S7
-    // flip lands under `capability-authority.enforce = true`.
+    // same SELECT / CALL surface a healthy boot exposes. Central
+    // enforcement flips separately via `enforce_capabilities` below —
+    // wiring the authority alone leaves it observable but inactive,
+    // matching the S5 present-but-permissive posture.
     authority: Arc<CapabilityAuthority>,
+    // ADR-0011 Slice-S7 — the boot-observed value of the enforcement
+    // flag resolved by `load_enforce_flag`. `true` calls
+    // `sql.set_enforce_capabilities(true)` after the authority is
+    // attached; every subsequent CALL runs through the central check.
+    // Recovery-mode boot deliberately passes `false` — a Failed
+    // system MUST NOT flip enforcement on top of a broken
+    // configuration (a config that couldn't validate genesis grants
+    // is also not one to trust for the flip).
+    enforce_capabilities: bool,
     // ADR-0010 Slice-C — the component manager registered on the
     // SqlService as a ProcedureProvider (CALL surface:
     // `wasmos.components.*`). Recovery-mode boot passes a manager
@@ -946,15 +1039,34 @@ fn build_service_graph(
     // so a caller dropping the SqlService (or its providers vec)
     // does not orphan the authority mid-scan.
     sql.register_procedure_provider(install_authority(authority.clone()));
-    let authority_projections = install_authority_projections(authority);
+    let authority_projections = install_authority_projections(authority.clone());
     sql.register_provider(authority_projections.clone());
 
+    // ADR-0011 Slice-S7 — attach the authority as the central check's
+    // ground truth and flip enforcement per the boot-observed flag.
+    // Attaching without flipping (the `enforce_capabilities = false`
+    // path) keeps the authority live for observability but bypasses
+    // the check on every CALL — matches the pre-S7 present-but-
+    // permissive posture. Recovery-mode boot always lands here with
+    // `false`; healthy boots follow whichever source
+    // `load_enforce_flag` resolved to.
+    sql.attach_authority(authority);
+    if enforce_capabilities {
+        sql.set_enforce_capabilities(true);
+    }
+
     // ADR-0010 Slice-C — register the component manager as a
-    // ProcedureProvider. No projection provider at this slice; CM
-    // SELECT views (`wasmos.components.*`) land in a separate slot
-    // per the task scope (they would grow the sqlite_master
-    // table-count guard in `analytics_projections`).
-    sql.register_procedure_provider(install_component_manager(component_manager));
+    // ProcedureProvider. Slice-E (unblocked half) also registers its
+    // ProjectionProvider so `SELECT * FROM "wasmos.components.components"`
+    // + `SELECT * FROM "wasmos.instances.instances"` reach the same
+    // in-memory registry the CALL surface mutates. The two wrappers
+    // share the same `Arc<ComponentManager>` so a `load()` visible
+    // through CALL is visible through SELECT in the same materialization
+    // window.
+    sql.register_procedure_provider(install_component_manager(component_manager.clone()));
+    let component_manager_projections =
+        install_component_manager_projections(component_manager);
+    sql.register_provider(component_manager_projections.clone());
 
     // ADR-0013 Slice-S1/S2 — register the scheduler engine as a
     // ProcedureProvider. No projection provider — the scheduler
@@ -964,7 +1076,15 @@ fn build_service_graph(
 
     sql.refresh()?;
 
-    Ok((sql, vec![projections, analytics, authority_projections]))
+    Ok((
+        sql,
+        vec![
+            projections,
+            analytics,
+            authority_projections,
+            component_manager_projections,
+        ],
+    ))
 }
 
 /// Convert bootstrap's DiscoveryAttempt records into the projection-
@@ -1105,6 +1225,7 @@ fn recovery_system(
         boot_events,
         Vec::new(), // no extensions in recovery — see rationale above
         recovery_authority.clone(),
+        false, // recovery-mode never flips enforcement — see comment above
         recovery_component_manager.clone(),
         recovery_scheduler.clone(),
     )

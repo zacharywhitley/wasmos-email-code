@@ -237,12 +237,14 @@ async fn sqlite_engine_owns_wasmos_star() {
     // Slice 7 shipped 7 wasmos.* tables. ADR-0011 Slice-S5 adds
     // three more from the capability-authority ProjectionProvider —
     // `wasmos.principals.principals`, `wasmos.capabilities.capabilities`,
-    // `wasmos.grants.grants` — so the SqlService-materialized set
-    // is 10 tables in the happy-path boot.
+    // `wasmos.grants.grants`. ADR-0010 Slice-E adds the two component-
+    // manager projections — `wasmos.components.components` +
+    // `wasmos.instances.instances` — so the SqlService-materialized
+    // set is 12 tables in the happy-path boot.
     assert_eq!(
         out.rows.len(),
-        10,
-        "expected 10 wasmos.* tables in the SQLite engine (7 baseline + 3 authority), got {}",
+        12,
+        "expected 12 wasmos.* tables in the SQLite engine (7 baseline + 3 authority + 2 component-manager), got {}",
         out.rows.len()
     );
     // None of them should be wasmos_history / telemetry — those

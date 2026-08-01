@@ -363,6 +363,34 @@ impl SqlService {
         self.enforce_capabilities
     }
 
+    /// Snapshot the current procedure-provider vector for the
+    /// scheduler's re-entrant dispatcher (ADR-0013). Returned as a
+    /// fresh `Vec` so the caller can hand it into
+    /// `Arc<dyn ProcedureDispatcher>` construction without borrowing
+    /// this SqlService. Each element is an `Arc<dyn ProcedureProvider>`
+    /// — cheap to clone; the resulting snapshot shares live state
+    /// with this SqlService.
+    ///
+    /// Providers registered AFTER the snapshot are not visible
+    /// through it — the scheduler's dispatcher snapshot is taken
+    /// once at boot after the service-graph finishes registering,
+    /// which covers every provider in the current architecture.
+    #[must_use]
+    pub fn procedure_providers_snapshot(&self) -> Vec<Arc<dyn ProcedureProvider>> {
+        self.procedure_providers.clone()
+    }
+
+    /// Snapshot the attached capability authority for the scheduler
+    /// dispatcher's central-check path. Returns `None` when no
+    /// authority has been attached (test paths); production boot
+    /// always attaches one via
+    /// [`Self::attach_authority`] before constructing the
+    /// dispatcher.
+    #[must_use]
+    pub fn authority_snapshot(&self) -> Option<Arc<CapabilityAuthority>> {
+        self.authority.clone()
+    }
+
     /// Set the invocation principal for subsequent CALLs. Wire form
     /// is `"kind:id"` (e.g. `"user:alice"`, `"component:abc-123"`);
     /// bare strings fall back to `PrincipalKind::Service` per the
@@ -889,6 +917,73 @@ impl SqlService {
         }
 
         Err(SqlError::NotFound(format!("procedure not found: {fqn}")))
+    }
+
+    /// Re-entrant dispatch entry point — same routing as
+    /// [`Self::execute_call`] but bypasses the string-based CALL
+    /// parser. Used by the scheduler's re-entrant
+    /// [`ProcedureDispatcher`] path (ADR-0013) so a job whose target
+    /// is `"schema.procedure"` runs through exactly the same central
+    /// capability check + provider routing an external CALL would,
+    /// without going through the fragile arg-splitting parser
+    /// [`parse_call`] applies. Also lets the caller supply an
+    /// [`InvocationContext`] carrying the job owner's principal
+    /// rather than the SqlService's default principal — the
+    /// scheduler firing runs UNDER the job owner, not the scheduler
+    /// process's identity.
+    ///
+    /// Result mapping mirrors [`Self::execute_call`]: intrinsic
+    /// `wasmos.system.*` procedures short-circuit through
+    /// [`Self::invoke_intrinsic`]; external providers fan out
+    /// through `procedure_providers`. Central capability enforcement
+    /// applies iff [`Self::enforce_capabilities`] is `true` — the
+    /// re-entrant path is treated identically to an external CALL
+    /// so the audit trail is uniform.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProcedureError`] variants directly (rather than the
+    /// wrapping [`SqlError`] `execute_call` returns) so callers on
+    /// the trait-object [`ProcedureDispatcher`] boundary don't have
+    /// to re-map error taxonomies.
+    pub fn dispatch_procedure(
+        &self,
+        schema: &str,
+        procedure: &str,
+        arguments: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        // Intrinsic short-circuit. Same rule execute_call applies —
+        // wasmos.system.* is owned by the SqlService itself.
+        if schema == "wasmos.system" {
+            return self
+                .invoke_intrinsic(procedure, arguments, context)
+                .map(|_qr| ProcedureResult::Void)
+                .map_err(|e| ProcedureError::Internal(e.to_string()));
+        }
+
+        for p in &self.procedure_providers {
+            for def in p.procedures() {
+                if def.schema_name == schema && def.procedure_name == procedure {
+                    // ADR-0011 Slice-S7 central capability check.
+                    // The re-entrant path runs the same enforcement
+                    // an external CALL would — a scheduler firing is
+                    // an authorized invocation, not a bypass.
+                    if self.enforce_capabilities {
+                        let decision = self.check_capability(&def, context);
+                        if let Decision::Deny(reason) = decision {
+                            log::info!(
+                                target: "wasmos.sql.capability_check",
+                                "dispatch {schema}.{procedure} denied by capability-authority: {reason}"
+                            );
+                            return Err(ProcedureError::Unauthorized);
+                        }
+                    }
+                    return p.invoke(procedure, arguments, context);
+                }
+            }
+        }
+        Err(ProcedureError::NotFound)
     }
 
     /// Invoke an intrinsic procedure implemented directly by the
