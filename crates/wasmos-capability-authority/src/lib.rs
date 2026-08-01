@@ -114,6 +114,8 @@ pub use projections::{
 };
 pub use store::{GrantFilter, GrantStore, SqliteGrantStore, StoreError};
 
+pub use wasmos_capability::CapabilityId;
+
 /// Upcast a [`CapabilityAuthority`] into an `Arc<dyn ProcedureProvider>`
 /// so the caller can hand it to
 /// `SqlService::register_procedure_provider` without naming the

@@ -83,6 +83,9 @@ use crate::projections::{
     ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
 };
 use crate::sql_extensions::ExtensionInstance;
+use wasmos_capability_authority::{
+    CapabilityAuthority, CapabilityId, Decision, Principal, PrincipalKind,
+};
 
 /// One of the two SQL execution engines the SqlService fronts.
 /// Ownership of a relation is fixed at materialization time via
@@ -122,11 +125,24 @@ pub struct QueryResult {
 }
 
 /// Failure taxonomy — mirrors `wasmos:sql/types.sql-error`.
+///
+/// `PermissionDenied` is a native-only variant beyond the WIT taxonomy —
+/// it distinguishes central capability-authority denials (ADR-0011 §S7)
+/// from provider-level `Unauthorized` returns. The WIT bridge (when
+/// the SqlService gets one) can coalesce both into the WIT's
+/// `unauthorized(string)` arm since callers act on class, not source.
 #[derive(Debug)]
 pub enum SqlError {
     Syntax(String),
     NotFound(String),
     Unauthorized(String),
+    /// The central capability check (S7) refused the CALL. The
+    /// `reason` string is operator-facing and MUST NOT be
+    /// programmatically parsed; distinct from provider-level
+    /// [`SqlError::Unauthorized`] so audit + telemetry can attribute
+    /// the denial to the central authority rather than a provider's
+    /// own domain check.
+    PermissionDenied(String),
     InvalidArgument(String),
     Conflict(String),
     ResourceExhausted(String),
@@ -139,6 +155,7 @@ impl std::fmt::Display for SqlError {
             Self::Syntax(s) => write!(f, "syntax: {s}"),
             Self::NotFound(s) => write!(f, "not found: {s}"),
             Self::Unauthorized(s) => write!(f, "unauthorized: {s}"),
+            Self::PermissionDenied(s) => write!(f, "permission denied: {s}"),
             Self::InvalidArgument(s) => write!(f, "invalid argument: {s}"),
             Self::Conflict(s) => write!(f, "conflict: {s}"),
             Self::ResourceExhausted(s) => write!(f, "resource exhausted: {s}"),
@@ -209,6 +226,22 @@ pub struct SqlService {
     /// per SqlService, even if a future `refresh()` re-entry happens
     /// to touch this state.
     extensions_installed: Once,
+    /// ADR-0011 Slice-S7 — the capability authority the central
+    /// check in [`Self::execute_call`] consults when
+    /// [`Self::enforce_capabilities`] is `true`. `None` until
+    /// [`Self::attach_authority`] is called; with `enforce = false`
+    /// (the default) the field is unused. Wired at boot by
+    /// `bootstrap.rs` after the authority itself is opened.
+    authority: Option<Arc<CapabilityAuthority>>,
+    /// ADR-0011 Slice-S7 enforcement gate. `false` today (default)
+    /// keeps the pre-S7 present-but-permissive behavior; flipping to
+    /// `true` makes every external `ProcedureProvider::invoke` run
+    /// through `authority.check(...)` before dispatch. Toggled by
+    /// [`Self::set_enforce_capabilities`] — tests flip via the direct
+    /// API; the operator-facing `capability-authority.enforce` config
+    /// key that will drive it in production is a separate follow-on
+    /// (see ADR-0011 §Rollout S7).
+    enforce_capabilities: bool,
 }
 
 impl SqlService {
@@ -235,6 +268,8 @@ impl SqlService {
             capabilities: Vec::new(),
             extensions: Vec::new(),
             extensions_installed: Once::new(),
+            authority: None,
+            enforce_capabilities: false,
         })
     }
 
@@ -277,6 +312,67 @@ impl SqlService {
         provider: Arc<dyn ProcedureProvider>,
     ) {
         self.procedure_providers.push(provider);
+    }
+
+    /// ADR-0011 Slice-S7 — attach the capability authority the
+    /// central check in [`Self::execute_call`] consults.
+    ///
+    /// A `None` authority + `enforce = false` (the constructor
+    /// defaults) preserves the pre-S7 present-but-permissive
+    /// behavior; wiring the authority alone (without flipping
+    /// `enforce`) leaves it observable but inactive. The
+    /// bootstrap-flip pattern is:
+    ///
+    /// ```ignore
+    /// sql.attach_authority(authority.clone());
+    /// // ...register providers...
+    /// sql.set_enforce_capabilities(true); // S7 flip
+    /// ```
+    ///
+    /// Replacing the authority is legal (the field is set-wins) but
+    /// unusual in production: a running system's authority is the
+    /// ground truth for who can do what, and swapping it out mid-flight
+    /// is a security-relevant event that the caller MUST audit itself.
+    pub fn attach_authority(&mut self, authority: Arc<CapabilityAuthority>) {
+        self.authority = Some(authority);
+    }
+
+    /// ADR-0011 Slice-S7 — set the central-enforcement flag.
+    ///
+    /// Default is `false`; flipping to `true` makes every external
+    /// [`ProcedureProvider::invoke`] run through `authority.check(...)`
+    /// against the procedure's declared `required_capability` before
+    /// dispatch. With `enforce = true` and no authority attached, the
+    /// check treats the missing authority as "no grants" and denies
+    /// every CALL — deliberate, so a misconfigured boot fails closed
+    /// rather than silently permitting.
+    ///
+    /// Tests flip this via the direct API. Production plumbing under
+    /// the `capability-authority.enforce` config key is a separate
+    /// follow-on (ADR-0011 §Rollout S7).
+    pub fn set_enforce_capabilities(&mut self, enforce: bool) {
+        self.enforce_capabilities = enforce;
+    }
+
+    /// Whether the S7 central-enforcement gate is currently on. Test
+    /// + observability accessor; production callers pin the value via
+    /// [`Self::set_enforce_capabilities`] and don't need to read it
+    /// back.
+    #[must_use]
+    pub fn enforce_capabilities(&self) -> bool {
+        self.enforce_capabilities
+    }
+
+    /// Set the invocation principal for subsequent CALLs. Wire form
+    /// is `"kind:id"` (e.g. `"user:alice"`, `"component:abc-123"`);
+    /// bare strings fall back to `PrincipalKind::Service` per the
+    /// legacy convention. Tests use this to exercise per-principal
+    /// authority.check() semantics under `enforce = true`; production
+    /// wiring pins the principal at construction (default
+    /// `service:wasmos-runtime`) and flows caller identity through
+    /// dedicated session-attached SqlService handles later.
+    pub fn set_principal(&mut self, principal: impl Into<String>) {
+        self.principal = principal.into();
     }
 
     /// Slice 9c-2a — register a WASM-authored DuckDB extension for
@@ -767,8 +863,23 @@ impl SqlService {
         for p in &self.procedure_providers {
             for def in p.procedures() {
                 if def.schema_name == schema && def.procedure_name == procedure {
-                    // Central capability check would go here — see
-                    // module doc; slice 11 accepts all.
+                    // ADR-0011 Slice-S7 central capability check.
+                    // enforce=false (default) preserves the pre-S7
+                    // present-but-permissive posture — declared
+                    // required_capability strings travel unenforced.
+                    // enforce=true + no authority = fail-closed
+                    // (deliberately: a misconfigured boot refuses
+                    // CALLs rather than silently permitting).
+                    if self.enforce_capabilities {
+                        let decision = self.check_capability(&def, &ctx);
+                        if let Decision::Deny(reason) = decision {
+                            log::info!(
+                                target: "wasmos.sql.capability_check",
+                                "CALL {fqn} denied by capability-authority: {reason}"
+                            );
+                            return Err(SqlError::PermissionDenied(reason));
+                        }
+                    }
                     let result = p.invoke(&procedure, &args, &ctx).map_err(|e| {
                         map_procedure_err(e, &fqn)
                     })?;
@@ -804,6 +915,47 @@ impl SqlService {
         }
     }
 
+    /// ADR-0011 Slice-S7 — check whether the current invocation is
+    /// permitted to fire the given procedure. Returns `Decision::Deny`
+    /// on any failure path so the caller only has to inspect the
+    /// variant (no need to distinguish "no authority" from "malformed
+    /// capability" from "no matching grant" at the call site — the
+    /// reason string carries that detail for operator observability).
+    ///
+    /// Empty constraint list — the CALL path doesn't yet thread
+    /// per-invocation constraints through (that's a Slice-12+ typed-
+    /// parameters concern). Matching against grants with constraints
+    /// therefore only succeeds when the grant itself was recorded
+    /// with an empty constraint set. Once typed parameters land, the
+    /// InvocationContext will carry a `Vec<Constraint>` and this
+    /// helper will forward it.
+    fn check_capability(
+        &self,
+        def: &ProcedureDefinition,
+        _ctx: &InvocationContext,
+    ) -> Decision {
+        let authority = match &self.authority {
+            Some(a) => a,
+            None => {
+                return Decision::Deny(
+                    "capability-authority: enforcement enabled but no authority attached (fail-closed)"
+                        .into(),
+                );
+            }
+        };
+        let capability = match CapabilityId::new(&def.required_capability) {
+            Ok(c) => c,
+            Err(e) => {
+                return Decision::Deny(format!(
+                    "malformed required_capability on {}.{}: {} ({:?})",
+                    def.schema_name, def.procedure_name, def.required_capability, e
+                ));
+            }
+        };
+        let principal = parse_principal_wire(&self.principal);
+        authority.check(&principal, &capability, &[])
+    }
+
     /// Enumerate intrinsic + external procedure definitions. Useful
     /// for a future `wasmos.sql.procedures` projection.
     pub fn procedures(&self) -> Vec<ProcedureDefinition> {
@@ -813,6 +965,32 @@ impl SqlService {
         }
         out
     }
+}
+
+/// Parse a stringly-typed principal wire form into the typed
+/// [`Principal`] the authority's `check(...)` API expects. Wire
+/// form is `"kind:id"` (e.g. `"user:alice"`); bare strings without
+/// a recognized `kind:` prefix fall back to `PrincipalKind::Service`
+/// so legacy callers (the default `"wasmos-runtime"` principal
+/// SqlService uses when no operator sets one) still produce a
+/// well-typed Principal rather than crashing the check.
+fn parse_principal_wire(raw: &str) -> Principal {
+    if let Some((kind_str, id)) = raw.split_once(':') {
+        if !id.is_empty() {
+            let kind = match kind_str {
+                "boot" => Some(PrincipalKind::Boot),
+                "component" => Some(PrincipalKind::Component),
+                "session" => Some(PrincipalKind::Session),
+                "service" => Some(PrincipalKind::Service),
+                "user" => Some(PrincipalKind::User),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                return Principal::new(kind, id);
+            }
+        }
+    }
+    Principal::service(raw)
 }
 
 /// Pick the primary engine for a cross-engine query. Heuristic:
