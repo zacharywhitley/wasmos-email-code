@@ -1,7 +1,10 @@
-//! `wasmos-capability-authority` — ADR-0011 Slice S1.
+//! `wasmos-capability-authority` — ADR-0011 Slices S1/S3/S4.
 //!
 //! Publishes four administrative procedures under the
-//! `wasmos.capabilities` schema as a native Rust [`ProcedureProvider`]:
+//! `wasmos.capabilities` schema as a native Rust [`ProcedureProvider`]
+//! **and** three read-only relations as a native Rust
+//! [`ProjectionProvider`] so operators can read grant state alongside
+//! the CALL-mutable surface:
 //!
 //! | Procedure | Class | Required capability |
 //! |---|---|---|
@@ -10,7 +13,13 @@
 //! | `wasmos.capabilities.list(principal?, capability?)` | `idempotent` | `wasmos:capability-authority/admin` |
 //! | `wasmos.capabilities.check(principal, capability, constraints)` | `idempotent` | `wasmos:capability-authority/read` |
 //!
-//! # Slice S3 boundary
+//! | Relation | Kind | Row grain |
+//! |---|---|---|
+//! | `wasmos.principals.principals` | snapshot | one row per distinct principal holding a grant |
+//! | `wasmos.capabilities.capabilities` | snapshot | one row per distinct capability with at least one grant |
+//! | `wasmos.grants.grants` | snapshot | one row per grant (live + soft-revoked) |
+//!
+//! # Slice S4 boundary
 //!
 //! - `grant` / `revoke` / `list` mutate the store + in-memory index
 //!   and observe them on read. Grants persist through a dedicated
@@ -23,9 +32,16 @@
 //!   `Decision::Deny(reason)` carries an operator-facing explanation
 //!   that the CALL surface INFO-logs. The contract to callers stays
 //!   bool-only (S7 central-check reads either `Permit` or `Deny(_)`).
-//! - `ProjectionProvider` remains deferred to Slice-S4; bootstrap
-//!   wiring (`Bootstrap::authority()`, `GenesisPolicy::Recovery`)
-//!   remains deferred to Slice-S5.
+//! - [`projections::AuthorityProjections`] is the Slice-S4 sibling of
+//!   the ProcedureProvider impl — a small wrapper around
+//!   `Arc<CapabilityAuthority>` that publishes the three tables
+//!   above by walking the in-memory [`authority::GrantIndex`] on
+//!   `scan()` (index is the fast path per Slice-S3; no store
+//!   round-trip needed since the index mirrors every field the row
+//!   shape reads).
+//! - Bootstrap wiring (`Bootstrap::authority()`,
+//!   `GenesisPolicy::Recovery`) remains deferred to Slice-S5;
+//!   enforcement flip stays deferred to Slice-S7.
 //!
 //! # Capability grammar
 //!
@@ -41,19 +57,21 @@
 //! (owner of `SqlService`) so the future
 //! `wasmos-runtime` → `wasmos-capability-authority` boot arrow
 //! closes without a workspace cycle. Register the authority at the
-//! `wasmos-runtime` call site or in test harnesses:
+//! `wasmos-runtime` call site or in test harnesses. Both the CALL
+//! surface and the SELECT surface travel through separate `install*`
+//! helpers so a caller can wire one or the other independently:
 //!
 //! ```ignore
 //! use std::sync::Arc;
 //! use wasmos_capability_authority::{
-//!     install, CapabilityAuthority, GenesisPolicy, SqliteGrantStore,
+//!     install, install_projections, CapabilityAuthority,
+//!     GenesisPolicy, SqliteGrantStore,
 //! };
-//! use wasmos_sql_types::procedures::ProcedureProvider;
 //!
 //! let store = Arc::new(SqliteGrantStore::open_in_memory()?);
 //! let authority = Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None)?);
-//! let provider: Arc<dyn ProcedureProvider> = install(authority);
-//! sql_service.register_procedure_provider(provider);
+//! sql_service.register_procedure_provider(install(authority.clone()));
+//! sql_service.register_provider(install_projections(authority));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -76,11 +94,13 @@ pub mod authority;
 pub mod grant;
 pub mod principal;
 pub mod procedures;
+pub mod projections;
 pub mod provider;
 pub mod store;
 
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
+use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use authority::{
     constraints_satisfy, AuthorityError, CapabilityAuthority, Clock, Decision,
@@ -88,6 +108,10 @@ pub use authority::{
 };
 pub use grant::{Constraint, Grant};
 pub use principal::{Principal, PrincipalKind};
+pub use projections::{
+    AuthorityProjections, RELATION_CAPABILITIES, RELATION_GRANTS,
+    RELATION_PRINCIPALS, SCHEMA_CAPABILITIES, SCHEMA_GRANTS, SCHEMA_PRINCIPALS,
+};
 pub use store::{GrantFilter, GrantStore, SqliteGrantStore, StoreError};
 
 /// Upcast a [`CapabilityAuthority`] into an `Arc<dyn ProcedureProvider>`
@@ -103,4 +127,21 @@ pub use store::{GrantFilter, GrantStore, SqliteGrantStore, StoreError};
 #[must_use]
 pub fn install(authority: Arc<CapabilityAuthority>) -> Arc<dyn ProcedureProvider> {
     authority
+}
+
+/// Sibling of [`install`] — wraps the authority in an
+/// [`AuthorityProjections`] adapter and upcasts to
+/// `Arc<dyn ProjectionProvider>` so the caller can hand it to
+/// `SqlService::register_provider` under the same cycle-free
+/// discipline. Two traits, two wrappers: keeps the CALL-side
+/// impl on the authority itself while letting the projection
+/// wrapper evolve (row-level auth, filter pushdown, subscribe
+/// delivery) without touching the authority handle.
+///
+/// ADR-0011 Slice-S4.
+#[must_use]
+pub fn install_projections(
+    authority: Arc<CapabilityAuthority>,
+) -> Arc<dyn ProjectionProvider> {
+    Arc::new(AuthorityProjections::new(authority))
 }
