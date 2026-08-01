@@ -1598,13 +1598,20 @@ pub mod exports {
                     /// `sum(drops-by-reason) == dropped` invariant. Kept in the
                     /// record for stability of the wire shape.
                     pub unknown_subscriber: u64,
-                    /// Reserved: send-side deadline expired before the pipeline
-                    /// could accept the msg. Not applicable to the current
-                    /// fire-and-forget send shape; the `CongestionControl::
-                    /// BlockFirst` path's `wait_before_drop` deadline is
-                    /// currently collapsed into `queue-full`. Zero today —
-                    /// distinguishing requires a transport trait signature
-                    /// change (see M23-followup).
+                    /// M29-widen-schedule (patch 0045): send-side wait deadline
+                    /// expired. Sourced exclusively from
+                    /// `TransportUnicastUniversal`'s
+                    /// `CongestionControl::BlockFirst` `wait_before_drop`
+                    /// branch — the transport layer's `internal_schedule` used
+                    /// to collapse this into `queue-full`; patch 0045 widens
+                    /// the schedule return to `SendOutcome` and
+                    /// `Mux::send_push_with_reason` maps `SendOutcome::Timeout`
+                    /// to `DropReason::Timeout`. Only surfaced with the
+                    /// `unstable` feature enabled (BlockFirst is unstable);
+                    /// zero on lowlatency transport, multicast, or any pre-M29
+                    /// upstream. Under load with BlockFirst publishers a
+                    /// non-zero delta here means the `wait_before_drop` config
+                    /// is too tight for the workload's tail congestion.
                     pub timeout: u64,
                     /// M22-upstream (patch 0030): interceptor chain rejected
                     /// the msg before it reached the transport pipeline
@@ -1739,22 +1746,26 @@ pub mod exports {
                     /// Milestone 20-upstream — per-reason drop breakdown. Every
                     /// downstream drop event that bumps `dropped` above ALSO
                     /// bumps exactly one slot of this record. After milestone
-                    /// 22-upstream (patch 0030) three slots are populated by the
-                    /// router-side `route_data` increment site: `queue-full`
+                    /// 22-upstream (patch 0030) three slots were populated by
+                    /// the router-side `route_data` increment site: `queue-full`
                     /// (transport pipeline refused), `face-closed` (destination
                     /// transport arc dropped between route capture and send),
                     /// and `other` (interceptor chain or namespace filter
-                    /// rejected the message). The remaining two slots —
-                    /// `unknown-subscriber` and `timeout` — stay reserved: the
-                    /// former is not a drop in Zenoh's push model (no
-                    /// subscribers is a routing no-op, not a drop), and the
-                    /// latter has no natural bump site under the current
-                    /// fire-and-forget `send_push` shape. Sourced from upstream
-                    /// patch 0029 (adds `Face::drops_by_reason: [AtomicU64; 5]`
-                    /// and exposes it through `Primitives::drops_by_reason()`)
+                    /// rejected the message). Milestone 29 (patch 0045)
+                    /// additionally populates `timeout` by widening the
+                    /// transport-layer schedule return type to a `SendOutcome`
+                    /// discriminant that distinguishes a
+                    /// `CongestionControl::BlockFirst` `wait_before_drop`
+                    /// deadline expiry from an ordinary queue-full drop. Only
+                    /// `unknown-subscriber` remains reserved: a publish with no
+                    /// matching subscribers is not a drop in Zenoh's push model
+                    /// but a routing no-op. Sourced from upstream patch 0029
+                    /// (adds `Face::drops_by_reason: [AtomicU64; 5]` and
+                    /// exposes it through `Primitives::drops_by_reason()`)
                     /// enriched by patch 0030 (adds
-                    /// `EPrimitives::send_push_with_reason`); all slots are
-                    /// zero when running against a pre-M20 upstream.
+                    /// `EPrimitives::send_push_with_reason`) and patch 0045
+                    /// (adds `TransportUnicastTrait::schedule_outcome`); all
+                    /// slots are zero when running against a pre-M20 upstream.
                     ///
                     /// Invariant when all patches are present:
                     /// `sum(drops-by-reason) == dropped` (concurrent increments

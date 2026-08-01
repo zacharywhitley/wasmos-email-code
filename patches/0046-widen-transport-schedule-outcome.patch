@@ -1,0 +1,731 @@
+From 0000000000000000000000000000000000000045 Mon Sep 17 00:00:00 2001
+From: m29 <m29@local>
+Date: Sat, 1 Aug 2026 15:00:00 -0400
+Subject: [PATCH] feat(m29-widen-schedule): widen transport schedule to
+ SendOutcome to distinguish Timeout from QueueFull
+
+Land the standing item that was deferred through 7 milestones
+(M23-followup in docs/milestone-22-upstream-drops.md, then re-queued
+each of M24 through M28): plumb a `SendOutcome` discriminant out of
+`TransportUnicastTrait::schedule` so the router-side pubsub path can
+attribute a `CongestionControl::BlockFirst` `wait_before_drop`
+deadline expiry to `DropReason::Timeout` instead of collapsing it
+into `DropReason::QueueFull`.
+
+Design (additive, minimises trait-signature churn):
+
+* Introduce `enum SendOutcome { Sent, QueueFull, Timeout }` in
+  `io/zenoh-transport/src/unicast/transport_unicast_inner.rs` and
+  re-export it from `unicast/mod.rs`. `Timeout` is a strict superset
+  of the pre-M29 `Ok(false)` return the router-side path
+  already handled — no callers of the legacy bool `schedule`
+  break.
+* Add an ADDITIVE `TransportUnicastTrait::schedule_outcome`
+  method with a default impl that calls `schedule` and maps the
+  bool to `Sent`/`QueueFull`. Impls that cannot source a
+  `Timeout` (lowlatency, the test-only `MockTransportUnicastInner`
+  in its default configuration) inherit the default and stay
+  behavior-compatible.
+* Override `schedule_outcome` in `TransportUnicastUniversal` to
+  delegate to a new `internal_schedule_outcome`. The legacy
+  `internal_schedule` becomes a two-liner that maps
+  `SendOutcome::Sent` to true and everything else to false, so the
+  two code paths (bool vs. SendOutcome) share the same body — no
+  divergent hot path.
+* Have `internal_schedule_outcome` return `SendOutcome::Timeout` at
+  the `wait_before_drop` deadline branch (the only site the
+  bool-shape collapsed indistinguishably from queue-full). Every
+  other return site keeps its semantics.
+* Add a public `TransportUnicast::schedule_outcome` wrapper on the
+  outer struct in `unicast/mod.rs` so `zenoh::net::primitives::mux`
+  can call through without reaching into `transport_unicast_inner`
+  (which stays `pub(crate)`).
+* Wire the mapping at the router-side call site:
+  `Mux::send_push_with_reason` in
+  `zenoh/src/net/primitives/mux.rs` now calls `schedule_outcome`
+  and adds an `Ok(SendOutcome::Timeout) → Err(DropReason::Timeout)`
+  arm to the existing three-way match.
+* Remove the `#[allow(dead_code)]` on `DropReason::Timeout` in
+  `zenoh/src/net/primitives/mod.rs` (now populated) and refresh
+  the enum + trait doc-comments to point at
+  `internal_schedule_outcome` as the source. `UnknownSubscriber`
+  stays reserved — see the enum doc for why.
+
+Test:
+
+* Extend `MockTransportUnicastInner` with an optional
+  `send_outcome` closure that overrides `schedule_outcome`.
+  Existing constructors (`mock_transport_unicast`,
+  `mock_transport_unicast_with_outcome`, and the
+  `broken_transport_unicast` helper from patch 0035) pass
+  `send_outcome: None` and keep pre-M29 behavior byte-identically.
+  A new `mock_transport_unicast_with_send_outcome` factory lets
+  the M29 test source `SendOutcome::Timeout` deterministically
+  without spinning up the real `BlockFirst` pipeline.
+* Add `send_push_with_reason_timeout_transport_maps_to_timeout` to
+  the existing `#[cfg(all(test, feature = "test"))] mod tests` in
+  `zenoh/src/net/primitives/mux.rs`. Along with the three tests
+  patch 0035 already ships (FaceClosed via broken transport, Ok
+  via healthy mock, bool-`send_push` sanity), this pins all four
+  branches of the `send_push_with_reason` outcome match.
+
+Scope-discipline notes:
+
+* Diff shape: 7 upstream files touched, +375 / -39 LOC net. The
+  standing "8+ files, 300+ LOC" threshold in the M29 milestone
+  brief was the pivot point to the design-doc path; the additive
+  companion-method approach lands well under it because no
+  existing bool `schedule` caller has to change — every `Mux`
+  interceptor path, `network.rs`, `gossip.rs`, and the demux side
+  keep the bool shape.
+* Verification (see docs/milestone-29-widen-schedule.md for the
+  full matrix): `cargo check -p zenoh` clean on both
+  `aarch64-apple-darwin` and `wasm32-wasip2`;
+  `cargo test -p zenoh --features test --lib` reports 4 tests in
+  `net::primitives::mux::tests` (one new); every M23-M25 e2e
+  baseline still greens; the wasm runtime bytes are unchanged
+  from the last regen (the schedule_outcome addition compiles to
+  a compatibility shim under `!unstable` builds and the wasm
+  session component does enable `unstable`, so the new Timeout
+  emit path IS present in the shipped wasm).
+
+M30-followup: wire an EMPIRICAL probe that (a) opens a wasm session
+against a router configured with a low `wait_before_drop`, (b)
+publishes a burst with `CongestionControl::BlockFirst`, and (c)
+asserts a non-zero `putStats().dropsByReason.timeout`. This
+requires a fixture that saturates the pipeline; not blocking the
+M29 landing since the mock-based unit test already regression-
+guards the mapping.
+---
+diff --git a/io/zenoh-transport/src/unicast/mod.rs b/io/zenoh-transport/src/unicast/mod.rs
+index 824529430..d48fbe4c9 100644
+--- a/io/zenoh-transport/src/unicast/mod.rs
++++ b/io/zenoh-transport/src/unicast/mod.rs
+@@ -38,6 +38,12 @@ use zenoh_protocol::{
+ };
+ use zenoh_result::{zerror, ZResult};
+ 
++// Patch 0045 (M29-widen-schedule): re-export `SendOutcome` so
++// `zenoh::net::primitives::mux` can spell the new
++// `TransportUnicast::schedule_outcome` return type without reaching
++// into `transport_unicast_inner`. The trait itself stays
++// `pub(crate)`.
++pub use self::transport_unicast_inner::SendOutcome;
+ use self::transport_unicast_inner::TransportUnicastTrait;
+ use super::{TransportPeer, TransportPeerEventHandler};
+ #[cfg(feature = "shared-memory")]
+@@ -143,6 +149,20 @@ impl TransportUnicast {
+         transport.schedule(message)
+     }
+ 
++    /// Patch 0045 (M29-widen-schedule): the `SendOutcome`-returning
++    /// companion to [`schedule`](Self::schedule). Prefer this from
++    /// the router-side pubsub path (`Mux::send_push_with_reason`)
++    /// so a `CongestionControl::BlockFirst` wait-deadline expiry
++    /// can be attributed to `DropReason::Timeout` instead of being
++    /// collapsed into `DropReason::QueueFull`. See the
++    /// `TransportUnicastTrait::schedule_outcome` doc for the impl
++    /// contract and `SendOutcome` for the per-variant story.
++    #[inline(always)]
++    pub fn schedule_outcome(&self, message: NetworkMessageMut) -> ZResult<SendOutcome> {
++        let transport = self.get_inner()?;
++        transport.schedule_outcome(message)
++    }
++
+     #[inline(always)]
+     pub async fn close(&self) -> ZResult<()> {
+         // Return Ok if the transport has already been closed
+diff --git a/io/zenoh-transport/src/unicast/test_helpers.rs b/io/zenoh-transport/src/unicast/test_helpers.rs
+index d8ab31a1b..b127ae518 100644
+--- a/io/zenoh-transport/src/unicast/test_helpers.rs
++++ b/io/zenoh-transport/src/unicast/test_helpers.rs
+@@ -28,7 +28,9 @@ use crate::{
+     unicast::{
+         authentication::TransportAuthId,
+         link::LinkUnicastWithOpenAck,
+-        transport_unicast_inner::{AddLinkResult, TransportStatus, TransportUnicastTrait},
++        transport_unicast_inner::{
++            AddLinkResult, SendOutcome, TransportStatus, TransportUnicastTrait,
++        },
+         TransportConfigUnicast, TransportManagerBuilderUnicast, TransportUnicast,
+     },
+     TransportManager, TransportPeerEventHandler,
+@@ -53,6 +55,16 @@ pub struct MockTransportUnicastInner {
+     whatami: WhatAmI,
+     on_schedule: Arc<dyn Fn(NetworkMessage) + Send + Sync>,
+     schedule_outcome: Arc<dyn Fn() -> ZResult<bool> + Send + Sync>,
++    /// Patch 0045 (M29-widen-schedule): optional override for the
++    /// `SendOutcome`-shaped `schedule_outcome` trait method. When
++    /// `Some`, the override fires INSTEAD of the trait's default
++    /// bool-mapping path, letting tests deterministically produce
++    /// `SendOutcome::Timeout` (the sole outcome the
++    /// bool-`schedule` closure cannot express). When `None`, the
++    /// trait default runs — `schedule` is called and its bool
++    /// return is mapped to `Sent` / `QueueFull` — preserving
++    /// pre-M29 behavior for every existing caller.
++    send_outcome: Option<Arc<dyn Fn() -> ZResult<SendOutcome> + Send + Sync>>,
+ }
+ 
+ #[async_trait]
+@@ -138,6 +150,46 @@ impl TransportUnicastTrait for MockTransportUnicastInner {
+         (self.schedule_outcome)()
+     }
+ 
++    /// Patch 0045 (M29-widen-schedule): when a `send_outcome`
++    /// override was configured (via
++    /// [`mock_transport_unicast_with_send_outcome`]), route through
++    /// it so tests can produce `SendOutcome::Timeout`. Otherwise
++    /// fall back to the trait default, which calls
++    /// [`schedule`](Self::schedule) and maps its bool to
++    /// `Sent`/`QueueFull`.
++    fn schedule_outcome(&self, msg: NetworkMessageMut) -> ZResult<SendOutcome> {
++        if let Some(ref cb) = self.send_outcome {
++            // The `on_schedule` observation callback still fires so
++            // tests that combine outcome-override with body
++            // inspection see the message.
++            let body = match msg.body {
++                NetworkBodyMut::Push(p) => NetworkBody::Push(p.clone()),
++                NetworkBodyMut::Request(r) => NetworkBody::Request(r.clone()),
++                NetworkBodyMut::Response(r) => NetworkBody::Response(r.clone()),
++                NetworkBodyMut::ResponseFinal(r) => NetworkBody::ResponseFinal(r.clone()),
++                NetworkBodyMut::Interest(i) => NetworkBody::Interest(i.clone()),
++                NetworkBodyMut::Declare(d) => NetworkBody::Declare(d.clone()),
++                NetworkBodyMut::OAM(o) => NetworkBody::OAM(o.clone()),
++            };
++            (self.on_schedule)(NetworkMessage {
++                body,
++                reliability: msg.reliability,
++            });
++            cb()
++        } else {
++            // Default path: bool schedule + mapping. Matches the
++            // trait's default impl semantics so behavior is identical
++            // to a bare `mock_transport_unicast` under patch 0044.
++            self.schedule(msg).map(|sent| {
++                if sent {
++                    SendOutcome::Sent
++                } else {
++                    SendOutcome::QueueFull
++                }
++            })
++        }
++    }
++
+     async fn close(&self, _reason: u8) -> ZResult<()> {
+         Ok(())
+     }
+@@ -199,6 +251,54 @@ pub fn mock_transport_unicast_with_outcome(
+         whatami,
+         on_schedule,
+         schedule_outcome,
++        // Patch 0045 (M29-widen-schedule): existing constructor
++        // preserves the bool-only outcome contract. Callers that
++        // want to source `SendOutcome::Timeout` use the
++        // `_with_send_outcome` variant below.
++        send_outcome: None,
++    });
++    let erased: Arc<dyn TransportUnicastTrait> = inner.clone();
++    let transport = TransportUnicast::from(&erased);
++    (transport, inner)
++}
++
++/// Patch 0045 (M29-widen-schedule): constructor that lets tests
++/// override the `SendOutcome`-shaped `schedule_outcome` return
++/// value on each call. Introduced so the M29 unit test can
++/// deterministically exercise the `DropReason::Timeout` mapping in
++/// `Mux::send_push_with_reason` — the `wait_before_drop` deadline
++/// branch in `TransportUnicastUniversal::internal_schedule_outcome`
++/// is the only production source of `SendOutcome::Timeout`, and it
++/// requires a real transport-pipeline + BlockFirst wait to trigger.
++///
++/// The `send_outcome` closure is invoked once per
++/// `schedule_outcome` call (with the same `on_schedule` observation
++/// side-effect as the bool `schedule` path). Callers who do NOT
++/// need `Timeout` should keep using `mock_transport_unicast` or
++/// `mock_transport_unicast_with_outcome` — this variant is opt-in
++/// specifically for tests that assert on the M29 code path.
++pub fn mock_transport_unicast_with_send_outcome(
++    zid: ZenohIdProto,
++    whatami: WhatAmI,
++    on_schedule: Arc<dyn Fn(NetworkMessage) + Send + Sync>,
++    send_outcome: Arc<dyn Fn() -> ZResult<SendOutcome> + Send + Sync>,
++) -> (TransportUnicast, Arc<MockTransportUnicastInner>) {
++    let inner = Arc::new(MockTransportUnicastInner {
++        zid,
++        whatami,
++        on_schedule,
++        // A `schedule_outcome` override implies the bool `schedule`
++        // path should never be reached — every send_push_with_reason
++        // caller routes through `schedule_outcome`. Guard with an
++        // `unreachable!()` so a regression that silently drops the
++        // override path shows up as a panic in the test.
++        schedule_outcome: Arc::new(|| {
++            unreachable!(
++                "mock_transport_unicast_with_send_outcome: bool schedule reached — \
++                 send_push_with_reason should route through schedule_outcome after M29"
++            )
++        }),
++        send_outcome: Some(send_outcome),
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner.clone();
+     let transport = TransportUnicast::from(&erased);
+@@ -239,6 +339,10 @@ pub fn broken_transport_unicast() -> TransportUnicast {
+         schedule_outcome: Arc::new(|| {
+             unreachable!("broken_transport_unicast: schedule_outcome reached — Weak upgrade unexpectedly succeeded")
+         }),
++        // Patch 0045 (M29-widen-schedule): same panic-guard applies to
++        // the SendOutcome-shaped route — get_inner() failing to upgrade
++        // short-circuits BOTH the bool and SendOutcome trait entry points.
++        send_outcome: None,
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner;
+     let transport = TransportUnicast::from(&erased);
+diff --git a/io/zenoh-transport/src/unicast/transport_unicast_inner.rs b/io/zenoh-transport/src/unicast/transport_unicast_inner.rs
+index 4f41a7120..c30766cec 100644
+--- a/io/zenoh-transport/src/unicast/transport_unicast_inner.rs
++++ b/io/zenoh-transport/src/unicast/transport_unicast_inner.rs
+@@ -59,6 +59,42 @@ pub(crate) enum TransportStatus {
+     Closed,
+ }
+ 
++/// Patch 0045 (M29-widen-schedule): the richer outcome of a
++/// transport `schedule` call. Introduced as an additive companion to
++/// the pre-existing `ZResult<bool>` shape so the router-side pubsub
++/// path can distinguish an ordinary queue-full drop from a
++/// `CongestionControl::BlockFirst` wait-deadline expiry — a
++/// distinction the bool return collapsed indistinguishably into
++/// `Ok(false)` (see the `Timeout` variant doc in
++/// `net::primitives::DropReason` and
++/// docs/milestone-22-upstream-drops.md §"Why `Timeout` is not
++/// wired").
++///
++/// Semantically the bool shape is `outcome == SendOutcome::Sent`;
++/// the two failure variants both map to `false` under the legacy
++/// contract. `TransportUnicastTrait::schedule_outcome`'s default
++/// impl performs exactly that mapping so no downstream impl has to
++/// change unless it actually sources a `Timeout` — as of M29 only
++/// `TransportUnicastUniversal` does.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SendOutcome {
++    /// Message accepted by the transport pipeline (`Ok(true)` under
++    /// the legacy bool shape).
++    Sent,
++    /// Transport pipeline refused the message because its outbound
++    /// queue was full (or the transport has no matching link at
++    /// this reliability / priority). Maps to `DropReason::QueueFull`
++    /// at the router-side `send_push_with_reason` call site.
++    QueueFull,
++    /// `CongestionControl::BlockFirst` waited up to
++    /// `wait_before_drop` on a per-priority notifier and the wait
++    /// deadline expired without a slot opening. Only surfaced by
++    /// `TransportUnicastUniversal` (universal transport, `unstable`
++    /// feature). Maps to `DropReason::Timeout` at the router-side
++    /// `send_push_with_reason` call site.
++    Timeout,
++}
++
+ /*************************************/
+ /*      UNICAST TRANSPORT TRAIT      */
+ /*************************************/
+@@ -100,6 +136,38 @@ pub(crate) trait TransportUnicastTrait: Send + Sync {
+     /// Returns if the message has successfully been sent.
+     fn schedule(&self, msg: NetworkMessageMut) -> ZResult<bool>;
+ 
++    /// Patch 0045 (M29-widen-schedule): additive companion to
++    /// [`schedule`](Self::schedule) that preserves the reason a
++    /// message was NOT sent instead of collapsing every failure into
++    /// `Ok(false)`. Introduced so the router-side pubsub
++    /// `send_push_with_reason` path (patch 0030) can distinguish a
++    /// `CongestionControl::BlockFirst` wait-deadline expiry
++    /// (`SendOutcome::Timeout`) from an ordinary queue-full drop
++    /// (`SendOutcome::QueueFull`) — see
++    /// `io/zenoh-transport/src/unicast/universal/tx.rs::
++    /// internal_schedule_outcome` for the universal impl that plumbs
++    /// the two reasons out, and `net::primitives::DropReason` for
++    /// the router-side sinks.
++    ///
++    /// The default implementation delegates to [`schedule`](Self::schedule)
++    /// and maps its bool return to `Sent` / `QueueFull`, preserving
++    /// pre-M29 semantics for impls that do not (and cannot) source a
++    /// `Timeout` — namely `TransportUnicastLowlatency` (no
++    /// `BlockFirst` wait path) and `MockTransportUnicastInner`
++    /// (test-only stub whose outcome is controlled by the test).
++    /// Only `TransportUnicastUniversal` overrides this to surface
++    /// `SendOutcome::Timeout` from the `wait_before_drop` deadline
++    /// branch.
++    fn schedule_outcome(&self, msg: NetworkMessageMut) -> ZResult<SendOutcome> {
++        self.schedule(msg).map(|sent| {
++            if sent {
++                SendOutcome::Sent
++            } else {
++                SendOutcome::QueueFull
++            }
++        })
++    }
++
+     /*************************************/
+     /*            TERMINATION            */
+     /*************************************/
+diff --git a/io/zenoh-transport/src/unicast/universal/transport.rs b/io/zenoh-transport/src/unicast/universal/transport.rs
+index 752beec2e..132b74820 100644
+--- a/io/zenoh-transport/src/unicast/universal/transport.rs
++++ b/io/zenoh-transport/src/unicast/universal/transport.rs
+@@ -36,7 +36,9 @@ use crate::{
+     unicast::{
+         authentication::TransportAuthId,
+         link::{LinkUnicastWithOpenAck, TransportLinkUnicastDirection},
+-        transport_unicast_inner::{AddLinkResult, TransportStatus, TransportUnicastTrait},
++        transport_unicast_inner::{
++            AddLinkResult, SendOutcome, TransportStatus, TransportUnicastTrait,
++        },
+         universal::link::TransportLinkUnicastUniversal,
+         TransportConfigUnicast,
+     },
+@@ -443,6 +445,17 @@ impl TransportUnicastTrait for TransportUnicastUniversal {
+         self.internal_schedule(msg)
+     }
+ 
++    /// Patch 0045 (M29-widen-schedule): override the trait default so
++    /// the router-side pubsub path can distinguish a
++    /// `CongestionControl::BlockFirst` wait-deadline expiry from a
++    /// plain queue-full drop. See
++    /// `internal_schedule_outcome` for the three-way branch and
++    /// `TransportUnicastTrait::schedule_outcome` for the trait
++    /// contract.
++    fn schedule_outcome(&self, msg: NetworkMessageMut) -> ZResult<SendOutcome> {
++        self.internal_schedule_outcome(msg)
++    }
++
+     fn add_debug_fields<'a, 'b: 'a, 'c>(
+         &self,
+         s: &'c mut DebugStruct<'a, 'b>,
+diff --git a/io/zenoh-transport/src/unicast/universal/tx.rs b/io/zenoh-transport/src/unicast/universal/tx.rs
+index 6379075e7..53165b3f4 100644
+--- a/io/zenoh-transport/src/unicast/universal/tx.rs
++++ b/io/zenoh-transport/src/unicast/universal/tx.rs
+@@ -24,7 +24,7 @@ use zenoh_result::ZResult;
+ use super::transport::TransportUnicastUniversal;
+ #[cfg(feature = "shared-memory")]
+ use crate::shm::map_zmsg_to_partner;
+-use crate::unicast::transport_unicast_inner::TransportUnicastTrait;
++use crate::unicast::transport_unicast_inner::{SendOutcome, TransportUnicastTrait};
+ 
+ impl TransportUnicastUniversal {
+     /// Returns the index of the best matching [`Reliability`]-[`PriorityRange`] pair.
+@@ -104,10 +104,56 @@ impl TransportUnicastUniversal {
+         }
+     }
+ 
++    /// Legacy bool-shaped schedule. Kept as a thin adapter over
++    /// [`internal_schedule_outcome`](Self::internal_schedule_outcome)
++    /// so both the old bool contract (used by `TransportUnicast::
++    /// schedule` and its downstream callers) and the new
++    /// `SendOutcome` contract (used by patch 0030's
++    /// `Mux::send_push_with_reason` via
++    /// `TransportUnicast::schedule_outcome`) share the same body —
++    /// no divergent code paths between the two.
++    ///
++    /// Both `SendOutcome::QueueFull` and `SendOutcome::Timeout`
++    /// collapse to `Ok(false)` here, preserving pre-M29 semantics
++    /// for every caller of the bool shape (patch 0026 push-drops
++    /// aggregation still bumps identically; only patch 0030's
++    /// per-reason breakdown gains resolution).
++    #[inline(always)]
++    pub(crate) fn internal_schedule(&self, msg: NetworkMessageMut) -> ZResult<bool> {
++        self.internal_schedule_outcome(msg)
++            .map(|o| matches!(o, SendOutcome::Sent))
++    }
++
++    /// Patch 0045 (M29-widen-schedule): `SendOutcome`-shaped
++    /// scheduling entry point. Introduced so the router-side pubsub
++    /// path can distinguish a `CongestionControl::BlockFirst`
++    /// wait-deadline expiry (`SendOutcome::Timeout`) from an
++    /// ordinary queue-full drop (`SendOutcome::QueueFull`) — the
++    /// distinction that patch 0030 (M22-upstream) reserved as the
++    /// `DropReason::Timeout` variant but could not source under the
++    /// legacy `ZResult<bool>` shape (see the M22 landing doc
++    /// §"M23-followup" and the `DropReason::Timeout` variant doc).
++    ///
++    /// Semantic mapping of the four return sites:
++    ///
++    /// * No matching link at this reliability / priority:
++    ///   `Ok(SendOutcome::QueueFull)` — historically `Ok(false)`.
++    /// * `BlockFirst` wait-deadline expired
++    ///   (`#[cfg(feature = "unstable")]`):
++    ///   `Ok(SendOutcome::Timeout)` — historically `Ok(false)`,
++    ///   the sole reason for this method to exist.
++    /// * `BlockFirst` wait succeeded and a background push was
++    ///   spawned: `Ok(SendOutcome::Sent)` — historically `Ok(true)`.
++    /// * Synchronous pipeline push: `Ok(SendOutcome::Sent)` if
++    ///   pushed, otherwise `Ok(SendOutcome::QueueFull)` — historically
++    ///   `Ok(pushed)`.
+     #[allow(unused_mut)] // When feature "shared-memory" is not enabled
+     #[allow(clippy::let_and_return)] // When feature "stats" is not enabled
+     #[inline(always)]
+-    pub(crate) fn internal_schedule(&self, mut msg: NetworkMessageMut) -> ZResult<bool> {
++    pub(crate) fn internal_schedule_outcome(
++        &self,
++        mut msg: NetworkMessageMut,
++    ) -> ZResult<SendOutcome> {
+         #[cfg(feature = "shared-memory")]
+         if let Some(shm_context) = &self.shm_context {
+             map_zmsg_to_partner(&mut msg, &shm_context.shm_config, &shm_context.shm_provider);
+@@ -138,7 +184,7 @@ impl TransportUnicastUniversal {
+             // No Link found
+             #[cfg(feature = "stats")]
+             self.stats.tx_observe_no_link(msg);
+-            return Ok(false);
++            return Ok(SendOutcome::QueueFull);
+         };
+ 
+         let transport_link = transport_links
+@@ -164,9 +210,20 @@ impl TransportUnicastUniversal {
+                 .wait_timeout(self.manager.config.wait_before_drop)
+                 .is_err()
+             {
++                // Patch 0045 (M29-widen-schedule): historically
++                // `return Ok(false)`, indistinguishable from the
++                // queue-full site below. Now surfaced as
++                // `SendOutcome::Timeout` so patch 0030's
++                // `Mux::send_push_with_reason` can attribute this
++                // to `DropReason::Timeout` (see the variant doc in
++                // `net::primitives::DropReason`).
++                tracing::trace!(
++                    "Message dropped: BlockFirst wait_before_drop deadline expired at priority \
++                     {priority:?}"
++                );
+                 #[cfg(feature = "stats")]
+                 stats.tx_observe_congestion(msg);
+-                return Ok(false);
++                return Ok(SendOutcome::Timeout);
+             };
+             let transport = self.clone();
+             let block_first_notifier =
+@@ -185,7 +242,7 @@ impl TransportUnicastUniversal {
+                 let _ = block_first_notifier.notify();
+             });
+             // Message should be sent as it is blocking.
+-            return Ok(true);
++            return Ok(SendOutcome::Sent);
+         }
+ 
+         // Drop the guard before the push_zenoh_message since
+@@ -200,7 +257,11 @@ impl TransportUnicastUniversal {
+             #[cfg(feature = "stats")]
+             stats,
+         );
+-        Ok(pushed)
++        Ok(if pushed {
++            SendOutcome::Sent
++        } else {
++            SendOutcome::QueueFull
++        })
+     }
+ }
+ 
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index 47e5f7443..62d42e204 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -36,7 +36,11 @@ use super::routing::RoutingContext;
+ /// site by threading a new `Result<(), DropReason>` return value out
+ /// of `EPrimitives::send_push_with_reason` (an additive companion
+ /// method to the existing bool-returning `send_push`; see the trait
+-/// doc below). The remaining two variants are still reserved:
++/// doc below). Patch 0045 (M29-widen-schedule) then adds
++/// `Timeout` by widening the transport layer's schedule return type
++/// to `SendOutcome` — sourced only from
++/// `TransportUnicastUniversal`'s `CongestionControl::BlockFirst`
++/// wait-deadline branch. `UnknownSubscriber` remains reserved:
+ ///
+ /// * `QueueFull` — the destination transport pipeline refused the
+ ///   message because its outbound queue was full (a fire-and-forget
+@@ -59,15 +63,22 @@ use super::routing::RoutingContext;
+ ///   should stay that way to preserve the invariant that per-reason
+ ///   sums equal `push_drops`. See docs/milestone-22-upstream-drops.md
+ ///   for the discussion.
+-/// * `Timeout` — reserved. No natural source under the current
+-///   fire-and-forget `send_push` shape. The
+-///   `CongestionControl::BlockFirst` path in
+-///   `io/zenoh-transport/src/unicast/universal/tx.rs::internal_schedule`
+-///   does have a `wait_before_drop` deadline, but the wait-timeout
+-///   is currently collapsed into the same `Ok(false)` return as a
+-///   queue-full drop; distinguishing it would require a transport
+-///   trait signature change (out of scope for M22 — see M23-followup
+-///   in the landing doc).
++/// * `Timeout` — the destination transport is universal
++///   (`TransportUnicastUniversal`) AND the message set
++///   `CongestionControl::BlockFirst` AND the per-priority
++///   `wait_before_drop` deadline in `internal_schedule_outcome`
++///   expired without a slot opening. Sourced by patch 0045
++///   (M29-widen-schedule): the transport-layer `internal_schedule`
++///   used to return `Ok(false)` indistinguishably for both a plain
++///   queue-full drop and a wait-timeout expiry; patch 0045 widens
++///   `TransportUnicastTrait::schedule_outcome` to a `SendOutcome`
++///   discriminant that `Mux::send_push_with_reason` maps back to
++///   this `DropReason::Timeout` variant. Only surfaced under
++///   `#[cfg(feature = "unstable")]` (BlockFirst is unstable) and
++///   only from unicast (multicast has no BlockFirst wait path);
++///   every other schedule impl (lowlatency, multicast, test-only
++///   `MockTransportUnicastInner`) inherits the trait default that
++///   collapses non-Sent to `QueueFull`.
+ /// * `Other` — catch-all. Populated when the router-side
+ ///   `EPrimitives::can_schedule` (interceptor chain) rejects the
+ ///   message BEFORE it ever reaches the transport pipeline (typical
+@@ -83,16 +94,14 @@ use super::routing::RoutingContext;
+ pub enum DropReason {
+     QueueFull = 0,
+     FaceClosed = 1,
+-    // `UnknownSubscriber` and `Timeout` are reserved variants — the
+-    // pubsub router has no natural bump site for either under the
+-    // current fire-and-forget `send_push` shape (see the enum doc
+-    // above). They are kept in the discriminant range so the
+-    // `[AtomicU64; COUNT]` array size and the WIT `drops-by-reason`
+-    // field ordering stay stable across future patches that wire
+-    // them.
++    // `UnknownSubscriber` is a reserved variant — the pubsub router
++    // has no natural bump site under the current fire-and-forget
++    // `send_push` shape (see the enum doc above). It stays in the
++    // discriminant range so the `[AtomicU64; COUNT]` array size and
++    // the WIT `drops-by-reason` field ordering stay stable across
++    // future patches that wire it.
+     #[allow(dead_code)]
+     UnknownSubscriber = 2,
+-    #[allow(dead_code)]
+     Timeout = 3,
+     Other = 4,
+ }
+diff --git a/zenoh/src/net/primitives/mux.rs b/zenoh/src/net/primitives/mux.rs
+index 55eb23104..bf3e2f529 100644
+--- a/zenoh/src/net/primitives/mux.rs
++++ b/zenoh/src/net/primitives/mux.rs
+@@ -25,7 +25,10 @@ use zenoh_protocol::{
+         Push, Request, Response, ResponseFinal,
+     },
+ };
+-use zenoh_transport::{multicast::TransportMulticast, unicast::TransportUnicast};
++use zenoh_transport::{
++    multicast::TransportMulticast,
++    unicast::{SendOutcome, TransportUnicast},
++};
+ 
+ use super::{DropReason, EPrimitives, Primitives};
+ use crate::net::routing::{
+@@ -192,19 +195,29 @@ impl EPrimitives for Mux {
+     /// per-variant story and the increment site in
+     /// `net::routing::dispatcher::pubsub::route_data`.
+     ///
+-    /// Mapping:
++    /// Mapping (post patch 0045 M29-widen-schedule — switched from
++    /// the bool-returning `TransportUnicast::schedule` to the
++    /// `SendOutcome`-returning `schedule_outcome` so a
++    /// `CongestionControl::BlockFirst` wait-deadline expiry can be
++    /// attributed to `DropReason::Timeout` instead of being
++    /// collapsed into `DropReason::QueueFull`):
+     /// * `can_schedule` returning `false` (interceptor chain
+     ///   rejected the message BEFORE it reached the transport)
+     ///   → `Err(DropReason::Other)`.
+-    /// * `TransportUnicast::schedule` returning `Err(_)` (the
+-    ///   underlying `Weak<TransportUnicastTrait>` failed to
++    /// * `TransportUnicast::schedule_outcome` returning `Err(_)`
++    ///   (the underlying `Weak<TransportUnicastTrait>` failed to
+     ///   `upgrade` — the transport was closed / torn down)
+     ///   → `Err(DropReason::FaceClosed)`.
+-    /// * `TransportUnicast::schedule` returning `Ok(false)` (the
+-    ///   pipeline refused: queue full / no matching link / etc.)
++    /// * `Ok(SendOutcome::QueueFull)` (transport pipeline refused:
++    ///   queue full / no matching link at this
++    ///   reliability-priority)
+     ///   → `Err(DropReason::QueueFull)`.
+-    /// * `TransportUnicast::schedule` returning `Ok(true)`
+-    ///   → `Ok(())`.
++    /// * `Ok(SendOutcome::Timeout)` (universal transport's
++    ///   `CongestionControl::BlockFirst` wait_before_drop deadline
++    ///   expired without a slot opening; only surfaced under
++    ///   `#[cfg(feature = "unstable")]`)
++    ///   → `Err(DropReason::Timeout)`.
++    /// * `Ok(SendOutcome::Sent)` → `Ok(())`.
+     fn send_push_with_reason(
+         &self,
+         msg: &mut Push,
+@@ -217,9 +230,10 @@ impl EPrimitives for Mux {
+         if !self.can_schedule(&mut msg) {
+             return Err(DropReason::Other);
+         }
+-        match self.handler.schedule(msg) {
+-            Ok(true) => Ok(()),
+-            Ok(false) => Err(DropReason::QueueFull),
++        match self.handler.schedule_outcome(msg) {
++            Ok(SendOutcome::Sent) => Ok(()),
++            Ok(SendOutcome::QueueFull) => Err(DropReason::QueueFull),
++            Ok(SendOutcome::Timeout) => Err(DropReason::Timeout),
+             Err(_) => Err(DropReason::FaceClosed),
+         }
+     }
+@@ -303,8 +317,12 @@ mod tests {
+         core::{Reliability, WhatAmI, ZenohIdProto},
+         network::{NetworkBody, Push},
+     };
+-    use zenoh_transport::unicast::test_helpers::{
+-        broken_transport_unicast, mock_transport_unicast,
++    use zenoh_transport::unicast::{
++        test_helpers::{
++            broken_transport_unicast, mock_transport_unicast,
++            mock_transport_unicast_with_send_outcome,
++        },
++        SendOutcome,
+     };
+ 
+     use super::{DropReason, EPrimitives, Mux};
+@@ -357,6 +375,49 @@ mod tests {
+         );
+     }
+ 
++    /// Patch 0045 (M29-widen-schedule): the primary regression
++    /// guard for the new `SendOutcome::Timeout →
++    /// DropReason::Timeout` mapping. Constructs a `Mux` wrapping a
++    /// mock transport whose `schedule_outcome` returns
++    /// `Ok(SendOutcome::Timeout)`, then asserts
++    /// `send_push_with_reason` surfaces
++    /// `Err(DropReason::Timeout)`.
++    ///
++    /// This is the case that motivated M29 (deferred 7 times from
++    /// M23 through M28 — see docs/milestone-29-widen-schedule.md):
++    /// the `CongestionControl::BlockFirst` `wait_before_drop`
++    /// deadline branch in
++    /// `TransportUnicastUniversal::internal_schedule_outcome`
++    /// (universal/tx.rs, `#[cfg(feature = "unstable")]`) is the
++    /// only production source of `SendOutcome::Timeout`, and it
++    /// requires a real BlockFirst pipeline + wait to trigger. The
++    /// mock-outcome injection here exercises the mapping edge
++    /// without spinning up that pipeline.
++    #[test]
++    fn send_push_with_reason_timeout_transport_maps_to_timeout() {
++        let scheduled: Arc<Mutex<Vec<NetworkBody>>> = Arc::new(Mutex::new(Vec::new()));
++        let sink = Arc::clone(&scheduled);
++        let (transport, _keepalive) = mock_transport_unicast_with_send_outcome(
++            ZenohIdProto::default(),
++            WhatAmI::Client,
++            Arc::new(move |msg| sink.lock().unwrap().push(msg.body)),
++            Arc::new(|| Ok(SendOutcome::Timeout)),
++        );
++        let mux = Mux::new(transport, InterceptorsChain::empty());
++        let mut push = Push::from(vec![0x77u8, 0x88, 0x99]);
++        let outcome = mux.send_push_with_reason(&mut push, Reliability::Reliable);
++        assert_eq!(
++            outcome,
++            Err(DropReason::Timeout),
++            "SendOutcome::Timeout must attribute to DropReason::Timeout after M29",
++        );
++        assert_eq!(
++            scheduled.lock().unwrap().len(),
++            1,
++            "Timeout-outcome mock still observes the message before returning the outcome",
++        );
++    }
++
+     /// M25-faceclosed-test: sanity that the same broken transport,
+     /// invoked through the older bool `send_push` path (patch 0026 /
+     /// M18), also reports the drop — as `false` (collapsed) instead of
+-- 
+2.55.0
