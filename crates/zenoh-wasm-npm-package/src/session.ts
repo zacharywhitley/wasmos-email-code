@@ -490,32 +490,49 @@ export interface PutStats {
     dropsBySubscriber: Map<string, bigint>;
     /**
      * Milestone 20-upstream / Milestone 21 wrapper — per-reason
-     * breakdown of dropped puts. Slot names track upstream's
-     * `DropReason` enum (patch 0029). Today only `queueFull` is
-     * non-zero — the transport-queue-full case is the only one the
-     * upstream instrumentation hits — but the shape reserves slots
-     * for future patches so consumers don't have to widen their
-     * types every time a new reason arrives.
+     * breakdown of dropped puts, enriched by M22-upstream
+     * (patch 0030). Slot names track upstream's `DropReason` enum.
      *
-     * On pre-M20 raw runtimes every slot is `0n`. Consumers wanting
-     * `queueFull != 0 => congestion signal, other != 0 =>
-     * investigate` semantics get exactly that on modern runtimes and
-     * a benign always-zero shape on older ones.
+     * After M22-upstream three slots can be non-zero:
+     * - `queueFull`: destination transport queue rejected
+     *   (fire-and-forget congestion drop).
+     * - `faceClosed`: destination transport's weak arc failed to
+     *   upgrade at send time (the underlying transport was closed
+     *   between route capture and send). Also charged when a
+     *   namespace-wrapped destination's namespace filter rejects
+     *   the message.
+     * - `other`: interceptor chain rejected the message before it
+     *   reached the transport (ACL / QoS policy drop). Also the
+     *   catch-all for future variants.
+     *
+     * The remaining two slots — `unknownSubscriber` and `timeout` —
+     * remain reserved. `unknownSubscriber` is not a drop in Zenoh's
+     * push model (publishing to a keyexpr with no subscribers is a
+     * routing no-op, not a drop). `timeout` has no natural bump
+     * site under the current fire-and-forget send shape and is
+     * currently collapsed into `queueFull` at the transport layer.
+     *
+     * On pre-M20 raw runtimes every slot is `0n`; on pre-M22 raw
+     * runtimes only `queueFull` is non-zero. Consumers wanting
+     * `queueFull != 0 => congestion signal, faceClosed != 0 =>
+     * teardown-race, other != 0 => policy-drop` semantics get
+     * exactly that on modern runtimes and a benign always-zero
+     * shape on older ones.
      *
      * Invariant when all patches present:
      * `queueFull + faceClosed + unknownSubscriber + timeout + other
      * == dropped`.
      */
     dropsByReason: {
-        /** Transport-queue full (currently the only non-zero variant). */
+        /** Transport-queue full (fire-and-forget congestion drop). */
         queueFull: bigint;
-        /** Face torn down between selection and enqueue. */
+        /** Destination transport arc dropped between route capture and send; or namespace filter reject. */
         faceClosed: bigint;
-        /** Selected subscriber ID unresolvable at delivery time. */
+        /** Reserved: not a drop in Zenoh's push model. */
         unknownSubscriber: bigint;
-        /** Delivery deadline exceeded (reserved for a future patch). */
+        /** Reserved: no natural bump site under fire-and-forget send. */
         timeout: bigint;
-        /** Catch-all for future variants. */
+        /** Interceptor / ACL rejected before transport; also catch-all. */
         other: bigint;
     };
 }

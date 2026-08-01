@@ -1,0 +1,412 @@
+From 4e91c104bb500285519ea6acb531c3f041fe189c Mon Sep 17 00:00:00 2001
+From: m22 <m22@local>
+Date: Fri, 31 Jul 2026 23:35:29 -0400
+Subject: [PATCH] feat(m22-upstream): drop-reason enrichment beyond QueueFull
+
+Add EPrimitives::send_push_with_reason as an additive companion to the
+existing bool-returning send_push. Preserves the drop cause instead of
+collapsing it into a bool so the router-side counter attribution in
+pubsub.rs::route_data can bump the correct slot of
+FaceState::drops_by_reason.
+
+- QueueFull: transport pipeline refused (Ok(false) from transport
+  schedule) - unchanged from patch 0029.
+- FaceClosed: transport Weak arc failed to upgrade (Err(_) from
+  transport schedule) - newly wired in patch 0030.
+- Other: interceptor chain or namespace filter rejected the message
+  before it reached the transport - newly wired in patch 0030.
+- UnknownSubscriber, Timeout: reserved. No natural bump site under
+  the current fire-and-forget send_push shape; kept in the
+  discriminant range so array size and WIT serialization stay
+  stable. See docs/milestone-22-upstream-drops.md for the
+  discussion and M23-followup.
+
+Mux and McastMux override send_push_with_reason to distinguish the
+three transport-observable causes; ENamespace overrides to attribute
+prefix-mismatch to Other and forward otherwise. Every other
+EPrimitives impl (DummyPrimitives, WeakSession, AdminSpace, and the
+test recorders) picks up the trait default which maps bool-false to
+QueueFull - identical to patch 0029 behavior.
+---
+ zenoh/src/net/primitives/mod.rs            | 100 ++++++++++++++++----
+ zenoh/src/net/primitives/mux.rs            |  67 +++++++++++++-
+ zenoh/src/net/routing/dispatcher/pubsub.rs | 102 +++++++++++----------
+ zenoh/src/net/routing/namespace.rs         |  18 ++++
+ 4 files changed, 220 insertions(+), 67 deletions(-)
+
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index f6673a142..eb0b52d12 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -31,25 +31,48 @@ use super::routing::RoutingContext;
+ /// impls can back the per-reason breakdown with a plain
+ /// `[AtomicU64; DropReason::COUNT]` and index by `reason as usize`.
+ ///
+-/// Today, the pubsub router-side `route_data` increment sites only
+-/// distinguish `QueueFull` (the sole detectable variant from the bool
+-/// return of `dst_face.primitives.send_push` — see M18-upstream patch
+-/// 0026). The other variants are reserved for future patches that
+-/// plumb a richer signal out of the transport pipeline:
++/// After patch 0030 (M22-upstream — drop-reason enrichment), three
++/// variants are populated at the router-side `route_data` increment
++/// site by threading a new `Result<(), DropReason>` return value out
++/// of `EPrimitives::send_push_with_reason` (an additive companion
++/// method to the existing bool-returning `send_push`; see the trait
++/// doc below). The remaining two variants are still reserved:
+ ///
+-/// * `FaceClosed` — the dst face's state indicates it is closing /
+-///   closed at the moment of send. Detecting this requires either a
+-///   `FaceState.state` inspection at the increment site or a new
+-///   `send_push` return variant.
+-/// * `UnknownSubscriber` — the resolved route was empty (no matching
+-///   subscribers). Bumped by an `route.is_empty()` branch that
+-///   `route_data` currently short-circuits with a `return;`.
+-/// * `Timeout` — the send-side deadline expired before the pipeline
+-///   could accept the message. Not applicable to the current
+-///   fire-and-forget `send_push` shape — a future ack-aware or
+-///   deadline-parameterised send API would source this.
+-/// * `Other` — catch-all for future variants without a wire-level
+-///   equivalent, so the array size + serialization shape stays stable.
++/// * `QueueFull` — the destination transport pipeline refused the
++///   message because its outbound queue was full (a fire-and-forget
++///   congestion drop; see `TransmissionPipelineProducer::
++///   push_network_message` in io/zenoh-transport/src/common/
++///   pipeline.rs). The `Ok(false)` return of the transport-layer
++///   `TransportUnicast::schedule` / `TransportMulticast::schedule`.
++/// * `FaceClosed` — the destination transport's `Weak` handle failed
++///   to `upgrade`, meaning the underlying transport was dropped
++///   between the moment the router captured the destination face and
++///   the moment it tried to schedule the message. The `Err(_)` return
++///   of `TransportUnicast::schedule` / `TransportMulticast::schedule`
++///   surfaces here as `FaceClosed`. Also charged when an
++///   `ENamespace`-wrapped destination rejects the ingress step
++///   (namespace-scoped ACL / prefix drop).
++/// * `UnknownSubscriber` — reserved. Not wired: in Zenoh's push
++///   model a publish with no matching subscribers is not a drop but
++///   a routing no-op — the `route_data` short-circuit at
++///   `route.is_empty()` intentionally does not bump any counter and
++///   should stay that way to preserve the invariant that per-reason
++///   sums equal `push_drops`. See docs/milestone-22-upstream-drops.md
++///   for the discussion.
++/// * `Timeout` — reserved. No natural source under the current
++///   fire-and-forget `send_push` shape. The
++///   `CongestionControl::BlockFirst` path in
++///   `io/zenoh-transport/src/unicast/universal/tx.rs::internal_schedule`
++///   does have a `wait_before_drop` deadline, but the wait-timeout
++///   is currently collapsed into the same `Ok(false)` return as a
++///   queue-full drop; distinguishing it would require a transport
++///   trait signature change (out of scope for M22 — see M23-followup
++///   in the landing doc).
++/// * `Other` — catch-all. Populated when the router-side
++///   `EPrimitives::can_schedule` (interceptor chain) rejects the
++///   message BEFORE it ever reaches the transport pipeline (typical
++///   trigger: an ACL / QoS / access-control interceptor). Also the
++///   fallback for any drop reason we cannot classify further.
+ ///
+ /// Serialization order (WIT `drops-by-reason` record field order):
+ /// exactly matches the discriminant so `[reason as usize]` indexing
+@@ -57,11 +80,19 @@ use super::routing::RoutingContext;
+ /// wrapper side.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ #[repr(u8)]
+-#[allow(dead_code)] // Reserved variants are populated by future patches.
+ pub enum DropReason {
+     QueueFull = 0,
+     FaceClosed = 1,
++    // `UnknownSubscriber` and `Timeout` are reserved variants — the
++    // pubsub router has no natural bump site for either under the
++    // current fire-and-forget `send_push` shape (see the enum doc
++    // above). They are kept in the discriminant range so the
++    // `[AtomicU64; COUNT]` array size and the WIT `drops-by-reason`
++    // field ordering stay stable across future patches that wire
++    // them.
++    #[allow(dead_code)]
+     UnknownSubscriber = 2,
++    #[allow(dead_code)]
+     Timeout = 3,
+     Other = 4,
+ }
+@@ -193,6 +224,37 @@ pub(crate) trait EPrimitives: Send + Sync {
+ 
+     fn send_push(&self, msg: &mut Push, reliability: Reliability) -> bool;
+ 
++    /// Patch 0030 (M22-upstream — drop-reason enrichment): additive
++    /// companion to `send_push` that carries the drop cause instead
++    /// of collapsing it into a bool. Used by
++    /// `net::routing::dispatcher::pubsub::route_data` to bump the
++    /// correct slot of `FaceState::drops_by_reason` — see the
++    /// `DropReason` enum doc above for the per-variant story.
++    ///
++    /// Additive on purpose: the existing `send_push` remains the
++    /// canonical trait method (call sites outside the pubsub router
++    /// keep working unchanged, no transport-trait signature churn).
++    /// Implementations that don't distinguish reasons — the test
++    /// harness `RecordingPrimitives` / `ClientPrimitives`, the
++    /// `DummyPrimitives`, `WeakSession` (local-loopback), the
++    /// `AdminSpace` — get the default impl below, which materializes
++    /// `Err(DropReason::QueueFull)` on any bool-false outcome. Only
++    /// the `Mux` / `McastMux` transport wrappers (and `ENamespace`,
++    /// which forwards) override this to distinguish `FaceClosed`
++    /// (transport arc dropped) from `Other` (interceptor rejected)
++    /// from `QueueFull` (transport pipeline refused).
++    fn send_push_with_reason(
++        &self,
++        msg: &mut Push,
++        reliability: Reliability,
++    ) -> Result<(), DropReason> {
++        if self.send_push(msg, reliability) {
++            Ok(())
++        } else {
++            Err(DropReason::QueueFull)
++        }
++    }
++
+     fn send_request(&self, msg: &mut Request) -> bool;
+ 
+     fn send_response(&self, msg: &mut Response) -> bool;
+diff --git a/zenoh/src/net/primitives/mux.rs b/zenoh/src/net/primitives/mux.rs
+index 6e82a7631..cff07bdb5 100644
+--- a/zenoh/src/net/primitives/mux.rs
++++ b/zenoh/src/net/primitives/mux.rs
+@@ -27,7 +27,7 @@ use zenoh_protocol::{
+ };
+ use zenoh_transport::{multicast::TransportMulticast, unicast::TransportUnicast};
+ 
+-use super::{EPrimitives, Primitives};
++use super::{DropReason, EPrimitives, Primitives};
+ use crate::net::routing::{
+     dispatcher::face::{Face, WeakFace},
+     gateway::{InterceptorCacheValueType, Resource},
+@@ -183,6 +183,47 @@ impl EPrimitives for Mux {
+         self.schedule(msg)
+     }
+ 
++    /// Patch 0030 (M22-upstream — drop-reason enrichment): richer
++    /// variant of `send_push` that distinguishes the three
++    /// unicast-Mux-observable drop causes. The bool `send_push`
++    /// above collapses everything into `false`; this version
++    /// preserves the source of the drop for router-side counter
++    /// attribution. See the `DropReason` enum doc for the
++    /// per-variant story and the increment site in
++    /// `net::routing::dispatcher::pubsub::route_data`.
++    ///
++    /// Mapping:
++    /// * `can_schedule` returning `false` (interceptor chain
++    ///   rejected the message BEFORE it reached the transport)
++    ///   → `Err(DropReason::Other)`.
++    /// * `TransportUnicast::schedule` returning `Err(_)` (the
++    ///   underlying `Weak<TransportUnicastTrait>` failed to
++    ///   `upgrade` — the transport was closed / torn down)
++    ///   → `Err(DropReason::FaceClosed)`.
++    /// * `TransportUnicast::schedule` returning `Ok(false)` (the
++    ///   pipeline refused: queue full / no matching link / etc.)
++    ///   → `Err(DropReason::QueueFull)`.
++    /// * `TransportUnicast::schedule` returning `Ok(true)`
++    ///   → `Ok(())`.
++    fn send_push_with_reason(
++        &self,
++        msg: &mut Push,
++        reliability: Reliability,
++    ) -> Result<(), DropReason> {
++        let mut msg = NetworkMessageMut {
++            body: NetworkBodyMut::Push(msg),
++            reliability,
++        };
++        if !self.can_schedule(&mut msg) {
++            return Err(DropReason::Other);
++        }
++        match self.handler.schedule(msg) {
++            Ok(true) => Ok(()),
++            Ok(false) => Err(DropReason::QueueFull),
++            Err(_) => Err(DropReason::FaceClosed),
++        }
++    }
++
+     fn send_request(&self, msg: &mut Request) -> bool {
+         let qos = msg.ext_qos;
+         let request_id = msg.id;
+@@ -375,6 +416,30 @@ impl EPrimitives for McastMux {
+         self.schedule(msg)
+     }
+ 
++    /// Patch 0030 (M22-upstream — drop-reason enrichment): multicast
++    /// counterpart of `Mux::send_push_with_reason`. Same three-way
++    /// mapping (interceptor rejected → `Other`; transport weak-arc
++    /// upgrade failed → `FaceClosed`; pipeline refused → `QueueFull`).
++    /// See the `DropReason` enum doc for details.
++    fn send_push_with_reason(
++        &self,
++        msg: &mut Push,
++        reliability: Reliability,
++    ) -> Result<(), DropReason> {
++        let mut msg = NetworkMessageMut {
++            body: NetworkBodyMut::Push(msg),
++            reliability,
++        };
++        if !self.can_schedule(&mut msg) {
++            return Err(DropReason::Other);
++        }
++        match self.handler.schedule(msg) {
++            Ok(true) => Ok(()),
++            Ok(false) => Err(DropReason::QueueFull),
++            Err(_) => Err(DropReason::FaceClosed),
++        }
++    }
++
+     fn send_request(&self, msg: &mut Request) -> bool {
+         let request_id = msg.id;
+         let qos = msg.ext_qos;
+diff --git a/zenoh/src/net/routing/dispatcher/pubsub.rs b/zenoh/src/net/routing/dispatcher/pubsub.rs
+index 0dd28ab1e..a333d66f8 100644
+--- a/zenoh/src/net/routing/dispatcher/pubsub.rs
++++ b/zenoh/src/net/routing/dispatcher/pubsub.rs
+@@ -26,17 +26,14 @@ use super::{
+     resource::Resource,
+     tables::{NodeId, Route, RoutingExpr, Tables, TablesLock},
+ };
+-use crate::net::{
+-    primitives::DropReason,
+-    routing::{
+-        dispatcher::{
+-            face::Face,
+-            local_resources::{LocalResourceInfoTrait, LocalResources},
+-            tables::InterRegionFilter,
+-        },
+-        gateway::{get_or_set_route, node_id_as_source, Direction, RouteBuilder},
+-        hat::{DispatcherContext, SendDeclare},
++use crate::net::routing::{
++    dispatcher::{
++        face::Face,
++        local_resources::{LocalResourceInfoTrait, LocalResources},
++        tables::InterRegionFilter,
+     },
++    gateway::{get_or_set_route, node_id_as_source, Direction, RouteBuilder},
++    hat::{DispatcherContext, SendDeclare},
+ };
+ 
+ #[derive(Debug, Copy, Clone, PartialEq, Eq)]
+@@ -280,44 +277,55 @@ pub fn route_data(
+     // client-outbound wire congestion event (M18-upstream
+     // `push_drops` only). See the field doc on
+     // `FaceState.rebroadcast_drops` for the exact per-face semantics.
++    //
++    // Patch 0030 (M22-upstream — drop-reason enrichment): the
++    // downstream send now goes through `send_push_with_reason`,
++    // whose `Result<(), DropReason>` return preserves the drop
++    // cause instead of collapsing it into a bool. The M18 flat
++    // `push_drops` and M20 per-subscriber counter still bump on
++    // any `Err(_)`; the per-reason `drops_by_reason` array bumps
++    // the slot the destination's `EPrimitives` actually reported
++    // (typically `QueueFull` from a full transport queue,
++    // `FaceClosed` when the destination transport arc was dropped
++    // between route capture and send, `Other` when an interceptor
++    // or namespace filter rejected the message). See the
++    // `DropReason` enum doc in `net::primitives::mod.rs` for the
++    // per-variant story.
+     let send_push = |dst_face: &FaceState, msg: &mut Push, reliability: Reliability| -> bool {
+-        if dst_face.primitives.send_push(msg, reliability) {
+-            #[cfg(feature = "stats")]
+-            payload_observer.observe_payload(zenoh_stats::Tx, dst_face, msg);
+-            true
+-        } else {
+-            // Patch 0026 (M18-upstream — router-drop counter): the
+-            // downstream face's outbound TX pipeline refused the
+-            // message (transport queue full / congestion drop — see
+-            // `TransmissionPipelineProducer::push_network_message` in
+-            // io/zenoh-transport/src/common/pipeline.rs). Bump the
+-            // originating face's monotonic counter so a wasm session
+-            // can surface a real `putStats().dropped` value instead
+-            // of the wrapper-only approximation shipped in M17-bc.
+-            //
+-            // The counter is charged to `src_face` (the caller), not
+-            // `dst_face` (the pipeline that dropped), because it is
+-            // the caller who wants to observe backpressure on its
+-            // outbound path — the same reason the `#[cfg(stats)] Rx`
+-            // observation upstream at line 266 sits on the src_face's
+-            // stats handle.
+-            src_face
+-                .push_drops
+-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+-            // Patch 0029 (M20-upstream — per-subscriber drop
+-            // breakdown + drop-reason enum): bump the M20 breakdowns
+-            // in ADDITION to the M18 flat counter. `dst_face.zid` is
+-            // the destination face's `ZenohIdProto` — same value the
+-            // wasm wrapper surfaces as the map key of
+-            // `putStats().dropsBySubscriber`. `DropReason::QueueFull`
+-            // is the only variant detectable from the current bool
+-            // return of `dst_face.primitives.send_push` (queue full /
+-            // congestion drop in `TransmissionPipelineProducer::
+-            // push_network_message`); other variants are reserved
+-            // for future patches that plumb a richer refusal signal
+-            // out of the transport pipeline.
+-            src_face.bump_push_drop_by_subscriber(&dst_face.zid, DropReason::QueueFull);
+-            false
++        match dst_face.primitives.send_push_with_reason(msg, reliability) {
++            Ok(()) => {
++                #[cfg(feature = "stats")]
++                payload_observer.observe_payload(zenoh_stats::Tx, dst_face, msg);
++                true
++            }
++            Err(reason) => {
++                // Patch 0026 (M18-upstream — router-drop counter): the
++                // downstream face's outbound TX pipeline (or its
++                // interceptor chain / namespace filter) refused the
++                // message. Bump the originating face's monotonic
++                // counter so a wasm session can surface a real
++                // `putStats().dropped` value instead of the wrapper-
++                // only approximation shipped in M17-bc.
++                //
++                // The counter is charged to `src_face` (the caller),
++                // not `dst_face` (the pipeline that dropped), because
++                // it is the caller who wants to observe backpressure
++                // on its outbound path — the same reason the
++                // `#[cfg(stats)] Rx` observation upstream sits on the
++                // src_face's stats handle.
++                src_face
++                    .push_drops
++                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++                // Patch 0029 (M20-upstream) + Patch 0030 (M22-upstream):
++                // bump the per-subscriber breakdown map AND the per-
++                // reason breakdown array (via the `reason` returned by
++                // `send_push_with_reason`). `dst_face.zid` is the
++                // destination face's `ZenohIdProto` — same value the
++                // wasm wrapper surfaces as the map key of
++                // `putStats().dropsBySubscriber`.
++                src_face.bump_push_drop_by_subscriber(&dst_face.zid, reason);
++                false
++            }
+         }
+     };
+ 
+diff --git a/zenoh/src/net/routing/namespace.rs b/zenoh/src/net/routing/namespace.rs
+index f5c102eda..271a2cb02 100644
+--- a/zenoh/src/net/routing/namespace.rs
++++ b/zenoh/src/net/routing/namespace.rs
+@@ -314,6 +314,24 @@ impl EPrimitives for ENamespace {
+             && self.primitives.send_push(msg, reliability)
+     }
+ 
++    /// Patch 0030 (M22-upstream — drop-reason enrichment): namespace-
++    /// wrapped variant of `send_push_with_reason`. When the ingress
++    /// filter rejects the message (wire-expr does not match the
++    /// namespace prefix), classify as `Other` — the namespace layer
++    /// is an ACL / prefix filter, not a transport-level condition.
++    /// Otherwise forward to the wrapped `EPrimitives` so the underlying
++    /// `Mux` / `McastMux` reports the transport-observable reason.
++    fn send_push_with_reason(
++        &self,
++        msg: &mut Push,
++        reliability: zenoh_protocol::core::Reliability,
++    ) -> Result<(), DropReason> {
++        if !self.handle_namespace_ingress(&mut msg.wire_expr, None) {
++            return Err(DropReason::Other);
++        }
++        self.primitives.send_push_with_reason(msg, reliability)
++    }
++
+     fn send_request(&self, msg: &mut Request) -> bool {
+         self.handle_namespace_ingress(&mut msg.wire_expr, None) && self.primitives.send_request(msg)
+     }
+-- 
+2.55.0
+

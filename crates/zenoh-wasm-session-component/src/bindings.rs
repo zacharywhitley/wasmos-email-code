@@ -1567,29 +1567,51 @@ pub mod exports {
                         }
                     }
                 }
-                /// Milestone 20-upstream — per-reason drop breakdown record.
-                /// Slot names match `net::primitives::DropReason` upstream — see
-                /// that enum's doc-comment for the per-variant semantics.
+                /// Milestone 20-upstream — per-reason drop breakdown record,
+                /// enriched by M22-upstream (patch 0030). Slot names match
+                /// `net::primitives::DropReason` upstream — see that enum's
+                /// doc-comment for the per-variant semantics.
                 #[repr(C)]
                 #[derive(Clone, Copy)]
                 pub struct DropsByReason {
                     /// Downstream face's TX pipeline refused the msg because the
                     /// transport queue was full (`congestion_control = drop`
-                    /// with a saturated priority queue). The only variant
-                    /// bumped by the current router-side increment site.
+                    /// with a saturated priority queue). Sourced from the
+                    /// `Ok(false)` return of the transport-layer
+                    /// `TransportUnicast::schedule` / `TransportMulticast::schedule`.
                     pub queue_full: u64,
-                    /// Reserved: the dst face's state indicated closing/closed
-                    /// at the moment of send. Zero today — requires a richer
-                    /// `send_push` signal to plumb.
+                    /// M22-upstream (patch 0030): the destination transport's
+                    /// `Weak<Transport…Trait>` failed to `upgrade` at the moment
+                    /// the router tried to schedule the msg — i.e., the
+                    /// underlying transport was closed / torn down between the
+                    /// point the route was resolved and the send call. Also
+                    /// bumped when an `ENamespace`-wrapped destination's
+                    /// namespace filter rejected the msg (namespace-scoped ACL
+                    /// / prefix drop). Zero when running against a pre-M22
+                    /// upstream.
                     pub face_closed: u64,
                     /// Reserved: no matching subscriber for the msg's
-                    /// key-expression. Zero today.
+                    /// key-expression. Zero: a publish with no subscribers is
+                    /// not a drop in Zenoh's push model but a routing no-op —
+                    /// the `route_data` short-circuit at `route.is_empty()`
+                    /// intentionally does not bump any counter to preserve the
+                    /// `sum(drops-by-reason) == dropped` invariant. Kept in the
+                    /// record for stability of the wire shape.
                     pub unknown_subscriber: u64,
                     /// Reserved: send-side deadline expired before the pipeline
                     /// could accept the msg. Not applicable to the current
-                    /// fire-and-forget send shape; zero today.
+                    /// fire-and-forget send shape; the `CongestionControl::
+                    /// BlockFirst` path's `wait_before_drop` deadline is
+                    /// currently collapsed into `queue-full`. Zero today —
+                    /// distinguishing requires a transport trait signature
+                    /// change (see M23-followup).
                     pub timeout: u64,
-                    /// Reserved: catch-all for future variants.
+                    /// M22-upstream (patch 0030): interceptor chain rejected
+                    /// the msg before it reached the transport pipeline
+                    /// (typical trigger: an ACL / QoS / access-control
+                    /// interceptor). Also the catch-all for any drop reason the
+                    /// router-side layer cannot classify further. Zero when
+                    /// running against a pre-M22 upstream.
                     pub other: u64,
                 }
                 impl ::core::fmt::Debug for DropsByReason {
@@ -1716,16 +1738,22 @@ pub mod exports {
                     pub subscriber_drops: u64,
                     /// Milestone 20-upstream — per-reason drop breakdown. Every
                     /// downstream drop event that bumps `dropped` above ALSO
-                    /// bumps exactly one slot of this record. Today only
-                    /// `queue-full` is bumped (the sole detectable variant from
-                    /// the current `bool` return of the upstream
-                    /// `dst_face.primitives.send_push`); the other four slots
-                    /// (`face-closed`, `unknown-subscriber`, `timeout`, `other`)
-                    /// are reserved for future upstream patches that plumb a
-                    /// richer refusal signal out of the transport pipeline.
-                    /// Sourced from upstream patch 0029 (adds
-                    /// `Face::drops_by_reason: [AtomicU64; 5]` and exposes it
-                    /// through `Primitives::drops_by_reason()`); all slots are
+                    /// bumps exactly one slot of this record. After milestone
+                    /// 22-upstream (patch 0030) three slots are populated by the
+                    /// router-side `route_data` increment site: `queue-full`
+                    /// (transport pipeline refused), `face-closed` (destination
+                    /// transport arc dropped between route capture and send),
+                    /// and `other` (interceptor chain or namespace filter
+                    /// rejected the message). The remaining two slots —
+                    /// `unknown-subscriber` and `timeout` — stay reserved: the
+                    /// former is not a drop in Zenoh's push model (no
+                    /// subscribers is a routing no-op, not a drop), and the
+                    /// latter has no natural bump site under the current
+                    /// fire-and-forget `send_push` shape. Sourced from upstream
+                    /// patch 0029 (adds `Face::drops_by_reason: [AtomicU64; 5]`
+                    /// and exposes it through `Primitives::drops_by_reason()`)
+                    /// enriched by patch 0030 (adds
+                    /// `EPrimitives::send_push_with_reason`); all slots are
                     /// zero when running against a pre-M20 upstream.
                     ///
                     /// Invariant when all patches are present:
