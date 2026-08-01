@@ -384,16 +384,63 @@ for (let i = 0; i < MESH_SIZE; i++) {
     }
 }
 
-// Wait for all CDP endpoints in parallel.
-await Promise.all(PEER_IDS.map(async (peerId) => {
+// M31-chord-n30 — CDP attach stagger. At N=30 on a single machine
+// with load avg 60+ during Chromium boot, issuing `Target.createTarget`
+// / `Target.attachToTarget` / `Runtime.enable` / `Page.enable` on 30
+// CDP WebSockets concurrently reliably hangs (Chrome takes minutes to
+// respond, or drops the response). Small pacing between attach starts
+// keeps the aggregate CDP-command rate below Chrome's per-process
+// scheduler starvation threshold. Default 0 preserves M30 behaviour;
+// M31 recommends 100ms at N>=25.
+const CDP_ATTACH_STAGGER_MS = Math.max(
+    0,
+    parseInt(process.env.M19_CDP_ATTACH_STAGGER_MS || '0', 10),
+);
+// M31 — per-attach timeout so a stuck peer surfaces as a bounded
+// failure instead of an indefinite hang. Default is generous enough
+// (scales with N) that healthy N<=20 runs never see it; at N>=25 the
+// user gets a clear "peer pX CDP attach timed out" instead of a wedge.
+const CDP_ATTACH_TIMEOUT_MS = Math.max(
+    5000,
+    parseInt(process.env.M19_CDP_ATTACH_TIMEOUT_MS
+        || String(30000 + Math.max(0, MESH_SIZE - 20) * 1000), 10),
+);
+
+async function withTimeout(promise, ms, label) {
+    let t;
+    const timeout = new Promise((_, reject) => {
+        t = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    });
+    try {
+        return await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(t);
+    }
+}
+
+// Kick off CDP attach for each peer with an optional inter-attach
+// stagger. Each attach still runs in parallel — the stagger only
+// throttles the *start* of successive attaches so 30 CDP command
+// bursts don't hit Chrome all at once. Attach failures include the
+// peerId so the operator can pinpoint the wedged Chromium.
+const attachPromises = [];
+for (let i = 0; i < PEER_IDS.length; i++) {
+    const peerId = PEER_IDS[i];
     const entry = cdps.get(peerId);
-    const v = await waitForCdp(entry.port);
-    console.log(`[orchestrator] Chrome ${peerId} up: ${v.Browser}`);
-    const cdp = new Cdp(v.webSocketDebuggerUrl);
-    await cdp.open();
-    await cdp.attachNewPage('about:blank');
-    entry.cdp = cdp;
-}));
+    attachPromises.push((async () => {
+        const v = await waitForCdp(entry.port);
+        console.log(`[orchestrator] Chrome ${peerId} up: ${v.Browser}`);
+        const cdp = new Cdp(v.webSocketDebuggerUrl);
+        await withTimeout(cdp.open(), CDP_ATTACH_TIMEOUT_MS, `cdp[${peerId}] open`);
+        await withTimeout(cdp.attachNewPage('about:blank'), CDP_ATTACH_TIMEOUT_MS, `cdp[${peerId}] attach`);
+        entry.cdp = cdp;
+        console.log(`[orchestrator] Chrome ${peerId} attached`);
+    })());
+    if (CDP_ATTACH_STAGGER_MS > 0 && i < PEER_IDS.length - 1) {
+        await new Promise((r) => setTimeout(r, CDP_ATTACH_STAGGER_MS));
+    }
+}
+await Promise.all(attachPromises);
 
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
 const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
