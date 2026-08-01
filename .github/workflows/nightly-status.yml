@@ -298,12 +298,73 @@ jobs:
                       };
                       const footer = `<!-- M32-footer: ${JSON.stringify(footerPayload)} -->`;
 
+                      // ---- M33-throttle-ci ----
+                      //
+                      // Roll up the latest scheduled `throttle-probe.yml`
+                      // run into its own section on the tracking issue.
+                      // Scope: last N runs (default 1) — the throttle
+                      // probe's signal is single-shot ("did the M22 ->
+                      // M32 canonical chain reach path=canonical on
+                      // last night's fire?"), not a matrix that needs
+                      // a per-day history the way the browser roll-up
+                      // does. If a maintainer wants trend, they can
+                      // click through to the run URL.
+                      //
+                      // Deliberately does NOT try to download the
+                      // run's `throttle-probe-result.json` artifact:
+                      // cross-workflow artifact download requires a
+                      // second REST call + zip extract + JSON parse,
+                      // and the `path=<canonical|fanout|none>`
+                      // classification is already rendered in the
+                      // run's step summary at click-through. Keeping
+                      // the roll-up to conclusion + link matches the
+                      // "one place to glance" goal (M30 landing) at
+                      // the lowest possible complexity for this
+                      // milestone; a future consumer that needs the
+                      // classification inline can extend this block
+                      // (see docs/milestone-33-throttle-ci.md
+                      // §"M34-followup").
+                      let throttleSection = '';
+                      try {
+                          const {data: throttlePage} = await github.rest.actions.listWorkflowRuns({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              workflow_id: 'throttle-probe.yml',
+                              event: 'schedule',
+                              status: 'completed',
+                              per_page: 1,
+                          });
+                          const latest = throttlePage.workflow_runs[0];
+                          if (latest) {
+                              const date = (latest.run_started_at || latest.created_at || '').slice(0, 10);
+                              const sym = symbol(latest.conclusion);
+                              throttleSection =
+                                  `## Throttle probe (M33)\n\n` +
+                                  `Latest scheduled \`throttle-probe.yml\` run. Click through for the ` +
+                                  `\`path=<canonical|fanout|none>\` classification in the run's step summary.\n\n` +
+                                  `| Date       | Result | Run |\n` +
+                                  `|------------|--------|-----|\n` +
+                                  `| ${date} | ${sym.padEnd(6)} | [log](${latest.html_url}) |\n\n`;
+                          } else {
+                              throttleSection =
+                                  `## Throttle probe (M33)\n\n` +
+                                  `_No completed scheduled runs of \`throttle-probe.yml\` yet._\n\n`;
+                          }
+                      } catch (err) {
+                          console.log(`throttle-probe query failed: ${err.message}`);
+                          throttleSection =
+                              `## Throttle probe (M33)\n\n` +
+                              `_Query for latest \`throttle-probe.yml\` run failed; see ` +
+                              `\`nightly-status.yml\` run log._\n\n`;
+                      }
+
                       const body =
                           `Nightly \`cross-browser.yml\` matrix status — last ${historyLimit} scheduled runs.\n\n` +
                           `**Auto-updated by \`.github/workflows/nightly-status.yml\`. ` +
                           `Do not edit by hand — changes will be overwritten on the next daily fire.**\n\n` +
                           `${table}\n\n` +
                           `${legend}\n\n` +
+                          `${throttleSection}` +
                           `Rationale, cadence, and Option A/B trade-off: see ` +
                           `\`docs/milestone-30-nightly-badge.md\`.\n\n` +
                           `Last updated: ${today} — [this update run](${runUrl})\n\n` +
