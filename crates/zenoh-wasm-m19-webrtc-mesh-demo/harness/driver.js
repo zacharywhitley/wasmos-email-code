@@ -164,6 +164,20 @@ function makePairConn(sig, remotePeerId, mode) {
     // pair — both sides use it to register their end of the DC and
     // both sides pass it into `connect.endpoints`.
 
+    // M22 (fix for M20 item 10 regression): expose per-pair setup state
+    // so the establishMesh peer-left handler can distinguish "pair is
+    // done handshaking, safe to tear down" from "pair still connecting,
+    // teardown would break session.open".
+    //   * `isOpen` — flips true once the pair's DataChannel opens
+    //     (i.e. when `pair.open()` resolves). Covers the ICE-churn
+    //     window before session.open even starts.
+    //   * `sessionReady` — set by openPairSession after session.open +
+    //     subscribe complete. Covers the wasm Init/Open window during
+    //     which a mistimed DC/PC close would suspend the guest task
+    //     on JSPI forever. See the peer-left handler in establishMesh
+    //     for the full rationale.
+    const state = { isOpen: false, sessionReady: false };
+
     let dc = null;
     let dcOpenResolve, dcOpenReject;
     const dcOpenP = new Promise((r, j) => { dcOpenResolve = r; dcOpenReject = j; });
@@ -173,6 +187,7 @@ function makePairConn(sig, remotePeerId, mode) {
         dc = channel;
         dc.addEventListener('open', () => {
             log(`dc[${remotePeerId}]: open`);
+            state.isOpen = true;
             dcOpenResolve(dc);
         });
         dc.addEventListener('close', () => log(`dc[${remotePeerId}]: close`));
@@ -261,7 +276,7 @@ function makePairConn(sig, remotePeerId, mode) {
         try { if (pc && pc.connectionState !== 'closed') pc.close(); } catch (_) {}
     }
 
-    return { open, close, handleAnswer, handleOffer, handleIce, mode, pairToken, remoteId: remotePeerId };
+    return { open, close, handleAnswer, handleOffer, handleIce, mode, pairToken, remoteId: remotePeerId, state };
 }
 
 // ---------------------------------------------------------------------
@@ -340,10 +355,43 @@ async function establishMesh(sig, expectedPeers) {
             // caller (runMeshSession) can drain and close the pair's
             // Zenoh session. See the M20 landing doc §"Item 10 —
             // graceful peer-left" for the state-machine walkthrough.
+            //
+            // M22 fix (approach A — guard on pair setup state): the
+            // original M20 handler tore down UNCONDITIONALLY. Under
+            // startup ICE churn, a transient WS blip on the leaver's
+            // signalling connection can trigger a spurious peer-left
+            // broadcast from the sig server while the pair is still
+            // in ICE OR mid-way through `session.open`. Tearing down
+            // PC/DC at either point breaks the in-flight Init/Open
+            // (the DC-close listener at hookDc only logs; it doesn't
+            // reject dcOpenP; the wasm guest's read suspends via JSPI
+            // and has no self-timeout), and the mesh-wide
+            // Promise.all(openPairSession) never resolves for the
+            // surviving peers. Guard on TWO flags:
+            //   * `state.isOpen` — flips true when the DC opens
+            //     (covers the ICE-churn window before session.open).
+            //   * `state.sessionReady` — flips true when openPairSession
+            //     resolves, i.e. when session.open + subscribe are done
+            //     (covers the wasm Init/Open window that the M21-verify
+            //     doc specifically identified: "some pairs stall after
+            //     the session.open config: {…} line").
+            // For pairs still initialising we drop the frame; the
+            // per-pair PAIR_SESSION_OPEN_TIMEOUT_MS deadline in
+            // openPairSession and the existing 30 s DC-open timeout
+            // in makePairConn together unwind true departures cleanly.
+            // See docs/milestone-22-webrtc-fix.md.
             const remoteId = msg.peer;
             const pair = pairs.get(remoteId);
             if (!pair) {
                 log(`peer-left: no pair for ${remoteId} — nothing to do`);
+                return;
+            }
+            if (!pair.state.isOpen) {
+                log(`peer-left: pair[${remoteId}] not yet open (isOpen=false) — dropping spurious peer-left during ICE handshake`);
+                return;
+            }
+            if (!pair.state.sessionReady) {
+                log(`peer-left: pair[${remoteId}] DC open but session.open still in flight — dropping to avoid stalling Init/Open`);
                 return;
             }
             pair.leftSignalled = true;
@@ -496,24 +544,59 @@ function buildPairSessionConfig(pair) {
 // state that prevents subsequent pair sessions from completing
 // Init/Open. Fresh instances trade RAM (~2.5 MB per pair) for
 // isolation. See M19 landing doc retro §"multi-session isolation".
+//
+// M22: bounded session.open timeout. If the wasm Init/Open FSM stalls
+// (e.g. because the DC is closed under it by a mistimed peer-left
+// teardown, or because a preexisting concurrent-open race between
+// parallel pair sessions produces a symmetric wait), the guest task
+// has no self-timeout — it will suspend on JSPI forever. Without a
+// wrapping deadline the whole mesh Promise.all in runMeshSession
+// hangs and the orchestrator only escapes via its 180 s overall
+// timer. A per-pair deadline surfaces the failure as a clean reject
+// so the test terminates deterministically. Kept generous (60 s)
+// to leave plenty of headroom above the DC-open timeout (30 s) plus
+// the expected steady-state Init/Open budget (< 500 ms observed on
+// this test hardware).
+const PAIR_SESSION_OPEN_TIMEOUT_MS = Math.max(
+    5000,
+    parseInt(params.get('pairOpenTimeoutMs') || '60000', 10),
+);
 async function openPairSession(pair) {
     const wasmMutex = new WasmMutex();
     const session = await loadFreshSessionModule(pair.pairToken);
     log(`pair[${pair.remoteId}]: fresh session module loaded (token=${pair.pairToken})`);
     const configJson5 = buildPairSessionConfig(pair);
     log(`pair[${pair.remoteId}]: session.open config: ${configJson5}`);
+    let openTimer;
+    const openDeadlineP = new Promise((_, reject) => {
+        openTimer = setTimeout(
+            () => reject(new Error(`pair[${pair.remoteId}]: session.open timed out after ${PAIR_SESSION_OPEN_TIMEOUT_MS} ms`)),
+            PAIR_SESSION_OPEN_TIMEOUT_MS,
+        );
+    });
     let sess;
     try {
-        sess = await wasmMutex.runExclusive(() => session.open(configJson5));
+        sess = await Promise.race([
+            wasmMutex.runExclusive(() => session.open(configJson5)),
+            openDeadlineP,
+        ]);
     } catch (e) {
+        if (e && e.message && e.message.includes('timed out')) throw e;
         const tag = e && e.payload && e.payload.tag;
         const val = e && e.payload && e.payload.val;
         throw new Error(`pair[${pair.remoteId}]: session.open err: tag=${tag} val=${val} raw=${JSON.stringify(e)}`);
+    } finally {
+        clearTimeout(openTimer);
     }
     log(`pair[${pair.remoteId}]: session opened`);
     const stopPump = startPumpLoop(sess, wasmMutex);
     const sub = await wasmMutex.runExclusive(() => sess.subscribe(KEY_SEL));
     log(`pair[${pair.remoteId}]: subscribed ${KEY_SEL}`);
+    // M22: mark this pair as fully ready for teardown. The peer-left
+    // handler in establishMesh uses this in tandem with pair.state.isOpen
+    // to distinguish "safe to close" from "still initialising"; see the
+    // handler docstring for the rationale.
+    pair.state.sessionReady = true;
     return { sess, sub, mutex: wasmMutex, stopPump, pair };
 }
 
