@@ -498,6 +498,66 @@ interface session {
         /// distinguish "cap not exposed" from "cap explicitly 0"
         /// via version detection at the wrapper layer.
         drops-by-subscriber-cap: u64,
+
+        /// Milestone 33-dropnotice — REMOTE-router aggregate of
+        /// downstream drops observed for THIS publisher's face on
+        /// the router it connects to, sourced from DropNotice
+        /// frames the router flushes to this session via
+        /// `Session::drop_notice_receiver` (patch 0050 /
+        /// `zenoh_protocol::network::DropNotice`).
+        ///
+        /// Distinct from `dropped` (M18 — this session's LOCAL
+        /// mini-router drops) — `remote-dropped` closes the gap
+        /// documented since M17-bc: drops on the REMOTE zenohd that
+        /// the publisher connects to were previously invisible; the
+        /// M33 DropNotice frame ships them back to the publisher's
+        /// session. See docs/milestone-33-dropnotice.md and the
+        /// M32 design doc §"Option B — DropNotice frame" for the
+        /// wire mechanism.
+        ///
+        /// Zero when:
+        ///   * the session is talking to a pre-M33 router (no
+        ///     DropNotice frames ever arrive), OR
+        ///   * the remote router has not seen any drops on this
+        ///     publisher's face since session open, OR
+        ///   * the M34 wire-integration is not yet landed and no
+        ///     handler is installed on the router-side face (the
+        ///     M33 MVP wires the aggregator + callback + Session
+        ///     counters end-to-end but does NOT ship the actual
+        ///     on-wire OAM frame — that lands in the M34 followup;
+        ///     the WIT surface is stable across the M33→M34
+        ///     transition because the frame delivery path
+        ///     doesn't change the Session accessor shape).
+        ///
+        /// Reset by `reset-put-stats` and
+        /// `reset-put-stats-at-epoch` alongside the M18/M20
+        /// counters — keeps the "clear every drop counter" semantic
+        /// consistent between local and remote attribution.
+        remote-dropped: u64,
+
+        /// Milestone 33-dropnotice — per-reason breakdown of the
+        /// running `remote-dropped` total. Same slot order and
+        /// semantics as `drops-by-reason` above (M20 /
+        /// `net::primitives::DropReason` discriminant order:
+        /// queue-full, face-closed, unknown-subscriber, timeout,
+        /// other). A consumer can stack the local and remote
+        /// breakdowns side-by-side without a discriminant-remap
+        /// step. Zero on every slot when the underlying M33
+        /// receiver has not accumulated any deltas (see the
+        /// `remote-dropped` doc above for the "zero means" story).
+        remote-drops-by-reason: drops-by-reason,
+
+        /// Milestone 33-dropnotice — number of DropNotice frames
+        /// this session has successfully applied to the counters
+        /// above since session open (or since the most recent
+        /// `reset-put-stats`). Diagnostic-only field: a probe uses
+        /// it to confirm the notice-delivery pipeline is alive
+        /// even when `remote-dropped` happens to be zero. The
+        /// router-side aggregator elides zero-delta notices, so a
+        /// nonzero `remote-drop-notice-count` implies at least one
+        /// drop was carried across the wire (once the M34 wire
+        /// integration lands).
+        remote-drop-notice-count: u64,
     }
 
     /// Milestone 20-upstream — per-reason drop breakdown record,

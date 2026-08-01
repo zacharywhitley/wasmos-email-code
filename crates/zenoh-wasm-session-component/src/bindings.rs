@@ -1853,6 +1853,63 @@ pub mod exports {
                     /// distinguish "cap not exposed" from "cap explicitly 0"
                     /// via version detection at the wrapper layer.
                     pub drops_by_subscriber_cap: u64,
+                    /// Milestone 33-dropnotice — REMOTE-router aggregate of
+                    /// downstream drops observed for THIS publisher's face on
+                    /// the router it connects to, sourced from DropNotice
+                    /// frames the router flushes to this session via
+                    /// `Session::drop_notice_receiver` (patch 0050 /
+                    /// `zenoh_protocol::network::DropNotice`).
+                    ///
+                    /// Distinct from `dropped` (M18 — this session's LOCAL
+                    /// mini-router drops) — `remote-dropped` closes the gap
+                    /// documented since M17-bc: drops on the REMOTE zenohd that
+                    /// the publisher connects to were previously invisible; the
+                    /// M33 DropNotice frame ships them back to the publisher's
+                    /// session. See docs/milestone-33-dropnotice.md and the
+                    /// M32 design doc §"Option B — DropNotice frame" for the
+                    /// wire mechanism.
+                    ///
+                    /// Zero when:
+                    ///   * the session is talking to a pre-M33 router (no
+                    ///     DropNotice frames ever arrive), OR
+                    ///   * the remote router has not seen any drops on this
+                    ///     publisher's face since session open, OR
+                    ///   * the M34 wire-integration is not yet landed and no
+                    ///     handler is installed on the router-side face (the
+                    ///     M33 MVP wires the aggregator + callback + Session
+                    ///     counters end-to-end but does NOT ship the actual
+                    ///     on-wire OAM frame — that lands in the M34 followup;
+                    ///     the WIT surface is stable across the M33→M34
+                    ///     transition because the frame delivery path
+                    ///     doesn't change the Session accessor shape).
+                    ///
+                    /// Reset by `reset-put-stats` and
+                    /// `reset-put-stats-at-epoch` alongside the M18/M20
+                    /// counters — keeps the "clear every drop counter" semantic
+                    /// consistent between local and remote attribution.
+                    pub remote_dropped: u64,
+                    /// Milestone 33-dropnotice — per-reason breakdown of the
+                    /// running `remote-dropped` total. Same slot order and
+                    /// semantics as `drops-by-reason` above (M20 /
+                    /// `net::primitives::DropReason` discriminant order:
+                    /// queue-full, face-closed, unknown-subscriber, timeout,
+                    /// other). A consumer can stack the local and remote
+                    /// breakdowns side-by-side without a discriminant-remap
+                    /// step. Zero on every slot when the underlying M33
+                    /// receiver has not accumulated any deltas (see the
+                    /// `remote-dropped` doc above for the "zero means" story).
+                    pub remote_drops_by_reason: DropsByReason,
+                    /// Milestone 33-dropnotice — number of DropNotice frames
+                    /// this session has successfully applied to the counters
+                    /// above since session open (or since the most recent
+                    /// `reset-put-stats`). Diagnostic-only field: a probe uses
+                    /// it to confirm the notice-delivery pipeline is alive
+                    /// even when `remote-dropped` happens to be zero. The
+                    /// router-side aggregator elides zero-delta notices, so a
+                    /// nonzero `remote-drop-notice-count` implies at least one
+                    /// drop was carried across the wire (once the M34 wire
+                    /// integration lands).
+                    pub remote_drop_notice_count: u64,
                 }
                 impl ::core::fmt::Debug for PutStats {
                     fn fmt(
@@ -1875,6 +1932,15 @@ pub mod exports {
                             .field(
                                 "drops-by-subscriber-cap",
                                 &self.drops_by_subscriber_cap,
+                            )
+                            .field("remote-dropped", &self.remote_dropped)
+                            .field(
+                                "remote-drops-by-reason",
+                                &self.remote_drops_by_reason,
+                            )
+                            .field(
+                                "remote-drop-notice-count",
+                                &self.remote_drop_notice_count,
                             )
                             .finish()
                     }
@@ -3425,6 +3491,9 @@ pub mod exports {
                         drops_by_subscriber_evicted: drops_by_subscriber_evicted2,
                         reset_epoch: reset_epoch2,
                         drops_by_subscriber_cap: drops_by_subscriber_cap2,
+                        remote_dropped: remote_dropped2,
+                        remote_drops_by_reason: remote_drops_by_reason2,
+                        remote_drop_notice_count: remote_drop_notice_count2,
                     } = result0;
                     *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
                     *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
@@ -3497,6 +3566,34 @@ pub mod exports {
                     *ptr1
                         .add(104 + 2 * ::core::mem::size_of::<*const u8>())
                         .cast::<i64>() = _rt::as_i64(drops_by_subscriber_cap2);
+                    *ptr1
+                        .add(112 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(remote_dropped2);
+                    let DropsByReason {
+                        queue_full: queue_full7,
+                        face_closed: face_closed7,
+                        unknown_subscriber: unknown_subscriber7,
+                        timeout: timeout7,
+                        other: other7,
+                    } = remote_drops_by_reason2;
+                    *ptr1
+                        .add(120 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(queue_full7);
+                    *ptr1
+                        .add(128 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(face_closed7);
+                    *ptr1
+                        .add(136 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(unknown_subscriber7);
+                    *ptr1
+                        .add(144 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(timeout7);
+                    *ptr1
+                        .add(152 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(other7);
+                    *ptr1
+                        .add(160 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(remote_drop_notice_count2);
                     ptr1
                 }
                 #[doc(hidden)]
@@ -6023,10 +6120,10 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 112 + 2 * ::core::mem::size_of::<*const u8>()],
+                    >; 168 + 2 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 112
+                    [::core::mem::MaybeUninit::uninit(); 168
                         + 2 * ::core::mem::size_of::<*const u8>()],
                 );
             }
@@ -6259,8 +6356,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3087] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x87\x17\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3153] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc9\x17\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -6287,19 +6384,20 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
 reply-stream\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unknown-subscrib\
 erw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x17\x01r\x02\x03zids\x05\
-countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0a\x0atotal-p\
+countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0d\x0atotal-p\
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
 w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
-edw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09put-stats\x03\0\x1c\x01\
-q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\
-\x03\0\x1e\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self!\0\"\x04\0\
-\x20[method]subscription.next-sample\x01#\x01p\x0c\x01@\x02\x04self!\x09max-coun\
-ty\0$\x04\0&[method]subscription.next-sample-batch\x01%\x01@\x01\x04self!\x01\0\x04\
-\0\x1a[method]subscription.close\x01&\x01h\x14\x01@\x01\x04self'\0s\x04\0\x16[me\
-thod]query.key-expr\x01(\x04\0\x18[method]query.parameters\x01(\x01k\x08\x01@\x01\
-\x04self'\0)\x04\0\x15[method]query.payload\x01*\x01ks\x01@\x01\x04self'\0+\x04\0\
-\x16[method]query.encoding\x01,\x01j\0\x01\x05\x01@\x04\x04self'\x08key-exprs\x07\
-payload\x08\x08encodings\0-\x04\0\x13[method]query.reply\x01.\x01@\x02\x04self'\x07\
+edw\x0breset-epochw\x17drops-by-subscriber-capw\x0eremote-droppedw\x16remote-dro\
+ps-by-reason\x18\x18remote-drop-notice-countw\x04\0\x09put-stats\x03\0\x1c\x01q\x03\
+\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\
+\x1e\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self!\0\"\x04\0\x20[\
+method]subscription.next-sample\x01#\x01p\x0c\x01@\x02\x04self!\x09max-county\0$\
+\x04\0&[method]subscription.next-sample-batch\x01%\x01@\x01\x04self!\x01\0\x04\0\
+\x1a[method]subscription.close\x01&\x01h\x14\x01@\x01\x04self'\0s\x04\0\x16[meth\
+od]query.key-expr\x01(\x04\0\x18[method]query.parameters\x01(\x01k\x08\x01@\x01\x04\
+self'\0)\x04\0\x15[method]query.payload\x01*\x01ks\x01@\x01\x04self'\0+\x04\0\x16\
+[method]query.encoding\x01,\x01j\0\x01\x05\x01@\x04\x04self'\x08key-exprs\x07pay\
+load\x08\x08encodings\0-\x04\0\x13[method]query.reply\x01.\x01@\x02\x04self'\x07\
 messages\0-\x04\0\x19[method]query.reply-error\x01/\x01@\x01\x04self'\x01\0\x04\0\
 \x14[method]query.finish\x010\x01h\x15\x01i\x14\x01k2\x01@\x01\x04self1\03\x04\0\
 \x1c[method]queryable.next-query\x014\x01@\x01\x04self1\x01\0\x04\0\x17[method]q\

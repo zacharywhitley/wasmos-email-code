@@ -654,6 +654,93 @@ export interface PutStats {
      * version detection at the wrapper layer.
      */
     dropsBySubscriberCap: bigint;
+
+    /**
+     * Milestone 33-dropnotice — REMOTE-router aggregate of
+     * downstream drops observed for THIS publisher's face on the
+     * router it connects to, sourced from `DropNotice` frames the
+     * router flushes to this session via the M33 receiver plumbing.
+     *
+     * Distinct from `dropped` (M18/M19/M22 — this session's
+     * LOCAL mini-router drops): `remoteDropped` closes the
+     * "remote-router drops invisible to publisher" gap that has
+     * been documented since M17-bc. See the M32 remote-router
+     * design doc (`docs/milestone-32-remote-router-design.md`) for
+     * the four-option enumeration and Option B recommendation,
+     * and `docs/milestone-33-dropnotice.md` for the M33 landing.
+     *
+     * ## When it's zero
+     *
+     * `remoteDropped` reads `0n` in ALL of these situations:
+     *   * The session is talking to a pre-M33 router (no
+     *     DropNotice frames ever arrive).
+     *   * The remote router has not seen any drops on this
+     *     publisher's face since session open.
+     *   * The M33 landed the aggregator + callback + Session
+     *     counters but the actual on-wire DropNotice frame
+     *     delivery (M34) is not yet installed on this
+     *     deployment's routers.
+     *
+     * The wrapper cannot distinguish those cases at this
+     * accessor level — a probe can call `remoteDropNoticeCount`
+     * (below) to check whether the delivery pipeline is alive.
+     *
+     * ## Reset
+     *
+     * `resetPutStats` and `resetPutStatsAtEpoch` also clear
+     * `remoteDropped` (and its `remoteDropsByReason` breakdown +
+     * the `remoteDropNoticeCount` counter). This keeps "reset
+     * every drop counter" symmetric between local and remote
+     * attribution — a consumer that has just re-anchored their
+     * observation window doesn't need to remember to zero the
+     * remote counters separately.
+     *
+     * ## Fallback
+     *
+     * `0n` on pre-M33 raw runtimes whose transpiled shape lacks
+     * `remoteDropped` — the wrapper feature-detects and coerces
+     * `undefined` to `0n` at the boundary.
+     */
+    remoteDropped: bigint;
+
+    /**
+     * Milestone 33-dropnotice — per-reason breakdown of the
+     * running `remoteDropped` total. Same slot order and
+     * semantics as `dropsByReason` above (M20 / DropReason
+     * discriminant order): `queueFull`, `faceClosed`,
+     * `unknownSubscriber`, `timeout`, `other`. Stack them
+     * side-by-side to visualize "how much of my downstream
+     * congestion is coming from THIS session vs. from the
+     * remote fan-out."
+     *
+     * Zero on every slot when `remoteDropped == 0n`. Reset by
+     * `resetPutStats` alongside the other drop counters.
+     */
+    remoteDropsByReason: {
+        queueFull: bigint;
+        faceClosed: bigint;
+        unknownSubscriber: bigint;
+        timeout: bigint;
+        other: bigint;
+    };
+
+    /**
+     * Milestone 33-dropnotice — number of DropNotice frames the
+     * session has successfully applied to `remoteDropped` /
+     * `remoteDropsByReason` since session open (or since the most
+     * recent `resetPutStats`).
+     *
+     * Diagnostic-only field. Because the router-side aggregator
+     * elides zero-delta notices (see M32 design doc §Performance
+     * overhead), a nonzero `remoteDropNoticeCount` implies at
+     * least one drop was carried across the wire — the counter
+     * lets a probe confirm the notice pipeline is alive even
+     * when `remoteDropped` happens to be zero (rare).
+     *
+     * Reset alongside the counters. Zero on pre-M33 raw
+     * runtimes.
+     */
+    remoteDropNoticeCount: bigint;
 }
 
 /**
@@ -1635,6 +1722,19 @@ export class Session implements SessionGate {
                 resetEpoch: 0n,
                 // M30 — unset sentinel when the raw side is pre-M17-bc.
                 dropsBySubscriberCap: 0n,
+                // M33-dropnotice — unset sentinels when raw side is
+                // pre-M17-bc (or, more likely, pre-M33 — see the
+                // wrapper `PutStats.remoteDropped` doc for the
+                // "zero means" story).
+                remoteDropped: 0n,
+                remoteDropsByReason: {
+                    queueFull: 0n,
+                    faceClosed: 0n,
+                    unknownSubscriber: 0n,
+                    timeout: 0n,
+                    other: 0n,
+                },
+                remoteDropNoticeCount: 0n,
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -1693,6 +1793,25 @@ export class Session implements SessionGate {
             // container. `??` defaulting for pre-M30 raw runtimes
             // whose transpiled shape lacks `dropsBySubscriberCap`.
             dropsBySubscriberCap: raw.dropsBySubscriberCap ?? 0n,
+            // M33-dropnotice — REMOTE-router drop counters sourced
+            // from DropNotice frames applied to the Session's
+            // receiver plumbing. `??` defaulting for pre-M33 raw
+            // runtimes whose transpiled shape lacks these fields —
+            // see the wrapper `PutStats.remoteDropped` doc for the
+            // full "zero means" story (fallback path or actual
+            // "no drops observed").
+            remoteDropped: raw.remoteDropped ?? 0n,
+            remoteDropsByReason: (() => {
+                const r = raw.remoteDropsByReason;
+                return {
+                    queueFull: r?.queueFull ?? 0n,
+                    faceClosed: r?.faceClosed ?? 0n,
+                    unknownSubscriber: r?.unknownSubscriber ?? 0n,
+                    timeout: r?.timeout ?? 0n,
+                    other: r?.other ?? 0n,
+                };
+            })(),
+            remoteDropNoticeCount: raw.remoteDropNoticeCount ?? 0n,
         };
     }
 

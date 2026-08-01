@@ -84,6 +84,9 @@ export interface PutStats {
   dropsBySubscriberEvicted: bigint,
   resetEpoch: bigint,
   dropsBySubscriberCap: bigint,
+  remoteDropped: bigint,
+  remoteDropsByReason: DropsByReason,
+  remoteDropNoticeCount: bigint,
 }
 export type CongestionControl = CongestionControlBlock | CongestionControlDrop | CongestionControlBlockFirst;
 export interface CongestionControlBlock {

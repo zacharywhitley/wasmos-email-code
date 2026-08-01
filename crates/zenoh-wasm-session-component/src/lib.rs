@@ -511,6 +511,9 @@ impl GuestSession for SessionResource {
             drops_by_subscriber_evicted,
             reset_epoch,
             drops_by_subscriber_cap,
+            remote_dropped,
+            remote_drops_by_reason_arr,
+            remote_drop_notice_count,
         ) = match self.inner.lock().unwrap().as_ref() {
             Some(session) => (
                 session.push_drop_count().unwrap_or(0),
@@ -527,8 +530,21 @@ impl GuestSession for SessionResource {
                 // or the container returns 0 (defensive; the trait
                 // default returns 0 on non-Face primitives).
                 session.push_drops_by_subscriber_cap().unwrap_or(0),
+                // M33-dropnotice — REMOTE-router drop counters
+                // sourced from DropNotice frames applied to the
+                // Session via `drop_notice_receiver`. These are
+                // Session-side atomics (not primitive-forwarded), so
+                // no `ZResult` unwrap — the accessors return the
+                // atomic value directly. Zero when either no
+                // notices have been received or the M34 wire
+                // integration hasn't landed yet (see the WIT
+                // record's `remote-dropped` doc for the full "zero
+                // means" story).
+                session.remote_drop_count(),
+                session.remote_drops_by_reason(),
+                session.remote_drop_notice_count(),
             ),
-            None => (0, 0, [0u64; 5], Vec::new(), 0, 0, 0),
+            None => (0, 0, [0u64; 5], Vec::new(), 0, 0, 0, 0, [0u64; 5], 0),
         };
         // Map upstream `[u64; DropReason::COUNT]` -> WIT record slot
         // by array position. The DropReason discriminant order in
@@ -542,6 +558,17 @@ impl GuestSession for SessionResource {
             unknown_subscriber: drops_by_reason_arr[2],
             timeout: drops_by_reason_arr[3],
             other: drops_by_reason_arr[4],
+        };
+        // M33-dropnotice — mirror the local per-reason mapping. Same
+        // DropReason discriminant order upstream, same slot order in
+        // the WIT record, so the array→record mapping is 1:1 with
+        // `drops_by_reason` above.
+        let remote_drops_by_reason = WitDropsByReason {
+            queue_full: remote_drops_by_reason_arr[0],
+            face_closed: remote_drops_by_reason_arr[1],
+            unknown_subscriber: remote_drops_by_reason_arr[2],
+            timeout: remote_drops_by_reason_arr[3],
+            other: remote_drops_by_reason_arr[4],
         };
         // Map upstream `Vec<(ZenohIdProto, u64)>` -> WIT list of
         // entries. `ZenohIdProto`'s Display impl produces the
@@ -568,6 +595,9 @@ impl GuestSession for SessionResource {
             drops_by_subscriber_evicted,
             reset_epoch,
             drops_by_subscriber_cap,
+            remote_dropped,
+            remote_drops_by_reason,
+            remote_drop_notice_count,
         }
     }
 

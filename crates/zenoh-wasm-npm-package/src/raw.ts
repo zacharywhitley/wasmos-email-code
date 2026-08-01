@@ -115,6 +115,27 @@ export interface RawPutStats {
      * detects and coerces `undefined` to `0n` at the boundary so
      * downstream consumers see a stable `bigint` shape. */
     dropsBySubscriberCap?: bigint;
+    /** Milestone 33-dropnotice — REMOTE-router aggregate of
+     * downstream drops observed for THIS publisher's face on the
+     * router it connects to, delivered via `DropNotice` frames
+     * (upstream patch 0050). Distinct from `dropped` (which is
+     * this session's LOCAL router drops). See wit/session.wit
+     * `put-stats.remote-dropped` and
+     * `docs/milestone-33-dropnotice.md` for the full story on
+     * when this field is zero vs. genuinely reporting drops.
+     * `undefined` when running against a pre-M33 runtime whose
+     * WIT record has no `remote-dropped` field. */
+    remoteDropped?: bigint;
+    /** M33-dropnotice — per-reason breakdown of `remoteDropped`.
+     * Same shape as `dropsByReason` (M20 DropReason slot order).
+     * Stack side-by-side with `dropsByReason` to visualize local
+     * vs. remote drop attribution. `undefined` on pre-M33
+     * runtimes. */
+    remoteDropsByReason?: RawDropsByReason;
+    /** M33-dropnotice — count of DropNotice frames the session
+     * has successfully applied since session open. Diagnostic-
+     * only. `undefined` on pre-M33 runtimes. */
+    remoteDropNoticeCount?: bigint;
 }
 
 /** Milestone 30-wit-observability — raw jco-side congestion-control

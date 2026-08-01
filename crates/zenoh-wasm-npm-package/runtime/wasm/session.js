@@ -6475,6 +6475,15 @@ Session.prototype.putStats = function putStats() {
     dropsBySubscriberEvicted: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 96, true)),
     resetEpoch: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 104, true)),
     dropsBySubscriberCap: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 112, true)),
+    remoteDropped: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 120, true)),
+    remoteDropsByReason: {
+      queueFull: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 128, true)),
+      faceClosed: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 136, true)),
+      unknownSubscriber: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 144, true)),
+      timeout: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 152, true)),
+      other: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 160, true)),
+    },
+    remoteDropNoticeCount: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 168, true)),
   };
   
   let cstate = getOrCreateAsyncState(4);
