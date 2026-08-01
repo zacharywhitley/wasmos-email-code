@@ -704,29 +704,45 @@ export function hostCall(funcHandle, argsFrame) {
     const tag = rec.paramTags[i] ?? a.tag;
     return frameSlotToJsValue({ tag, lo: a.lo });
   });
+  // Normalise raw callable return into an encoded value frame. Extracted
+  // so both the sync and JSPI-async paths lower results identically.
+  const encodeResult = (result) => {
+    let resultArr;
+    if (result === undefined) resultArr = [];
+    else if (Array.isArray(result)) resultArr = result;
+    else resultArr = [result];
+    // Fallback tag inference: when `rec.resultTags` is empty (the
+    // wasm-type-reflection API to introspect a core-Wasm export's
+    // signature at rest may not be present), infer from the JS value
+    // type. Same fallback used on the JVM lane's typeless-instance-
+    // export path.
+    const slots = resultArr.map((v, i) => {
+      const tag = rec.resultTags[i] ?? inferValTagFromJs(v);
+      return jsValueToFrameSlot(v, tag);
+    });
+    return encodeValueFrame(slots);
+  };
+  const wrapCallError = (e) => {
+    if (e && typeof e === "object" && "tag" in e && "message" in e) return e;
+    const msg = e && e.message ? String(e.message) : String(e);
+    return err(HOST_ERR_TRAP, `host-call: ${msg}`, HOST_TRAP_OTHER);
+  };
   let result;
   try {
     result = rec.callable(...jsArgs);
   } catch (e) {
-    if (e && typeof e === "object" && "tag" in e && "message" in e) throw e;
-    const msg = e && e.message ? String(e.message) : String(e);
-    throw err(HOST_ERR_TRAP, `host-call: ${msg}`, HOST_TRAP_OTHER);
+    throw wrapCallError(e);
   }
-  // Normalise: WebAssembly funcs return `undefined` (0 results),
-  // scalar (1 result), or array (multi-value with multi-value feature).
-  let resultArr;
-  if (result === undefined) resultArr = [];
-  else if (Array.isArray(result)) resultArr = result;
-  else resultArr = [result];
-  // Fallback tag inference: when `rec.resultTags` is empty (Node lacks
-  // the wasm-type-reflection API to introspect a core-Wasm export's
-  // signature at rest), infer from the JS value type. Same fallback
-  // used on the JVM lane's typeless-instance-export path.
-  const slots = resultArr.map((v, i) => {
-    const tag = rec.resultTags[i] ?? inferValTagFromJs(v);
-    return jsValueToFrameSlot(v, tag);
-  });
-  return encodeValueFrame(slots);
+  // JSPI path: `rec.callable` (the shim minted by `hostCreateHostFunc`)
+  // routes through the promising-wrapped CM `dispatch-host-callback`
+  // and therefore returns a `Promise<...>`. Await it and encode when it
+  // settles. Sync-mode `callable`s return a concrete value here; we
+  // preserve the pre-JSPI sync return path so consumers that never
+  // enable JSPI see identical behaviour.
+  if (result && typeof result.then === "function") {
+    return result.then(encodeResult, (e) => { throw wrapCallError(e); });
+  }
+  return encodeResult(result);
 }
 
 function inferValTagFromJs(v) {
@@ -816,6 +832,29 @@ export function registerDispatchHostCallback(fn) {
 }
 
 function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
+  // The loader's Canonical-ABI wrapper surfaces the WIT `error`
+  // record on `.payload` (best-effort). Normalise to a legible Error
+  // carrying `code` + `message`.
+  const wrapDispatchError = (e) => {
+    const payload = e && e.payload ? e.payload : e;
+    const code = payload && payload.code ? payload.code : "other";
+    const msg = payload && payload.message ? payload.message : String(payload);
+    return new Error(
+      `host-create-host-func trampoline (CM dispatch): ${code}: ${msg}`,
+    );
+  };
+  const decodeResult = (resultBytes) => {
+    const bytes =
+      resultBytes instanceof Uint8Array ? resultBytes : new Uint8Array(resultBytes);
+    if (bytes.length === 0) return undefined;
+    const results = decodeValueFrame(bytes);
+    const jsResults = results.map((s, i) =>
+      frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
+    );
+    if (jsResults.length === 0) return undefined;
+    if (jsResults.length === 1) return jsResults[0];
+    return jsResults;
+  };
   let resultBytes;
   try {
     resultBytes = dispatchHostCallbackCm(
@@ -823,26 +862,18 @@ function invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags) {
       argsFrame,
     );
   } catch (e) {
-    // The loader's Canonical-ABI wrapper surfaces the WIT `error`
-    // record on `.payload` (best-effort). Normalise to a legible
-    // Error carrying `code` + `message`.
-    const payload = e && e.payload ? e.payload : e;
-    const code = payload && payload.code ? payload.code : "other";
-    const msg = payload && payload.message ? payload.message : String(payload);
-    throw new Error(
-      `host-create-host-func trampoline (CM dispatch): ${code}: ${msg}`,
-    );
+    throw wrapDispatchError(e);
   }
-  const bytes =
-    resultBytes instanceof Uint8Array ? resultBytes : new Uint8Array(resultBytes);
-  if (bytes.length === 0) return undefined;
-  const results = decodeValueFrame(bytes);
-  const jsResults = results.map((s, i) =>
-    frameSlotToJsValue({ tag: resultTags[i] ?? s.tag, lo: s.lo }),
-  );
-  if (jsResults.length === 0) return undefined;
-  if (jsResults.length === 1) return jsResults[0];
-  return jsResults;
+  // JSPI-mode: the loader wraps the raw `dispatch-host-callback`
+  // export in `WebAssembly.promising` and installs an async closure
+  // that returns `Promise<Uint8Array>`. Propagate the Promise so the
+  // whole trampoline chain — `funcRec.callable` → transport::host-call
+  // (Suspending-wrapped in the loader) — participates in JSPI
+  // suspension. Sync-mode consumers see the pre-JSPI concrete return.
+  if (resultBytes && typeof resultBytes.then === "function") {
+    return resultBytes.then(decodeResult, (e) => { throw wrapDispatchError(e); });
+  }
+  return decodeResult(resultBytes);
 }
 
 function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
@@ -924,6 +955,14 @@ export function hostCreateHostFunc(callbackId, ty) {
       jsValueToFrameSlot(v, paramTags[i] ?? HOST_VT_I32),
     );
     const argsFrame = encodeValueFrame(slots);
+    // JSPI note: in JSPI mode `invokeViaCmDispatch` returns a
+    // `Promise<...>` because the underlying CM dispatch-host-callback
+    // export is wrapped in `WebAssembly.promising`. Propagating that
+    // Promise here (rather than eagerly awaiting) lets the outer
+    // `t.hostCall` await it and the transport::host-call binding
+    // (Suspending-wrapped in the loader) suspend the guest wasm frame
+    // until the async chain settles. Sync-mode consumers get a
+    // concrete result — identical to the pre-JSPI behaviour.
     if (dispatchHostCallbackCm !== null) {
       return invokeViaCmDispatch(callbackId, argsFrame, paramTags, resultTags);
     }

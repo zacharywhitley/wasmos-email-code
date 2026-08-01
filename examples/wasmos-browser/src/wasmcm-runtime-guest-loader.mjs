@@ -564,6 +564,11 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     "host-func-type-size": (fh) => t.hostFuncTypeSize(fh) >>> 0,
     // host-call: func(fh: u64, args: list<u8>) -> result<list<u8>, error>
     // wire: (i64 fh, i32 args_ptr, i32 args_len, i32 ret_ptr) — ret 20B
+    //
+    // In JSPI mode this binding is overwritten below with a
+    // `WebAssembly.Suspending`-wrapped async variant so the guest can
+    // suspend while `t.hostCall` awaits the (now promising-wrapped) CM
+    // dispatch chain. See the JSPI branch after the transport table.
     "host-call": (fh, argsPtr, argsLen, retPtr) => {
       writeResultListU8(mem, retPtr, () => {
         const args = mem.readBytes(argsPtr, argsLen >>> 0);
@@ -701,6 +706,48 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
     "host-release-global": (h, retPtr) => writeResultUnit(mem, retPtr, () => t.hostReleaseGlobal(h)),
   };
 
+  // --------- transport::host-call — JSPI override --------
+  //
+  // The synchronous binding installed on the transport table above
+  // decodes args, calls `t.hostCall` synchronously, and lowers the
+  // result into the ret area. In JSPI mode `t.hostCall` may return a
+  // `Promise<Uint8Array>` — because the shim minted by
+  // `hostCreateHostFunc` routes through the (now promising-wrapped)
+  // CM `dispatch-host-callback` and therefore returns a Promise. The
+  // sync writer would happily lower the Promise object itself, which
+  // is meaningless to the guest.
+  //
+  // Wrap the binding in `WebAssembly.Suspending(async …)` so the guest
+  // wasm frame suspends across the awaited chain, and the guest resumes
+  // once we've decoded the result frame and written it into memory. We
+  // snapshot `argsFrame` before the first await so it survives any
+  // guest-memory grows that may happen while suspended.
+  if (jspi) {
+    const hostCallAsync = async (fh, argsPtr, argsLen, retPtr) => {
+      let argsSnapshot;
+      try {
+        argsSnapshot = mem.readBytes(argsPtr, argsLen >>> 0);
+      } catch (err) {
+        writeErrDisc(mem, retPtr, 4, err);
+        return;
+      }
+      try {
+        const bytes = await t.hostCall(fh, argsSnapshot);
+        const src = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? 0);
+        // Copy into guest FIRST (may grow memory), then write disc +
+        // ptr/len using a fresh DataView.
+        const ptr = mem.copyIntoGuest(src, 1);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 0, true);
+        dv.setUint32(retPtr + 4, ptr, true);
+        dv.setUint32(retPtr + 8, src.length, true);
+      } catch (err) {
+        writeErrDisc(mem, retPtr, 4, err);
+      }
+    };
+    transport["host-call"] = new WebAssembly.Suspending(hostCallAsync);
+  }
+
   // --------- wasmos:host/embedder-callbacks@0.1.0 --------
   // host-call: func(provider: u32, func: u32, args: list<u8>)
   //   -> result<list<u8>, string>
@@ -822,19 +869,23 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
   const dispatchCallbackPostName =
     "cabi_post_wasmos:host/embedder-api@0.1.0#dispatch-host-callback";
   if (typeof ex[dispatchCallbackName] === "function") {
-    const rawFn = ex[dispatchCallbackName];
+    const rawDispatchExport = ex[dispatchCallbackName];
+    // In JSPI mode wrap the CM dispatch export in `WebAssembly.promising`
+    // so it gains its own suspender. Without this the intermediate
+    // wasm frame (Wasm B: `dispatch-host-callback`) has no suspender of
+    // its own, and any inner `Suspending`-triggered suspension in the
+    // eventual embedder-callbacks host-call trips "trying to suspend JS
+    // frames" — the un-promised wasm-B frame blocks JSPI's stack walk.
+    // Wrapping here makes Wasm B suspendable in its own right; the
+    // outermost `wasmcm_call_export_v2` promising wrap in the driver
+    // stays untouched.
+    const rawFn = jspi
+      ? WebAssembly.promising(rawDispatchExport)
+      : rawDispatchExport;
     const postFn = typeof ex[dispatchCallbackPostName] === "function"
       ? ex[dispatchCallbackPostName]
       : null;
-    t.registerDispatchHostCallback((callbackId, argsFrame) => {
-      const argsPtr = argsFrame.length === 0
-        ? 0
-        : mem.copyIntoGuest(argsFrame, 4);
-      const retPtr = rawFn(
-        BigInt.asUintN(64, callbackId),
-        argsPtr,
-        argsFrame.length,
-      ) >>> 0;
+    const decodeRet = (retPtr) => {
       try {
         const dv = new DataView(memory.buffer);
         const disc = dv.getUint32(retPtr, true);
@@ -859,7 +910,32 @@ export async function bootRuntimeGuest(rawBytes, options = {}) {
       } finally {
         if (postFn && retPtr !== 0) postFn(retPtr);
       }
-    });
+    };
+    if (jspi) {
+      t.registerDispatchHostCallback(async (callbackId, argsFrame) => {
+        const argsPtr = argsFrame.length === 0
+          ? 0
+          : mem.copyIntoGuest(argsFrame, 4);
+        const raw = await rawFn(
+          BigInt.asUintN(64, callbackId),
+          argsPtr,
+          argsFrame.length,
+        );
+        return decodeRet(raw >>> 0);
+      });
+    } else {
+      t.registerDispatchHostCallback((callbackId, argsFrame) => {
+        const argsPtr = argsFrame.length === 0
+          ? 0
+          : mem.copyIntoGuest(argsFrame, 4);
+        const retPtr = rawFn(
+          BigInt.asUintN(64, callbackId),
+          argsPtr,
+          argsFrame.length,
+        ) >>> 0;
+        return decodeRet(retPtr);
+      });
+    }
   }
 
   return {

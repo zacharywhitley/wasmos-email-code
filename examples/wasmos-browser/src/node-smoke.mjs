@@ -15,7 +15,7 @@
 // loader without opening a browser.
 
 import { readFile } from 'node:fs/promises'
-import { bootRuntimeGuest } from './wasmcm-runtime-guest-loader.mjs'
+import { bootRuntimeGuest, jspiAvailable } from './wasmcm-runtime-guest-loader.mjs'
 
 const bytes = new Uint8Array(await readFile(new URL('../runtime-guest/wasmcm_runtime_guest.wasm', import.meta.url)))
 const boot = await bootRuntimeGuest(bytes)
@@ -40,4 +40,26 @@ for (const name of required) {
 }
 console.log(`\ninstance: ${boot.instance instanceof WebAssembly.Instance ? 'OK' : 'FAIL'}`)
 console.log(`memory pages: ${boot.memory.buffer.byteLength / 65536}`)
+
+// Sanity-check JSPI-mode boot when the runtime exposes JSPI (Chrome
+// 137+, Node 26 default, Node 22 with --experimental-wasm-jspi). This
+// pins the wall-25 JSPI-suspension chain (loader wraps
+// dispatch-host-callback in `promising` + transport::host-call in
+// `Suspending`) against silent regressions: any structural break in the
+// wrappers surfaces here as a boot-time link/typing failure rather than
+// only in downstream consumers.
+if (jspiAvailable()) {
+  const jspiBoot = await bootRuntimeGuest(bytes, { jspi: true })
+  const jspiOk = required.every((name) => {
+    const kind = typeof jspiBoot.ex[name]
+    return name === 'memory'
+      ? jspiBoot.ex[name] instanceof WebAssembly.Memory
+      : kind === 'function'
+  })
+  console.log(`\njspi boot: ${jspiOk ? 'OK' : 'FAIL'} (jspi=${jspiBoot.driver.jspi})`)
+  if (!jspiOk || jspiBoot.driver.jspi !== true) ok = false
+} else {
+  console.log('\njspi boot: skipped (runtime lacks WebAssembly.Suspending / promising)')
+}
+
 if (!ok) process.exit(1)
