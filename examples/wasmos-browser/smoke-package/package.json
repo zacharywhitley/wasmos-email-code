@@ -1,0 +1,19 @@
+{
+  "name": "@tegmentum/wasmos-browser-smoke-package",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Acceptance test: prove @tegmentum/wasmos-browser can be consumed as an npm package (via a file: dep on the sibling package), not just via relative imports. If this app boots the runtime-guest and every driver method exists, the package is genuinely reusable from other repos.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "smoke:node": "node ./node-smoke.mjs"
+  },
+  "dependencies": {
+    "@tegmentum/wasmos-browser": "file:.."
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.4.3"
+  }
+}

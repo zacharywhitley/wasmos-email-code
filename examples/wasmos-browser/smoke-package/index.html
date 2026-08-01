@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>smoke-package — @tegmentum/wasmos-browser consumer</title>
+    <style>
+      html { color-scheme: light dark; font: 15px/1.5 system-ui, sans-serif; }
+      body { margin: 3rem auto; max-width: 44rem; padding: 0 1.5rem; }
+      h1 { font-size: 1.3rem; }
+      #status { margin: 1rem 0; padding: 0.6rem 0.9rem; border-radius: 6px;
+                border: 1px solid color-mix(in srgb, currentColor 20%, transparent); }
+      #status.ok  { border-color: #3a3; }
+      #status.err { border-color: #c33; }
+      #log { white-space: pre-wrap; padding: 0.6rem 0.9rem; border-radius: 6px;
+             background: color-mix(in srgb, currentColor 6%, transparent);
+             font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+    </style>
+  </head>
+  <body>
+    <h1>smoke-package: <code>@tegmentum/wasmos-browser</code> consumer</h1>
+    <p>Boots the runtime-guest via the package's public export map.</p>
+    <div id="status">Booting…</div>
+    <pre id="log"></pre>
+    <script type="module" src="./main.mjs"></script>
+  </body>
+</html>
