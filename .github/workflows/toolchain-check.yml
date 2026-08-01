@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 #
 # Weekly wasm-toolchain drift check (M26-toolchain-check +
-# M27-issue-dedupe).
+# M27-issue-dedupe + M28-auto-close).
 #
 # M25-regen-canary (see docs/milestone-25-regen-canary.md +
 # scripts/regen-canary.sh) fingerprints only the maintainer-controlled
@@ -35,6 +35,16 @@
 # Escape hatch: closing the issue manually acknowledges the drift; the
 # next two-week-consecutive red opens a fresh tracking issue. Requires
 # `issues: write`, scoped to that one job.
+#
+# `auto-close-drift` (M28-auto-close) is the mirror image: when BOTH
+# detection jobs go green AND the previous scheduled run was also all
+# green, an open tracking issue gets a resolution comment and is closed.
+# Same two-consecutive-weeks gate as the open-side to avoid closing on
+# a single-week transient (e.g. a fresh toolchain that later re-drifts).
+# Escape hatch: adding the `toolchain-drift-noclose` label to the issue
+# tells this job to leave it open (maintainer wants to keep the ticket
+# for context beyond the two-green window). Reuses the same
+# `issues: write` grant, scoped to just this one job.
 #
 # Cadence: weekly + manual dispatch. Toolchain drift is measured in
 # months, not commits; running per-PR would burn ~15 min of CI for
@@ -606,3 +616,161 @@ jobs:
                           labels: [label],
                       });
                       console.log(`Opened tracking issue #${created.number}: ${created.html_url}`);
+
+    auto-close-drift:
+        # M28-auto-close — mirror image of `report-drift`.
+        #
+        # Runs after both detection jobs, guarded to only fire when
+        # BOTH succeeded (any failure hands off to `report-drift`).
+        # Scoped `issues: write` here (and NOT on the detection jobs)
+        # so the extra permission does not broaden the blast radius of
+        # the wasm-toolchain install steps — same rationale as
+        # `report-drift`, same permission grant.
+        #
+        # Close policy:
+        #
+        #   1. If NO open issue carries the `toolchain-drift` label,
+        #      there is nothing to close — noop.
+        #   2. Else, if the open issue also carries the
+        #      `toolchain-drift-noclose` label, the maintainer has
+        #      explicitly opted out of auto-close (they want to keep
+        #      the ticket open past the two-green window for context /
+        #      pending review / any other reason). Leave it open.
+        #   3. Else, on a scheduled fire, check the previous scheduled
+        #      run. If it was also success → post the resolution
+        #      comment and close the issue (two-consecutive-weeks
+        #      gate rejects single-week transient greens where the
+        #      drift is intermittent). If the previous scheduled run
+        #      was failure/cancelled (or does not exist) → single-week
+        #      transient green, leave the issue open.
+        #   4. On a workflow_dispatch fire, skip the two-week gate for
+        #      the same reason the open-side does: a manual dispatch
+        #      is the maintainer's own signal and testing the
+        #      auto-close path per docs should not need to wait for a
+        #      real second success.
+        name: Auto-close tracking issue on two-consecutive-greens
+        needs: [toolchain-drift, cold-regen-drift]
+        if: |
+            always() && (
+              needs.toolchain-drift.result == 'success' &&
+              needs.cold-regen-drift.result == 'success'
+            )
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        permissions:
+            contents: read
+            issues: write
+        steps:
+            - name: Close tracking issue on two-consecutive-greens
+              uses: actions/github-script@v7
+              env:
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+                  EVENT_NAME: ${{ github.event_name }}
+              with:
+                  script: |
+                      const label = 'toolchain-drift';
+                      const noCloseLabel = 'toolchain-drift-noclose';
+                      const runUrl = process.env.RUN_URL;
+                      const eventName = process.env.EVENT_NAME;
+
+                      // 1. Look for an open tracking issue. If none,
+                      //    nothing to do — the drift was never bad
+                      //    enough to open one, or a maintainer already
+                      //    closed it.
+                      const {data: openIssues} = await github.rest.issues.listForRepo({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          state: 'open',
+                          labels: label,
+                          per_page: 20,
+                      });
+                      if (openIssues.length === 0) {
+                          console.log('No open tracking issue — nothing to auto-close.');
+                          return;
+                      }
+                      const issue = openIssues[0];
+
+                      // 2. Escape hatch: `toolchain-drift-noclose`
+                      //    label means the maintainer wants the
+                      //    ticket to stay open regardless of the
+                      //    green streak. Labels come back as objects
+                      //    from listForRepo; guard against a future
+                      //    API change that returns strings.
+                      const hasNoClose = (issue.labels || []).some(l => {
+                          const name = typeof l === 'string' ? l : l.name;
+                          return name === noCloseLabel;
+                      });
+                      if (hasNoClose) {
+                          console.log(
+                              `Issue #${issue.number} carries \`${noCloseLabel}\` — ` +
+                              `leaving open per maintainer opt-out.`
+                          );
+                          return;
+                      }
+
+                      // 3. Two-consecutive-greens gate on scheduled
+                      //    fires. Mirrors the open-side gate exactly:
+                      //    same API call, same filter on
+                      //    `context.runId`, same fall-through log
+                      //    line on transient. On workflow_dispatch we
+                      //    bypass the gate (per the header comment).
+                      let previousRunUrl = null;
+                      if (eventName === 'schedule') {
+                          const {data: previous} = await github.rest.actions.listWorkflowRuns({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              workflow_id: 'toolchain-check.yml',
+                              event: 'schedule',
+                              status: 'completed',
+                              per_page: 5,
+                          });
+                          const others = previous.workflow_runs.filter(r => r.id !== context.runId);
+                          const prev = others.length > 0 ? others[0] : null;
+                          const lastConclusion = prev ? prev.conclusion : null;
+                          if (lastConclusion !== 'success') {
+                              console.log(
+                                  `Previous scheduled run conclusion=${lastConclusion ?? '<none>'}; ` +
+                                  `single-week transient green, leaving issue #${issue.number} open`
+                              );
+                              return;
+                          }
+                          previousRunUrl = prev.html_url;
+                          console.log(
+                              `Two consecutive scheduled fires green — ` +
+                              `closing tracking issue #${issue.number}`
+                          );
+                      } else {
+                          console.log(
+                              `Manual ${eventName} — bypassing two-week gate, ` +
+                              `closing tracking issue #${issue.number}`
+                          );
+                      }
+
+                      // 4. Resolution comment + close. `state_reason:
+                      //    completed` marks the close as a resolved
+                      //    outcome (green check on the issue) rather
+                      //    than `not_planned` (grey circle) — this is
+                      //    the drift going away, not us abandoning
+                      //    the ticket.
+                      const green1 = previousRunUrl ??
+                          '_n/a (manual dispatch bypassed the two-week gate)_';
+                      const commentBody =
+                          `Two consecutive weekly runs green — toolchain drift resolved.\n\n` +
+                          `Closing this tracking issue. Next drift detection will open a new\n` +
+                          `one (per the two-consecutive-weeks gate).\n\n` +
+                          `- Green run 1: ${green1}\n` +
+                          `- Green run 2: ${runUrl}`;
+                      await github.rest.issues.createComment({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          issue_number: issue.number,
+                          body: commentBody,
+                      });
+                      await github.rest.issues.update({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          issue_number: issue.number,
+                          state: 'closed',
+                          state_reason: 'completed',
+                      });
+                      console.log(`Closed tracking issue #${issue.number}.`);
