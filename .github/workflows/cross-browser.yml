@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Cross-browser `IndexedDBReplayStorage` smoke matrix (M25).
+#
+# Fans out `scripts/m24-cross-browser-e2e.sh` across the three
+# Playwright-supported engines (Chromium, Firefox, WebKit) in parallel
+# matrix cells so PR checks colour per engine. Wall-clock per cell is
+# ~30-60 s once the browser is cached (vs. 12-14 s sequential for all
+# three locally — the CI runners are ~2-4x slower than a warm laptop,
+# and each cell pays for `npm ci` + tsc on top of the Playwright run).
+#
+# Split from `ci.yml` deliberately:
+#   * ci.yml gates the merge — Rust build + M7 npm-package round-trip.
+#     Adding a browser matrix there would confuse "did the merge gate
+#     pass?" with "did the storage smoke pass on every engine?".
+#   * This workflow is the follow-on: same triggers, own matrix, own
+#     required-check status per engine.
+#
+# All three engines run on `ubuntu-latest`:
+#   * Chromium + Firefox — first-party Linux support.
+#   * WebKit — Playwright ships a patched WebKit-linux build. `--with-deps`
+#     pulls the GStreamer / libwoff / libharfbuzz-icu bundle it needs.
+#     This is the same recipe Playwright's own CI uses; the macOS runner
+#     is 10x more expensive per minute and only useful if a future
+#     divergence traces to a Safari-only WebCore path.
+#
+# Cache strategy:
+#   * `~/.cache/ms-playwright/` keyed on runner OS + browser name +
+#     package-lock.json hash. The lockfile hash busts the cache when
+#     `@playwright/test` is upgraded (the browser binaries are pinned
+#     to the Playwright version, so an upgrade must re-download).
+#   * Restore-keys walk back to the newest cache for this browser
+#     regardless of lockfile version, so a devDeps churn that leaves
+#     Playwright at the same major usually still hits.
+#   * `M24_SKIP_PLAYWRIGHT_INSTALL=1` tells the e2e script to trust
+#     the workflow-managed install instead of running its own
+#     `npx playwright install` (which would still be idempotent but
+#     costs one extra network round-trip per cell).
+#
+# Timeouts: individual scenarios complete in <15 s (M23_BROWSER_TIMEOUT_MS
+# default). The whole matrix cell gets 10 min for `apt-get install`
+# jitter + tsc + first-run browser download. A stuck cell is a real bug,
+# not a timeout to bump.
+
+name: Cross-browser IDB smoke
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    workflow_dispatch:
+
+concurrency:
+    group: cross-browser-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    cross-browser:
+        name: M24 smoke — ${{ matrix.browser }}
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 10
+        strategy:
+            # Don't let one engine's failure hide the others — the whole
+            # point of the matrix is per-engine visibility.
+            fail-fast: false
+            matrix:
+                include:
+                    - browser: chromium
+                      os: ubuntu-latest
+                    - browser: firefox
+                      os: ubuntu-latest
+                    - browser: webkit
+                      os: ubuntu-latest
+        env:
+            M24_BROWSERS: ${{ matrix.browser }}
+            # The install step below manages the Playwright browser cache
+            # per matrix cell, so the e2e script can skip its own
+            # idempotent `npx playwright install` re-check.
+            M24_SKIP_PLAYWRIGHT_INSTALL: "1"
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Install package deps
+              working-directory: crates/zenoh-wasm-npm-package
+              run: npm ci --no-audit --no-fund
+
+            - name: Build package (tsc)
+              working-directory: crates/zenoh-wasm-npm-package
+              # The e2e script would rebuild if dist/ is missing, but doing
+              # it here keeps the script's log clean and lets a tsc failure
+              # surface as its own workflow step.
+              run: npm run build
+
+            - name: Cache Playwright browser (${{ matrix.browser }})
+              id: playwright-cache
+              uses: actions/cache@v4
+              with:
+                  # Default Playwright browser cache on Linux runners.
+                  path: ~/.cache/ms-playwright
+                  key: playwright-${{ runner.os }}-${{ matrix.browser }}-${{ hashFiles('crates/zenoh-wasm-npm-package/package-lock.json') }}
+                  restore-keys: |
+                      playwright-${{ runner.os }}-${{ matrix.browser }}-
+
+            - name: Install Playwright browser + OS deps (${{ matrix.browser }})
+              working-directory: crates/zenoh-wasm-npm-package
+              # `--with-deps` installs the OS packages Playwright needs
+              # (GStreamer + libwoff for WebKit-linux in particular).
+              # OS packages live outside ~/.cache/ms-playwright so they
+              # must be installed each run regardless of cache hit, but
+              # `apt-get install` is fast when the packages are already
+              # present in the runner image. On cache hit for the browser
+              # binary itself, `playwright install` short-circuits the
+              # download.
+              run: npx playwright install --with-deps ${{ matrix.browser }}
+
+            - name: Run M24 cross-browser smoke (${{ matrix.browser }})
+              run: bash scripts/m24-cross-browser-e2e.sh
+
+            - name: Upload smoke logs on failure
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m24-${{ matrix.browser }}-logs
+                  # The e2e script writes each run's logs to a mktemp'd
+                  # /tmp/m24-cross-browser-<rand>/ directory. Grab any of
+                  # them so a failure has smoke.log + playwright install
+                  # transcripts attached to the run.
+                  path: |
+                      /tmp/m24-cross-browser-*/
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+    # A single downstream job gives branch protection one required check
+    # to gate merges on, instead of asking the maintainer to tick three
+    # separate matrix-cell checks in the settings UI. If any browser cell
+    # failed, `needs.cross-browser.result` is not "success" and this job
+    # fails the workflow.
+    cross-browser-summary:
+        name: Cross-browser matrix summary
+        needs: cross-browser
+        if: always()
+        runs-on: ubuntu-latest
+        steps:
+            - name: Verify all matrix cells passed
+              run: |
+                  result="${{ needs.cross-browser.result }}"
+                  echo "matrix aggregate result: $result"
+                  if [[ "$result" != "success" ]]; then
+                      echo "::error::one or more browser cells failed"
+                      exit 1
+                  fi
