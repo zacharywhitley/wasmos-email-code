@@ -119,6 +119,24 @@ pub trait GrantStore: Send + Sync {
     /// unparseable filter values surface as
     /// [`StoreError::InvalidFilter`].
     fn list(&self, filter: GrantFilter<'_>) -> Result<Vec<Grant>, StoreError>;
+
+    /// Enumerate the ids of every grant that is **expired but still
+    /// live** at wall-clock nanoseconds `now_ns`: `expires_at IS NOT
+    /// NULL AND expires_at <= :now AND revoked_at IS NULL`.
+    ///
+    /// The comparison matches [`crate::authority::CapabilityAuthority::check`]
+    /// — a grant `check()` already treats as expired must show up in
+    /// this list so the S8 sweep physically actions what the check
+    /// path logically ignores.
+    ///
+    /// Returns just ids (not full [`Grant`] rows) — the sweep loops
+    /// them into [`GrantStore::delete`] one at a time and does not
+    /// need any other column.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Sqlite`] on driver failure.
+    fn list_expired(&self, now_ns: u64) -> Result<Vec<Uuid>, StoreError>;
 }
 
 /// Optional selectors passed to [`GrantStore::list`]. Both fields
@@ -308,6 +326,34 @@ impl GrantStore for SqliteGrantStore {
             return Err(StoreError::NotFound(grant_id));
         }
         Ok(())
+    }
+
+    fn list_expired(&self, now_ns: u64) -> Result<Vec<Uuid>, StoreError> {
+        let conn = self.lock()?;
+        // Same expiry rule the check() path uses: `exp <= now`.
+        // Rows with `revoked_at` set are excluded — the sweep is a
+        // no-op on grants that already carry a revocation stamp
+        // (whether from an operator revoke or a prior sweep pass).
+        let mut stmt = conn.prepare(
+            "SELECT id FROM grants \
+             WHERE expires_at IS NOT NULL \
+               AND expires_at <= ?1 \
+               AND revoked_at IS NULL \
+             ORDER BY expires_at ASC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![u64_to_sql(now_ns)], |row| {
+                let s: String = row.get(0)?;
+                Uuid::parse_str(&s).map_err(|e| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(codec_err(format!("grant_id: {e}"))),
+                    )
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     fn list(&self, filter: GrantFilter<'_>) -> Result<Vec<Grant>, StoreError> {
@@ -657,6 +703,52 @@ mod tests {
             }
             other => panic!("expected StoreError::Io, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn list_expired_returns_ids_past_now_and_still_live() {
+        // S8 sweep contract: the store returns exactly the ids of
+        // grants that are expired at `now` AND not yet revoked. The
+        // authority-side sweep loops these into `delete(...)`. Match
+        // the check() semantics (`exp <= now`) so a check-denied
+        // grant is guaranteed to appear in this list.
+        let store = SqliteGrantStore::open_in_memory().unwrap();
+        let live_no_ttl = Grant {
+            expires_at: None,
+            ..mk_grant("wasmos:component-manager/load", Principal::user("a"))
+        };
+        let expiring_soon = Grant {
+            expires_at: Some(100),
+            ..mk_grant("wasmos:component-manager/load", Principal::user("b"))
+        };
+        let expiring_later = Grant {
+            expires_at: Some(500),
+            ..mk_grant("wasmos:component-manager/load", Principal::user("c"))
+        };
+        let already_revoked = Grant {
+            expires_at: Some(50),
+            revoked_at: Some(60),
+            ..mk_grant("wasmos:component-manager/load", Principal::user("d"))
+        };
+        for g in [&live_no_ttl, &expiring_soon, &expiring_later, &already_revoked] {
+            store.put(g).unwrap();
+        }
+
+        // At t=200 only `expiring_soon` qualifies (`live_no_ttl` has
+        // no expiry, `expiring_later` is still in the future,
+        // `already_revoked` is excluded regardless of expiry).
+        let ids = store.list_expired(200).unwrap();
+        assert_eq!(ids, vec![expiring_soon.grant_id]);
+
+        // At t=1000 the second grant also qualifies; still no
+        // `already_revoked` because `revoked_at` filters it out.
+        let ids = store.list_expired(1000).unwrap();
+        assert_eq!(ids, vec![expiring_soon.grant_id, expiring_later.grant_id]);
+
+        // At t=0 nothing qualifies (all expiries are strictly in the
+        // future by the `exp <= now` rule).
+        let ids = store.list_expired(0).unwrap();
+        assert!(ids.is_empty(), "no expiries at t=0, got {ids:?}");
     }
 
     #[test]

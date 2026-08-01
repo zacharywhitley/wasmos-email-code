@@ -237,9 +237,9 @@ fn revoked_grants_appear_in_wasmos_grants_with_revoked_at_set() {
 #[test]
 fn three_projection_relations_register_alongside_procedure_surface() {
     // Regression coverage for the wiring: both the ProcedureProvider
-    // surface (four CALLs) and the ProjectionProvider surface (three
-    // relations) must coexist under the shared crate namespace prefix.
-    // A single-refresh SqlService presents both.
+    // surface (five CALLs, per Slice-S8) and the ProjectionProvider
+    // surface (three relations) must coexist under the shared crate
+    // namespace prefix. A single-refresh SqlService presents both.
     let (svc, _auth) = service_with_projections();
 
     // Procedures still visible.
@@ -249,7 +249,7 @@ fn three_projection_relations_register_alongside_procedure_surface() {
         .filter(|p| p.schema_name == "wasmos.capabilities")
         .map(|p| p.procedure_name.as_str())
         .collect();
-    assert_eq!(cap_procs.len(), 4, "CALL surface must still expose 4 procs");
+    assert_eq!(cap_procs.len(), 5, "CALL surface must still expose 5 procs");
 
     // Relations visible via SELECT.
     for (schema, relation) in [

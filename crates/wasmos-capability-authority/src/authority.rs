@@ -250,6 +250,42 @@ pub enum AuthorityError {
     /// The store's initial `list()` sweep failed.
     #[error("index bootstrap: {0}")]
     Bootstrap(StoreError),
+    /// The Slice-S8 [`CapabilityAuthority::sweep_expired`] pass ran
+    /// into a store failure while enumerating candidates or
+    /// soft-deleting a specific row. Ships as its own variant (not
+    /// folded into `Bootstrap`) so callers can distinguish a startup
+    /// index-hydration failure from a runtime sweep failure — the
+    /// sweep is invoked repeatedly by operators / a future scheduler
+    /// job, whereas `Bootstrap` is a one-shot at `open()` time.
+    #[error("sweep expired: {0}")]
+    Sweep(StoreError),
+    /// The Slice-S8 sweep tried to touch the in-memory index while
+    /// its `Mutex` was poisoned by a prior panicking mutator.
+    /// Mirrors the `procedures::poisoned` posture: refuse to
+    /// continue rather than observe partial state.
+    #[error("sweep expired: in-memory index mutex poisoned")]
+    SweepPoisoned,
+}
+
+/// Observability payload returned by
+/// [`CapabilityAuthority::sweep_expired`].
+///
+/// - `swept` — the count of grants soft-revoked during the pass
+///   (`u32` matches the wire shape the future
+///   `wasmos.capabilities.sweep-expired` CALL returns to operators).
+/// - `at_unix` — the wall-clock nanoseconds since the Unix epoch
+///   that the sweep read from [`Clock::now_unix`] and stamped into
+///   each swept grant's `revoked_at`. Same unit
+///   [`crate::grant::Grant::expires_at`] carries so an operator can
+///   pivot on it directly against the projection surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SweepReport {
+    /// Number of grants soft-revoked during this pass.
+    pub swept: u32,
+    /// The wall-clock nanoseconds since Unix epoch the sweep read
+    /// from the reference clock and used as each swept grant's
+    /// `revoked_at`.
+    pub at_unix: u64,
 }
 
 // ---------------------------------------------------------------------
@@ -510,6 +546,80 @@ impl CapabilityAuthority {
             .map(|i| i.by_id.len())
             .unwrap_or_default()
     }
+
+    /// TTL sweep — Slice S8.
+    ///
+    /// Reads `now` once from [`Self::clock`], enumerates the store's
+    /// expired-but-live grants via [`GrantStore::list_expired`], and
+    /// for each id soft-revokes through the same [`GrantStore::delete`]
+    /// path that `wasmos.capabilities.revoke` uses. Also updates the
+    /// in-memory [`GrantIndex`] so [`Self::check`] stops permitting
+    /// the swept grant on the very next call.
+    ///
+    /// # Soft-delete vs hard-delete
+    ///
+    /// The sweep soft-deletes (stamps `revoked_at`) rather than
+    /// physically removing the row — keeps the audit trail intact,
+    /// matches revoke's SQL surface, and makes the swept grant
+    /// visible in the `wasmos.grants` projection with a `revoked_at`
+    /// column an operator can pivot on. ADR-0011 §Consequences names
+    /// the sweep as the mechanism that "prunes expired rows and
+    /// emits `audit.capability_expired`" — pruning here means
+    /// pruning from the live-check path, not physical row removal.
+    /// The store's grow-only footprint is bounded by the total
+    /// number of grants ever issued (administrative, not
+    /// per-request); when a hard-delete pass becomes desirable it
+    /// lands as a separate maintenance CALL, not a change to this
+    /// method's soft-delete contract.
+    ///
+    /// # Concurrency
+    ///
+    /// The pass is not transactional — each `delete()` + index
+    /// stamp is independent. A concurrent `grant()` that races is
+    /// harmless (a fresh grant's `expires_at` cannot already be in
+    /// the past). A concurrent `revoke()` on the same id is also
+    /// harmless because both writers stamp `revoked_at` to a
+    /// wall-clock nanosecond; whichever wins produces a
+    /// non-null `revoked_at` and subsequent `check()` calls deny.
+    ///
+    /// # Errors
+    ///
+    /// [`AuthorityError::Sweep`] wraps any store failure surfacing
+    /// from `list_expired` or the per-id `delete`; a poisoned index
+    /// mutex surfaces as [`AuthorityError::SweepPoisoned`].
+    pub fn sweep_expired(&self) -> Result<SweepReport, AuthorityError> {
+        let at_unix = self.clock.now_unix();
+        let expired = self
+            .store
+            .list_expired(at_unix)
+            .map_err(AuthorityError::Sweep)?;
+        let mut swept: u32 = 0;
+        for id in expired {
+            // Soft-delete via the same code path revoke() uses.
+            match self.store.delete(id, at_unix) {
+                Ok(()) => {}
+                Err(StoreError::NotFound(_)) => {
+                    // Racing revoke() dropped it between list_expired
+                    // and here — treat as already-swept (semantically
+                    // equivalent: the grant is no longer live).
+                    continue;
+                }
+                Err(other) => return Err(AuthorityError::Sweep(other)),
+            }
+            // Mirror into the in-memory index so check() stops
+            // permitting immediately (index is the fast path).
+            let mut idx = self
+                .index
+                .lock()
+                .map_err(|_| AuthorityError::SweepPoisoned)?;
+            idx.revoke(id, at_unix);
+            // Saturate at u32::MAX rather than panic on an unusually
+            // large sweep — the counter is observational, not
+            // load-bearing for the sweep's correctness.
+            swept = swept.saturating_add(1);
+        }
+        Ok(SweepReport { swept, at_unix })
+    }
 }
 
 /// Compact `kind:id` renderer for [`Decision::Deny`] messages.
@@ -657,6 +767,27 @@ pub(crate) fn build_definitions() -> Vec<ProcedureDefinition> {
             required_capability: CAP_READ.into(),
             execution_class: ExecutionClass::Idempotent,
         },
+        // sweep-expired() — Slice-S8 TTL sweep. No parameters:
+        // reads `now` from the authority's own clock so operators
+        // (and a future scheduler job) cannot fabricate a
+        // future-dated sweep that also revokes still-live grants.
+        // Returns the number of grants soft-revoked during the pass
+        // as a scalar — the shape mirrors `grant` (opaque handle-
+        // shaped return) so the CALL surface stays a single row.
+        // Atomic per ADR-0011 §S8: the sweep mutates authority
+        // state; retries on transient failures are correct only
+        // if the caller understands the semantic (which is why
+        // it is not marked Idempotent).
+        ProcedureDefinition {
+            schema_name: SCHEMA.into(),
+            procedure_name: "sweep-expired".into(),
+            parameters: Vec::new(),
+            returns: Some(ReturnShape {
+                shape_kind: "scalar".into(),
+            }),
+            required_capability: CAP_ADMIN.into(),
+            execution_class: ExecutionClass::Atomic,
+        },
     ]
 }
 
@@ -725,7 +856,8 @@ mod tests {
     fn open_with_empty_policy_bootstraps_clean() {
         let auth = open_empty();
         assert_eq!(auth.grant_count(), 0);
-        assert_eq!(auth.definitions.len(), 4);
+        // S1 shipped 4 procedures; S8 adds `sweep-expired`.
+        assert_eq!(auth.definitions.len(), 5);
     }
 
     #[test]
@@ -1104,6 +1236,10 @@ mod tests {
         assert_eq!(by_name["revoke"].required_capability, CAP_ADMIN);
         assert_eq!(by_name["list"].required_capability, CAP_ADMIN);
         assert_eq!(by_name["check"].required_capability, CAP_READ);
+        // S8: sweep-expired is admin-gated (same as revoke — it is
+        // a store mutation that erases live-check permission for a
+        // grant).
+        assert_eq!(by_name["sweep-expired"].required_capability, CAP_ADMIN);
         for d in &defs {
             assert_eq!(d.schema_name, SCHEMA);
         }
@@ -1120,5 +1256,196 @@ mod tests {
         assert_eq!(by_name["revoke"], ExecutionClass::Atomic);
         assert_eq!(by_name["list"], ExecutionClass::Idempotent);
         assert_eq!(by_name["check"], ExecutionClass::Idempotent);
+        // S8: TTL sweep is Atomic — each pass mutates authority
+        // state; safe retry semantics require the caller to
+        // understand a re-invocation revokes any grants that
+        // expired between passes.
+        assert_eq!(by_name["sweep-expired"], ExecutionClass::Atomic);
+    }
+
+    // ---- Slice-S8 TTL sweep -------------------------------------------
+
+    fn open_with_test_clock(t: u64) -> (Arc<CapabilityAuthority>, Arc<TestClock>) {
+        let clock = TestClock::at(t);
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let auth = Arc::new(
+            CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock.clone())
+                .unwrap(),
+        );
+        (auth, clock)
+    }
+
+    #[test]
+    fn sweep_expired_marks_expired_grants_revoked() {
+        // Grant a 60-second-TTL cap at t=0; jump the clock past the
+        // TTL; sweep; assert the grant carries revoked_at both in
+        // the store and via the check() liveness contract.
+        let (auth, clock) = open_with_test_clock(0);
+        // 60s in the nanosecond unit expires_at uses.
+        let ttl_ns: u64 = 60 * 1_000_000_000;
+        let g = seed_grant(
+            &auth,
+            Principal::user("hank"),
+            "wasmos:component-manager/load",
+            vec![],
+            Some(ttl_ns),
+        );
+
+        // Pre-sweep: check() must permit while the clock sits at 0.
+        let cap = CapabilityId::new("wasmos:component-manager/load").unwrap();
+        assert_eq!(
+            auth.check(&Principal::user("hank"), &cap, &[]),
+            Decision::Permit,
+        );
+
+        // Advance past the TTL and sweep.
+        let now = ttl_ns + 1;
+        clock.set(now);
+        let report = auth.sweep_expired().expect("sweep");
+        assert_eq!(report.swept, 1);
+        assert_eq!(report.at_unix, now);
+
+        // Post-sweep the grant must be soft-revoked in the store …
+        let stored = auth.store().load(g.grant_id).expect("load post-sweep");
+        assert_eq!(
+            stored.revoked_at,
+            Some(now),
+            "revoked_at should match sweep clock"
+        );
+        // … and check() must now deny (was expired anyway, but the
+        // deny reason should reflect the freshly-stamped revocation
+        // taking priority over expiry).
+        let d = auth.check(&Principal::user("hank"), &cap, &[]);
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny, got {d:?}");
+        };
+        assert!(
+            reason.contains("revoked") || reason.contains("expired"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn sweep_expired_ignores_unexpired_grants() {
+        // 3600s TTL, advance only 60s → grant is well within its
+        // window; a sweep must not touch it.
+        let (auth, clock) = open_with_test_clock(0);
+        let ttl_ns: u64 = 3600 * 1_000_000_000;
+        let g = seed_grant(
+            &auth,
+            Principal::user("ivy"),
+            "wasmos:component-manager/load",
+            vec![],
+            Some(ttl_ns),
+        );
+
+        clock.set(60 * 1_000_000_000);
+        let report = auth.sweep_expired().expect("sweep");
+        assert_eq!(report.swept, 0, "unexpired grant must not be swept");
+        assert_eq!(report.at_unix, 60 * 1_000_000_000);
+
+        // Grant untouched — revoked_at stays None; check() still permits.
+        let stored = auth.store().load(g.grant_id).unwrap();
+        assert_eq!(stored.revoked_at, None);
+        let cap = CapabilityId::new("wasmos:component-manager/load").unwrap();
+        assert_eq!(
+            auth.check(&Principal::user("ivy"), &cap, &[]),
+            Decision::Permit,
+        );
+    }
+
+    #[test]
+    fn sweep_expired_ignores_already_revoked_grants() {
+        // Grant → operator-revoke → advance clock → sweep. The
+        // sweep MUST NOT double-stamp revoked_at (the store's
+        // `revoked_at IS NULL` filter excludes already-revoked
+        // rows, matching the check() semantics).
+        let (auth, clock) = open_with_test_clock(0);
+        let ttl_ns: u64 = 60 * 1_000_000_000;
+        let g = seed_grant(
+            &auth,
+            Principal::user("jane"),
+            "wasmos:capability-authority/read",
+            vec![],
+            Some(ttl_ns),
+        );
+        // Operator-revoke at t=10 (via the store + index directly,
+        // mirroring handle_revoke's action).
+        clock.set(10);
+        auth.store().delete(g.grant_id, 10).unwrap();
+        auth.index.lock().unwrap().revoke(g.grant_id, 10);
+
+        // Advance past the TTL and sweep.
+        clock.set(ttl_ns + 1);
+        let report = auth.sweep_expired().expect("sweep");
+        assert_eq!(
+            report.swept, 0,
+            "already-revoked grant must not be re-swept"
+        );
+
+        // revoked_at must still be 10 (the operator's timestamp),
+        // NOT overwritten by the sweep clock.
+        let stored = auth.store().load(g.grant_id).unwrap();
+        assert_eq!(stored.revoked_at, Some(10));
+    }
+
+    #[test]
+    fn sweep_report_at_unix_matches_clock() {
+        // The SweepReport carries the exact clock value the sweep
+        // read from Clock::now_unix at the start of the pass —
+        // regardless of whether anything was actually swept. Same
+        // invariant an observer needs to correlate a sweep pass with
+        // downstream audit / projection state.
+        let (auth, clock) = open_with_test_clock(42);
+        let empty = auth.sweep_expired().expect("empty sweep");
+        assert_eq!(empty.at_unix, 42, "at_unix must match clock exactly");
+        assert_eq!(empty.swept, 0);
+
+        // Advance and re-run — new clock value must be reflected.
+        clock.set(1_000_000);
+        let nonempty = auth.sweep_expired().expect("second sweep");
+        assert_eq!(nonempty.at_unix, 1_000_000);
+        assert_eq!(nonempty.swept, 0);
+    }
+
+    #[test]
+    fn sweep_expired_walks_multiple_grants_in_one_pass() {
+        // Two grants past expiry + one still live → sweep reports 2
+        // and touches only the two expired ones.
+        let (auth, clock) = open_with_test_clock(0);
+        let expired1 = seed_grant(
+            &auth,
+            Principal::user("k1"),
+            "wasmos:component-manager/load",
+            vec![],
+            Some(100),
+        );
+        let expired2 = seed_grant(
+            &auth,
+            Principal::user("k2"),
+            "wasmos:component-manager/load",
+            vec![],
+            Some(200),
+        );
+        let live = seed_grant(
+            &auth,
+            Principal::user("k3"),
+            "wasmos:component-manager/load",
+            vec![],
+            Some(10_000_000_000),
+        );
+
+        clock.set(300);
+        let report = auth.sweep_expired().expect("sweep");
+        assert_eq!(report.swept, 2);
+        assert_eq!(report.at_unix, 300);
+
+        assert!(auth.store().load(expired1.grant_id).unwrap().revoked_at.is_some());
+        assert!(auth.store().load(expired2.grant_id).unwrap().revoked_at.is_some());
+        assert!(
+            auth.store().load(live.grant_id).unwrap().revoked_at.is_none(),
+            "live grant must not be swept"
+        );
     }
 }

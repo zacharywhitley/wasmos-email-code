@@ -1,6 +1,7 @@
-//! Per-procedure argument decode + dispatch for the four §17 CALLs.
+//! Per-procedure argument decode + dispatch for the §17 CALLs.
 //!
-//! One entry point ([`dispatch`]) fans out to four per-CALL handlers.
+//! One entry point ([`dispatch`]) fans out to five per-CALL handlers
+//! (four §17 CALLs plus the Slice-S8 `sweep-expired`).
 //! The shape mirrors `wasmos-component-manager::procedures::dispatch`
 //! so the two providers read identically to future readers:
 //!
@@ -41,7 +42,7 @@ use wasmos_sql_types::procedures::{
 };
 use wasmos_sql_types::Value;
 
-use crate::authority::{CapabilityAuthority, Decision};
+use crate::authority::{AuthorityError, CapabilityAuthority, Decision};
 use crate::grant::{Constraint, Grant};
 use crate::principal::{Principal, PrincipalKind};
 use crate::store::{GrantFilter, StoreError};
@@ -62,6 +63,7 @@ pub fn dispatch(
         "revoke" => handle_revoke(auth, arguments),
         "list" => handle_list(auth, arguments),
         "check" => handle_check(auth, arguments),
+        "sweep-expired" => handle_sweep_expired(auth, arguments),
         _ => Err(ProcedureError::NotFound),
     }
 }
@@ -239,6 +241,51 @@ fn display_principal(p: &Principal) -> String {
         PrincipalKind::User => "user",
     };
     format!("{kind}:{}", p.id)
+}
+
+// ---------------------------------------------------------------------
+// sweep-expired — Slice-S8 TTL sweep
+// ---------------------------------------------------------------------
+
+fn handle_sweep_expired(
+    auth: &CapabilityAuthority,
+    args: &[Value],
+) -> Result<ProcedureResult, ProcedureError> {
+    if !args.is_empty() {
+        return Err(ProcedureError::InvalidArgument(format!(
+            "sweep-expired(): expected 0 args, got {}",
+            args.len()
+        )));
+    }
+    // Route through the authority helper so the sweep policy stays
+    // in one place — the CALL surface is a thin adapter.
+    let report = auth.sweep_expired().map_err(sweep_err_to_procedure_err)?;
+    // Return the swept count as a scalar so operators driving the
+    // CALL from SQL see `SELECT * FROM CALL wasmos.capabilities.
+    // sweep-expired()` yield a single-row `result` column. The
+    // `at_unix` field is deliberately not surfaced through the CALL
+    // — projections (wasmos.grants.revoked_at) carry the same
+    // timestamp per-grant, and stapling both fields to a scalar
+    // return would break the single-column shape S8 assumes.
+    Ok(ProcedureResult::Rows(vec![Value::S64(i64::from(report.swept))]))
+}
+
+fn sweep_err_to_procedure_err(e: AuthorityError) -> ProcedureError {
+    match e {
+        AuthorityError::Sweep(inner) => store_err_to_procedure_err(inner),
+        AuthorityError::SweepPoisoned => ProcedureError::Internal(
+            "capability-authority: index mutex poisoned (a prior invoke panicked)"
+                .into(),
+        ),
+        // The other AuthorityError variants only surface from
+        // open() paths; sweep_expired cannot produce them, but map
+        // defensively so a future refactor cannot silently panic.
+        AuthorityError::Genesis(inner) | AuthorityError::Bootstrap(inner) => {
+            ProcedureError::Internal(format!(
+                "capability-authority: unexpected {inner:?} from sweep"
+            ))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -725,5 +772,61 @@ mod tests {
             .invoke("nope", &[], &ctx())
             .expect_err("unknown must NotFound");
         assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    // ---- Slice-S8 sweep-expired CALL surface -------------------------
+
+    #[test]
+    fn sweep_expired_from_invoke_returns_swept_count_scalar() {
+        // Grant a 1s-TTL cap, then invoke sweep-expired through the
+        // CALL surface — because grant() reads granted_at from
+        // SystemClock, the grant is guaranteed to expire in the past
+        // by the time we invoke the sweep from wall-clock (test
+        // waits are unnecessary — SystemClock advances between the
+        // two calls and the sweep's `now` far exceeds `granted_at +
+        // 1s` for any granted-at prior to 2554).
+        let auth = open();
+        auth.invoke(
+            "grant",
+            &[
+                Value::String("user:sam".into()),
+                Value::String("wasmos:component-manager/load".into()),
+                Value::String("[]".into()),
+                Value::S32(0),
+            ],
+            &ctx(),
+        )
+        .expect("grant with 0s TTL");
+
+        // ttl=0 → expires_at = granted_at (immediately expired by
+        // the `exp <= now` rule since now advances past granted_at).
+        // Any subsequent wall-clock read from SystemClock will trip
+        // the sweep condition.
+        let out = auth
+            .invoke("sweep-expired", &[], &ctx())
+            .expect("sweep-expired");
+        let rows = match out {
+            ProcedureResult::Rows(r) => r,
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        assert_eq!(rows.len(), 1, "one-row scalar shape");
+        match &rows[0] {
+            Value::S64(n) => {
+                assert_eq!(*n, 1, "one grant with ttl=0 should be swept");
+            }
+            other => panic!("sweep-expired must return S64, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sweep_expired_rejects_extra_arguments() {
+        let auth = open();
+        let err = auth
+            .invoke("sweep-expired", &[Value::S32(1)], &ctx())
+            .expect_err("must reject non-zero arity");
+        assert!(
+            matches!(err, ProcedureError::InvalidArgument(_)),
+            "unexpected error: {err:?}"
+        );
     }
 }

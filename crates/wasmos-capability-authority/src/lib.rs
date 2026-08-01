@@ -1,6 +1,6 @@
-//! `wasmos-capability-authority` — ADR-0011 Slices S1/S3/S4.
+//! `wasmos-capability-authority` — ADR-0011 Slices S1/S3/S4/S8.
 //!
-//! Publishes four administrative procedures under the
+//! Publishes five administrative procedures under the
 //! `wasmos.capabilities` schema as a native Rust [`ProcedureProvider`]
 //! **and** three read-only relations as a native Rust
 //! [`ProjectionProvider`] so operators can read grant state alongside
@@ -12,6 +12,7 @@
 //! | `wasmos.capabilities.revoke(grant_id)` | `atomic` | `wasmos:capability-authority/admin` |
 //! | `wasmos.capabilities.list(principal?, capability?)` | `idempotent` | `wasmos:capability-authority/admin` |
 //! | `wasmos.capabilities.check(principal, capability, constraints)` | `idempotent` | `wasmos:capability-authority/read` |
+//! | `wasmos.capabilities.sweep-expired()` | `atomic` | `wasmos:capability-authority/admin` |
 //!
 //! | Relation | Kind | Row grain |
 //! |---|---|---|
@@ -19,12 +20,19 @@
 //! | `wasmos.capabilities.capabilities` | snapshot | one row per distinct capability with at least one grant |
 //! | `wasmos.grants.grants` | snapshot | one row per grant (live + soft-revoked) |
 //!
-//! # Slice S4 boundary
+//! # Slice S4/S8 boundary
 //!
-//! - `grant` / `revoke` / `list` mutate the store + in-memory index
-//!   and observe them on read. Grants persist through a dedicated
-//!   [`store::SqliteGrantStore`] — **not** the SqlService's
-//!   `:memory:`, per ADR-0011 §Persistence.
+//! - `grant` / `revoke` / `list` / `sweep-expired` mutate the store
+//!   + in-memory index and observe them on read. Grants persist
+//!   through a dedicated [`store::SqliteGrantStore`] — **not** the
+//!   SqlService's `:memory:`, per ADR-0011 §Persistence.
+//! - `sweep-expired` (Slice-S8) turns the check-time expiry filter
+//!   into an active soft-revoke pass: reads `now` from the reference
+//!   [`authority::Clock`], asks the store for the ids of every
+//!   `expires_at <= now AND revoked_at IS NULL` row, and calls the
+//!   same `delete()` path `revoke` uses. Soft-delete (not hard-
+//!   delete) preserves the audit trail and matches the projection
+//!   shape operators already read.
 //! - `check` performs **real matching** as of Slice-S3: the
 //!   secondary `(principal, capability)` index picks candidates,
 //!   revocation + expiry (via an injectable [`authority::Clock`]) +
@@ -104,7 +112,7 @@ use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use authority::{
     constraints_satisfy, AuthorityError, CapabilityAuthority, Clock, Decision,
-    GenesisPolicy, SystemClock, BOOTSTRAP_SERVICE_ID, CAP_ADMIN,
+    GenesisPolicy, SweepReport, SystemClock, BOOTSTRAP_SERVICE_ID, CAP_ADMIN,
     CAP_AUTHORITY_PREFIX, CAP_READ, SCHEMA,
 };
 pub use grant::{Constraint, Grant};

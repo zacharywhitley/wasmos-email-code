@@ -111,7 +111,10 @@ fn service_with_clock(
 }
 
 #[test]
-fn four_procedures_enumerated_alongside_intrinsics() {
+fn five_procedures_enumerated_alongside_intrinsics() {
+    // S1 shipped 4 procedures; S8 adds `sweep-expired` for the TTL
+    // sweep. This test tracks the CALL-surface count directly so
+    // future slices notice the count changing.
     let (svc, _auth) = service_with_authority();
     let procs = svc.procedures();
     let ours: Vec<String> = procs
@@ -119,8 +122,8 @@ fn four_procedures_enumerated_alongside_intrinsics() {
         .filter(|p| p.schema_name == "wasmos.capabilities")
         .map(|p| p.procedure_name.clone())
         .collect();
-    assert_eq!(ours.len(), 4, "got: {ours:?}");
-    for expected in ["grant", "revoke", "list", "check"] {
+    assert_eq!(ours.len(), 5, "got: {ours:?}");
+    for expected in ["grant", "revoke", "list", "check", "sweep-expired"] {
         assert!(
             ours.iter().any(|n| n == expected),
             "missing procedure: {expected} in {ours:?}"
@@ -150,6 +153,9 @@ fn required_capabilities_use_adr_0012_grammar() {
     assert_eq!(cap("revoke"), "wasmos:capability-authority/admin");
     assert_eq!(cap("list"), "wasmos:capability-authority/admin");
     assert_eq!(cap("check"), "wasmos:capability-authority/read");
+    // S8: sweep-expired uses the same admin gate as revoke — the
+    // CALL soft-revokes existing grants (mass-revoke semantics).
+    assert_eq!(cap("sweep-expired"), "wasmos:capability-authority/admin");
 }
 
 #[test]
@@ -421,6 +427,90 @@ fn call_unknown_capability_procedure_returns_not_found() {
         .expect_err("unknown must not-found");
     assert!(
         matches!(err, wasmos_runtime::sql::SqlError::NotFound(_)),
+        "got {err:?}"
+    );
+}
+
+// ---- Slice-S8 sweep-expired CALL surface ---------------------------
+
+#[test]
+fn call_sweep_expired_from_sql() {
+    // Drive `CALL wasmos.capabilities.sweep-expired()` through the
+    // live SqlService pipeline. Use a test clock so the pass is
+    // deterministic: grant a 60s-TTL cap at t=0, jump the clock past
+    // the TTL, invoke the sweep CALL, assert the row shape (scalar
+    // S64 count) and the projection-visible revoked_at stamp.
+    let clock = TestClock::arc(0);
+    let (svc, _auth) = service_with_clock(clock.clone());
+
+    // Grant + TTL through the CALL path (ttl_secs=1 → 1e9 ns).
+    let out = svc
+        .execute(
+            "CALL wasmos.capabilities.grant('user:tara', 'wasmos:scheduler/read', '[]', 1)",
+        )
+        .expect("CALL grant with ttl");
+    let handle = match &out.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("string handle expected, got {other:?}"),
+    };
+
+    // Advance past the TTL and sweep via the CALL surface.
+    clock.set(2_000_000_100);
+    let sweep = svc
+        .execute("CALL wasmos.capabilities.sweep-expired()")
+        .expect("CALL sweep-expired");
+    // Scalar row shape (matches other single-value-returning CALLs).
+    assert_eq!(sweep.column_names, vec!["result"]);
+    assert_eq!(sweep.rows.len(), 1);
+    match &sweep.rows[0][0] {
+        wasmos_runtime::projections::Value::S64(n) => {
+            assert_eq!(*n, 1, "one grant should have been swept");
+        }
+        other => panic!("sweep count must be S64, got {other:?}"),
+    }
+
+    // Projection agrees — list() now shows the row with revoked_at
+    // stamped at the sweep clock (2_000_000_100).
+    let listed = svc
+        .execute("CALL wasmos.capabilities.list()")
+        .expect("CALL list post-sweep");
+    assert_eq!(listed.rows.len(), 1);
+    let row = match &listed.rows[0][0] {
+        wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("expected json/string, got {other:?}"),
+    };
+    assert!(row.contains(&handle), "list row must include swept handle {handle}: {row}");
+    assert!(
+        !row.contains("\"revoked_at\":null"),
+        "sweep must stamp revoked_at: {row}"
+    );
+    assert!(
+        row.contains("2000000100"),
+        "revoked_at must match sweep clock: {row}"
+    );
+
+    // A second sweep at the same clock is a no-op — the row is
+    // already revoked, so list_expired excludes it.
+    let sweep2 = svc
+        .execute("CALL wasmos.capabilities.sweep-expired()")
+        .expect("second CALL sweep-expired");
+    match &sweep2.rows[0][0] {
+        wasmos_runtime::projections::Value::S64(n) => {
+            assert_eq!(*n, 0, "second sweep must be a no-op");
+        }
+        other => panic!("sweep count must be S64, got {other:?}"),
+    }
+}
+
+#[test]
+fn call_sweep_expired_rejects_extra_arguments() {
+    let (svc, _auth) = service_with_authority();
+    let err = svc
+        .execute("CALL wasmos.capabilities.sweep-expired('extra')")
+        .expect_err("must reject non-empty arg list");
+    assert!(
+        matches!(err, wasmos_runtime::sql::SqlError::InvalidArgument(_)),
         "got {err:?}"
     );
 }
