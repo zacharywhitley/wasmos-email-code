@@ -1,0 +1,262 @@
+Patch 0038 — wasm `WhatAmI::Router` (M26).
+
+Enables Zenoh router mode on wasm targets. The pre-patch wasm branch
+of `Runtime::start_router` bailed unconditionally with "Router mode is
+not supported on wasm targets; use client mode", forcing every wasm
+consumer through peer HAT. Patch 0036 (M25) traced why that ceiling
+matters: peer HAT is single-hop by construction. `hat/peer/pubsub.rs
+::compute_data_route` skips intra-region forwarding via the
+`self.region() != *src_region` gate; `hat/peer/pubsub.rs
+::propagate_subscriber` early-returns on `other_info=None`. Together
+they cap Chord partial-mesh at `distinct=2/4` — every peer sees only
+its two direct Chord neighbours. Router HAT (`hat/router/`) uses
+linkstate `Network` trees for path selection and handles multi-hop
+correctly; enabling router mode on wasm is the smallest fix.
+
+## Shape
+
+Byte-for-byte mirror of the wasm `start_peer` sibling above (patches
+0021 + 0034) with `.peer()` swapped for `.router()` on the mode-
+dependent config accessors. Router HAT's extra machinery (per-region
+`TreesComputationWorker` spawned on `ZRuntime::Net`, linkstate OAM
+flooding, per-face `add_link`/`compute_trees` inside
+`new_transport_unicast_face`) is entirely internal to `hat/router/`;
+it activates automatically when the mode is Router because the routing
+gateway picks the HAT via `WhatAmI` (see `hat/mod.rs`). No plugin
+loading, admin endpoints, or scouting: those are native-only paths
+cfg-gated to `not(target_family = "wasm")` and unreachable here.
+
+## Scheduler compatibility
+
+Router HAT's `TreesComputationWorker::new` spawns on `ZRuntime::Net`.
+Patch 0022's `wasm_default_handover` routes Net → Application, and
+the JS-side `session.pump(park_ms)` loop
+(`docs/milestone-14-net-zruntime-pump.md`) drives Application on the
+same cadence peer-mode routing already uses. Tree recomputation
+therefore runs on the wasm event loop's normal tick — no new
+scheduling primitive is required.
+
+## Transport compatibility
+
+Router HAT sends OAM_LINKSTATE messages via the same generic
+`TransportUnicast` interface every wasm ext/ transport already
+implements (WebRTC, WebSocket). The linkstate flooder does not care
+whether the underlying transport is TCP, QUIC, or a duplex ext/ pipe
+— it uses the transport's push/broadcast paths. Router-router faces
+map to `(Region::North, Bound::North)` per `region.rs::
+compute_auto_region`, which the router HAT's tree-computation logic
+already handles.
+
+## Config surface
+
+Consumers who pass a flat `{ mode: "router", connect: { endpoints:
+[...] } }` get a `ModeDependentValue::Unique`, which
+`ModeDependent::router()` returns `Some(v)` for. Same behaviour as
+`.peer()` and `.client()` on the same accessor. Existing wrapper
+config plumbing (see `crates/zenoh-wasm-session-component/src/open.rs`
+step 5, and `crates/zenoh-wasm-npm-package/src/config.ts` which
+already types `'router'` in `SessionMode`) needs no change — flipping
+the mode string threads the same endpoint arrays into this branch.
+
+## Interleave preserved
+
+The accept + connect interleave from patch 0034 is mirrored here.
+Router mode meets the same 3-cycle deadlock hazard peer mode does
+under Chord's sparse role assignment (`A: accept ext/AB + connect
+ext/AC`; `B: connect ext/AB + accept ext/BC`; `C: accept ext/AC +
+connect ext/BC`): every peer's accept phase blocks on the next peer's
+connect phase, and no peer reaches its connect phase without the
+interleave.
+
+## Landing check
+
+  * `cargo check -p zenoh --features unstable`: clean (native branch
+    of `start_router` untouched).
+  * `cargo check -p zenoh-wasm-session-component --target wasm32-
+    wasip2`: clean (the wasm branch of `start_router` now compiles a
+    real body).
+  * Existing `WhatAmI::Peer` wasm branch: untouched.
+  * Existing `WhatAmI::Client` wasm branch: untouched.
+
+## Verification hooks
+
+  * `crates/zenoh-wasm-npm-package/examples/m26-wasm-router-probe.mjs`
+    opens a router-mode session and rounds-trips a put/sub.
+  * `scripts/m26-chord-router-e2e.sh` runs the M23 Chord topology
+    with `MESH_ZENOH_MODE=router` — the target success criterion is
+    `distinct=4/4` per peer (up from peer HAT's `distinct=2/4`).
+  * `crates/zenoh-wasm-m19-webrtc-mesh-demo/harness/orchestrator.mjs`
+    threads `MESH_ZENOH_MODE` into the URL query, and `driver.js`
+    routes the mode string into the session-open JSON5.
+
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -558,12 +558,163 @@
+         Ok(())
+     }
+
+-    // Wasm-only stub. Router mode requires multicast scouting or
+-    // background listener binding, neither of which is available on
+-    // wasm targets — client mode is the only supported wasm topology.
++    // Wasm router-mode `start_router` (patch 0038 — M26). Enables
++    // `WhatAmI::Router` on wasm targets so browser peers can drive
++    // Zenoh's router HAT (`hat/router/`) instead of the peer HAT.
++    // Patch 0036 diagnosed peer HAT as single-hop by construction on
++    // both the `compute_data_route` same-region gate and the
++    // `propagate_subscriber` other_info=None early return; router HAT
++    // uses linkstate `Network` trees (`net/protocol/network.rs`) that
++    // already handle multi-hop across the sparse-role Chord topology
++    // that peer HAT stalls on at `distinct=2/4` (see
++    // `docs/milestone-25-chord-multihop.md`).
++    //
++    // ## Structural mirror of the wasm `start_peer`
++    //
++    // Byte-for-byte the same shape as the wasm `start_peer` sibling
++    // above (patches 0021 + 0034) with `.peer()` swapped for
++    // `.router()` on the mode-dependent config accessors. Router HAT's
++    // extra machinery (per-region `TreesComputationWorker` spawned on
++    // `ZRuntime::Net`, linkstate OAM flooding, per-face
++    // `add_link` / `compute_trees` inside `new_transport_unicast_face`)
++    // is entirely internal to `hat/router/`; it activates automatically
++    // when the mode is Router because the routing gateway picks the
++    // HAT via `WhatAmI` (see `hat/mod.rs`). We do NOT need to add
++    // plugin loading, admin endpoints, or scouting: those are native-
++    // only paths cfg-gated to `not(target_family = "wasm")`
++    // (`bind_mcast_port`, `bind_ucast_port`, `start_scout`,
++    // `responder`, `autoconnect_all`) and unreachable here.
++    //
++    // ## Wasm-scope trims
++    //
++    // Native `start_router` calls `bind_listeners` (opens TCP/QUIC
++    // listener sockets) and `start_scout` (multicast) after the
++    // connect loop; both are native-only. On wasm we replace
++    // `bind_listeners` with `TransportManager::accept_external_
++    // endpoints` (patch 0021) — the same `ext/`-registry accept path
++    // peer mode uses — and drop scouting entirely (the same warn-and-
++    // continue semantic peer mode uses for the "you set scouting=true
++    // but wasm ignores it" case).
++    //
++    // ## Router HAT compatibility with wasm ext/ transports
++    //
++    // Router HAT calls `Network::add_link(transport.clone())` from
++    // `new_transport_unicast_face` and OAM_LINKSTATE floods over
++    // whatever transport carries the face; ext/ transports (WebRTC /
++    // WebSocket) present as generic `TransportUnicast` to routing so
++    // linkstate messages flow the same way peer messages do. The
++    // `TreesComputationWorker`'s spawn target is `ZRuntime::Net`
++    // which patch 0022's `wasm_default_handover` routes to
++    // `ZRuntime::Application`; that runtime is driven by the JS-side
++    // `session.pump(park_ms)` loop
++    // (`docs/milestone-14-net-zruntime-pump.md`), so tree
++    // recomputation runs on the same tick cadence as peer-mode routing
++    // already does. No new scheduling primitive is required for router
++    // mode on wasm.
++    //
++    // ## Config surface (mode-dependent)
++    //
++    // We read `listen.endpoints.router()` and
++    // `connect.endpoints.router()` off the same `ModeDependent`
++    // accessors native `start_router` uses. Consumers who pass a flat
++    // `{ connect: { endpoints: [...] } }` get a
++    // `ModeDependentValue::Unique`, which returns `Some(v)` for
++    // `.router()`, `.peer()`, AND `.client()` — so a wrapper that
++    // just flips `mode: "peer"` → `mode: "router"` and leaves the
++    // endpoint arrays flat routes those same endpoints into this
++    // branch without further wrapper work. This mirrors what the
++    // client-mode wasm branch does for its own `.client()` slot.
+     #[cfg(target_family = "wasm")]
+     async fn start_router(&self) -> ZResult<()> {
+-        bail!("Router mode is not supported on wasm targets; use client mode")
++        let (listeners, peers, scouting) = {
++            let guard = &self.state.config.lock();
++            (
++                guard
++                    .listen()
++                    .endpoints()
++                    .router()
++                    .unwrap_or(&vec![])
++                    .clone(),
++                guard
++                    .connect()
++                    .endpoints()
++                    .router()
++                    .unwrap_or(&vec![])
++                    .clone(),
++                unwrap_or_default!(guard.scouting().multicast().enabled()),
++            )
++        };
++        // Filter connect endpoints whose canonical key matches an
++        // already-drained listener — same asymmetry patch 0021 encodes
++        // for peer mode. Rationale: two browsers wired over one duplex
++        // ext/ locator must not both call `open_link` (both would send
++        // InitSyn and neither an InitAck; see the peer-mode comment on
++        // Init/Open FSM primacy). The listener side drains via
++        // `accept_external_endpoints`; the connect side skips the
++        // matching key so `connect_peers` does not print a spurious
++        // "no external link registered for ..." warning.
++        let listener_keys: std::collections::HashSet<String> = listeners
++            .iter()
++            .filter(|ep| ep.protocol().as_str() == zenoh_link::external::EXTERNAL_LOCATOR_PREFIX)
++            .map(zenoh_link::external::canonical_key)
++            .collect();
++        let peers_to_connect: Vec<EndPoint> = peers
++            .iter()
++            .filter(|ep| {
++                if ep.protocol().as_str() == zenoh_link::external::EXTERNAL_LOCATOR_PREFIX {
++                    !listener_keys.contains(&zenoh_link::external::canonical_key(ep))
++                } else {
++                    true
++                }
++            })
++            .cloned()
++            .collect();
++        // Patch 0034 (M24 Chord unblock) interleave, mirrored for
++        // router mode. See the peer-mode branch above for the full
++        // three-cycle analysis; the same reasoning applies to router
++        // mode because both start_* branches drive the identical
++        // ext/-registry accept + connect_peers halves. Native router
++        // mode does not need the interleave because native listeners
++        // feed the accept side asynchronously from OS-owned sockets;
++        // wasm has no such listeners so accept and connect must
++        // co-progress on the same runtime.
++        let has_accept = !listeners.is_empty();
++        let has_connect = !peers_to_connect.is_empty();
++        if has_connect && scouting {
++            tracing::warn!(
++                "Multicast scouting is not available on wasm targets; \
++                 falling back to explicit router endpoints"
++            );
++        }
++        match (has_accept, has_connect) {
++            (true, true) => {
++                let accept_fut = self.manager().accept_external_endpoints(&listeners);
++                let connect_fut = self.connect_peers(&peers_to_connect, true);
++                let (_, connect_res) =
++                    futures::future::join(accept_fut, connect_fut).await;
++                connect_res
++            }
++            (true, false) => {
++                // Pure accept-side responder — no connect work.
++                self.manager().accept_external_endpoints(&listeners).await;
++                Ok(())
++            }
++            (false, true) => self.connect_peers(&peers_to_connect, true).await,
++            (false, false) => {
++                if scouting {
++                    bail!(
++                        "Multicast scouting is not available on wasm targets and no \
++                         explicit router endpoint specified in `connect.endpoints.router` \
++                         or `listen.endpoints.router`"
++                    )
++                } else {
++                    bail!(
++                        "No router endpoint specified in `connect.endpoints.router` or \
++                         `listen.endpoints.router` and multicast scouting deactivated!"
++                    )
++                }
++            }
++        }
+     }
+
+     #[cfg(not(target_family = "wasm"))]

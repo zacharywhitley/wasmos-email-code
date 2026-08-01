@@ -935,9 +935,12 @@ export class Session implements SessionGate {
         //   * mode='peer'  → pump ON (WebRTC-router / peer-mode
         //     scenarios per M9 patch 0021 findings; same
         //     JSPI-suspending recv shape).
-        //   * mode='router' → pump OFF (router-in-wasm is unusual;
-        //     if someone builds a router on wasm they'll be doing
-        //     their own scheduling. Explicit `pump: true` opts in).
+        //   * mode='router' → pump ON (M26 flip — patch 0038 promotes
+        //     wasm router mode to first-class for Chord multi-hop
+        //     routing; router HAT's linkstate flooder + tree
+        //     computation worker need Application driven the same
+        //     way peer HAT does. Pre-M26 this defaulted OFF; the
+        //     old behaviour is available via explicit `pump: false`).
         //   * mode unset → treat as client-ish; upstream default is
         //     'peer' but for the wasm consumer surface, the observed
         //     failure mode of leaving pump off is worse than the
@@ -945,8 +948,9 @@ export class Session implements SessionGate {
         //     M15 measurement). Default ON.
         //
         // Explicit `pump: false` still disables. Explicit `pump: true`
-        // still enables even in router mode. See
-        // docs/milestone-16c-wake-polish.md §"Auto-enable pump".
+        // still enables. See docs/milestone-16c-wake-polish.md
+        // §"Auto-enable pump" and docs/milestone-26-wasm-router.md
+        // §"pump-default flip" for the M26 rationale.
         const wantPump = decidePumpDefault(config, options);
         if (wantPump) {
             session.startPump();
@@ -2664,8 +2668,25 @@ function normalizeStrictConcurrency(
  *
  *   * explicit `pump === false` → OFF (opt-out wins).
  *   * explicit `pump === true`  → ON  (opt-in wins).
- *   * router mode + unset       → OFF (unusual for wasm consumers).
- *   * client / peer / unset     → ON  (the common case).
+ *   * any mode + unset          → ON  (the common case, and now the
+ *                                 default for router mode too — see
+ *                                 M26 note below).
+ *
+ * ## M26 update — router mode defaults pump ON
+ *
+ * Pre-M26 the heuristic left `mode: 'router'` at OFF on the theory
+ * that "router-in-wasm is unusual; if someone builds a router on
+ * wasm they'll be doing their own scheduling." Patch 0038 (wasm
+ * `WhatAmI::Router`) makes router mode a first-class wasm topology
+ * for browser Chord multi-hop routing (docs/milestone-26-wasm-
+ * router.md). Router HAT's linkstate flooder + per-region
+ * `TreesComputationWorker` are spawned onto `ZRuntime::Net`, which
+ * patch 0022's `wasm_default_handover` routes to `Application`;
+ * without the pump those tasks enqueue and never poll, and the
+ * router-mode session hangs at exactly the same point peer-mode
+ * would without its pump. The distinction between peer-mode wasm
+ * and router-mode wasm is now cosmetic on the pump axis — both need
+ * Application driven by `session.pump`.
  */
 function decidePumpDefault(
     config: SessionConfig | RawConfig,
@@ -2673,7 +2694,8 @@ function decidePumpDefault(
 ): boolean {
     if (options.pump === true) return true;
     if (options.pump === false) return false;
-    // Auto-detect from mode.
+    // Auto-detect from mode. M26: router mode now defaults ON, same
+    // as client and peer. See doc comment above for the rationale.
     let mode: string | undefined;
     if (isRawConfig(config)) {
         try {
@@ -2685,7 +2707,11 @@ function decidePumpDefault(
     } else {
         mode = config.mode;
     }
-    return mode !== 'router';
+    // Any known mode (client / peer / router) defaults ON. Unset →
+    // ON (client-ish default). Only an explicit `pump: false` opts
+    // out of the pump.
+    void mode; // pump default no longer branches on mode after M26
+    return true;
 }
 
 /**

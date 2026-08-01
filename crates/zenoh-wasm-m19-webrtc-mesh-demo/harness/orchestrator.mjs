@@ -67,6 +67,20 @@ if (MESH_TOPOLOGY === 'chord' && !MESH_MULTI_LINK) {
     console.error('[orchestrator] MESH_TOPOLOGY=chord requires MESH_MULTI_LINK=1');
     process.exit(2);
 }
+// M26 — router mode opt-in. Patch 0038 lands wasm `WhatAmI::Router`;
+// setting MESH_ZENOH_MODE=router routes every browser's session
+// through router HAT (`hat/router/`) instead of peer HAT
+// (`hat/peer/`). Router HAT's linkstate Network trees give multi-hop
+// forwarding across Chord's sparse-role topology, unblocking the
+// `distinct=2/4 → 4/4` gap M25's diagnostic patch 0036 traced to
+// peer HAT's two architectural single-hop gates. Default 'peer'
+// preserves every existing baseline; router mode is opt-in until
+// verification confirms parity across m19/m23-n5 baselines.
+const MESH_ZENOH_MODE = (process.env.MESH_ZENOH_MODE || 'peer').toLowerCase();
+if (!['peer', 'router'].includes(MESH_ZENOH_MODE)) {
+    console.error(`[orchestrator] MESH_ZENOH_MODE must be 'peer' or 'router' (got '${MESH_ZENOH_MODE}')`);
+    process.exit(2);
+}
 if (ICE_SERVERS_JSON) {
     try {
         const parsed = JSON.parse(ICE_SERVERS_JSON);
@@ -327,8 +341,14 @@ const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SER
 const multiLinkQ = `&multiLink=${MESH_MULTI_LINK ? '1' : '0'}`;
 const topologyQ = `&topology=${encodeURIComponent(MESH_TOPOLOGY)}`;
 const allPeersQ = `&allPeers=${encodeURIComponent(PEER_IDS.join(','))}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}`;
-console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY}`);
+// M26 — thread the zenoh mode into the driver URL. `mode=` is the
+// URL knob the driver already reads (`driver.js` line ~67); the
+// orchestrator's env var (MESH_ZENOH_MODE) is the batch-level knob
+// so scripts/m26-chord-router-e2e.sh can flip it for the whole mesh
+// run without editing per-browser URLs.
+const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}`;
+console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait
 // above; peer p1 lands first, then p2, then p3 — so the "peers-list"

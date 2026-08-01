@@ -552,8 +552,19 @@ function buildPairSessionConfig(pair) {
     // asymmetric role config: initiator = connect only, responder =
     // connect + listen. `pair.mode` is `'offerer' | 'answerer'`;
     // answerer takes the responder role.
+    //
+    // M26 — router mode uses the same accept/connect asymmetry. Patch
+    // 0038's wasm `start_router` mirrors patch 0021's peer-mode
+    // interleave (both call `TransportManager::accept_external_
+    // endpoints` on the listen side and `connect_peers_single_link`
+    // on the connect side), and the Init/Open FSM deadlock the
+    // asymmetry defends against (both sides calling `open_link`
+    // against opposite ends of a duplex DC) is orthogonal to which
+    // HAT is chosen — it lives one layer below in the transport
+    // establishment path. So `mode: "router"` needs the same
+    // `listen` slot on the answerer as `mode: "peer"` does.
     const endpoint = `ext/${pair.pairToken}`;
-    const listenPart = (zenohMode === 'peer' && pair.mode === 'answerer')
+    const listenPart = ((zenohMode === 'peer' || zenohMode === 'router') && pair.mode === 'answerer')
         ? `, listen: { endpoints: ["${endpoint}"] }`
         : '';
     return `{ mode: "${zenohMode}", connect: { timeout_ms: 0, endpoints: ["${endpoint}"] }${listenPart}, scouting: { multicast: { enabled: false } } }`;
@@ -682,7 +693,12 @@ async function runMeshSessionSingleLink(mesh) {
         }
     }
     const connectPart = connectEndpoints.map((e) => `"${e}"`).join(',');
-    const listenPart = (zenohMode === 'peer' && listenEndpoints.length > 0)
+    // M26 — same asymmetry treatment for router mode as for peer.
+    // See `buildPairSessionConfig` above for the rationale (the
+    // Init/Open FSM deadlock defence is HAT-agnostic; both peer HAT
+    // and router HAT need the answerer-side listen entry when the
+    // DC is a duplex ext/ locator).
+    const listenPart = ((zenohMode === 'peer' || zenohMode === 'router') && listenEndpoints.length > 0)
         ? `, listen: { endpoints: [${listenEndpoints.map((e) => `"${e}"`).join(',')}] }`
         : '';
     // NOTE: `routing.peer.mode` / `routing.peer.linkstate` are marked
