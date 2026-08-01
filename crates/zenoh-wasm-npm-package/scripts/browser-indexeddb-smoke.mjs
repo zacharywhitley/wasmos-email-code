@@ -11,6 +11,12 @@
 // `npx playwright show-trace <file>`) and let a debugger step through
 // every action the harness took, which the plain `smoke.log`
 // transcript cannot show.
+// Milestone 27 — optional WebM video capture: `M27_VIDEO=on` opens
+// each scenario in a fresh `Page` (Playwright records one video per
+// Page) inside the same `BrowserContext` (so IDB origin scope is
+// preserved for the persist-write / persist-read pair). Files land in
+// `M27_VIDEO_DIR` as `video-<browser>-<scenario>.webm`. Gated behind an
+// opt-in workflow_dispatch input in CI — see docs/milestone-27.
 //
 // Runs each scenario from `examples/browser-indexeddb-harness.html`
 // under one or more browser engines, waits for the JSON `#result`
@@ -28,10 +34,13 @@
 //   3. persist-read     — reopen, verify size=50 across navigation.
 //   4. ttl              — 20 saves with ttlMs=100, verify reclaim.
 //
-// The persist pair depends on IndexedDB surviving `page.goto()` within a
+// The persist pair depends on IndexedDB surviving across pages within a
 // single Playwright browser context. Chromium, Firefox, and WebKit all
-// keep IDB on the origin across in-context navigations. Cross-browser
-// runs use a fresh context per browser so persist state does not leak.
+// keep IDB on the origin across pages sharing that context (M23-M26 used
+// one page + `page.goto`; M27 gives each scenario its own page for
+// per-scenario video capture — the same origin scope holds). Cross-
+// browser runs use a fresh context per browser so persist state does
+// not leak.
 //
 // Local static server: Node's stdlib http, docroot = package root.
 // Chosen over an external dep to keep the smoke self-contained
@@ -56,12 +65,25 @@
 //                             sets this to the smoke `$LOG_DIR` so the
 //                             existing `upload-artifact` step grabs traces
 //                             alongside `smoke.log`.
+//   M27_VIDEO               — "on" to capture a WebM video per scenario
+//                             at 1280x720. Default off — M23/M24/M26
+//                             callers see byte-identical behaviour when
+//                             unset. Chromium is the primary target;
+//                             Firefox/WebKit work but per-engine flakiness
+//                             is documented in docs/milestone-27.
+//   M27_VIDEO_DIR           — where to write `video-<browser>-<scenario>.webm`.
+//                             Default: process cwd. In CI the shell wrapper
+//                             sets this to `$LOG_DIR/videos/` so the
+//                             workflow's dedicated video artifact step
+//                             uploads only the .webm payload (kept
+//                             separate from smaller trace zips).
 //   PLAYWRIGHT_BROWSERS_PATH — respected by Playwright itself
 //
 // Usage:
 //   node scripts/browser-indexeddb-smoke.mjs
 //   M24_BROWSERS=chromium,firefox,webkit node scripts/browser-indexeddb-smoke.mjs
 //   M26_TRACE=on M26_TRACE_DIR=/tmp/pw-traces node scripts/browser-indexeddb-smoke.mjs
+//   M27_VIDEO=on M27_VIDEO_DIR=/tmp/pw-videos node scripts/browser-indexeddb-smoke.mjs
 
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -86,6 +108,22 @@ const TRACE_ON = (process.env.M26_TRACE || '').toLowerCase() === 'on';
 const TRACE_DIR = TRACE_ON
     ? path.resolve(process.env.M26_TRACE_DIR || process.cwd())
     : null;
+
+// M27 — per-scenario WebM video capture. Opt-in via `M27_VIDEO=on`.
+// Playwright records ONE video per `Page`, so with video on the
+// scenario loop below creates a fresh page per scenario (kept in the
+// same `BrowserContext` so IDB origin scope survives the persist
+// pair). Filenames Playwright picks are opaque hashes; we rename each
+// file post-close to `video-<browser>-<scenario>.webm` so the video
+// artifact correlates 1:1 with `smoke.log` and the M26 trace zips.
+// Size default 1280x720 — 720p is enough to read the harness's log/
+// result panes without blowing artifact quota (see docs/milestone-27
+// for cost analysis).
+const VIDEO_ON = (process.env.M27_VIDEO || '').toLowerCase() === 'on';
+const VIDEO_DIR = VIDEO_ON
+    ? path.resolve(process.env.M27_VIDEO_DIR || process.cwd())
+    : null;
+const VIDEO_SIZE = { width: 1280, height: 720 };
 
 const SUPPORTED_BROWSERS = new Set(['chromium', 'firefox', 'webkit']);
 
@@ -221,6 +259,19 @@ if (TRACE_ON) {
 } else {
     console.log('[m26-smoke] trace recording OFF (set M26_TRACE=on to enable)');
 }
+if (VIDEO_ON) {
+    // Materialise the video dir up front. Playwright's newContext
+    // opens the dir lazily on first page creation, but doing it here
+    // means an mkdir failure surfaces before we bother launching a
+    // browser.
+    fs.mkdirSync(VIDEO_DIR, { recursive: true });
+    console.log(
+        `[m27-smoke] video recording ON — dir=${VIDEO_DIR} `
+            + `(${VIDEO_SIZE.width}x${VIDEO_SIZE.height})`,
+    );
+} else {
+    console.log('[m27-smoke] video recording OFF (set M27_VIDEO=on to enable)');
+}
 
 // ---- ensure the dist bundle is present ------------------------------
 const distFile = path.join(PKG_ROOT, 'dist', 'replay-storage-indexeddb.js');
@@ -258,13 +309,19 @@ async function runBrowser(name) {
             details: { error: String(e && e.message ? e.message : e) },
         }));
     }
-    const context = await browser.newContext();
-    const page = await context.newPage();
-
-    // Surface page console errors to Node stdout for diagnostics.
-    page.on('pageerror', (err) => {
-        console.error(`[m24-smoke] [${name}] pageerror: ${err && err.stack ? err.stack : err}`);
-    });
+    // M27 — attach recordVideo to the context so every page created
+    // inside it gets a video. Auto-generated filenames get renamed to
+    // `video-<browser>-<scenario>.webm` after `context.close()` flushes
+    // the videos to disk.
+    const contextOptions = {};
+    if (VIDEO_ON) {
+        contextOptions.recordVideo = { dir: VIDEO_DIR, size: VIDEO_SIZE };
+    }
+    const context = await browser.newContext(contextOptions);
+    // Track { scenario, video } per scenario page so we can rename the
+    // auto-generated file after `context.close()`. Populated only when
+    // VIDEO_ON is true.
+    const pendingVideos = [];
 
     // M26 — start a single tracing session per context, then carve it
     // into per-scenario chunks via startChunk/stopChunk. This mirrors
@@ -298,6 +355,29 @@ async function runBrowser(name) {
                 + `&runId=${encodeURIComponent(runIdForBrowser)}`;
             console.log(`[m24-smoke] [${name}] --- scenario: ${sc.name} ---`);
             console.log(`[m24-smoke] [${name}] goto ${url}`);
+
+            // M27 — one page per scenario. Playwright records one video
+            // per Page, so this is the split that lets us name a video
+            // after the scenario it captured. Same context = same IDB
+            // origin scope, which is what makes persist-write /
+            // persist-read still see each other's data.
+            const page = await context.newPage();
+            // Surface page console errors to Node stdout for diagnostics.
+            page.on('pageerror', (err) => {
+                console.error(
+                    `[m24-smoke] [${name}] pageerror: `
+                        + `${err && err.stack ? err.stack : err}`,
+                );
+            });
+
+            // Grab the video handle up-front — `page.video()` returns
+            // the future video reference; the file itself only exists
+            // once `context.close()` flushes. Track it so we can rename
+            // post-close.
+            const scenarioVideo = VIDEO_ON ? page.video() : null;
+            if (VIDEO_ON && scenarioVideo) {
+                pendingVideos.push({ scenario: sc.name, video: scenarioVideo });
+            }
 
             // Per-scenario trace chunk — one zip covers one scenario's
             // goto + waitForFunction, so the artifact name mirrors the
@@ -390,6 +470,10 @@ async function runBrowser(name) {
                             );
                         });
                 }
+                // Close the per-scenario page so the next scenario gets
+                // a fresh one. Absorb close errors — a failing scenario
+                // is the interesting signal, not the close.
+                await page.close().catch(() => {});
             }
             void scenarioDetails; // keep the finally-scope var alive for clarity
         }
@@ -397,8 +481,37 @@ async function runBrowser(name) {
         if (TRACE_ON) {
             await context.tracing.stop().catch(() => {});
         }
+        // context.close() is what flushes the recorded videos to disk.
+        // Must happen inside `finally` so a mid-run scenario failure
+        // still writes whatever video content had been captured before
+        // the crash — this is the diagnostic the milestone exists to
+        // preserve.
         await context.close().catch(() => {});
         await browser.close().catch(() => {});
+
+        // M27 — rename Playwright's auto-generated video filenames to
+        // `video-<browser>-<scenario>.webm` for 1:1 correlation with
+        // smoke.log entries. Done post-close because video.path() only
+        // returns the real path after context.close() flushes.
+        for (const { scenario, video } of pendingVideos) {
+            try {
+                const src = await video.path();
+                const dest = path.join(
+                    VIDEO_DIR,
+                    `video-${name}-${scenario}.webm`,
+                );
+                if (src === dest) continue;
+                await fs.promises.rename(src, dest);
+                console.log(`[m27-smoke] [${name}]   video: ${dest}`);
+            } catch (e) {
+                // Non-fatal — a missing video should not fail the
+                // smoke; the transcript and traces still land.
+                console.error(
+                    `[m27-smoke] [${name}] video save(${scenario}) failed: `
+                        + `${e && e.message ? e.message : e}`,
+                );
+            }
+        }
     }
     return perBrowser;
 }

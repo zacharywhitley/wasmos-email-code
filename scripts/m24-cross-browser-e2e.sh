@@ -44,6 +44,13 @@
 #                                opened at https://trace.playwright.dev/
 #                                (or via `npx playwright show-trace`).
 #                                Default off — M23/M24 callers unchanged.
+#   M27_VIDEO                  — "on" to capture a WebM video per
+#                                scenario. Videos land in
+#                                $LOG_DIR/videos/ as
+#                                `video-<browser>-<scenario>.webm` and
+#                                the CI workflow uploads that directory
+#                                as a distinct artifact (kept separate
+#                                from smaller trace zips). Default off.
 #
 # Exit codes:
 #   0 — every browser passed every scenario.
@@ -59,13 +66,20 @@ cd "$REPO_ROOT"
 : "${M24_SKIP_PLAYWRIGHT_INSTALL:=}"
 : "${M24_BROWSERS:=chromium,firefox,webkit}"
 : "${M26_TRACE:=}"
+: "${M27_VIDEO:=}"
 export M24_BROWSERS
 export M26_TRACE
+export M27_VIDEO
 # Route trace output into $LOG_DIR so the CI upload-artifact step packs
 # them alongside smoke.log without needing a second upload block. Only
 # meaningful when M26_TRACE=on; harmless (unread) otherwise. Absolute
 # path so it survives the driver's `cd $PKG_DIR`.
 export M26_TRACE_DIR="$LOG_DIR"
+# M27 videos land in a dedicated subdir so the workflow's separate
+# video upload step can grab only the .webm payload without dragging in
+# smoke.log / trace zips a second time. Absolute path (same reason as
+# M26_TRACE_DIR). Only used when M27_VIDEO=on.
+export M27_VIDEO_DIR="$LOG_DIR/videos"
 
 PKG_DIR="crates/zenoh-wasm-npm-package"
 
@@ -74,6 +88,7 @@ echo "[m24-e2e] package dir:   $PKG_DIR"
 echo "[m24-e2e] log dir:       $LOG_DIR"
 echo "[m24-e2e] browsers:      $M24_BROWSERS"
 echo "[m24-e2e] trace:         ${M26_TRACE:-off} (dir=$M26_TRACE_DIR)"
+echo "[m24-e2e] video:         ${M27_VIDEO:-off} (dir=$M27_VIDEO_DIR)"
 
 # ---- preflight ------------------------------------------------------
 echo "[m24-e2e] step 1: preflight"

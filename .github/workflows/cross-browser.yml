@@ -49,7 +49,18 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
+    # M27 — a workflow_dispatch re-run gets an opt-in checkbox to also
+    # capture per-scenario WebM videos. The videos are ~1-3 MB each vs.
+    # ~30-80 KB per trace zip, so they are not turned on for every push
+    # — only when a maintainer is debugging something whose diagnosis
+    # actually needs frame-accurate playback of the harness page (a
+    # trace zip's ~2 fps filmstrip is fine for most bugs).
     workflow_dispatch:
+        inputs:
+            enable_video:
+                description: "Capture WebM video (heavier artifact; opt-in on re-runs)"
+                default: false
+                type: boolean
 
 concurrency:
     group: cross-browser-${{ github.workflow }}-${{ github.ref }}
@@ -92,6 +103,15 @@ jobs:
             # Traces land in $LOG_DIR (see wrapper) and open at
             # https://trace.playwright.dev/ or via `npx playwright show-trace`.
             M26_TRACE: "on"
+            # M27 — opt-in per-scenario WebM video capture. Only ON when
+            # a maintainer manually re-runs via workflow_dispatch and
+            # ticks `enable_video`. Push / pull_request builds skip
+            # video (github.event.inputs.enable_video is empty on
+            # non-dispatch triggers, which evaluates to false). Videos
+            # land in $LOG_DIR/videos/ (see wrapper) and get their own
+            # upload-artifact step below so the video payload doesn't
+            # bloat the always-uploaded trace/log artifact.
+            M27_VIDEO: ${{ github.event.inputs.enable_video == 'true' && 'on' || '' }}
         steps:
             - uses: actions/checkout@v4
 
@@ -151,8 +171,34 @@ jobs:
                   # opens at https://trace.playwright.dev/ (or via
                   # `npx playwright show-trace <file>`) to step through
                   # the failing page interaction.
+                  #
+                  # M27 note: the `videos/` subdirectory is excluded
+                  # here — a separate upload-artifact step below packs
+                  # it into `m27-<browser>-videos` so the video payload
+                  # (heavier, opt-in) stays out of this always-uploaded
+                  # trace/log artifact.
                   path: |
                       /tmp/m24-cross-browser-*/
+                      !/tmp/m24-cross-browser-*/videos/**
+                  if-no-files-found: ignore
+                  retention-days: 7
+
+            # M27 — separate video artifact so re-runs that opt in via
+            # workflow_dispatch produce a distinct download. Video
+            # payload dominates the artifact size (~1-3 MB per scenario
+            # vs. ~30-80 KB per trace zip), so keeping it out of the
+            # trace/log artifact above means routine failure downloads
+            # stay small. Guard on both failure AND the M27_VIDEO env
+            # (empty on non-dispatch triggers) so nothing uploads when
+            # video was never captured — otherwise upload-artifact would
+            # log a spurious "no files found" line.
+            - name: Upload per-scenario videos on failure (M27)
+              if: failure() && env.M27_VIDEO == 'on'
+              uses: actions/upload-artifact@v4
+              with:
+                  name: m27-${{ matrix.browser }}-videos
+                  path: |
+                      /tmp/m24-cross-browser-*/videos/
                   if-no-files-found: ignore
                   retention-days: 7
 
