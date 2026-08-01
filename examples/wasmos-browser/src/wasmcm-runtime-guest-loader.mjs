@@ -205,15 +205,58 @@ function writeErrDisc(mem, retPtr, bodyOffset, err) {
   writeErrorRecord(mem, retPtr + bodyOffset, tag, msg, trapSub);
 }
 
-// result<u64, error> at ret_ptr (24 bytes)
-function writeResultU64(mem, retPtr, fn) {
+// Canonical-ABI ret-area layout for `result<T, error>` puts the ok /
+// err payload at `align_up(1, align_of(max(T, error)))`. The host
+// `error` record is `{ u32 tag, u32 msg_ptr, u32 msg_len, u32 trap_sub }`
+// — align 4, size 16. So the payload offset is:
+//
+//   * u8/u16/u32/f32 result → align 4 → offset 4, total size 20.
+//   * u64/f64/handle result → align 8 → offset 8, total size 24.
+//
+// This split matters. A prior version of this loader wrote every
+// scalar-result at offset 8 via `writeResultU64`, which corrupted the
+// discriminant for `result<u{8,16,32}, error>` — wit-bindgen reads
+// them at offset 4, so the wide write bled into the discriminant slot
+// and narrow readers picked up Rust's uninitialized-memory poison
+// (0xc0c0c0c0). Splitting per-width keeps every ok payload where
+// wit-bindgen looks for it.
+
+function writeScalarResult(mem, retPtr, bodyOffset, writeFn, fn) {
   try {
     const value = fn();
     writeOkDisc(mem, retPtr);
-    mem.view().setBigUint64(retPtr + 8, BigInt.asUintN(64, value), true);
+    writeFn(mem, retPtr + bodyOffset, value);
   } catch (err) {
-    writeErrDisc(mem, retPtr, 8, err);
+    writeErrDisc(mem, retPtr, bodyOffset, err);
   }
+}
+
+/** `result<u32, error>` — payload aligned to 4, disc at offset 0, ok at offset 4. */
+function writeResultU32(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 4, (m, p, v) => {
+    m.view().setUint32(p, (typeof v === "bigint" ? Number(v & 0xffff_ffffn) : v) >>> 0, true);
+  }, fn);
+}
+
+/** `result<u64, error>` — payload aligned to 8, disc at offset 0, ok at offset 8. */
+function writeResultU64(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 8, (m, p, v) => {
+    m.view().setBigUint64(p, BigInt.asUintN(64, v), true);
+  }, fn);
+}
+
+/** `result<f32, error>` — payload aligned to 4, disc at offset 0, ok at offset 4. */
+function writeResultF32(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 4, (m, p, v) => {
+    m.view().setFloat32(p, v, true);
+  }, fn);
+}
+
+/** `result<f64, error>` — payload aligned to 8, disc at offset 0, ok at offset 8. */
+function writeResultF64(mem, retPtr, fn) {
+  writeScalarResult(mem, retPtr, 8, (m, p, v) => {
+    m.view().setFloat64(p, v, true);
+  }, fn);
 }
 
 // result<_, error> at ret_ptr (20 bytes) — used by release-* + memory-write
@@ -482,6 +525,7 @@ export async function bootRuntimeGuest(rawBytes) {
     },
     "host-memory-size-pages": (mh) => t.hostMemorySizePages(mh),
     "host-memory-grow": (mh, deltaPages, retPtr) => {
+      // returns `result<u64, error>` per transport.wit — u64 payload at offset 8.
       writeResultU64(mem, retPtr, () => t.hostMemoryGrow(mh, deltaPages));
     },
     // host-memory-read: func(mh: u64, offset: u64, length: u64) -> result<list<u8>, error>
@@ -503,33 +547,27 @@ export async function bootRuntimeGuest(rawBytes) {
     // or writes result<_, error> at ret_ptr, per the WIT signature.
     // For read: `func(mh: u64, offset: u64) -> result<uN, error>`;
     // for write: `func(mh: u64, offset: u64, v: uN) -> result<_, error>`.
+    // The u{8,16,32} reads all return `result<u32, error>` — payload at
+    // offset 4 (align 4), not offset 8 (align 8) like handle results.
     "host-memory-read-u8": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostMemoryReadU8(mh, offset)));
+      writeResultU32(mem, retPtr, () => t.hostMemoryReadU8(mh, offset));
     },
     "host-memory-read-u16": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostMemoryReadU16(mh, offset)));
+      writeResultU32(mem, retPtr, () => t.hostMemoryReadU16(mh, offset));
     },
     "host-memory-read-u32": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostMemoryReadU32(mh, offset)));
+      writeResultU32(mem, retPtr, () => t.hostMemoryReadU32(mh, offset));
     },
     "host-memory-read-u64": (mh, offset, retPtr) => {
       writeResultU64(mem, retPtr, () => t.hostMemoryReadU64(mh, offset));
     },
     "host-memory-read-f32": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => {
-        const v = t.hostMemoryReadF32(mh, offset);
-        const ab = new ArrayBuffer(4);
-        new DataView(ab).setFloat32(0, v, true);
-        return BigInt(new DataView(ab).getUint32(0, true));
-      });
+      // `result<f32, error>` — payload at offset 4.
+      writeResultF32(mem, retPtr, () => t.hostMemoryReadF32(mh, offset));
     },
     "host-memory-read-f64": (mh, offset, retPtr) => {
-      writeResultU64(mem, retPtr, () => {
-        const v = t.hostMemoryReadF64(mh, offset);
-        const ab = new ArrayBuffer(8);
-        new DataView(ab).setFloat64(0, v, true);
-        return new DataView(ab).getBigUint64(0, true);
-      });
+      // `result<f64, error>` — payload at offset 8.
+      writeResultF64(mem, retPtr, () => t.hostMemoryReadF64(mh, offset));
     },
     "host-memory-write-u8": (mh, offset, v, retPtr) => {
       writeResultUnit(mem, retPtr, () => t.hostMemoryWriteU8(mh, offset, v & 0xff));
@@ -568,7 +606,8 @@ export async function bootRuntimeGuest(rawBytes) {
     },
     "host-table-size": (th) => t.hostTableSize(th) >>> 0,
     "host-table-grow": (th, delta, initTag, initLo, initHi, retPtr) => {
-      writeResultU64(mem, retPtr, () => BigInt(t.hostTableGrow(th, delta, initTag, initLo, initHi)));
+      // returns `result<u32, error>` per transport.wit — payload at offset 4.
+      writeResultU32(mem, retPtr, () => t.hostTableGrow(th, delta, initTag, initLo, initHi));
     },
     "host-table-get": (th, index, retPtr) => {
       writeResultListU8(mem, retPtr, () => t.hostTableGet(th, index));
