@@ -58,6 +58,7 @@
 // per peer. The orchestrator scrapes these lines and asserts.
 
 import { registerPreconnected } from '../host-impl/webrtc.js';
+import { computeChordTopology } from './topology.mjs';
 
 const params = new URLSearchParams(location.search);
 const peerId = params.get('peerId') || `p-${Date.now().toString(36)}`;
@@ -72,6 +73,15 @@ const SAMPLE_IDLE_TIMEOUT_MS = Math.max(500, parseInt(params.get('idlems') || '2
 // subscriber's "wait for all peers" loop. Threaded through from the
 // orchestrator via ?expectedPeers=.
 const EXPECTED_PEERS = Math.max(1, parseInt(params.get('expectedPeers') || '2', 10));
+// M23-mesh (Item B) — mesh topology. `full` = every peer connects
+// to every other peer (M19/M22 default). `chord` = each peer only
+// connects to its O(log N) Chord successors + reciprocal edges;
+// samples reach non-adjacent peers via Zenoh peer-mode forwarding
+// (requires single-session multi-link, i.e. ?multiLink=1). The full
+// peer roster is threaded through via ?allPeers=<csv> so every peer
+// computes the same topology graph deterministically.
+const TOPOLOGY = (params.get('topology') || 'full').toLowerCase();
+const ALL_PEERS = (params.get('allPeers') || '').split(',').filter(Boolean);
 // Ice servers passed through as JSON array. Empty = loopback host
 // candidates only. See M19 landing doc for cross-machine deployment.
 const ICE_SERVERS = (() => {
@@ -282,8 +292,13 @@ function makePairConn(sig, remotePeerId, mode) {
 // ---------------------------------------------------------------------
 // Top-level mesh orchestration. Returns a Map<peerId, pairToken>
 // so the session config can enumerate every connect / listen endpoint.
+//
+// `chordSet` (M23-mesh Item B): when non-null, only peers in this Set
+// participate in pair-creation on this browser. Both sides filter
+// consistently because Chord's `bidirectional` output is symmetric
+// (peer X's set contains Y iff peer Y's set contains X).
 // ---------------------------------------------------------------------
-async function establishMesh(sig, expectedPeers) {
+async function establishMesh(sig, expectedPeers, chordSet = null) {
     const pairs = new Map(); // remotePeerId → pairHandle
     // M20 (item 10): optional callback invoked from the peer-left
     // handler after the pair's PC/DC are closed and the pair is
@@ -335,6 +350,14 @@ async function establishMesh(sig, expectedPeers) {
         sig.on('peers-list', (msg) => {
             log(`sig: peers-list peers=[${(msg.peers || []).join(',')}]`);
             for (const other of msg.peers || []) {
+                // M23-mesh (Item B): skip peers not in my Chord
+                // successor set. Both sides skip symmetrically, so
+                // the OTHER peer's `peer-joined` handler also skips
+                // this peer and never creates an answerer for us.
+                if (chordSet && !chordSet.has(other)) {
+                    log(`chord: skip offer to ${other} (not in successor set)`);
+                    continue;
+                }
                 addPair(other, 'offerer');
             }
             // If the list is empty (we're the first peer), nothing to
@@ -343,6 +366,10 @@ async function establishMesh(sig, expectedPeers) {
         });
         sig.on('peer-joined', (msg) => {
             log(`sig: peer-joined peer=${msg.peer}`);
+            if (chordSet && !chordSet.has(msg.peer)) {
+                log(`chord: skip accept from ${msg.peer} (not in successor set)`);
+                return;
+            }
             addPair(msg.peer, 'answerer');
         });
         sig.on('peer-left', (msg) => {
@@ -600,13 +627,250 @@ async function openPairSession(pair) {
     return { sess, sub, mutex: wasmMutex, stopPump, pair };
 }
 
-async function runMeshSession(mesh) {
+// ---------------------------------------------------------------------
+// M23-mesh (Item A) — single-session multi-link mesh session. Patch
+// 0028 removes the two upstream constraints that previously required
+// the per-pair-session shape (see M19 landing doc §"one-session-per-
+// pair"):
+//   * `Runtime::connect_peers_single_link` used to early-return after
+//     the first ext/ endpoint connected; 0028 wasm-cfg-gates the
+//     early return so every ext/ endpoint gets its own link.
+//   * `TransportManager::accept_external_endpoints` used to run its
+//     inner loop sequentially, deadlocking at N ≥ 3 mesh; 0028 wraps
+//     each endpoint's accept future in `join_all` so they progress
+//     cooperatively.
+//
+// With 0028 in place, each browser can open ONE session whose config
+// enumerates all N-1 ext/ endpoints in `connect.endpoints` (both
+// initiator and responder side per patch 0021 semantics) and the
+// answerer-side endpoints in `listen.endpoints`. All N-1 DCs are
+// registered under the same shared `preconnected` map BEFORE
+// session.open, so the wasm session's per-endpoint
+// `link-network::connect(token)` finds each DC directly. The
+// resulting Session object holds N-1 links; Zenoh peer routing
+// takes care of both direct delivery (to peers on the other end of
+// each link) and multi-hop forwarding (to peers reachable only via
+// another link — required for the partial-mesh Chord case in Item B).
+//
+// Compared to the per-pair-session shape:
+//   * Memory: ONE wasm instance per browser (~2.5 MB) instead of
+//     N-1 (was 5 MB at N=3, 10 MB at N=5).
+//   * Setup: ONE session.open (with N-1 endpoints processed by patch
+//     0028's parallel accept) vs N-1 concurrent session.opens.
+//   * Publish: ONE put per iteration; Zenoh's routing table fans out
+//     across links vs the driver's per-pair-session fan-out.
+//   * Peer-left: close the specific pair's DC/PC only; the session
+//     keeps its remaining links alive. The upstream transport-close
+//     path (patch 0020) drives per-link teardown without dropping
+//     the whole session.
+//
+// See docs/milestone-23-mesh.md §"Item A" for the migration walkthrough.
+async function runMeshSessionSingleLink(mesh) {
     const { pairs, setOnPeerLeft } = mesh;
+    log(`single-link: opening ONE session across ${pairs.size} links (patch 0028)`);
+
+    // Build ONE config that enumerates every pair's ext/ endpoint.
+    // Initiator (offerer) side: connect only. Responder (answerer)
+    // side: connect + listen — same asymmetry patch 0021 encodes for
+    // the per-pair case, just aggregated into one config.
+    const connectEndpoints = [];
+    const listenEndpoints = [];
+    for (const pair of pairs.values()) {
+        connectEndpoints.push(`ext/${pair.pairToken}`);
+        if (pair.mode === 'answerer') {
+            listenEndpoints.push(`ext/${pair.pairToken}`);
+        }
+    }
+    const connectPart = connectEndpoints.map((e) => `"${e}"`).join(',');
+    const listenPart = (zenohMode === 'peer' && listenEndpoints.length > 0)
+        ? `, listen: { endpoints: [${listenEndpoints.map((e) => `"${e}"`).join(',')}] }`
+        : '';
+    // NOTE: `routing.peer.mode` / `routing.peer.linkstate` are marked
+    // deprecated in upstream 1.9.0 (see zenoh-config/src/lib.rs
+    // DeprecatedRoutingPeer) — peer routing selection is fixed on the
+    // linkstate protocol path already. No config knob to set here.
+    const configJson5 = `{ mode: "${zenohMode}", connect: { timeout_ms: 0, endpoints: [${connectPart}] }${listenPart}, scouting: { multicast: { enabled: false } } }`;
+    log(`single-link: session.open config: ${configJson5}`);
+
+    const wasmMutex = new WasmMutex();
+    // Nonce ties to this peer (not per-pair) — one wasm instance per
+    // browser. Same cache-bust mechanism M19 used for per-pair
+    // isolation is reused for per-browser isolation.
+    const session = await loadFreshSessionModule(`${peerId}-multilink-${Date.now()}`);
+    log(`single-link: fresh session module loaded (peerId=${peerId})`);
+
+    let openTimer;
+    const openDeadlineP = new Promise((_, reject) => {
+        openTimer = setTimeout(
+            () => reject(new Error(`single-link: session.open timed out after ${PAIR_SESSION_OPEN_TIMEOUT_MS} ms`)),
+            PAIR_SESSION_OPEN_TIMEOUT_MS,
+        );
+    });
+    let sess;
+    try {
+        sess = await Promise.race([
+            wasmMutex.runExclusive(() => session.open(configJson5)),
+            openDeadlineP,
+        ]);
+    } catch (e) {
+        if (e && e.message && e.message.includes('timed out')) throw e;
+        const tag = e && e.payload && e.payload.tag;
+        const val = e && e.payload && e.payload.val;
+        throw new Error(`single-link: session.open err: tag=${tag} val=${val} raw=${JSON.stringify(e)}`);
+    } finally {
+        clearTimeout(openTimer);
+    }
+    log(`single-link: session opened with ${connectEndpoints.length} link(s)`);
+    // Flip sessionReady on ALL pairs so the M22 peer-left guard
+    // recognises them as safe to tear down individually.
+    for (const pair of pairs.values()) pair.state.sessionReady = true;
+
+    const stopPump = startPumpLoop(sess, wasmMutex);
+    const sub = await wasmMutex.runExclusive(() => sess.subscribe(KEY_SEL));
+    log(`single-link: subscribed ${KEY_SEL}`);
+
+    // M23-mesh (Item A probe): the WIT surface doesn't expose a
+    // link-count getter (see `wit/session.wit` — session resource has
+    // put/subscribe/close/pump but no `link-count()`), so we assert
+    // multi-link by (a) counting successful DC opens in the mesh
+    // establishment above and (b) observing at least one sample from
+    // every OTHER peer. If any pair's DC failed to open OR the
+    // session's routing did not deliver from all peers, the
+    // distinctSources check in the drainer below will catch it.
+    log(`single-link: probe — ${pairs.size} pair(s) registered; distinct-source count is the true multi-link witness`);
+
+    // Peer-left teardown: with a single session we only close the
+    // pair's PC/DC — the session stays alive with N-2 links. The
+    // upstream transport layer (patch 0020) drives per-link
+    // fire-and-signal close when the DC's underlying transport
+    // terminates, so no explicit session-side teardown is needed.
+    if (typeof setOnPeerLeft === 'function') {
+        setOnPeerLeft((remoteId) => {
+            log(`peer-left: pair[${remoteId}] link torn down (session survives with remaining links)`);
+        });
+    }
+
+    // Give peer-mode declarations a moment to propagate across the
+    // fresh peer routing table (subscriber declarations must reach
+    // all N-1 remote peers before we start publishing).
+    await new Promise((r) => setTimeout(r, 2000));
+
+    const observed = [];
+    const distinctSources = new Set();
+    let ownSamples = 0;
+    const start = Date.now();
+    let lastSampleAt = start;
+    let drainStopped = false;
+
+    // ONE drainer — the single session's subscriber sees samples from
+    // ALL other peers (direct link OR forwarded via peer-mode routing).
+    async function drain() {
+        while (!drainStopped) {
+            try {
+                const sample = await wasmMutex.runExclusive(() => sub.nextSample());
+                if (sample) {
+                    lastSampleAt = Date.now();
+                    const src = sample.keyExpr.split('/').pop() || '?';
+                    if (src === peerId) ownSamples++;
+                    else distinctSources.add(src);
+                    observed.push({ src, key: sample.keyExpr, len: sample.payload.length });
+                    if (observed.length <= 5 || observed.length % 5 === 0) {
+                        log(`m19: got #${observed.length} src=${src} key=${sample.keyExpr}`);
+                    }
+                    if (distinctSources.size >= EXPECTED_PEERS) return;
+                } else {
+                    await new Promise((r) => setTimeout(r, 25));
+                }
+            } catch (e) {
+                log(`drain err: ${e.message}`);
+                return;
+            }
+        }
+    }
+    const drainer = drain();
+
+    try {
+        log(`m19: publishing ${SAMPLE_COUNT} samples on ${KEY_EXPR} (single-session multi-link)`);
+        const putStart = Date.now();
+        for (let i = 0; i < SAMPLE_COUNT; i++) {
+            const payload = enc.encode(`hello-m19-${peerId}#${i}`);
+            // ONE put — Zenoh routes across every link in this session.
+            await wasmMutex.runExclusive(() => sess.put(KEY_EXPR, payload));
+            await new Promise((r) => setTimeout(r, 50));
+        }
+        log(`m19: publish loop done in ${Date.now() - putStart}ms`);
+
+        while (distinctSources.size < EXPECTED_PEERS) {
+            if (Date.now() - lastSampleAt > SAMPLE_IDLE_TIMEOUT_MS) {
+                log(`m19: idle timeout after ${observed.length} samples; distinctSources=${distinctSources.size}/${EXPECTED_PEERS}`);
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 100));
+        }
+
+        const dt = Date.now() - start;
+        log(`m19: distinct=${distinctSources.size}/${EXPECTED_PEERS} total=${observed.length} own=${ownSamples} dt=${dt}ms`);
+        const distinctCsv = [...distinctSources].join(',');
+        const resultLine = `M19_RESULT peer=${peerId} observed_peers=${distinctSources.size} expected_peers=${EXPECTED_PEERS} total=${observed.length} distinct=[${distinctCsv}] dt=${dt}ms mode=single-link links=${pairs.size}`;
+        console.log(resultLine);
+        log(resultLine);
+
+        // Grace before session tear-down so remote peers observe our
+        // final samples.
+        await new Promise((r) => setTimeout(r, 3000));
+
+        if (distinctSources.size < EXPECTED_PEERS) {
+            throw new Error(`m19: only observed ${distinctSources.size}/${EXPECTED_PEERS} peer sources`);
+        }
+    } finally {
+        drainStopped = true;
+        stopPump();
+        try { await wasmMutex.runExclusive(() => sub.close()); }
+        catch (e) { log(`sub close warn: ${e}`); }
+        try { await wasmMutex.runExclusive(() => sess.close()); }
+        catch (e) { log(`sess close warn: ${e}`); }
+        await drainer.catch(() => {});
+    }
+}
+
+async function runMeshSession(mesh) {
+    // M23-mesh (Item A dispatch): pick the session-shape based on
+    // ?multiLink=. DEFAULT IS SINGLE-LINK now that patch 0028's
+    // consumer landed and both N=3 and N=5 pass 5/5 in the M23
+    // verification runs (see docs/milestone-23-mesh.md §"Item A").
+    // The pre-M23 per-pair-session path (`?multiLink=0`) is
+    // preserved for regression comparisons — it stayed at ~4/5 in
+    // the same run set and the M22-webrtc-fix doc's ~5/6 baseline
+    // came from BEFORE the sig-server debounce (Item D) landed,
+    // which subsumes some of the same failure modes.
+    const explicit = params.get('multiLink');
+    const useMultiLink = explicit === null ? true : explicit !== '0';
+    if (useMultiLink) return runMeshSessionSingleLink(mesh);
+    return runMeshSessionPerPair(mesh);
+}
+
+async function runMeshSessionPerPair(mesh) {
+    const { pairs, setOnPeerLeft } = mesh;
+    // Optional M23-mesh (Item C) grace delay before session.open in
+    // the per-pair path. Empirically this delay had a small negative
+    // effect on the per-pair path's baseline (M22 5/6 → ~3/5 with
+    // 750 ms grace), so the default is 0. The M23 primary fix for
+    // the residual per-pair race is `?multiLink=1` (Item A path,
+    // 5/5 in verification). Kept as a URL knob for future
+    // per-pair experiments.
+    const SESSION_OPEN_GRACE_MS = Math.max(
+        0,
+        parseInt(params.get('sessionOpenGraceMs') || '0', 10),
+    );
+    if (SESSION_OPEN_GRACE_MS > 0) {
+        log(`mesh: grace ${SESSION_OPEN_GRACE_MS}ms before session.open`);
+        await new Promise((r) => setTimeout(r, SESSION_OPEN_GRACE_MS));
+    }
     // Open ALL pair-sessions in PARALLEL — each with its own fresh
     // wasm instance so there's no cross-pair contention. Both sides
-    // of every pair fire session.open concurrently, so the Init/Open
-    // FSMs converge in one wall-clock window rather than N-1 serial
-    // windows.
+    // of every pair fire session.open concurrently, so their
+    // DataChannel wrappers (and message listeners) attach within
+    // the same tick and no InitSyn/InitAck frames are lost.
     log(`mesh: opening ${pairs.size} pair session(s) in parallel (fresh wasm per pair)`);
     const pairSessions = await Promise.all(
         [...pairs.values()].map((pair) => openPairSession(pair))
@@ -775,8 +1039,24 @@ async function runMeshSession(mesh) {
         await sig.waitOpen();
         log('sig: open');
 
+        // M23-mesh (Item B): Chord successor set (null if full-mesh).
+        // Both `establishMesh` and the pair-count sizing depend on
+        // this — full-mesh expects N-1 pairs, Chord expects
+        // `chordSet.size` pairs.
+        let chordSet = null;
+        let expectedPairs = EXPECTED_PEERS;
+        if (TOPOLOGY === 'chord') {
+            if (ALL_PEERS.length === 0) {
+                throw new Error('topology=chord requires ?allPeers=<csv>');
+            }
+            const topo = await computeChordTopology(peerId, ALL_PEERS, token);
+            chordSet = topo.bidirectional;
+            expectedPairs = chordSet.size;
+            log(`chord: mode=${topo.mode} bidirectional=[${[...chordSet].join(',')}] (${chordSet.size} pairs)`);
+        }
+
         // Establish the mesh of RTCDataChannels.
-        const mesh = await establishMesh(sig, EXPECTED_PEERS);
+        const mesh = await establishMesh(sig, expectedPairs, chordSet);
         log(`mesh: ready with ${mesh.pairs.size} pair(s)`);
 
         // Run the session-level publisher+subscriber loop.

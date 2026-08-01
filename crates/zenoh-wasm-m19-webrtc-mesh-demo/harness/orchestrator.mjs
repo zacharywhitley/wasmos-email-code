@@ -50,6 +50,23 @@ const CDP_PORT_BASE = parseInt(process.env.M19_CDP_PORT_BASE || '9340', 10);
 const OVERALL_TIMEOUT_MS = parseInt(process.env.M19_TIMEOUT_MS || '180000', 10);
 const M19_COUNT = Math.max(1, parseInt(process.env.M19_COUNT || '5', 10));
 const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
+// M23-mesh — session-shape + topology knobs.
+//   * MESH_MULTI_LINK — 1 (default) opens ONE session with N-1
+//     ext/ links per browser (Item A / patch 0028). Set to 0 to
+//     opt back to the pre-M23 per-pair-session shape (kept for
+//     regression comparisons; M22 baseline was ~5/6, M23 single-
+//     link is 5/5).
+//   * MESH_TOPOLOGY=chord → each browser connects only to its
+//     O(log N) Chord successors + reciprocal edges (Item B).
+//     Requires MESH_MULTI_LINK=1 because chord relies on Zenoh
+//     peer-mode forwarding across non-adjacent peers. Default
+//     `full` is full-mesh.
+const MESH_MULTI_LINK = process.env.MESH_MULTI_LINK !== '0';
+const MESH_TOPOLOGY = (process.env.MESH_TOPOLOGY || 'full').toLowerCase();
+if (MESH_TOPOLOGY === 'chord' && !MESH_MULTI_LINK) {
+    console.error('[orchestrator] MESH_TOPOLOGY=chord requires MESH_MULTI_LINK=1');
+    process.exit(2);
+}
 if (ICE_SERVERS_JSON) {
     try {
         const parsed = JSON.parse(ICE_SERVERS_JSON);
@@ -304,7 +321,14 @@ await Promise.all(PEER_IDS.map(async (peerId) => {
 
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
 const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}`;
+// M23-mesh: thread the session-shape + topology + roster through the URL.
+// The full peer roster lets driver.js compute the Chord topology
+// symmetrically on every peer without needing a coordination round-trip.
+const multiLinkQ = `&multiLink=${MESH_MULTI_LINK ? '1' : '0'}`;
+const topologyQ = `&topology=${encodeURIComponent(MESH_TOPOLOGY)}`;
+const allPeersQ = `&allPeers=${encodeURIComponent(PEER_IDS.join(','))}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}`;
+console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait
 // above; peer p1 lands first, then p2, then p3 — so the "peers-list"

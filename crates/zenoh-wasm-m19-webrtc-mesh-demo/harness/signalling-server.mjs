@@ -102,6 +102,23 @@ import * as crypto from 'node:crypto';
 const HTTP_PORT = parseInt(process.env.SIG_PORT || '9988', 10);
 const HOST = process.env.SIG_HOST || '127.0.0.1';
 const VERBOSE = process.env.SIG_VERBOSE === '1';
+// M23-mesh (Item D) — peer-left debounce window. When a peer's WS
+// closes, we don't broadcast `peer-left` immediately; instead we
+// stash the peer in a per-token pending map and start a timer. If
+// the same peerId reconnects within `PEER_LEFT_DEBOUNCE_MS`, we
+// suppress the broadcast entirely (a transient signalling-WS blip
+// or same-page reload shouldn't tear down the peer's mesh view
+// of the peer). If the timer fires, the peer-left broadcast + roster
+// publish happen as before. This is defence in depth — the M22
+// driver-side peer-left guard already handles the case where a
+// spurious peer-left arrives during setup — but shortening the
+// mesh's exposure to WS-layer jitter is cheap. Set to 0 to disable
+// (matches the pre-M23 behaviour); the default is 1500 ms which
+// covers a full Chrome renderer WS reconnect on a warm cache.
+const PEER_LEFT_DEBOUNCE_MS = Math.max(
+    0,
+    parseInt(process.env.SIG_PEER_LEFT_DEBOUNCE_MS || '1500', 10),
+);
 
 // M20 hardening knobs.
 const JWT_SECRET = process.env.SIG_JWT_SECRET || '';
@@ -375,6 +392,67 @@ const groups = new Map();
 // peers in the `peers-list` snapshot.
 const remoteRoster = new Map();
 
+// M23-mesh (Item D) — pending peer-left debounce timers, keyed by
+// `${token}:${peerId}`. When the peer's WS closes, we enter the
+// peer into this map with the timer handle that will fire the
+// broadcast + roster publish once `PEER_LEFT_DEBOUNCE_MS` elapses.
+// A subsequent JOIN for the same (token, peerId) clears the timer
+// and suppresses the broadcast entirely — the mesh view of that
+// peer is preserved. See PEER_LEFT_DEBOUNCE_MS above.
+const pendingPeerLeft = new Map();
+
+function pendingKey(token, peerId) { return `${token}:${peerId}`; }
+
+// Fire (or schedule) the peer-left announcement for a departing peer.
+// When PEER_LEFT_DEBOUNCE_MS > 0 we run through the pending map so a
+// reconnect can cancel the announcement; when it is 0 we behave like
+// pre-M23 and broadcast immediately.
+function announcePeerLeft(token, peerId) {
+    const doAnnounce = () => {
+        const group = groups.get(token);
+        if (group) {
+            for (const other of group.values()) {
+                try { other.send({ type: 'peer-left', peer: peerId }); }
+                catch (_) {}
+            }
+        }
+        publishRoster(token, 'left', peerId);
+        if (group && group.size === 0) {
+            groups.delete(token);
+            log(`group ${token} garbage-collected (empty)`);
+        }
+    };
+    if (PEER_LEFT_DEBOUNCE_MS <= 0) {
+        doAnnounce();
+        return;
+    }
+    const key = pendingKey(token, peerId);
+    // Cancel any earlier pending timer for the same key — the newer
+    // close should be the authoritative one to debounce.
+    const prev = pendingPeerLeft.get(key);
+    if (prev) clearTimeout(prev.timer);
+    const timer = setTimeout(() => {
+        pendingPeerLeft.delete(key);
+        doAnnounce();
+        vlog(`peer-left debounce fired for ${key}`);
+    }, PEER_LEFT_DEBOUNCE_MS);
+    if (timer && typeof timer.unref === 'function') timer.unref();
+    pendingPeerLeft.set(key, { timer });
+    vlog(`peer-left debounce started for ${key} (${PEER_LEFT_DEBOUNCE_MS}ms)`);
+}
+
+// If the same (token, peerId) reconnects within the debounce window,
+// cancel the pending announce so the peer's view of the mesh survives.
+function cancelPendingPeerLeft(token, peerId) {
+    const key = pendingKey(token, peerId);
+    const pending = pendingPeerLeft.get(key);
+    if (!pending) return false;
+    clearTimeout(pending.timer);
+    pendingPeerLeft.delete(key);
+    vlog(`peer-left debounce cancelled for ${key} (peer reconnected)`);
+    return true;
+}
+
 // ---------------------------------------------------------------------
 // Redis pub/sub client wiring (M20 item 8, part 3).
 // ---------------------------------------------------------------------
@@ -586,6 +664,20 @@ httpServer.on('upgrade', (req, socket, _head) => {
     if (!groups.has(token)) groups.set(token, new Map());
     const group = groups.get(token);
 
+    // M23-mesh (Item D): if this peerId has a pending peer-left in
+    // the debounce window, cancel it so the announcement is
+    // suppressed and existing peers keep their mesh view intact.
+    // Must run BEFORE the duplicate-peerId check below so that the
+    // (rare) case where the group still contains the entry AND we
+    // just cancelled a pending broadcast is handled coherently: if
+    // the group entry is stale (its socket already closed but the
+    // debounce timer had not yet fired to garbage-collect the empty
+    // group), we let the reconnect proceed.
+    const cancelled = cancelPendingPeerLeft(token, peerId);
+    if (cancelled) {
+        vlog(`accept reconnect ${token}:${peerId} within debounce window`);
+    }
+
     // Accept the WS.
     const accept = wsAccept(key);
     socket.write([
@@ -680,14 +772,12 @@ httpServer.on('upgrade', (req, socket, _head) => {
         log(`peer left: ${token}:${peerId}`);
         peer.alive = false;
         group.delete(peerId);
-        for (const other of group.values()) {
-            try { other.send({ type: 'peer-left', peer: peerId }); } catch (_) {}
-        }
-        publishRoster(token, 'left', peerId);
-        if (group.size === 0) {
-            groups.delete(token);
-            log(`group ${token} garbage-collected (empty)`);
-        }
+        // M23-mesh (Item D): route through the debounce path — when
+        // PEER_LEFT_DEBOUNCE_MS > 0 a same-peerId reconnect within
+        // the window suppresses the broadcast entirely. With debounce
+        // disabled (== 0) this call is byte-equivalent to the pre-M23
+        // immediate broadcast + roster publish + empty-group GC.
+        announcePeerLeft(token, peerId);
     });
     socket.on('error', (e) => {
         log(`socket err ${token}:${peerId}: ${e.message}`);
