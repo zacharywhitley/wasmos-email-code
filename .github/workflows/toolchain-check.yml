@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Weekly wasm-toolchain drift check (M26-toolchain-check).
+#
+# M25-regen-canary (see docs/milestone-25-regen-canary.md +
+# scripts/regen-canary.sh) fingerprints only the maintainer-controlled
+# trigger set — patches/*.patch and wit/session.wit — so the fast lane
+# stays toolchain-free (~10 s, no cargo, no submodule). That leaves a
+# real drift class UNGUARDED: a version bump to `cargo-component`, `wac`,
+# `jco`, `wasm-strip` (wabt) or `wasm-opt` (binaryen) can regenerate
+# different bytes from byte-identical patch + WIT input, and neither the
+# fast canary nor any e2e job catches it. The M25 landing doc flagged
+# this as an M26 follow-up.
+#
+# This workflow closes that gap with a low-cadence CI job that installs
+# the full toolchain, re-runs `crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh`
+# from clean, and byte-compares the fresh output against the committed
+# `runtime/wasm/` tree. A non-empty diff means the toolchain has moved
+# even though the trigger set has not — the maintainer must decide
+# whether to bump `runtime/wasm/` to the new bytes or pin an older
+# toolchain version.
+#
+# Cadence: weekly + manual dispatch. Toolchain drift is measured in
+# months, not commits; running per-PR would burn ~15 min of CI for
+# information that changes at most a few times per quarter (see the
+# M25 doc's "false negatives" discussion). Monday 06:00 UTC lands the
+# result in inbox reach for the maintainer's Monday morning triage, so
+# a genuine drift gets attention the same week it's detected.
+#
+# Failure semantics: fail the workflow (red badge on Actions tab).
+# NOT open-issue-on-failure — that would need `issues: write` and a
+# GITHUB_TOKEN grant we're deliberately keeping minimal for now; a
+# weekly red check on the Actions dashboard is enough signal at this
+# cadence. See docs/milestone-26-toolchain-check.md for the trade-off.
+#
+# Runner: `ubuntu-latest` — matches every other workflow in this repo
+# (ci.yml, publish.yml, cross-browser.yml) and is the OS where the
+# ubuntu-package wabt / binaryen builds are validated. Reproducing
+# with macOS runners would introduce a per-OS Homebrew version to pin
+# with no upside — the shipped runtime targets no particular host OS.
+#
+# Timeout: 30 min. Cold-cache cargo install of cargo-component +
+# wac-cli + wasm-tools runs 10-15 min on a GitHub 2-vCPU runner; the
+# regen itself is 60-90 s (see docs/milestone-25-regen-canary.md);
+# apt-get install of wabt + binaryen is <30 s; leaves headroom for
+# submodule checkout + patch apply + a slow week.
+
+name: Toolchain drift check
+
+on:
+    schedule:
+        # Monday 06:00 UTC (weekly). Chosen so a drift lands in front
+        # of the maintainer at the start of the working week rather
+        # than in a Friday-evening pile-up.
+        - cron: "0 6 * * 1"
+    workflow_dispatch:
+
+concurrency:
+    # Only one drift check at a time. Two schedule fires overlapping
+    # would waste a runner; a manual dispatch on top of a scheduled
+    # run should preempt (the manual one is the maintainer's ask).
+    group: toolchain-check-${{ github.workflow }}
+    cancel-in-progress: true
+
+permissions:
+    contents: read
+
+jobs:
+    toolchain-drift:
+        name: Full regen + byte-compare runtime/wasm/
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        env:
+            RUST_LOG: info
+        steps:
+            - name: Checkout (with submodules)
+              uses: actions/checkout@v4
+              with:
+                  submodules: recursive
+
+            - name: Apply zenoh patches 0001..
+              # Same idempotent loop the other workflows use. The regen
+              # script's preflight checks that patch 0019 landed, so a
+              # skipped apply here would surface there as a hard fail
+              # rather than a silent stale regen.
+              run: |
+                  for p in patches/00*.patch; do
+                      if git -C upstream/zenoh apply --check "$p" 2>/dev/null; then
+                          echo "applying $p"
+                          git -C upstream/zenoh apply "$p"
+                      else
+                          echo "skipping $p (already applied or does not apply)"
+                      fi
+                  done
+
+            - name: Setup Node.js 22
+              uses: actions/setup-node@v4
+              with:
+                  node-version: "22"
+                  cache: npm
+                  cache-dependency-path: crates/zenoh-wasm-npm-package/package-lock.json
+
+            - name: Setup Rust (stable) + wasm targets
+              uses: dtolnay/rust-toolchain@stable
+              with:
+                  targets: wasm32-wasip2,wasm32-unknown-unknown
+
+            - name: Rust build cache
+              uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: |
+                      .
+                      crates/zenoh-wasm-link-ws-browser-component
+                      crates/zenoh-wasm-session-component
+                  # Key on the patch chain so a patch bump busts the
+                  # cache and forces a fresh session-component build.
+                  key: toolchain-check-${{ hashFiles('patches/00*.patch') }}
+
+            - name: Install cargo-component + wac + wasm-tools (locked)
+              # `--locked` pins each tool's transitive deps to its
+              # committed Cargo.lock so a same-day rerun without a
+              # crates.io yank produces identical binaries. The tool
+              # versions themselves are floating — that is intentional:
+              # this workflow is designed to detect exactly that class
+              # of drift.
+              run: |
+                  cargo install --locked cargo-component
+                  cargo install --locked wac-cli
+                  cargo install --locked wasm-tools
+
+            - name: Install wabt (wasm-strip) + binaryen (wasm-opt)
+              # apt versions are what ubuntu-latest ships that week and
+              # will drift on their own cadence; combined with the
+              # cargo-installed tools above they are the full surface
+              # this check is designed to catch.
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y wabt binaryen
+
+            - name: Record toolchain versions (for the run log)
+              # Pin the observed versions in the job log so a future
+              # investigation of a drift can point to the specific
+              # cargo-component / wac / jco / wasm-opt / wasm-strip
+              # release that flipped the bytes.
+              run: |
+                  echo "=== toolchain versions ==="
+                  rustc --version
+                  cargo --version
+                  cargo-component --version
+                  wac --version
+                  wasm-tools --version
+                  wasm-strip --version || true
+                  wasm-opt --version
+                  node --version
+                  npx --yes @bytecodealliance/jco --version
+
+            - name: Snapshot committed runtime/wasm/
+              # Copy aside before the regen touches the tree so the
+              # diff step has a clean pre-image even after the regen
+              # overwrites runtime/wasm/.
+              run: |
+                  mkdir -p /tmp/m26-baseline
+                  cp -r crates/zenoh-wasm-npm-package/runtime/wasm /tmp/m26-baseline/wasm
+
+            - name: Run regen-runtime.sh
+              # jco is pulled at runtime via `npx --yes` from inside the
+              # regen script (matching maintainer local workflow); no
+              # separate install step needed.
+              run: bash crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh
+
+            - name: Byte-compare fresh runtime/wasm/ vs committed
+              # `git diff --exit-code` on the tracked tree; the working
+              # tree now contains the freshly regenerated bytes and
+              # HEAD is the committed baseline. Exit 1 on any diff.
+              # The pipeline collapses `.baseline-hash` into the diff
+              # too — if the fingerprint moved, that is a legitimate
+              # drift signal (the trigger set is unchanged so the hash
+              # must not have moved).
+              run: |
+                  echo "=== diff summary ==="
+                  git status --short crates/zenoh-wasm-npm-package/runtime/wasm/ || true
+                  echo "=== byte diff ==="
+                  git diff --stat --exit-code crates/zenoh-wasm-npm-package/runtime/wasm/
+
+            - name: Upload fresh runtime/wasm/ on drift (for maintainer diff)
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  # Both the baseline and the fresh bytes so the
+                  # maintainer can `diff -r` locally without having
+                  # to rerun the toolchain themselves.
+                  name: m26-toolchain-drift-runtime
+                  path: |
+                      crates/zenoh-wasm-npm-package/runtime/wasm/
+                      /tmp/m26-baseline/wasm/
+                  if-no-files-found: error
+                  retention-days: 30
