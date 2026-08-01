@@ -120,7 +120,9 @@ jobs:
                       const browsers = ['chromium', 'firefox', 'webkit'];
                       const historyLimit = 7;
                       const runUrl = process.env.RUN_URL;
-                      const today = new Date().toISOString().slice(0, 10);
+                      const runId = String(context.runId);
+                      const nowIso = new Date().toISOString();
+                      const today = nowIso.slice(0, 10);
 
                       // Ensure the tracking label exists. `issues.create`
                       // with labels does NOT reliably auto-create in a
@@ -230,6 +232,72 @@ jobs:
                           '`skipped` / `cancelled` — cell did not run · ' +
                           '`-` — job absent from run (workflow shape changed?)';
 
+                      // ---- M31-readme-badge / M32-issue-footer ----
+                      //
+                      // Compute a compact "X/N green" summary shared by
+                      // two consumers:
+                      //   (a) `.github/badges/nightly.json` written
+                      //       below for the shields.io endpoint (M31).
+                      //   (b) A hidden HTML-comment JSON footer on the
+                      //       tracking issue body (M32) so a future
+                      //       consumer can grep the issue body for a
+                      //       machine-parseable summary without having
+                      //       to fetch the committed badge JSON. See
+                      //       docs/milestone-32-issue-footer.md.
+                      //
+                      // "Green" here is per-RUN, not per-cell: a run
+                      // counts green only when all three browsers
+                      // succeeded. `success` is the only conclusion
+                      // that reads as "cell green"; `skipped`,
+                      // `cancelled`, `null`, and anything else count
+                      // as not-green — matching the table's `pass`
+                      // symbol.
+                      const totalRuns = rows.length;
+                      let greenRuns = 0;
+                      for (const r of rows) {
+                          if (browsers.every(b => r.perBrowser[b] === 'success')) {
+                              greenRuns++;
+                          }
+                      }
+                      let badgeMessage;
+                      let badgeColor;
+                      if (totalRuns === 0) {
+                          badgeMessage = 'no data';
+                          badgeColor = 'lightgrey';
+                      } else {
+                          badgeMessage = `${greenRuns}/${totalRuns} green`;
+                          if (greenRuns === totalRuns) {
+                              badgeColor = 'brightgreen';
+                          } else if (greenRuns * 2 >= totalRuns) {
+                              // >= 50% green: still mostly-passing.
+                              badgeColor = 'yellow';
+                          } else if (greenRuns > 0) {
+                              badgeColor = 'orange';
+                          } else {
+                              badgeColor = 'red';
+                          }
+                      }
+
+                      // Hidden HTML-comment footer carrying the badge
+                      // summary as JSON. Invisible in GitHub's
+                      // rendered markdown; visible in the raw body.
+                      // Schema mirrors `.github/badges/nightly.json`
+                      // (schemaVersion / color / message) plus
+                      // greens / total / lastRun / workflowRunId for
+                      // consumers that want the underlying counts and
+                      // a cross-reference to this update run without
+                      // re-parsing the markdown table above.
+                      const footerPayload = {
+                          schemaVersion: 1,
+                          greens: greenRuns,
+                          total: totalRuns,
+                          color: badgeColor,
+                          message: badgeMessage,
+                          lastRun: nowIso,
+                          workflowRunId: runId,
+                      };
+                      const footer = `<!-- M32-footer: ${JSON.stringify(footerPayload)} -->`;
+
                       const body =
                           `Nightly \`cross-browser.yml\` matrix status — last ${historyLimit} scheduled runs.\n\n` +
                           `**Auto-updated by \`.github/workflows/nightly-status.yml\`. ` +
@@ -238,7 +306,8 @@ jobs:
                           `${legend}\n\n` +
                           `Rationale, cadence, and Option A/B trade-off: see ` +
                           `\`docs/milestone-30-nightly-badge.md\`.\n\n` +
-                          `Last updated: ${today} — [this update run](${runUrl})`;
+                          `Last updated: ${today} — [this update run](${runUrl})\n\n` +
+                          `${footer}`;
 
                       // Find-or-create the tracking issue. Only one open
                       // issue with the label at a time — if a maintainer
@@ -275,43 +344,12 @@ jobs:
 
                       // ---- M31-readme-badge -----------------------
                       //
-                      // Compute a compact "X/N green" summary and
-                      // emit a shields.io endpoint-schema JSON to
+                      // Emit the shields.io endpoint-schema JSON to
                       // `.github/badges/nightly.json` for the README
                       // badge. See docs/milestone-31-readme-badge.md.
-                      //
-                      // "Green" here is per-RUN, not per-cell: a run
-                      // counts green only when all three browsers
-                      // succeeded. `success` is the only conclusion
-                      // that reads as "cell green"; `skipped`,
-                      // `cancelled`, `null`, and anything else count
-                      // as not-green — matching the table's `pass`
-                      // symbol.
-                      const totalRuns = rows.length;
-                      let greenRuns = 0;
-                      for (const r of rows) {
-                          if (browsers.every(b => r.perBrowser[b] === 'success')) {
-                              greenRuns++;
-                          }
-                      }
-                      let badgeMessage;
-                      let badgeColor;
-                      if (totalRuns === 0) {
-                          badgeMessage = 'no data';
-                          badgeColor = 'lightgrey';
-                      } else {
-                          badgeMessage = `${greenRuns}/${totalRuns} green`;
-                          if (greenRuns === totalRuns) {
-                              badgeColor = 'brightgreen';
-                          } else if (greenRuns * 2 >= totalRuns) {
-                              // >= 50% green: still mostly-passing.
-                              badgeColor = 'yellow';
-                          } else if (greenRuns > 0) {
-                              badgeColor = 'orange';
-                          } else {
-                              badgeColor = 'red';
-                          }
-                      }
+                      // The badgeMessage / badgeColor inputs were
+                      // computed above alongside the M32 footer so a
+                      // single pass over `rows` feeds both consumers.
                       const badge = {
                           schemaVersion: 1,
                           label: 'nightly',
