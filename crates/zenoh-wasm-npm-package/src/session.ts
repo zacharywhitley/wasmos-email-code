@@ -24,7 +24,7 @@
 //   * The `link-network::connect` semantics — the wrapper preconnects
 //     WebSockets and hands them to the guest via registerPreconnected.
 
-import { isRawConfig, serializeConfig, type SessionConfig, type RawConfig, type QueryConsolidation } from './config.js';
+import { isRawConfig, serializeConfig, serializeConfigUpdate, type SessionConfig, type SessionConfigUpdate, type RawConfig, type QueryConsolidation } from './config.js';
 import { loadRaw, type RawSession } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
@@ -832,6 +832,15 @@ export class Session implements SessionGate {
      * degrade separately.
      */
     private warnedNoResetPutStatsAtEpoch = false;
+    /**
+     * @internal — M29 wrapper — one-shot flag so an
+     * `updateConfig()` caller on a pre-M29 raw runtime gets
+     * exactly one warning instead of flooding the console.
+     * Independent of the other reset-stats warn-once flags —
+     * `updateConfig` degrades separately (a pre-M29 raw runtime
+     * may still have every M20-through-M23 method).
+     */
+    private warnedNoUpdateConfig = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -1728,6 +1737,90 @@ export class Session implements SessionGate {
             ? epoch
             : BigInt(Math.trunc(epoch));
         await Promise.resolve(this.raw.resetPutStatsAtEpoch(epochBig));
+    }
+
+    /**
+     * Milestone 29-wrapper-update-config — apply a runtime config
+     * update to this session. The wasm/browser-mode analogue of an
+     * admin-space PUT on `@/{zid}/router/config/<path>`; the
+     * router-side plumbing (M28-live-config-hook, patch 0043) is
+     * what turns the notification into a live cap resize on every
+     * face's per-subscriber drop LRU.
+     *
+     * ## Supported prefixes
+     *
+     * Currently only `observability/**` — upstream's
+     * `Notifier::insert_json5` allow-list (widened by patch 0043)
+     * still rejects every other top-level prefix. Attempting to
+     * update, say, `connect.endpoints` (a load-once field) throws
+     * `ZenohSessionError('other', ...)` with the upstream error
+     * message — same shape a direct admin-space PUT would see.
+     *
+     * ## Payload shape
+     *
+     * The argument is a strongly-typed subset of `SessionConfig`;
+     * every field maps 1:1 to the wire-format key the M28 hook
+     * expects, so the wrapper does the camelCase → snake_case
+     * re-key that `serializeConfig` does for `Session.open` (see
+     * `config.ts` `serializeConfig` for the mirror). Passing an
+     * empty object is a no-op that returns without touching the
+     * raw layer.
+     *
+     * ## Runtime routing + fallback
+     *
+     * Routed through the per-Session mutex (`runGuarded`) so the
+     * flatten-and-insert loop cannot interleave with a concurrent
+     * consumer call on the same session. Falls back to a warn-once
+     * no-op when the raw runtime doesn't expose `updateConfig`
+     * (pre-M29 transpiled artifact) — forward-compatible consumers
+     * can call this in a loop without a runtime exception on
+     * older artifacts.
+     *
+     * ## Propagation timing
+     *
+     * The observability subscriber task installed by patch 0043
+     * runs on `ZRuntime::Net` — the WIT call returns as soon as
+     * the notification is queued, NOT after the router-side
+     * `TablesLock::update_config` walk completes. Consumers who
+     * need to observe the effect (e.g. via `putStats()`) should
+     * poll after this returns; the M28 integration test uses a
+     * 5-second bounded wait with a 25 ms poll interval as the
+     * canonical shape.
+     *
+     * @example
+     * ```ts
+     * // Widen the per-subscriber drop LRU cap from the default
+     * // 256 to 512 without tearing down the session.
+     * await sess.updateConfig({
+     *     observability: { dropsBySubscriberCap: 512 },
+     * });
+     * ```
+     */
+    async updateConfig(update: SessionConfigUpdate): Promise<void> {
+        if (typeof this.raw.updateConfig !== 'function') {
+            if (!this.warnedNoUpdateConfig) {
+                this.warnedNoUpdateConfig = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.updateConfig: raw runtime is pre-M29; ' +
+                    'no-op. Re-run regen-runtime.sh to enable.',
+                );
+            }
+            return;
+        }
+        this.guardOpen();
+        const wire = serializeConfigUpdate(update);
+        // Empty payload → skip the WIT crossing entirely. `{}` on the
+        // guest side is a no-op that returns Ok(()) already; the
+        // short-circuit here saves the mutex acquire + the wasm hop.
+        if (wire === '{}') {
+            return;
+        }
+        const rawFn = this.raw.updateConfig.bind(this.raw);
+        await this.runGuarded(
+            `session.updateConfig`,
+            async () => wrapAsync(async () => await Promise.resolve(rawFn(wire))),
+        );
     }
 
     /**

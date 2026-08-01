@@ -139,6 +139,7 @@ export class Session {
   close(): void;
   closeAsync(timeoutMs: number): void;
   pump(parkMs: number): void;
+  updateConfig(configJson5: string): void;
 }
 
 export class Subscription {

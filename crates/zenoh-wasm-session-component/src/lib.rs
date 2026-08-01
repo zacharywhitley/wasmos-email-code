@@ -163,6 +163,41 @@ where
 // from inside `sample_convert::sample_to_wit`.
 use crate::sample_convert::{reply_to_wit, sample_to_wit};
 
+/// Milestone 29-wrapper-update-config — recursively descend `value`
+/// and emit `(path, leaf-json)` pairs. `path` is the slash-joined key
+/// stack from the root; `leaf-json` is `serde_json::to_string(leaf)`
+/// so upstream's `insert_json5` accepts it verbatim (JSON is a strict
+/// subset of JSON5).
+///
+/// Objects walk recursively; arrays, strings, numbers, booleans, and
+/// `null` are treated as leaves. This matches the shape upstream's
+/// admin-space PUT path uses — every notification key is a slash-
+/// joined path to a leaf value (see the M28 integration test in
+/// `upstream/zenoh/zenoh/src/tests/live_config.rs` for the exact
+/// example: `insert_json5("observability/drops_by_subscriber_cap",
+/// "512")`).
+fn flatten_leaves(prefix: &str, value: &serde_json::Value, out: &mut Vec<(String, String)>) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let key = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}/{k}")
+                };
+                flatten_leaves(&key, v, out);
+            }
+        }
+        // Arrays are opaque leaves — the M28 hook only cares about
+        // scalar knobs today, but a future observability knob whose
+        // value is an array will just be inserted as-is at that path.
+        _ => {
+            let v_json = serde_json::to_string(value).unwrap_or_else(|_| "null".into());
+            out.push((prefix.to_string(), v_json));
+        }
+    }
+}
+
 /// Zero-sized marker; wit-bindgen's `export!` needs a single type name
 /// implementing every `Guest` trait for the world. Session state lives
 /// on the resource types below.
@@ -546,6 +581,57 @@ impl GuestSession for SessionResource {
     /// poll slots. CPU cost is ~1 poll per ms of `park_ms`
     /// (400 ns per poll on wasip2 measured); ~0.04% CPU at rest
     /// for 200 ms/500 ms pumping.
+    /// Milestone 29-wrapper-update-config — flatten a JSON5 payload
+    /// into `<path>/<leaf>` pairs and feed each to
+    /// `Session::config().insert_json5(...)`. See the WIT method's
+    /// doc-comment (wit/session.wit `session::update-config`) for the
+    /// payload shape, the accepted prefixes, and the error contract.
+    ///
+    /// Design notes:
+    ///
+    /// * We hold the `inner` mutex only long enough to obtain the
+    ///   `GenericConfig` handle (a cheap `Arc` clone under the hood).
+    ///   Every `insert_json5` runs OUTSIDE the mutex so concurrent
+    ///   `put_stats` / `put` calls on the same session are not blocked
+    ///   by a config-update walk.
+    /// * `insert_json5` is a lock-guarded write on the notifier's
+    ///   `ExpandedConfig` — synchronous, no async work, no
+    ///   `drive(...)` wrapper needed. The observability subscriber task
+    ///   installed by patch 0043 receives the notification on
+    ///   `ZRuntime::Net` and applies the change asynchronously; that
+    ///   task's completion is out of scope for this WIT call.
+    /// * Empty payload (`{}`) is a no-op that returns `Ok(())`, matching
+    ///   what upstream would do — no leaves means no `insert_json5`
+    ///   calls, no errors.
+    fn update_config(&self, config_json5: String) -> Result<(), SessionError> {
+        // Parse JSON5 payload up-front so a bad document errors out
+        // before we touch the session state.
+        let value: serde_json::Value = json5::from_str(&config_json5)
+            .map_err(|e| SessionError::ConfigParse(format!("update-config json5 parse: {e}")))?;
+        // Grab the GenericConfig handle under the mutex, then release
+        // the mutex before iterating leaves. `Session::config()` returns
+        // a new `GenericConfig` wrapping the same inner `Arc<dyn IConfig>`;
+        // cheap and doesn't need the mutex held across the walk.
+        let cfg = {
+            let inner = self.inner.lock().unwrap();
+            match inner.as_ref() {
+                Some(s) => s.config(),
+                None => return Err(SessionError::AlreadyClosed),
+            }
+        };
+        // Walk to leaves. Non-object values at the root are treated as
+        // a single leaf under the empty path — upstream's `insert_json5`
+        // will reject "" as a key, so that path surfaces the same error
+        // it would if the caller had reached upstream directly.
+        let mut leaves: Vec<(String, String)> = Vec::new();
+        flatten_leaves("", &value, &mut leaves);
+        for (path, value_json) in leaves {
+            cfg.insert_json5(&path, &value_json)
+                .map_err(|e| SessionError::Other(format!("update-config {path}: {e}")))?;
+        }
+        Ok(())
+    }
+
     fn pump(&self, park_ms: u32) -> Result<(), SessionError> {
         // Session may have been closed between the JS pump's setInterval
         // callback and the WIT crossing — silently no-op in that case.

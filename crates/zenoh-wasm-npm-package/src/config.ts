@@ -150,6 +150,75 @@ export function serializeConfig(config: SessionConfig): string {
 }
 
 /**
+ * Milestone 29-wrapper-update-config — typed payload for
+ * `Session.updateConfig`. A strict subset of `SessionConfig`
+ * covering only the top-level prefixes upstream currently
+ * live-mutates (`observability/**` via patch 0043); other
+ * prefixes are load-once and would be rejected by
+ * `Notifier::insert_json5` anyway, so we don't accept them at the
+ * TS type level. The `[key: string]: unknown` index signature is a
+ * forward-compat escape hatch — a future upstream patch that
+ * widens the allow-list can be exercised without a wrapper
+ * bump (subject to the caller spelling the wire-format key
+ * themselves; the wrapper only re-keys `observability.*`).
+ *
+ * Passing `{}` is a legal no-op — `Session.updateConfig`
+ * short-circuits before the wasm hop in that case.
+ */
+export interface SessionConfigUpdate {
+    /**
+     * Observability knobs — currently only
+     * `dropsBySubscriberCap` is live-mutable. The wrapper re-keys
+     * to `observability.drops_by_subscriber_cap` in the wire
+     * payload, matching upstream's snake_case convention (see
+     * `serializeConfig` for the mirror at `Session.open`).
+     */
+    observability?: ObservabilityConfig;
+    /** Escape hatch — additional keys pass through verbatim. */
+    [key: string]: unknown;
+}
+
+/**
+ * Milestone 29-wrapper-update-config — serialize a
+ * `SessionConfigUpdate` to the JSON5 string the guest expects.
+ * Applies the same camelCase → snake_case re-key
+ * `serializeConfig` uses for `Session.open`, but only for the
+ * fields `Session.updateConfig` accepts. Every unknown top-level
+ * key is emitted verbatim so a forward-compat caller who spelled
+ * a `plugins/*` path themselves gets it delivered to the guest
+ * unchanged.
+ *
+ * Returns `'{}'` for an empty / all-undefined update — the
+ * wrapper uses that sentinel to short-circuit the WIT crossing.
+ */
+export function serializeConfigUpdate(update: SessionConfigUpdate): string {
+    const out: Record<string, unknown> = {};
+    // Observability block: re-key each defined leaf, drop the
+    // block entirely if every leaf is undefined so the guest
+    // sees a genuinely empty payload rather than a spurious
+    // `observability: {}` (upstream's `insert_json5` on an empty
+    // object is a no-op, but skipping keeps the wire tighter).
+    if (update.observability) {
+        const wire: Record<string, unknown> = {};
+        if (typeof update.observability.dropsBySubscriberCap === 'number') {
+            wire.drops_by_subscriber_cap = update.observability.dropsBySubscriberCap;
+        }
+        if (Object.keys(wire).length > 0) {
+            out.observability = wire;
+        }
+    }
+    // Pass-through for any other top-level key (`plugins/...`,
+    // future observability additions the wrapper's TS surface
+    // hasn't caught up with, etc.).
+    for (const [k, v] of Object.entries(update)) {
+        if (k === 'observability') continue;
+        if (v === undefined) continue;
+        out[k] = v;
+    }
+    return JSON.stringify(out);
+}
+
+/**
  * Escape hatch: if a caller has a hand-crafted JSON5 string (comments,
  * trailing commas, etc.), they can pass it directly through
  * `Session.open` with `{ configJson5: '...' }` — see session.ts.

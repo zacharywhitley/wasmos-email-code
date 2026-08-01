@@ -781,6 +781,48 @@ interface session {
         /// per 2500ms KeepAlive window). The JS wrapper wires this up
         /// automatically via `setInterval` on session open (M14).
         pump: func(park-ms: u32) -> result<_, session-error>;
+
+        /// Milestone 29-wrapper-update-config — apply a runtime config
+        /// update to this session. The upstream Zenoh 1.9.0 admin-space
+        /// exposes `insert_json5` as the operator-facing entry point;
+        /// this WIT method is the wasm/browser-mode equivalent for
+        /// deployments where there is no live adminspace socket.
+        ///
+        /// Currently the only live-mutable prefix upstream honours is
+        /// `observability/**` (patch 0043 / M28-live-config-hook):
+        /// notifications for any leaf under that prefix funnel into
+        /// `TablesLock::update_config`, which resizes the per-face
+        /// `drops_by_subscriber` LRU cap without tearing down the
+        /// session. Any other prefix is rejected upstream with the
+        /// same error shape the notifier itself uses (see
+        /// `Notifier::insert_json5` in `upstream/zenoh/zenoh/src/api/
+        /// config.rs`), surfaced back through `session-error::other`.
+        ///
+        /// # Payload shape
+        ///
+        /// A JSON5 document mirroring the top-level config tree, e.g.:
+        ///
+        /// ```json5
+        /// { observability: { drops_by_subscriber_cap: 512 } }
+        /// ```
+        ///
+        /// The guest walks the object to its leaves and feeds each
+        /// `<path/from/root>` + leaf JSON pair to
+        /// `session.config().insert_json5(path, value)` in document
+        /// order. A single failed leaf aborts the walk and returns the
+        /// upstream error; leaves inserted before the failure are NOT
+        /// rolled back (upstream `insert_json5` has no transactional
+        /// wrapper). Callers who need atomicity should stage one leaf
+        /// per `update-config` call.
+        ///
+        /// # Errors
+        ///
+        /// * `config-parse(...)` — malformed JSON5 payload.
+        /// * `already-closed` — the session was closed before or
+        ///   during the call.
+        /// * `other(...)` — upstream `Notifier::insert_json5` rejected
+        ///   a leaf (non-allow-listed prefix, malformed value shape).
+        update-config: func(config-json5: string) -> result<_, session-error>;
     }
 
     /// Open a Zenoh session against the supplied JSON5 config string.

@@ -40,12 +40,14 @@ export {
 } from './sample.js';
 export {
     type SessionConfig,
+    type SessionConfigUpdate,
     type SessionMode,
     type EndpointSet,
     type ObservabilityConfig,
     type QueryConsolidation,
     type RawConfig,
     serializeConfig,
+    serializeConfigUpdate,
     isRawConfig,
 } from './config.js';
 export {

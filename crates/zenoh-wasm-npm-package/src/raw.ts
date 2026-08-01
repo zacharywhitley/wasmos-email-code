@@ -211,6 +211,33 @@ export interface RawSession {
      * start the pump loop if `raw.pump` is undefined.
      */
     pump?(parkMs: number): Promise<void>;
+    /**
+     * Milestone 29-wrapper-update-config — apply a runtime config
+     * update to this session. The wasm/browser-mode analogue of
+     * an admin-space PUT on `@/{zid}/router/config/<path>`.
+     * Currently the only live-mutable prefix upstream honours is
+     * `observability/**` (patch 0043 / M28-live-config-hook); other
+     * prefixes surface an `other(...)` error from
+     * `Notifier::insert_json5`.
+     *
+     * Payload shape mirrors the top-level config tree, e.g.
+     * `{ observability: { drops_by_subscriber_cap: 512 } }`. The
+     * guest walks to leaves and feeds each `<path/from/root>` +
+     * leaf JSON pair to `session.config().insert_json5(...)`.
+     *
+     * Sync at the raw layer — every underlying `insert_json5` is
+     * a lock-guarded write plus a `notify()` flume send; no
+     * `.await`, no JSPI-suspend, no `drive(...)` wrapper. Kept as
+     * `Promise<void>` at the wrapper boundary so a future WIT
+     * extension that promotes it to async (e.g. awaiting the
+     * observability-hook subscriber task's completion) can land
+     * without a breaking-change to callers.
+     *
+     * Optional at runtime: pre-M29 transpiled artifacts don't
+     * expose it. The wrapper feature-detects and reports a
+     * warn-once no-op in `Session.updateConfig`.
+     */
+    updateConfig?(configJson5: string): void;
 }
 
 /** Raw jco-side subscription. */
