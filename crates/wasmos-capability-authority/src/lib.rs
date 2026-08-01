@@ -10,23 +10,22 @@
 //! | `wasmos.capabilities.list(principal?, capability?)` | `idempotent` | `wasmos:capability-authority/admin` |
 //! | `wasmos.capabilities.check(principal, capability, constraints)` | `idempotent` | `wasmos:capability-authority/read` |
 //!
-//! # Slice S1 boundary
+//! # Slice S3 boundary
 //!
 //! - `grant` / `revoke` / `list` mutate the store + in-memory index
 //!   and observe them on read. Grants persist through a dedicated
 //!   [`store::SqliteGrantStore`] — **not** the SqlService's
 //!   `:memory:`, per ADR-0011 §Persistence.
-//! - `check` returns `Bool(true)` unconditionally. Real matching
-//!   (constraints, revocation, expiry, principal delegation) lands
-//!   with S3 by growing [`authority::CapabilityAuthority::check`]
-//!   past the S1 permissive stub. The four `Decision` variants
-//!   already exist so the S7 SqlService central-check callsite can
-//!   pattern-match against the final shape today.
-//! - No bootstrap wiring — this crate does not touch
-//!   `bootstrap.rs`. S5 wires `Bootstrap::authority()` +
-//!   `GenesisPolicy::Recovery`; opting the authority in by default
-//!   is a follow-on decision, same shape as the CM Slice-A stopping
-//!   point.
+//! - `check` performs **real matching** as of Slice-S3: the
+//!   secondary `(principal, capability)` index picks candidates,
+//!   revocation + expiry (via an injectable [`authority::Clock`]) +
+//!   exact-JSON constraint equality filter the survivors, and
+//!   `Decision::Deny(reason)` carries an operator-facing explanation
+//!   that the CALL surface INFO-logs. The contract to callers stays
+//!   bool-only (S7 central-check reads either `Permit` or `Deny(_)`).
+//! - `ProjectionProvider` remains deferred to Slice-S4; bootstrap
+//!   wiring (`Bootstrap::authority()`, `GenesisPolicy::Recovery`)
+//!   remains deferred to Slice-S5.
 //!
 //! # Capability grammar
 //!
@@ -84,8 +83,8 @@ use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
 
 pub use authority::{
-    AuthorityError, CapabilityAuthority, Decision, GenesisPolicy, CAP_ADMIN, CAP_READ,
-    SCHEMA,
+    constraints_satisfy, AuthorityError, CapabilityAuthority, Clock, Decision,
+    GenesisPolicy, SystemClock, CAP_ADMIN, CAP_READ, SCHEMA,
 };
 pub use grant::{Constraint, Grant};
 pub use principal::{Principal, PrincipalKind};

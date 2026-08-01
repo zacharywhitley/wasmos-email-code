@@ -4844,6 +4844,7 @@ version = "0.1.0"
 name = "wasmos-capability-authority"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rusqlite",
  "serde",
  "serde_json",

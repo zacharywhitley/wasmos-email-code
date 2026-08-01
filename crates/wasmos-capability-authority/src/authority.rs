@@ -3,21 +3,47 @@
 //! Owns:
 //!
 //! - An `Arc<dyn GrantStore>` for durable grant persistence.
+//! - An `Arc<dyn Clock>` — the reference clock `check(...)` uses for
+//!   expiry filtering. Defaults to [`SystemClock`] via
+//!   [`CapabilityAuthority::open`]; tests inject a controllable clock
+//!   via [`CapabilityAuthority::open_with_clock`].
 //! - A `Mutex<GrantIndex>` — an in-memory mirror of live grants
 //!   populated on `open()` (via genesis replay + a `list()` sweep of
 //!   any pre-existing store rows) and kept in step by `grant` /
-//!   `revoke` calls.
+//!   `revoke` calls. The index carries a primary `by_id` map plus a
+//!   secondary `by_pk` map keyed by `(principal, capability)` so
+//!   `check(...)` is O(1) in the principal+capability lookup and
+//!   O(matches) in constraint / expiry / revocation filtering.
 //! - A precomputed `Vec<ProcedureDefinition>` — the four §17 CALLs
 //!   under the `wasmos.capabilities` schema.
 //!
-//! `check(...)` is intentionally **permissive in S1** — always
-//! returns `Decision::Permit`. ADR-0011 §Consequences documents this
-//! as the shipping order: S1 lands the surface, S3 wires real
-//! matching, S7 flips the SqlService central check from
-//! present-but-permissive to `authority.check(...)`.
+//! # `check(...)` semantics — Slice S3
+//!
+//! Slice S3 promotes `check(...)` from the S1 always-`Permit` stub to
+//! real grant matching. For a request `(principal, capability,
+//! constraints)`:
+//!
+//! 1. The secondary index `by_pk[(principal, capability)]` supplies
+//!    every grant id that could satisfy the request.
+//! 2. Grants whose `revoked_at` is set are skipped.
+//! 3. Grants whose `expires_at` is `<= clock.now_unix()` are skipped.
+//! 4. Grants whose stored `constraints` do NOT satisfy every request
+//!    constraint (exact `key + value` equality — see
+//!    [`constraints_satisfy`]) are skipped.
+//!
+//! First surviving grant returns [`Decision::Permit`]; an empty
+//! survivor set returns [`Decision::Deny`] with a reason string. Reason
+//! strings are for operator debugging (INFO-logged at the CALL
+//! surface), not for grammar parsing — the S7 central check is
+//! contractually bool-only.
+//!
+//! Typed constraint matching + partial matching (subset / wildcard /
+//! typed comparators) are Slice-12+ per ADR-0011 §Non-goals; S3 ships
+//! exact `serde_json::Value` equality as the v1 shape.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 use wasmos_capability::CapabilityId;
@@ -50,21 +76,53 @@ pub const CAP_READ: &str = "wasmos:capability-authority/read";
 
 /// Answer returned by [`CapabilityAuthority::check`].
 ///
-/// Slice S1 always returns [`Decision::Permit`] (matches the
-/// present-but-permissive central check the SqlService still runs).
-/// Slice S3 grows [`Decision::Deny`] with a reason attached and
-/// switches [`CapabilityAuthority::check`] to real constraint
-/// matching; the variants shipped here are the shape S7's central
-/// check will pattern-match against.
+/// Slice S3 grew this from the S1 always-`Permit` stub into real
+/// grant matching (see the module doc). The variants are the shape
+/// S7's central check will pattern-match against.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     /// The principal is permitted to invoke a procedure that
     /// requires the requested capability under the given
     /// constraints.
     Permit,
-    /// The principal is not permitted. Reason surfaces in the
-    /// SqlService's central-check error message once S7 flips.
+    /// The principal is not permitted. The reason string is for
+    /// operator debugging (INFO-logged at the CALL surface); it is
+    /// deliberately not a machine-parseable enum because the S7
+    /// central check contract stays bool-only.
     Deny(String),
+}
+
+/// Reference clock the authority uses for expiry filtering.
+///
+/// The whole reason S3 introduces a `Clock` trait is so tests can
+/// inject a controllable time source when exercising expiry — see
+/// [`CapabilityAuthority::open_with_clock`]. `now_unix` returns
+/// wall-clock time in the same unit [`Grant::expires_at`] carries:
+/// nanoseconds since the Unix epoch. Production callers use the
+/// default [`SystemClock`] via [`CapabilityAuthority::open`].
+pub trait Clock: Send + Sync {
+    /// Current wall-clock time as nanoseconds since the Unix epoch.
+    /// Same unit [`Grant::expires_at`] is stored in, so the check
+    /// path can compare directly.
+    fn now_unix(&self) -> u64;
+}
+
+/// Production [`Clock`] — reads `SystemTime::now()`.
+///
+/// Nanoseconds since the Unix epoch fit in a `u64` until ~year 2554;
+/// the pathological arms (clock before epoch, overflow past 2554)
+/// saturate at `0` and `u64::MAX` respectively so `check(...)` never
+/// panics on a broken clock.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_unix(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+            .unwrap_or(0)
+    }
 }
 
 /// How the authority acquires its very first grants.
@@ -93,27 +151,77 @@ pub enum GenesisPolicy {
 // Index + errors
 // ---------------------------------------------------------------------
 
-/// In-memory mirror of the live grant set. Keyed by `grant_id` so
-/// `revoke` is O(1); a secondary map keyed by `(principal,
-/// capability)` is left for S3 when real `check(...)` matching
-/// arrives.
+/// In-memory mirror of the live grant set. Keyed by `grant_id` for
+/// O(1) `revoke` + `by_pk` for `check(...)`.
+///
+/// # `by_pk` shape
+///
+/// `HashMap<(Principal, CapabilityId), Vec<Uuid>>` — Slice-S3 fills
+/// the "room for a secondary map" the S1 report flagged. The value
+/// is a `Vec<Uuid>` (not a `HashSet`) because the grant-id list per
+/// pair is small by construction (grants are administrative) and
+/// insertion order is stable; `check(...)` iterates over the list and
+/// dereferences each id through `by_id` to observe the *current*
+/// `revoked_at` / `expires_at` / `constraints`.
+///
+/// Soft-revoked grants stay in `by_pk` on purpose — the primary
+/// `by_id` mirror keeps them too (with `revoked_at` stamped), and the
+/// `check(...)` filter drops them at read time. Removing them here
+/// would require walking `by_pk` on every revoke to find the entry;
+/// leaving them is O(1) at revoke time and cheap enough at check
+/// time (grant sets per pair are administrative, not per-request).
 #[derive(Debug, Default)]
 pub(crate) struct GrantIndex {
-    /// Every live (non-revoked) grant.
+    /// Every grant the store carries — live or soft-revoked. The
+    /// `revoked_at` field on each `Grant` is the source of truth for
+    /// liveness; `check(...)` filters on it.
     pub(crate) by_id: HashMap<Uuid, Grant>,
+    /// Secondary map keyed by `(principal, capability)`. See the
+    /// struct doc for why the value is `Vec<Uuid>` and why revoked
+    /// ids stay in the list.
+    pub(crate) by_pk: HashMap<(Principal, CapabilityId), Vec<Uuid>>,
 }
 
 impl GrantIndex {
     pub(crate) fn insert(&mut self, g: Grant) {
-        self.by_id.insert(g.grant_id, g);
+        let key = (g.principal.clone(), g.capability.clone());
+        let id = g.grant_id;
+        self.by_id.insert(id, g);
+        let ids = self.by_pk.entry(key).or_default();
+        // Guard against double-inserts on genesis / index-bootstrap
+        // paths so `check(...)` never sees the same grant id twice.
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
     }
 
     /// Stamp `revoked_at` on the in-memory copy. If the grant is
-    /// absent, no-ops (the store will error separately).
+    /// absent, no-ops (the store will error separately). The `by_pk`
+    /// entry is left in place — see the struct doc.
     pub(crate) fn revoke(&mut self, id: Uuid, when: u64) {
         if let Some(g) = self.by_id.get_mut(&id) {
             g.revoked_at = Some(when);
         }
+    }
+
+    /// Every grant id currently associated with `(principal,
+    /// capability)`, in insertion order. Returns an empty slice if
+    /// the pair has never been granted. `check(...)` reads through
+    /// this to enumerate candidates.
+    pub(crate) fn ids_for(
+        &self,
+        principal: &Principal,
+        capability: &CapabilityId,
+    ) -> &[Uuid] {
+        // HashMap::get keyed on a tuple requires an owned tuple —
+        // clones here are cheap (Principal + CapabilityId are both
+        // shallow structs over `String`) and confined to the S3
+        // check path.
+        let key = (principal.clone(), capability.clone());
+        self.by_pk
+            .get(&key)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 }
 
@@ -137,6 +245,7 @@ pub enum AuthorityError {
 /// [`crate::install`] / `SqlService::register_procedure_provider`.
 pub struct CapabilityAuthority {
     store: Arc<dyn GrantStore>,
+    clock: Arc<dyn Clock>,
     pub(crate) index: Mutex<GrantIndex>,
     pub(crate) definitions: Vec<ProcedureDefinition>,
 }
@@ -145,13 +254,15 @@ impl std::fmt::Debug for CapabilityAuthority {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CapabilityAuthority")
             .field("store", &"<dyn GrantStore>")
+            .field("clock", &"<dyn Clock>")
             .field("definitions_len", &self.definitions.len())
             .finish()
     }
 }
 
 impl CapabilityAuthority {
-    /// Open the authority against `store`, applying `genesis`.
+    /// Open the authority against `store`, applying `genesis`, using
+    /// [`SystemClock`] as the reference clock.
     ///
     /// Genesis grants are inserted with a soft-conflict rule: if
     /// the store already carries a row with the same `grant_id`
@@ -166,6 +277,24 @@ impl CapabilityAuthority {
     pub fn open(
         store: Arc<dyn GrantStore>,
         genesis: GenesisPolicy,
+    ) -> Result<Self, AuthorityError> {
+        Self::open_with_clock(store, genesis, Arc::new(SystemClock))
+    }
+
+    /// Same as [`Self::open`] but takes an explicit [`Clock`]. Tests
+    /// inject a controllable clock through this constructor to
+    /// exercise the expiry-filter branch of [`Self::check`] without
+    /// depending on wall-clock time. Production callers should stick
+    /// with [`Self::open`] + [`SystemClock`].
+    ///
+    /// # Errors
+    ///
+    /// Wraps [`StoreError`]s from genesis replay / initial index
+    /// sweep.
+    pub fn open_with_clock(
+        store: Arc<dyn GrantStore>,
+        genesis: GenesisPolicy,
+        clock: Arc<dyn Clock>,
     ) -> Result<Self, AuthorityError> {
         // Apply genesis first so the seeded rows land in the store
         // before the index sweep picks them up.
@@ -182,7 +311,9 @@ impl CapabilityAuthority {
             }
         }
         // Hydrate the in-memory index from whatever the store now
-        // holds (genesis rows + any pre-existing rows).
+        // holds (genesis rows + any pre-existing rows). The `insert`
+        // helper populates both `by_id` and the S3 `by_pk` secondary
+        // map in one pass.
         let mut index = GrantIndex::default();
         let rows = store
             .list(crate::store::GrantFilter::any())
@@ -193,6 +324,7 @@ impl CapabilityAuthority {
         let definitions = build_definitions();
         Ok(Self {
             store,
+            clock,
             index: Mutex::new(index),
             definitions,
         })
@@ -204,25 +336,108 @@ impl CapabilityAuthority {
         &self.store
     }
 
-    /// Permissive decision — ADR-0011 §Consequences documents this
-    /// as the S1 contract. Constraint / expiry matching lands with
-    /// S3.
-    ///
-    /// The signature is the shape S7's central check will call
-    /// against: `(principal, capability, constraints)`.
-    #[must_use]
-    pub fn check(
-        &self,
-        _principal: &Principal,
-        _capability: &CapabilityId,
-        _constraints: &[Constraint],
-    ) -> Decision {
-        Decision::Permit
+    /// Handle to the reference clock — exposed so the
+    /// [`crate::procedures`] module can time-stamp grants /
+    /// revocations against the same time source [`Self::check`]
+    /// filters expiries against. Keeps a test clock consistent end
+    /// to end: the `grant` CALL's `granted_at` / `expires_at` and
+    /// the `check` CALL's expiry filter both read the same clock.
+    pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
-    /// Snapshot of the live grant count. Test-facing accessor;
-    /// production consumers read the projection instead (Slice
-    /// S4).
+    /// Real capability check — Slice S3.
+    ///
+    /// Walks the secondary index (`by_pk[(principal, capability)]`)
+    /// and returns [`Decision::Permit`] on the first grant that
+    /// survives all three filters (revocation, expiry, constraint
+    /// satisfaction), otherwise [`Decision::Deny`] with a
+    /// operator-facing reason string.
+    ///
+    /// The signature is the shape S7's central check will call
+    /// against: `(principal, capability, constraints)`. The `Deny`
+    /// reason is deliberately not part of the S7 contract (that call
+    /// coerces to bool) — it exists so the CALL surface can INFO-log
+    /// *why* a check came back false.
+    pub fn check(
+        &self,
+        principal: &Principal,
+        capability: &CapabilityId,
+        constraints: &[Constraint],
+    ) -> Decision {
+        let index = match self.index.lock() {
+            Ok(g) => g,
+            // Mirror the `procedures::poisoned` posture: a poisoned
+            // index means a prior mutator panicked, so we refuse to
+            // vend a decision from possibly-partial state.
+            Err(_) => {
+                return Decision::Deny(
+                    "capability-authority: index mutex poisoned".into(),
+                );
+            }
+        };
+
+        let ids = index.ids_for(principal, capability);
+        if ids.is_empty() {
+            return Decision::Deny(format!(
+                "no grants for principal {} on capability {}",
+                display_principal(principal),
+                capability
+            ));
+        }
+
+        let now = self.clock.now_unix();
+        // Track why each candidate lost so a fully-filtered-out set
+        // can report the dominant reason. Cheap counters keep the
+        // hot path allocation-free.
+        let mut total = 0usize;
+        let mut revoked = 0usize;
+        let mut expired = 0usize;
+        let mut constraint_miss = 0usize;
+        for id in ids {
+            let Some(grant) = index.by_id.get(id) else {
+                // `by_pk` referenced an id `by_id` doesn't carry —
+                // should be impossible; treat as "no candidate".
+                continue;
+            };
+            total += 1;
+            if grant.revoked_at.is_some() {
+                revoked += 1;
+                continue;
+            }
+            if let Some(exp) = grant.expires_at {
+                if exp <= now {
+                    expired += 1;
+                    continue;
+                }
+            }
+            if !constraints_satisfy(constraints, &grant.constraints) {
+                constraint_miss += 1;
+                continue;
+            }
+            return Decision::Permit;
+        }
+
+        // Pick the dominant reason so the operator sees the *most
+        // informative* explanation rather than a generic "no match".
+        // Order: all revoked > all expired > constraint miss > mixed.
+        let reason = if total > 0 && revoked == total {
+            "all grants revoked".to_string()
+        } else if total > 0 && expired == total {
+            "all grants expired".to_string()
+        } else if constraint_miss > 0 && expired == 0 && revoked == 0 {
+            "no grants satisfy constraints".to_string()
+        } else {
+            format!(
+                "no grants satisfy request (candidates={total}, revoked={revoked}, expired={expired}, constraint-miss={constraint_miss})"
+            )
+        };
+        Decision::Deny(reason)
+    }
+
+    /// Snapshot of the total grant count (live + soft-revoked).
+    /// Test-facing accessor; production consumers read the
+    /// projection instead (Slice S4).
     #[must_use]
     pub fn grant_count(&self) -> usize {
         self.index
@@ -230,6 +445,43 @@ impl CapabilityAuthority {
             .map(|i| i.by_id.len())
             .unwrap_or_default()
     }
+}
+
+/// Compact `kind:id` renderer for [`Decision::Deny`] messages.
+///
+/// The wire form matches the [`crate::procedures::decode_principal`]
+/// parse shape, so an operator can copy-paste a denial reason
+/// directly into a follow-up `CALL wasmos.capabilities.list(...)`.
+fn display_principal(p: &Principal) -> String {
+    let kind = match p.kind {
+        crate::principal::PrincipalKind::Boot => "boot",
+        crate::principal::PrincipalKind::Component => "component",
+        crate::principal::PrincipalKind::Session => "session",
+        crate::principal::PrincipalKind::Service => "service",
+        crate::principal::PrincipalKind::User => "user",
+    };
+    format!("{kind}:{}", p.id)
+}
+
+/// Exact constraint match — v1 semantics per S3.
+///
+/// For every constraint the request cites, at least one grant
+/// constraint must match on both `key` and `value` (byte-exact JSON
+/// equality). A request with no constraints imposes no filter — the
+/// grant matches on principal + capability alone.
+///
+/// Typed comparators, subset semantics, wildcard values, and other
+/// richer matchers are Slice-12+ per ADR-0011 §Non-goals.
+#[must_use]
+pub fn constraints_satisfy(
+    request: &[Constraint],
+    grant: &[Constraint],
+) -> bool {
+    request.iter().all(|req_c| {
+        grant
+            .iter()
+            .any(|g_c| g_c.key == req_c.key && g_c.value == req_c.value)
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -349,11 +601,59 @@ mod tests {
     use crate::grant::Constraint;
     use crate::principal::Principal;
     use crate::store::SqliteGrantStore;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Deterministic [`Clock`] for the expiry / index tests. Reads
+    /// the atomic on each `now_unix` so a single instance can be
+    /// advanced from the test body between operations.
+    #[derive(Debug, Default)]
+    struct TestClock(AtomicU64);
+    impl TestClock {
+        fn at(t: u64) -> Arc<Self> {
+            Arc::new(Self(AtomicU64::new(t)))
+        }
+        fn set(&self, t: u64) {
+            self.0.store(t, Ordering::SeqCst);
+        }
+    }
+    impl Clock for TestClock {
+        fn now_unix(&self) -> u64 {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
 
     fn open_empty() -> Arc<CapabilityAuthority> {
         let store: Arc<dyn GrantStore> =
             Arc::new(SqliteGrantStore::open_in_memory().unwrap());
         Arc::new(CapabilityAuthority::open(store, GenesisPolicy::None).unwrap())
+    }
+
+    /// Manufacture a grant with the given knobs and put it through
+    /// the store + index of `auth`. Used by the check-semantics
+    /// tests so a specific `expires_at` / `revoked_at` / constraint
+    /// set can be observed by the index without going through the
+    /// CALL surface.
+    fn seed_grant(
+        auth: &CapabilityAuthority,
+        principal: Principal,
+        capability: &str,
+        constraints: Vec<Constraint>,
+        expires_at: Option<u64>,
+    ) -> Grant {
+        let g = Grant {
+            grant_id: Uuid::now_v7(),
+            principal,
+            capability: CapabilityId::new(capability).unwrap(),
+            constraints,
+            expires_at,
+            granted_by: Principal::service("wasmos-runtime"),
+            granted_at: 1,
+            revoked_at: None,
+            provenance: None,
+        };
+        auth.store().put(&g).expect("put seed");
+        auth.index.lock().unwrap().insert(g.clone());
+        g
     }
 
     #[test]
@@ -418,12 +718,238 @@ mod tests {
     }
 
     #[test]
-    fn check_is_permissive_in_s1() {
+    fn open_rehydrates_secondary_index_from_store() {
+        // Grants exist in the store from a prior boot. `open` must
+        // rebuild `by_pk` on the sweep so `check(...)` reaches them
+        // on the very first call.
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let seed = Grant {
+            grant_id: Uuid::now_v7(),
+            principal: Principal::user("alice"),
+            capability: CapabilityId::new("wasmos:component-manager/load").unwrap(),
+            constraints: vec![],
+            expires_at: None,
+            granted_by: Principal::service("wasmos-runtime"),
+            granted_at: 1,
+            revoked_at: None,
+            provenance: None,
+        };
+        store.put(&seed).unwrap();
+        let auth = CapabilityAuthority::open(store, GenesisPolicy::None).unwrap();
+        // by_pk must be populated even though no grant() call ran
+        // against this authority instance.
+        let idx = auth.index.lock().unwrap();
+        let ids = idx.ids_for(
+            &Principal::user("alice"),
+            &CapabilityId::new("wasmos:component-manager/load").unwrap(),
+        );
+        assert_eq!(ids, &[seed.grant_id]);
+    }
+
+    // ---- Slice-S3 real check semantics ---------------------------------
+
+    #[test]
+    fn check_permits_when_matching_live_grant_exists() {
+        let auth = open_empty();
+        seed_grant(
+            &auth,
+            Principal::user("alice"),
+            "wasmos:component-manager/load",
+            vec![],
+            None,
+        );
+        let d = auth.check(
+            &Principal::user("alice"),
+            &CapabilityId::new("wasmos:component-manager/load").unwrap(),
+            &[],
+        );
+        assert_eq!(d, Decision::Permit);
+    }
+
+    #[test]
+    fn check_denies_when_no_grant_for_pair() {
         let auth = open_empty();
         let d = auth.check(
             &Principal::user("nobody"),
-            &CapabilityId::new("wasmos:whatever/whatever").unwrap(),
-            &[Constraint::new("scope", serde_json::json!("*"))],
+            &CapabilityId::new("wasmos:capability-authority/read").unwrap(),
+            &[],
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny");
+        };
+        assert!(
+            reason.contains("no grants for principal"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_denies_after_revoke() {
+        let auth = open_empty();
+        let g = seed_grant(
+            &auth,
+            Principal::user("bob"),
+            "wasmos:capability-authority/read",
+            vec![],
+            None,
+        );
+        // Soft-revoke via the index (mirrors what handle_revoke does).
+        auth.index.lock().unwrap().revoke(g.grant_id, 100);
+        let d = auth.check(
+            &Principal::user("bob"),
+            &CapabilityId::new("wasmos:capability-authority/read").unwrap(),
+            &[],
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny");
+        };
+        assert!(
+            reason.contains("all grants revoked"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_denies_when_expired_via_injected_clock() {
+        let clock = TestClock::at(50);
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let auth = Arc::new(
+            CapabilityAuthority::open_with_clock(store, GenesisPolicy::None, clock.clone())
+                .unwrap(),
+        );
+        // Grant expires at t=100. Clock at 50 → permit.
+        let _g = seed_grant(
+            &auth,
+            Principal::user("carol"),
+            "wasmos:scheduler/read",
+            vec![],
+            Some(100),
+        );
+        let cap = CapabilityId::new("wasmos:scheduler/read").unwrap();
+        let d = auth.check(&Principal::user("carol"), &cap, &[]);
+        assert_eq!(d, Decision::Permit, "at t=50 grant is still live");
+
+        // Advance the clock past expiry.
+        clock.set(200);
+        let d = auth.check(&Principal::user("carol"), &cap, &[]);
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny after expiry, got {d:?}");
+        };
+        assert!(
+            reason.contains("all grants expired"),
+            "unexpected reason: {reason}"
+        );
+    }
+
+    #[test]
+    fn check_matches_constraints_by_exact_equality() {
+        let auth = open_empty();
+        seed_grant(
+            &auth,
+            Principal::user("dave"),
+            "wasmos:component-manager/instantiate",
+            vec![Constraint::new("env", serde_json::json!("prod"))],
+            None,
+        );
+        let cap = CapabilityId::new("wasmos:component-manager/instantiate").unwrap();
+
+        // Empty request constraints → any grant with matching
+        // principal+capability satisfies (v1 semantics per module doc).
+        let d = auth.check(&Principal::user("dave"), &cap, &[]);
+        assert_eq!(d, Decision::Permit);
+
+        // Matching request constraint → permit.
+        let d = auth.check(
+            &Principal::user("dave"),
+            &cap,
+            &[Constraint::new("env", serde_json::json!("prod"))],
+        );
+        assert_eq!(d, Decision::Permit);
+
+        // Non-matching request constraint (different value) → deny.
+        let d = auth.check(
+            &Principal::user("dave"),
+            &cap,
+            &[Constraint::new("env", serde_json::json!("staging"))],
+        );
+        let Decision::Deny(reason) = d else {
+            panic!("expected Deny");
+        };
+        assert!(
+            reason.contains("no grants satisfy constraints"),
+            "unexpected reason: {reason}"
+        );
+
+        // Non-matching request constraint (different key) → deny.
+        let d = auth.check(
+            &Principal::user("dave"),
+            &cap,
+            &[Constraint::new("region", serde_json::json!("prod"))],
+        );
+        assert!(matches!(d, Decision::Deny(_)));
+    }
+
+    #[test]
+    fn constraints_satisfy_v1_semantics() {
+        let grant = vec![
+            Constraint::new("env", serde_json::json!("prod")),
+            Constraint::new("region", serde_json::json!("us-east")),
+        ];
+        // Empty request always satisfies.
+        assert!(constraints_satisfy(&[], &grant));
+        // Single matching request constraint.
+        assert!(constraints_satisfy(
+            &[Constraint::new("env", serde_json::json!("prod"))],
+            &grant
+        ));
+        // Multiple matching request constraints — all must match.
+        assert!(constraints_satisfy(
+            &[
+                Constraint::new("env", serde_json::json!("prod")),
+                Constraint::new("region", serde_json::json!("us-east"))
+            ],
+            &grant
+        ));
+        // One matching + one missing → fail.
+        assert!(!constraints_satisfy(
+            &[
+                Constraint::new("env", serde_json::json!("prod")),
+                Constraint::new("scope", serde_json::json!("workspace-1"))
+            ],
+            &grant
+        ));
+        // JSON-value inequality → fail (exact `serde_json::Value`
+        // comparison; strings vs numbers do not coerce).
+        assert!(!constraints_satisfy(
+            &[Constraint::new("env", serde_json::json!(1))],
+            &grant
+        ));
+    }
+
+    #[test]
+    fn check_falls_through_multiple_grants_and_permits_first_match() {
+        let auth = open_empty();
+        let principal = Principal::user("eve");
+        let cap_str = "wasmos:component-manager/load";
+        // First grant is revoked; second is expired; third matches
+        // constraints → permit.
+        let g1 = seed_grant(&auth, principal.clone(), cap_str, vec![], None);
+        auth.index.lock().unwrap().revoke(g1.grant_id, 1);
+        let _g2 = seed_grant(&auth, principal.clone(), cap_str, vec![], Some(1));
+        let _g3 = seed_grant(
+            &auth,
+            principal.clone(),
+            cap_str,
+            vec![Constraint::new("env", serde_json::json!("prod"))],
+            None,
+        );
+        // clock defaults to SystemClock, which is far past 1 → g2 expired.
+        let d = auth.check(
+            &principal,
+            &CapabilityId::new(cap_str).unwrap(),
+            &[Constraint::new("env", serde_json::json!("prod"))],
         );
         assert_eq!(d, Decision::Permit);
     }

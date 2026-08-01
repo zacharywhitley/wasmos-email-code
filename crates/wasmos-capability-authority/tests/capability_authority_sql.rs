@@ -8,7 +8,10 @@
 //! `SqlService::execute("CALL wasmos.capabilities.*")`, and asserts
 //! the CALL surface behaves per ADR-0011 §The four procedures.
 //!
-//! Slice-S1 assertions:
+//! Slice-S1 seeded four assertions (registration, grant+list, revoke,
+//! permissive-check). Slice-S3 keeps the first three (they cover the
+//! CALL surface's atomic + idempotent shapes) and replaces the
+//! permissive-check assertion with a real-matching suite:
 //!
 //! 1. **Registration path works.** The four procedures show up in
 //!    `svc.procedures()` alongside the intrinsic
@@ -17,27 +20,90 @@
 //!    UUIDv7 handle, `CALL … .list()` echoes it.
 //! 3. **revoke is soft.** After `CALL … .revoke(<id>)` the row
 //!    stays visible in `list()` with `revoked_at` stamped.
-//! 4. **check is permissive.** `CALL … .check(...)` returns
-//!    `Bool(true)` regardless of grant state (S1 contract; S3 grows
-//!    real matching, S7 flips the SqlService central check).
+//! 4. **check honours grants, revocation, expiry, constraints.**
+//!    Slice-S3 flips `check` from the S1 always-true stub to real
+//!    matching:
+//!    - true when a matching live grant exists
+//!    - false without a grant
+//!    - false after revoke
+//!    - false when a test clock advances past `expires_at`
+//!    - false when constraints don't equal grant constraints; true
+//!      when they do
 //!
-//! Does NOT touch the future bootstrap wiring — Slice-S1 is
-//! deliberately opt-in for the same reasons as CM Slice-A.
+//!    The S1 test `call_check_is_permissive_regardless_of_grants`
+//!    was removed — its assertion (`check` returns true for any
+//!    request even with zero grants) is the exact opposite of the S3
+//!    contract. Nothing else in the suite exercised that behaviour,
+//!    so there is no need for a "should-still-be-permissive" bridge.
+//!
+//! Does NOT touch the future bootstrap wiring — Slice-S3 is still
+//! opt-in for the same reasons as CM Slice-A.
 
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
 use wasmos_capability_authority::{
-    install, CapabilityAuthority, GenesisPolicy, GrantStore, SqliteGrantStore,
+    install, CapabilityAuthority, Clock, GenesisPolicy, GrantStore, SqliteGrantStore,
 };
 use wasmos_runtime::sql::SqlService;
+use wasmos_sql_types::procedures::{
+    InvocationContext, ProcedureProvider, ProcedureResult,
+};
+use wasmos_sql_types::value::Value as SqlValue;
+
+/// Deterministic clock used by the expiry test — advances only when
+/// the test body flips it, so a `CALL … .check(...)` after a `set(...)`
+/// observes the new time immediately.
+#[derive(Debug, Default)]
+struct TestClock(AtomicU64);
+
+impl TestClock {
+    fn arc(t: u64) -> Arc<Self> {
+        Arc::new(Self(AtomicU64::new(t)))
+    }
+    fn set(&self, t: u64) {
+        self.0.store(t, Ordering::SeqCst);
+    }
+}
+
+impl Clock for TestClock {
+    fn now_unix(&self) -> u64 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// Build an `SqlService` with a `CapabilityAuthority` provider
-/// registered under `wasmos.capabilities`.
+/// registered under `wasmos.capabilities`. Uses the default
+/// [`wasmos_capability_authority::SystemClock`] — expiry tests use
+/// [`service_with_clock`] instead.
 fn service_with_authority() -> (SqlService, Arc<CapabilityAuthority>) {
     let store: Arc<dyn GrantStore> =
         Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
     let authority = Arc::new(
         CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
+    );
+    let mut svc = SqlService::new().expect("open in-memory SqlService");
+    svc.register_procedure_provider(install(authority.clone()));
+    (svc, authority)
+}
+
+/// Same shape as [`service_with_authority`] but with an injected
+/// [`TestClock`]. Handed back to the caller so the test body can
+/// advance the clock between CALLs.
+fn service_with_clock(
+    clock: Arc<TestClock>,
+) -> (SqlService, Arc<CapabilityAuthority>) {
+    let store: Arc<dyn GrantStore> =
+        Arc::new(SqliteGrantStore::open_in_memory().expect("open in-mem store"));
+    let authority = Arc::new(
+        CapabilityAuthority::open_with_clock(
+            store,
+            GenesisPolicy::None,
+            clock,
+        )
+        .expect("open authority"),
     );
     let mut svc = SqlService::new().expect("open in-memory SqlService");
     svc.register_procedure_provider(install(authority.clone()));
@@ -168,40 +234,182 @@ fn call_revoke_soft_deletes_and_list_still_shows_row() {
     );
 }
 
-#[test]
-fn call_check_is_permissive_regardless_of_grants() {
-    let (svc, _auth) = service_with_authority();
-    // Zero grants — check still returns Bool(true) per S1 contract.
-    let out = svc
-        .execute(
-            "CALL wasmos.capabilities.check('user:no-one', 'wasmos:anything/goes', '[]')",
-        )
-        .expect("CALL check on empty index");
+// ---- Slice-S3 check semantics -------------------------------------
+
+fn check_bool(svc: &SqlService, principal: &str, cap: &str, constraints: &str) -> bool {
+    let sql = format!(
+        "CALL wasmos.capabilities.check('{principal}', '{cap}', '{constraints}')"
+    );
+    let out = svc.execute(&sql).expect("CALL check");
     assert_eq!(out.column_names, vec!["result"]);
     assert_eq!(out.rows.len(), 1);
-    assert!(
-        matches!(
-            &out.rows[0][0],
-            wasmos_runtime::projections::Value::Bool(true)
-        ),
-        "check must return Bool(true) in S1: {:?}",
-        &out.rows[0][0]
-    );
+    match &out.rows[0][0] {
+        wasmos_runtime::projections::Value::Bool(b) => *b,
+        other => panic!("check must return a bool, got {other:?}"),
+    }
+}
 
-    // Same answer after a real grant — permissive means answer is
-    // decoupled from grant state.
+#[test]
+fn check_returns_true_when_grant_exists() {
+    let (svc, _auth) = service_with_authority();
     svc.execute(
-        "CALL wasmos.capabilities.grant('service:wasmos-runtime', 'wasmos:capability-authority/admin', '[]')",
+        "CALL wasmos.capabilities.grant('user:alice', 'wasmos:component-manager/load', '[]')",
     )
-    .expect("seed a grant");
+    .expect("CALL grant");
+    assert!(check_bool(
+        &svc,
+        "user:alice",
+        "wasmos:component-manager/load",
+        "[]"
+    ));
+}
+
+#[test]
+fn check_returns_false_when_no_grant() {
+    let (svc, _auth) = service_with_authority();
+    // Same principal + capability that other tests grant against —
+    // authoritatively no grant here.
+    assert!(!check_bool(
+        &svc,
+        "user:nobody",
+        "wasmos:component-manager/load",
+        "[]"
+    ));
+}
+
+#[test]
+fn check_returns_false_after_revoke() {
+    let (svc, _auth) = service_with_authority();
     let out = svc
         .execute(
-            "CALL wasmos.capabilities.check('user:no-one', 'wasmos:anything/goes', '[]')",
+            "CALL wasmos.capabilities.grant('user:bob', 'wasmos:capability-authority/read', '[]')",
         )
-        .expect("CALL check with a grant present");
-    assert!(matches!(
-        &out.rows[0][0],
-        wasmos_runtime::projections::Value::Bool(true)
+        .expect("CALL grant");
+    let handle = match &out.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("string handle expected, got {other:?}"),
+    };
+    // Live grant → true.
+    assert!(check_bool(
+        &svc,
+        "user:bob",
+        "wasmos:capability-authority/read",
+        "[]"
+    ));
+    // Revoke and re-check → false.
+    svc.execute(&format!("CALL wasmos.capabilities.revoke('{handle}')"))
+        .expect("CALL revoke");
+    assert!(!check_bool(
+        &svc,
+        "user:bob",
+        "wasmos:capability-authority/read",
+        "[]"
+    ));
+}
+
+#[test]
+fn check_respects_expiry_via_test_clock() {
+    // Clock starts at t=50 ns. Grant with ttl_secs=1 → expires_at =
+    // 50 + 1e9 ns; still live at t=50. Advance clock past the expiry
+    // and check must flip to false.
+    let clock = TestClock::arc(50);
+    let (svc, _auth) = service_with_clock(clock.clone());
+    svc.execute(
+        "CALL wasmos.capabilities.grant('user:carol', 'wasmos:scheduler/read', '[]', 1)",
+    )
+    .expect("CALL grant with ttl");
+    assert!(check_bool(
+        &svc,
+        "user:carol",
+        "wasmos:scheduler/read",
+        "[]"
+    ));
+
+    // Jump past the expiry (add >1e9 ns; use 2e9 for headroom).
+    clock.set(2_000_000_100);
+    assert!(!check_bool(
+        &svc,
+        "user:carol",
+        "wasmos:scheduler/read",
+        "[]"
+    ));
+}
+
+/// Same shape as `service_with_authority()` but keeps the authority
+/// reachable for direct `invoke(...)` calls that bypass the Slice-11
+/// CALL parser. Needed for tests whose argument strings contain
+/// commas (e.g. constraint JSON literals) — the current parser
+/// splits on `,` without honouring string quoting. Scheduler S1
+/// hit the same limitation for multi-field triggers.
+fn direct_ctx() -> InvocationContext {
+    InvocationContext {
+        principal: "service:wasmos-runtime".into(),
+        capabilities: vec!["wasmos:capability-authority/admin".into()],
+        correlation_id: "corr-int".into(),
+        operation_id: None,
+    }
+}
+
+fn direct_check(auth: &CapabilityAuthority, principal: &str, cap: &str, constraints: &str) -> bool {
+    let out = auth
+        .invoke(
+            "check",
+            &[
+                SqlValue::String(principal.into()),
+                SqlValue::String(cap.into()),
+                SqlValue::String(constraints.into()),
+            ],
+            &direct_ctx(),
+        )
+        .expect("direct check");
+    match out {
+        ProcedureResult::Rows(rows) if rows.len() == 1 => match &rows[0] {
+            SqlValue::Bool(b) => *b,
+            other => panic!("check must return Bool, got {other:?}"),
+        },
+        other => panic!("expected Rows[1], got {other:?}"),
+    }
+}
+
+#[test]
+fn check_denies_when_constraints_dont_match_then_permits_when_they_do() {
+    // Bypass Slice-11 CALL parser: constraint JSON literals contain
+    // commas, which the current parser splits on without honouring
+    // string quoting. Registration + surface enumeration are
+    // already covered by the CALL-level tests above; this test
+    // exercises the check() semantics themselves.
+    let (_svc, auth) = service_with_authority();
+
+    // Grant with a single {env: prod} constraint via direct invoke.
+    let constraints_json =
+        serde_json::json!([{"key":"env","value":"prod"}]).to_string();
+    auth.invoke(
+        "grant",
+        &[
+            SqlValue::String("user:dave".into()),
+            SqlValue::String("wasmos:component-manager/instantiate".into()),
+            SqlValue::String(constraints_json),
+        ],
+        &direct_ctx(),
+    )
+    .expect("direct grant");
+
+    // Ask with staging → false.
+    let stag = serde_json::json!([{"key":"env","value":"staging"}]).to_string();
+    assert!(!direct_check(
+        &auth,
+        "user:dave",
+        "wasmos:component-manager/instantiate",
+        &stag
+    ));
+
+    // Ask with prod → true.
+    let prod = serde_json::json!([{"key":"env","value":"prod"}]).to_string();
+    assert!(direct_check(
+        &auth,
+        "user:dave",
+        "wasmos:component-manager/instantiate",
+        &prod
     ));
 }
 

@@ -41,6 +41,13 @@ serde_json = "1"
 # feature bump. Matches the workspace-root pin.
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 thiserror = "2"
+# Operator-visible INFO logs for `check(...)` denial reasons. Contract
+# for `check` stays bool-only (Slice-S3 per ADR-0011 §S7 — the flag
+# lands with S7); the deny reason surfaces via `log` for operators who
+# want to know *why* a check came back false. Matches the shape the
+# scheduler crate uses (`log = "0.4"`); the workspace has no shared
+# `log` dep to pull from.
+log = "0.4"
 
 [dev-dependencies]
 # Integration test drives `CALL wasmos.capabilities.*` through a

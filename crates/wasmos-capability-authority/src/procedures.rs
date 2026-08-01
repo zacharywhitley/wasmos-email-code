@@ -9,11 +9,20 @@
 //! 3. Update the in-memory index (grant / revoke) or serialize rows
 //!    (list) or return the S1 permissive `true` (check).
 //!
-//! # S1 caveats
+//! # Slice-S3 semantics
 //!
-//! - `check` returns `Bool(true)` unconditionally. Real matching
-//!   lands with S3; the signature the S7 central check will lean on
-//!   already flows through [`crate::authority::CapabilityAuthority::check`].
+//! - `check` routes through
+//!   [`crate::authority::CapabilityAuthority::check`] — real grant
+//!   matching (revocation, expiry, exact-JSON constraint equality).
+//!   The CALL surface returns `Bool(true)` on `Decision::Permit` and
+//!   `Bool(false)` on `Decision::Deny(reason)`; the deny reason is
+//!   INFO-logged via `log` (not surfaced to the caller as a distinct
+//!   value — the bool-only shape stays fixed per ADR-0011).
+//! - `grant` / `revoke` read wall-clock time from
+//!   [`crate::authority::Clock`] via `auth.clock()` — the same
+//!   clock `check(...)` uses for its expiry filter. Test-injected
+//!   clocks therefore reach `granted_at` / `expires_at` / `revoked_at`
+//!   consistently.
 //! - `list` filters are best-effort — the caller passes stringly-
 //!   typed principal / capability filters and this module hands them
 //!   to the store; malformed filters surface as
@@ -32,7 +41,7 @@ use wasmos_sql_types::procedures::{
 };
 use wasmos_sql_types::Value;
 
-use crate::authority::CapabilityAuthority;
+use crate::authority::{CapabilityAuthority, Decision};
 use crate::grant::{Constraint, Grant};
 use crate::principal::{Principal, PrincipalKind};
 use crate::store::{GrantFilter, StoreError};
@@ -81,7 +90,7 @@ fn handle_grant(
         None
     };
 
-    let granted_at = wall_clock_ns();
+    let granted_at = auth.clock().now_unix();
     let expires_at =
         ttl_secs.map(|s| granted_at.saturating_add(u64::from(s).saturating_mul(1_000_000_000)));
     let granted_by = ctx_principal(&ctx.principal);
@@ -120,7 +129,7 @@ fn handle_revoke(
     args: &[Value],
 ) -> Result<ProcedureResult, ProcedureError> {
     let id = decode_single_uuid(args, "grant_id")?;
-    let now = wall_clock_ns();
+    let now = auth.clock().now_unix();
     auth.store()
         .delete(id, now)
         .map_err(store_err_to_procedure_err)?;
@@ -179,15 +188,13 @@ fn handle_list(
 }
 
 // ---------------------------------------------------------------------
-// check — permissive in S1 (always true)
+// check — Slice-S3 real match (revocation, expiry, constraints)
 // ---------------------------------------------------------------------
 
 fn handle_check(
     auth: &CapabilityAuthority,
     args: &[Value],
 ) -> Result<ProcedureResult, ProcedureError> {
-    // Validate arguments so a caller passing the wrong shape still
-    // gets a real error, even though the answer is always Bool(true).
     if args.len() != 3 {
         return Err(ProcedureError::InvalidArgument(format!(
             "check(principal, capability, constraints_json): expected 3 args, got {}",
@@ -197,10 +204,41 @@ fn handle_check(
     let principal = decode_principal(&args[0], "principal")?;
     let capability = decode_capability(&args[1], "capability")?;
     let constraints = decode_constraints(&args[2], "constraints")?;
-    // Route through the authority helper so the S7 central check
-    // reads the exact function that turns real in S3.
-    let _ = auth.check(&principal, &capability, &constraints);
-    Ok(ProcedureResult::Rows(vec![Value::Bool(true)]))
+    // Route through the authority helper — this is the exact
+    // function S7's central check will read.
+    let decision = auth.check(&principal, &capability, &constraints);
+    let permitted = match &decision {
+        Decision::Permit => true,
+        Decision::Deny(reason) => {
+            // Operator-visible INFO — the caller only sees `false`
+            // (contract stays bool-only per ADR-0011), so this is
+            // the only place the reason is surfaced. Kept at INFO
+            // (not WARN) because a denied check is a normal
+            // authorization outcome, not an error condition.
+            log::info!(
+                target: "wasmos::capability_authority",
+                "check denied: principal={} capability={} constraints={} reason={reason}",
+                display_principal(&principal),
+                capability,
+                constraints.len(),
+            );
+            false
+        }
+    };
+    Ok(ProcedureResult::Rows(vec![Value::Bool(permitted)]))
+}
+
+/// Compact `kind:id` renderer for INFO log lines. Same wire form
+/// [`decode_principal`] parses in on the way in.
+fn display_principal(p: &Principal) -> String {
+    let kind = match p.kind {
+        PrincipalKind::Boot => "boot",
+        PrincipalKind::Component => "component",
+        PrincipalKind::Session => "session",
+        PrincipalKind::Service => "service",
+        PrincipalKind::User => "user",
+    };
+    format!("{kind}:{}", p.id)
 }
 
 // ---------------------------------------------------------------------
@@ -354,14 +392,6 @@ fn poisoned<T>(_e: std::sync::PoisonError<T>) -> ProcedureError {
     )
 }
 
-fn wall_clock_ns() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,8 +491,14 @@ mod tests {
         );
     }
 
+    // Slice-S3 replaces the old `check_is_bool_true_regardless_of_grants`
+    // stub (S1 always-true) with three real-check cases via the CALL
+    // surface: no-grant → false, grant → true, revoke → false. The
+    // authority-module unit tests exercise the constraint / expiry
+    // branches; here we validate the CALL-shaped bool round-trip.
+
     #[test]
-    fn check_is_bool_true_regardless_of_grants() {
+    fn check_returns_false_when_no_grant() {
         let auth = open();
         let out = auth
             .invoke(
@@ -478,8 +514,112 @@ mod tests {
         let ProcedureResult::Rows(rows) = out else {
             panic!("Rows");
         };
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0], Value::Bool(true));
+        assert_eq!(rows, vec![Value::Bool(false)]);
+    }
+
+    #[test]
+    fn check_returns_true_after_grant_and_false_after_revoke() {
+        let auth = open();
+        // Grant it.
+        let out = auth
+            .invoke(
+                "grant",
+                &[
+                    Value::String("user:frank".into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        let ProcedureResult::Rows(rows) = out else {
+            panic!("Rows");
+        };
+        let Value::String(id) = &rows[0] else {
+            panic!("string");
+        };
+
+        // check → true.
+        let out = auth
+            .invoke(
+                "check",
+                &[
+                    Value::String("user:frank".into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(true)]), other => panic!("expected Rows, got {other:?}") }
+
+        // Revoke it.
+        auth.invoke("revoke", &[Value::String(id.clone())], &ctx())
+            .unwrap();
+
+        // check → false.
+        let out = auth
+            .invoke(
+                "check",
+                &[
+                    Value::String("user:frank".into()),
+                    Value::String("wasmos:component-manager/load".into()),
+                    Value::String("[]".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(false)]), other => panic!("expected Rows, got {other:?}") }
+    }
+
+    #[test]
+    fn check_returns_false_when_constraints_dont_match() {
+        let auth = open();
+        // Seed a constrained grant.
+        auth.invoke(
+            "grant",
+            &[
+                Value::String("user:gina".into()),
+                Value::String("wasmos:component-manager/instantiate".into()),
+                Value::String(
+                    serde_json::json!([{"key":"env","value":"prod"}]).to_string(),
+                ),
+            ],
+            &ctx(),
+        )
+        .unwrap();
+
+        // Ask with staging → false.
+        let out = auth
+            .invoke(
+                "check",
+                &[
+                    Value::String("user:gina".into()),
+                    Value::String("wasmos:component-manager/instantiate".into()),
+                    Value::String(
+                        serde_json::json!([{"key":"env","value":"staging"}]).to_string(),
+                    ),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(false)]), other => panic!("expected Rows, got {other:?}") }
+
+        // Ask with prod → true.
+        let out = auth
+            .invoke(
+                "check",
+                &[
+                    Value::String("user:gina".into()),
+                    Value::String("wasmos:component-manager/instantiate".into()),
+                    Value::String(
+                        serde_json::json!([{"key":"env","value":"prod"}]).to_string(),
+                    ),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        match out { ProcedureResult::Rows(rows) => assert_eq!(rows, vec![Value::Bool(true)]), other => panic!("expected Rows, got {other:?}") }
     }
 
     #[test]
