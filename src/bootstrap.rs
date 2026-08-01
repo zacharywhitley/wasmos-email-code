@@ -54,8 +54,15 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasmtime::{Config, Engine};
+use wasmos_capability_authority::{
+    install as install_authority, install_projections as install_authority_projections,
+    CapabilityAuthority,
+};
 
 use crate::analytics::AnalyticsProjections;
+use crate::capability_authority_boot::{
+    genesis_grant_count, load_genesis_policy, open_authority,
+};
 use crate::configuration::{
     resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
     ProvenanceRecord, SystemConfiguration,
@@ -177,6 +184,14 @@ pub struct System {
     // valid until the whole handle goes away.
     #[allow(dead_code)]
     providers: Vec<Arc<dyn ProjectionProvider>>,
+    /// ADR-0011 Slice-S5 — the capability authority wired at boot.
+    /// Held as an `Arc` here so downstream subsystems that reach
+    /// through [`System::authority`] observe the same handle the
+    /// SqlService's `procedure_providers` / `providers` vectors
+    /// hold. Present-but-permissive at S5 (the CALL surface + the
+    /// SELECT surface are both live; the central check flip lands
+    /// with S7).
+    authority: Arc<CapabilityAuthority>,
 }
 
 impl System {
@@ -222,6 +237,19 @@ impl System {
     /// query the walk after the fact.
     pub fn discovery(&self) -> &[DiscoveryAttempt] {
         &self.discovery
+    }
+
+    /// Handle to the boot-wired capability authority. Downstream
+    /// subsystems that need a direct `check()` call outside the SQL
+    /// surface (matching the "component can't reach back through
+    /// `procedure-provider` alone" gap ADR-0011 §Consequences
+    /// names) resolve the authority through this accessor. Same
+    /// `Arc` the SqlService's procedure + projection provider
+    /// vectors hold — reads observe the same grant state the CALL
+    /// / SELECT surfaces observe. Present-but-permissive at S5;
+    /// S7 flips the central check.
+    pub fn authority(&self) -> &Arc<CapabilityAuthority> {
+        &self.authority
     }
 }
 
@@ -584,6 +612,30 @@ pub async fn init() -> Result<System, InitError> {
     let attempts_records = attempts_to_records(&discovery.attempts);
     let source_records = provenance_to_records(&cfg.provenance);
 
+    // ADR-0011 Slice-S5 — resolve genesis-policy source (see the
+    // `capability_authority_boot` module doc for the two-source
+    // preference order + fallback rules), then construct the
+    // authority behind an in-memory `SqliteGrantStore`. The store
+    // is deliberately in-memory at S5 — the S5 posture is
+    // present-but-permissive, so losing grants on restart is
+    // harmless. A file-backed store is a separate slice that owns
+    // the durable-store path decisions (see module doc). Emit the
+    // wiring boot event BEFORE `build_service_graph` so it lands
+    // in the boot_events projection alongside the other phase-*
+    // events.
+    let genesis = load_genesis_policy(&cfg);
+    let genesis_count = genesis_grant_count(&genesis);
+    let authority = open_authority(genesis)?;
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6b",
+        "info",
+        "system.capability_authority.wired",
+        format!(
+            "genesis_grants={genesis_count} enforce=false store=in-memory"
+        ),
+    ));
+
     // Phase 6-7: build the initial service graph. Slice 6 still has
     // one service (SqlService fronting SystemProjections); the
     // configuration id/version/digest come from whichever candidate
@@ -613,6 +665,7 @@ pub async fn init() -> Result<System, InitError> {
         source_records,
         events,
         extension_instances,
+        authority.clone(),
     )?;
 
     let description = SystemDescription {
@@ -631,6 +684,7 @@ pub async fn init() -> Result<System, InitError> {
         sql,
         discovery: discovery.attempts,
         providers,
+        authority,
     })
 }
 
@@ -658,6 +712,17 @@ fn build_service_graph(
     // an empty Vec: extensions are capability-adjacent and MUST NOT
     // run on a Failed system.
     extensions: Vec<ExtensionInstance>,
+    // ADR-0011 Slice-S5 — the capability authority to register on
+    // the SqlService as both a `ProcedureProvider`
+    // (`CALL wasmos.capabilities.*`) and a `ProjectionProvider`
+    // (`SELECT * FROM "wasmos.{principals,capabilities,grants}.*"`).
+    // Recovery-mode boot passes an authority too so the observability
+    // surfaces are live in Failed state — operators inspecting a
+    // recovery boot get to see the (empty) grant catalog through the
+    // same SELECT / CALL surface a healthy boot exposes. No
+    // enforcement is on (Slice 11 permissive check stays); the S7
+    // flip lands under `capability-authority.enforce = true`.
+    authority: Arc<CapabilityAuthority>,
 ) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
     // Ready state string mirrors what SystemState::Ready serializes
     // to in the projection — "ready" for healthy, "degraded" when
@@ -705,9 +770,21 @@ fn build_service_graph(
     let analytics = Arc::new(AnalyticsProjections::new()) as Arc<dyn ProjectionProvider>;
     sql.register_provider(analytics.clone());
 
+    // ADR-0011 Slice-S5 — wire the capability authority as both a
+    // ProcedureProvider (CALL surface at `wasmos.capabilities.*`)
+    // and a ProjectionProvider (SELECT surface at
+    // `wasmos.{principals,capabilities,grants}.*`). Both handles
+    // upcast internally via `install*`; the vec returned at the
+    // end retains the projection wrapper for referential stability
+    // so a caller dropping the SqlService (or its providers vec)
+    // does not orphan the authority mid-scan.
+    sql.register_procedure_provider(install_authority(authority.clone()));
+    let authority_projections = install_authority_projections(authority);
+    sql.register_provider(authority_projections.clone());
+
     sql.refresh()?;
 
-    Ok((sql, vec![projections, analytics]))
+    Ok((sql, vec![projections, analytics, authority_projections]))
 }
 
 /// Convert bootstrap's DiscoveryAttempt records into the projection-
@@ -803,9 +880,16 @@ fn recovery_system(
         provenance: Vec::new(),
     };
     let attempts_records = attempts_to_records(&attempts);
-    // Recovery build_service_graph MAY still fail (SqlService
-    // construction). If even that fails, fall back to a zero-sql
-    // System — the caller sees state=Failed regardless.
+    // ADR-0011 Slice-S5 — recovery-mode boot still wires the
+    // capability authority so the CALL + SELECT observability
+    // surfaces are live under a Failed system. The genesis policy
+    // is fixed at `None` (no config to trust for genesis; the S5
+    // scope also does NOT implement `GenesisPolicy::Recovery`, see
+    // the `capability_authority_boot` module doc). If the authority
+    // itself fails to open (essentially impossible for an in-memory
+    // SQLite handle), fall back to no authority — the caller sees
+    // state=Failed regardless and observability is best-effort in
+    // the degraded branch.
     //
     // Slice 9c-2a: recovery-mode boot deliberately passes an empty
     // extension set. WASM-authored SQL extensions are capability-
@@ -813,6 +897,10 @@ fn recovery_system(
     // grant compute against a broken configuration. Operators
     // inspecting a recovery boot still get the empty catalog view
     // via `wasmos.system.info`.
+    let recovery_authority = open_authority(
+        wasmos_capability_authority::GenesisPolicy::None,
+    )
+    .expect("in-memory capability-authority store always opens");
     let (sql, providers) = build_service_graph(
         &system_id,
         &boot_id,
@@ -823,6 +911,7 @@ fn recovery_system(
         Vec::new(), // no provenance in recovery
         boot_events,
         Vec::new(), // no extensions in recovery — see rationale above
+        recovery_authority.clone(),
     )
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())
@@ -844,6 +933,7 @@ fn recovery_system(
         sql,
         discovery: attempts,
         providers,
+        authority: recovery_authority,
     }
 }
 

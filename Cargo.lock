@@ -5048,6 +5048,7 @@ dependencies = [
  "wasm-continuity-transport-http",
  "wasmcm-cm-host-rust",
  "wasmcm-host-rust",
+ "wasmos-capability-authority",
  "wasmos-resolver",
  "wasmos-sql-types",
  "wasmparser 0.253.0",

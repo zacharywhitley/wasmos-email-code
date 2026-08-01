@@ -80,6 +80,17 @@ wasmos-resolver = { path = "crates/resolver" }
 # and `projections::Value` in this crate are now thin re-export
 # shims over `wasmos-sql-types`.
 wasmos-sql-types = { path = "crates/wasmos-sql-types" }
+# ADR-0011 Slice-S5 — bootstrap wires the capability authority as
+# both a ProcedureProvider (CALL surface: `wasmos.capabilities.*`)
+# and a ProjectionProvider (SELECT surface: `wasmos.principals`,
+# `wasmos.capabilities`, `wasmos.grants`). The authority itself
+# ships as a sibling `std` workspace crate that does NOT depend on
+# `wasmos-runtime` in its main deps — the runtime → authority
+# arrow closes here without a production cycle (a `dev-dep` back
+# arrow exists for the authority's own SQL integration tests,
+# which cargo tolerates). Present-but-permissive at S5; the S7
+# enforcement flip lands separately.
+wasmos-capability-authority = { path = "crates/wasmos-capability-authority" }
 wasmparser = "0.253"
 serde_json = "1"
 # wasmos:host/timers backs `wait-for-nanos` with `tokio::time::sleep`

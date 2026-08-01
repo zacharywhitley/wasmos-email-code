@@ -223,7 +223,7 @@ async fn primary_engine_heuristic_favors_more_refs() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_engine_owns_wasmos_star() {
-    // The 7 wasmos.* tables live in the SQLite engine; sqlite_master
+    // The wasmos.* tables live in the SQLite engine; sqlite_master
     // counts them. wasmos_history.* / telemetry.* aren't here — they
     // live in DuckDB, invisible to sqlite_master.
     let system = wasmos_runtime::bootstrap::init().await.expect("init");
@@ -234,11 +234,15 @@ async fn sqlite_engine_owns_wasmos_star() {
              ORDER BY name",
         )
         .expect("sqlite_master");
-    // 7 wasmos.* tables per slice 7.
+    // Slice 7 shipped 7 wasmos.* tables. ADR-0011 Slice-S5 adds
+    // three more from the capability-authority ProjectionProvider —
+    // `wasmos.principals.principals`, `wasmos.capabilities.capabilities`,
+    // `wasmos.grants.grants` — so the SqlService-materialized set
+    // is 10 tables in the happy-path boot.
     assert_eq!(
         out.rows.len(),
-        7,
-        "expected 7 wasmos.* tables in the SQLite engine, got {}",
+        10,
+        "expected 10 wasmos.* tables in the SQLite engine (7 baseline + 3 authority), got {}",
         out.rows.len()
     );
     // None of them should be wasmos_history / telemetry — those

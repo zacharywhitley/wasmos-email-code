@@ -127,9 +127,13 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
     // Slice 7 baseline emitted 3 events. Slice 9c-2a inserts one
     // additional phase-6a `sql.extensions.discovered` event between
     // phase-4 and phase-8 so operators see the extension-discovery
-    // walk in the boot record. Total: 4 events in the happy path
-    // with no operator-supplied SQL extensions.
-    assert_eq!(out.rows.len(), 4);
+    // walk in the boot record. Slice S5 (this file) inserts a
+    // `phase-6b` `system.capability_authority.wired` event between
+    // extensions-discovery and boot.record.published so operators
+    // see the capability-authority wiring in the boot record too.
+    // Total: 5 events in the happy path with no operator-supplied
+    // SQL extensions and no genesis grants.
+    assert_eq!(out.rows.len(), 5);
     // Sequence is monotonic starting at 0.
     for (i, row) in out.rows.iter().enumerate() {
         assert!(matches!(&row[0], Value::S64(v) if *v == i as i64));
@@ -149,8 +153,95 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
             "boot.context.assigned",
             "config.discovery.selected",
             "sql.extensions.discovered",
+            "system.capability_authority.wired",
             "boot.record.published",
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_wires_capability_authority_present_and_permissive() {
+    // ADR-0011 Slice-S5 — the authority is registered as a
+    // ProcedureProvider under `wasmos.capabilities`. A fresh boot
+    // has zero grants (happy path uses `GenesisPolicy::None` when
+    // no config-body or env-var seed is present), so a bare
+    // `CALL wasmos.capabilities.list()` returns 0 rows.
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute("CALL wasmos.capabilities.list()")
+        .expect("CALL list must reach the authority provider");
+    assert!(
+        out.rows.is_empty(),
+        "fresh boot must have 0 grants; got {}",
+        out.rows.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_wires_authority_projections() {
+    // ADR-0011 Slice-S5 — the authority's ProjectionProvider is
+    // registered so `SELECT * FROM "wasmos.grants.grants"` reaches
+    // it. A fresh boot has zero grants.
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute("SELECT * FROM \"wasmos.grants.grants\"")
+        .expect("SELECT must reach the authority projection");
+    assert!(
+        out.rows.is_empty(),
+        "fresh boot must have 0 rows in the grants projection; got {}",
+        out.rows.len()
+    );
+    // The sibling `wasmos.principals.principals` and
+    // `wasmos.capabilities.capabilities` snapshots must also be
+    // queryable with 0 rows.
+    let out = system
+        .sql()
+        .execute("SELECT * FROM \"wasmos.principals.principals\"")
+        .expect("SELECT principals");
+    assert!(out.rows.is_empty());
+    let out = system
+        .sql()
+        .execute("SELECT * FROM \"wasmos.capabilities.capabilities\"")
+        .expect("SELECT capabilities");
+    assert!(out.rows.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn init_boot_event_includes_capability_authority_wired() {
+    // ADR-0011 Slice-S5 — the boot record surfaces the wiring
+    // event so operators querying `boot_events` see the authority
+    // came up alongside the rest of the service graph. Payload
+    // records genesis-grant count (0 in the happy path) so
+    // subsequent slices with real config-signed genesis grants
+    // remain observable.
+    let system = init().await.expect("init");
+    let out = system
+        .sql()
+        .execute(
+            "SELECT event_code, message FROM \"wasmos.system.events.boot_events\" \
+             WHERE event_code = 'system.capability_authority.wired'",
+        )
+        .expect("select capability-authority wired event");
+    assert_eq!(
+        out.rows.len(),
+        1,
+        "capability-authority wiring must emit exactly one boot event"
+    );
+    let message = match &out.rows[0][1] {
+        Value::String(s) => s.clone(),
+        other => panic!("expected string message, got {other:?}"),
+    };
+    // Payload shape is documented on the emitter in bootstrap.rs.
+    // Assert the count landed and the enforce flag remains off at S5.
+    assert!(
+        message.contains("genesis_grants=0"),
+        "message must record genesis_grants=0 on fresh boot: {message}"
+    );
+    assert!(
+        message.contains("enforce=false"),
+        "S5 wires authority present-but-permissive: {message}"
     );
 }
 

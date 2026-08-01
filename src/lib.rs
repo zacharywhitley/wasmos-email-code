@@ -121,6 +121,17 @@ pub mod sql;
 /// See module docs for the staged breakdown.
 pub mod sql_extensions;
 
+/// ADR-0011 Slice-S5 — bootstrap-side helpers that resolve the
+/// authority's genesis-policy source, construct an
+/// [`wasmos_capability_authority::CapabilityAuthority`] behind an
+/// in-memory [`wasmos_capability_authority::SqliteGrantStore`], and
+/// vend the resulting `Arc` to the boot graph. Lives on the
+/// runtime side (not the authority crate) so the runtime → authority
+/// arrow closes without a production workspace cycle. See module
+/// docs for the file-backed-store + `GenesisPolicy::Recovery`
+/// deferrals.
+pub mod capability_authority_boot;
+
 /// Zero-argument WasmOS bootstrap — slice 5 of the arc. Public
 /// `init()` entry point returns a [`bootstrap::System`] handle
 /// carrying the boot record + a live SqlService with the catalog
