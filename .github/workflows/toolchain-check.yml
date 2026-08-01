@@ -46,6 +46,16 @@
 # for context beyond the two-green window). Reuses the same
 # `issues: write` grant, scoped to just this one job.
 #
+# M29-followup extends `auto-close-drift` with a recurrence comment on
+# the "single-week transient green" branch — the case where this run is
+# green but the previous scheduled run was red, so the two-green close
+# gate has not fired yet. Before M29 the job silently logged and
+# returned, leaving the tracking issue with no visible signal that the
+# drift may be resolving. Now the job posts a "GREEN — one more green
+# will trigger auto-close" comment so triage can see the tentative
+# recovery inline. Symmetric to `report-drift`'s recurrence comment on
+# the open side.
+#
 # Cadence: weekly + manual dispatch. Toolchain drift is measured in
 # months, not commits; running per-PR would burn ~15 min of CI for
 # information that changes at most a few times per quarter (see the
@@ -714,6 +724,21 @@ jobs:
                       //    `context.runId`, same fall-through log
                       //    line on transient. On workflow_dispatch we
                       //    bypass the gate (per the header comment).
+                      //
+                      //    M29-followup: on the "single-week transient
+                      //    green" branch (previous scheduled run was
+                      //    not success), post a "still watching"
+                      //    recurrence comment so the maintainer sees
+                      //    the tentative recovery inline rather than
+                      //    only in the workflow log. Symmetric to
+                      //    `report-drift`'s recurrence comment on the
+                      //    open side. If the two-green close gate is
+                      //    later raised to N > 2, the same block can
+                      //    fire on intermediate greens (e.g. current
+                      //    green + previous green + previous-previous
+                      //    red) without further changes — the branch
+                      //    is defined by "we chose not to close on
+                      //    this run", not by "exactly one green".
                       let previousRunUrl = null;
                       if (eventName === 'schedule') {
                           const {data: previous} = await github.rest.actions.listWorkflowRuns({
@@ -730,8 +755,20 @@ jobs:
                           if (lastConclusion !== 'success') {
                               console.log(
                                   `Previous scheduled run conclusion=${lastConclusion ?? '<none>'}; ` +
-                                  `single-week transient green, leaving issue #${issue.number} open`
+                                  `single-week transient green, leaving issue #${issue.number} open ` +
+                                  `and posting M29 recurrence comment`
                               );
+                              const prevStatus = lastConclusion ?? 'none';
+                              const prevUrl = prev ? prev.html_url : '_none (no previous scheduled run)_';
+                              await github.rest.issues.createComment({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  issue_number: issue.number,
+                                  body:
+                                      `Weekly toolchain check ran GREEN — one more green will trigger auto-close.\n\n` +
+                                      `- Green run this week: ${runUrl}\n` +
+                                      `- Previous run: ${prevStatus} (${prevUrl})`,
+                              });
                               return;
                           }
                           previousRunUrl = prev.html_url;

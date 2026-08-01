@@ -49,6 +49,18 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
+    # M29-followup — nightly schedule at 03:00 UTC. The M28
+    # fail-only rolling buffer means green nightlies produce zero
+    # `.webm` artifact bytes, so we can leave `M27_VIDEO=on`
+    # unconditionally for scheduled fires and pay for the video
+    # capture only when a nightly regression actually breaks. Chose
+    # 03:00 UTC to (a) sit in a low-traffic window for the maintainer
+    # inbox, (b) stay well clear of `toolchain-check.yml`'s Monday
+    # 06:00 UTC weekly fire so a shared-runner queue does not stack
+    # two long jobs at the same wall-clock, and (c) land the nightly
+    # result before a European-morning triage sweep.
+    schedule:
+        - cron: "0 3 * * *"
     # M27 — a workflow_dispatch re-run gets an opt-in checkbox to also
     # capture per-scenario WebM videos.
     # M28 — the driver now runs a rolling buffer and only writes .webm
@@ -58,8 +70,9 @@ on:
     # scenarios that failed. The knob stays default-off on
     # workflow_dispatch to preserve the "maintainers explicitly opt in"
     # UX from M27; see docs/milestone-28-video-failonly.md for the
-    # rationale and the M29 follow-up (scheduled nightly runs default
-    # video on) once cross-browser.yml gains a `schedule:` trigger.
+    # rationale. M29-followup activates the deferred "scheduled runs
+    # default video on" path via the `schedule:` trigger above and the
+    # `M27_VIDEO` expression below.
     workflow_dispatch:
         inputs:
             enable_video:
@@ -122,7 +135,13 @@ jobs:
             # inline. A green re-run with the box ticked therefore
             # uploads zero videos and the second upload-artifact step
             # below quietly no-ops.
-            M27_VIDEO: ${{ github.event.inputs.enable_video == 'true' && 'on' || '' }}
+            # M29-followup — scheduled fires (nightly cron above) turn
+            # video ON unconditionally. Green nightlies stay zero-byte
+            # thanks to the M28 fail-only buffer; red nightlies capture
+            # frame-accurate playback for free. push / pull_request
+            # remain video-off; workflow_dispatch continues to honour
+            # `enable_video`.
+            M27_VIDEO: ${{ (github.event_name == 'schedule' || github.event.inputs.enable_video == 'true') && 'on' || '' }}
         steps:
             - uses: actions/checkout@v4
 
