@@ -65,6 +65,13 @@ use wasmcm_ir::{
 use wasmcm_resources::{InstanceOwner, ResourceError, ResourceTable};
 
 mod marshal;
+/// Wall 26: target-conditional `Mutex` shim that swaps `spin::Mutex`
+/// for a `RefCell`-backed loud-on-re-entry variant on
+/// `wasm32-unknown-unknown`. Public so `wasmcm-runtime-guest` can
+/// import the same type on its own `Arc<Mutex<..>>` globals — the
+/// two crates ship in the same guest wasm and both must use the
+/// deadlock-free shim there. See `nospin.rs` for the codegen story.
+pub mod nospin;
 mod plan;
 /// ADR-014 `ComponentRuntime` provider wiring — public so downstream
 /// wrapper providers (e.g. `hosts/wasmtime-core`) can alias the opaque
@@ -2375,7 +2382,7 @@ impl<E: HostEngine> Runtime<E> {
             }
         }
         let resources: SharedResourceRegistry =
-            Arc::new(spin::Mutex::new(CanonResourceRegistry {
+            Arc::new(nospin::Mutex::new(CanonResourceRegistry {
                 tables: initial_tables,
                 type_idx_to_id: initial_type_idx_to_id,
                 owner,
@@ -11784,7 +11791,7 @@ impl AsyncTaskTable {
 }
 
 /// Shorthand for the `Arc<Mutex<...>>` shape the trampolines capture.
-pub(crate) type SharedResourceRegistry = Arc<spin::Mutex<CanonResourceRegistry>>;
+pub(crate) type SharedResourceRegistry = Arc<nospin::Mutex<CanonResourceRegistry>>;
 
 /// Per-component runtime state produced by [`Runtime::instantiate`].
 pub struct RuntimeInstance {
