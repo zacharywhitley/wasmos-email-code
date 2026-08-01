@@ -3,18 +3,28 @@
 //!
 //! Slice 3 of the SQL-system-interface arc. Ships the projection
 //! shape and a first concrete provider ([`SystemProjections`])
-//! backed by existing wasmos-runtime state. There is no SQL
-//! execution engine yet — the SQL service that dispatches queries
-//! to registered providers lands in slice 4, at which point the
-//! bindgen! bridge to the WIT is a mechanical From/Into layer
-//! atop these types.
+//! backed by existing wasmos-runtime state.
 //!
-//! Types deliberately parallel the WIT (`Value` mirrors `value`,
-//! `RelationKind` mirrors `relation-kind`, etc.). A projection
-//! authored today against this trait can be re-exposed via the
-//! WIT interface in slice 4 with no reshaping.
+//! # Phase 0 / ADR-0011 Slice-S4 shim
 //!
-//! Design notes:
+//! The trait itself and every one of its contract types
+//! ([`ProjectionProvider`], [`SchemaDefinition`],
+//! [`RelationDefinition`], [`ColumnDefinition`], [`ColumnType`],
+//! [`RelationKind`], [`Row`], [`RowStream`], [`ScanRequest`],
+//! [`SubscriptionRequest`], [`EventStream`], [`ProjectionError`],
+//! [`Value`]) now live in the standalone `wasmos-sql-types` crate
+//! so downstream provider crates (capability-authority in Slice-S4;
+//! scheduler + component-manager thereafter) can publish
+//! `SELECT`-visible projections without a `wasmos-runtime` dep —
+//! the exact cycle-avoidance move Phase 0 already made for
+//! [`crate::procedures`]. This module re-exports the moved names so
+//! every existing `wasmos_runtime::projections::*` import (bootstrap,
+//! sql.rs, tests, external consumers) keeps compiling untouched.
+//! Concrete provider impls authored inside wasmos-runtime
+//! ([`SystemProjections`] here; [`crate::analytics::AnalyticsProjections`]
+//! next door) stay in the root crate.
+//!
+//! # Design notes
 //!
 //! - Row-level authorization lives inside `scan()` — providers
 //!   receive `principal` + `capabilities` in [`ScanRequest`] and
@@ -22,203 +32,27 @@
 //!   yet (system-wide state), but the plumbing is in place for
 //!   later per-tenant / per-owner filtering.
 //! - Slice 3 returns whole batches from `scan()`. Cursor / stream
-//!   semantics grow in slice 4 when the SQL service pumps for
+//!   semantics grow in slice 4+ when the SQL service pumps for
 //!   backpressure. The batch shape is a subset of a cursor's, so
 //!   the eventual expansion is additive.
 //! - `subscribe()` is defined for API symmetry but implementations
 //!   MAY return [`ProjectionError::Unsupported`] until the event-
-//!   log delivery machinery lands in slice 4+.
+//!   log delivery machinery lands.
 
 use std::collections::BTreeMap;
 
-/// Cell value in a projected row. Mirrors the WIT `value` variant
-/// exactly so slice 4's bindgen bridge is a `#[derive(...)]`-free
-/// From/Into.
-///
-/// Phase 0 of the unified ProcedureProvider roadmap moved the
-/// canonical definition into the standalone `wasmos-sql-types`
-/// crate; this alias preserves the historical
-/// `wasmos_runtime::projections::Value` path. New consumers SHOULD
-/// depend on `wasmos-sql-types` directly.
+// ---------------------------------------------------------------------
+// Re-exports of the moved contract types. See module docs for
+// rationale. New consumers SHOULD depend on `wasmos-sql-types`
+// directly; the shim exists so historical import paths keep working.
+// ---------------------------------------------------------------------
+
+pub use wasmos_sql_types::projections::{
+    ColumnDefinition, ColumnType, EventStream, ProjectionError, ProjectionProvider,
+    RelationDefinition, RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
+    SubscriptionRequest,
+};
 pub use wasmos_sql_types::Value;
-
-/// SQL-mappable primitive column types. Mirror of WIT `column-type`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ColumnType {
-    Bool,
-    S32,
-    S64,
-    F64,
-    String,
-    Bytes,
-    TimestampNs,
-    Json,
-}
-
-/// Freshness / update-model semantics. Mirror of WIT `relation-kind`.
-///
-/// The query planner uses this to decide whether scan results can
-/// be cached within a query, whether `subscribe()` yields events,
-/// and how distributed-state metadata annotations apply.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RelationKind {
-    /// Current-state view; each scan returns the authoritative
-    /// current set.
-    Snapshot,
-    /// Append-only event log; rows never mutate.
-    EventLog,
-    /// Provider-maintained materialized view. Cacheable per the
-    /// provider's freshness contract.
-    MaterializedView,
-}
-
-/// One column's shape within a relation.
-#[derive(Debug, Clone)]
-pub struct ColumnDefinition {
-    pub column_name: String,
-    pub column_type: ColumnType,
-    pub nullable: bool,
-}
-
-impl ColumnDefinition {
-    /// Small helper — non-null column of the given name + type.
-    pub fn required(name: &str, ty: ColumnType) -> Self {
-        Self {
-            column_name: name.into(),
-            column_type: ty,
-            nullable: false,
-        }
-    }
-
-    /// Small helper — nullable column of the given name + type.
-    pub fn nullable(name: &str, ty: ColumnType) -> Self {
-        Self {
-            column_name: name.into(),
-            column_type: ty,
-            nullable: true,
-        }
-    }
-}
-
-/// One relation this provider owns.
-#[derive(Debug, Clone)]
-pub struct RelationDefinition {
-    pub relation_name: String,
-    pub columns: Vec<ColumnDefinition>,
-    pub kind: RelationKind,
-}
-
-/// One schema — a bag of relations under a common name.
-#[derive(Debug, Clone)]
-pub struct SchemaDefinition {
-    pub schema_name: String,
-    pub relations: Vec<RelationDefinition>,
-}
-
-/// One row in a projected relation.
-#[derive(Debug, Clone)]
-pub struct Row {
-    pub columns: Vec<Value>,
-}
-
-/// Request the SQL service (slice 4) dispatches to a provider on
-/// SELECT. `principal` + `capabilities` reach the provider so row-
-/// level filtering can happen inside the provider where the auth
-/// model is understood.
-#[derive(Debug, Clone)]
-pub struct ScanRequest {
-    pub schema_name: String,
-    pub relation_name: String,
-    /// Opaque predicate expression the provider MAY push down.
-    /// Providers that don't recognize a filter MUST return the full
-    /// relation and let the SQL layer filter atop.
-    pub filter: Option<String>,
-    pub limit: Option<u64>,
-    pub principal: String,
-    pub capabilities: Vec<String>,
-}
-
-/// Batch of rows returned from `scan()`. Slice 3 shape; slice 4
-/// upgrades to a cursor for backpressure without breaking the
-/// batch API (a cursor is a superset).
-#[derive(Debug, Clone)]
-pub struct RowStream {
-    pub rows: Vec<Row>,
-}
-
-/// Subscription request for event-log or materialized-view
-/// relations.
-#[derive(Debug, Clone)]
-pub struct SubscriptionRequest {
-    pub schema_name: String,
-    pub relation_name: String,
-    pub principal: String,
-    pub capabilities: Vec<String>,
-}
-
-/// Opaque handle for an event subscription. Slice 4 wires delivery.
-#[derive(Debug, Clone)]
-pub struct EventStream {
-    pub stream_id: String,
-}
-
-/// Failure taxonomy for provider calls. Mirror of WIT
-/// `projection-error`.
-#[derive(Debug, Clone, PartialEq)]
-pub enum ProjectionError {
-    SchemaNotFound,
-    RelationNotFound,
-    /// Principal lacks the capability the provider requires for this
-    /// relation. Distinct from row-level filtering, which is
-    /// invisible.
-    Unauthorized,
-    UnsupportedFilter(String),
-    /// This provider doesn't support the requested op — used by
-    /// `subscribe()` on snapshot relations, or `scan()` on write-
-    /// only relations.
-    Unsupported(String),
-    Internal(String),
-}
-
-impl std::fmt::Display for ProjectionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::SchemaNotFound => write!(f, "schema not found"),
-            Self::RelationNotFound => write!(f, "relation not found"),
-            Self::Unauthorized => write!(f, "unauthorized"),
-            Self::UnsupportedFilter(s) => write!(f, "unsupported filter: {s}"),
-            Self::Unsupported(s) => write!(f, "unsupported: {s}"),
-            Self::Internal(s) => write!(f, "internal: {s}"),
-        }
-    }
-}
-
-impl std::error::Error for ProjectionError {}
-
-/// Native Rust trait mirroring the WIT `provider` interface. Every
-/// subsystem that publishes state to the SQL catalog implements
-/// this. Slice 4's bindgen bridge is a mechanical adapter around
-/// it.
-pub trait ProjectionProvider: Send + Sync {
-    /// Declare every schema + relation this provider owns. Called
-    /// once at catalog assembly time; not polled for schema drift
-    /// within a boot.
-    fn schemas(&self) -> Vec<SchemaDefinition>;
-
-    /// Return current rows for the requested relation.
-    fn scan(&self, request: &ScanRequest) -> Result<RowStream, ProjectionError>;
-
-    /// Open a subscription. Default: unsupported. Providers with
-    /// event-log or materialized-view relations override.
-    fn subscribe(
-        &self,
-        _request: &SubscriptionRequest,
-    ) -> Result<EventStream, ProjectionError> {
-        Err(ProjectionError::Unsupported(
-            "subscribe() not implemented by this provider".into(),
-        ))
-    }
-}
 
 // ---------------------------------------------------------------------
 // SystemProjections — the first concrete provider.
