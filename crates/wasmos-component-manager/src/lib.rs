@@ -1,4 +1,4 @@
-//! `wasmos-component-manager` — Slice B of ADR-0010.
+//! `wasmos-component-manager` — Slice C of ADR-0010.
 //!
 //! Publishes seven administrative procedures under the
 //! `wasmos.components` schema as a native Rust [`ProcedureProvider`]:
@@ -13,24 +13,52 @@
 //! | `wasmos.components.stop(instance_id)` | `atomic` | `wasmos:component-manager/stop` |
 //! | `wasmos.components.start(name, source, config)` | `workflow` | `wasmos:component-manager/start` |
 //!
-//! # Slice B boundary
+//! # Slice C boundary
 //!
-//! - `list`, `instances`, `unload`, `stop` mutate the in-memory
-//!   registry directly (unchanged from Slice A).
-//! - `load` now compiles the resolved source into a real
+//! - `list`, `instances`, `unload` mutate the in-memory registry
+//!   directly (unchanged from Slice A/B).
+//! - `load` compiles the resolved source into a real
 //!   `wasmtime::component::Component::from_binary`, populates
 //!   sha256 (hex) + byte size on the record, and stores the
-//!   compiled artifact under `ComponentRecord.compiled` for
-//!   Slice-C `instantiate` to pick up. The `source` argument is
-//!   resolved via a path-first / base64-fallback heuristic
-//!   documented on `loader::resolve_source`.
-//! - `instantiate` still fabricates a UUIDv7 instance id and
-//!   never touches the compiled component — Slice C wires the
-//!   `HostComponentLinker` path.
+//!   compiled artifact under `ComponentRecord.compiled`
+//!   (Slice B; unchanged).
+//! - `instantiate` **now builds a real
+//!   `wasmtime::component::Instance` in a fresh sub-store** via
+//!   [`loader::instantiate_component`], parks the
+//!   `Arc<Mutex<Store<CmStoreState>>>` + `Instance` pair on the
+//!   [`InstanceRecord`], and returns a UUIDv7 handle. Missing
+//!   component ids now surface as
+//!   [`wasmos_sql_types::procedures::ProcedureError::NotFound`]
+//!   (Slice A/B collapsed this into `InvalidArgument`).
+//! - `stop` **now actually drops the Store** — removing the record
+//!   from the registry releases the last `Arc<Mutex<Store>>` and
+//!   the wasmtime resources go with it.
 //! - `start` still returns a synthetic terminal workflow-id and
 //!   routes through the fabricating `load_into_registry` stub so
 //!   opaque source strings continue to work — Slice E rewires
 //!   `start` on the workflow substrate.
+//!
+//! ## Capability wiring boundary
+//!
+//! The linker Slice C builds is a plain
+//! `wasmtime::component::Linker::<CmStoreState>::new(&engine)` —
+//! nothing linked. This ships the mechanism (Store + Instance +
+//! drop chain) without co-shipping the linker-sharing design that
+//! Slice B deferred (whether the component manager reuses
+//! `wasmos-runtime`'s `caps::wasmcm_host::add_to_linker` machinery
+//! or owns its own copy). Consequences:
+//!
+//! - `instantiate` succeeds on components with zero imports (the
+//!   10-byte `wat::parse_str("(component)")` fixture, plus any
+//!   real component that talks over exports only).
+//! - `instantiate` fails with
+//!   [`wasmos_sql_types::procedures::ProcedureError::InvalidArgument`]
+//!   carrying the unresolved-import name for any component that
+//!   imports `wasmos:host/*`.
+//!
+//! Full Layer-1 capability wiring is Slice C.2 (or Slice D
+//! depending on WasmCM-lane priority). See
+//! [`loader::instantiate_component`]'s doc for the rationale.
 //!
 //! # Capability grammar
 //!
@@ -80,8 +108,9 @@ pub mod registry;
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
 
+pub use loader::InstantiateResult;
 pub use provider::{ComponentManager, Config, EngineInitError};
-pub use registry::{ComponentRecord, InstanceRecord, LaneHint};
+pub use registry::{CmStoreState, ComponentRecord, InstanceRecord, LaneHint};
 
 /// Upcast a [`ComponentManager`] into an `Arc<dyn ProcedureProvider>`
 /// so the caller can hand it to `SqlService::register_procedure_provider`

@@ -3,42 +3,48 @@
 //! Slice A shipped a fabricating stub — [`load_into_registry`] —
 //! that assigned a UUIDv7 and stored caller-supplied metadata
 //! verbatim without touching wasmtime. Slice B (ADR-0010 §Rollout
-//! step 3) upgrades the mainline `load` procedure to actually
+//! step 3) upgraded the mainline `load` procedure to actually
 //! resolve the caller's source, compile it with
 //! `wasmtime::component::Component::from_binary`, and record the
-//! sha256 + byte size on the [`ComponentRecord`] so `list()` rows
-//! carry the digest ADR-0010 §The procedure catalog specifies.
+//! sha256 + byte size on the [`ComponentRecord`]. Slice C (ADR-0010
+//! §Rollout step 4) now adds [`instantiate_component`], which
+//! builds a fresh sub-store, runs `Linker::instantiate`, and hands
+//! back an [`InstantiateResult`] that
+//! [`crate::registry::InstanceRecord`] parks under an
+//! `Arc<Mutex<Store<CmStoreState>>>` so the store stays live until
+//! `stop` drops the last `Arc`.
 //!
-//! What Slice B does NOT do:
+//! What Slice C does NOT do:
 //!
-//! - **Instantiation.** `instantiate` still fabricates an instance
-//!   id and never touches the compiled `Component`. Slice C wires
-//!   the `HostComponentLinker` path.
+//! - **Capability wiring.** The linker Slice C builds is a plain
+//!   `wasmtime::component::Linker::<CmStoreState>::new(&engine)` —
+//!   nothing linked. This is enough to instantiate components with
+//!   zero imports (the 10-byte `wat::parse_str("(component)")`
+//!   fixture the tests use), and intentionally not enough for a
+//!   component that imports `wasmos:host/*`. The full Layer-1
+//!   capability wiring is Slice C.2 / D (see the ADR-0010 §Rollout
+//!   step 4-6 discussion and the module-level rationale below on
+//!   [`instantiate_component`]).
 //! - **Lane selection.** Every real load is tagged
-//!   [`LaneHint::Native`] — Slice B is the native lane only. The
-//!   WasmCM lane arrives with Slice D and will set
+//!   [`LaneHint::Native`] — Slice C is still the native lane only.
+//!   The WasmCM lane arrives with Slice D and will set
 //!   [`LaneHint::WasmCm`] here.
 //! - **`start`.** The `start` procedure is workflow-class and its
 //!   Slice-A fabrication path is preserved via
 //!   [`load_into_registry`]; Slice E rewires `start` on the
 //!   workflow substrate.
-//!
-//! The two entry points (fabricating [`load_into_registry`], real
-//! [`load`]) coexist rather than being unified so `start`'s
-//! synthetic-workflow shape stays green through Slice B — the two
-//! diverge only in whether they touch wasmtime.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use wasmtime::component::Component;
-use wasmtime::Engine;
+use wasmtime::component::{Component, Instance, Linker};
+use wasmtime::{Engine, Store};
 
-use crate::registry::{Compiled, ComponentRecord, LaneHint, Registry};
+use crate::registry::{Compiled, CmStoreState, ComponentRecord, LaneHint, Registry};
 
 /// Load-time result: the fabricated component id + the record that
 /// went into the registry. `procedures.rs` returns the id; the
@@ -104,6 +110,43 @@ pub enum LoaderError {
     /// resolved bytes.
     #[error("compile: {0}")]
     Compile(String),
+    /// [`Linker::instantiate`] failed — the component either
+    /// imports something the Slice-C empty linker cannot satisfy
+    /// or trapped during its start section. Message carries the
+    /// wasmtime error verbatim (formatted with `{e:#}`) so the
+    /// unresolved import name reaches the caller.
+    #[error("instantiate: {0}")]
+    Instantiate(String),
+}
+
+/// Slice-C result of [`instantiate_component`]: the fresh sub-store
+/// the instance runs in, plus the `Instance` handle indexing into
+/// that store.
+///
+/// Both fields are owned; the caller (`register_instance` in
+/// [`crate::registry::Registry`]) parks them on an
+/// [`crate::registry::InstanceRecord`] where the `Arc<Mutex<Store>>`
+/// keeps the store alive until `stop` drops the last reference.
+///
+/// `Debug` is implemented by hand because [`Store<CmStoreState>`]
+/// prints as `Store { .. }` which is noisy; the placeholder here
+/// matches the [`crate::registry::InstanceRecord`] convention.
+pub struct InstantiateResult {
+    /// Live sub-store — owns the instance memory + module state.
+    /// `Arc<Mutex<...>>` for Send+Sync while still allowing
+    /// interior mutation on future export calls.
+    pub store: Arc<Mutex<Store<CmStoreState>>>,
+    /// Handle into the store. `Copy`, so freely embedded.
+    pub instance: Instance,
+}
+
+impl std::fmt::Debug for InstantiateResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstantiateResult")
+            .field("store", &"<Arc<Mutex<Store<CmStoreState>>>>")
+            .field("instance", &self.instance)
+            .finish()
+    }
 }
 
 /// Resolve the `source` string into raw component bytes.
@@ -179,6 +222,62 @@ pub fn compile_component(
         component: Arc::new(component),
         sha256,
         size,
+    })
+}
+
+/// Slice-C instantiation: build a fresh sub-store, run
+/// `Linker::instantiate`, hand back the live pair.
+///
+/// **Empty linker on purpose.** The Slice-C landing intentionally
+/// builds `Linker::<CmStoreState>::new(&engine)` with nothing
+/// linked. Rationale:
+///
+/// 1. It ships the mechanism (Store + Instance + drop chain) that
+///    Slice C.2 needs, without co-shipping the linker-sharing
+///    design that Slice B deferred (whether the component manager
+///    reuses `wasmos-runtime`'s
+///    `caps::wasmcm_host::add_to_linker` machinery or owns its
+///    own copy — that's a workspace-topology call, not a Slice C
+///    call).
+/// 2. It succeeds on components that import nothing — the empty
+///    `wat::parse_str("(component)")` fixture the tests use,
+///    plus any real component that speaks its whole surface over
+///    exports only.
+/// 3. It fails cleanly (`LoaderError::Instantiate` carrying the
+///    unresolved import name from wasmtime) on components that do
+///    import `wasmos:host/*`, and that error surfaces as
+///    `ProcedureError::InvalidArgument` at the `instantiate`
+///    CALL — a caller sees a diagnostic pointing at the missing
+///    import rather than a silent partial start.
+///
+/// Slice C.2 replaces this call site with the linker that
+/// `wasmos-runtime` already populates for the runtime crate's
+/// own instantiate paths — same signature, different linker
+/// construction.
+///
+/// # Errors
+///
+/// [`LoaderError::Instantiate`] wrapping the wasmtime error when
+/// the linker cannot satisfy imports or the component's start
+/// section traps.
+pub fn instantiate_component(
+    engine: &Engine,
+    compiled: &Component,
+) -> Result<InstantiateResult, LoaderError> {
+    // Placeholder store data — Slice C.2 grows this into the
+    // capability set / host-state pointers the Layer-1 wiring
+    // reads. See `CmStoreState`'s doc.
+    let mut store = Store::new(engine, CmStoreState);
+    // Empty linker on purpose (see fn doc). Sync `instantiate` is
+    // the correct call for empty-import components; async_support
+    // stays off on the manager's engine (see `ComponentManager::new`).
+    let linker: Linker<CmStoreState> = Linker::new(engine);
+    let instance = linker
+        .instantiate(&mut store, compiled)
+        .map_err(|e| LoaderError::Instantiate(format!("{e:#}")))?;
+    Ok(InstantiateResult {
+        store: Arc::new(Mutex::new(store)),
+        instance,
     })
 }
 
@@ -463,6 +562,63 @@ mod tests {
         assert!(matches!(err, LoaderError::Compile(_)), "{err:?}");
         // Failed load must not leave a partial record behind.
         assert_eq!(r.component_count(), 0);
+    }
+
+    #[test]
+    fn instantiate_component_builds_live_pair() {
+        // Slice-C: an empty component instantiates against an empty
+        // linker. Result carries a live Store (single Arc) + Instance.
+        let engine = test_engine();
+        let bytes = tiny_component_bytes();
+        let compiled = Component::from_binary(&engine, &bytes).expect("compile");
+        let live = instantiate_component(&engine, &compiled).expect("instantiate");
+        assert_eq!(
+            Arc::strong_count(&live.store),
+            1,
+            "InstantiateResult owns the sole Arc"
+        );
+        // Instance is Copy — Debug format should contain the type
+        // name, sanity check that we actually got something back.
+        let dbg = format!("{live:?}");
+        assert!(dbg.contains("InstantiateResult"), "{dbg}");
+    }
+
+    #[test]
+    fn instantiate_component_dropping_result_drops_store() {
+        // The drop chain flows: InstantiateResult drops → last Arc
+        // drops → Store drops. Assert via a sibling clone whose
+        // strong count falls back to 1 once the result is dropped.
+        let engine = test_engine();
+        let bytes = tiny_component_bytes();
+        let compiled = Component::from_binary(&engine, &bytes).expect("compile");
+        let live = instantiate_component(&engine, &compiled).expect("instantiate");
+        let witness = live.store.clone();
+        assert_eq!(Arc::strong_count(&witness), 2);
+        drop(live);
+        assert_eq!(
+            Arc::strong_count(&witness),
+            1,
+            "dropping InstantiateResult releases its Arc"
+        );
+    }
+
+    #[test]
+    fn instantiate_component_with_import_fails() {
+        // A component that imports a function from a `foo` interface
+        // cannot instantiate against the Slice-C empty linker.
+        // Confirms the failure path maps to LoaderError::Instantiate.
+        let engine = test_engine();
+        let wat = r#"
+            (component
+              (import "foo" (instance $i
+                (export "bar" (func))))
+            )
+        "#;
+        let bytes = wat::parse_str(wat).expect("wat parses import-only component");
+        let compiled = Component::from_binary(&engine, &bytes).expect("compile");
+        let err = instantiate_component(&engine, &compiled)
+            .expect_err("empty linker cannot satisfy `foo`");
+        assert!(matches!(err, LoaderError::Instantiate(_)), "{err:?}");
     }
 
     #[test]

@@ -37,6 +37,9 @@ use crate::loader::{self, load_into_registry, LoaderError};
 use crate::provider::ComponentManager;
 use crate::registry::{ComponentRecord, InstanceRecord, RegistryError};
 
+use std::sync::Arc;
+use wasmtime::component::Component;
+
 /// Fixed capacity of the [`IdempotencyCache`] ring buffer — small
 /// on purpose so Slice B stays bounded without a durability story.
 pub const IDEMPOTENCY_SLOTS: usize = 16;
@@ -197,10 +200,11 @@ fn handle_unload(
 }
 
 // ---------------------------------------------------------------------
-// instantiate — fabricates an instance-id against an existing
-// component. Same idempotency shape as `load`. Slice B does NOT
-// touch the compiled `wasmtime::component::Component` on the
-// referenced record — instance construction lands with Slice C.
+// instantiate — Slice C: build a fresh sub-store, run
+// `Linker::instantiate` (empty linker on purpose — see
+// `loader::instantiate_component` for the rationale), park the
+// live pair on an InstanceRecord, return the fabricated
+// instance-id. Same idempotency shape as `load`.
 // ---------------------------------------------------------------------
 
 fn handle_instantiate(
@@ -217,17 +221,47 @@ fn handle_instantiate(
         }
     }
 
-    let instance_id = Uuid::now_v7();
-    let record = InstanceRecord {
-        id: instance_id,
-        component_id,
-        config,
-        started_at_ns: wall_clock_ns(),
-        principal: ctx.principal.clone(),
+    // Extract the Arc<Component> in a tight scope so the immutable
+    // borrow on `state.registry` ends before we need &mut below.
+    // NotFound if the component_id is unknown (per ADR-0010 shape);
+    // InvalidArgument if the record exists but has no compiled
+    // artifact (Slice-A stub path — only `start` still routes
+    // through that today).
+    let compiled: Arc<Component> = {
+        let record = state
+            .registry
+            .find_component(component_id)
+            .ok_or(ProcedureError::NotFound)?;
+        record
+            .compiled
+            .as_ref()
+            .ok_or_else(|| {
+                ProcedureError::InvalidArgument(format!(
+                    "component {component_id} has no compiled artifact \
+                     (Slice-A stub load); Slice-C instantiate requires \
+                     a real compile via wasmos.components.load"
+                ))
+            })?
+            .0
+            .clone()
     };
+
+    // Slice-C real instantiation. Runs OUTSIDE the compiled-borrow
+    // scope so we can re-borrow the registry mutably to register
+    // the resulting live handle.
+    let live = loader::instantiate_component(cm.engine(), compiled.as_ref())
+        .map_err(loader_err)?;
+
+    let instance_id = Uuid::now_v7();
     state
         .registry
-        .insert_instance(record)
+        .register_instance(
+            component_id,
+            instance_id,
+            ctx.principal.clone(),
+            config,
+            live,
+        )
         .map_err(registry_err)?;
     let result = ProcedureResult::Rows(vec![Value::String(instance_id.to_string())]);
     if let Some(op) = ctx.operation_id.as_deref() {
@@ -477,13 +511,9 @@ fn poisoned<T>(_e: std::sync::PoisonError<T>) -> ProcedureError {
     )
 }
 
-fn wall_clock_ns() -> u64 {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
-}
+// (Slice-B `wall_clock_ns` helper was removed with Slice C —
+// `Registry::register_instance` now stamps `started_at_ns` itself,
+// so the procedures module no longer needs a local clock helper.)
 
 #[cfg(test)]
 mod tests {
@@ -612,6 +642,11 @@ mod tests {
 
     #[test]
     fn instantiate_requires_loaded_component() {
+        // Slice C: instantiate against an unknown component_id is
+        // NotFound (was InvalidArgument via referential-integrity
+        // guard in Slice A/B — Slice C hoists the lookup ahead of
+        // the wasmtime call so we can distinguish "component id
+        // not known" from "wasmtime rejected the compile" cleanly).
         let cm = ComponentManager::default();
         let bogus = Uuid::now_v7().to_string();
         let err = cm
@@ -621,7 +656,116 @@ mod tests {
                 &ctx(None),
             )
             .expect_err("must reject dangling instantiate");
-        assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
+        assert_eq!(err, ProcedureError::NotFound, "got {err:?}");
+    }
+
+    #[test]
+    fn instantiate_returns_uuidv7_and_registers_live_instance() {
+        // Slice-C contract: instantiate against a real loaded
+        // component returns a UUIDv7 handle AND the instances()
+        // listing gains a row referencing it.
+        let cm = ComponentManager::default();
+        let ProcedureResult::Rows(load_rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("c".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load")
+        else {
+            panic!("expected Rows from load");
+        };
+        let Value::String(cid) = &load_rows[0] else {
+            panic!("string handle expected")
+        };
+
+        let ProcedureResult::Rows(inst_rows) = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(cid.clone()), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .expect("instantiate")
+        else {
+            panic!("expected Rows from instantiate");
+        };
+        assert_eq!(inst_rows.len(), 1);
+        let Value::String(iid) = &inst_rows[0] else {
+            panic!("string handle expected");
+        };
+        let parsed = Uuid::parse_str(iid).expect("parseable uuid");
+        assert_eq!(parsed.get_version_num(), 7, "must be UUIDv7");
+
+        // instances(cid) shows the row.
+        let ProcedureResult::Rows(inst_list) = cm
+            .invoke(
+                "instances",
+                &[Value::String(cid.clone())],
+                &ctx(None),
+            )
+            .expect("instances")
+        else {
+            panic!("expected Rows from instances")
+        };
+        assert_eq!(inst_list.len(), 1);
+    }
+
+    #[test]
+    fn stop_removes_live_instance() {
+        // Slice-C: stop should route through remove_instance and
+        // the record's Arc<Mutex<Store>> should drop. Observed via
+        // the post-stop instances() call being empty.
+        let cm = ComponentManager::default();
+        let ProcedureResult::Rows(load_rows) = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("c".into()),
+                    Value::String(tiny_component_b64()),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect("load")
+        else {
+            panic!()
+        };
+        let Value::String(cid) = &load_rows[0] else {
+            panic!()
+        };
+        let ProcedureResult::Rows(inst_rows) = cm
+            .invoke(
+                "instantiate",
+                &[Value::String(cid.clone()), Value::String("{}".into())],
+                &ctx(None),
+            )
+            .expect("instantiate")
+        else {
+            panic!()
+        };
+        let Value::String(iid) = &inst_rows[0] else {
+            panic!()
+        };
+
+        match cm
+            .invoke("stop", &[Value::String(iid.clone())], &ctx(None))
+            .expect("stop")
+        {
+            ProcedureResult::Void => {}
+            other => panic!("expected Void, got {other:?}"),
+        }
+
+        let ProcedureResult::Rows(list) = cm
+            .invoke("instances", &[], &ctx(None))
+            .expect("instances")
+        else {
+            panic!()
+        };
+        assert!(list.is_empty(), "stop must remove the instance");
     }
 
     #[test]

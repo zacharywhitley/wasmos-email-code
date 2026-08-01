@@ -4,24 +4,30 @@
 //! [`Uuid`] (UUIDv7 handles).
 //!
 //! Slice A held caller-supplied metadata only. Slice B (ADR-0010
-//! §Rollout step 3) grows [`ComponentRecord`] to also hold the
+//! §Rollout step 3) grew [`ComponentRecord`] to also hold the
 //! compiled `wasmtime::component::Component` (through the
 //! [`Compiled`] newtype so the outer struct can still derive
 //! `Debug`) plus the sha256 + byte size the `list()` row shape
-//! publishes. `instances` records stay untouched — Slice C wires
-//! live `wasmtime::Store` handles under [`InstanceRecord`].
+//! publishes. Slice C (ADR-0010 §Rollout step 4) now grows
+//! [`InstanceRecord`] to also hold a live `wasmtime::Store` (via
+//! `Arc<Mutex<Store<CmStoreState>>>` so the record stays Send+Sync)
+//! and the resulting `wasmtime::component::Instance` handle;
+//! [`Registry::remove_instance`] drops the last `Arc` and the store
+//! goes with it, freeing the wasmtime resources.
 //!
 //! A `bindings` table (per-instance capability wiring records) is
 //! **still deferred** — the shape depends on how the native
-//! lane surfaces its `HostComponentLinker` capability set, which is
-//! Slice C work. Adding a third field to this struct is cheap when
-//! that lands.
+//! lane surfaces its `HostComponentLinker` capability set. Slice C
+//! ships the mechanism against an empty linker (see
+//! [`crate::loader::instantiate_component`]); the capability set
+//! lives on [`CmStoreState`] once Slice C.2 wires it.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
-use wasmtime::component::Component;
+use wasmtime::component::{Component, Instance};
+use wasmtime::Store;
 
 /// Hint at which wasm-cm lane a component was loaded on. Recorded
 /// at `load` time so `instantiate` for the same component uses the
@@ -115,11 +121,45 @@ pub struct ComponentRecord {
     pub compiled: Option<Compiled>,
 }
 
+/// Store-data type parametrising [`Store<CmStoreState>`]. Slice C
+/// ships this as an empty unit struct — a named placeholder so
+/// Slice C.2 can grow real fields (host-state pointers, capability
+/// set, `wasmos:host/*` binding table) as additive changes without
+/// churning every `Store` construction site.
+///
+/// Kept `pub` (not `pub(crate)`) because it flows through
+/// [`crate::loader::InstantiateResult::store`] and
+/// [`InstanceRecord::store`], both of which are `pub`. Deriving
+/// `Debug + Default + Clone + Copy` is safe on a unit struct and
+/// keeps `Store<CmStoreState>: Debug` (which the derives on
+/// [`InstanceRecord`] rely on transitively).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CmStoreState;
+
 /// One live instance of a loaded component.
 ///
-/// Same shape discipline as [`ComponentRecord`]: the fields mirror
-/// what `wasmos.components.instances()` publishes.
-#[derive(Debug, Clone)]
+/// Slice A held caller-supplied metadata only. Slice C (ADR-0010
+/// §Rollout step 4) now also carries:
+///
+/// - `store` — an `Arc<Mutex<Store<CmStoreState>>>` owning the live
+///   wasmtime sub-store the instance runs in. `Arc<Mutex<...>>`
+///   makes the record Send+Sync (a bare `Store` is `!Sync`) while
+///   letting the interior state stay mutable when a future export
+///   call reaches for `&mut Store`. The last `Arc` drop releases
+///   the store and its instance memory; that happens as the record
+///   leaves the map on [`Registry::remove_instance`].
+/// - `instance` — the `wasmtime::component::Instance` handle
+///   linker instantiation produced. `Instance` is `Copy`, so
+///   storing it inline is cheap; it is only meaningful while the
+///   backing `store` is alive, so it lives alongside `store` on
+///   the same record.
+///
+/// `Clone` is deliberately NOT derived: the shared-ownership
+/// story lives on the `Arc<Mutex<Store>>` field, and duplicating
+/// the whole record would produce two map entries pointing at the
+/// same store — semantically confusing and never needed by the
+/// current call sites (`insert_instance` moves the record in,
+/// `instances()` hands out `&InstanceRecord`).
 pub struct InstanceRecord {
     /// UUIDv7 handle.
     pub id: Uuid,
@@ -128,12 +168,40 @@ pub struct InstanceRecord {
     /// instantiating against an unknown component id is rejected.
     pub component_id: Uuid,
     /// Raw `policy-json` config blob from the
-    /// `instantiate(_, config)` call. Opaque to Slice B.
+    /// `instantiate(_, config)` call. Opaque to Slice C.
     pub config: String,
     /// Wall-clock nanoseconds since Unix epoch at instantiation.
     pub started_at_ns: u64,
     /// Principal that requested the instantiation.
     pub principal: String,
+    /// Live wasmtime sub-store owning this instance's state. The
+    /// `Arc<Mutex<...>>` wrapper keeps the record Send+Sync and
+    /// lets Slice-D+ export calls acquire `&mut Store`. Dropping
+    /// the last `Arc` releases the store — that happens when
+    /// [`Registry::remove_instance`] removes the record.
+    pub store: Arc<Mutex<Store<CmStoreState>>>,
+    /// The instantiated component handle. `Copy` handle into the
+    /// backing `store`; only meaningful while `store` is alive.
+    pub instance: Instance,
+}
+
+impl std::fmt::Debug for InstanceRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Custom Debug: `Store<CmStoreState>: Debug` (because
+        // `CmStoreState: Debug`) but the Mutex/Arc wrapping renders
+        // as `Mutex { data: Store { .. } }` which is noisy in test
+        // failure messages. An opaque placeholder is friendlier
+        // and matches the [`Compiled`] convention above.
+        f.debug_struct("InstanceRecord")
+            .field("id", &self.id)
+            .field("component_id", &self.component_id)
+            .field("config", &self.config)
+            .field("started_at_ns", &self.started_at_ns)
+            .field("principal", &self.principal)
+            .field("store", &"<Arc<Mutex<Store<CmStoreState>>>>")
+            .field("instance", &self.instance)
+            .finish()
+    }
 }
 
 /// The in-memory registry. Bare `HashMap`s under `&mut self` — the
@@ -180,8 +248,8 @@ impl Registry {
     /// Insert an instance record. Rejects with
     /// [`RegistryError::ComponentNotLoaded`] if the referenced
     /// component id is not currently loaded — the registry honours
-    /// referential integrity even though live wasmtime instantiation
-    /// is a Slice-C+ concern.
+    /// referential integrity independently of whether the record
+    /// carries a live wasmtime `Store` (Slice C) or not.
     ///
     /// # Errors
     ///
@@ -196,6 +264,50 @@ impl Registry {
         }
         self.instances.insert(record.id, record);
         Ok(())
+    }
+
+    /// Slice-C convenience: build an [`InstanceRecord`] from the
+    /// caller-supplied identity fields plus the live
+    /// [`crate::loader::InstantiateResult`] and insert it in one
+    /// shot. Wall-clock timestamp is stamped here so
+    /// [`crate::procedures`] does not need to duplicate the helper.
+    ///
+    /// Returns `()` rather than a cloned record — [`InstanceRecord`]
+    /// is intentionally non-`Clone` (see the type's doc) so the
+    /// map holds the single owning copy of the `Arc<Mutex<Store>>`.
+    /// Callers already know the `instance_id` they passed in.
+    ///
+    /// # Errors
+    ///
+    /// [`RegistryError::ComponentNotLoaded`] when `component_id`
+    /// is not present in the components map.
+    pub fn register_instance(
+        &mut self,
+        component_id: Uuid,
+        instance_id: Uuid,
+        principal: String,
+        config: String,
+        live: crate::loader::InstantiateResult,
+    ) -> Result<(), RegistryError> {
+        let record = InstanceRecord {
+            id: instance_id,
+            component_id,
+            config,
+            started_at_ns: wall_clock_ns(),
+            principal,
+            store: live.store,
+            instance: live.instance,
+        };
+        self.insert_instance(record)
+    }
+
+    /// Borrow a component record by id, or `None` when the id is
+    /// not loaded. Slice-C `instantiate` uses this to read
+    /// [`ComponentRecord::compiled`] before handing the
+    /// `Arc<Component>` to [`crate::loader::instantiate_component`].
+    #[must_use]
+    pub fn find_component(&self, id: Uuid) -> Option<&ComponentRecord> {
+        self.components.get(&id)
     }
 
     /// Drop a component. Cascades: every instance of the component
@@ -266,6 +378,20 @@ impl Registry {
     }
 }
 
+/// Wall-clock nanoseconds since Unix epoch. Duplicated (rather than
+/// imported from [`crate::loader`]) so the registry stays free of a
+/// loader dep — the two use sites are equivalent by inspection.
+/// Pre-1970 `SystemTime::now()` and overflows both collapse to `0`
+/// / `u64::MAX` respectively; audit correlation ids give a real
+/// ordering signal.
+fn wall_clock_ns() -> u64 {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,13 +411,33 @@ mod tests {
         }
     }
 
-    fn mk_instance(id: Uuid, component_id: Uuid) -> InstanceRecord {
+    /// Shared engine for the registry tests. `wasm_component_model(true)`
+    /// is the only feature Slice C needs.
+    fn test_engine() -> wasmtime::Engine {
+        let mut cfg = wasmtime::Config::new();
+        cfg.wasm_component_model(true);
+        wasmtime::Engine::new(&cfg).expect("engine")
+    }
+
+    /// Build a real `InstanceRecord` backed by the tiny 10-byte
+    /// `(component)` fixture the loader tests use. Routes through
+    /// [`crate::loader::instantiate_component`] so the registry
+    /// tests exercise the same construction path Slice-C
+    /// `handle_instantiate` takes.
+    fn mk_live_instance(id: Uuid, component_id: Uuid) -> InstanceRecord {
+        let bytes = wat::parse_str("(component)").expect("wat parses");
+        let engine = test_engine();
+        let component = Component::from_binary(&engine, &bytes).expect("compile");
+        let live = crate::loader::instantiate_component(&engine, &component)
+            .expect("empty-import component instantiates against empty linker");
         InstanceRecord {
             id,
             component_id,
             config: "{}".into(),
             started_at_ns: 0,
             principal: "test".into(),
+            store: live.store,
+            instance: live.instance,
         }
     }
 
@@ -314,7 +460,7 @@ mod tests {
         let missing = Uuid::now_v7();
         let inst_id = Uuid::now_v7();
         let err = r
-            .insert_instance(mk_instance(inst_id, missing))
+            .insert_instance(mk_live_instance(inst_id, missing))
             .expect_err("must reject dangling instance");
         assert_eq!(err, RegistryError::ComponentNotLoaded(missing));
     }
@@ -325,7 +471,7 @@ mod tests {
         let cid = Uuid::now_v7();
         let iid = Uuid::now_v7();
         r.insert_component(mk_component(cid, "c"));
-        r.insert_instance(mk_instance(iid, cid)).unwrap();
+        r.insert_instance(mk_live_instance(iid, cid)).unwrap();
         assert_eq!(r.instance_count(), 1);
         r.remove_component(cid).unwrap();
         assert_eq!(r.component_count(), 0);
@@ -359,12 +505,92 @@ mod tests {
         let c2 = Uuid::now_v7();
         r.insert_component(mk_component(c1, "c1"));
         r.insert_component(mk_component(c2, "c2"));
-        r.insert_instance(mk_instance(Uuid::now_v7(), c1)).unwrap();
-        r.insert_instance(mk_instance(Uuid::now_v7(), c1)).unwrap();
-        r.insert_instance(mk_instance(Uuid::now_v7(), c2)).unwrap();
+        r.insert_instance(mk_live_instance(Uuid::now_v7(), c1))
+            .unwrap();
+        r.insert_instance(mk_live_instance(Uuid::now_v7(), c1))
+            .unwrap();
+        r.insert_instance(mk_live_instance(Uuid::now_v7(), c2))
+            .unwrap();
         assert_eq!(r.instances(None).count(), 3);
         assert_eq!(r.instances(Some(c1)).count(), 2);
         assert_eq!(r.instances(Some(c2)).count(), 1);
+    }
+
+    #[test]
+    fn register_instance_builds_and_inserts_live_record() {
+        // Slice-C helper: `register_instance` should build an
+        // `InstanceRecord` from the supplied identity + live handle
+        // and insert it under referential-integrity constraints.
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        r.insert_component(mk_component(cid, "c"));
+
+        let engine = test_engine();
+        let bytes = wat::parse_str("(component)").expect("wat");
+        let component = Component::from_binary(&engine, &bytes).expect("compile");
+        let live = crate::loader::instantiate_component(&engine, &component)
+            .expect("instantiate");
+
+        let iid = Uuid::now_v7();
+        r.register_instance(cid, iid, "p".into(), "{}".into(), live)
+            .expect("register");
+        assert_eq!(r.instance_count(), 1);
+        let stored = r.instances(Some(cid)).next().expect("one instance");
+        assert_eq!(stored.id, iid);
+        assert_eq!(stored.component_id, cid);
+        assert_eq!(stored.principal, "p");
+        // wall-clock stamp is non-zero on any post-1970 host.
+        assert!(stored.started_at_ns > 0);
+    }
+
+    #[test]
+    fn register_instance_rejects_when_component_missing() {
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        let iid = Uuid::now_v7();
+        let engine = test_engine();
+        let bytes = wat::parse_str("(component)").expect("wat");
+        let component = Component::from_binary(&engine, &bytes).expect("compile");
+        let live = crate::loader::instantiate_component(&engine, &component)
+            .expect("instantiate");
+        let err = r
+            .register_instance(cid, iid, "p".into(), "{}".into(), live)
+            .expect_err("must reject");
+        assert_eq!(err, RegistryError::ComponentNotLoaded(cid));
+        assert_eq!(r.instance_count(), 0, "no partial insert");
+    }
+
+    #[test]
+    fn remove_instance_drops_store_arc() {
+        // Slice-C drop chain: removing an instance releases the last
+        // `Arc<Mutex<Store>>` owned by the record, dropping the
+        // wasmtime store. Assert via `Arc::strong_count` on a
+        // sibling clone we hold outside the registry: it goes from
+        // 2 (registry + our clone) to 1 (our clone only) after
+        // `remove_instance`.
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        r.insert_component(mk_component(cid, "c"));
+        let iid = Uuid::now_v7();
+        let record = mk_live_instance(iid, cid);
+        let store_witness = record.store.clone();
+        assert_eq!(Arc::strong_count(&store_witness), 2);
+        r.insert_instance(record).expect("insert");
+        r.remove_instance(iid).expect("remove");
+        assert_eq!(
+            Arc::strong_count(&store_witness),
+            1,
+            "removing the record must drop the registry-side Arc"
+        );
+    }
+
+    #[test]
+    fn find_component_by_id() {
+        let mut r = Registry::new();
+        let cid = Uuid::now_v7();
+        r.insert_component(mk_component(cid, "c"));
+        assert!(r.find_component(cid).is_some());
+        assert!(r.find_component(Uuid::now_v7()).is_none());
     }
 
     #[test]

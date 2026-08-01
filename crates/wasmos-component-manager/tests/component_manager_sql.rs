@@ -2,7 +2,7 @@
 //! procedures through a live `wasmos_runtime::sql::SqlService`
 //! `CALL` pipeline.
 //!
-//! Slice-B goals (Slice-A goals still enforced):
+//! Slice-C goals (Slice-A / Slice-B goals still enforced):
 //!
 //! 1. **Registration path works.** Constructing a
 //!    [`ComponentManager`], upcasting it via
@@ -23,6 +23,17 @@
 //!    non-zero size on the `list()` row.
 //! 5. **Slice B — invalid bytes → `InvalidArgument`.** A CALL with
 //!    base64-encoded garbage surfaces as `SqlError::InvalidArgument`.
+//! 6. **Slice C — `instantiate` builds a real `Instance`.** A CALL
+//!    against a component whose `compiled` field is populated
+//!    returns a UUIDv7 instance id, and the underlying record now
+//!    carries an `Arc<Mutex<Store<CmStoreState>>>` that stays live
+//!    until `stop` drops it.
+//! 7. **Slice C — `stop` drops the Store.** A `stop` CALL removes
+//!    the InstanceRecord from the registry; the drop chain frees
+//!    the wasmtime resources.
+//! 8. **Slice C — `instantiate` against a missing component is
+//!    NotFound.** ADR-0010 §The procedure catalog: missing handles
+//!    map to `SqlError::NotFound`.
 //!
 //! The test drives `SqlService::execute(...)` — the same entry point
 //! `wasmos-runtime` embedders (and the future WIT-bindgen provider)
@@ -310,6 +321,113 @@ fn load_real_component_populates_sha256_and_size() {
     assert!(
         row_json.contains(r#""lane":"native""#),
         "Slice-B loads land on native lane: {row_json}"
+    );
+}
+
+#[test]
+fn instantiate_real_component_returns_instance_id() {
+    // Slice-C contract: after `load`, an `instantiate` CALL against
+    // the returned component_id returns a fabricated UUIDv7 instance
+    // handle (the same shape Slice A/B returned, but now backed by
+    // a real `wasmtime::component::Instance` in a fresh sub-store).
+    let (svc, _mgr) = service_with_component_manager();
+    let load_sql = format!(
+        "CALL wasmos.components.load('demo', '{}', '{{}}')",
+        tiny_component_b64()
+    );
+    let load = svc.execute(&load_sql).expect("load real component");
+    let component_id = match &load.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("string handle expected, got {other:?}"),
+    };
+
+    let inst_sql = format!(
+        "CALL wasmos.components.instantiate('{component_id}', '{{}}')"
+    );
+    let inst = svc.execute(&inst_sql).expect("instantiate");
+    assert_eq!(inst.rows.len(), 1, "instantiate returns one scalar row");
+    let instance_id = match &inst.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("string handle expected, got {other:?}"),
+    };
+    let parsed = uuid::Uuid::parse_str(&instance_id).expect("uuid parses");
+    assert_eq!(
+        parsed.get_version_num(),
+        7,
+        "instance handle must be UUIDv7 per ADR-0010"
+    );
+}
+
+#[test]
+fn stop_removes_instance_from_registry() {
+    // Slice-C contract: `stop` drops the InstanceRecord, which
+    // releases the last `Arc<Mutex<Store>>` and frees the wasmtime
+    // resources. Observed through the post-stop `instances()`
+    // returning zero rows for the parent component.
+    let (svc, _mgr) = service_with_component_manager();
+    let load_sql = format!(
+        "CALL wasmos.components.load('demo', '{}', '{{}}')",
+        tiny_component_b64()
+    );
+    let load = svc.execute(&load_sql).expect("load");
+    let component_id = match &load.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("{other:?}"),
+    };
+    let inst_sql = format!(
+        "CALL wasmos.components.instantiate('{component_id}', '{{}}')"
+    );
+    let inst = svc.execute(&inst_sql).expect("instantiate");
+    let instance_id = match &inst.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("{other:?}"),
+    };
+
+    // Pre-stop: instances(component_id) sees the row.
+    let pre = svc
+        .execute(&format!(
+            "CALL wasmos.components.instances('{component_id}')"
+        ))
+        .expect("instances pre-stop");
+    assert_eq!(pre.rows.len(), 1, "pre-stop: one instance");
+
+    // Stop it.
+    svc.execute(&format!(
+        "CALL wasmos.components.stop('{instance_id}')"
+    ))
+    .expect("stop");
+
+    // Post-stop: zero rows.
+    let post = svc
+        .execute(&format!(
+            "CALL wasmos.components.instances('{component_id}')"
+        ))
+        .expect("instances post-stop");
+    assert!(
+        post.rows.is_empty(),
+        "stop must remove the instance: {:?}",
+        post.rows
+    );
+}
+
+#[test]
+fn instantiate_missing_component_returns_not_found() {
+    // Slice-C contract: instantiate against a fabricated (never-
+    // loaded) component_id surfaces as SqlError::NotFound. Slice
+    // A/B collapsed this into InvalidArgument via the registry
+    // referential-integrity guard; Slice C hoists the lookup ahead
+    // of the wasmtime call so callers can distinguish "component
+    // id unknown" from "wasmtime rejected the compile".
+    let (svc, _mgr) = service_with_component_manager();
+    let bogus = uuid::Uuid::now_v7().to_string();
+    let err = svc
+        .execute(&format!(
+            "CALL wasmos.components.instantiate('{bogus}', '{{}}')"
+        ))
+        .expect_err("missing component must not-found");
+    assert!(
+        matches!(err, wasmos_runtime::sql::SqlError::NotFound(_)),
+        "expected SqlError::NotFound, got {err:?}"
     );
 }
 

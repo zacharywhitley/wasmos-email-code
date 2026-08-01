@@ -2,7 +2,7 @@
 name = "wasmos-component-manager"
 version = "0.1.0"
 edition = "2021"
-description = "Component manager for WasmOS — Slice B of ADR-0010 (`wasmos.components.*` procedure surface). Publishes seven administrative procedures under the `wasmos.components` schema as a native Rust `ProcedureProvider`. Slice A shipped the crate skeleton, an in-memory registry, and the seven-procedure surface with fabricated UUIDv7 handles; Slice B upgrades `load` to compile the resolved bytes into a real `wasmtime::component::Component` and populate sha256 + size on the record while the id stays a fabricated UUIDv7. Slices C onward add native `instantiate` + `stop`, the WasmCM lane, and real `start`. Deliberately does not depend on `wasmos-runtime` so a future runtime → component-manager boot arrow closes without a workspace cycle."
+description = "Component manager for WasmOS — Slice C of ADR-0010 (`wasmos.components.*` procedure surface). Publishes seven administrative procedures under the `wasmos.components` schema as a native Rust `ProcedureProvider`. Slice A shipped the crate skeleton + in-memory registry with fabricated UUIDv7 handles; Slice B upgraded `load` to compile resolved bytes into a real `wasmtime::component::Component` and populate sha256 + size; Slice C now upgrades `instantiate` to build a real `wasmtime::component::Instance` in a fresh sub-store against an empty `Linker::<CmStoreState>` (nothing linked — Layer-1 capability wiring is Slice C.2 / D) and upgrades `stop` to actually drop the Store. Deliberately does not depend on `wasmos-runtime` so a future runtime → component-manager boot arrow closes without a workspace cycle."
 license = "MIT OR Apache-2.0"
 
 [lib]
