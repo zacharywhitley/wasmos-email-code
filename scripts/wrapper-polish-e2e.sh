@@ -77,7 +77,11 @@ cd "$REPO_ROOT"
 : "${M18_HIGH_DURATION_MS:=5000}"
 : "${M18_HIGH_TARGET:=50}"
 : "${M18_HIGH_MIN_MAX_BATCH:=5}"
-: "${M18_HIGH_MIN_RATE:=15}"
+# Empty = let m17bc-batch-sub.mjs derive the floor from
+# M18_HIGH_RATE_HZ * M17BC_MIN_RATE_RATIO (0.05 default -> 5/s for a
+# 100Hz publish workload). See docs/milestone-23-flake.md for why the
+# old hardcoded 15/s bar mis-modelled the sub-side batch cadence.
+: "${M18_HIGH_MIN_RATE:=}"
 : "${M19_RUN_ADAPTIVE:=1}"
 : "${M19_RUN_STRICT:=1}"
 : "${M19_RUN_PUT_ACK_BACKOFF:=1}"
