@@ -5048,41 +5048,19 @@ impl<E: HostEngine> Runtime<E> {
                     };
                 // Lift each param off the flat wire.  Scalars still
                 // ride the historical fast path; aggregates recurse
-                // through the memory-free walker in `marshal`.  The
-                // registry lock is scoped so it drops before the host
-                // dispatcher fires — the dispatcher may in principle
-                // re-enter through another trampoline that also
-                // needs the lock.
+                // through the memory-free walker in `marshal`.
                 //
-                // Wall 27: on the wasm32-unknown-unknown JSPI build the
-                // outer `call_export_core` may be suspended INSIDE its own
-                // registry-locked marshalling (call_realloc for a
-                // string/list arg is `WebAssembly.Suspending`-wrapped
-                // through the wasmos-browser loader). When a fresh
-                // `dispatch-host-callback` activation reaches this
-                // trampoline body during that outer suspension, the
-                // nospin::Mutex re-entry check fires an `unreachable`
-                // trap. `try_lock` surfaces the contention as a clean
-                // `Trap::Other` the CM dispatch path propagates rather
-                // than trapping.  Long-term follow-up: restructure the
-                // marshalling paths to release the registry lock around
-                // every engine.call boundary so the loud panic can be
-                // reinstated.
+                // Wall 27: the walker's leaf handle ops go through
+                // `ResourceCtx::with_registry` which locks and drops
+                // the guard in one call — no wasmcm-owned guard is
+                // ever held across `engine.call`, so a JSPI-parked
+                // outer activation can safely be re-entered by a
+                // fresh `dispatch-host-callback` firing this same
+                // trampoline body. See the type-level doc on
+                // `marshal::ResourceCtx` for the invariant.
                 let cm_args: Vec<ComponentValue> = {
-                    let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                            alloc::string::String::from(
-                                "wall27: canon-lower trampoline (memfree) arg-lift: \
-                                 resource registry contended — outer marshalling holds \
-                                 the lock across a JSPI yield",
-                            ),
-                        ))
-                    })?;
-                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
                     let mut resources_ctx = marshal::ResourceCtx {
-                        tables: &mut reg.tables,
-                        type_idx_to_id: &reg.type_idx_to_id,
-                        owner: reg.owner,
+                        registry: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
@@ -5170,22 +5148,10 @@ impl<E: HostEngine> Runtime<E> {
                         alloc::vec![v]
                     }
                     (Some(ValShape::Aggregate { vt, .. }), 1) => {
-                        // Wall 27: try_lock on the shared registry — see the arg-lift
-                        // block above for the discipline reason.
-                        let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::string::String::from(
-                                    "wall27: canon-lower trampoline (memfree) result-lower: \
-                                     resource registry contended — outer marshalling holds \
-                                     the lock across a JSPI yield",
-                                ),
-                            ))
-                        })?;
-                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        // Wall 27: build the ctx unguarded — leaf ops
+                        // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            tables: &mut reg.tables,
-                            type_idx_to_id: &reg.type_idx_to_id,
-                            owner: reg.owner,
+                            registry: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let local_ref: Option<&[Option<TypeDef>]> =
@@ -5623,18 +5589,8 @@ impl<E: HostEngine> Runtime<E> {
                                 .into(),
                         )
                     })?;
-                    // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                    // shared-registry re-entry story.
-                    let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                            alloc::string::String::from(
-                                "wall27: lift-to-lower adapter arg-marshalling: \
-                                 resource registry contended — outer marshalling holds \
-                                 the lock across a JSPI yield",
-                            ),
-                        ))
-                    })?;
-                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    // Wall 27: build the ctx unguarded — leaf ops
+                    // lock briefly via `with_registry`.
                     let l2o_ref: Option<&[Option<TypeIdx>]> =
                         if local_to_outer_res_captured.is_empty() {
                             None
@@ -5642,9 +5598,7 @@ impl<E: HostEngine> Runtime<E> {
                             Some(&local_to_outer_res_captured)
                         };
                     let mut resources_ctx = marshal::ResourceCtx {
-                        tables: &mut reg.tables,
-                        type_idx_to_id: &reg.type_idx_to_id,
-                        owner: reg.owner,
+                        registry: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut cm_params: Vec<ComponentValue> =
@@ -5782,18 +5736,8 @@ impl<E: HostEngine> Runtime<E> {
                             .into(),
                     )
                 })?;
-                // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                // shared-registry re-entry story.
-                let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                    wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                        alloc::string::String::from(
-                            "wall27: lift-to-lower adapter results-spill: \
-                             resource registry contended — outer marshalling holds \
-                             the lock across a JSPI yield",
-                        ),
-                    ))
-                })?;
-                let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                // Wall 27: build the ctx unguarded — leaf ops lock
+                // briefly via `with_registry`.
                 let l2o_ref: Option<&[Option<TypeIdx>]> =
                     if local_to_outer_res_captured.is_empty() {
                         None
@@ -5801,9 +5745,7 @@ impl<E: HostEngine> Runtime<E> {
                         Some(&local_to_outer_res_captured)
                     };
                 let mut resources_ctx = marshal::ResourceCtx {
-                    tables: &mut reg.tables,
-                    type_idx_to_id: &reg.type_idx_to_id,
-                    owner: reg.owner,
+                    registry: &resources_captured,
                     local_to_outer_res: l2o_ref,
                 };
                 let lifted = marshal::load_value_at_dyn(
@@ -5990,22 +5932,10 @@ impl<E: HostEngine> Runtime<E> {
                     (args, None)
                 };
                 let cm_args: Vec<ComponentValue> = {
-                    // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                    // shared-registry re-entry story.
-                    let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                            alloc::string::String::from(
-                                "wall27: canon-lower trampoline (memfull) arg-lift: \
-                                 resource registry contended — outer marshalling holds \
-                                 the lock across a JSPI yield",
-                            ),
-                        ))
-                    })?;
-                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    // Wall 27: build the ctx unguarded — leaf ops
+                    // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
-                        tables: &mut reg.tables,
-                        type_idx_to_id: &reg.type_idx_to_id,
-                        owner: reg.owner,
+                        registry: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
@@ -6129,22 +6059,10 @@ impl<E: HostEngine> Runtime<E> {
                             )));
                         }
                     };
-                    // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                    // shared-registry re-entry story.
-                    let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                            alloc::string::String::from(
-                                "wall27: canon-lower trampoline (memfull) results-spill store: \
-                                 resource registry contended — outer marshalling holds \
-                                 the lock across a JSPI yield",
-                            ),
-                        ))
-                    })?;
-                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    // Wall 27: build the ctx unguarded — leaf ops
+                    // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
-                        tables: &mut reg.tables,
-                        type_idx_to_id: &reg.type_idx_to_id,
-                        owner: reg.owner,
+                        registry: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     marshal::store_value_at_dyn(
@@ -6175,22 +6093,10 @@ impl<E: HostEngine> Runtime<E> {
                         alloc::vec![v]
                     }
                     (Some(ValShape::Aggregate { vt, .. }), 1) => {
-                        // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                        // shared-registry re-entry story.
-                        let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::string::String::from(
-                                    "wall27: canon-lower trampoline (memfull) result-lower memfree: \
-                                     resource registry contended — outer marshalling holds \
-                                     the lock across a JSPI yield",
-                                ),
-                            ))
-                        })?;
-                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        // Wall 27: build the ctx unguarded — leaf ops
+                        // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            tables: &mut reg.tables,
-                            type_idx_to_id: &reg.type_idx_to_id,
-                            owner: reg.owner,
+                            registry: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
@@ -6216,22 +6122,10 @@ impl<E: HostEngine> Runtime<E> {
                         marshal::to_host_values(cvs)
                     }
                     (Some(ValShape::MemoryMode { vt, .. }), 1) => {
-                        // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                        // shared-registry re-entry story.
-                        let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::string::String::from(
-                                    "wall27: canon-lower trampoline (memfull) result-lower memfull: \
-                                     resource registry contended — outer marshalling holds \
-                                     the lock across a JSPI yield",
-                                ),
-                            ))
-                        })?;
-                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        // Wall 27: build the ctx unguarded — leaf ops
+                        // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            tables: &mut reg.tables,
-                            type_idx_to_id: &reg.type_idx_to_id,
-                            owner: reg.owner,
+                            registry: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfull(
@@ -6412,22 +6306,10 @@ impl<E: HostEngine> Runtime<E> {
                 // memfree scalar/aggregate path in
                 // [`Self::mint_host_callback_handle_with_local`].
                 let cm_args: Vec<ComponentValue> = {
-                    // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                    // shared-registry re-entry story.
-                    let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                            alloc::string::String::from(
-                                "wall27: canon-lower trampoline (async) arg-lift: \
-                                 resource registry contended — outer marshalling holds \
-                                 the lock across a JSPI yield",
-                            ),
-                        ))
-                    })?;
-                    let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                    // Wall 27: build the ctx unguarded — leaf ops
+                    // lock briefly via `with_registry`.
                     let mut resources_ctx = marshal::ResourceCtx {
-                        tables: &mut reg.tables,
-                        type_idx_to_id: &reg.type_idx_to_id,
-                        owner: reg.owner,
+                        registry: &resources_captured,
                         local_to_outer_res: l2o_ref,
                     };
                     let mut out: Vec<ComponentValue> =
@@ -6500,22 +6382,10 @@ impl<E: HostEngine> Runtime<E> {
                         alloc::vec![v]
                     }
                     (Some(ValShape::Aggregate { vt, .. }), 1) => {
-                        // Wall 27: try_lock — see canon-lower memfree trampoline for the
-                        // shared-registry re-entry story.
-                        let mut reg_guard = resources_captured.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::string::String::from(
-                                    "wall27: canon-lower trampoline (async) result-lower: \
-                                     resource registry contended — outer marshalling holds \
-                                     the lock across a JSPI yield",
-                                ),
-                            ))
-                        })?;
-                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        // Wall 27: build the ctx unguarded — leaf ops
+                        // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            tables: &mut reg.tables,
-                            type_idx_to_id: &reg.type_idx_to_id,
-                            owner: reg.owner,
+                            registry: &resources_captured,
                             local_to_outer_res: l2o_ref,
                         };
                         let cvs = marshal::lower_flat_component_value_memfree(
@@ -8241,18 +8111,10 @@ impl<E: HostEngine> Runtime<E> {
                                 got = args.len(),
                             )));
                         }
-                        let mut reg_guard = registry.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::string::String::from(
-                                    "wall27: canon task.return trampoline: resource registry contended",
-                                ),
-                            ))
-                        })?;
-                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        // Wall 27: build the ctx unguarded — leaf ops
+                        // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            tables: &mut reg.tables,
-                            type_idx_to_id: &reg.type_idx_to_id,
-                            owner: reg.owner,
+                            registry: &registry,
                             local_to_outer_res: None,
                         };
                         let core_vals = marshal::from_host_values(args).map_err(|e| {
@@ -8261,7 +8123,7 @@ impl<E: HostEngine> Runtime<E> {
                             ))
                         })?;
                         let mut cursor = 0usize;
-                        let v = marshal::lift_flat_component_value_memfree(
+                        marshal::lift_flat_component_value_memfree(
                             &component_captured,
                             None,
                             vt,
@@ -8273,9 +8135,7 @@ impl<E: HostEngine> Runtime<E> {
                             wasmcm_host_api::Error::Invalid(alloc::format!(
                                 "canon task.return trampoline: lift aggregate: {e}"
                             ))
-                        })?;
-                        drop(reg_guard);
-                        v
+                        })?
                     }
                     Some(ValShape::MemoryMode { vt, flat }) => {
                         if args.len() != flat.len() {
@@ -8291,18 +8151,10 @@ impl<E: HostEngine> Runtime<E> {
                              HostCallbackMemory — synthesis-time refusal \
                              should have caught this",
                         );
-                        let mut reg_guard = registry.try_lock().ok_or_else(|| {
-                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                                alloc::string::String::from(
-                                    "wall27: canon task.return trampoline: resource registry contended",
-                                ),
-                            ))
-                        })?;
-                        let reg: &mut CanonResourceRegistry = &mut reg_guard;
+                        // Wall 27: build the ctx unguarded — leaf ops
+                        // lock briefly via `with_registry`.
                         let mut resources_ctx = marshal::ResourceCtx {
-                            tables: &mut reg.tables,
-                            type_idx_to_id: &reg.type_idx_to_id,
-                            owner: reg.owner,
+                            registry: &registry,
                             local_to_outer_res: None,
                         };
                         let core_vals = marshal::from_host_values(args).map_err(|e| {
@@ -8312,7 +8164,7 @@ impl<E: HostEngine> Runtime<E> {
                             ))
                         })?;
                         let mut cursor = 0usize;
-                        let v = marshal::lift_flat_component_value_memfull(
+                        marshal::lift_flat_component_value_memfull(
                             engine_dyn,
                             mem_ctx.memory,
                             mem_ctx.string_encoding,
@@ -8327,9 +8179,7 @@ impl<E: HostEngine> Runtime<E> {
                             wasmcm_host_api::Error::Invalid(alloc::format!(
                                 "canon task.return trampoline (memfull): lift: {e}"
                             ))
-                        })?;
-                        drop(reg_guard);
-                        v
+                        })?
                     }
                 };
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
@@ -13949,24 +13799,15 @@ impl RuntimeInstance {
         let (params_size, params_align) = params_tuple_layout(&component, &func_ty)?;
         let params_mode = flat_or_memory_params(&params_flat_types, params_size, params_align);
 
-        // M6: acquire the shared resource-table registry for the lower
-        // phase. Held inside a scoped block so the mutex guard drops
-        // BEFORE `engine.call` runs — that's essential because guest
-        // code may invoke a resource-canon trampoline synthesised by
-        // `synthesize_canon_lower_func`, and each trampoline locks the
-        // same registry. Holding the guard across `engine.call` would
-        // deadlock the spin-lock on the first such invocation.
+        // Wall 27: build the shared-registry ctx without holding any
+        // guard. `ResourceCtx::with_registry` acquires + drops the
+        // lock at every leaf handle op, so `call_realloc` and the
+        // memory writes below run OUTSIDE any wasmcm-owned guard.
+        // Guest canon-resource trampolines invoked during
+        // `engine.call` can safely lock the same registry mid-call.
         let host_args: Vec<Value> = {
-            let mut reg_guard = self.resources.lock();
-            // `spin::MutexGuard` returns `&mut T` only via `DerefMut`;
-            // Rust does not split-borrow through auto-deref, so
-            // explicitly reborrow into a local `&mut CanonResourceRegistry`
-            // before slicing off the individual fields.
-            let reg: &mut CanonResourceRegistry = &mut reg_guard;
             let mut resources = marshal::ResourceCtx {
-                tables: &mut reg.tables,
-                type_idx_to_id: &reg.type_idx_to_id,
-                owner: reg.owner,
+                registry: &self.resources,
                 local_to_outer_res: None,
             };
             match params_mode {
@@ -14037,8 +13878,10 @@ impl RuntimeInstance {
 
         // ---- Call ----
         //
-        // The registry lock is released above; guest-side canon-resource
-        // trampolines can freely lock it during this call.
+        // Wall 27: the marshalling walk never held a wasmcm-owned
+        // guard across `engine.call`; guest-side canon-resource
+        // trampolines can freely lock the registry during this call
+        // without contending with an outer walker.
         let host_results = engine.call(core_func, &host_args)?;
 
         // ---- Results ----
@@ -14056,19 +13899,12 @@ impl RuntimeInstance {
         };
         let results_mode = flat_or_memory_results(&result_flat_types, results_size, results_align);
 
-        // Re-acquire the registry for the lift phase, dropped again at
-        // the end of the block for the same reason as the lower phase.
+        // Wall 27: same shape as the lower phase above. `ResourceCtx`
+        // no longer borrows from a live guard; per-leaf locking sits
+        // inside `with_registry`.
         let out: Vec<ComponentValue> = {
-            let mut reg_guard = self.resources.lock();
-            // `spin::MutexGuard` returns `&mut T` only via `DerefMut`;
-            // Rust does not split-borrow through auto-deref, so
-            // explicitly reborrow into a local `&mut CanonResourceRegistry`
-            // before slicing off the individual fields.
-            let reg: &mut CanonResourceRegistry = &mut reg_guard;
             let mut resources = marshal::ResourceCtx {
-                tables: &mut reg.tables,
-                type_idx_to_id: &reg.type_idx_to_id,
-                owner: reg.owner,
+                registry: &self.resources,
                 local_to_outer_res: None,
             };
             match (&result_ty, results_mode) {
