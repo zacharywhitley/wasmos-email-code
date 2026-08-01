@@ -246,28 +246,16 @@ Verified no regression:
 
 ---
 
-## M24 followup
+## M24 followup — shipped
 
-**Per-shard LRU + configurable cap.** Under a sustained drop-storm
-against a router with >256 unique subscriber-with-drops ZIDs the
-single mutex becomes a serialization point AND the LRU thrashes
-(each fresh drop evicts a still-active subscriber). Two orthogonal
-mitigations:
+**Per-shard LRU + configurable cap** — landed as patch 0033
+(M24-shard-lru). See `docs/milestone-24-shard-lru.md` for the
+sharding design (16 shards keyed on ZID first-byte low nibble),
+the `FaceStateBuilder::drops_by_subscriber_cap` configurable-cap
+builder method, and the full verification story (11 unit tests,
+6 new for shard-distribution / configurable-cap semantics).
 
-1. **Shard by ZID first byte** — 16 shards, each with its own
-   `Mutex<BoundedDropsBySubscriberInner>` and CAP/16 entries. The
-   evicted counter becomes a per-shard array, snapshotted with
-   `.iter().sum()`. Reduces mutex contention 16× under drop-storm;
-   preserves the total footprint (~10 KiB/face).
-2. **Configurable cap** — expose `BoundedDropsBySubscriber::CAP`
-   as a `Face::new` parameter, plumbed from a config knob (add to
-   `zenoh::Config`? or a session-open parameter on the wasm
-   wrapper?). Operators whose workload naturally hits the cap
-   widen it rather than eating the LRU thrash.
-
-Both are cleanly additive — the shape change here (add a container
-type behind a trait method + WIT field) already carries the
-extensibility needed. Neither is urgent: the M23 shape covers the
-"prevent unbounded growth" goal for realistic workloads, and the
-eviction counter surfaces the "you need M24" signal for consumers
-who don't.
+The M24 shape is 100% behavior-preserving at the default cap and
+zero-touch on the WIT / wrapper / JS surface. Operators wanting a
+wider cap can wire it through in the M25 followup enumerated in
+that doc.

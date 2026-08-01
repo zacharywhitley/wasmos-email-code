@@ -91,11 +91,20 @@ if [[ "$M23_RUN_UNIT" == "1" ]]; then
         echo "FAIL: phase A rc=$U_RC (see $U_LOG)"
         exit 1
     fi
-    if ! grep -q "test result: ok. 5 passed" "$U_LOG"; then
-        echo "FAIL: phase A — expected 5 passing LRU unit tests"
+    # M23-lru shipped with 5 tests; patch 0033 (M24-shard-lru)
+    # added 6 more (m24_uniform_zids_balance_across_shards,
+    # m24_skewed_zids_cap_per_shard, m24_configurable_cap_widens,
+    # m24_configurable_cap_shrinks, m24_shard_idx_stable_low_nibble,
+    # m24_with_cap_zero_clamps) for 11 total. Accept either count
+    # so this script is portable across the M23-only and M23+M24
+    # patch stacks.
+    if ! grep -qE "test result: ok\. (5|11) passed" "$U_LOG"; then
+        echo "FAIL: phase A — expected 5 (M23) or 11 (M23+M24) passing LRU unit tests"
         exit 1
     fi
-    echo "[m23-e2e]   phase A OK — 5 LRU unit tests passed"
+    LRU_TEST_COUNT=$(grep -oE "test result: ok\. [0-9]+ passed" "$U_LOG" \
+        | grep -oE "[0-9]+" | head -1)
+    echo "[m23-e2e]   phase A OK — $LRU_TEST_COUNT LRU unit tests passed"
 fi
 
 # ---- (3) build package ----
