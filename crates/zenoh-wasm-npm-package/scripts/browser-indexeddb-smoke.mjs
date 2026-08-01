@@ -17,6 +17,13 @@
 // preserved for the persist-write / persist-read pair). Files land in
 // `M27_VIDEO_DIR` as `video-<browser>-<scenario>.webm`. Gated behind an
 // opt-in workflow_dispatch input in CI — see docs/milestone-27.
+// Milestone 28 — driver-side rolling buffer. `M27_VIDEO=on` now records
+// every scenario as before but only writes a friendly-named `.webm`
+// artifact when the scenario FAILS. Passing scenarios call
+// `Video.delete()` immediately after `page.close()`, so a green re-run
+// with video ON produces zero artifact bytes. See
+// docs/milestone-28-video-failonly.md for the semantic change on the
+// `M27_VIDEO` knob.
 //
 // Runs each scenario from `examples/browser-indexeddb-harness.html`
 // under one or more browser engines, waits for the JSON `#result`
@@ -71,6 +78,12 @@
 //                             unset. Chromium is the primary target;
 //                             Firefox/WebKit work but per-engine flakiness
 //                             is documented in docs/milestone-27.
+//                             M28 semantic change: only FAILED scenarios
+//                             produce a `video-<browser>-<scenario>.webm`
+//                             artifact. Passing scenarios record into a
+//                             rolling buffer that gets deleted the moment
+//                             the scenario returns `status: ok`. Video
+//                             ON therefore costs ~0 bytes on green runs.
 //   M27_VIDEO_DIR           — where to write `video-<browser>-<scenario>.webm`.
 //                             Default: process cwd. In CI the shell wrapper
 //                             sets this to `$LOG_DIR/videos/` so the
@@ -113,15 +126,28 @@ const TRACE_DIR = TRACE_ON
 // Playwright records ONE video per `Page`, so with video on the
 // scenario loop below creates a fresh page per scenario (kept in the
 // same `BrowserContext` so IDB origin scope survives the persist
-// pair). Filenames Playwright picks are opaque hashes; we rename each
-// file post-close to `video-<browser>-<scenario>.webm` so the video
-// artifact correlates 1:1 with `smoke.log` and the M26 trace zips.
-// Size default 1280x720 — 720p is enough to read the harness's log/
-// result panes without blowing artifact quota (see docs/milestone-27
+// pair). Size default 1280x720 — 720p is enough to read the harness's
+// log/result panes without blowing artifact quota (see docs/milestone-27
 // for cost analysis).
+//
+// M28 — rolling-buffer / fail-only capture. Every scenario still
+// records into the buffer directory, but pass/fail decides what
+// happens next:
+//   * PASS: `page.close()` finalizes the video, then `video.delete()`
+//     removes it before the driver moves on. Zero bytes retained.
+//   * FAIL: `page.close()` finalizes the video, then `video.saveAs()`
+//     copies it out to `VIDEO_DIR/video-<browser>-<scenario>.webm`,
+//     matching the friendly naming M26 traces use. `video.delete()`
+//     then wipes the raw hash-named source from the buffer dir.
+// The buffer directory itself is a hidden subdir under `VIDEO_DIR` so
+// the two live on the same filesystem (rename/copy is cheap) and a
+// stale buffer dir from an interrupted run is easy to spot.
 const VIDEO_ON = (process.env.M27_VIDEO || '').toLowerCase() === 'on';
 const VIDEO_DIR = VIDEO_ON
     ? path.resolve(process.env.M27_VIDEO_DIR || process.cwd())
+    : null;
+const VIDEO_BUFFER_DIR = VIDEO_ON
+    ? path.join(VIDEO_DIR, `.buffer-${process.pid}-${Date.now()}`)
     : null;
 const VIDEO_SIZE = { width: 1280, height: 720 };
 
@@ -260,17 +286,18 @@ if (TRACE_ON) {
     console.log('[m26-smoke] trace recording OFF (set M26_TRACE=on to enable)');
 }
 if (VIDEO_ON) {
-    // Materialise the video dir up front. Playwright's newContext
-    // opens the dir lazily on first page creation, but doing it here
+    // Materialise both the destination dir (for failure artifacts) and
+    // the hidden buffer subdir Playwright records into. Doing this here
     // means an mkdir failure surfaces before we bother launching a
     // browser.
     fs.mkdirSync(VIDEO_DIR, { recursive: true });
+    fs.mkdirSync(VIDEO_BUFFER_DIR, { recursive: true });
     console.log(
-        `[m27-smoke] video recording ON — dir=${VIDEO_DIR} `
-            + `(${VIDEO_SIZE.width}x${VIDEO_SIZE.height})`,
+        `[m28-smoke] video recording ON (fail-only) — dir=${VIDEO_DIR} `
+            + `buffer=${VIDEO_BUFFER_DIR} (${VIDEO_SIZE.width}x${VIDEO_SIZE.height})`,
     );
 } else {
-    console.log('[m27-smoke] video recording OFF (set M27_VIDEO=on to enable)');
+    console.log('[m28-smoke] video recording OFF (set M27_VIDEO=on to enable)');
 }
 
 // ---- ensure the dist bundle is present ------------------------------
@@ -309,19 +336,17 @@ async function runBrowser(name) {
             details: { error: String(e && e.message ? e.message : e) },
         }));
     }
-    // M27 — attach recordVideo to the context so every page created
-    // inside it gets a video. Auto-generated filenames get renamed to
-    // `video-<browser>-<scenario>.webm` after `context.close()` flushes
-    // the videos to disk.
+    // M27/M28 — attach recordVideo to the context so every page created
+    // inside it gets a video. M28 sends videos into the rolling buffer
+    // subdir; pass/fail decides whether each per-scenario Video is
+    // `saveAs`d out to VIDEO_DIR (fail) or `delete`d (pass) once the
+    // page closes. No post-run rename pass is needed anymore — saveAs
+    // writes straight to the friendly-named destination.
     const contextOptions = {};
     if (VIDEO_ON) {
-        contextOptions.recordVideo = { dir: VIDEO_DIR, size: VIDEO_SIZE };
+        contextOptions.recordVideo = { dir: VIDEO_BUFFER_DIR, size: VIDEO_SIZE };
     }
     const context = await browser.newContext(contextOptions);
-    // Track { scenario, video } per scenario page so we can rename the
-    // auto-generated file after `context.close()`. Populated only when
-    // VIDEO_ON is true.
-    const pendingVideos = [];
 
     // M26 — start a single tracing session per context, then carve it
     // into per-scenario chunks via startChunk/stopChunk. This mirrors
@@ -371,13 +396,11 @@ async function runBrowser(name) {
             });
 
             // Grab the video handle up-front — `page.video()` returns
-            // the future video reference; the file itself only exists
-            // once `context.close()` flushes. Track it so we can rename
-            // post-close.
+            // the future video reference. M28 uses it after page.close()
+            // to either saveAs (fail) or delete (pass) the recording;
+            // both methods wait internally for the page's video to
+            // finalise, so no `context.close()` sync point is needed.
             const scenarioVideo = VIDEO_ON ? page.video() : null;
-            if (VIDEO_ON && scenarioVideo) {
-                pendingVideos.push({ scenario: sc.name, video: scenarioVideo });
-            }
 
             // Per-scenario trace chunk — one zip covers one scenario's
             // goto + waitForFunction, so the artifact name mirrors the
@@ -474,6 +497,45 @@ async function runBrowser(name) {
                 // a fresh one. Absorb close errors — a failing scenario
                 // is the interesting signal, not the close.
                 await page.close().catch(() => {});
+
+                // M28 — rolling-buffer decision. `page.close()` above
+                // finalizes the recording; Video.saveAs / Video.delete
+                // both wait internally for finalisation, so no explicit
+                // sync is needed. A missing video handle (e.g. VIDEO_ON
+                // false, or a browser that refused to attach one) skips
+                // this block entirely.
+                if (VIDEO_ON && scenarioVideo) {
+                    if (scenarioStatus === 'ok') {
+                        // Pass — discard the recording.
+                        await scenarioVideo.delete().catch((e) => {
+                            console.error(
+                                `[m28-smoke] [${name}] video.delete(${sc.name}) failed `
+                                    + `(non-fatal): ${e && e.message ? e.message : e}`,
+                            );
+                        });
+                    } else {
+                        // Fail — save to the friendly artifact path.
+                        const dest = path.join(
+                            VIDEO_DIR,
+                            `video-${name}-${sc.name}.webm`,
+                        );
+                        try {
+                            await scenarioVideo.saveAs(dest);
+                            console.log(
+                                `[m28-smoke] [${name}]   video (fail): ${dest}`,
+                            );
+                        } catch (e) {
+                            console.error(
+                                `[m28-smoke] [${name}] video.saveAs(${sc.name}) failed `
+                                    + `(non-fatal): ${e && e.message ? e.message : e}`,
+                            );
+                        }
+                        // Delete the buffer-dir source now that a copy
+                        // lives at the destination — keeps the buffer
+                        // dir clean and matches the pass-path bookkeeping.
+                        await scenarioVideo.delete().catch(() => {});
+                    }
+                }
             }
             void scenarioDetails; // keep the finally-scope var alive for clarity
         }
@@ -481,37 +543,13 @@ async function runBrowser(name) {
         if (TRACE_ON) {
             await context.tracing.stop().catch(() => {});
         }
-        // context.close() is what flushes the recorded videos to disk.
-        // Must happen inside `finally` so a mid-run scenario failure
-        // still writes whatever video content had been captured before
-        // the crash — this is the diagnostic the milestone exists to
-        // preserve.
+        // context.close() finalises anything the per-scenario page.close
+        // didn't (e.g. a mid-run exception between page creation and
+        // scenario cleanup). Any orphaned video files land in the
+        // buffer subdir and get removed by the top-level cleanup at
+        // the end of the run — never leaked into VIDEO_DIR itself.
         await context.close().catch(() => {});
         await browser.close().catch(() => {});
-
-        // M27 — rename Playwright's auto-generated video filenames to
-        // `video-<browser>-<scenario>.webm` for 1:1 correlation with
-        // smoke.log entries. Done post-close because video.path() only
-        // returns the real path after context.close() flushes.
-        for (const { scenario, video } of pendingVideos) {
-            try {
-                const src = await video.path();
-                const dest = path.join(
-                    VIDEO_DIR,
-                    `video-${name}-${scenario}.webm`,
-                );
-                if (src === dest) continue;
-                await fs.promises.rename(src, dest);
-                console.log(`[m27-smoke] [${name}]   video: ${dest}`);
-            } catch (e) {
-                // Non-fatal — a missing video should not fail the
-                // smoke; the transcript and traces still land.
-                console.error(
-                    `[m27-smoke] [${name}] video save(${scenario}) failed: `
-                        + `${e && e.message ? e.message : e}`,
-                );
-            }
-        }
     }
     return perBrowser;
 }
@@ -529,6 +567,21 @@ try {
     }
 } finally {
     server.close();
+    // M28 — sweep the rolling-buffer subdir. On a clean run this is
+    // already empty (every scenario called delete() or saveAs+delete),
+    // but a mid-scenario crash between newPage() and the pass/fail
+    // decision can leave orphan hash-named .webm files behind. Force
+    // remove so a stale buffer doesn't accumulate across CI runs.
+    if (VIDEO_ON && VIDEO_BUFFER_DIR) {
+        await fs.promises
+            .rm(VIDEO_BUFFER_DIR, { recursive: true, force: true })
+            .catch((e) => {
+                console.error(
+                    `[m28-smoke] buffer cleanup failed (non-fatal): `
+                        + `${e && e.message ? e.message : e}`,
+                );
+            });
+    }
 }
 
 // ---- summary --------------------------------------------------------

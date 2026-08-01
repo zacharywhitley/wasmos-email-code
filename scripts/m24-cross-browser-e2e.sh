@@ -51,6 +51,13 @@
 #                                the CI workflow uploads that directory
 #                                as a distinct artifact (kept separate
 #                                from smaller trace zips). Default off.
+#                                M28 semantic change: only FAILED
+#                                scenarios produce a .webm artifact.
+#                                Passing scenarios record into a hidden
+#                                rolling-buffer subdir under $M27_VIDEO_DIR
+#                                and get deleted the instant the scenario
+#                                returns ok — so a green run with video
+#                                ON produces zero video bytes.
 #
 # Exit codes:
 #   0 — every browser passed every scenario.
