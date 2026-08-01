@@ -38,13 +38,74 @@
 #
 # The output should be committed to git (small, self-contained, no
 # consumer install-time toolchain requirement).
+#
+# M26-canary-cache. This script now defends against a cargo
+# incremental-cache bug that produced byte-identical wasm after
+# patches/*.patch changed (see docs/milestone-26-canary-cache.md and
+# the block near line 135 for the failure mode). Two behaviors:
+#
+#   * Default (no flag): before touching cargo, compute the trigger-
+#     set fingerprint (patches + wit/session.wit) and compare to the
+#     stored one under runtime/wasm/.baseline-hash. On drift, wipe
+#     `crates/zenoh-wasm-session-component/target/wasm32-wasip1/
+#     release/*.wasm` and `target/npm-package/js-out` so cargo relinks
+#     and jco re-transpiles from scratch.
+#   * `--clean`: instead of the targeted wipe, remove the whole
+#     session-component `target/` directory (also drops the incremental
+#     `.fingerprint/` + `deps/*.rlib` caches) and the composed
+#     npm-package output. Slow (~5 min) but the last-resort escape
+#     hatch if the fast wipe still yields byte-identical output.
 
 set -Eeuo pipefail
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO_ROOT="$(cd "$PKG_DIR/../.." && pwd)"
 
+# M26-canary-cache — CLI flag parsing.
+#
+#   --clean  Force full cargo-target wipe on the session-component (and
+#            npm-package/js-out) before rebuilding. Slow (full recompile
+#            of the ~500-crate upstream/zenoh tree, ~5 min on a warm
+#            machine) but bit-exact — the escape hatch when the default
+#            fingerprint-drift wipe (session wasm + js-out) does not
+#            suffice, e.g. when a suspected incremental-cache bug in
+#            cargo/rustc has produced a bad .rlib deep in the dep graph.
+#
+# The default fast-path (below) already wipes on trigger-set drift, so
+# --clean is a last-resort override; a normal `npm run regen` should
+# never need it. See docs/milestone-26-canary-cache.md.
+FORCE_CLEAN=0
+for arg in "$@"; do
+    case "$arg" in
+        --clean)
+            FORCE_CLEAN=1
+            ;;
+        -h|--help)
+            cat <<USAGE
+usage: regen-runtime.sh [--clean]
+
+  --clean  Full cargo-target wipe on the session-component before
+           rebuilding. Use when a suspected incremental-cache bug in
+           cargo has produced byte-identical wasm despite a genuine
+           source change. Default behavior is a lighter wipe of just
+           the session-component wasm output + js-out, triggered
+           automatically when the trigger-set fingerprint has drifted
+           since the last regen.
+USAGE
+            exit 0
+            ;;
+        *)
+            echo "[regen] unknown argument: $arg" >&2
+            echo "[regen] see: $0 --help" >&2
+            exit 2
+            ;;
+    esac
+done
+
 echo "[regen] repo root: $REPO_ROOT"
 echo "[regen] package:   $PKG_DIR"
+if [[ "$FORCE_CLEAN" -eq 1 ]]; then
+    echo "[regen] mode:      --clean (full cargo-target wipe)"
+fi
 
 for tool in cargo cargo-component wasm-tools wac wasm-strip wasm-opt; do
     command -v "$tool" >/dev/null 2>&1 || { echo "MISSING: $tool" >&2; exit 2; }
@@ -55,6 +116,28 @@ else
     JCO_CMD=(npx --yes @bytecodealliance/jco)
 fi
 
+# M26-canary-cache — hash-tool discovery (used by both the pre-build
+# drift check below and the post-build .baseline-hash stamp near the
+# end of this script). Same algorithm as scripts/regen-canary.sh — a
+# manifest of `<sha256>  <path>` lines, sorted, hashed again.
+if command -v sha256sum >/dev/null 2>&1; then
+    _M26_HASHER=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+    _M26_HASHER=(shasum -a 256)
+else
+    echo "[regen] MISSING: neither sha256sum nor shasum on PATH" >&2
+    exit 2
+fi
+
+_m26_compute_trigger_fingerprint() {
+    {
+        for _p in "$REPO_ROOT"/patches/*.patch; do
+            (cd "$REPO_ROOT" && "${_M26_HASHER[@]}" "patches/$(basename "$_p")")
+        done
+        (cd "$REPO_ROOT" && "${_M26_HASHER[@]}" wit/session.wit)
+    } | LC_ALL=C sort | "${_M26_HASHER[@]}" | awk '{print $1}'
+}
+
 # Patch chain canary — patch 0019 introduces external_link_registry
 if ! grep -q "external_link_registry" "$REPO_ROOT/upstream/zenoh/zenoh/src/api/builders/session.rs" 2>/dev/null; then
     echo "[regen] patches 0001..0019 not applied" >&2
@@ -63,6 +146,76 @@ fi
 
 WS_BROWSER_WASM="$REPO_ROOT/crates/zenoh-wasm-link-ws-browser-component/target/wasm32-wasip1/release/zenoh_wasm_link_ws_browser_component.wasm"
 SESSION_WASM="$REPO_ROOT/crates/zenoh-wasm-session-component/target/wasm32-wasip1/release/zenoh_wasm_session_component.wasm"
+SESSION_TARGET_DIR="$REPO_ROOT/crates/zenoh-wasm-session-component/target"
+COMPOSED_DIR="$REPO_ROOT/target/npm-package"
+
+# M26-canary-cache — drift-detection wipe.
+#
+# Root cause. Cargo's incremental cache tracks source-file mtime + a
+# content hash of Rust inputs, but has no notion of the
+# patches/*.patch files that this repo applies onto upstream/zenoh.
+# When a patch is edited or added, `scripts/apply-patches.sh` rewrites
+# the corresponding upstream .rs source in place, and cargo *usually*
+# notices; but at least once (M25-shard-cap-config, patch 0037) the
+# incremental fingerprint concluded the artifact was still valid and
+# reused a pre-patch .rlib deep in the dep graph. The composed wasm
+# came out byte-identical to the previous baseline, the .baseline-hash
+# stamp still flipped (because we compute it from the patch files, not
+# the wasm bytes), and session.open then failed at runtime with a
+# WIT-schema-mismatch error the moment the transpiled JS talked to
+# guest bytes generated from a different rustc invocation than the
+# tests expected.
+#
+# The observed workaround was to wipe
+# `crates/zenoh-wasm-session-component/target/wasm32-wasip1/release/*.wasm`
+# and `target/npm-package/js-out` and re-run. This block automates
+# that: read the previously-stamped fingerprint from
+# `runtime/wasm/.baseline-hash`, recompute it now, and if they diverge
+# wipe just enough state to force a genuine rebuild — the session
+# component's release wasm (so the `[[ ! -f "$SESSION_WASM" ]]` guard
+# below falls through to cargo) plus js-out (so jco re-transpiles
+# from scratch).
+#
+# The wipe is scoped to the session component because ws-browser has
+# no upstream/zenoh path deps (see its Cargo.toml — no `zenoh*` under
+# `[dependencies]`); patches cannot invalidate its artifact through
+# the same failure mode.
+#
+# --clean escalates from "wipe the release .wasm" to "wipe the whole
+# cargo target directory" (which also drops the incremental
+# fingerprints under `.fingerprint/` and the .rlib artifacts under
+# `deps/`). This is the escape hatch when the fast wipe still yields
+# byte-identical output.
+DST_WASM="$PKG_DIR/runtime/wasm"
+_M26_HASH_FILE="$DST_WASM/.baseline-hash"
+_M26_CURRENT_FP="$(_m26_compute_trigger_fingerprint)"
+_M26_STORED_FP=""
+if [[ -f "$_M26_HASH_FILE" ]]; then
+    _M26_STORED_FP="$(awk 'NF{print $1; exit}' "$_M26_HASH_FILE")"
+fi
+_M26_DRIFTED=0
+if [[ "$_M26_CURRENT_FP" != "$_M26_STORED_FP" ]]; then
+    _M26_DRIFTED=1
+    echo "[regen] trigger-set fingerprint drifted since last regen"
+    echo "[regen]   stored:  ${_M26_STORED_FP:-<none>}"
+    echo "[regen]   current: $_M26_CURRENT_FP"
+fi
+
+if [[ "$FORCE_CLEAN" -eq 1 ]]; then
+    echo "[regen] --clean: wiping session-component cargo target + composed npm output"
+    rm -rf "$SESSION_TARGET_DIR"
+    rm -rf "$COMPOSED_DIR"
+elif [[ "$_M26_DRIFTED" -eq 1 ]]; then
+    echo "[regen] wiping stale session wasm + js-out to force a fresh cargo relink"
+    # Only the .wasm outputs — cargo will still find its incremental
+    # fingerprints and dep artifacts, but the missing output file
+    # forces at least a re-link (and, if the fingerprints have moved,
+    # a recompile of the affected crates).
+    rm -f "$SESSION_TARGET_DIR/wasm32-wasip1/release/"*.wasm 2>/dev/null || true
+    rm -rf "$COMPOSED_DIR/js-out"
+fi
+
+mkdir -p "$COMPOSED_DIR"
 
 if [[ ! -f "$WS_BROWSER_WASM" ]]; then
     echo "[regen] building ws-browser component"
@@ -76,9 +229,7 @@ if [[ ! -f "$SESSION_WASM" ]]; then
         --manifest-path "$REPO_ROOT/crates/zenoh-wasm-session-component/Cargo.toml"
 fi
 
-COMPOSED_DIR="$REPO_ROOT/target/npm-package"
 COMPOSED_WASM="$COMPOSED_DIR/session-ws.wasm"
-mkdir -p "$COMPOSED_DIR"
 
 echo "[regen] wac plug -> $COMPOSED_WASM"
 wac plug "$SESSION_WASM" \
@@ -168,7 +319,7 @@ for f in "$JS_OUT"/session.core*.wasm; do
 done
 
 echo "[regen] refresh runtime/wasm"
-DST_WASM="$PKG_DIR/runtime/wasm"
+# $DST_WASM was defined earlier for the M26 drift check.
 rm -rf "$DST_WASM"
 mkdir -p "$DST_WASM"
 cp -r "$JS_OUT"/. "$DST_WASM"/
@@ -184,22 +335,12 @@ cp -r "$JS_OUT"/. "$DST_WASM"/
 # scripts/regen-canary.sh (sorted per-file sha256 lines, hashed
 # again) or the canary will falsely fail every fresh regen. See
 # docs/milestone-25-regen-canary.md.
-if command -v sha256sum >/dev/null 2>&1; then
-    _M25_HASHER=(sha256sum)
-elif command -v shasum >/dev/null 2>&1; then
-    _M25_HASHER=(shasum -a 256)
-else
-    echo "[regen] MISSING: neither sha256sum nor shasum on PATH — cannot stamp .baseline-hash" >&2
-    exit 2
-fi
-_M25_HASH_FILE="$DST_WASM/.baseline-hash"
-_M25_FINGERPRINT="$( {
-    for p in "$REPO_ROOT"/patches/*.patch; do
-        (cd "$REPO_ROOT" && "${_M25_HASHER[@]}" "patches/$(basename "$p")")
-    done
-    (cd "$REPO_ROOT" && "${_M25_HASHER[@]}" wit/session.wit)
-} | LC_ALL=C sort | "${_M25_HASHER[@]}" | awk '{print $1}' )"
-echo "$_M25_FINGERPRINT" > "$_M25_HASH_FILE"
+#
+# M26-canary-cache — the fingerprint helper is defined near the top of
+# this script (single source of truth used both by the pre-build
+# drift check and this stamp).
+_M25_FINGERPRINT="$(_m26_compute_trigger_fingerprint)"
+echo "$_M25_FINGERPRINT" > "$_M26_HASH_FILE"
 echo "[regen] stamped .baseline-hash: $_M25_FINGERPRINT"
 
 echo "[regen] runtime layout:"
