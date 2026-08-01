@@ -18,12 +18,83 @@
 // Success line for the shell script to grep:
 //   `m17bc-batch-sub OK: received=<N> rate=<X>/s maxBatch=<M> avgBatch=<A>`
 //
-// Rate floor is expressed as a fraction of the publisher's send rate
-// (M17BC_MIN_RATE_RATIO, default 0.05 → 5% of publisher Hz). An
-// explicit M17BC_MIN_RATE override still wins when set to a numeric
-// value. When all samples arrive in a single wake (one-batch burst)
-// the rate is reported as unbounded and the floor check trivially
-// passes. See docs/milestone-23-flake.md for the rate-anchor rationale.
+// ## Environment variables (M24-probe-doc — env catalogue)
+//
+// The subscriber is fully env-driven so `scripts/wrapper-polish-e2e.sh`
+// and callers can tune it per-workload without editing the source. All
+// vars are read once at startup; changes at runtime are not observed.
+//
+// **Connection / target**
+//
+// - `ZENOH_WS_URL` (default `ws://127.0.0.1:7454/`)
+//   WebSocket URL passed to `Session.open({ connect: [ext/<url>] })`.
+//   Must match the URL the pub side connects to and the port zenohd
+//   listens on (see the harness's `ZENOH_WS_PORT`).
+// - `M17BC_KEY_SEL` (default `demo/m17bc/**`)
+//   Key expression the subscriber declares. Must be a superset of the
+//   pub side's `M17BC_KEY_EXPR` (defaults align).
+// - `M17BC_TARGET` (default `300`)
+//   Number of samples to receive before the iterator loop exits.
+//   Load-bearing for the `received >= TARGET` assertion. Keep in sync
+//   with the pub side's total send count (usually `RATE_HZ *
+//   DURATION_MS / 1000`).
+// - `M17BC_BATCH_SIZE` (default `64`)
+//   Hint passed to `sub.batchIterator(size)` — the maximum batch the
+//   wrapper attempts to drain per iterator wake. Larger values raise
+//   the observed `maxBatch` ceiling but cost latency; the M17-bc
+//   feature test asserts `maxBatch >= MIN_MAX_BATCH` (default 20) to
+//   prove the mechanism engages.
+// - `M17BC_SUB_TIMEOUT_MS` (default `8000`)
+//   Idle timeout: if no samples arrive for this long, the loop breaks
+//   even if `received < TARGET`. Measured from the LAST received
+//   sample, not wall-clock, so a slow-starting pub doesn't trip it.
+// - `M17BC_SUB_HARD_LIMIT_MS` (default `20000`)
+//   Absolute wall-clock cap for the whole run. If the iterator hangs
+//   (batch mechanism deadlocked), the outer timer prints a diagnostic
+//   and `process.exit(2)`s so the harness sees a hard fail instead of
+//   a caller-level timeout.
+//
+// **Rate-floor assertion** (see docs/milestone-23-flake.md for the
+// tuning rationale, docs/milestone-24-probe-doc.md for the full
+// knobs catalogue)
+//
+// - `M17BC_RATE_HZ` (default `100`)
+//   Publisher rate hint. Mirrors the pub side's `M17BC_RATE_HZ`;
+//   consumed here only to derive the default `MIN_RATE` floor when
+//   the caller has not pinned one explicitly. Not a hard requirement
+//   for the sub to enforce a specific rate.
+// - `M17BC_MIN_RATE_RATIO` (default `0.05`, i.e. 5 % of `PUB_RATE_HZ`)
+//   Ratio-based floor: when the caller does NOT pin `M17BC_MIN_RATE`,
+//   the floor is computed as `PUB_RATE_HZ * MIN_RATE_RATIO`. For a
+//   100 Hz publish workload this yields a `5/s` floor — deliberately
+//   generous, because the load-bearing assertion is
+//   `maxBatch >= MIN_MAX_BATCH` (proves batching engaged); rate is a
+//   secondary "not glacially slow" sanity check. Lower the ratio (e.g.
+//   `0.02`) on constrained CI runners; raise it (e.g. `0.25`) when
+//   asserting a stricter cadence. Introduced in M23-flake; see
+//   docs/milestone-24-probe-doc.md § "M17BC_MIN_RATE_RATIO reference".
+// - `M17BC_MIN_RATE` (unset by default)
+//   Absolute rate floor in samples/second. When set to a valid
+//   non-negative number, WINS over the ratio path. Empty / non-numeric
+//   values fall through to the ratio computation. Used by legacy
+//   callers that want to pin a hard floor unrelated to publisher rate.
+// - `M17BC_MIN_MAX_BATCH` (default `20`)
+//   Minimum observed batch size for the "batch mechanism engaged"
+//   assertion. This is the LOAD-BEARING check that this test exists
+//   to make; the rate floor is secondary. Do not lower below the
+//   default without documenting why.
+//
+// ## Assertion summary
+//
+// The subscriber prints `m17bc-batch-sub OK: ...` and exits 0 iff:
+//
+//   1. `received >= 1` (SOMETHING arrived).
+//   2. `rate >= MIN_RATE` (cadence sane; `Infinity` when a single wake
+//      drained TARGET, which is the strongest possible pass signal).
+//   3. `maxBatch >= MIN_MAX_BATCH` (batch mechanism engaged).
+//
+// Any failure prints `m17bc-batch-sub FAIL: ...` and exits 1. Outer
+// wall-clock timeout exits 2.
 
 import { Session, payloadAsString } from '../dist/index.js';
 
