@@ -1,7 +1,10 @@
 //! `wasmos-component-manager` — Slice C of ADR-0010.
 //!
 //! Publishes seven administrative procedures under the
-//! `wasmos.components` schema as a native Rust [`ProcedureProvider`]:
+//! `wasmos.components` schema as a native Rust [`ProcedureProvider`]
+//! **and** two read-only relations as a native Rust
+//! [`ProjectionProvider`] so operators can `SELECT` component +
+//! instance state alongside the CALL-mutable surface:
 //!
 //! | Procedure | Class | Required capability |
 //! |---|---|---|
@@ -12,6 +15,11 @@
 //! | `wasmos.components.instances(component_id?)` | `idempotent` | `wasmos:component-manager/read` |
 //! | `wasmos.components.stop(instance_id)` | `atomic` | `wasmos:component-manager/stop` |
 //! | `wasmos.components.start(name, source, config)` | `workflow` | `wasmos:component-manager/start` |
+//!
+//! | Relation | Kind | Row grain |
+//! |---|---|---|
+//! | `wasmos.components.components` | snapshot | one row per loaded [`ComponentRecord`] |
+//! | `wasmos.instances.instances` | snapshot | one row per live [`InstanceRecord`] |
 //!
 //! # Slice C boundary
 //!
@@ -37,6 +45,14 @@
 //!   routes through the fabricating `load_into_registry` stub so
 //!   opaque source strings continue to work — Slice E rewires
 //!   `start` on the workflow substrate.
+//! - [`projections::ComponentManagerProjections`] is the **unblocked
+//!   half of Slice E** — a small wrapper around
+//!   `Arc<ComponentManager>` that publishes
+//!   `wasmos.components.components` + `wasmos.instances.instances`
+//!   as [`ProjectionProvider`] snapshots by walking the same in-
+//!   memory [`registry::Registry`] the CALL surface reads. The other
+//!   half of Slice E — rewiring `start` on the workflow substrate —
+//!   stays deferred until the workflow service lands.
 //!
 //! ## Capability wiring boundary
 //!
@@ -73,17 +89,17 @@
 //! The crate deliberately does **not** depend on `wasmos-runtime`
 //! (owner of `SqlService`) to preserve the future
 //! `wasmos-runtime` → `wasmos-component-manager` arrow boot wiring
-//! will close without a workspace cycle. Register the manager at the
-//! `wasmos-runtime` call site or in test harnesses:
+//! will close without a workspace cycle. Both the CALL surface and
+//! the SELECT surface travel through separate `install*` helpers so
+//! a caller can wire one or the other independently:
 //!
 //! ```ignore
 //! use std::sync::Arc;
-//! use wasmos_component_manager::ComponentManager;
-//! use wasmos_sql_types::procedures::ProcedureProvider;
+//! use wasmos_component_manager::{install, install_projections, ComponentManager};
 //!
 //! let cm = Arc::new(ComponentManager::new(Default::default())?);
-//! let provider: Arc<dyn ProcedureProvider> = wasmos_component_manager::install(cm);
-//! sql_service.register_procedure_provider(provider);
+//! sql_service.register_procedure_provider(install(cm.clone()));
+//! sql_service.register_provider(install_projections(cm));
 //! ```
 //!
 //! # Central capability enforcement
@@ -102,13 +118,19 @@
 
 pub mod loader;
 pub mod procedures;
+pub mod projections;
 pub mod provider;
 pub mod registry;
 
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
+use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use loader::InstantiateResult;
+pub use projections::{
+    ComponentManagerProjections, RELATION_COMPONENTS, RELATION_INSTANCES,
+    SCHEMA_COMPONENTS, SCHEMA_INSTANCES,
+};
 pub use provider::{ComponentManager, Config, EngineInitError};
 pub use registry::{CmStoreState, ComponentRecord, InstanceRecord, LaneHint};
 
@@ -124,4 +146,23 @@ pub use registry::{CmStoreState, ComponentRecord, InstanceRecord, LaneHint};
 #[must_use]
 pub fn install(manager: Arc<ComponentManager>) -> Arc<dyn ProcedureProvider> {
     manager
+}
+
+/// Sibling of [`install`] — wraps the manager in a
+/// [`ComponentManagerProjections`] adapter and upcasts to
+/// `Arc<dyn ProjectionProvider>` so the caller can hand it to
+/// `SqlService::register_provider` under the same cycle-free
+/// discipline. Two traits, two wrappers: keeps the CALL-side impl on
+/// the manager itself while letting the projection wrapper evolve
+/// (row-level auth, filter pushdown, subscribe delivery) without
+/// touching the manager handle.
+///
+/// ADR-0010 Slice-E (the unblocked half — a projection surface on
+/// the existing registry state, without waiting for the workflow
+/// substrate that Slice E's `start`-rewiring also asks for).
+#[must_use]
+pub fn install_projections(
+    manager: Arc<ComponentManager>,
+) -> Arc<dyn ProjectionProvider> {
+    Arc::new(ComponentManagerProjections::new(manager))
 }
