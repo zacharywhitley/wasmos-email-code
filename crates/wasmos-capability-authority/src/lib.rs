@@ -104,7 +104,8 @@ use wasmos_sql_types::projections::ProjectionProvider;
 
 pub use authority::{
     constraints_satisfy, AuthorityError, CapabilityAuthority, Clock, Decision,
-    GenesisPolicy, SystemClock, CAP_ADMIN, CAP_READ, SCHEMA,
+    GenesisPolicy, SystemClock, BOOTSTRAP_SERVICE_ID, CAP_ADMIN,
+    CAP_AUTHORITY_PREFIX, CAP_READ, SCHEMA,
 };
 pub use grant::{Constraint, Grant};
 pub use principal::{Principal, PrincipalKind};

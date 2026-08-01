@@ -52,7 +52,7 @@ use wasmos_sql_types::procedures::{
 };
 
 use crate::grant::{Constraint, Grant};
-use crate::principal::Principal;
+use crate::principal::{Principal, PrincipalKind};
 use crate::store::{GrantStore, StoreError};
 
 /// Schema every procedure this provider publishes lives under.
@@ -69,6 +69,21 @@ pub const CAP_ADMIN: &str = "wasmos:capability-authority/admin";
 /// Central capability the `check` procedure gates on (read-only
 /// sibling — see ADR-0011 §The four procedures).
 pub const CAP_READ: &str = "wasmos:capability-authority/read";
+
+/// ADR-0012 namespace prefix for every `wasmos:capability-authority/*`
+/// capability the bootstrap-paradox seed (see
+/// [`CapabilityAuthority::check`]) blanket-permits for the
+/// well-known genesis principals. Kept as a separate constant so a
+/// future `wasmos:capability-authority/subscribe` or similar sub-cap
+/// picks up the seed without editing the check path.
+pub const CAP_AUTHORITY_PREFIX: &str = "wasmos:capability-authority/";
+
+/// Well-known service name for the wasmos-runtime process. The
+/// bootstrap-paradox seed treats
+/// [`PrincipalKind::Service`]`("wasmos-runtime")` as an admin over
+/// the authority's own capabilities so genesis replay + enforce=true
+/// can bootstrap (see [`CapabilityAuthority::check`]).
+pub const BOOTSTRAP_SERVICE_ID: &str = "wasmos-runtime";
 
 // ---------------------------------------------------------------------
 // Decision + GenesisPolicy
@@ -346,6 +361,35 @@ impl CapabilityAuthority {
         &self.clock
     }
 
+    /// Bootstrap-paradox seed — is `(principal, capability)` one of
+    /// the well-known genesis pairs the authority blanket-permits?
+    ///
+    /// Returns `true` when both hold:
+    ///
+    /// - `principal` is [`PrincipalKind::Boot`] OR
+    ///   [`PrincipalKind::Service`]`("wasmos-runtime")`.
+    /// - `capability` sits under [`CAP_AUTHORITY_PREFIX`] (the
+    ///   authority's own admin / read / any future sub-capability).
+    ///
+    /// See the doc-comment on [`Self::check`] for the "why" — the
+    /// short version is: without this seed, `grant(...)` itself
+    /// needs a grant, so genesis replay under enforce=true can never
+    /// bootstrap.
+    #[must_use]
+    pub fn is_bootstrap_paradox(
+        &self,
+        principal: &Principal,
+        capability: &CapabilityId,
+    ) -> bool {
+        let principal_ok = match principal.kind {
+            PrincipalKind::Boot => true,
+            PrincipalKind::Service => principal.id == BOOTSTRAP_SERVICE_ID,
+            _ => false,
+        };
+        principal_ok
+            && capability.as_str().starts_with(CAP_AUTHORITY_PREFIX)
+    }
+
     /// Real capability check — Slice S3.
     ///
     /// Walks the secondary index (`by_pk[(principal, capability)]`)
@@ -359,12 +403,33 @@ impl CapabilityAuthority {
     /// reason is deliberately not part of the S7 contract (that call
     /// coerces to bool) — it exists so the CALL surface can INFO-log
     /// *why* a check came back false.
+    ///
+    /// # Bootstrap-paradox seed
+    ///
+    /// Before the index lookup runs, [`Self::is_bootstrap_paradox`]
+    /// short-circuits the check for the well-known genesis pairs
+    /// (`Boot` / `Service("wasmos-runtime")` × `wasmos:capability-
+    /// authority/*`). This resolves the chicken-and-egg problem
+    /// that `grant()` itself gates on
+    /// `wasmos:capability-authority/admin`: without the seed, genesis
+    /// replay under enforce=true would need a pre-existing grant to
+    /// even record the first grant. The seed is narrow — it does not
+    /// help arbitrary users, and it does not authorise any capability
+    /// outside the authority's own namespace — so a mis-typed
+    /// principal or capability still fails closed. Constraints on
+    /// the request are ignored on the seeded path: `wasmos-runtime`
+    /// is a trusted root, not a policy target.
     pub fn check(
         &self,
         principal: &Principal,
         capability: &CapabilityId,
         constraints: &[Constraint],
     ) -> Decision {
+        // Bootstrap-paradox seed — see doc-comment. Runs BEFORE the
+        // index lock so a poisoned index does not block genesis.
+        if self.is_bootstrap_paradox(principal, capability) {
+            return Decision::Permit;
+        }
         let index = match self.index.lock() {
             Ok(g) => g,
             // Mirror the `procedures::poisoned` posture: a poisoned
@@ -952,6 +1017,82 @@ mod tests {
             &[Constraint::new("env", serde_json::json!("prod"))],
         );
         assert_eq!(d, Decision::Permit);
+    }
+
+    // ---- Bootstrap-paradox seed (Slice-S7 follow-on) -----------------
+
+    #[test]
+    fn bootstrap_paradox_service_wasmos_runtime_permits_admin() {
+        // The genesis case: an authority with ZERO grants must still
+        // permit Service("wasmos-runtime") to invoke the authority's
+        // own admin capability, otherwise grant() itself is
+        // un-bootstrappable under enforce=true.
+        let auth = open_empty();
+        assert_eq!(auth.grant_count(), 0, "sanity: no grants pre-seed");
+        let d = auth.check(
+            &Principal::service(BOOTSTRAP_SERVICE_ID),
+            &CapabilityId::new(CAP_ADMIN).unwrap(),
+            &[],
+        );
+        assert_eq!(d, Decision::Permit);
+    }
+
+    #[test]
+    fn bootstrap_paradox_boot_principal_permits_read() {
+        // Boot is the OTHER genesis root — GenesisPolicy::Config
+        // uses it as the granted_by principal. Same paradox applies:
+        // Boot must be able to check() the authority's read cap even
+        // with no grants in the store.
+        let auth = open_empty();
+        let d = auth.check(
+            &Principal::boot("configuration://sha256:test"),
+            &CapabilityId::new(CAP_READ).unwrap(),
+            &[],
+        );
+        assert_eq!(d, Decision::Permit);
+    }
+
+    #[test]
+    fn bootstrap_paradox_does_not_apply_to_user_principal() {
+        // Seed is narrow — an arbitrary User principal has NO
+        // implicit admin over the authority. This is the safety
+        // property: mis-typing "wasmos-runtime" as a user does not
+        // silently escalate.
+        let auth = open_empty();
+        let d = auth.check(
+            &Principal::user("wasmos-runtime"),
+            &CapabilityId::new(CAP_ADMIN).unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Deny(_)), "user principal must be denied, got {d:?}");
+    }
+
+    #[test]
+    fn bootstrap_paradox_does_not_apply_to_unrelated_capability() {
+        // Seed is scoped to `wasmos:capability-authority/*`. The
+        // component-manager capability is outside that namespace so
+        // even wasmos-runtime does not get an implicit grant on it —
+        // it must be granted explicitly like every other capability.
+        let auth = open_empty();
+        let d = auth.check(
+            &Principal::service(BOOTSTRAP_SERVICE_ID),
+            &CapabilityId::new("wasmos:component-manager/load").unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Deny(_)), "unrelated cap must be denied, got {d:?}");
+    }
+
+    #[test]
+    fn bootstrap_paradox_other_service_principal_is_not_seeded() {
+        // Only the literal `wasmos-runtime` service id is seeded;
+        // other services (scheduler etc.) go through normal grants.
+        let auth = open_empty();
+        let d = auth.check(
+            &Principal::service("wasmos-scheduler"),
+            &CapabilityId::new(CAP_ADMIN).unwrap(),
+            &[],
+        );
+        assert!(matches!(d, Decision::Deny(_)), "sibling service must be denied, got {d:?}");
     }
 
     #[test]

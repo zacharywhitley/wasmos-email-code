@@ -380,6 +380,11 @@ fn store_err_to_procedure_err(e: StoreError) -> ProcedureError {
         StoreError::Poisoned => {
             ProcedureError::Internal("store mutex poisoned".into())
         }
+        // `Io` only surfaces from `SqliteGrantStore::open(path)` at
+        // authority construction time, never from a CRUD call — but
+        // the enum is exhaustive so map defensively rather than
+        // widen the API contract.
+        StoreError::Io(err) => ProcedureError::Internal(format!("io: {err}")),
     }
 }
 

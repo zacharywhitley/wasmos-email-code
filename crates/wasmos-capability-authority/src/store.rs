@@ -69,6 +69,13 @@ pub enum StoreError {
     /// Filter argument to `list` failed to parse.
     #[error("invalid filter: {0}")]
     InvalidFilter(String),
+    /// Filesystem precondition failure surfacing from
+    /// [`SqliteGrantStore::open`] — currently only "parent directory
+    /// missing" (auto-`mkdir` is deliberately the caller's decision
+    /// per ADR-0011 §Persistence — the authority does not mint
+    /// arbitrary directories under an operator-supplied path).
+    #[error("io: {0}")]
+    Io(std::io::Error),
 }
 
 /// CRUD surface the authority talks to. Keep it small so a future
@@ -193,12 +200,36 @@ impl SqliteGrantStore {
     /// Open a file-backed store at `path`. The file is created on
     /// first open; the schema is idempotent so a re-open is safe.
     ///
+    /// Auto-`mkdir` is intentionally NOT performed: if `path`'s
+    /// parent directory does not exist, [`StoreError::Io`] surfaces
+    /// so the caller (bootstrap wiring / operator tooling) can
+    /// decide whether to fabricate the directory, fail the boot, or
+    /// point at a different location. Matches ADR-0011 §Persistence
+    /// — the authority owns grant durability, not filesystem
+    /// topology.
+    ///
     /// # Errors
     ///
-    /// Propagates any [`rusqlite::Error`] returned by
-    /// [`Connection::open`] or the `CREATE TABLE IF NOT EXISTS`
-    /// bootstrap.
+    /// - [`StoreError::Io`] if `path`'s parent directory does not
+    ///   exist.
+    /// - Any [`rusqlite::Error`] returned by [`Connection::open`] or
+    ///   the `CREATE TABLE IF NOT EXISTS` bootstrap.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, StoreError> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            // `Path::parent()` returns `Some("")` for a bare
+            // filename in the current dir — treat that as "no
+            // parent to validate" rather than as a missing dir.
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                return Err(StoreError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!(
+                        "parent directory does not exist: {}",
+                        parent.display()
+                    ),
+                )));
+            }
+        }
         let conn = Connection::open(path)?;
         Self::initialize(&conn)?;
         Ok(Self {
@@ -581,6 +612,51 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn file_backed_store_persists_grant_across_reopen() {
+        // The whole reason `SqliteGrantStore::open(path)` exists:
+        // grants must survive an authority restart so the S7
+        // enforce flip stays sound across reboots. Write via one
+        // handle, drop it, reopen the same file, observe the row.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("grants.sqlite3");
+
+        let g = mk_grant(
+            "wasmos:capability-authority/admin",
+            Principal::service("wasmos-runtime"),
+        );
+        {
+            let store = SqliteGrantStore::open(&path).expect("open fresh");
+            store.put(&g).expect("put on fresh store");
+            // drop at end of scope closes the sqlite handle
+        }
+        // Reopen against the same path — schema init is idempotent
+        // (CREATE ... IF NOT EXISTS) so the second open must succeed.
+        let store = SqliteGrantStore::open(&path).expect("reopen existing");
+        let listed = store.list(GrantFilter::any()).expect("list");
+        assert_eq!(listed.len(), 1, "grant should have persisted");
+        assert_eq!(listed[0], g);
+    }
+
+    #[test]
+    fn open_missing_parent_dir_returns_io_error() {
+        // Auto-mkdir is deliberately the caller's decision. Pointing
+        // `open` at a path whose parent doesn't exist must surface
+        // `StoreError::Io` rather than an opaque sqlite failure so
+        // bootstrap wiring can distinguish "operator misconfigured
+        // the path" from a real store corruption.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let missing = tmp.path().join("nope").join("grants.sqlite3");
+        let err = SqliteGrantStore::open(&missing)
+            .expect_err("open with missing parent must error");
+        match err {
+            StoreError::Io(io) => {
+                assert_eq!(io.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected StoreError::Io, got {other:?}"),
+        }
     }
 
     #[test]

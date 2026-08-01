@@ -56,6 +56,10 @@ log = "0.4"
 # production consumers wire the other way (runtime → authority) once
 # boot wiring lands.
 wasmos-runtime = { path = "../.." }
+# Scratch directories for the file-backed `SqliteGrantStore::open`
+# tests — persist-across-reopen + missing-parent-dir cases. Matches
+# the workspace pin at the root.
+tempfile = "3"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

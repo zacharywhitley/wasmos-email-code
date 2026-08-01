@@ -18,11 +18,15 @@
 //!    (via the store, bypassing the paradox of grant() itself
 //!    needing a grant) = CALL succeeds.
 //!
-//! The bootstrap-paradox seed (whitelisting Service("wasmos-runtime")
-//! for wasmos:capability-authority/* inside authority.check()) is
-//! deferred — the test that would exercise it goes through direct
-//! store-seeding today. When the seed lands, an equivalent test can
-//! replace the store-seeding step with a bare CALL grant.
+//! The bootstrap-paradox seed lands as a follow-on to S7: with
+//! Service("wasmos-runtime") whitelisted for `wasmos:capability-
+//! authority/*` inside `authority.check()`, a bare CALL grant from
+//! the runtime principal succeeds under enforce=true without a
+//! pre-seeded store row. The direct-store-seeding path stays green
+//! for regression coverage of the non-runtime pre-seed scenario
+//! (e.g. `GenesisPolicy::Config` at boot); the new
+//! `enforce_true_permits_bootstrap_paradox_service_principal_via_call`
+//! test exercises the CALL path with no store seed at all.
 
 use std::sync::Arc;
 
@@ -167,6 +171,47 @@ fn enforce_true_permits_call_with_matching_grant() {
         1,
         "list should return the seed grant, got {} rows",
         out.rows.len()
+    );
+}
+
+#[test]
+fn enforce_true_permits_bootstrap_paradox_service_principal_via_call() {
+    // The bootstrap-paradox seed lets Service("wasmos-runtime")
+    // invoke wasmos.capabilities.grant without a pre-existing
+    // grant on wasmos:capability-authority/admin. Without this
+    // path, enforce=true + a fresh authority would be
+    // un-bootstrappable via the CALL surface: grant() would deny
+    // itself on the very first call.
+    let store: Arc<dyn GrantStore> =
+        Arc::new(SqliteGrantStore::open_in_memory().expect("open store"));
+    let authority = Arc::new(
+        CapabilityAuthority::open(store, GenesisPolicy::None).expect("open authority"),
+    );
+
+    let mut svc = SqlService::new().expect("open SqlService");
+    svc.register_procedure_provider(install(authority.clone()));
+    svc.attach_authority(authority.clone());
+    svc.set_principal("service:wasmos-runtime".to_string());
+    svc.set_enforce_capabilities(true);
+
+    // No grants seeded. The paradox seed alone must let this land.
+    // Constraints arg is `'[]'` (empty JSON array) so the Slice-11
+    // CALL parser (which splits on `,`) sees exactly three args.
+    svc.execute(
+        "CALL wasmos.capabilities.grant('user:alice', 'some:cap/action', '[]')",
+    )
+    .expect("bootstrap-paradox seed must permit grant() from wasmos-runtime with no prior grants");
+
+    // The grant landed — verify it's visible via the projection
+    // (list also gates on admin, which the seed permits).
+    let listed = svc
+        .execute("CALL wasmos.capabilities.list()")
+        .expect("list must also flow through the paradox seed");
+    assert_eq!(
+        listed.rows.len(),
+        1,
+        "one grant should have been recorded, got {} rows",
+        listed.rows.len(),
     );
 }
 
