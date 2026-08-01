@@ -86,6 +86,13 @@ if (CDP_PORT_MAX > 9999) {
 // unchanged; the M28-chord-verify runs bump this to 10000+ to
 // diagnose whether router-HAT convergence is the ceiling.
 const M19_SETTLE_MS = Math.max(500, parseInt(process.env.M19_SETTLE_MS || '2000', 10));
+// M33-mesh-scale — HOLD_AFTER_DONE_MS threaded through to driver.js
+// as ?holdAfterDoneMs=. See driver.js for the design; scripts/m33-*.sh
+// use the M19_HOLD_AFTER_DONE_MS env var. Default 30000 (30s); the
+// grace only fires for peers that reached distinct=EXPECTED, so it's
+// safe to leave on for small-N baselines (they finish + hold + close
+// with an extra 30s of wall-clock).
+const M19_HOLD_AFTER_DONE_MS = Math.max(0, parseInt(process.env.M19_HOLD_AFTER_DONE_MS || '30000', 10));
 const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
 // M23-mesh — session-shape + topology knobs.
 //   * MESH_MULTI_LINK — 1 (default) opens ONE session with N-1
@@ -514,7 +521,8 @@ const allPeersQ = `&allPeers=${encodeURIComponent(PEER_IDS.join(','))}`;
 // run without editing per-browser URLs.
 const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
 const settleQ = `&settlems=${M19_SETTLE_MS}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}`;
+const holdQ = `&holdAfterDoneMs=${M19_HOLD_AFTER_DONE_MS}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}`;
 console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait

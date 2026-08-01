@@ -69,6 +69,31 @@ const KEY_EXPR = params.get('key') || `demo/m19/${peerId}`;
 const KEY_SEL = params.get('sel') || 'demo/m19/**';
 const SAMPLE_COUNT = Math.max(1, Math.min(999, parseInt(params.get('count') || '5', 10)));
 const SAMPLE_IDLE_TIMEOUT_MS = Math.max(500, parseInt(params.get('idlems') || '20000', 10));
+// M33-mesh-scale — HOLD_AFTER_DONE_MS: after this peer reaches
+// distinct=EXPECTED (fully observed all others), stay alive publishing
+// lightweight keep-alives on our own key for HOLD_AFTER_DONE_MS ms
+// before tearing down the session. The motivation is the Chord
+// "finish-before-observed" race M32-multi-machine identified at
+// N=60/N=80: a fast peer would hit distinct=N-1 within ~30s, close
+// its DC/PC, and vanish from the Chord routing graph — leaving
+// slower observers (still busy setting up their own subscriptions
+// via multi-hop Chord forwarding) with no path to that peer's
+// samples for the tail of their subscribe window.
+//
+// Holding the fast peer OPEN for HOLD_AFTER_DONE_MS after its own
+// completion keeps its wasm session alive (pump still running,
+// subscriber still draining, publisher still emitting) and — most
+// importantly — keeps the peer's outbound face live so it continues
+// forwarding successor traffic across Chord's multi-hop topology
+// while the slower peers catch up. See docs/milestone-33-mesh-scale.md
+// for the fix design and the N=60/80/100/120 stretch results.
+//
+// Default 30000 (30s). Set to 0 to opt out (restores pre-M33
+// behaviour of tearing down as soon as own distinct-count is met).
+// Threaded through from the orchestrator via ?holdAfterDoneMs=;
+// scripts/m33-chord-*.sh use env `M19_HOLD_AFTER_DONE_MS`.
+const HOLD_AFTER_DONE_MS = Math.max(0, parseInt(params.get('holdAfterDoneMs') || '30000', 10));
+const HOLD_KEEPALIVE_INTERVAL_MS = Math.max(50, parseInt(params.get('holdKeepaliveMs') || '500', 10));
 // Expected number of OTHER peers (mesh size N - 1). Used to size the
 // subscriber's "wait for all peers" loop. Threaded through from the
 // orchestrator via ?expectedPeers=.
@@ -786,6 +811,14 @@ async function runMeshSessionSingleLink(mesh) {
 
     // ONE drainer — the single session's subscriber sees samples from
     // ALL other peers (direct link OR forwarded via peer-mode routing).
+    //
+    // M33: drainer no longer returns early on distinctSources.size ==
+    // EXPECTED_PEERS. Keeping the sub receive loop active during the
+    // HOLD_AFTER_DONE_MS grace ensures we don't stall the receive path
+    // against the underlying transport (Zenoh's subscriber queue is
+    // bounded; leaving it unread while a fast peer holds keeps back-
+    // pressure off the RX path). The outer control (drainStopped in
+    // the `finally` block) is authoritative for when the drainer exits.
     async function drain() {
         while (!drainStopped) {
             try {
@@ -799,7 +832,6 @@ async function runMeshSessionSingleLink(mesh) {
                     if (observed.length <= 5 || observed.length % 5 === 0) {
                         log(`m19: got #${observed.length} src=${src} key=${sample.keyExpr}`);
                     }
-                    if (distinctSources.size >= EXPECTED_PEERS) return;
                 } else {
                     await new Promise((r) => setTimeout(r, 25));
                 }
@@ -837,9 +869,38 @@ async function runMeshSessionSingleLink(mesh) {
         console.log(resultLine);
         log(resultLine);
 
-        // Grace before session tear-down so remote peers observe our
-        // final samples.
-        await new Promise((r) => setTimeout(r, 3000));
+        // M33-mesh-scale — HOLD_AFTER_DONE_MS grace. If we hit
+        // distinct=EXPECTED, keep the session (pump + drainer +
+        // publisher) alive so we continue forwarding Chord-successor
+        // traffic to peers whose own subscribes are still catching up
+        // via multi-hop. Publish a lightweight keep-alive on our own
+        // key every HOLD_KEEPALIVE_INTERVAL_MS so late-subscribing
+        // observers still see fresh samples from us; the drainer stays
+        // active to absorb any late arrivals from other peers.
+        //
+        // If we DIDN'T hit distinct=EXPECTED, skip the hold — nothing
+        // to hold for. We fall through to teardown and the caller's
+        // reportResult('fail') path.
+        if (distinctSources.size >= EXPECTED_PEERS && HOLD_AFTER_DONE_MS > 0) {
+            log(`m19: HOLD_AFTER_DONE_MS grace ${HOLD_AFTER_DONE_MS}ms (keep-alive interval ${HOLD_KEEPALIVE_INTERVAL_MS}ms) — keeping session open for slow observers`);
+            const holdStart = Date.now();
+            let keepAliveI = 0;
+            while (Date.now() - holdStart < HOLD_AFTER_DONE_MS) {
+                try {
+                    const kaPayload = enc.encode(`hold-m19-${peerId}#${keepAliveI++}`);
+                    await wasmMutex.runExclusive(() => sess.put(KEY_EXPR, kaPayload));
+                } catch (e) {
+                    log(`m19: hold keep-alive err: ${e.message} — stopping hold early`);
+                    break;
+                }
+                await new Promise((r) => setTimeout(r, HOLD_KEEPALIVE_INTERVAL_MS));
+            }
+            log(`m19: hold complete (${keepAliveI} keep-alives sent over ${Date.now() - holdStart}ms)`);
+        } else {
+            // Preserve pre-M33 3s post-completion grace so remote peers
+            // observe our final SAMPLE_COUNT samples before we vanish.
+            await new Promise((r) => setTimeout(r, 3000));
+        }
 
         if (distinctSources.size < EXPECTED_PEERS) {
             throw new Error(`m19: only observed ${distinctSources.size}/${EXPECTED_PEERS} peer sources`);
@@ -945,6 +1006,10 @@ async function runMeshSessionPerPair(mesh) {
     let lastSampleAt = start;
     let drainStopped = false;
 
+    // M33: pollOne no longer returns early on distinctSources full —
+    // outer `drainStopped` is authoritative so the RX loop stays live
+    // through the HOLD_AFTER_DONE_MS grace. See runMeshSessionSingleLink
+    // for the full rationale.
     async function pollOne(ps) {
         while (!drainStopped) {
             try {
@@ -961,7 +1026,6 @@ async function runMeshSessionPerPair(mesh) {
                     if (observed.length <= 5 || observed.length % 5 === 0) {
                         log(`m19: got #${observed.length} src=${src} via pair[${ps.pair.remoteId}] key=${sample.keyExpr}`);
                     }
-                    if (distinctSources.size >= EXPECTED_PEERS) return;
                 } else {
                     await new Promise((r) => setTimeout(r, 25));
                 }
@@ -1014,9 +1078,37 @@ async function runMeshSessionPerPair(mesh) {
         console.log(resultLine);
         log(resultLine);
 
-        // Give other peers a moment to observe our final samples
-        // before we tear down our sessions.
-        await new Promise((r) => setTimeout(r, 3000));
+        // M33-mesh-scale — HOLD_AFTER_DONE_MS grace also in the
+        // per-pair path (legacy `?multiLink=0`). See the single-link
+        // path above for the full rationale. Fan out each keep-alive
+        // across every still-live pair session, exactly as the main
+        // publish loop does.
+        if (distinctSources.size >= EXPECTED_PEERS && HOLD_AFTER_DONE_MS > 0) {
+            log(`m19: HOLD_AFTER_DONE_MS grace ${HOLD_AFTER_DONE_MS}ms (keep-alive interval ${HOLD_KEEPALIVE_INTERVAL_MS}ms, per-pair) — keeping sessions open for slow observers`);
+            const holdStart = Date.now();
+            let keepAliveI = 0;
+            while (Date.now() - holdStart < HOLD_AFTER_DONE_MS) {
+                try {
+                    const kaPayload = enc.encode(`hold-m19-${peerId}#${keepAliveI++}`);
+                    await Promise.all(
+                        pairSessions.map((ps) => {
+                            if (leftRemoteIds.has(ps.pair.remoteId)) return Promise.resolve();
+                            return ps.mutex.runExclusive(() => ps.sess.put(KEY_EXPR, kaPayload))
+                                .catch((e) => log(`m19: hold keep-alive pair[${ps.pair.remoteId}] err: ${e.message}`));
+                        }),
+                    );
+                } catch (e) {
+                    log(`m19: hold keep-alive err: ${e.message} — stopping hold early`);
+                    break;
+                }
+                await new Promise((r) => setTimeout(r, HOLD_KEEPALIVE_INTERVAL_MS));
+            }
+            log(`m19: hold complete (${keepAliveI} keep-alives sent over ${Date.now() - holdStart}ms)`);
+        } else {
+            // Give other peers a moment to observe our final samples
+            // before we tear down our sessions (pre-M33 behaviour).
+            await new Promise((r) => setTimeout(r, 3000));
+        }
 
         if (distinctSources.size < EXPECTED_PEERS) {
             throw new Error(`m19: only observed ${distinctSources.size}/${EXPECTED_PEERS} peer sources`);

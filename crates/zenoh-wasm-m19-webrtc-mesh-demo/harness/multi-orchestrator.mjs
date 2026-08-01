@@ -130,6 +130,10 @@ const M19_NAV_STAGGER_MS = Math.max(
     parseInt(process.env.M19_NAV_STAGGER_MS || '200', 10),
 );
 const M19_SETTLE_MS = Math.max(500, parseInt(process.env.M19_SETTLE_MS || '10000', 10));
+// M33-mesh-scale — HOLD_AFTER_DONE_MS threaded through to driver.js
+// as ?holdAfterDoneMs=. See driver.js for the design; scripts/m33-*.sh
+// use the M19_HOLD_AFTER_DONE_MS env var. Default 30000 (30s).
+const M19_HOLD_AFTER_DONE_MS = Math.max(0, parseInt(process.env.M19_HOLD_AFTER_DONE_MS || '30000', 10));
 const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
 
 const MESH_MULTI_LINK = process.env.MESH_MULTI_LINK !== '0';
@@ -172,7 +176,7 @@ console.log(`[multi-orch/${ORCH_ID}] all peers: ${ALL_PEER_IDS.join(',')}`);
 console.log(`[multi-orch/${ORCH_ID}] token: ${SHARED_TOKEN}`);
 console.log(`[multi-orch/${ORCH_ID}] sig-url: ${SIG_URL_RAW}`);
 console.log(`[multi-orch/${ORCH_ID}] CDP ports: ${CDP_PORT_BASE}..${CDP_PORT_MAX}`);
-console.log(`[multi-orch/${ORCH_ID}] topology=${MESH_TOPOLOGY} zenoh-mode=${MESH_ZENOH_MODE} settle=${M19_SETTLE_MS}ms`);
+console.log(`[multi-orch/${ORCH_ID}] topology=${MESH_TOPOLOGY} zenoh-mode=${MESH_ZENOH_MODE} settle=${M19_SETTLE_MS}ms hold-after-done=${M19_HOLD_AFTER_DONE_MS}ms`);
 
 // ---------------------------------------------------------------------
 // (1) Static HTTP server + /report collector — MY shard only.
@@ -486,7 +490,8 @@ const topologyQ = `&topology=${encodeURIComponent(MESH_TOPOLOGY)}`;
 const allPeersQ = `&allPeers=${encodeURIComponent(ALL_PEER_IDS.join(','))}`;
 const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
 const settleQ = `&settlems=${M19_SETTLE_MS}`;
-const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}`;
+const holdQ = `&holdAfterDoneMs=${M19_HOLD_AFTER_DONE_MS}`;
+const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}`;
 console.log(`[multi-orch/${ORCH_ID}] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate my shard's peers.
