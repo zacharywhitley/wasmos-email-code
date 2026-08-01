@@ -1,0 +1,620 @@
+From 0000000000000000000000000000000000000041 Mon Sep 17 00:00:00 2001
+From: m28 <m28@local>
+Date: Sat, 1 Aug 2026 15:00:00 -0400
+Subject: [PATCH] test(m28-other-drop-test): interceptor-rejection +
+ all-four-reasons counter-invariant integration tests
+
+Closes the last uncovered `DropReason` axis at the router-integration
+layer: `DropReason::Other` (interceptor-rejected — `Mux::can_schedule`
+returned `false` because an interceptor rejected the message before it
+reached the transport pipeline). Complements the M26 patch 0039
+(FaceClosed) and M27 patch 0041 (QueueFull + FaceClosed+QueueFull
+mixed) tests in the same module. Coverage matrix at this layer is now
+complete for all three populated `DropReason` variants (FaceClosed /
+QueueFull / Other); `UnknownSubscriber` and `Timeout` remain
+intentionally unwired (see `net::primitives::mod.rs` — no natural bump
+site under the fire-and-forget `send_push` shape).
+
+Design (Option 1 from `docs/milestone-27-invariant-queue.md`
+§M28-followup — chose the interceptor-injection approach over the
+`ENamespace`-wrapper approach because it fits within the existing
+`MockScheduleMode` enum with zero touches to production paths and no
+new EPrimitives wrapper wiring; ~5 lines of production-adjacent code
+that use the `pub(crate)` `Mux::interceptor` field the same way
+`Mux::set_interceptors_from_factories` already does):
+
+* `zenoh/src/net/tests/regions/mod.rs`:
+  * New `MockScheduleMode::InterceptorReject` variant (fifth). Uses
+    the healthy `mock_transport_unicast` — the transport itself
+    reports `Ok(true)` on every `schedule` — but immediately after
+    `gateway.new_transport_unicast` returns, `Harness::new_face`
+    downcasts `face.state.primitives` to `Mux` and stores an always-
+    rejecting `InterceptorsChain` in the `Mux::interceptor` slot.
+    Injection AFTER gateway registration guarantees the setup-time
+    OAM / Declare exchange the router HAT drives during
+    `new_transport_unicast` is unaffected — only the Pushes the
+    tests fire post-setup see the rejection. Post-injection,
+    `Mux::send_push_with_reason` short-circuits at `can_schedule` and
+    yields `Err(DropReason::Other)` deterministically.
+  * New `RejectAllInterceptor` helper (test-only, private) — an
+    `InterceptorTrait` impl whose `intercept()` unconditionally
+    returns `false` and whose `compute_keyexpr_cache` defensively
+    returns `None`.
+
+* `zenoh/src/net/tests/regions/pubsub_invariants.rs`:
+  * Module doc-comment extended with the M28 coverage matrix.
+  * Two new tests appended below the M27 tests:
+    1. `interceptor_reject_face_drops_all_charged_to_other` —
+       single-destination fanout to an interceptor-rejecting sub.
+       Asserts `push_drops == 100`, `drops_by_reason[Other] == 100`,
+       every other slot 0, per-sub map has one entry at 100, and —
+       specific to the Other axis — the destination transport's
+       recorder is EMPTY (proving the rejection happened before the
+       message reached `TransportUnicast::schedule`; that's the
+       observable that distinguishes Other from QueueFull at this
+       layer).
+    2. `mixed_all_four_reasons_partition_correctly` — the primary M28
+       guard. Four destinations on the same key expression, one
+       Healthy + one Broken (FaceClosed) + one QueueFullAll
+       (QueueFull) + one InterceptorReject (Other). Each push
+       produces exactly 3 drops (one per failing sub) charged one
+       slot each. Asserts `push_drops == 300`,
+       `drops_by_reason[{FaceClosed, QueueFull, Other}] == 100 each`,
+       sum invariant, `rebroadcast_drops == 300`, per-sub map has
+       exactly 3 entries at N (the healthy sub is absent because it
+       never bumps a drop), and healthy sub's recorder saw every push.
+
+Verification:
+
+* `cargo test -p zenoh --features test --lib pubsub_invariants` —
+  9/9 PASS (4 M26 + 3 M27 + 2 M28).
+* `cargo test -p zenoh --features test --lib` — 102/102 PASS (100
+  pre-existing + 2 new).
+* `cargo check -p zenoh` native (default features) — clean.
+* `cargo check -p zenoh --target wasm32-wasip2 --no-default-features
+  --features link-memory` — clean.
+* Test-only additions (`#[cfg(feature = "test")]` gate on
+  `zenoh::net::tests::regions`). No wasm regen — no runtime source
+  changed, and the new interceptor injection lives entirely under the
+  harness. Same reasoning as the M26 / M27 landing docs.
+* Baselines untouched — the M11 / M21 / M22 / M23 e2e scripts were
+  not re-run because no source under `crates/zenoh-wasm-*` changed and
+  the patch's blast radius is confined to `#[cfg(feature = "test")]`
+  code in `zenoh`. Same precedent as M26 / M27.
+---
+ zenoh/src/net/tests/regions/mod.rs             |  92 +++++++-
+ zenoh/src/net/tests/regions/pubsub_invariants.rs | 320 ++++++++++++++++++++++-
+ 2 files changed, 402 insertions(+), 10 deletions(-)
+
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index 78916e9..d0e0e9d 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -71,11 +71,12 @@ use zenoh_transport::{
+ 
+ use crate::net::{
+     codec::Zenoh080Routing,
+-    primitives::{DeMux, EPrimitives, Primitives},
++    primitives::{DeMux, EPrimitives, Mux, Primitives},
+     protocol::linkstate::{LinkState, LinkStateList},
+     routing::{
+         dispatcher::face::Face,
+         gateway::{Gateway, GatewayBuilder},
++        interceptor::{InterceptorContext, InterceptorTrait, InterceptorsChain},
+         RoutingContext,
+     },
+     runtime::{Runtime, RuntimeBuilder},
+@@ -87,6 +88,45 @@ pub(crate) fn try_init_tracing_subscriber() {
+         .try_init();
+ }
+ 
++/// Patch 0043 (M28-other-drop-test): an `InterceptorTrait` implementation
++/// whose `intercept()` unconditionally returns `false`. Wrapped in an
++/// [`InterceptorsChain`] and stored on a destination [`Mux`]'s
++/// `interceptor` slot AFTER gateway registration, it makes every
++/// subsequent `Mux::send_push_with_reason` short-circuit at
++/// `can_schedule` and yield `Err(DropReason::Other)`.
++///
++/// The only interceptor path exercised in `Mux::send_push_with_reason`
++/// is `intercept()`; `compute_keyexpr_cache` is not consulted for the
++/// push path (the interceptor is a black box from the M22 patch-0030
++/// point of view). We still implement it defensively as `None` so the
++/// helper cannot be misused with cache-consulting paths (Declare /
++/// Interest) — a future test that reuses this interceptor for those
++/// paths and expects a cache would notice via an explicit `None`
++/// rather than an unrelated panic.
++///
++/// Test-only; lives here (not under `interceptor::tests`) so the
++/// harness's `pubsub_invariants` tests can drive the exact same
++/// injection path a production ACL / QoS interceptor would drive
++/// without spinning up a whole config-backed factory.
++struct RejectAllInterceptor;
++
++impl InterceptorTrait for RejectAllInterceptor {
++    fn compute_keyexpr_cache(
++        &self,
++        _key_expr: &zenoh_keyexpr::keyexpr,
++    ) -> Option<Box<dyn Any + Send + Sync>> {
++        None
++    }
++
++    fn intercept(
++        &self,
++        _msg: &mut NetworkMessageMut,
++        _ctx: &mut dyn InterceptorContext,
++    ) -> bool {
++        false
++    }
++}
++
+ /// Every message type that [`RecordingPrimitives`] can receive, stored verbatim.
+ #[derive(Debug, Clone)]
+ pub(crate) enum Message {
+@@ -987,6 +1027,23 @@ impl Harness {
+                     Arc::new(|| Ok(false)),
+                 )
+             }
++            MockScheduleMode::InterceptorReject => {
++                // Patch 0043 (M28-other-drop-test): the transport itself
++                // is healthy — `schedule` returns `Ok(true)` — but a
++                // rejecting `InterceptorsChain` is injected into the
++                // destination `Mux` immediately after
++                // `gateway.new_transport_unicast` returns (see just
++                // below, past the `demux` binding). That injection makes
++                // `Mux::send_push_with_reason` short-circuit at
++                // `can_schedule` and yield `Err(DropReason::Other)` for
++                // every subsequent Push. The recorder is populated
++                // symmetrically with the Healthy variant so tests can
++                // assert that the interceptor's rejection happens
++                // BEFORE any message reaches the transport pipeline
++                // (recorder stays empty for Pushes even though the
++                // transport would have accepted them).
++                mock_transport_unicast(cfg.zid, cfg.mode, make_recorder_cb())
++            }
+             MockScheduleMode::QueueFullAlternating => {
+                 // Patch 0040 (M27-invariant-queue): alternate `Ok(true)` and
+                 // `Ok(false)` based on the parity of a shared Push counter.
+@@ -1074,6 +1131,32 @@ impl Harness {
+             }
+         };
+ 
++        // Patch 0043 (M28-other-drop-test): inject an always-rejecting
++        // `InterceptorsChain` into the destination `Mux` AFTER gateway
++        // registration (which itself calls `set_interceptors_from_
++        // factories` with the empty test-config factory set, storing
++        // `None` in `mux.interceptor`). Injecting post-registration
++        // guarantees the setup-time OAM / Declare exchange the router
++        // HAT drives during `new_transport_unicast` is unaffected —
++        // only the Pushes the tests fire post-setup see the rejection.
++        // The Mux downcast is guaranteed to succeed because
++        // `gateway.new_transport_unicast` constructs the face's
++        // primitives as `Arc::new(Mux::new(...))` (see
++        // `gateway.rs::new_transport_unicast`).
++        if matches!(cfg.mock_mode, MockScheduleMode::InterceptorReject) {
++            let mux = face
++                .state
++                .primitives
++                .as_any()
++                .downcast_ref::<Mux>()
++                .expect(
++                    "InterceptorReject mode: face primitives must be a Mux (constructed by \
++                     gateway.new_transport_unicast)",
++                );
++            let chain = InterceptorsChain::new(vec![Box::new(RejectAllInterceptor)], 0);
++            mux.interceptor.store(Some(Arc::new(chain)));
++        }
++
+         MockFace {
+             face,
+             recorder,
+@@ -1119,6 +1202,20 @@ pub(crate) enum MockScheduleMode {
+     /// queue-full drops regardless of any setup traffic that precedes
+     /// them.
+     QueueFullAlternating,
++    /// M28 (patch 0043). Face is otherwise healthy — its
++    /// `TransportUnicast::schedule` returns `Ok(true)` — but an
++    /// always-rejecting interceptor is stored on the destination
++    /// `Mux` AFTER gateway registration. `Mux::send_push_with_reason`
++    /// therefore short-circuits at `can_schedule` (interceptor
++    /// returned `false`) and yields `Err(DropReason::Other)`.
++    /// Setup-time OAM / Declare traffic exchanged during
++    /// `gateway.new_transport_unicast` runs BEFORE the interceptor is
++    /// injected, so the harness bootstrap is unaffected — the
++    /// rejection only bites on the Push messages the tests actually
++    /// fire post-setup. See `pubsub_invariants::interceptor_reject_
++    /// face_drops_all_charged_to_other` for the counter-invariant
++    /// asserted under this mode.
++    InterceptorReject,
+ }
+ 
+ /// Configures a face added to a [`Harness`] via [`Harness::new_face`].
+diff --git a/zenoh/src/net/tests/regions/pubsub_invariants.rs b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+index 1e6918f..76d50a6 100644
+--- a/zenoh/src/net/tests/regions/pubsub_invariants.rs
++++ b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+@@ -12,42 +12,54 @@
+ //   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
+ //
+ 
+-//! Patch 0038 (M26-invariant-test) + patch 0040 (M27-invariant-queue):
+-//! counter-invariant integration tests at the `route_data` fan-out
+-//! layer.
++//! Patch 0038 (M26-invariant-test) + patch 0040 (M27-invariant-queue)
++//! + patch 0043 (M28-other-drop-test): counter-invariant integration
++//! tests at the `route_data` fan-out layer.
+ //!
+-//! The `Mux::send_push_with_reason` mapping (patch 0030,
+-//! M22-upstream — drop-reason enrichment) has three cases:
++//! `Mux::send_push_with_reason` (patch 0030, M22-upstream — drop-reason
++//! enrichment) has four observable outcomes:
+ //!
+-//! * `Err(_)`   from `schedule` → `DropReason::FaceClosed`
++//! * `can_schedule` returning `false` (interceptor rejected)
++//!   → `Err(DropReason::Other)`.
++//! * `Err(_)`   from `schedule` → `Err(DropReason::FaceClosed)`
+ //!   (destination transport's `Weak` failed to `upgrade`).
+-//! * `Ok(false)` from `schedule` → `DropReason::QueueFull`
++//! * `Ok(false)` from `schedule` → `Err(DropReason::QueueFull)`
+ //!   (destination pipeline refused).
+ //! * `Ok(true)` from `schedule` → `Ok(())` (healthy).
+ //!
+-//! M26 (patch 0038) covered the `FaceClosed` axis end-to-end at the
+-//! router integration layer using the drop-Arc pattern. M27 (this
+-//! patch, 0040) extends the coverage to the `QueueFull` axis and to
+-//! MIXED-reason fan-outs (one face backed by a broken transport, one
+-//! by a queue-full transport → both `FaceClosed` and `QueueFull`
+-//! slots bump in the same route_data call — the invariant
++//! The M28 additions close the coverage matrix at this layer:
++//!
++//! | DropReason axis  | M26 patch 0038 | M27 patch 0040 | M28 patch 0043 |
++//! |------------------|---------------|---------------|---------------|
++//! | `FaceClosed`     | ✓ (Broken)    | ✓ (mixed)     | ✓ (mixed all-4)|
++//! | `QueueFull`      |               | ✓ (all + alt) | ✓ (mixed all-4)|
++//! | `Other`          |               |               | ✓ (dedicated + mixed) |
++//! | Healthy control  | ✓ (mixed)     | ✓ (alt)       | ✓ (mixed all-4)|
++//!
++//! `UnknownSubscriber` and `Timeout` remain unwired at the source
++//! (see the `DropReason` enum doc in `net::primitives::mod.rs`) — no
++//! integration coverage is required for either under the current
++//! fire-and-forget send_push shape.
++//!
++//! The invariant asserted under every mode is
+ //!
+ //! ```text
+ //! sum(FaceState::drops_by_reason) == FaceState::push_drops
+ //! ```
+ //!
+-//! must hold under mixed failure modes, and per-reason slots must not
+-//! double-count).
++//! plus per-reason tightness (only the expected slots bump; unrelated
++//! slots stay at 0).
+ //!
+-//! The M27 additions plug in through the `MockScheduleMode` enum on
+-//! `FaceDef` (patch 0040 addition — supersedes the M26 `broken: bool`
+-//! flag): `Healthy` / `Broken` / `QueueFullAll` /
+-//! `QueueFullAlternating`. Broken uses the drop-Arc pattern from
++//! Modes plug in through the `MockScheduleMode` enum on `FaceDef`:
++//! `Healthy` / `Broken` / `QueueFullAll` / `QueueFullAlternating` /
++//! `InterceptorReject`. Broken uses the drop-Arc pattern from
+ //! `broken_transport_unicast()` (patch 0035); the two QueueFull
+-//! variants use the new `mock_transport_unicast_with_outcome`
+-//! constructor (patch 0040) with a `schedule_outcome` closure that
+-//! returns `Ok(false)` (all) or alternates `Ok(true)`/`Ok(false)`.
+-//! See `docs/milestone-27-invariant-queue.md` for the design.
++//! variants use the `mock_transport_unicast_with_outcome`
++//! constructor (patch 0040) with a `schedule_outcome` closure;
++//! InterceptorReject stores an always-rejecting `InterceptorsChain`
++//! on the destination `Mux` (patch 0043) after gateway registration
++//! so the injection cannot perturb setup-time OAM / Declare traffic.
++//! See `docs/milestone-28-other-drop-test.md` for the design.
+ 
+ use std::sync::atomic::Ordering;
+ 
+@@ -830,3 +842,305 @@ fn intermittent_queue_full_races_healthy_deliveries() {
+         "per-subscriber count must equal push_drops (== N/2) for the alternating subscriber"
+     );
+ }
++
++// -----------------------------------------------------------------------------
++// M28-other-drop-test (patch 0043): coverage for the `can_schedule() → false
++// → DropReason::Other` axis and for the fully-partitioned four-way mixed
++// fan-out (Healthy + FaceClosed + QueueFull + Other in the same route_data
++// call). Uses the `MockScheduleMode::InterceptorReject` variant added by
++// patch 0043, which stores an always-rejecting `InterceptorsChain` on the
++// destination `Mux` immediately after gateway registration — see
++// `Harness::new_face` and the `RejectAllInterceptor` helper in `regions/mod.rs`.
++// -----------------------------------------------------------------------------
++
++/// Every drop on a fan-out to a single interceptor-rejecting destination
++/// must bump `push_drops` AND `drops_by_reason[Other]` in lockstep, and
++/// no other slot of `drops_by_reason` may bump. Symmetric analogue of the
++/// `all_broken_face_drops_all_charged_to_face_closed` (M26) and
++/// `all_queue_full_face_drops_all_charged_to_queue_full` (M27) tests, for
++/// the `can_schedule() → false → DropReason::Other` branch of
++/// `Mux::send_push_with_reason`.
++///
++/// Because the interceptor rejects the message BEFORE it reaches the
++/// transport pipeline, the destination's recorder (which observes what
++/// `TransportUnicast::schedule` handled) must be empty — that gap is what
++/// distinguishes `Other` from `QueueFull` at this layer.
++#[test]
++fn interceptor_reject_face_drops_all_charged_to_other() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::InterceptorReject),
++    );
++
++    let ke = "invariant/other";
++    sub_face.declare_subscriber(None, 1, ke);
++
++    // Sanity: no drops before we start, and the Other slot is clean.
++    assert_eq!(pub_face.face.state.push_drops.load(Ordering::Relaxed), 0);
++    assert_eq!(
++        pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++            .load(Ordering::Relaxed),
++        0
++    );
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let other = pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops, N_PUSHES,
++        "every push to an interceptor-rejecting fanout must bump push_drops",
++    );
++    assert_eq!(
++        other, N_PUSHES,
++        "every drop from an interceptor-rejecting Mux must attribute to Other",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant: sum(drops_by_reason) == push_drops",
++    );
++    assert_eq!(
++        rebroadcast, 0,
++        "single-destination fan-out (route.len() == 1) must not bump rebroadcast_drops",
++    );
++
++    // No other DropReason slot should have bumped.
++    for reason in [
++        DropReason::QueueFull,
++        DropReason::FaceClosed,
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump when only Other drops occur",
++        );
++    }
++
++    // Per-subscriber breakdown: one entry, keyed by the rejecting
++    // sub_face's ZID, count == N_PUSHES.
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(
++        by_sub.len(),
++        1,
++        "one interceptor-rejecting subscriber → exactly one entry in per-subscriber breakdown"
++    );
++    let (zid, count) = by_sub[0];
++    assert_eq!(
++        zid, sub_face.face.state.zid,
++        "per-subscriber entry must be keyed by the rejecting destination's ZID"
++    );
++    assert_eq!(
++        count, N_PUSHES,
++        "per-subscriber count must equal push_drops for the sole subscriber"
++    );
++
++    // The interceptor rejection happens BEFORE the transport pipeline
++    // — the destination's recorder (populated inside the transport
++    // mock's `on_schedule` callback) must be empty for Pushes. This
++    // is the observable that distinguishes Other from QueueFull at
++    // this layer: QueueFull sees the message reach the transport
++    // (recorder populates) then get refused; Other never gets there.
++    assert!(
++        sub_face.recorder().pushes().is_empty(),
++        "interceptor-rejected pushes must never reach the destination transport pipeline"
++    );
++}
++
++/// All four `Mux::send_push_with_reason` outcomes co-exist in a single
++/// `route_data` fan-out: one destination accepts (`Healthy`), one drops
++/// to `FaceClosed` (`Broken`), one drops to `QueueFull` (`QueueFullAll`),
++/// one drops to `Other` (`InterceptorReject`). Every push therefore
++/// yields exactly THREE drops (one per failing destination) charged one
++/// slot each — the invariant
++///
++/// ```text
++/// sum(drops_by_reason) == push_drops
++/// ```
++///
++/// must hold under maximum reason diversity, no slot may double-count
++/// across reasons, and the per-subscriber map must attribute each drop
++/// to the ZID of the face that produced it.
++///
++/// This is the M28 primary guard: it is the smallest configuration that
++/// simultaneously exercises every populated `DropReason` variant in a
++/// single fan-out. A future refactor that folded any two arms of the
++/// route-data dispatch into a single slot would leave the three per-
++/// axis tests green (each single-slot count still hits its N) but
++/// break this one (double-count in one slot, zero in another).
++#[test]
++fn mixed_all_four_reasons_partition_correctly() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++    const S3: Region = Region::South {
++        id: 2,
++        mode: WhatAmI::Peer,
++    };
++    const S4: Region = Region::South {
++        id: 3,
++        mode: WhatAmI::Peer,
++    };
++    const S5: Region = Region::South {
++        id: 4,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2, S3, S4, S5]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let healthy_sub = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S2));
++    let broken_sub = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S3)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    let queue_full_sub = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S4)
++            .mock_mode(MockScheduleMode::QueueFullAll),
++    );
++    let reject_sub = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S5)
++            .mock_mode(MockScheduleMode::InterceptorReject),
++    );
++
++    let ke = "invariant/all_four";
++    healthy_sub.declare_subscriber(None, 1, ke);
++    broken_sub.declare_subscriber(None, 2, ke);
++    queue_full_sub.declare_subscriber(None, 3, ke);
++    reject_sub.declare_subscriber(None, 4, ke);
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let face_closed = pub_face.face.state.drops_by_reason[DropReason::FaceClosed.as_index()]
++        .load(Ordering::Relaxed);
++    let queue_full = pub_face.face.state.drops_by_reason[DropReason::QueueFull.as_index()]
++        .load(Ordering::Relaxed);
++    let other = pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++
++    assert_eq!(
++        push_drops,
++        3 * N_PUSHES,
++        "N pushes × 3 failing subs = 3N drops on push_drops",
++    );
++    assert_eq!(
++        face_closed, N_PUSHES,
++        "the broken sub contributes exactly N drops to FaceClosed",
++    );
++    assert_eq!(
++        queue_full, N_PUSHES,
++        "the queue-full sub contributes exactly N drops to QueueFull",
++    );
++    assert_eq!(
++        other, N_PUSHES,
++        "the interceptor-reject sub contributes exactly N drops to Other",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant under all four reasons: sum(drops_by_reason) == push_drops",
++    );
++    // route.len() == 4 (healthy + 3 failing), so every drop is inside
++    // the multi-destination branch — every drop bumps rebroadcast_drops.
++    assert_eq!(
++        rebroadcast,
++        3 * N_PUSHES,
++        "route.len() == 4 with 3 failing subs → 3N drops all bump rebroadcast_drops",
++    );
++
++    // No unrelated slot bumped.
++    for reason in [DropReason::UnknownSubscriber, DropReason::Timeout] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump in an all-four-reasons fan-out",
++        );
++    }
++
++    // Healthy face got every push (proves partitioning: the three
++    // failing faces did not steal attribution off this one). Recorder
++    // shape for the failing faces is already exercised by the
++    // per-axis tests above (broken empty in M26; queue-full populated
++    // in M27; reject empty in the M28 single-axis test just above).
++    assert_eq!(
++        healthy_sub.recorder().pushes().len() as u64,
++        N_PUSHES,
++        "healthy subscriber must receive every push regardless of the other subs' failures",
++    );
++
++    // Per-subscriber breakdown: THREE entries (only failing faces
++    // appear; healthy face never bumps a drop), each at N. Proves no
++    // reason axis leaks attribution to another axis's face.
++    let mut by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    by_sub.sort_by_key(|(z, _)| *z);
++    let mut want = vec![
++        (broken_sub.face.state.zid, N_PUSHES),
++        (queue_full_sub.face.state.zid, N_PUSHES),
++        (reject_sub.face.state.zid, N_PUSHES),
++    ];
++    want.sort_by_key(|(z, _)| *z);
++    assert_eq!(
++        by_sub, want,
++        "each failing face must appear in the per-subscriber breakdown at N (healthy face absent)",
++    );
++}
+-- 
+2.55.0
