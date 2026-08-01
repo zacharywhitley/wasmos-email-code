@@ -398,6 +398,11 @@ function chromeSpawn(peerId, cdpPort) {
         '--no-sandbox',
         '--no-first-run',
         '--no-default-browser-check',
+        // M33-mesh-scale: block Chrome background updater from
+        // spawning helper processes mid-run (see multi-machine-
+        // orchestrator.mjs chromeSpawn for the full rationale).
+        '--disable-background-networking',
+        '--disable-component-update',
         `--user-data-dir=${userDataDir}`,
         `--remote-debugging-port=${cdpPort}`,
         '--force-webrtc-ip-handling-policy=default_public_interface_only',

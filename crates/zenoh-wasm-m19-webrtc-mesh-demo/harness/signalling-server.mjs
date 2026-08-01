@@ -101,7 +101,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
-const HTTP_PORT = parseInt(process.env.SIG_PORT || '9988', 10);
+// M33-manifest — SIG_PORT=0 (or unset default '0' when
+// SIG_EPHEMERAL_PORT=1) asks the kernel to assign an ephemeral port.
+// The actual bound port is resolved from httpServer.address().port
+// after listen() succeeds; the pidfile + manifest entry are then
+// computed against the resolved port, not the requested one. Set
+// SIG_PORT to a fixed nonzero value to retain M32-sigport-fix
+// semantics verbatim.
+const REQUESTED_PORT_STR = process.env.SIG_PORT ?? '9988';
+const REQUESTED_PORT = parseInt(REQUESTED_PORT_STR, 10);
+const EPHEMERAL_PORT = REQUESTED_PORT === 0
+    || process.env.SIG_EPHEMERAL_PORT === '1';
 const HOST = process.env.SIG_HOST || '127.0.0.1';
 const VERBOSE = process.env.SIG_VERBOSE === '1';
 // M32-sigport-fix — pidfile-based port ownership. On startup we
@@ -119,7 +129,24 @@ const VERBOSE = process.env.SIG_VERBOSE === '1';
 // pidfile in a shared location so cross-run collision detection works.
 const STRICT_PORT = process.env.SIG_STRICT_PORT !== '0';
 const SOCK_DIR = process.env.SIG_SOCK_DIR || os.tmpdir();
-const PIDFILE = path.join(SOCK_DIR, `zenoh-wasm-sig-server-${HTTP_PORT}.pid`);
+// PIDFILE and BOUND_PORT are populated after listen() succeeds so
+// the ephemeral-port path (M33) resolves against the actual port.
+let BOUND_PORT = EPHEMERAL_PORT ? 0 : REQUESTED_PORT;
+let PIDFILE = EPHEMERAL_PORT
+    ? null
+    : path.join(SOCK_DIR, `zenoh-wasm-sig-server-${REQUESTED_PORT}.pid`);
+// M33-manifest — per-shard sig-server manifest. Every sig-server
+// appends its own entry into `<SIG_SOCK_DIR>/manifest.json` after
+// bind (protected by a lock file so concurrent startups don't
+// clobber each other), and removes its entry on clean shutdown.
+// Drivers read this file to discover `<shardId> → ws://<host>:<port>`
+// without needing to know the port assignments up front.
+// SHARD_ID defaults to the SIG_INSTANCE_ID (which itself falls back
+// to a random hex string) so unset-shard-id concurrent sig-servers
+// still get distinct manifest keys.
+const MANIFEST_PATH = path.join(SOCK_DIR, 'manifest.json');
+const MANIFEST_LOCK = path.join(SOCK_DIR, 'manifest.json.lock');
+const STARTED_AT = new Date().toISOString();
 // M23-mesh (Item D) — peer-left debounce window. When a peer's WS
 // closes, we don't broadcast `peer-left` immediately; instead we
 // stash the peer in a per-token pending map and start a timer. If
@@ -145,6 +172,10 @@ const TLS_CERT_PATH = process.env.SIG_TLS_CERT || '';
 const REDIS_URL = process.env.REDIS_URL || '';
 const INSTANCE_ID = process.env.SIG_INSTANCE_ID
     || crypto.randomBytes(6).toString('hex');
+// M33-manifest — SHARD_ID must be resolved AFTER INSTANCE_ID so
+// operators who set neither still get a unique per-instance shard
+// key (the random INSTANCE_ID) in the manifest.
+const SHARD_ID = process.env.SIG_SHARD_ID || `sig-${INSTANCE_ID}`;
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -679,7 +710,38 @@ function makeHttpServer(requestHandler) {
     return http.createServer(requestHandler);
 }
 
+function currentPeerCount() {
+    let n = 0;
+    for (const [, peers] of groups) n += peers.size;
+    return n;
+}
+
+// M33-manifest — /status returns machine-readable JSON so any HTTP
+// client can discover ownership + shard metadata (shardId, pid,
+// pidfilePath, wsUrl) without needing to know the SOCK_DIR
+// convention. `peerCount` is the local live-peer sum across all
+// tokens (cross-instance peers via Redis roster are NOT included —
+// this endpoint reports THIS sig-server's local ownership only).
 const httpServer = makeHttpServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/status') {
+        const body = {
+            shardId: SHARD_ID,
+            host: HOST,
+            port: BOUND_PORT,
+            pid: process.pid,
+            pidfilePath: STRICT_PORT ? PIDFILE : null,
+            wsUrl: `${(TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws'}://${HOST}:${BOUND_PORT}`,
+            startedAt: STARTED_AT,
+            instance: INSTANCE_ID,
+            peerCount: currentPeerCount(),
+            tls: !!(TLS_KEY_PATH && TLS_CERT_PATH),
+            jwt: !!JWT_SECRET,
+            redis: !!redis,
+        };
+        res.writeHead(200, { 'content-type': 'application/json' })
+            .end(JSON.stringify(body));
+        return;
+    }
     if (req.method === 'GET' && req.url === '/') {
         const status = [];
         for (const [token, peers] of groups) {
@@ -687,7 +749,8 @@ const httpServer = makeHttpServer((req, res) => {
         }
         const meta = [
             `instance ${INSTANCE_ID}`,
-            `port ${HTTP_PORT}`,
+            `shard ${SHARD_ID}`,
+            `port ${BOUND_PORT}`,
             `tls ${TLS_KEY_PATH && TLS_CERT_PATH ? 'on' : 'off'}`,
             `jwt ${JWT_SECRET ? 'required' : 'off'}`,
             `redis ${redis ? 'on' : 'off'}`,
@@ -696,7 +759,7 @@ const httpServer = makeHttpServer((req, res) => {
             .end(`M19 mesh signalling server\n${meta}\ngroups:\n${status.join('\n') || '  (none)'}\n`);
         return;
     }
-    res.writeHead(404).end('signalling: use ws:// upgrade');
+    res.writeHead(404).end('signalling: use ws:// upgrade or GET /status');
 });
 
 httpServer.on('upgrade', (req, socket, _head) => {
@@ -903,11 +966,15 @@ function readPidfile() {
 }
 
 function claimPidfile() {
-    if (!STRICT_PORT) return;
+    // Only fires in fixed-port mode. Ephemeral-port bindings never
+    // race for the same port so pre-listen collision detection is
+    // meaningless there — the pidfile is written after listen()
+    // resolves the kernel-assigned port instead.
+    if (!STRICT_PORT || EPHEMERAL_PORT || !PIDFILE) return;
     const existing = readPidfile();
     if (existing != null) {
         if (isProcessAlive(existing)) {
-            log(`ERROR: port ${HTTP_PORT} pidfile ${PIDFILE} names live PID ${existing};`
+            log(`ERROR: port ${REQUESTED_PORT} pidfile ${PIDFILE} names live PID ${existing};`
                 + ` refusing to start (set SIG_STRICT_PORT=0 to override).`);
             process.exit(3);
         }
@@ -917,7 +984,7 @@ function claimPidfile() {
 }
 
 function writePidfile() {
-    if (!STRICT_PORT) return;
+    if (!STRICT_PORT || !PIDFILE) return;
     try {
         fs.mkdirSync(SOCK_DIR, { recursive: true });
         // Write via tmp + rename for atomicity so a racing reader
@@ -932,13 +999,134 @@ function writePidfile() {
 }
 
 function releasePidfile() {
-    if (!STRICT_PORT) return;
+    if (!STRICT_PORT || !PIDFILE) return;
     try {
         const owner = readPidfile();
         if (owner === process.pid) {
             fs.unlinkSync(PIDFILE);
             vlog(`removed pidfile ${PIDFILE}`);
         }
+    } catch (_) {}
+}
+
+// ---------------------------------------------------------------------
+// M33-manifest — per-shard sig-server manifest.
+//
+// Layout at `<SIG_SOCK_DIR>/manifest.json`:
+//   { "sigServers": [
+//       { shardId, host, port, pid, wsUrl, pidfilePath, startedAt }
+//     ] }
+//
+// Concurrent sig-server startups on the SAME sockdir need read-
+// modify-write atomicity to avoid clobbering each other's entries.
+// We use a companion lockfile at `<manifest>.lock` with O_EXCL
+// semantics (fs.writeFileSync flag 'wx'); acquisition retries with a
+// 25ms async backoff up to a bounded number of attempts. Stale locks
+// (holder PID not alive) are cleared and the acquisition retried.
+//
+// If the lock cannot be acquired the sig-server logs a WARN and
+// continues without a manifest entry (the pidfile still gives
+// drivers a fallback discovery path). This never blocks startup.
+// ---------------------------------------------------------------------
+async function withManifestLock(fn) {
+    const maxAttempts = 200;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        try {
+            fs.mkdirSync(SOCK_DIR, { recursive: true });
+            fs.writeFileSync(MANIFEST_LOCK, `${process.pid}\n`, { flag: 'wx', mode: 0o644 });
+        } catch (e) {
+            if (e.code !== 'EEXIST') throw e;
+            // Detect stale lock (dead holder).
+            let ownerPid = null;
+            try {
+                const raw = fs.readFileSync(MANIFEST_LOCK, 'utf-8').trim();
+                const n = parseInt(raw, 10);
+                if (Number.isFinite(n)) ownerPid = n;
+            } catch (_) {}
+            if (ownerPid != null && ownerPid !== process.pid && !isProcessAlive(ownerPid)) {
+                try { fs.unlinkSync(MANIFEST_LOCK); } catch (_) {}
+                continue;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+            continue;
+        }
+        try {
+            return await fn();
+        } finally {
+            try { fs.unlinkSync(MANIFEST_LOCK); } catch (_) {}
+        }
+    }
+    throw new Error(`could not acquire manifest lock at ${MANIFEST_LOCK} after ${maxAttempts} attempts`);
+}
+
+function readManifestSync() {
+    try {
+        const raw = fs.readFileSync(MANIFEST_PATH, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.sigServers)) return parsed;
+    } catch (_) {}
+    return { sigServers: [] };
+}
+
+function writeManifestSync(manifest) {
+    const tmp = `${MANIFEST_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2) + '\n', { mode: 0o644 });
+    fs.renameSync(tmp, MANIFEST_PATH);
+}
+
+// GC helper: drop entries whose PID is not alive. Runs whenever we
+// touch the manifest so a crashed sig-server's stale entry doesn't
+// linger for readers.
+function gcManifestEntries(entries) {
+    return entries.filter((e) =>
+        e && typeof e.pid === 'number' && isProcessAlive(e.pid)
+    );
+}
+
+async function updateManifest(entry) {
+    try {
+        await withManifestLock(() => {
+            const manifest = readManifestSync();
+            const live = gcManifestEntries(manifest.sigServers || []);
+            // Drop any prior entry with the same shardId or same
+            // (host, port) — either would be stale after this write.
+            const filtered = live.filter((e) =>
+                e.shardId !== entry.shardId &&
+                !(e.host === entry.host && e.port === entry.port)
+            );
+            filtered.push(entry);
+            manifest.sigServers = filtered;
+            writeManifestSync(manifest);
+        });
+        vlog(`updated manifest ${MANIFEST_PATH} shard=${entry.shardId} port=${entry.port}`);
+    } catch (e) {
+        log(`WARN: could not update manifest ${MANIFEST_PATH}: ${e.message}`);
+    }
+}
+
+async function removeFromManifest() {
+    try {
+        await withManifestLock(() => {
+            const manifest = readManifestSync();
+            const live = gcManifestEntries(manifest.sigServers || []);
+            manifest.sigServers = live.filter((e) => e.pid !== process.pid);
+            writeManifestSync(manifest);
+        });
+        vlog(`removed self from manifest ${MANIFEST_PATH} pid=${process.pid}`);
+    } catch (_) {}
+}
+
+// Synchronous variant for the 'exit' hook where we can't await.
+// Skips the lock (best-effort — the process is dying anyway) but
+// still GCs dead PIDs so a racing shutdown can't leave phantom
+// entries. The next lock-holding writer will re-clean regardless.
+function removeFromManifestSync() {
+    try {
+        if (!fs.existsSync(MANIFEST_PATH)) return;
+        const manifest = readManifestSync();
+        const live = gcManifestEntries(manifest.sigServers || []);
+        manifest.sigServers = live.filter((e) => e.pid !== process.pid);
+        writeManifestSync(manifest);
     } catch (_) {}
 }
 
@@ -955,7 +1143,7 @@ claimPidfile();
 // SIBLING test's still-running sig-server on the same port).
 httpServer.on('error', (e) => {
     if (e && e.code === 'EADDRINUSE') {
-        log(`ERROR: port ${HTTP_PORT} on ${HOST} already in use (EADDRINUSE).`
+        log(`ERROR: port ${REQUESTED_PORT} on ${HOST} already in use (EADDRINUSE).`
             + ` Another sig-server (this project or otherwise) owns it.`);
         process.exit(4);
     }
@@ -969,7 +1157,10 @@ await new Promise((resolve, reject) => {
     // reject clearly if 'error' fires before 'listening'.
     const onError = (e) => reject(e);
     httpServer.once('error', onError);
-    httpServer.listen(HTTP_PORT, HOST, () => {
+    // M33-manifest — REQUESTED_PORT=0 (or SIG_EPHEMERAL_PORT=1) asks
+    // the kernel to pick a free ephemeral port; we resolve the actual
+    // bound port from httpServer.address() after this listener fires.
+    httpServer.listen(REQUESTED_PORT, HOST, () => {
         httpServer.removeListener('error', onError);
         resolve();
     });
@@ -979,25 +1170,79 @@ await new Promise((resolve, reject) => {
     process.exit(6);
 });
 
+// M33-manifest — resolve the actual bound port before writing the
+// pidfile or manifest entry. In fixed-port mode this equals
+// REQUESTED_PORT (verified below as a sanity check); in ephemeral
+// mode it is the kernel-assigned free port.
+const addr = httpServer.address();
+BOUND_PORT = (addr && typeof addr === 'object') ? addr.port : REQUESTED_PORT;
+if (!EPHEMERAL_PORT && BOUND_PORT !== REQUESTED_PORT) {
+    log(`WARN: bound port ${BOUND_PORT} differs from requested ${REQUESTED_PORT}`);
+}
+if (EPHEMERAL_PORT) {
+    // Finalize the pidfile path against the ACTUAL port so drivers
+    // that fall back to pidfile lookup can still find it.
+    PIDFILE = path.join(SOCK_DIR, `zenoh-wasm-sig-server-${BOUND_PORT}.pid`);
+    // Ephemeral mode still writes a pidfile — but does NOT run the
+    // pre-listen collision check (the kernel guarantees uniqueness).
+    // The pidfile lets drivers cross-check ownership via /status or
+    // manifest.
+}
+
 // Bind succeeded — now safe to claim ownership.
 writePidfile();
 
-const scheme = (TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws';
-log(`listening on ${scheme}://${HOST}:${HTTP_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''})`);
+// M33-manifest — publish this sig-server's coordinates into the
+// per-run manifest so drivers can discover ws:// URLs by shardId.
+const SCHEME = (TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws';
+const WS_URL = `${SCHEME}://${HOST}:${BOUND_PORT}`;
+const manifestEntry = {
+    shardId: SHARD_ID,
+    host: HOST,
+    port: BOUND_PORT,
+    pid: process.pid,
+    wsUrl: WS_URL,
+    // pidfilePath is only meaningful when writePidfile() actually
+    // creates the file; report null when SIG_STRICT_PORT=0 so
+    // readers don't chase a phantom path.
+    pidfilePath: STRICT_PORT ? PIDFILE : null,
+    startedAt: STARTED_AT,
+    instance: INSTANCE_ID,
+};
+await updateManifest(manifestEntry);
 
-function shutdown() {
+log(`listening on ${SCHEME}://${HOST}:${BOUND_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}, shard=${SHARD_ID}${EPHEMERAL_PORT ? ', ephemeral' : ''}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''}, manifest=${MANIFEST_PATH})`);
+
+let shuttingDown = false;
+async function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
     log('shutting down');
     for (const [_token, group] of groups) {
         for (const peer of group.values()) peer.close();
     }
     groups.clear();
-    httpServer.close();
+    try { httpServer.close(); } catch (_) {}
+    // M33-manifest — remove our entry before exit so the next run's
+    // driver doesn't see a phantom URL. `removeFromManifest` is
+    // async and lock-protected; give it a bounded time so shutdown
+    // stays responsive even if another writer holds the lock.
+    try {
+        await Promise.race([
+            removeFromManifest(),
+            new Promise((r) => setTimeout(r, 1000)),
+        ]);
+    } catch (_) {}
     releasePidfile();
     process.exit(0);
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => { shutdown().catch(() => process.exit(1)); });
+process.on('SIGTERM', () => { shutdown().catch(() => process.exit(1)); });
 // Belt-and-suspenders — normal exit paths (e.g. an uncaught throw
 // after startup) still get the pidfile removed so the next run's
-// stale-file cleanup path isn't the only recovery.
-process.on('exit', releasePidfile);
+// stale-file cleanup path isn't the only recovery. The manifest
+// cleanup uses the sync variant since 'exit' can't await.
+process.on('exit', () => {
+    releasePidfile();
+    removeFromManifestSync();
+});

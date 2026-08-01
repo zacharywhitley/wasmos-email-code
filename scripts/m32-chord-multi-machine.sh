@@ -63,8 +63,19 @@
 #   * M19_COUNT             — samples-per-peer (default 5).
 #   * M19_CDP_PORT_BASE     — default 9340.
 #   * CHROME_BINARY         — default macOS Google Chrome.
-#   * M32_SIG_A_PORT        — default 9989 (sig-server A).
-#   * M32_SIG_B_PORT        — default 9988 (sig-server B).
+#   * M32_SIG_A_PORT        — default 9989 (sig-server A, fixed-port mode).
+#   * M32_SIG_B_PORT        — default 9988 (sig-server B, fixed-port mode).
+#   * SIG_EPHEMERAL_PORT=1  — M33 mode: sig-servers bind ephemeral ports
+#                             (kernel-assigned) and publish their URLs
+#                             into `$SIG_SOCK_DIR/manifest.json`. The
+#                             orchestrators discover URLs by shardId
+#                             (`orch-0`, `orch-1`) via manifest lookup
+#                             instead of the hardcoded M32_SIG_*_PORT
+#                             values above. Preferred for N-machine
+#                             × K-orchestrator harnesses to sidestep
+#                             port-space coordination entirely.
+#   * SIG_SOCK_DIR          — per-run sockdir (default per-run tempdir);
+#                             where the pidfiles + manifest.json land.
 #   * REDIS_PORT            — default 6390 (out of the way of any
 #                             brew-services default redis).
 #   * REDIS_URL             — if pre-set, the script honours it and
@@ -103,6 +114,18 @@ cd "$REPO_ROOT"
 : "${M32_SIG_B_PORT:=9988}"
 : "${REDIS_PORT:=6390}"
 : "${NO_REDIS_SPAWN:=0}"
+# M33-manifest — SIG_EPHEMERAL_PORT=1 asks each sig-server to bind an
+# ephemeral kernel-assigned port; the orchestrators then discover
+# their URLs via `$SIG_SOCK_DIR/manifest.json` (keyed by shardId).
+# When unset the script keeps M32's fixed-port behaviour so existing
+# baselines don't change.
+: "${SIG_EPHEMERAL_PORT:=0}"
+# M33-manifest — per-run sockdir. Sig-servers write their pidfile and
+# the manifest here; the multi-orchestrator driver reads the manifest
+# to discover ws:// URLs. Defaults to a fresh per-run tempdir so
+# concurrent invocations of this script never collide on the
+# manifest file.
+: "${SIG_SOCK_DIR:=$(mktemp -d -t m32-multi-sockdir-XXXXXX)}"
 
 # NOTE: TOTAL_ORCHS must equal the number of sig-server ports we
 # start (this script wires exactly two: A and B). If you want > 2
@@ -125,8 +148,13 @@ echo "[m32-multi] TOTAL PEERS:    $TOTAL_PEERS"
 echo "[m32-multi] topology:       $MESH_TOPOLOGY"
 echo "[m32-multi] zenoh mode:     $MESH_ZENOH_MODE"
 echo "[m32-multi] settle:         ${M19_SETTLE_MS}ms"
-echo "[m32-multi] sig A port:     $M32_SIG_A_PORT"
-echo "[m32-multi] sig B port:     $M32_SIG_B_PORT"
+if [[ "$SIG_EPHEMERAL_PORT" == "1" ]]; then
+    echo "[m32-multi] sig ports:      ephemeral (M33 manifest discovery)"
+else
+    echo "[m32-multi] sig A port:     $M32_SIG_A_PORT (fixed)"
+    echo "[m32-multi] sig B port:     $M32_SIG_B_PORT (fixed)"
+fi
+echo "[m32-multi] sig sock dir:   $SIG_SOCK_DIR"
 echo "[m32-multi] redis port:     $REDIS_PORT"
 echo "[m32-multi] log dir:        $LOG_DIR"
 
@@ -280,24 +308,49 @@ echo "[m32-multi] step 5/7: start two signalling-server instances (Redis pub/sub
 
 SIG_A_LOG="$LOG_DIR/signalling-server-A.log"
 SIG_B_LOG="$LOG_DIR/signalling-server-B.log"
+MANIFEST_PATH="$SIG_SOCK_DIR/manifest.json"
+
+# M33-manifest — clear any prior manifest so this run starts clean.
+# Prior invocations should have cleaned up on shutdown; a leftover
+# file is a signal that something crashed. Warn but continue.
+if [[ -f "$MANIFEST_PATH" ]]; then
+    echo "[m32-multi]   WARN: prior manifest.json at $MANIFEST_PATH — clearing"
+    rm -f "$MANIFEST_PATH"
+fi
 
 # Explicit distinct instance IDs make log grep + Redis fan-out
-# traces easier to read.
-env SIG_PORT="$M32_SIG_A_PORT" \
+# traces easier to read. In fixed-port mode (M32) we pass
+# SIG_PORT=<fixed>; in ephemeral mode (M33) we pass SIG_PORT=0 so
+# the kernel picks the port and the sig-server publishes its URL
+# via manifest.json. Shard IDs `orch-0` and `orch-1` are the keys
+# the orchestrators look up in the manifest.
+if [[ "$SIG_EPHEMERAL_PORT" == "1" ]]; then
+    SIG_A_PORT_ARG=0
+    SIG_B_PORT_ARG=0
+else
+    SIG_A_PORT_ARG="$M32_SIG_A_PORT"
+    SIG_B_PORT_ARG="$M32_SIG_B_PORT"
+fi
+
+env SIG_PORT="$SIG_A_PORT_ARG" \
     SIG_INSTANCE_ID="sigA" \
+    SIG_SHARD_ID="orch-0" \
+    SIG_SOCK_DIR="$SIG_SOCK_DIR" \
     REDIS_URL="$REDIS_URL" \
     node crates/zenoh-wasm-m19-webrtc-mesh-demo/harness/signalling-server.mjs \
     >"$SIG_A_LOG" 2>&1 &
 SIG_A_PID=$!
-echo "[m32-multi]   sig A pid=$SIG_A_PID port=$M32_SIG_A_PORT log=$SIG_A_LOG"
+echo "[m32-multi]   sig A pid=$SIG_A_PID shard=orch-0 log=$SIG_A_LOG"
 
-env SIG_PORT="$M32_SIG_B_PORT" \
+env SIG_PORT="$SIG_B_PORT_ARG" \
     SIG_INSTANCE_ID="sigB" \
+    SIG_SHARD_ID="orch-1" \
+    SIG_SOCK_DIR="$SIG_SOCK_DIR" \
     REDIS_URL="$REDIS_URL" \
     node crates/zenoh-wasm-m19-webrtc-mesh-demo/harness/signalling-server.mjs \
     >"$SIG_B_LOG" 2>&1 &
 SIG_B_PID=$!
-echo "[m32-multi]   sig B pid=$SIG_B_PID port=$M32_SIG_B_PORT log=$SIG_B_LOG"
+echo "[m32-multi]   sig B pid=$SIG_B_PID shard=orch-1 log=$SIG_B_LOG"
 
 cleanup_sigs() {
     for pid in "$SIG_A_PID" "$SIG_B_PID"; do
@@ -323,24 +376,66 @@ cleanup_redis() {
 }
 trap 'cleanup_sigs; cleanup_redis' EXIT INT TERM
 
-# Wait for both sig servers ready.
-for label_port in "A:$M32_SIG_A_PORT" "B:$M32_SIG_B_PORT"; do
-    label="${label_port%%:*}"
-    port="${label_port##*:}"
-    for i in {1..100}; do
-        if curl -fsS "http://127.0.0.1:$port/" >/dev/null 2>&1; then
-            echo "[m32-multi]   sig $label ready on port $port"
+# M33-manifest — wait for BOTH shards to appear in the manifest.
+# The manifest is only written after listen() succeeds so its
+# presence == "ready to accept peers". In fixed-port mode this
+# still works (the sig-server writes both a pidfile AND a manifest
+# entry). We then resolve `orch-0` / `orch-1` shard entries into
+# ws:// URLs for the orchestrators.
+echo "[m32-multi]   awaiting manifest at $MANIFEST_PATH..."
+for i in {1..300}; do
+    if [[ -f "$MANIFEST_PATH" ]]; then
+        LIVE_COUNT="$(node -e '
+            const fs = require("fs");
+            try {
+                const j = JSON.parse(fs.readFileSync(process.argv[1], "utf-8"));
+                const shards = new Set((j.sigServers || []).map(e => e.shardId));
+                console.log(shards.has("orch-0") && shards.has("orch-1") ? 2 : 0);
+            } catch (_) { console.log(0); }
+        ' "$MANIFEST_PATH" 2>/dev/null || echo 0)"
+        if [[ "$LIVE_COUNT" == "2" ]]; then
+            echo "[m32-multi]   manifest has both shards"
             break
         fi
-        sleep 0.1
-        if [[ $i -eq 100 ]]; then
-            echo "  sig $label did not become ready on $port — log tails:" >&2
-            tail -30 "$SIG_A_LOG" >&2 || true
-            tail -30 "$SIG_B_LOG" >&2 || true
-            exit 4
-        fi
-    done
+    fi
+    if ! kill -0 "$SIG_A_PID" 2>/dev/null; then
+        echo "  sig A died before manifest ready — log tail:" >&2
+        tail -30 "$SIG_A_LOG" >&2 || true
+        exit 4
+    fi
+    if ! kill -0 "$SIG_B_PID" 2>/dev/null; then
+        echo "  sig B died before manifest ready — log tail:" >&2
+        tail -30 "$SIG_B_LOG" >&2 || true
+        exit 4
+    fi
+    sleep 0.1
+    if [[ $i -eq 300 ]]; then
+        echo "  manifest never gained both shards — tails:" >&2
+        tail -30 "$SIG_A_LOG" >&2 || true
+        tail -30 "$SIG_B_LOG" >&2 || true
+        exit 4
+    fi
 done
+
+# Resolve ws:// URLs from the manifest by shardId. This works in
+# BOTH ephemeral and fixed-port mode (fixed-port entries just have
+# a stable, known port; ephemeral entries have a kernel-assigned
+# one). Callers can also curl `<wsUrl>/status` on either shard for
+# a JSON snapshot including pidfilePath.
+SIG_A_URL="$(node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf-8"));
+    const e = (j.sigServers || []).find(x => x.shardId === "orch-0");
+    if (!e) { process.exit(1); }
+    console.log(e.wsUrl);
+' "$MANIFEST_PATH")"
+SIG_B_URL="$(node -e '
+    const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf-8"));
+    const e = (j.sigServers || []).find(x => x.shardId === "orch-1");
+    if (!e) { process.exit(1); }
+    console.log(e.wsUrl);
+' "$MANIFEST_PATH")"
+echo "[m32-multi]   sig A URL (manifest): $SIG_A_URL"
+echo "[m32-multi]   sig B URL (manifest): $SIG_B_URL"
 
 # Small grace period so both sig-servers' Redis pub/sub PSUBSCRIBE
 # acks land before the first browser connects. Empirically 200 ms
@@ -352,25 +447,27 @@ echo "[m32-multi] step 6/7: spawn $TOTAL_ORCHS orchestrator(s), each -> its own 
 SHARED_TOKEN="m32-multi-$(date +%s)-$$"
 echo "[m32-multi]   shared token: $SHARED_TOKEN"
 
-# Orch i -> sig-server at index i (A for 0, B for 1).
-ORCH_SIG_PORTS=("$M32_SIG_A_PORT" "$M32_SIG_B_PORT")
+# M33-manifest — orch i -> sig-server with shardId "orch-<i>". URLs
+# are pulled from the manifest above rather than hardcoded, so the
+# same wiring works in fixed-port AND ephemeral modes.
+ORCH_SIG_URLS=("$SIG_A_URL" "$SIG_B_URL")
 
 ORCH_LOGS=()
 ORCH_PIDS=()
 for orch_id in $(seq 0 $((TOTAL_ORCHS - 1))); do
     ORCH_LOG="$LOG_DIR/orchestrator-${orch_id}.log"
     ORCH_LOGS+=("$ORCH_LOG")
-    ORCH_SIG_PORT="${ORCH_SIG_PORTS[$orch_id]}"
+    ORCH_SIG_URL="${ORCH_SIG_URLS[$orch_id]}"
     node crates/zenoh-wasm-m19-webrtc-mesh-demo/harness/multi-machine-orchestrator.mjs \
         "--orch-id=$orch_id" \
         "--total-orchs=$TOTAL_ORCHS" \
         "--peers-per-orch=$PEERS_PER_ORCH" \
         "--token=$SHARED_TOKEN" \
-        "--sig-url=ws://127.0.0.1:$ORCH_SIG_PORT" \
+        "--sig-url=$ORCH_SIG_URL" \
         >"$ORCH_LOG" 2>&1 &
     orch_pid=$!
     ORCH_PIDS+=("$orch_pid")
-    echo "[m32-multi]   spawned orch $orch_id pid=$orch_pid sig-port=$ORCH_SIG_PORT log=$ORCH_LOG"
+    echo "[m32-multi]   spawned orch $orch_id pid=$orch_pid sig-url=$ORCH_SIG_URL log=$ORCH_LOG"
 done
 
 cleanup_all() {

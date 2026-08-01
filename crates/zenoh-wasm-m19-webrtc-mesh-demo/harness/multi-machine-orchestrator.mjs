@@ -432,6 +432,16 @@ function chromeSpawn(peerId, cdpPort) {
         '--no-sandbox',
         '--no-first-run',
         '--no-default-browser-check',
+        // M33-mesh-scale: prevent Chrome's background updater from
+        // spawning helper processes 2-3 minutes into a run. At N=60+
+        // the updater's CPU + memory + fs contention deterministically
+        // stalls one or more peers' ICE recovery under mesh load —
+        // observed as `pc[pX]: connectionState=failed` on a laggard
+        // peer that never reaches distinct=EXPECTED. Blocking the
+        // background-networking triggers + component-update fetches
+        // removes the trigger without affecting the harness path.
+        '--disable-background-networking',
+        '--disable-component-update',
         `--user-data-dir=${userDataDir}`,
         `--remote-debugging-port=${cdpPort}`,
         '--force-webrtc-ip-handling-policy=default_public_interface_only',
