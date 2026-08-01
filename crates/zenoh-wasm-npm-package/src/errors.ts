@@ -16,6 +16,7 @@ export type SessionErrorTag =
     | 'invalid-key-expr'
     | 'close-ack-timeout'
     | 'put-ack-timeout'
+    | 'put-ack-timeout-final'
     | 'other';
 
 /** Errors reported by any session-level operation. */
@@ -57,6 +58,7 @@ export function wrapSessionError(raw: unknown): ZenohSessionError {
             'invalid-key-expr',
             'close-ack-timeout',
             'put-ack-timeout',
+            'put-ack-timeout-final',
             'other',
         ];
         const knownTag = (known as string[]).includes(tag)

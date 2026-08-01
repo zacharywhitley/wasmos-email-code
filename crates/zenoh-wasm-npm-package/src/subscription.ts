@@ -105,6 +105,19 @@ export interface SubscriptionOptions {
      * boundaries explicitly.
      */
     batchSize?: number;
+    /**
+     * Milestone 19 — override the adaptive-backoff cap (in ms). See
+     * `OpenOptions.adaptiveBackoffMaxMs` for the design rationale
+     * and semantics. Values:
+     *   * `undefined` → 200 ms cap (M18 default).
+     *   * positive number → cap at this value.
+     *   * `0`         → adaptive backoff disabled; sleep exactly
+     *     `pollIntervalMs` on every empty poll.
+     *
+     * The Session-level option is used when this per-subscription
+     * option is unset; per-subscription overrides win.
+     */
+    adaptiveBackoffMaxMs?: number;
 }
 
 /**
@@ -120,6 +133,17 @@ export class Subscription implements AsyncIterable<Sample> {
     private closed = false;
     private readonly pollIntervalMs: number;
     private readonly batchSize: number;
+    /**
+     * @internal — M19 — effective adaptive-backoff cap. Resolved from
+     * (per-subscription `adaptiveBackoffMaxMs` ??
+     *  session-level `adaptiveBackoffMaxMs` ??
+     *  MAX_EMPTY_BACKOFF_MS default of 200 ms).
+     *
+     * Special value `0` means adaptive backoff is disabled — the
+     * iterator sleeps exactly `pollIntervalMs` between every empty
+     * poll (pre-M18 behaviour).
+     */
+    private readonly adaptiveBackoffMaxMs: number;
     private warnedNoBatch = false;
     /**
      * @internal — the parent Session's `runGuarded` hook, so every
@@ -135,6 +159,17 @@ export class Subscription implements AsyncIterable<Sample> {
         this.raw = raw;
         this.pollIntervalMs = opts.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
         this.batchSize = Math.max(1, opts.batchSize ?? DEFAULT_BATCH_SIZE);
+        // M19 — resolve the effective adaptive-backoff cap. Falls back
+        // through per-subscription opt → session-level opt (via the
+        // gate, if it exposes one) → the module-level default.
+        const gateWithBackoff = gate as SessionGate & { adaptiveBackoffMaxMs?: number };
+        const sessionOverride = gateWithBackoff.adaptiveBackoffMaxMs;
+        const explicit = opts.adaptiveBackoffMaxMs;
+        this.adaptiveBackoffMaxMs = explicit !== undefined
+            ? Math.max(0, explicit)
+            : (sessionOverride !== undefined
+                ? Math.max(0, sessionOverride)
+                : MAX_EMPTY_BACKOFF_MS);
         this.gate = gate;
     }
 
@@ -270,12 +305,19 @@ export class Subscription implements AsyncIterable<Sample> {
     async *[Symbol.asyncIterator](): AsyncIterator<Sample> {
         // M18: adaptive backoff on consecutive empty polls. Starts at
         // `pollIntervalMs` (default 5ms), doubles on each empty
-        // polling cycle up to `MAX_EMPTY_BACKOFF_MS` (200ms). Resets
-        // to `pollIntervalMs` the moment a non-empty batch arrives.
-        // Defense-in-depth against pump starvation — a runaway sub
-        // that never sees samples eventually stops hammering the
-        // mutex and the pump wins its slot easily. See
-        // MAX_EMPTY_BACKOFF_MS doc-comment for design rationale.
+        // polling cycle up to `adaptiveBackoffMaxMs` (default 200ms,
+        // consumer-tunable via `OpenOptions.adaptiveBackoffMaxMs` or
+        // per-subscription `SubscriptionOptions.adaptiveBackoffMaxMs`
+        // as of M19). Resets to `pollIntervalMs` the moment a
+        // non-empty batch arrives. Defense-in-depth against pump
+        // starvation — a runaway sub that never sees samples
+        // eventually stops hammering the mutex and the pump wins its
+        // slot easily. See MAX_EMPTY_BACKOFF_MS doc-comment for design
+        // rationale.
+        //
+        // M19: `adaptiveBackoffMaxMs === 0` disables adaptive backoff
+        // — sleep exactly `pollIntervalMs` per empty poll (pre-M18
+        // behaviour).
         let currentBackoffMs = this.pollIntervalMs;
         while (!this.closed) {
             let batch: Sample[];
@@ -298,7 +340,9 @@ export class Subscription implements AsyncIterable<Sample> {
             } else {
                 if (this.closed) break;
                 await new Promise((r) => setTimeout(r, currentBackoffMs));
-                currentBackoffMs = Math.min(currentBackoffMs * 2, MAX_EMPTY_BACKOFF_MS);
+                if (this.adaptiveBackoffMaxMs > 0) {
+                    currentBackoffMs = Math.min(currentBackoffMs * 2, this.adaptiveBackoffMaxMs);
+                }
             }
         }
     }
@@ -332,6 +376,7 @@ export class Subscription implements AsyncIterable<Sample> {
             [Symbol.asyncIterator]: async function* (): AsyncIterator<Sample[]> {
                 // M18 — adaptive backoff (same rationale as the
                 // sample iterator; see that method's comment).
+                // M19 — cap tunable per subscription / session.
                 let currentBackoffMs = self.pollIntervalMs;
                 while (!self.closed) {
                     let batch: Sample[];
@@ -346,7 +391,9 @@ export class Subscription implements AsyncIterable<Sample> {
                     } else {
                         if (self.closed) break;
                         await new Promise((r) => setTimeout(r, currentBackoffMs));
-                        currentBackoffMs = Math.min(currentBackoffMs * 2, MAX_EMPTY_BACKOFF_MS);
+                        if (self.adaptiveBackoffMaxMs > 0) {
+                            currentBackoffMs = Math.min(currentBackoffMs * 2, self.adaptiveBackoffMaxMs);
+                        }
                     }
                 }
             },

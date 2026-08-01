@@ -79,8 +79,8 @@ export interface OpenOptions {
      */
     debugConcurrency?: boolean;
     /**
-     * Milestone 10-interim — fail-fast opt-in. When `true`, a
-     * wasm-crossing call that finds the mutex held throws
+     * Milestone 10-interim — fail-fast opt-in. When `true` (or
+     * `'all'`), a wasm-crossing call that finds the mutex held throws
      * `ZenohSessionError('other', 'strict-concurrency: ...')`
      * immediately instead of queueing behind the current holder.
      * Off by default (queueing is the friendlier failure mode for
@@ -88,8 +88,50 @@ export interface OpenOptions {
      * `session.setStrictConcurrency(true)` when reproducing a
      * concurrency bug — the error carries the current holder's
      * label so the offending call site is obvious.
+     *
+     * Milestone 19 — refined granularity. Values:
+     *   * `false` (default) — off.
+     *   * `true` / `'all'` — throw on every contested acquire, INCLUDING
+     *     collisions with the internal pump. Same as pre-M19 `true`.
+     *   * `'consumer'` — throw only when a CONSUMER-priority call
+     *     (put / subscribe / get / nextSample / ...) collides with
+     *     another consumer-priority call. Pump ticks (`system`
+     *     priority) neither trip strict mode NOR trigger it against
+     *     a consumer that is holding the mutex. This is the recommended
+     *     default for a strict-mode consumer that cares about surfacing
+     *     accidental cross-thread consumer contention without noise
+     *     from the always-on pump.
+     *
+     * Symmetry note: in `'all'` mode, a NORMAL consumer call issued
+     * while the pump holds the mutex WILL throw. In `'consumer'` mode
+     * that same collision is silent — the consumer queues normally
+     * behind the pump.
      */
-    strictConcurrency?: boolean;
+    strictConcurrency?: boolean | 'consumer' | 'all';
+    /**
+     * Milestone 19 — adaptive empty-poll backoff cap (in ms) for
+     * subscription iterators. Overrides the wrapper's default of
+     * 200 ms. See `subscription.ts` `MAX_EMPTY_BACKOFF_MS` for the
+     * design rationale — 200 ms is empirically the sweet spot for a
+     * 30-100 Hz publisher; consumers with tighter latency budgets or
+     * unusual scheduler contention may want a lower cap.
+     *
+     * Values:
+     *   * `undefined` (default) → 200 ms cap, exponential growth from
+     *     `pollIntervalMs` (default 5 ms) doubling per empty poll.
+     *   * A positive number → adaptive backoff caps at this value.
+     *     Small values (10-50 ms) trade CPU for latency; large values
+     *     (500+ ms) trade latency for CPU.
+     *   * `0` → adaptive backoff disabled — the iterator sleeps
+     *     exactly `pollIntervalMs` (default 5 ms) between every empty
+     *     poll. This restores the pre-M18 behaviour and is useful for
+     *     latency-critical workloads that already have OTHER means of
+     *     bounding mutex contention.
+     *
+     * Applies to every subscription created on this Session (the value
+     * is threaded through to `Subscription` at construction time).
+     */
+    adaptiveBackoffMaxMs?: number;
     /**
      * Milestone 14 — persistent Application-scheduler pump. Starts
      * a `setInterval` that calls `session.pump(...)` on the raw
@@ -420,6 +462,15 @@ export interface SessionGate {
      * `docs/milestone-18-wrapper-polish.md`).
      */
     runGuarded<T>(label: string, fn: () => Promise<T>, priority?: MutexPriority): Promise<T>;
+    /**
+     * Milestone 19 — Session-level default for the subscription
+     * iterator's adaptive-backoff cap (in ms). Resource classes that
+     * do adaptive polling (currently just `Subscription`) fall back
+     * to this when their own per-instance option is unset.
+     * `undefined` uses the module-level default (200 ms); `0`
+     * disables adaptive backoff.
+     */
+    readonly adaptiveBackoffMaxMs?: number;
 }
 
 /**
@@ -476,8 +527,26 @@ export class Session implements SessionGate {
     /**
      * @internal — mirror of `options.strictConcurrency` after `open`.
      * Mutable at runtime via `setStrictConcurrency`.
+     *
+     * Milestone 19 — refined into a 3-state enum. `'off'` disables;
+     * `'all'` catches every contested acquire (including pump-vs-
+     * consumer collisions, matching pre-M19 `true`); `'consumer'` only
+     * catches consumer-vs-consumer contention and lets pump
+     * collisions pass silently. See `strictConcurrency` on
+     * `OpenOptions` for the design rationale.
      */
-    private strictConcurrency = false;
+    private strictConcurrencyMode: 'off' | 'consumer' | 'all' = 'off';
+    /**
+     * @internal — M19 — override for the adaptive-backoff cap on
+     * subscription iterators (in ms). `undefined` uses the default
+     * (`MAX_EMPTY_BACKOFF_MS` = 200); `0` disables adaptive backoff;
+     * a positive number caps the exponent at that value.
+     *
+     * Publicly readable via the `adaptiveBackoffMaxMs` getter so
+     * `Subscription` (through the `SessionGate` interface) can pull
+     * the Session-level default at construction time.
+     */
+    private _adaptiveBackoffMaxMs?: number;
     /**
      * @internal — M14 pump handle. `setInterval` returned handle
      * for the persistent Application-scheduler pump. Cleared on
@@ -511,7 +580,14 @@ export class Session implements SessionGate {
         this.raw = raw;
         this.snapshot = snapshot;
         this.debugConcurrency = snapshot.options.debugConcurrency === true;
-        this.strictConcurrency = snapshot.options.strictConcurrency === true;
+        // M19 — normalize strictConcurrency to the internal 3-state
+        // enum. Boolean values map to the pre-M19 shape:
+        //   * true  → 'all' (existing behaviour: every contested acquire
+        //     throws, including pump-vs-consumer collisions).
+        //   * false → 'off'.
+        // String values map through 1:1.
+        this.strictConcurrencyMode = normalizeStrictConcurrency(snapshot.options.strictConcurrency);
+        this._adaptiveBackoffMaxMs = snapshot.options.adaptiveBackoffMaxMs;
         // M18: seed the replay cursor from config if provided.
         const rq = snapshot.options.reconnect?.replayQueryable;
         if (rq?.initialCursor !== undefined) {
@@ -871,6 +947,124 @@ export class Session implements SessionGate {
         } finally {
             try { await replies.close(); } catch { /* ignore */ }
         }
+    }
+
+    /**
+     * Milestone 19 — `putWithAck` composed with an exponential-backoff
+     * retry loop. Each attempt runs the full put + query round-trip;
+     * if the ack does not arrive within `ackTimeoutMs`, the wrapper
+     * sleeps `currentBackoffMs` (with ±25% jitter) and retries the
+     * whole flow. After `maxAttempts` exhausted retries the wrapper
+     * throws `ZenohSessionError('put-ack-timeout-final', ...)`.
+     *
+     * This is a straightforward composition of the M18-wrapper primitives
+     * `putWithAck` and `putBackoff` — kept as its own method because
+     * the composition is common enough that consumers should not have to
+     * hand-write the retry loop (the M18 doc flagged this friction as
+     * the #2 M19 followup).
+     *
+     * Errors from `put` other than `put-ack-timeout` propagate on the
+     * FIRST attempt (a config-parse / invalid-key-expr won't get better
+     * by retrying). Errors from `get` under the peer's queryable
+     * (transport-level) are also treated as retryable.
+     *
+     * @throws ZenohSessionError with `.tag === 'put-ack-timeout-final'`
+     * when all attempts exhaust the timeout budget. The final `.raw`
+     * field carries the last inner error.
+     *
+     * @example
+     * ```ts
+     * await sess.putWithAckBackoff('demo/hi', 'msg', {
+     *     peerKey: 'sys/put-ack/subscriber-1',
+     *     ackTimeoutMs: 5000,
+     *     maxAttempts: 3,
+     *     initialBackoffMs: 100,
+     *     maxBackoffMs: 5000,
+     * });
+     * ```
+     */
+    async putWithAckBackoff(
+        keyExpr: string,
+        payload: Uint8Array | string,
+        options: {
+            /** Peer's agreed key expression (typically `sys/put-ack/<peer-zid>`). */
+            peerKey: string;
+            /** Per-attempt ack timeout (ms). Default 5000. */
+            ackTimeoutMs?: number;
+            /** Maximum total attempts. Default 3. */
+            maxAttempts?: number;
+            /** Initial backoff delay between retries (ms). Default 100. */
+            initialBackoffMs?: number;
+            /** Maximum backoff delay (ms). Default 5000. */
+            maxBackoffMs?: number;
+            /**
+             * Optional per-attempt hook. Not awaited; errors swallowed.
+             * `lastError` is undefined on attempt 1.
+             */
+            onAttempt?: (info: { attempt: number; backoffMs: number; lastError?: unknown }) => void;
+        },
+    ): Promise<{ ackObserved: boolean; attempts: number }> {
+        this.guardOpen();
+        const ackTimeoutMs = options.ackTimeoutMs && options.ackTimeoutMs > 0
+            ? options.ackTimeoutMs
+            : 5000;
+        const maxAttempts = options.maxAttempts ?? 3;
+        const initialBackoffMs = options.initialBackoffMs ?? 100;
+        const maxBackoffMs = options.maxBackoffMs ?? 5000;
+        if (maxAttempts < 1) {
+            throw new ZenohSessionError(
+                'other',
+                `putWithAckBackoff: maxAttempts=${maxAttempts} must be >= 1`,
+                null,
+            );
+        }
+
+        let currentBackoffMs = initialBackoffMs;
+        let lastError: unknown;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (options.onAttempt) {
+                try {
+                    options.onAttempt({
+                        attempt,
+                        backoffMs: attempt === 1 ? 0 : currentBackoffMs,
+                        lastError,
+                    });
+                } catch { /* swallow diagnostic-hook exceptions */ }
+            }
+            try {
+                const res = await this.putWithAck(keyExpr, payload, {
+                    peerKey: options.peerKey,
+                    timeoutMs: ackTimeoutMs,
+                });
+                return { ackObserved: res.ackObserved, attempts: attempt };
+            } catch (e) {
+                lastError = e;
+                // Non-timeout, non-transport errors on the FIRST attempt
+                // propagate as-is — retrying an invalid-key-expr etc.
+                // won't help.
+                if (attempt === 1
+                    && e instanceof ZenohSessionError
+                    && e.tag !== 'put-ack-timeout'
+                    && e.tag !== 'other'
+                    && e.tag !== 'connect-failed'
+                ) {
+                    throw e;
+                }
+            }
+            if (attempt >= maxAttempts) break;
+            const jitter = (Math.random() - 0.5) * 0.5 * currentBackoffMs;
+            const sleepMs = Math.max(1, Math.floor(currentBackoffMs + jitter));
+            await new Promise((r) => setTimeout(r, sleepMs));
+            currentBackoffMs = Math.min(currentBackoffMs * 2, maxBackoffMs);
+        }
+
+        // All attempts exhausted — throw with the terminal tag.
+        const msg = lastError instanceof Error ? lastError.message : String(lastError);
+        throw new ZenohSessionError(
+            'put-ack-timeout-final',
+            `putWithAckBackoff: exhausted ${maxAttempts} attempts against ${options.peerKey} (last: ${msg})`,
+            lastError,
+        );
     }
 
     /**
@@ -1289,24 +1483,57 @@ export class Session implements SessionGate {
 
     /**
      * Milestone 10-interim — toggle fail-fast concurrency at runtime.
-     * When `on = true`, subsequent wasm-crossing calls that find the
-     * mutex held throw immediately instead of queueing. Useful for
-     * repro'ing a concurrency bug without restarting the process;
-     * flip back to `false` to restore normal serialized behavior.
+     * When `on = true` (or `'all'` / `'consumer'`), subsequent wasm-
+     * crossing calls that find the mutex held throw immediately
+     * instead of queueing. Useful for repro'ing a concurrency bug
+     * without restarting the process; flip back to `false` to restore
+     * normal serialized behavior.
      *
      * Also flips `debugConcurrency` on when strict mode is turned on
      * — a strict-mode consumer almost always wants the diagnostic
      * warning too (they'd otherwise see the throw without the "who
      * was holding it" context).
+     *
+     * Milestone 19 — accepts the same 3-state enum as `OpenOptions.
+     * strictConcurrency`:
+     *   * `false`             → off
+     *   * `true` / `'all'`    → catch every contested acquire
+     *   * `'consumer'`        → catch only consumer-vs-consumer
      */
-    setStrictConcurrency(on: boolean): void {
-        this.strictConcurrency = on;
-        if (on) this.debugConcurrency = true;
+    setStrictConcurrency(on: boolean | 'consumer' | 'all'): void {
+        this.strictConcurrencyMode = normalizeStrictConcurrency(on);
+        if (this.strictConcurrencyMode !== 'off') this.debugConcurrency = true;
     }
 
-    /** Whether strict-concurrency mode is currently active. */
+    /**
+     * Whether strict-concurrency mode is currently active. Returns
+     * `true` for both `'all'` and `'consumer'` modes; use
+     * `strictConcurrencyMode` for the specific mode.
+     */
     get isStrictConcurrency(): boolean {
-        return this.strictConcurrency;
+        return this.strictConcurrencyMode !== 'off';
+    }
+
+    /**
+     * Milestone 19 — the specific strict-concurrency mode currently in
+     * effect. `'off'` when disabled; `'all'` catches every contested
+     * acquire (including pump-vs-consumer collisions); `'consumer'`
+     * catches only consumer-vs-consumer contention.
+     */
+    get strictConcurrencyLevel(): 'off' | 'consumer' | 'all' {
+        return this.strictConcurrencyMode;
+    }
+
+    /**
+     * Milestone 19 — Session-level adaptive-backoff cap for
+     * subscription iterators (in ms). `undefined` uses the module
+     * default (200 ms); `0` disables adaptive backoff; a positive
+     * number caps the exponent. Exposed on the Session for the
+     * `SessionGate` interface so `Subscription` can pull the
+     * default at construction time.
+     */
+    get adaptiveBackoffMaxMs(): number | undefined {
+        return this._adaptiveBackoffMaxMs;
     }
 
     /**
@@ -1326,17 +1553,39 @@ export class Session implements SessionGate {
     async runGuarded<T>(label: string, fn: () => Promise<T>, priority: MutexPriority = 'normal'): Promise<T> {
         // Fast fail-fast path: strict mode + mutex already busy.
         //
-        // M18: `system` priority (pump) is exempt — a strict-mode
-        // consumer wants the pump to keep running, otherwise the
+        // M18: `system` priority (pump) never throws itself — a strict-
+        // mode consumer wants the pump to keep running, otherwise the
         // session would stall on the first strict-mode throw. Strict
         // mode is for surfacing accidental consumer-side concurrency,
         // not for gating the internal scheduler.
-        if (this.strictConcurrency && priority !== 'system' && this.wasmMutex.busy) {
-            throw new ZenohSessionError(
-                'other',
-                `strict-concurrency: ${label} rejected — mutex held by ${this.wasmMutex.currentLabel ?? '(unknown)'}`,
-                null,
-            );
+        //
+        // M19 — three modes:
+        //   * 'off'      → skip the check.
+        //   * 'all'      → throw whenever a NORMAL caller finds the
+        //     mutex held (matches pre-M19 `true` — includes pump-vs-
+        //     consumer collisions).
+        //   * 'consumer' → throw only if a NORMAL caller finds ANOTHER
+        //     NORMAL caller holding the mutex. Consumer-vs-pump
+        //     collisions pass through and queue normally.
+        // Under both modes, the caller itself must not be `system`
+        // priority — system callers never throw.
+        if (
+            this.strictConcurrencyMode !== 'off'
+            && priority !== 'system'
+            && this.wasmMutex.busy
+        ) {
+            // In 'consumer' mode, don't throw if the current holder
+            // is a system-priority caller (i.e. the pump).
+            const holderIsSystem = this.wasmMutex.currentPriority === 'system';
+            const shouldThrow = this.strictConcurrencyMode === 'all'
+                || (this.strictConcurrencyMode === 'consumer' && !holderIsSystem);
+            if (shouldThrow) {
+                throw new ZenohSessionError(
+                    'other',
+                    `strict-concurrency: ${label} rejected — mutex held by ${this.wasmMutex.currentLabel ?? '(unknown)'}`,
+                    null,
+                );
+            }
         }
         const onQueued = this.debugConcurrency
             ? (holderLabel: string | null) => {
@@ -1737,6 +1986,19 @@ interface SubscriptionInternal {
 }
 
 // ---- helpers ----
+
+/**
+ * @internal — normalize the `strictConcurrency` option value into the
+ * Session's internal 3-state enum. See `OpenOptions.strictConcurrency`
+ * for the design rationale.
+ */
+function normalizeStrictConcurrency(
+    v: boolean | 'consumer' | 'all' | undefined,
+): 'off' | 'consumer' | 'all' {
+    if (v === true || v === 'all') return 'all';
+    if (v === 'consumer') return 'consumer';
+    return 'off';
+}
 
 /**
  * @internal — resolve the effective pump-default for a given

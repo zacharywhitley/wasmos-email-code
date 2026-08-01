@@ -137,6 +137,13 @@ export class AsyncMutex {
      */
     private holderLabel: string | null = null;
     /**
+     * Priority of the current holder, or null when idle. Milestone 19:
+     * needed so `Session.runGuarded` can implement `'consumer'`-mode
+     * strict-concurrency (which throws only on consumer-vs-consumer
+     * collisions, not on consumer-vs-pump collisions).
+     */
+    private holderPriority: MutexPriority | null = null;
+    /**
      * @internal — count of `system`-priority holds since the last
      * `normal`-priority hold. Reset to 0 whenever a `normal` waiter
      * runs. When this reaches `FAIRNESS_QUOTA` at hand-off time, the
@@ -154,6 +161,17 @@ export class AsyncMutex {
     /** Label of the current holder, or null when idle. */
     get currentLabel(): string | null {
         return this.holderLabel;
+    }
+
+    /**
+     * Milestone 19 — priority band of the current holder, or `null`
+     * when the mutex is idle. Used by `Session.runGuarded`'s strict-
+     * concurrency check in `'consumer'` mode to distinguish
+     * consumer-vs-consumer contention (throw) from consumer-vs-pump
+     * contention (queue silently).
+     */
+    get currentPriority(): MutexPriority | null {
+        return this.holderPriority;
     }
 
     /**
@@ -324,6 +342,7 @@ export class AsyncMutex {
         const winner = this.waiters.splice(idx, 1)[0];
         this.held = true;
         this.holderLabel = winner.label;
+        this.holderPriority = winner.priority;
         if (winner.priority === 'system') {
             this.consecutiveSystemHolds++;
         } else {
@@ -339,6 +358,7 @@ export class AsyncMutex {
     private release(): void {
         this.held = false;
         this.holderLabel = null;
+        this.holderPriority = null;
         this.handoff();
     }
 }

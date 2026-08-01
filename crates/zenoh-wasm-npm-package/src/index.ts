@@ -57,6 +57,15 @@ export {
 } from './host-impls/websocket-web.js';
 export { wsPackageBinding } from './host-impls/websocket-ws.js';
 
+// Milestone 19 — plug-and-play cooperating queryable for the M18
+// replay-on-reconnect recipe. See src/replay-queryable.ts.
+export {
+    BoundedReplayQueryable,
+    InMemoryReplayStorage,
+    type ReplayStorage,
+    type BoundedReplayQueryableOptions,
+} from './replay-queryable.js';
+
 // Advanced: escape hatch to the raw jco surface. Consumers who want to
 // drive the composed .wasm without any wrapper can `import { loadRaw }
 // from '@tegmentum/zenoh-wasm'` and call it directly.
