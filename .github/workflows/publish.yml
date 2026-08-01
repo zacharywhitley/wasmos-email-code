@@ -77,6 +77,14 @@ jobs:
                   fi
                   echo "version=${TAG}" >> "$GITHUB_OUTPUT"
 
+            # M25-regen-canary — a stale runtime baseline must never
+            # ship to npm. Publish rebuilds NOTHING under runtime/wasm/
+            # (see the workflow header note), so if the fingerprint is
+            # stale the tarball would embed a runtime that does not
+            # match the patch chain shipped with this tag.
+            - name: Check wasm baseline is current
+              run: bash scripts/regen-canary.sh
+
     e2e:
         name: E2E gate (M7 npm-package, node + browser)
         needs: verify

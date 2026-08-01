@@ -177,9 +177,34 @@ cp -r "$JS_OUT"/. "$DST_WASM"/
 # runtime/host-impl/websocket.js is edited-in-tree (adaptation of the
 # M5P5 host-impl for constructor.OPEN lookup) — do NOT overwrite it.
 
+# M25-regen-canary — stamp the trigger-set fingerprint next to the
+# regenerated wasm so `scripts/regen-canary.sh` can detect drift on
+# later commits that touch patches/*.patch or wit/session.wit without
+# rerunning this script. Fingerprint MUST match the algorithm in
+# scripts/regen-canary.sh (sorted per-file sha256 lines, hashed
+# again) or the canary will falsely fail every fresh regen. See
+# docs/milestone-25-regen-canary.md.
+if command -v sha256sum >/dev/null 2>&1; then
+    _M25_HASHER=(sha256sum)
+elif command -v shasum >/dev/null 2>&1; then
+    _M25_HASHER=(shasum -a 256)
+else
+    echo "[regen] MISSING: neither sha256sum nor shasum on PATH — cannot stamp .baseline-hash" >&2
+    exit 2
+fi
+_M25_HASH_FILE="$DST_WASM/.baseline-hash"
+_M25_FINGERPRINT="$( {
+    for p in "$REPO_ROOT"/patches/*.patch; do
+        (cd "$REPO_ROOT" && "${_M25_HASHER[@]}" "patches/$(basename "$p")")
+    done
+    (cd "$REPO_ROOT" && "${_M25_HASHER[@]}" wit/session.wit)
+} | LC_ALL=C sort | "${_M25_HASHER[@]}" | awk '{print $1}' )"
+echo "$_M25_FINGERPRINT" > "$_M25_HASH_FILE"
+echo "[regen] stamped .baseline-hash: $_M25_FINGERPRINT"
+
 echo "[regen] runtime layout:"
 ls -la "$DST_WASM"
 echo "[regen] host-impl (unchanged, edit in place if you must):"
 ls -la "$PKG_DIR/runtime/host-impl"
 
-echo "[regen] done — commit runtime/wasm/ if the wasm baseline moved"
+echo "[regen] done — commit runtime/wasm/ (including .baseline-hash) if the wasm baseline moved"
