@@ -21,10 +21,11 @@
 //! `func-binding` record carries only `%type + callback-id` — no
 //! reference to which dispatcher owns the callback — the host needs
 //! an ambient "current dispatcher" slot. Callers that want function-
-//! binding support install the linker via
-//! [`add_to_linker_with_dispatch`], passing a [`DispatcherRegistry`]
-//! that both `HostGuestDispatch::new` (writes) and `Host::instantiate`
-//! (reads) share.
+//! binding support install the linker via [`add_to_linker`] and expose
+//! a persistent [`DispatcherRegistry`] on their store state through
+//! [`CoreEngineView::dispatcher_registry`], so both
+//! `HostGuestDispatch::new` (writes) and `Host::instantiate` (reads)
+//! share it.
 
 use std::sync::Arc;
 use wasmtime::component::{Linker, Resource, ResourceTable};
@@ -901,8 +902,9 @@ impl CoreEngineHostView<'_> {
     }
 
     /// Discover the currently-registered dispatcher's Instance handle.
-    /// Errors if the caller didn't install via
-    /// [`crate::add_to_linker_with_dispatch`] or if no dispatcher has
+    /// Errors if the caller's store state does not surface a
+    /// [`DispatcherRegistry`] through
+    /// [`CoreEngineView::dispatcher_registry`], or if no dispatcher has
     /// been registered via `HostGuestDispatch::new`.
     ///
     /// If `chosen_store` is None (no imports carried a Store yet), sets

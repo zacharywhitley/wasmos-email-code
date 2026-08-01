@@ -29,14 +29,14 @@
 //! # Beta.2 additions
 //!
 //! - **Task cancellation** — [`AsyncScheduler::cancel`] marks a task
-//!   cancelled; a parked task wakes with [`TaskResume::Cancelled`],
-//!   and the next `sched::wait_on_set` / `sched::yield_now` /
+//!   cancelled; a parked task wakes with an internal `Cancelled`
+//!   resume, and the next `sched::wait_on_set` / `sched::yield_now` /
 //!   `sched::poll_set` call from that fiber returns
 //!   [`SchedulerError::Cancelled`]. The fiber propagates the error
 //!   and returns normally; the scheduler records completion.
 //! - **Cross-task cancellation from a fiber** — [`sched::cancel_task`]
-//!   suspends with [`TaskYield::CancelTask`], asking the scheduler to
-//!   mark another task cancelled without leaving the fiber.
+//!   suspends with an internal `CancelTask` yield, asking the scheduler
+//!   to mark another task cancelled without leaving the fiber.
 //! - **`sched::cancel_current`** — marks the calling fiber cancelled
 //!   as a self-directed request; the guest can invoke it via the
 //!   `canon task.cancel` trampoline.
@@ -170,14 +170,14 @@ pub(crate) enum TaskResume {
 pub struct TaskOutcome {
     /// The task id.
     pub id: TaskId,
-    /// The optional payload the task set via
-    /// [`sched::set_task_output`] before returning.
+    /// The optional payload the task returned; readable also via
+    /// [`AsyncScheduler::task_output`].
     pub output: Option<u64>,
     /// Beta.2: whether the task returned because it observed a
-    /// cancellation. `true` iff the fiber's last resume was
-    /// [`TaskResume::Cancelled`] before its `Return`; the on-complete
-    /// callback + host observers see this so a well-behaved caller
-    /// knows the difference between a returned-normally task and a
+    /// cancellation. `true` iff the fiber's last resume delivered a
+    /// cancel signal before its `Return`; the on-complete callback +
+    /// host observers see this so a well-behaved caller knows the
+    /// difference between a returned-normally task and a
     /// cancelled-and-unwound task.
     pub cancelled: bool,
 }
@@ -209,9 +209,8 @@ struct TaskEntry {
     /// receives the completed task's outcome (id + optional output
     /// payload).
     on_complete: Option<Box<dyn FnOnce(TaskOutcome) + Send + 'static>>,
-    /// Optional output payload the task's body set via
-    /// [`sched::set_task_output`] before returning. Threaded to the
-    /// on-complete callback and observable via
+    /// Optional output payload the task's body returned; threaded to
+    /// the on-complete callback and observable via
     /// [`AsyncScheduler::task_output`].
     output: Option<u64>,
     /// Beta.2: cancel flag. Set by [`AsyncScheduler::cancel`] /
@@ -394,10 +393,10 @@ impl AsyncScheduler {
 
     /// Beta.2: mark `id` cancelled. If the task is currently parked,
     /// pull it out of the park queue and re-insert it in the ready
-    /// queue with a [`TaskResume::Cancelled`] pending value; the
-    /// next dispatch delivers the cancel to the fiber. If the task
-    /// is already Ready, the flag alone is enough — the next dispatch
-    /// checks it before resuming.
+    /// queue with a `Cancelled` pending resume; the next dispatch
+    /// delivers the cancel to the fiber. If the task is already Ready,
+    /// the flag alone is enough — the next dispatch checks it before
+    /// resuming.
     ///
     /// A cancel on a Complete or unknown task is a no-op (returns
     /// `false`); a cancel on a live task returns `true`.
@@ -711,12 +710,11 @@ pub enum SchedulerError {
     NotInFiber(String),
     /// Beta.2: the task was cancelled while parked (or between
     /// suspend points). Returned by `sched::wait_on_set`, `poll_set`,
-    /// `yield_now` when the fiber's resume was
-    /// [`TaskResume::Cancelled`]. The fiber body is expected to
-    /// propagate this error — the canonical response is to return,
-    /// letting the scheduler's completion path record the cancel and
-    /// fire the on-complete callback with
-    /// [`TaskOutcome::cancelled`] set.
+    /// `yield_now` when the fiber's resume carried a cancel signal.
+    /// The fiber body is expected to propagate this error — the
+    /// canonical response is to return, letting the scheduler's
+    /// completion path record the cancel and fire the on-complete
+    /// callback with [`TaskOutcome::cancelled`] set.
     Cancelled,
 }
 

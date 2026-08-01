@@ -258,6 +258,17 @@ impl HostEngine for HostEngineWasm {
     }
 
     fn compile(&self, bytes: &[u8]) -> Result<ModuleHandle, Error> {
+        // Consult the pre-compiled-module registry first (see
+        // `crate::precompiled_registry`). Any host that build-time-
+        // bundled its core modules via `wasmcm-decompose` and pre-
+        // registered them via `wasmcm_provide_precompiled_module` will
+        // hit this short-circuit and never reach the (potentially
+        // banned) `host-compile` primitive. On hosts that did not
+        // pre-register anything, this is a single BTreeMap lookup on
+        // an empty map — negligible overhead.
+        if let Some(handle) = crate::precompiled_registry::lookup_bytes(bytes) {
+            return Ok(ModuleHandle::from_raw(handle));
+        }
         let err = ErrSlot::new();
         #[allow(clippy::cast_possible_truncation)]
         let raw = unsafe {

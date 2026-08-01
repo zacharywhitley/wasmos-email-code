@@ -746,7 +746,7 @@ impl Tables {
 /// operation on the handle tables needs `&mut`. We wrap `Tables` in a
 /// `RefCell`, following the same pattern the wasmtime-core adapter
 /// uses. WAMR itself is a process singleton (see
-/// [`resources::wamr_runtime`]), not owned by the engine — so no
+/// `resources::wamr_runtime`), not owned by the engine — so no
 /// second cell is needed for a "store" analogue.
 pub struct WamrEngine {
     tables: RefCell<Tables>,
@@ -833,7 +833,7 @@ impl WamrEngine {
     ///
     /// Construction is infallible on purpose — WAMR's process-global
     /// runtime is initialised lazily on first `compile` (via
-    /// [`resources::wamr_runtime`]) so the engine can be built inside a
+    /// `resources::wamr_runtime`) so the engine can be built inside a
     /// binary that then decides at runtime whether to pull in the WAMR
     /// C sources.
     #[must_use]
@@ -967,7 +967,8 @@ impl WamrEngine {
         <Self as HostEngine>::compile(self, &rewritten)
     }
 
-    /// Default-build stub for [`compile_with_proxies`].
+    /// Default-build stub for `compile_with_proxies` — enable the
+    /// `wamr` feature for the real body.
     #[cfg(not(feature = "wamr"))]
     pub fn compile_with_proxies(
         &self,
@@ -2981,9 +2982,10 @@ impl Drop for WamrEngine {
 /// Owns the [`WamrEngine`] `HostEngine` impl this crate defines plus a
 /// [`wasmcm_runtime::Runtime`] driving portable Component Model
 /// semantics. The trait surface for consumers is
-/// [`wasmcm_runtime_api::ComponentRuntime`]; the raw `HostEngine`
-/// escape hatch remains reachable via [`Self::engine`] and
-/// [`Self::engine_mut`] for callers that need to poke the
+/// [`wasmcm_runtime_api::ComponentRuntime`]; the raw portable
+/// [`wasmcm_runtime::Runtime`] (which owns the [`WamrEngine`]) remains
+/// reachable via [`Self::portable_runtime`] and
+/// [`Self::portable_runtime_mut`] for callers that need to poke the
 /// dispatcher pool / capability bit directly.
 pub struct WamrPortableRuntime {
     runtime: wasmcm_runtime::Runtime<WamrEngine>,
@@ -2995,7 +2997,7 @@ impl WamrPortableRuntime {
     /// Construction is infallible on purpose — [`WamrEngine::new`]
     /// itself is infallible (see its doc-block for the process-global
     /// runtime lazy-init story). The `Result` shape matches
-    /// [`wasmcm_host_wasmtime_core::WasmtimeCoreRuntime::new`] so
+    /// `wasmcm_host_wasmtime_core::WasmtimeCoreRuntime::new` so
     /// `wasmcm-selector`'s dispatcher can call both through the same
     /// `.ok().map(...)` shape without arm-specific glue.
     ///

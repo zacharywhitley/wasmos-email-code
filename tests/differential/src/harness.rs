@@ -213,7 +213,7 @@ pub struct FixtureReport {
 
 /// The top-level report produced by [`run_differential`].
 ///
-/// Emitted to stdout via [`Display`] in a format designed to be
+/// Emitted to stdout via [`core::fmt::Display`] in a format designed to be
 /// diffed across CI runs: BTreeMap-ordered iteration, no
 /// timestamps, no random content.
 #[derive(Debug, Clone)]

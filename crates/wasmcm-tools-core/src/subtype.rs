@@ -27,7 +27,7 @@
 //! * **Func**: params exact positional match (labels + types), result
 //!   recurse.
 //! * **Own / Borrow**: same handle kind on both sides, plus a resource
-//!   identity check (see [`Ctx::resource_bindings`]).
+//!   identity check against [`Ctx`]'s internal `resource_bindings` map.
 //!
 //! Interface / instance direction handling lives one layer up in
 //! [`crate::validate_against`] — this module treats "expected" as the

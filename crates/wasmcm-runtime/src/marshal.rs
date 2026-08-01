@@ -181,7 +181,12 @@ impl ResourceCtx<'_> {
 
     /// M10 R3: public-in-crate view of [`Self::new_own`] so the plan
     /// executor in [`crate::plan`] can mint owned handles without
-    /// funnelling through the interpreter's `lift_flat_value`.
+    /// funnelling through the interpreter's `lift_flat_value`. Reserved
+    /// for M10 R3 wiring — the executor doesn't call it yet, but the
+    /// shape is pinned so a later landing doesn't need to expose new
+    /// surface. Kept `pub(crate)` + `#[allow(dead_code)]` rather than
+    /// deleted so the M10 R3 patch is additive.
+    #[allow(dead_code)]
     pub(crate) fn new_own_pub(
         &mut self,
         ty: TypeIdx,
@@ -191,7 +196,9 @@ impl ResourceCtx<'_> {
     }
 
     /// M10 R3: public-in-crate view of [`Self::rep_of`] — mirror of
-    /// [`Self::new_own_pub`] for the lower path.
+    /// [`Self::new_own_pub`] for the lower path. Same reservation
+    /// contract: pinned shape for the plan executor's future use.
+    #[allow(dead_code)]
     pub(crate) fn rep_of_pub(
         &self,
         ty: TypeIdx,

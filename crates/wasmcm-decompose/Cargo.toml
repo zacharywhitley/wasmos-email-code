@@ -1,0 +1,35 @@
+[package]
+name = "wasmcm-decompose"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Decompose a WebAssembly component into content-hash-addressed core modules for hosts that forbid dynamic Wasm compilation (Cloudflare Workers, etc.)."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "wasmcm-decompose"
+path = "src/main.rs"
+
+[dependencies]
+# Reuse the workspace wasmparser pin (0.254). We only need the
+# `component-model` feature; validation is unnecessary here since
+# malformed bytes would fail downstream in `wasmcm-parser` anyway.
+wasmparser = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { version = "0.10", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# v3 compression sidecars. Both encoders are pure Rust (no C link
+# step) so a `cargo run -p wasmcm-decompose` on a bare toolchain
+# still works. `brotli` gets ~4-5x on wasm modules and is the
+# default; `flate2` (gzip) is the fallback for hosts whose
+# `DecompressionStream` implementation lacks brotli.
+brotli = { version = "6", default-features = false, features = ["std"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[lints]
+workspace = true

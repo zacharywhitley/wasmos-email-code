@@ -35,6 +35,15 @@ wasmcm-tools-core = { workspace = true }
 # text via `Resolve::push_str` before handing the resulting
 # `(&Resolve, WorldId)` pair to `tools_core::validate_against::compare_world`.
 wit-parser = "0.254"
+# SHA-256 for the pre-compiled-module registry (see
+# `precompiled_registry.rs`). no_std-compatible; the Cargo dep set
+# below turns off `std` explicitly for wasm32-unknown-unknown.
+sha2 = { version = "0.10", default-features = false }
+# `spin::Mutex` for the pre-compiled-module registry global. Already
+# a workspace dep (see the note in the root Cargo.toml on
+# CanonResourceRegistry). Pulled in here directly so this crate
+# does not implicitly rely on the runtime crate's default features.
+spin = { workspace = true }
 # ADR-008 §Decision — wit-bindgen guest-role scaffold that exports
 # the `wasmos:host/embedder@0.1.0` WIT world alongside the raw C-ABI
 # externs. The scaffold's resource method bodies delegate to the same

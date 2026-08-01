@@ -51,6 +51,7 @@ pub extern "C" fn wasmcm_abi_version() -> u32 {
     ABI_VERSION
 }
 
+
 // -----------------------------------------------------------------------------
 // Dispatcher-frame v1 required trio.
 // -----------------------------------------------------------------------------
@@ -104,7 +105,7 @@ pub extern "C" fn wasmcm_dispatch(callback_id: u64, arg_ptr: u32) -> u32 {
 // Higher-level runtime entry points.
 // -----------------------------------------------------------------------------
 
-/// Parse component bytes into a registered [`ComponentHandle`].
+/// Parse component bytes into a registered `ComponentHandle`.
 ///
 /// `bytes_ptr` / `bytes_len` describe a buffer in guest memory
 /// (usually written there by the host via [`wasmcm_alloc`] +
@@ -126,7 +127,19 @@ pub extern "C" fn wasmcm_parse(bytes_ptr: u32, bytes_len: u32) -> u32 {
     let bytes = unsafe {
         core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
     };
-    let parsed = match wasmcm_parser::parse(bytes) {
+    // v2 reconstruction pass is transparent to non-stripped inputs.
+    // The v1 wire (this coarse `wasmcm_parse` shape, no err slot)
+    // silently returns 0 on any reconstruction failure — the caller
+    // gets no diagnostic. New callers should use `wasmcm_parse_v2`,
+    // which does surface the reconstruction message.
+    let reconstructed = match wasmcm_parser::stripped::reconstruct_if_stripped(
+        bytes,
+        crate::precompiled_registry::lookup_bytes_by_hash,
+    ) {
+        Ok(v) => v,
+        Err(_) => return 0,
+    };
+    let parsed = match wasmcm_parser::parse(&reconstructed) {
         Ok(c) => c,
         Err(_) => return 0,
     };
@@ -421,11 +434,26 @@ fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
     }
 }
 
-/// Parse component bytes into a registered [`ComponentHandle`].
+/// Parse component bytes into a registered `ComponentHandle`.
 ///
 /// v2 variant of [`wasmcm_parse`] — reports parse failures through
 /// `out_err_ptr` using the same wire format as the host-side error
 /// slot.
+///
+/// # v2-stripped components
+///
+/// If the incoming bytes carry the `wasmcm-decomposed-v1` marker
+/// custom section (see [`wasmcm_parser::stripped`]), this entry point
+/// transparently reconstructs the full component using the
+/// precompiled registry's byte-side lookup
+/// ([`crate::precompiled_registry::lookup_bytes_by_hash`]) BEFORE
+/// handing the bytes to [`wasmcm_parser::parse`]. Non-stripped
+/// components take a single passthrough allocation and proceed
+/// unchanged.
+///
+/// Any hash referenced by the marker section but not registered via
+/// [`wasmcm_provide_precompiled_module_with_bytes`] surfaces as an
+/// `HOST_ERR_MALFORMED` with the hex hash embedded in the message.
 ///
 /// # Safety
 ///
@@ -437,7 +465,23 @@ pub extern "C" fn wasmcm_parse_v2(bytes_ptr: u32, bytes_len: u32, out_err_ptr: u
     let bytes = unsafe {
         core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
     };
-    let parsed = match wasmcm_parser::parse(bytes) {
+    // v2 reconstruction pass. On non-stripped inputs this returns a
+    // fresh Vec that is a byte-copy of the input; the extra allocation
+    // is one-time-per-parse and dwarfed by the parser's own IR
+    // building. Splicing an owned Vec (rather than borrowing) means the
+    // downstream `wasmcm_parser::parse` sees a stable byte-slice with a
+    // lifetime that outlives this function's scope.
+    let reconstructed = match wasmcm_parser::stripped::reconstruct_if_stripped(
+        bytes,
+        crate::precompiled_registry::lookup_bytes_by_hash,
+    ) {
+        Ok(v) => v,
+        Err(msg) => {
+            write_err(out_err_ptr, h::HOST_ERR_MALFORMED, &msg, 0);
+            return 0;
+        }
+    };
+    let parsed = match wasmcm_parser::parse(&reconstructed) {
         Ok(c) => c,
         Err(e) => {
             write_err(out_err_ptr, h::HOST_ERR_MALFORMED, &alloc::format!("{e}"), 0);
@@ -733,11 +777,11 @@ pub extern "C" fn wasmcm_instance_introspect(
 /// Delegates to `wasmcm_tools_core::validate_against::compare_world`
 /// — the same walker `wasmcm validate --against` uses natively —
 /// re-parsing the expected WIT via `wit_parser::Resolve::push_str`.
-/// The instance's parsed [`Component`] IR is reused directly (no
-/// re-parse) because the guest holds an `Arc<Component>` alongside
+/// The instance's parsed [`wasmcm_ir::Component`] IR is reused directly
+/// (no re-parse) because the guest holds an `Arc<Component>` alongside
 /// every `RuntimeInstance`.
 ///
-/// Returns `0` on match; a non-zero [`h::HOST_ERR_*`] tag on mismatch
+/// Returns `0` on match; a non-zero `h::HOST_ERR_*` tag on mismatch
 /// with the diagnostic written into the 16-byte `out_err_ptr` slot
 /// (same wire format as every other v2 export). Failure modes:
 ///
@@ -864,10 +908,10 @@ pub extern "C" fn wasmcm_instance_verify_world(
 /// will accept.
 ///
 /// Returns a non-zero opaque handle on success, or `0` on failure with
-/// the reason written into `out_err_ptr` (see [`write_err`]).
+/// the reason written into `out_err_ptr` (see the internal `write_err` helper).
 ///
 /// The handle is only valid for the lifetime of this guest instance —
-/// it indexes into a `Vec` on the singleton [`RuntimeState`] and does
+/// it indexes into a `Vec` on the singleton `RuntimeState` and does
 /// not survive a re-instantiation of the guest module.
 ///
 /// # Safety
@@ -911,7 +955,7 @@ pub extern "C" fn wasmcm_register_host_provider(
 /// Attach a memory-mode context to a previously registered host
 /// provider on the raw-extern wire. Companion to the WIT-native
 /// `wasmos:host/embedder-api.host-provider.attach-memory` method (see
-/// [`crate::wit_bindings::HostProviderImpl::attach_memory`]).
+/// `crate::wit_bindings::HostProviderImpl::attach_memory`).
 ///
 /// `provider_handle` is a non-zero handle returned by a prior
 /// [`wasmcm_register_host_provider`]. `memory_handle` and
@@ -926,7 +970,7 @@ pub extern "C" fn wasmcm_register_host_provider(
 /// `HOST_ERR_INVALID` and no memory context is attached.
 ///
 /// Returns `1` on success, `0` on failure with the reason written
-/// into `out_err_ptr` (see [`write_err`]).
+/// into `out_err_ptr` (see the internal `write_err` helper).
 ///
 /// # Backwards compatibility
 ///
@@ -982,6 +1026,196 @@ pub extern "C" fn wasmcm_host_provider_attach_memory(
             &alloc::format!(
                 "wasmcm_host_provider_attach_memory: unknown provider handle {provider_handle}"
             ),
+            0,
+        );
+        return 0;
+    }
+    1
+}
+
+/// Pre-register a host-compiled core module keyed by content SHA-256.
+///
+/// Companion to the [`wasmcm-decompose`](../../wasmcm_decompose/index.html)
+/// build-time tool. When a host build-time-bundles each of a
+/// component's embedded core modules (because dynamic Wasm compilation
+/// is banned in its execution environment — Cloudflare Workers being
+/// the motivating case), it calls this before
+/// [`wasmcm_instantiate_with_imports_v2`] once per unique module:
+///
+///   1. Compute SHA-256 of the module's raw bytes.
+///   2. Compile the module into a host-side `WebAssembly.Module` (JS)
+///      / `wasmtime::Module` (Rust) / equivalent, obtaining an opaque
+///      `u64` handle in the same shape [`HostEngine::compile`](wasmcm_host_api::HostEngine::compile)
+///      would have received from a `host-compile` extern call.
+///   3. Call `wasmcm_provide_precompiled_module(hash_ptr, hash_len,
+///      host_module_handle)`.
+///
+/// The runtime-guest stashes `(hash → host_module_handle)` in the
+/// [`crate::precompiled_registry`] global. When
+/// [`HostEngine::compile`](wasmcm_host_api::HostEngine::compile) is later invoked
+/// (during `instantiate_with_imports_v2` unrolling the component's
+/// core-module instantiations), it hashes the incoming bytes, hits
+/// the registry, and returns the pre-registered handle directly —
+/// never touching the banned `host-compile` primitive.
+///
+/// # Wire arguments
+///
+/// * `hash_ptr` / `hash_len` — a 32-byte SHA-256 digest in guest
+///   memory. Any other `hash_len` fails with `HOST_ERR_INVALID`.
+/// * `host_module_handle` — the opaque `u64` the host allocated for
+///   the pre-compiled module. Treated as a black box; passed verbatim
+///   to `ModuleHandle::from_raw` inside `HostEngineWasm::compile`.
+///
+/// Returns `1` on success, `0` on any error (with detail written to
+/// `out_err_ptr` per the standard 16-byte err-slot protocol).
+///
+/// # Idempotency
+///
+/// Registering the same hash twice overwrites the earlier handle,
+/// mirroring `wasmcm_host_provider_attach_memory`'s replace-semantics.
+/// Hosts that boot multiple components can safely call this once per
+/// unique module across their entire manifest bundle.
+///
+/// # Backwards compatibility
+///
+/// Additive. Hosts that never call this see identical behaviour —
+/// [`HostEngine::compile`](wasmcm_host_api::HostEngine::compile) does a single
+/// BTreeMap lookup on an empty map (constant time) and then falls
+/// through to the existing `host_compile` path.
+///
+/// # Safety
+///
+/// `hash_ptr..hash_ptr+hash_len` must be a valid guest-memory range.
+/// `out_err_ptr` must reference a writable 16-byte slot (or be zero
+/// to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_provide_precompiled_module(
+    hash_ptr: u32,
+    hash_len: u32,
+    host_module_handle: u64,
+    out_err_ptr: u32,
+) -> u32 {
+    // SAFETY: caller warrants the hash buffer.
+    let hash_bytes = unsafe {
+        core::slice::from_raw_parts(hash_ptr as *const u8, hash_len as usize)
+    };
+    if hash_bytes.len() != crate::precompiled_registry::HASH_LEN {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            &alloc::format!(
+                "wasmcm_provide_precompiled_module: hash length {} != {} (SHA-256)",
+                hash_bytes.len(),
+                crate::precompiled_registry::HASH_LEN,
+            ),
+            0,
+        );
+        return 0;
+    }
+    let ok = crate::precompiled_registry::insert(hash_bytes, host_module_handle);
+    // `insert` returns false only on wrong length, which we already
+    // gated above. Defence-in-depth surface it if that ever changes.
+    if !ok {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "wasmcm_provide_precompiled_module: registry rejected insert",
+            0,
+        );
+        return 0;
+    }
+    1
+}
+
+/// v2-decompose companion to [`wasmcm_provide_precompiled_module`]
+/// that ALSO carries the raw core-module bytes.
+///
+/// # Why v2 needs bytes
+///
+/// A v2-stripped component (see [`wasmcm_parser::stripped`]) has its
+/// top-level `ModuleSection`s removed from the wire; only the SHA-256
+/// digests survive, in the leading `wasmcm-decomposed-v1` custom
+/// section. [`wasmcm_parse_v2`] must splice the actual module bytes
+/// back into those slots BEFORE the parser sees the component. This
+/// entry point is how the host hands those bytes over — once at boot,
+/// before the first parse — so the reconstruction pass can look each
+/// hash up.
+///
+/// # Wire arguments
+///
+/// * `hash_ptr` / `hash_len` — 32-byte SHA-256 digest in guest
+///   memory. Any other `hash_len` fails with `HOST_ERR_INVALID`.
+/// * `bytes_ptr` / `bytes_len` — the raw module bytes whose digest
+///   equals the hash. Copied out of guest memory into a heap `Arc`
+///   the registry retains. NO digest verification is done here; the
+///   host is trusted (its build pipeline computed both). The compile
+///   short-circuit re-hashes at call time as a defence in depth.
+/// * `host_module_handle` — the same opaque `u64` shape as
+///   [`wasmcm_provide_precompiled_module`] takes.
+///
+/// # Idempotency
+///
+/// Registering the same hash twice overwrites the earlier entry
+/// entirely (both handle and bytes). Hosts that boot multiple
+/// components with overlapping module sets pay the byte allocation
+/// once per unique hash across the aggregate manifest.
+///
+/// # Backwards compatibility
+///
+/// Additive. The existing [`wasmcm_provide_precompiled_module`]
+/// (bytes-less) keeps working; v1 hosts that never call this see
+/// identical behaviour. Only v2-stripped components require the
+/// bytes-carrying variant.
+///
+/// # Safety
+///
+/// Both `hash_ptr..hash_ptr+hash_len` and
+/// `bytes_ptr..bytes_ptr+bytes_len` must be valid guest-memory ranges.
+/// `out_err_ptr` must reference a writable 16-byte slot (or be zero
+/// to opt out of diagnostics).
+#[no_mangle]
+pub extern "C" fn wasmcm_provide_precompiled_module_with_bytes(
+    hash_ptr: u32,
+    hash_len: u32,
+    bytes_ptr: u32,
+    bytes_len: u32,
+    host_module_handle: u64,
+    out_err_ptr: u32,
+) -> u32 {
+    // SAFETY: caller warrants the hash buffer.
+    let hash_bytes = unsafe {
+        core::slice::from_raw_parts(hash_ptr as *const u8, hash_len as usize)
+    };
+    if hash_bytes.len() != crate::precompiled_registry::HASH_LEN {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            &alloc::format!(
+                "wasmcm_provide_precompiled_module_with_bytes: hash length {} != {} (SHA-256)",
+                hash_bytes.len(),
+                crate::precompiled_registry::HASH_LEN,
+            ),
+            0,
+        );
+        return 0;
+    }
+    // SAFETY: caller warrants the module bytes buffer.
+    let module_bytes = unsafe {
+        core::slice::from_raw_parts(bytes_ptr as *const u8, bytes_len as usize)
+    };
+    // Cheap-clone into an Arc<[u8]> so the reconstruction pass can
+    // hand it to the parser without copying again.
+    let arc: alloc::sync::Arc<[u8]> = alloc::sync::Arc::from(module_bytes);
+    let ok = crate::precompiled_registry::insert_with_bytes(
+        hash_bytes,
+        arc,
+        host_module_handle,
+    );
+    if !ok {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID,
+            "wasmcm_provide_precompiled_module_with_bytes: registry rejected insert",
             0,
         );
         return 0;

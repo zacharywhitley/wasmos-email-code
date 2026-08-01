@@ -81,9 +81,9 @@ struct Slot {
     callback_id: Option<u64>,
 }
 
-/// The pool itself — a fixed-size table of [`Slot`]s guarded by an
-/// `RwLock`. Read-heavy: reads happen on every dispatcher call, writes
-/// only at reserve / release time.
+/// The pool itself — a fixed-size table of internal slots guarded by
+/// an `RwLock`. Read-heavy: reads happen on every dispatcher call,
+/// writes only at reserve / release time.
 pub struct DispatcherPool {
     slots: RwLock<Vec<Slot>>,
 }

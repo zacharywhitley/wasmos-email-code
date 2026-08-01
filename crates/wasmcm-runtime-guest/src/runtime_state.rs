@@ -81,7 +81,8 @@ pub struct HostProviderEntry {
 /// A single instance lives in a `static`, mutated through interior
 /// mutability. Not `Sync` — the wasm32-unknown-unknown target is
 /// single-threaded so no synchronisation is needed. Enforced with an
-/// [`UnsafeCell`] wrapper (see [`GLOBAL`]).
+/// [`core::cell::UnsafeCell`] wrapper (the module-private `GLOBAL`
+/// singleton, reached through [`with_state`]).
 pub struct RuntimeState {
     /// The [`Runtime`] wrapping a [`HostEngineWasm`] whose method
     /// bodies dispatch to the host imports.

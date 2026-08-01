@@ -176,7 +176,7 @@ pub enum ResolvedImport {
     Global(GlobalHandle),
 }
 
-/// Storage backing for a single memory. Wrapped in Arc<Mutex> so
+/// Storage backing for a single memory. Wrapped in `Arc<Mutex<_>>` so
 /// that the engine can hand out multiple handle-based accesses
 /// (borrow-checker satisfies) without re-borrowing the engine mutex
 /// on every op.

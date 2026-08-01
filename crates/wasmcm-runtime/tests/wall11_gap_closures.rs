@@ -430,6 +430,58 @@ fn build_composed_sandwich_component() -> Component {
     outer
 }
 
+/// Wall 11 (call_export routing): end-to-end proof that a call
+/// through the outer's projected Instance-typed export, into the
+/// shim's `ImportedFunc` binding, now round-trips through the
+/// canonical-ABI lower/call/lift pipeline (`call_export_core`) and
+/// returns the underlying core func's value. Pre-fix this call
+/// surfaced `"call_export routing through the scalar marshalling
+/// pipeline is not wired for this shape today"`; post-fix it returns
+/// `U64(42)` — the mock module's `f() -> i64` constant lifted via
+/// the outer canon-lift's declared func type.
+///
+/// This is the Task #94 charter: driving `callExport` at the
+/// wasmos-browser / wasmos-embedder Node harness through a
+/// wit-bindgen 0.36-shaped shim component's re-exports must reach
+/// the underlying handle via marshalling, not Unsupported-out at
+/// the ImportedFunc arm.
+#[test]
+fn wall_11_call_export_routes_through_imported_func_binding() {
+    let outer = build_shim_reexport_component();
+    let engine = MockEngine::new();
+    register_return_42_module(&engine);
+    let mut rt = Runtime::new(engine);
+    let imports: BTreeMap<String, ImportedInstance<'_>> = BTreeMap::new();
+    let mut inst = rt
+        .instantiate_with_imports(Arc::new(outer), imports)
+        .expect(
+            "Wall 11 fixture must instantiate — precondition for the \
+             call_export routing test below",
+        );
+    // The projected export name — outer exports the shim under
+    // 'iface:test/clock@0.1.0'; project_instance_export splits on
+    // '#' to reach the shim's own 'now' export (an ImportedFunc
+    // binding after Wall 11a landed). Pre-Wall-11-call-routing this
+    // call surfaced Unsupported at the ImportedFunc arm of
+    // `call_export_core`; post-fix it drives the full lower/call/lift
+    // pipeline against the outer canon-lift's core func handle.
+    let projected = "iface:test/clock@0.1.0#now";
+    let out = inst
+        .call_export(rt.engine_mut(), projected, &[])
+        .expect(
+        "Wall 11 (call_export routing): projected call must reach the \
+         underlying canon-lift handle via the ImportedFunc's synthesised \
+         LocalBinding view — regressed to Unsupported pre-fix",
+    );
+    assert_eq!(
+        out.as_slice(),
+        &[ComponentValue::U64(42)],
+        "Wall 11 (call_export routing): expected the outer canon-lift's \
+         lifted result — the mock's f() -> i64 constant, lifted to u64 \
+         per the outer's declared func-type",
+    );
+}
+
 /// Wall 11 negative-cover: the pre-Wall-11 Wall 5 stub HostCallback
 /// fallback path stays intact for canon-lift args whose target
 /// core-func is unresolvable. Guards against Wall 11's canon-lift-arg

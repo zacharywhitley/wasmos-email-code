@@ -79,7 +79,7 @@
 //! # Type resolution
 //!
 //! Aggregate params reach the generator through
-//! [`wasmcm_ir::ValType::Ref(TypeIdx)`] references into the enclosing
+//! [`wasmcm_ir::ValType::Ref`] references into the enclosing
 //! [`wasmcm_ir::Component`]'s type table. The generator itself is
 //! component-agnostic and delegates resolution to a caller-supplied
 //! [`TypeResolver`]; the runtime's `SignatureCache` implements the

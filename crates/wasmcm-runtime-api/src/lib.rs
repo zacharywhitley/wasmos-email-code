@@ -55,7 +55,7 @@
 //!   signatures do not change — only the two shared value types leave
 //!   placeholder.
 //! - **0.1.0** — trait skeleton and provider descriptor only. Placeholder
-//!   [`ComponentValue::Placeholder`] arm and empty `ImportBag`.
+//!   `ComponentValue::Placeholder` arm and empty `ImportBag`.
 
 #![no_std]
 
@@ -108,10 +108,29 @@ pub trait ComponentRuntime {
     fn describe(&self) -> ProviderInfo;
 
     /// Compile a component-encoded blob.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if `bytes` is not a valid Component
+    /// Model binary (bad magic/version, malformed sections, unsupported
+    /// feature), or if the backing engine cannot admit the component
+    /// (internal parser/allocator failure, provider lock poisoning).
+    /// The concrete variant is provider-specific — callers should treat
+    /// it as opaque and surface the `Display` message.
     fn compile(&self, bytes: &[u8]) -> Result<Self::ComponentHandle, Self::Error>;
 
     /// Instantiate a compiled component with a bag of satisfying
     /// imports.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if `component` did not originate from
+    /// this provider (handle mixing), if `imports` fail to satisfy the
+    /// component's declared imports (missing entries, type or arity
+    /// mismatch), if the component traps during its `start` function,
+    /// or if the provider cannot yet translate a non-empty
+    /// [`ImportBag`] shape it hasn't wired up (Phase-milestoned
+    /// `Unsupported`-style variant).
     fn instantiate(
         &mut self,
         component: &Self::ComponentHandle,
@@ -119,6 +138,15 @@ pub trait ComponentRuntime {
     ) -> Result<Self::InstanceHandle, Self::Error>;
 
     /// Look up an exported function by WIT-level name.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if `instance` did not originate from
+    /// this provider (handle mixing) or if no export named `name` is
+    /// present on the instance. A missing-export error is the one
+    /// callers typically want to handle specifically (e.g. probe for
+    /// optional exports); provider- or lock-level failures should be
+    /// propagated.
     fn get_export(
         &self,
         instance: &Self::InstanceHandle,
@@ -126,6 +154,15 @@ pub trait ComponentRuntime {
     ) -> Result<Self::FuncHandle, Self::Error>;
 
     /// Invoke an exported function with component-level values.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`] if `f` is stale or foreign to this
+    /// provider, if `args` fail to lower into the function's declared
+    /// parameter types (arity/type mismatch, out-of-range integers,
+    /// unpaired `own`/`borrow` handles), if a [`ComponentValue`] arm
+    /// isn't yet lowerable by this provider (`Unsupported`-style
+    /// variant), or if the guest traps during execution.
     fn call(
         &mut self,
         f: &Self::FuncHandle,

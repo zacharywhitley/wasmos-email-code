@@ -104,8 +104,9 @@ pub struct GlobalRef {
 /// needs an ambient "the current dispatcher" hook. That's this type.
 ///
 /// A [`DispatcherRegistry`] is a shared handle to this slot; the
-/// caller passes one to [`crate::add_to_linker_with_dispatch`], which
-/// then feeds it into every projected [`crate::CoreEngineHostView`].
+/// caller exposes one on their store state via
+/// [`crate::CoreEngineView::dispatcher_registry`], and [`crate::add_to_linker`]
+/// feeds it into every projected [`crate::CoreEngineHostView`].
 /// `HostGuestDispatch::new` writes into the slot; `Host::instantiate`
 /// reads from it when a function-binding import is encountered.
 #[derive(Clone, Debug)]

@@ -15,6 +15,7 @@ members = [
     "crates/wasmcm-runtime-api",
     "crates/wasmcm-selector",
     "crates/wasmcm-cli",
+    "crates/wasmcm-decompose",
     "crates/wasmcm-tools-core",
     "crates/wasmcm-transpile",
     "crates/wasmcm-wamr-proxy",

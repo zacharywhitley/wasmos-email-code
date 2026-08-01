@@ -52,7 +52,7 @@
 //! - `instantiate` — **real body**: `Linker::instantiate` against the
 //!   owned store. An empty [`ImportBag`] links cleanly; a non-empty bag
 //!   surfaces `WasmtimeNativeError::Unsupported` with a specific
-//!   diagnostic pointing at [`Self::linker_mut`] (translation from
+//!   diagnostic pointing at [`WasmtimeNativeComponentRuntime::linker_mut`] (translation from
 //!   `ImportBag` to `Linker::instance(..)` calls is not yet wired).
 //! - `get_export` — **real body**: `Instance::get_func`.
 //! - `call` — **real body** for the scalar-arg / string-arg case,

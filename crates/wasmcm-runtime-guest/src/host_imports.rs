@@ -5,7 +5,7 @@
 //!
 //! The raw `extern "C"` block that previously lived here is retired.
 //! Each primitive is now serviced by
-//! [`crate::wit_bindings::wasmos::host::transport::*`] — the wit-bindgen
+//! `crate::wit_bindings::wasmos::host::transport::*` — the wit-bindgen
 //! generated imports for the CM-native `wasmos:host/transport@0.1.0`
 //! interface (see `wit/wasmos-host/transport.wit`). This module
 //! preserves the raw pointer-shape wrapper surface downstream call
@@ -40,7 +40,7 @@
 //! writes the tag into the slot, copies the message into a fresh
 //! dispatch-scratch allocation, and writes `(ptr, len, trap_subtag)`
 //! into the remaining three slots. Callers keep using
-//! [`crate::host_engine::ErrSlot::read_tag`] / `read_payload`
+//! `crate::host_engine::ErrSlot::read_tag` / `read_payload`
 //! unchanged.
 
 #![allow(

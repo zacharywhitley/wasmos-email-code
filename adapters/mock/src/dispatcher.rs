@@ -2,17 +2,16 @@
 //!
 //! The mock's fast path for function-import invocation is a direct
 //! Rust closure (see [`crate::MockEngine::register_dispatcher`]), so
-//! nothing in the mock's [`HostEngine`](wasmcm_host_api::HostEngine)
+//! nothing in the mock's [`wasmcm_host_api::HostEngine`]
 //! implementation actually walks the wire format. But tests that
 //! exercise the wire format itself — the codegen crate's frame
 //! marshalling, the runtime's dispatcher glue — need a peer they can
 //! round-trip against.
 //!
 //! This module is that peer. It uses the size / alignment / offset
-//! primitives frozen in
-//! [`wasmcm_host_api::dispatcher`](wasmcm_host_api::dispatcher) and
+//! primitives frozen in [`wasmcm_host_api::dispatcher`] and
 //! reads / writes each frame value with the typed
-//! [`MemoryStore`](crate::storage::MemoryStore) helpers.
+//! [`crate::storage::MemoryStore`] helpers.
 
 use wasmcm_host_api::dispatcher::{frame_size, offset_of};
 use wasmcm_host_api::error::Error;

@@ -9,7 +9,7 @@
 //! (the single source of truth for the `wasmos:host/embedder@0.1.0`
 //! world, per ADR-006) and emits guest-role `Guest` / `GuestHostProvider`
 //! / `GuestRuntimeInstance` traits. This module implements those traits
-//! for a marker type [`Component`], threading each call into the same
+//! for a marker type `Component`, threading each call into the same
 //! `RuntimeState` machinery the raw externs in [`crate::exports`] already
 //! drive.
 //!
@@ -28,30 +28,30 @@
 //!
 //! # ADR-008 status — all four methods wired
 //!
-//! - [`HostProviderImpl::new`] — delegates to
-//!   [`RuntimeState::register_host_provider`] and stashes the returned
+//! - `HostProviderImpl::new` — delegates to
+//!   `RuntimeState::register_host_provider` and stashes the returned
 //!   `u32` slot id inside the resource's rep (Task 36).
-//! - [`RuntimeInstanceImpl::instantiate`] — parses `component-bytes` via
-//!   [`wasmcm_parser::parse`], builds an
-//!   [`wasmcm_runtime::ImportedInstance::HostCallback`] per
-//!   [`ImportSatisfaction`] (each dispatcher closure reaches
-//!   [`host_callback_dispatch_wit`], which routes through the WIT
+//! - `RuntimeInstanceImpl::instantiate` — parses `component-bytes` via
+//!   `wasmcm_parser::parse`, builds a
+//!   `wasmcm_runtime::ImportedInstance::HostCallback` per
+//!   `ImportSatisfaction` (each dispatcher closure reaches
+//!   `host_callback_dispatch_wit`, which routes through the WIT
 //!   `embedder-callbacks.host-call` import — the host's linker satisfies
 //!   it), then calls
-//!   [`wasmcm_runtime::Runtime::instantiate_with_imports`] and mints a
-//!   [`RuntimeInstance`] wrapping a fresh
+//!   `wasmcm_runtime::Runtime::instantiate_with_imports` and mints a
+//!   `RuntimeInstance` wrapping a fresh
 //!   [`crate::runtime_state::InstanceHandleGuest`].
-//! - [`RuntimeInstanceImpl::call_export`] — decodes the argument frame
+//! - `RuntimeInstanceImpl::call_export` — decodes the argument frame
 //!   via [`crate::codec::decode_frame`], runs
-//!   [`wasmcm_runtime::RuntimeInstance::call_export`] against the
+//!   `wasmcm_runtime::RuntimeInstance::call_export` against the
 //!   registered instance, and re-encodes results via
 //!   [`crate::codec::encode_frame`]. Same body
 //!   [`crate::exports::wasmcm_call_export_v2`] uses on the raw wire.
-//! - [`RuntimeInstanceImpl::introspect`] — delegates to
-//!   [`wasmcm_tools_core::component_json::emit_json`] the same way
+//! - `RuntimeInstanceImpl::introspect` — delegates to
+//!   `wasmcm_tools_core::component_json::emit_json` the same way
 //!   [`crate::exports::wasmcm_instance_introspect`] does.
-//! - [`RuntimeInstanceImpl::verify_world`] — delegates to
-//!   [`wasmcm_tools_core::validate_against::compare_world`] the same way
+//! - `RuntimeInstanceImpl::verify_world` — delegates to
+//!   `wasmcm_tools_core::validate_against::compare_world` the same way
 //!   [`crate::exports::wasmcm_instance_verify_world`] does.
 //!
 //! Nothing on the raw-extern surface changes. Every existing embedder
@@ -63,12 +63,12 @@
 //! # Host callback wire
 //!
 //! On the raw-extern wire, host callbacks come back through
-//! [`crate::exports::host_callback_dispatch`], which reaches the
+//! `crate::exports::host_callback_dispatch`, which reaches the
 //! `env.wasmcm_host_call` extern the JVM Endive lane binds at load
 //! time. On the WIT-native wire the embedder does not bind that
 //! extern — it binds `wasmos:host/embedder-callbacks.host-call` on the
 //! wasmtime linker (see `hosts/rust-cm/src/embedder.rs`). The
-//! [`host_callback_dispatch_wit`] helper below is the WIT-side
+//! `host_callback_dispatch_wit` helper below is the WIT-side
 //! equivalent — it invokes the wit-bindgen-imported free function
 //! `wasmos::host::embedder_callbacks::host_call`, whose implementation
 //! is whatever the embedder wired.
@@ -343,7 +343,24 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
         use alloc::sync::Arc;
         use wasmcm_runtime::{HostCallbackDispatch, HostProviderId, ImportedInstance};
 
-        let parsed = match wasmcm_parser::parse(&component_bytes) {
+        // Route through the v2-stripped reconstruction pass so a
+        // caller that shipped a decomposed component gets the same
+        // transparent behaviour as the raw-C-ABI `wasmcm_parse_v2`
+        // path. Non-stripped inputs incur one Vec::from copy — the
+        // parser owns the bytes for its whole IR anyway.
+        let reconstructed = match wasmcm_parser::stripped::reconstruct_if_stripped(
+            &component_bytes,
+            crate::precompiled_registry::lookup_bytes_by_hash,
+        ) {
+            Ok(v) => v,
+            Err(msg) => {
+                return Err(Error {
+                    code: ErrorCode::InvalidComponent,
+                    message: alloc::format!("component reconstruct failed: {msg}"),
+                });
+            }
+        };
+        let parsed = match wasmcm_parser::parse(&reconstructed) {
             Ok(c) => c,
             Err(e) => {
                 return Err(Error {

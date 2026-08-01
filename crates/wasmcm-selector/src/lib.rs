@@ -15,8 +15,8 @@
 //!
 //! | Feature           | Provider variant                     | ADR-014 phase |
 //! | ----------------- | ------------------------------------ | ------------- |
-//! | `wasmtime-core`   | [`SelectionResult::WasmtimeCore`]    | Phase 3       |
-//! | `wasmtime-native` | [`SelectionResult::WasmtimeNative`]  | Phase 4       |
+//! | `wasmtime-core`   | `SelectionResult::WasmtimeCore`      | Phase 3       |
+//! | `wasmtime-native` | `SelectionResult::WasmtimeNative`    | Phase 4       |
 //!
 //! # Why an enum, not `Box<dyn ComponentRuntime<...>>`
 //!
@@ -29,7 +29,8 @@
 //! makes a Rust `enum` a strictly simpler match. Every consumer that
 //! needs a specific provider's concrete handle types can pattern-match
 //! on [`SelectionResult`]; consumers that only need `describe()`
-//! introspection use [`SelectionResult::describe`] directly.
+//! introspection use `SelectionResult::describe` directly (the method
+//! is only present when a provider feature is enabled).
 //!
 //! If a downstream ever needs full trait-object dispatch across
 //! providers, introduce `AnyComponentRuntime` then; the selector's
@@ -114,8 +115,8 @@ impl SelectionConfig {
 /// Each variant owns a *constructed* provider — [`select`] is the
 /// entry point that decides which variant to build and does the build,
 /// so callers never see uninitialised providers. Match on the variant
-/// to reach for concrete-typed operations, or call
-/// [`SelectionResult::describe`] for uniform introspection.
+/// to reach for concrete-typed operations, or call `describe()` on
+/// this type for uniform introspection.
 ///
 /// Variants are `cfg`-gated on the matching feature. A build with no
 /// provider features enabled compiles [`SelectionResult`] as an

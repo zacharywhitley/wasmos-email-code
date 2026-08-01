@@ -50,8 +50,8 @@
 //! # Oracle choice
 //!
 //! * Compile/validate parity uses [`wasmparser::Validator`] configured
-//!   with [`wasmcm_validator::v01_features`] — the same oracle
-//!   [`crate::run_oracle`] uses on the M1 corpus sweep.
+//!   with [`wasmcm_validator::v01_features`] — the same oracle the
+//!   crate-internal `run_oracle` helper uses on the M1 corpus sweep.
 //! * Execution parity uses [`wasmtime::Engine`] +
 //!   [`wasmtime::Module`] + [`wasmtime::Store`] on the oracle side
 //!   (raw wasmtime), and [`wasmcm_adapter_wasmtime_core::WasmtimeCoreEngine`]

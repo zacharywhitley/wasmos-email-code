@@ -71,6 +71,7 @@ pub mod exports;
 pub mod host_engine;
 pub mod host_func_registry;
 pub mod host_imports;
+pub mod precompiled_registry;
 pub mod runtime_state;
 // ADR-008 §Decision — wit-bindgen guest-role scaffold exporting the
 // `wasmos:host/embedder@0.1.0` WIT world alongside the raw externs.

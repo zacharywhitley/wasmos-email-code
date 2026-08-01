@@ -3,7 +3,7 @@
 //! # Wire format
 //!
 //! The codec is a self-describing tagged encoding: every value is
-//! `[u32 tag | payload...]` where `tag` is one of the [`TAG_*`]
+//! `[u32 tag | payload...]` where `tag` is one of the `TAG_*`
 //! constants and the payload shape depends on the arm.
 //!
 //! All integers are little-endian; unaligned reads/writes are used so
@@ -119,7 +119,7 @@ pub enum CodecError {
     /// A `string` / `flag label` / `record field name` payload was not
     /// valid UTF-8.
     InvalidUtf8,
-    /// The leading `u32 tag` did not match any known [`TAG_*`] value.
+    /// The leading `u32 tag` did not match any known `TAG_*` value.
     UnknownTag(u32),
     /// A boolean / option / result discriminant byte was outside the
     /// `{0, 1}` range.

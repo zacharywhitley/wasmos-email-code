@@ -95,7 +95,7 @@ impl HostedLinker {
     /// links — mirrors the JVM Endive loader's `trapUnimplementedWit`
     /// pattern (see `WasmcmRuntimeGuestLoader.buildTransportImportHandlers`).
     /// Individual WIT primitives can then be promoted to real handlers in
-    /// [`crate::primitives::install_wit_transport`] as downstream workloads
+    /// `crate::primitives::install_wit_transport` as downstream workloads
     /// reach for them; anything still stubbed traps with a clear diagnostic
     /// naming the missing import rather than failing to link.
     ///

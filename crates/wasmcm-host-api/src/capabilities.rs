@@ -49,7 +49,7 @@ pub struct EngineCapabilities {
     /// exposes such a surface explicitly (wasmtime-core's
     /// `WasmtimeCallerEngine`).
     ///
-    /// The portable [`wasmcm-runtime`] consults this bit when synthesising
+    /// The portable `wasmcm-runtime` consults this bit when synthesising
     /// an async-callback trampoline (`mint_host_callback_handle_async` /
     /// ADR-015 INV-3): backends that cannot absorb the sync re-entry the
     /// spec's `opts.callback` shape induces MUST advertise `false` here so

@@ -51,7 +51,7 @@
 //! # Why `std`, not `no_std`
 //!
 //! The mock is a test substrate: it needs [`std::sync::Mutex`] to
-//! implement [`HostEngine`]'s `&self` methods with thread-safe
+//! implement [`wasmcm_host_api::HostEngine`]'s `&self` methods with thread-safe
 //! interior mutability, plus [`std::collections::HashMap`] for the
 //! module / callback registries. Both are `std`-only in the crate
 //! ecosystem this workspace targets. A `no_std` variant would need

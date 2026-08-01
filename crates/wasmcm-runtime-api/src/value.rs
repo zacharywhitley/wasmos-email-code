@@ -39,7 +39,7 @@ use core::fmt;
 /// the enum's stack size stays constant.
 ///
 /// `PartialEq` compares f32/f64 by bit pattern (NaN-preserving), per
-/// the same policy as [`wasmcm_canonical::ComponentValue`].
+/// the same policy as `wasmcm_canonical::ComponentValue`.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum ComponentValue {

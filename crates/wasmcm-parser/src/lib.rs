@@ -22,6 +22,7 @@ mod features;
 mod helpers;
 mod imports_exports;
 mod instances;
+pub mod stripped;
 mod types;
 mod wp_err;
 

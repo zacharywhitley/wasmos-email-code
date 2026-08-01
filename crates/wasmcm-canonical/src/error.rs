@@ -139,8 +139,8 @@ pub enum CanonError {
         ptr: u32,
         /// The alignment (bytes) the operation required.
         expected: u32,
-        /// Human-readable name of the operand type ("utf-16 string
-        /// payload", "list<u32> payload", …).
+        /// Human-readable name of the operand type (`"utf-16 string
+        /// payload"`, `"list<u32> payload"`, …).
         operand: &'static str,
     },
 }

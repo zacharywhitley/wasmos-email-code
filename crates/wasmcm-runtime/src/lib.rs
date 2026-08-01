@@ -9,8 +9,8 @@
 //!   path, kept as a thin shim over the general M4 entry point so
 //!   existing callers see no behaviour change.
 //! - [`RuntimeInstance::call_export`] — the M4 general path, accepting
-//!   any [`ComponentValue`] and routing through
-//!   [`crate::marshal`] for aggregate / string / list marshalling.
+//!   any [`ComponentValue`] and routing through the internal
+//!   `marshal` module for aggregate / string / list marshalling.
 //!
 //! # Milestone 4 scope
 //!
@@ -23,7 +23,7 @@
 //!
 //! Every canon lift's `(memory M)` / `(realloc R)` / `(post-return P)`
 //! / `string-encoding` opts are resolved at bind time into a
-//! [`ResolvedCanonOpts`] cache: the CM `CoreMemIdx` / `CoreFuncIdx`
+//! `ResolvedCanonOpts` cache: the CM `CoreMemIdx` / `CoreFuncIdx`
 //! are walked through the alias chain to real
 //! [`wasmcm_host_api::MemoryHandle`] / [`wasmcm_host_api::FuncHandle`]s
 //! against the just-instantiated core instances. The M3 code
@@ -215,8 +215,9 @@ pub enum RuntimeError {
     /// per-instance MAY_ENTER guard.
     ///
     /// Landed for ADR-015 INV-1 (Gap A / Gap C). Emitted when
-    /// [`RuntimeInstance::call_export_core`] observes that `instance`
-    /// is already on the logical call stack — either the same instance
+    /// the runtime's internal `call_export_core` path observes that
+    /// `instance` is already on the logical call stack — either the same
+    /// instance
     /// (Gap A: `kind = SameInstance`) or an outer instance reached
     /// through a nested delegate composition (Gap C:
     /// `kind = CrossInstanceNesting`).
@@ -2137,7 +2138,7 @@ impl<E: HostEngine> Runtime<E> {
     /// 3. Instantiate each core-instance definition.
     /// 4. For each canon-lift-backed export, resolve its canon opts
     ///    into runtime handles and cache the resulting
-    ///    [`ExportBinding`].
+    ///    internal export binding.
     ///
     /// This entry point calls [`Self::instantiate_with_imports`] with
     /// an empty imports map, so any component that declares
@@ -10377,7 +10378,8 @@ pub(crate) struct FutureSlot {
     pub(crate) writer_alive: bool,
 }
 
-/// Handle-tabled futures for a single [`CanonResourceRegistry`].
+/// Handle-tabled futures for a single per-instance canon resource
+/// registry.
 ///
 /// Both ends of a future share one slot ordinal — the readable
 /// handle is `slot << 1`, the writable handle is `(slot << 1) | 1`.
@@ -10673,17 +10675,18 @@ pub(crate) struct WaitableSetSlot {
     pub(crate) waitables: Vec<u32>,
 }
 
-/// Handle-tabled waitable sets for a single [`CanonResourceRegistry`].
+/// Handle-tabled waitable sets for a single per-instance canon
+/// resource registry.
 ///
 /// Grow-only in alpha — a dropped set stays as `None` in the slots
 /// vector so a leaked set handle trips `StaleHandle` cleanly rather
 /// than aliasing a re-mint. Beta may add slot recycling once the
 /// wake-side subscription graph is in place.
 ///
-/// **Beta.2 wake-side subscription.** [`Self::join`] also records the
-/// reverse edge in [`Self::joined_index`], so [`Self::sets_for`] can
-/// return every set a given waitable handle is currently joined to.
-/// [`RuntimeInstance::future_resolve`] /
+/// **Beta.2 wake-side subscription.** The internal `join` helper also
+/// records the reverse edge in a `joined_index`, so the internal
+/// `sets_for` lookup can return every set a given waitable handle is
+/// currently joined to. [`RuntimeInstance::future_resolve`] /
 /// [`RuntimeInstance::stream_write_host`] /
 /// [`RuntimeInstance::stream_drop_writer`] consult the index and fire
 /// the wake sink on every subscribing set — the piece that closes the
@@ -10907,15 +10910,18 @@ impl WaitableSetTable {
 /// returns NONE unconditionally; the other codes are reserved for
 /// the M12e-beta scheduler landing.
 #[allow(dead_code)]
-pub(crate) mod waitable_event {
+/// Ordinal codes the runtime passes as the second argument of a
+/// [`WakeSink`] callback. Consumers implementing a wake sink can
+/// discriminate the event kind against these constants.
+pub mod waitable_event {
     /// Nothing is Ready in the set. `poll` returns this in alpha.
-    pub(crate) const NONE: i32 = 0;
+    pub const NONE: i32 = 0;
     /// A subtask returned. Beta code.
-    pub(crate) const SUBTASK_RETURNED: i32 = 1;
+    pub const SUBTASK_RETURNED: i32 = 1;
     /// A stream had a read event. Beta code.
-    pub(crate) const STREAM_READ: i32 = 2;
+    pub const STREAM_READ: i32 = 2;
     /// A future had a read event. Beta code.
-    pub(crate) const FUTURE_READ: i32 = 3;
+    pub const FUTURE_READ: i32 = 3;
 }
 
 /// M12d — Streams tier A "bounded buffered producer-then-consumer"
@@ -10985,7 +10991,8 @@ pub(crate) struct StreamSlot {
     pub(crate) writer_alive: bool,
 }
 
-/// Handle-tabled streams for a single [`CanonResourceRegistry`].
+/// Handle-tabled streams for a single per-instance canon resource
+/// registry.
 ///
 /// Both ends of a stream share one slot ordinal — the readable
 /// handle is `slot << 1`, the writable handle is `(slot << 1) | 1`.
@@ -11090,12 +11097,13 @@ pub(crate) enum StreamWriteObs {
 
 impl StreamTable {
     /// Default ring-buffer capacity per stream slot. Configurable at
-    /// allocate-time via [`Self::allocate_with_capacity`] for callers
-    /// that want a different bound; the default matches the "small
-    /// bounded producer-then-consumer" scope in the M12d scoping
-    /// doc — small enough that back-pressure is observable in tests,
-    /// large enough that a typical http-streaming chunk (a few dozen
-    /// items) fits without a re-drain.
+    /// allocate-time by the internal `allocate_with_capacity` helper
+    /// for callers inside the runtime that want a different bound;
+    /// the default matches the "small bounded producer-then-consumer"
+    /// scope in the M12d scoping doc — small enough that back-pressure
+    /// is observable in tests, large enough that a typical
+    /// http-streaming chunk (a few dozen items) fits without a
+    /// re-drain.
     pub const DEFAULT_CAPACITY: usize = 256;
 
     /// Pack a `(slot, is_writer)` pair into the wire-level u32 handle.
@@ -11951,12 +11959,12 @@ impl RuntimeInstance {
     /// The runtime's normal invocation path is
     /// [`Self::call_export`] / [`Self::call_scalar_export`], which
     /// consume component-level exports.  The canon-lower trampoline
-    /// synthesized in [`Runtime::synthesize_canon_lower_func`] lives
-    /// one level below that — it's a core-func handle bound into the
-    /// bag-of-exports side of a [`RuntimeCoreInstance::Inline`].  For
-    /// tests that want to invoke that handle end-to-end without
-    /// building a full component-level lift on top, this probe walks
-    /// every inline instance and returns the first matching entry.
+    /// synthesized by the runtime's internal `synthesize_canon_lower_func`
+    /// helper lives one level below that — it's a core-func handle bound
+    /// into the bag-of-exports side of an internal inline core-instance
+    /// variant.  For tests that want to invoke that handle end-to-end
+    /// without building a full component-level lift on top, this probe
+    /// walks every inline instance and returns the first matching entry.
     #[must_use]
     pub fn inline_core_func_handle_for_probe(&self, name: &str) -> Option<FuncHandle> {
         for ci in &self.core_instances {
@@ -12268,8 +12276,8 @@ impl RuntimeInstance {
     /// Land a `future.write` from the host side: install `value` on
     /// the slot referenced by `writer`. Tier A is single-shot; a
     /// second call on the same slot returns
-    /// [`RuntimeError::Unsupported`] with an
-    /// [`FutureError::AlreadyResolved`] diagnostic.
+    /// [`RuntimeError::Unsupported`] with an `AlreadyResolved`
+    /// diagnostic.
     ///
     /// **M12e-beta.2 wake-side subscription.** On success, every
     /// waitable-set the reader end of this future is joined to is
@@ -12376,7 +12384,7 @@ impl RuntimeInstance {
     /// Land a `future.read` from the host side: consume the slot's
     /// resolved value. Tier A "resolve-then-read invariant" — a
     /// slot that has not been resolved traps with
-    /// [`FutureError::ReadPending`].
+    /// `Unsupported(ReadPending)`.
     ///
     /// Consumes the payload — a second call on the same slot
     /// returns `Unsupported(AlreadyConsumed)`.
@@ -12502,8 +12510,8 @@ impl RuntimeInstance {
     ///   suspends the fiber into the scheduler's park queue for
     ///   `set` and resumes with the `(ordinal, payload)` of the
     ///   event that fired.
-    /// - **Out-of-fiber**: traps with
-    ///   [`WaitableSetError::WaitRequiresScheduler`] — the alpha
+    /// - **Out-of-fiber**: traps with a
+    ///   `WaitRequiresScheduler` diagnostic — the alpha
     ///   refuse-to-degrade contract for guests that reach `wait`
     ///   without a scheduler on the stack.
     ///
@@ -13112,7 +13120,7 @@ impl RuntimeInstance {
     ///
     /// # Flow
     ///
-    /// 1. Look up the cached [`ExportBinding`].
+    /// 1. Look up the cached internal export binding.
     /// 2. Verify param count matches the func's declared arity.
     /// 3. Compute the func's flat-param sequence; decide flat vs
     ///    memory mode via [`flat_or_memory_params`].

@@ -12,16 +12,16 @@
 //! The trait's associated types are opaque; consumers never inspect
 //! them. Under the hood:
 //!
-//! - [`RuntimeComponentHandle`] wraps `Arc<Component>` — the parsed IR
+//! - `RuntimeComponentHandle` wraps `Arc<Component>` — the parsed IR
 //!   from [`wasmcm_parser::parse`], reference-counted so a caller may
 //!   instantiate the same component more than once.
-//! - [`RuntimeInstanceHandle`] wraps
+//! - `RuntimeInstanceHandle` wraps
 //!   `Arc<spin::Mutex<RuntimeInstance>>`. Locked inside `get_export`
 //!   and `call`; the shared arc lets `get_export` hand out
-//!   [`RuntimeFuncHandle`]s that outlive the read borrow.
-//! - [`RuntimeFuncHandle`] carries a clone of the instance's `Arc<Mutex>`
+//!   `RuntimeFuncHandle`s that outlive the read borrow.
+//! - `RuntimeFuncHandle` carries a clone of the instance's `Arc<Mutex>`
 //!   plus the export name. `call(&self, ..)` locks the mutex and
-//!   invokes [`RuntimeInstance::call_export`] with the wrapped engine.
+//!   invokes `RuntimeInstance::call_export` with the wrapped engine.
 //!
 //! The trait's `call(&mut self, ..)` sees `&self` on the func handle,
 //! so the handle must carry every reference it needs — the interior-

@@ -18,7 +18,7 @@
 //!
 //! - Not a production engine wrapper. In particular, this adapter uses
 //!   interior mutability (`RefCell`) around a single wasmtime `Store`
-//!   because [`HostEngine`] takes `&self` throughout, which suffices
+//!   because [`wasmcm_host_api::HostEngine`] takes `&self` throughout, which suffices
 //!   for single-threaded portable-runtime work but is not `Send`. A
 //!   production wrapper on wasmtime would want per-thread stores and
 //!   probably its own trait shape.
