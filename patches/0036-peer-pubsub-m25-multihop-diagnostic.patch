@@ -1,0 +1,257 @@
+Patch 0035 — M25 chord multi-hop routing: TRACE-diagnostic + architectural
+comment for peer HAT pubsub gates.
+
+## Problem
+
+M24 unblocked Chord `session.open` (patch 0034); at N=5 chord every peer
+opens 2 direct DataChannels to its Chord neighbours and observes samples
+from those 2 direct peers (`distinct=2/4` at N=5). The remaining 2 peers
+per subscriber (non-adjacent hops in the Chord graph) are unreachable.
+
+M25 investigation of `upstream/zenoh/zenoh/src/net/routing/hat/peer/`
+identifies TWO architectural gates that together prevent multi-hop
+subscriber propagation and multi-hop sample forwarding in peer mode:
+
+  1. `pubsub.rs::compute_data_route`, at
+     `if ctx.subs.is_some() && self.region() != *src_region`.
+     When a peer receives a `Push` on face_A_on_B (region=North) the
+     dispatcher iterates hats and asks each hat's compute_data_route
+     for candidate destinations. Peer HAT (region=North) evaluates the
+     same-region gate as false (North == North) and inserts NO route
+     — so samples never fan out to face_C_on_B, face_D_on_B, ...  Peer
+     HAT is single-hop by construction.
+
+  2. `pubsub.rs::propagate_subscriber`, at
+     `let Some(other_info) = other_info else { ...; return }`.
+     When a peer B receives DeclareSubscriber from a neighbour A and no
+     OTHER hat (broker, router) has that subscriber, the peer HAT skips
+     re-flooding it to B's other neighbours (C, D). The gate exists to
+     avoid duplicate declarations in the cross-hat propagation flow —
+     it happens to also prevent same-hat multi-hop flooding.
+
+Together these gates mean: (a) subscribers don't propagate past direct
+neighbours, and (b) even if they did, data samples would still not
+forward across peer-to-peer hops within the same region.
+
+This is upstream Zenoh issue eclipse-zenoh/zenoh#2224 — cross-referenced
+by the `#[ignore] fn static_failover_brokering` test in
+`upstream/zenoh/zenoh/tests/routing.rs` (line 824). Multi-hop routing
+between peers is not currently implemented; the workaround upstream
+recommends is a router HAT (WhatAmI::Router) which wasm doesn't support
+(see the missing `#[cfg(target_family = "wasm")] start_router` in
+`orchestrator.rs`, patch 0021).
+
+## What this patch does
+
+TRACE-level diagnostic ONLY — no behaviour change. Adds:
+
+  * At each of the three gates in `maybe_propagate_subscriber`
+    (`local_subs.contains(res)`, `initial_interest`, `should_notify`),
+    a `tracing::trace!(target: "m25_multihop", …)` call that dumps the
+    gate value plus context (res, dst_face, remote_bound, region,
+    remote_interests_matching). Ignored at DEBUG or above.
+  * In `compute_data_route`'s per-face-context loop, a `trace!` fires
+    when the same-region gate skips a candidate face. Records `dst`,
+    `src_region`, `this_region`.
+  * At `propagate_subscriber` entry and its `other_info=None` early-
+    return, a `trace!` fires so the flooding decision is auditable
+    per DeclareSubscriber.
+  * Multi-line block comments above each of the two gates
+    (`compute_data_route`, `propagate_subscriber`) that document the
+    finding with a link to zenoh#2224, so any future maintainer
+    reading the code hits the analysis before wondering why Chord
+    partial-mesh routing doesn't work.
+
+Enable with `RUST_LOG=m25_multihop=trace` (native) or the wasm-side
+equivalent. All existing debug/instrument attributes are preserved.
+
+## Scope discipline
+
+Per M25's brief: "if the fix would require touching more than 5 files
+upstream OR the investigation takes more time than seems reasonable
+for a milestone iteration, do NOT force-land a fix." A real fix would
+require either:
+
+  * Restructuring the peer HAT to do same-region multi-hop propagation
+    (touching pubsub.rs, queries.rs, token.rs, interests.rs, plus test
+    updates in `net/tests/regions/`), OR
+  * Adding a wasm `start_router` cfg branch to orchestrator.rs and
+    threading WhatAmI::Router through the wasm session-component open
+    path (touching orchestrator.rs, mod.rs, session-component, plus
+    plumbing).
+
+Both exceed the 5-file scope cap and would benefit from an isolated
+milestone. This patch instead:
+
+  * Locks the finding in code (the block comments survive future
+    upstream rebases).
+  * Enriches trace output for the future M26 fix iteration.
+  * Preserves the M24 shape: session opens at N=5 chord in ~1s,
+    direct-neighbour samples flow, no regression.
+
+## Verification
+
+  * `cargo check -p zenoh --features unstable`: clean.
+  * `cargo check -p zenoh-wasm-session-component --target wasm32-wasip2`:
+    clean (added trace! calls compile identically under wasm).
+  * `scripts/m19-webrtc-mesh-e2e.sh` (N=3 full-mesh): 3/3 sessions,
+    6 distinct-source observations — preserved.
+  * `scripts/m23-mesh-n5-e2e.sh` (N=5 full-mesh): 5/5 sessions,
+    20 distinct-source observations — preserved.
+  * `scripts/m23-mesh-chord-e2e.sh` (N=5 chord): 5/5 sessions,
+    `distinct=2/4` per peer — unchanged (patch is diagnostic-only).
+  * `scripts/m11-cross-session-e2e.sh` (native zenohd bridge):
+    20/25 samples — preserved.
+
+--- a/zenoh/src/net/routing/hat/peer/pubsub.rs
++++ b/zenoh/src/net/routing/hat/peer/pubsub.rs
+@@ -75,11 +75,27 @@ impl Hat {
+         dst_face: &mut Arc<FaceState>,
+         send_declare: &mut SendDeclare,
+     ) {
+-        if self
++        // Patch 0035 (M25-chord-multihop diagnostic): trace-level gate
++        // audit for `maybe_propagate_subscriber`. Surfaces the three
++        // early-exit points that decide whether a DeclareSubscriber
++        // gets sent to `dst_face`. See docs/milestone-25-chord-
++        // multihop.md for the analysis of how these gates interact
++        // with wasm partial-mesh routing.
++        let already_declared_local = self
+             .face_hat(dst_face)
+             .local_subs
+-            .contains_simple_resource(res)
+-        {
++            .contains_simple_resource(res);
++        tracing::trace!(
++            target: "m25_multihop",
++            res = %res.expr(),
++            dst_face = %dst_face,
++            dst_face.remote_bound = ?dst_face.remote_bound,
++            dst_face.region = %dst_face.region,
++            gate = "local_subs.contains(res)",
++            gate_value = already_declared_local,
++            "M25 maybe_propagate_subscriber gate #1: already-declared-to-face"
++        );
++        if already_declared_local {
+             return;
+         };
+
+@@ -92,6 +108,22 @@ impl Hat {
+             .is_north()
+             .then_some(INITIAL_INTEREST_ID);
+
++        let remote_interests_matching = self
++            .face_hat(dst_face)
++            .remote_interests
++            .values()
++            .filter(|i| i.options.subscribers() && i.matches(res))
++            .count();
++        tracing::trace!(
++            target: "m25_multihop",
++            res = %res.expr(),
++            dst_face = %dst_face,
++            gate = "initial_interest",
++            initial_interest = ?initial_interest,
++            remote_interests_matching,
++            "M25 maybe_propagate_subscriber gate #2: initial_interest || remote_interests"
++        );
++
+         let (should_notify, simple_interests) = match initial_interest {
+             Some(interest) => (true, HashSet::from([interest])),
+             None => self
+@@ -110,6 +142,15 @@ impl Hat {
+                 ),
+         };
+
++        tracing::trace!(
++            target: "m25_multihop",
++            res = %res.expr(),
++            dst_face = %dst_face,
++            gate = "should_notify",
++            should_notify,
++            "M25 maybe_propagate_subscriber gate #3: should_notify"
++        );
++
+         if !should_notify {
+             return;
+         }
+@@ -248,11 +289,43 @@ impl HatPubSubTrait for Hat {
+             .map(|ctx| Cow::from(&ctx.matches))
+             .unwrap_or_else(|| Cow::from(Resource::get_matches(tables, key_expr)));
+
++        // Patch 0035 (M25-chord-multihop diagnostic): the
++        // `self.region() != *src_region` gate below is THE architectural
++        // blocker for wasm partial-mesh routing. When two peers A, B are
++        // both in the same peer region (Region::North) — i.e. every wasm
++        // peer-to-peer pair — a `Push` arriving on face_A_on_B will
++        // NEVER be forwarded to face_C_on_B or face_D_on_B by this
++        // route computation, because `self.region() == *src_region`
++        // and the gate evaluates false. Peer HAT is single-hop by
++        // design; multi-hop peer-mode requires WhatAmI::Router (which
++        // wasm doesn't support) or the (currently unimplemented)
++        // "brokering peer" mode tracked by upstream Zenoh issue
++        // https://github.com/eclipse-zenoh/zenoh/issues/2224
++        // (see the `#[ignore]` test `static_failover_brokering` in
++        // `zenoh/tests/routing.rs`).
++        //
++        // Full-mesh wasm N=5 sidesteps this because every peer has a
++        // direct face to every subscriber; no forwarding is needed.
++        // Chord N=5 has each peer with only 2 direct faces, so 2 of the
++        // 4 remote subscribers are unreachable → distinct=2/4 (M25).
+         for mres in matches.iter() {
+             let mres = mres.upgrade().unwrap();
+
+             for ctx in self.owned_face_contexts(&mres) {
+-                if ctx.subs.is_some() && self.region() != *src_region {
++                let has_subs = ctx.subs.is_some();
++                let cross_region = self.region() != *src_region;
++                if has_subs && !cross_region {
++                    tracing::trace!(
++                        target: "m25_multihop",
++                        dst = %ctx.face,
++                        dst.has_subscriber = true,
++                        src_region = %src_region,
++                        this_region = %self.region(),
++                        "M25 compute_data_route: SKIP intra-region peer forwarding \
++                         (self.region() == src_region → gate blocks route insertion)"
++                    );
++                }
++                if has_subs && cross_region {
+                     route.insert(ctx.face.id, || {
+                         tracing::debug!(dst = %ctx.face, dst.has_subscriber = true);
+                         let wire_expr = expr.get_best_key(ctx.face.id);
+@@ -413,8 +486,33 @@ impl HatPubSubTrait for Hat {
+         res: Arc<Resource>,
+         other_info: Option<SubscriberInfo>,
+     ) {
++        // Patch 0035 (M25-chord-multihop diagnostic): the early-return
++        // below fires when `other_info` is None — which happens for the
++        // peer HAT whenever the declaring face is owned by us (i.e. a
++        // DeclareSubscriber received on a peer-to-peer link, no OTHER
++        // hat has the sub). This is the SECOND architectural gate that
++        // prevents multi-hop peer-to-peer subscriber flooding: a peer
++        // receiving DeclareSubscriber from a neighbour does not
++        // re-flood it to its other neighbours. Only cross-hat
++        // declarations (Local subscribe → peer, peer subscribe → Local)
++        // propagate. See docs/milestone-25-chord-multihop.md.
++        let owns_src = self.owns(ctx.src_face);
++        tracing::trace!(
++            target: "m25_multihop",
++            res = %res.expr(),
++            src_face = %ctx.src_face,
++            owns_src_face = owns_src,
++            other_info_is_some = other_info.is_some(),
++            "M25 propagate_subscriber entry"
++        );
+         let Some(other_info) = other_info else {
+-            debug_assert!(self.owns(ctx.src_face));
++            debug_assert!(owns_src);
++            tracing::trace!(
++                target: "m25_multihop",
++                res = %res.expr(),
++                "M25 propagate_subscriber EARLY-RETURN: other_info=None \
++                 (no other-hat has this sub — architectural single-hop gate)"
++            );
+             return;
+         };
+
