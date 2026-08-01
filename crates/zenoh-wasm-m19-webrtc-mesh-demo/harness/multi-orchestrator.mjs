@@ -177,9 +177,50 @@ console.log(`[multi-orch/${ORCH_ID}] topology=${MESH_TOPOLOGY} zenoh-mode=${MESH
 // ---------------------------------------------------------------------
 // (1) Static HTTP server + /report collector — MY shard only.
 // ---------------------------------------------------------------------
-const reports = new Map(); // peerId → payload
+const reports = new Map(); // peerId → payload (payload.ts is receive time)
 let reportsResolve;
 const allReportsP = new Promise((r) => (reportsResolve = r));
+
+// ---------------------------------------------------------------------
+// M32-observability — top-level unhandled-rejection hook. See the
+// M31 landing doc §"Coordination challenges hit — (5)": if the
+// reports promise never resolves and the OVERALL_TIMEOUT_MS timer
+// fires first, the top-level `await Promise.race([allReportsP,
+// timer])` rejects and the process exits with a stack trace only.
+// That's insufficient for diagnosing intermittent flakes — we want
+// to know how many /report POSTs made it in, which peer(s) we're
+// waiting on, and (for latency-related flakes) when each report
+// arrived. This handler dumps that state to stderr before the
+// process dies.
+// ---------------------------------------------------------------------
+installUnhandledRejectionHook(`multi-orch/${ORCH_ID}`, () => ({
+    reports,
+    myPeerIds: MY_PEER_IDS,
+}));
+
+function installUnhandledRejectionHook(label, snapshot) {
+    process.on('unhandledRejection', (reason, _promise) => {
+        console.error(`[${label}] UNHANDLED REJECTION`);
+        console.error('reason:', reason?.stack ?? reason);
+        let s;
+        try { s = snapshot(); } catch (_) { s = {}; }
+        const rep = s.reports;
+        const ids = s.myPeerIds;
+        console.error('reports collected:', rep?.size ?? 'undefined');
+        console.error('MY_PEER_IDS:', ids?.join(',') ?? 'undefined');
+        if (rep && rep.size) {
+            for (const [peer, data] of rep) {
+                console.error(`  peer=${peer} received_at=${data?.ts ?? 'null'} status=${data?.status ?? 'null'}`);
+            }
+        }
+        if (ids && rep) {
+            const missing = ids.filter((p) => !rep.has(p));
+            if (missing.length) {
+                console.error(`  missing /report from: ${missing.join(',')}`);
+            }
+        }
+    });
+}
 
 function mimeOf(ext) {
     switch (ext) {
@@ -200,6 +241,10 @@ const httpServer = http.createServer((req, res) => {
             let payload;
             try { payload = JSON.parse(Buffer.concat(chunks).toString('utf-8')); }
             catch (e) { payload = { peerId: '?', status: 'fail', detail: `bad JSON: ${e}` }; }
+            // M32-observability — stamp receive time so the
+            // unhandled-rejection hook can print per-peer /report
+            // timing on intermittent flakes.
+            payload.ts = Date.now();
             reports.set(payload.peerId || '?', payload);
             res.writeHead(204).end();
             if (reports.size >= MY_PEER_IDS.length) reportsResolve();

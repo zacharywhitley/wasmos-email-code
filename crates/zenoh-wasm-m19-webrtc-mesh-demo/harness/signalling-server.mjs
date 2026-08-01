@@ -247,7 +247,7 @@ function verifyJwtHs256(token, secret) {
 // ---------------------------------------------------------------------
 // M20 (item 8, part 3): minimal RESP client for Redis pub/sub.
 // Zero-dep (raw TCP + RESP encoding by hand). Only implements what
-// this signalling server needs: SUBSCRIBE + PUBLISH.
+// this signalling server needs: PSUBSCRIBE + PUBLISH.
 //
 // Wire layout for horizontal scaling:
 //   * Every instance subscribes to `sig:mesh:*` (pattern via
@@ -264,7 +264,145 @@ function verifyJwtHs256(token, secret) {
 //
 // If Redis is unreachable the server logs a WARN and continues in
 // single-instance mode.
+//
+// M32-multi-machine fix: RESP2 puts a connection into "subscribed
+// state" after (P)SUBSCRIBE, and Redis then refuses non-pubsub
+// commands on that same connection:
+//   `ERR Can't execute 'publish': only (P|S)SUBSCRIBE / ... are
+//    allowed in this context`.
+// The pre-M32 code multiplexed PUBLISH and PSUBSCRIBE onto ONE
+// socket, so every roster/route PUBLISH silently errored out and
+// no cross-instance fan-out happened. Fixed here by holding TWO
+// TCP sockets — one for PUBLISH (`_pubConn`), one for PSUBSCRIBE +
+// pmessage receive (`_subConn`). Each connection has its own
+// pending-reply queue and its own read buffer.
 // ---------------------------------------------------------------------
+function _encode(argv) {
+    let s = `*${argv.length}\r\n`;
+    for (const a of argv) {
+        const b = Buffer.from(String(a), 'utf-8');
+        s += `$${b.length}\r\n${b.toString('binary')}\r\n`;
+    }
+    return Buffer.from(s, 'binary');
+}
+
+function _parseOne(buf, off) {
+    if (off >= buf.length) return null;
+    const type = String.fromCharCode(buf[off]);
+    const eol = buf.indexOf('\r\n', off + 1);
+    if (eol < 0) return null;
+    const line = buf.slice(off + 1, eol).toString('utf-8');
+    if (type === '+' || type === '-') {
+        return { value: line, next: eol + 2 };
+    }
+    if (type === ':') {
+        return { value: parseInt(line, 10), next: eol + 2 };
+    }
+    if (type === '$') {
+        const n = parseInt(line, 10);
+        if (n < 0) return { value: null, next: eol + 2 };
+        if (buf.length < eol + 2 + n + 2) return null;
+        const val = buf.slice(eol + 2, eol + 2 + n).toString('utf-8');
+        return { value: val, next: eol + 2 + n + 2 };
+    }
+    if (type === '*') {
+        const n = parseInt(line, 10);
+        if (n < 0) return { value: null, next: eol + 2 };
+        let cursor = eol + 2;
+        const items = [];
+        for (let i = 0; i < n; i++) {
+            const inner = _parseOne(buf, cursor);
+            if (inner == null) return null;
+            items.push(inner.value);
+            cursor = inner.next;
+        }
+        return { value: items, next: cursor };
+    }
+    return null;
+}
+
+// One TCP connection with its own pending-reply queue and read
+// buffer. Push-mode arrays (pmessage / subscribe / psubscribe) are
+// forwarded to `onPush` instead of resolving a pending request.
+class _RedisConn {
+    constructor(host, port, pass, db, label) {
+        this.host = host;
+        this.port = port;
+        this.pass = pass;
+        this.db = db;
+        this.label = label;
+        this._sock = null;
+        this._connected = false;
+        this._buf = Buffer.alloc(0);
+        this._pending = [];
+        this._onPush = null;
+    }
+    setPushHandler(handler) { this._onPush = handler; }
+    async connect() {
+        return new Promise((resolve, reject) => {
+            const sock = net.connect(this.port, this.host);
+            sock.on('connect', async () => {
+                this._sock = sock;
+                this._connected = true;
+                try {
+                    if (this.pass) await this._sendRaw(['AUTH', this.pass]);
+                    if (this.db) await this._sendRaw(['SELECT', String(this.db)]);
+                    resolve();
+                } catch (e) { reject(e); }
+            });
+            sock.on('error', (e) => {
+                const wasConnecting = !this._sock;
+                this._connected = false;
+                if (wasConnecting) reject(e);
+                else log(`redis[${this.label}] err: ${e.message}`);
+            });
+            sock.on('close', () => {
+                this._connected = false;
+                this._sock = null;
+            });
+            sock.on('data', (chunk) => this._onData(chunk));
+        });
+    }
+    _sendRaw(argv) {
+        return new Promise((resolve, reject) => {
+            if (!this._sock) return reject(new Error(`redis[${this.label}] not connected`));
+            this._pending.push({ resolve, reject });
+            this._sock.write(_encode(argv));
+        });
+    }
+    _onData(chunk) {
+        this._buf = Buffer.concat([this._buf, chunk]);
+        while (true) {
+            const parsed = _parseOne(this._buf, 0);
+            if (parsed == null) return;
+            const { value, next } = parsed;
+            this._buf = this._buf.subarray(next);
+            // pmessage / message / subscribe-ack / psubscribe-ack are
+            // push-mode frames from the subscribed connection. Route
+            // them via onPush; only NON-push frames pop the pending
+            // queue.
+            if (Array.isArray(value) && typeof value[0] === 'string' && this._onPush) {
+                const kind = value[0];
+                if (kind === 'pmessage' || kind === 'message'
+                    || kind === 'subscribe' || kind === 'psubscribe'
+                    || kind === 'unsubscribe' || kind === 'punsubscribe') {
+                    try { this._onPush(value); }
+                    catch (e) { log(`redis[${this.label}] push-handler err: ${e.message}`); }
+                    continue;
+                }
+            }
+            const p = this._pending.shift();
+            if (p) {
+                if (typeof value === 'string' && value.startsWith && /^ERR /.test(value)) {
+                    p.reject(new Error(value));
+                } else {
+                    p.resolve(value);
+                }
+            }
+        }
+    }
+}
+
 class RedisRespClient {
     constructor(url) {
         // parse redis://[:pass@]host[:port][/db]
@@ -275,129 +413,57 @@ class RedisRespClient {
         this.db = u.pathname && u.pathname.length > 1
             ? parseInt(u.pathname.slice(1), 10)
             : 0;
-        this._buf = Buffer.alloc(0);
-        this._connected = false;
-        this._pending = [];
+        this._pubConn = new _RedisConn(this.host, this.port, this.pass, this.db, 'pub');
+        this._subConn = new _RedisConn(this.host, this.port, this.pass, this.db, 'sub');
+        // { patterns: [], handlers: [{patterns:Set, cb}] }
         this._msgHandlers = [];
-        this._sock = null;
-        this._reconnectAt = 0;
+        this._subscribeAcks = []; // pending psubscribe-ack resolvers
+        this._subConn.setPushHandler((frame) => this._onSubPush(frame));
+    }
+    get _connected() {
+        return this._pubConn._connected && this._subConn._connected;
     }
     async connect() {
-        return new Promise((resolve, reject) => {
-            const sock = net.connect(this.port, this.host);
-            sock.on('connect', async () => {
-                this._sock = sock;
-                this._connected = true;
-                if (this.pass) {
-                    await this._sendRaw(['AUTH', this.pass]);
-                }
-                if (this.db) {
-                    await this._sendRaw(['SELECT', String(this.db)]);
-                }
-                resolve();
-            });
-            sock.on('error', (e) => {
-                this._connected = false;
-                if (!this._sock) reject(e);
-                else log(`redis err: ${e.message}`);
-            });
-            sock.on('close', () => {
-                this._connected = false;
-                this._sock = null;
-            });
-            sock.on('data', (chunk) => this._onData(chunk));
-        });
-    }
-    _encode(argv) {
-        let s = `*${argv.length}\r\n`;
-        for (const a of argv) {
-            const b = Buffer.from(String(a), 'utf-8');
-            s += `$${b.length}\r\n${b.toString('binary')}\r\n`;
-        }
-        return Buffer.from(s, 'binary');
-    }
-    _sendRaw(argv) {
-        return new Promise((resolve, reject) => {
-            if (!this._sock) return reject(new Error('not connected'));
-            this._pending.push({ resolve, reject });
-            this._sock.write(this._encode(argv));
-        });
+        // Connect BOTH sockets. Fail fast if either fails.
+        await this._pubConn.connect();
+        await this._subConn.connect();
     }
     publish(channel, message) {
-        if (!this._connected) return Promise.resolve();
-        return this._sendRaw(['PUBLISH', channel, message]).catch((e) => {
+        if (!this._pubConn._connected) return Promise.resolve();
+        return this._pubConn._sendRaw(['PUBLISH', channel, message]).catch((e) => {
             log(`redis publish err: ${e.message}`);
         });
     }
     async psubscribe(pattern, handler) {
-        this._msgHandlers.push(handler);
-        if (!this._connected) return;
-        // PSUBSCRIBE never responds with a "normal" reply — it
-        // streams `pmessage` push frames. We fire it with a special
-        // marker resolver that resolves on the *subscribe* ack.
-        return this._sendRaw(['PSUBSCRIBE', pattern]);
+        this._msgHandlers.push({ pattern, handler });
+        if (!this._subConn._connected) return;
+        // PSUBSCRIBE responds with a push-mode 'psubscribe' ack that
+        // is routed through `_onSubPush`. Queue the ack resolver
+        // separately from the pending-reply queue so it's paired 1:1
+        // with each PSUBSCRIBE we send.
+        return new Promise((resolve, reject) => {
+            this._subscribeAcks.push({ resolve, reject });
+            try {
+                this._subConn._sock.write(_encode(['PSUBSCRIBE', pattern]));
+            } catch (e) { reject(e); }
+        });
     }
-    _onData(chunk) {
-        this._buf = Buffer.concat([this._buf, chunk]);
-        while (true) {
-            const parsed = this._parseOne(this._buf, 0);
-            if (parsed == null) return;
-            const { value, next } = parsed;
-            this._buf = this._buf.subarray(next);
-            // pmessage push: ['pmessage', <pattern>, <channel>, <payload>]
-            if (Array.isArray(value)
-                && value.length >= 4
-                && value[0] === 'pmessage') {
-                for (const h of this._msgHandlers) {
-                    try { h(value[2], value[3]); }
-                    catch (e) { log(`redis handler err: ${e.message}`); }
-                }
-                continue;
+    _onSubPush(frame) {
+        // pmessage: ['pmessage', <pattern>, <channel>, <payload>]
+        if (frame[0] === 'pmessage' && frame.length >= 4) {
+            for (const h of this._msgHandlers) {
+                try { h.handler(frame[2], frame[3]); }
+                catch (e) { log(`redis handler err: ${e.message}`); }
             }
-            // Subscribe/psubscribe ack: ['psubscribe', <pattern>, <count>]
-            if (Array.isArray(value)
-                && (value[0] === 'subscribe' || value[0] === 'psubscribe')) {
-                const p = this._pending.shift();
-                if (p) p.resolve(value);
-                continue;
-            }
-            const p = this._pending.shift();
-            if (p) p.resolve(value);
+            return;
         }
-    }
-    _parseOne(buf, off) {
-        if (off >= buf.length) return null;
-        const type = String.fromCharCode(buf[off]);
-        const eol = buf.indexOf('\r\n', off + 1);
-        if (eol < 0) return null;
-        const line = buf.slice(off + 1, eol).toString('utf-8');
-        if (type === '+' || type === '-') {
-            return { value: line, next: eol + 2 };
+        // subscribe/psubscribe/(p)unsubscribe acks: resolve one queued ack.
+        if (frame[0] === 'psubscribe' || frame[0] === 'subscribe'
+            || frame[0] === 'punsubscribe' || frame[0] === 'unsubscribe') {
+            const p = this._subscribeAcks.shift();
+            if (p) p.resolve(frame);
+            return;
         }
-        if (type === ':') {
-            return { value: parseInt(line, 10), next: eol + 2 };
-        }
-        if (type === '$') {
-            const n = parseInt(line, 10);
-            if (n < 0) return { value: null, next: eol + 2 };
-            if (buf.length < eol + 2 + n + 2) return null;
-            const val = buf.slice(eol + 2, eol + 2 + n).toString('utf-8');
-            return { value: val, next: eol + 2 + n + 2 };
-        }
-        if (type === '*') {
-            const n = parseInt(line, 10);
-            if (n < 0) return { value: null, next: eol + 2 };
-            let cursor = eol + 2;
-            const items = [];
-            for (let i = 0; i < n; i++) {
-                const inner = this._parseOne(buf, cursor);
-                if (inner == null) return null;
-                items.push(inner.value);
-                cursor = inner.next;
-            }
-            return { value: items, next: cursor };
-        }
-        return null;
     }
 }
 
