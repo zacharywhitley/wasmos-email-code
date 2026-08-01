@@ -14,10 +14,18 @@ import {
   preRegisterPrecompiledModules,
   hostRegisterPrecompiledModule,
   RuntimeGuestError,
+  jspiAvailable,
+  registerRouter,
+  clearRouters,
   type RuntimeGuestBoot,
+  type RuntimeGuestJspiBoot,
+  type RuntimeGuestAnyBoot,
   type RuntimeGuestDriver,
+  type RuntimeGuestJspiDriver,
+  type AnyRuntimeGuestDriver,
   type RuntimeImportBinding,
   type DecomposeManifest,
+  type BootRuntimeGuestOptions,
 } from '@tegmentum/wasmos-browser';
 
 // -----------------------------------------------------------------
@@ -125,10 +133,79 @@ function _peekBoot(boot: RuntimeGuestBoot): void {
   void _driver;
 }
 
+// -----------------------------------------------------------------
+// JSPI overloads — proves the boot function narrows to the async
+// driver when `{ jspi: true }` is passed statically.
+// -----------------------------------------------------------------
+
+async function bootJspi(bytes: Uint8Array): Promise<RuntimeGuestJspiBoot> {
+  return await bootRuntimeGuest(bytes, { jspi: true });
+}
+
+async function bootAuto(bytes: Uint8Array): Promise<RuntimeGuestAnyBoot> {
+  return await bootRuntimeGuest(bytes, { jspi: 'auto' });
+}
+
+async function bootFromUrlJspi(url: string): Promise<RuntimeGuestJspiBoot> {
+  return await bootRuntimeGuestFromUrl(url, { jspi: true });
+}
+
+async function exerciseJspiDriver(driver: RuntimeGuestJspiDriver): Promise<void> {
+  const providerHandle: number = driver.registerHostProvider('wasi:foo/bar@0.1.0', 3);
+  const componentHandle: number = driver.parseComponent(new Uint8Array(0));
+  const rows: readonly RuntimeImportBinding[] = [
+    { interfaceName: 'wasi:foo/bar@0.1.0', providerHandle },
+  ];
+  const instanceHandle: number = await driver.instantiateWithImports(componentHandle, rows);
+  const result: Uint8Array = await driver.callExport(instanceHandle, 'run', new Uint8Array(0));
+  void result;
+  const flag: true = driver.jspi;
+  void flag;
+}
+
+// Discriminate the `auto` union at runtime via the `jspi` tag.
+async function branchAny(bytes: Uint8Array): Promise<void> {
+  const boot = await bootRuntimeGuest(bytes, { jspi: 'auto' });
+  if (boot.driver.jspi) {
+    const r: Uint8Array = await boot.driver.callExport(0, 'x', new Uint8Array(0));
+    void r;
+  } else {
+    const r: Uint8Array = boot.driver.callExport(0, 'x', new Uint8Array(0));
+    void r;
+  }
+}
+
+// jspiAvailable is a plain boolean probe.
+function _probe(): boolean {
+  return jspiAvailable();
+}
+
+// Router registration accepts both sync and async callbacks.
+function _routers(): void {
+  registerRouter(0, (funcIdx: number, args: Uint8Array): Uint8Array => new Uint8Array(0));
+  registerRouter(1, async (funcIdx: number, args: Uint8Array): Promise<Uint8Array> => new Uint8Array(0));
+  clearRouters();
+}
+
+// BootRuntimeGuestOptions must accept the `"auto"` literal.
+function _opts(): BootRuntimeGuestOptions {
+  return { jspi: 'auto' };
+}
+
+// AnyRuntimeGuestDriver is the union.
+function _acceptAny(driver: AnyRuntimeGuestDriver): boolean {
+  return driver.jspi;
+}
+
 export {
   bootFromBytes,
   bootFromArrayBuffer,
   bootFromModule,
   bootFromUrl,
+  bootJspi,
+  bootAuto,
+  bootFromUrlJspi,
   exerciseDriver,
+  exerciseJspiDriver,
+  branchAny,
 };

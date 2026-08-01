@@ -33,6 +33,11 @@
       "import": "./src/index.mjs",
       "default": "./src/index.mjs"
     },
+    "./embedder-callbacks": {
+      "types": "./src/embedder-callbacks-impl.d.mts",
+      "import": "./src/embedder-callbacks-impl.mjs",
+      "default": "./src/embedder-callbacks-impl.mjs"
+    },
     "./runtime-guest.wasm": "./runtime-guest/wasmcm_runtime_guest.wasm",
     "./package.json": "./package.json"
   },
@@ -43,6 +48,7 @@
     "src/wasmcm-runtime-guest-loader.d.mts",
     "src/transport-impl.mjs",
     "src/embedder-callbacks-impl.mjs",
+    "src/embedder-callbacks-impl.d.mts",
     "runtime-guest/wasmcm_runtime_guest.wasm",
     "README.md",
     "LICENSE"

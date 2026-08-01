@@ -16,21 +16,35 @@
 //     '@tegmentum/wasmos-browser/runtime-guest.wasm?url'
 //   const { driver } = await bootRuntimeGuestFromUrl(runtimeGuestUrl)
 //
-// The rest of the package's internals — the `transport-impl` and
-// `embedder-callbacks-impl` modules — are intentionally NOT
-// re-exported. They implement two host-side WIT interfaces that the
-// loader wires in for you; consumers never call them directly. If
-// you find yourself needing to reach into them, that's a signal the
-// public API is missing something — please open an issue.
+// The rest of the package's internals — `transport-impl` and most of
+// `embedder-callbacks-impl` — remain internal. The only exception is
+// the embedder-callbacks router registry, which consumers legitimately
+// need at boot time to bind provider handles → JS closures. Those two
+// functions are surfaced here (and via the `./embedder-callbacks`
+// subpath) so a strict-exports bundler can't cut off the seam.
 
 export {
   bootRuntimeGuestFromUrl,
   bootRuntimeGuest,
   readRuntimeGuestBytes,
   RuntimeGuestError,
+  // JSPI capability probe — cheap boolean, safe on any runtime.
+  // Callers can use it to pick sync vs. JSPI boot mode at startup.
+  jspiAvailable,
   // Build-time-bundled core-module pre-registration surface for hosts
   // that ban dynamic Wasm compilation (Cloudflare Workers, etc.). See
   // wasmcm-decompose in wasm-cm for the build-time half of the flow.
   preRegisterPrecompiledModules,
   hostRegisterPrecompiledModule,
 } from './wasmcm-runtime-guest-loader.mjs'
+
+// Embedder-callbacks router registry — consumers register a callback
+// per provider handle before driving `RuntimeInstance.instantiate` /
+// `callExport`. Exposed here so consumers never have to reach into
+// `node_modules/.../src/embedder-callbacks-impl.mjs` directly (which
+// worked historically because Node and Vite honor relative-path
+// imports, but breaks under stricter packagers).
+export {
+  registerRouter,
+  clearRouters,
+} from './embedder-callbacks-impl.mjs'

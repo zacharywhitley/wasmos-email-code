@@ -369,16 +369,34 @@ export async function readRuntimeGuestBytes(url) {
 }
 
 /**
+ * Detect the ambient JSPI capability. Chrome 137+ / Node 26 default /
+ * Node 22 with `--experimental-wasm-jspi` all expose these globals.
+ * Sync-mode consumers don't touch either constructor, so a missing
+ * capability degrades gracefully — only explicit `{ jspi: true }`
+ * throws.
+ *
+ * @returns {boolean}
+ */
+export function jspiAvailable() {
+  return (
+    typeof WebAssembly !== "undefined" &&
+    typeof WebAssembly.Suspending === "function" &&
+    typeof WebAssembly.promising === "function"
+  );
+}
+
+/**
  * One-shot convenience — fetch the raw runtime-guest bytes from `url`
  * and then boot the guest. Returns the same bundle as
  * `bootRuntimeGuest(rawBytes)`.
  *
  * @param {string | URL} url
+ * @param {{ jspi?: boolean | "auto" }} [options]
  * @returns {Promise<Awaited<ReturnType<typeof bootRuntimeGuest>>>}
  */
-export async function bootRuntimeGuestFromUrl(url) {
+export async function bootRuntimeGuestFromUrl(url, options = {}) {
   const bytes = await readRuntimeGuestBytes(url);
-  return await bootRuntimeGuest(bytes);
+  return await bootRuntimeGuest(bytes, options);
 }
 
 /**
@@ -389,9 +407,56 @@ export async function bootRuntimeGuestFromUrl(url) {
  *   { instance, memory, ex, driver }
  *
  * where `driver` carries the raw-C-ABI helpers the harness uses.
+ *
+ * # `options.jspi` — async host-call trampoline
+ *
+ * `wasmos:host/embedder-callbacks::host-call` is invoked synchronously
+ * from the runtime-guest wasm. Routers registered via
+ * `embedder-callbacks-impl::registerRouter` therefore cannot await
+ * Promise-returning host work (onnxruntime-web `session.run`, `fetch`,
+ * anything that hits a Web API) — a Promise return traps with
+ * "sync host-call binding cannot await" or "trying to suspend without
+ * WebAssembly.promising".
+ *
+ * When JSPI is available (Chrome 137+, Node 26 default, Node 22 with
+ * `--experimental-wasm-jspi`) the loader can wrap the host-call
+ * closure in `new WebAssembly.Suspending(...)` and the driver's
+ * export-invoking methods in `WebAssembly.promising(...)`. That lets
+ * a router return a Promise; JSPI suspends the wasm stack until the
+ * Promise settles, then resumes. The driver's `callExport` /
+ * `instantiateWithImports` return Promises in JSPI mode.
+ *
+ * Modes:
+ *  - `{ jspi: true }`  — force JSPI. Throws if the runtime lacks it.
+ *  - `{ jspi: "auto" }` — enable when detected, else sync.
+ *  - `{ jspi: false }` / omitted — sync mode. Default so existing
+ *    consumers don't break.
+ *
+ * @param {Uint8Array | ArrayBuffer | WebAssembly.Module} rawBytes
+ * @param {{ jspi?: boolean | "auto" }} [options]
  */
-export async function bootRuntimeGuest(rawBytes) {
-  const module = await WebAssembly.compile(rawBytes);
+export async function bootRuntimeGuest(rawBytes, options = {}) {
+  const jspiRequested = options.jspi;
+  const jspiCap = jspiAvailable();
+  let jspi;
+  if (jspiRequested === true) {
+    if (!jspiCap) {
+      throw new Error(
+        "bootRuntimeGuest: options.jspi=true but WebAssembly.Suspending / " +
+          "WebAssembly.promising are not available. Requires Chrome 137+, " +
+          "Node 26 default, or Node 22 with --experimental-wasm-jspi.",
+      );
+    }
+    jspi = true;
+  } else if (jspiRequested === "auto") {
+    jspi = jspiCap;
+  } else {
+    jspi = false;
+  }
+
+  const module = rawBytes instanceof WebAssembly.Module
+    ? rawBytes
+    : await WebAssembly.compile(rawBytes);
 
   const hostProviderTable = makeResourceTable();
   const runtimeInstanceTable = makeResourceTable();
@@ -637,17 +702,48 @@ export async function bootRuntimeGuest(rawBytes) {
   };
 
   // --------- wasmos:host/embedder-callbacks@0.1.0 --------
-  const embedderCallbacks = {
-    // host-call: func(provider: u32, func: u32, args: list<u8>)
-    //   -> result<list<u8>, string>
-    // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr) — 12B ret
-    "host-call": (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
+  // host-call: func(provider: u32, func: u32, args: list<u8>)
+  //   -> result<list<u8>, string>
+  // wire: (i32 provider, i32 func, i32 args_ptr, i32 args_len, i32 ret_ptr) — 12B ret
+  //
+  // Sync mode: the router callable must return a Uint8Array synchronously.
+  // JSPI mode: the router callable may return a Uint8Array OR a
+  //   Promise<Uint8Array>; the Suspending wrapper turns any Promise into
+  //   a suspension on the wasm stack. The retPtr write happens AFTER the
+  //   Promise settles so we re-view guest memory then in case a nested
+  //   host operation grew it in the meantime.
+  const embedderCallbacks = {};
+  if (jspi) {
+    const hostCallAsync = async (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
+      try {
+        const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
+        const value = await cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
+        const src = value instanceof Uint8Array ? value : new Uint8Array(value ?? 0);
+        // Copy into guest FIRST (may grow memory), then write disc + ptr/len
+        // using a fresh DataView so the writes land in the current buffer.
+        const ptr = mem.copyIntoGuest(src, 1);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 0, true);
+        dv.setUint32(retPtr + 4, ptr, true);
+        dv.setUint32(retPtr + 8, src.length, true);
+      } catch (err) {
+        const msgStr = (err && err.message) ? String(err.message) : String(err ?? "");
+        const [ptr, len] = mem.writeString(msgStr);
+        const dv = mem.view();
+        dv.setUint32(retPtr, 1, true);
+        dv.setUint32(retPtr + 4, ptr, true);
+        dv.setUint32(retPtr + 8, len, true);
+      }
+    };
+    embedderCallbacks["host-call"] = new WebAssembly.Suspending(hostCallAsync);
+  } else {
+    embedderCallbacks["host-call"] = (providerHandle, funcIdx, argsPtr, argsLen, retPtr) => {
       writeResultListU8OrString(mem, retPtr, () => {
         const argBytes = mem.readBytes(argsPtr, argsLen >>> 0);
         return cb.hostCall(providerHandle >>> 0, funcIdx >>> 0, argBytes);
       });
-    },
-  };
+    };
+  }
 
   // Filter to only the imports the module actually declares so we
   // don't ship dead bindings.
@@ -771,7 +867,7 @@ export async function bootRuntimeGuest(rawBytes) {
     instance,
     memory,
     ex,
-    driver: new RuntimeGuestDriver(ex, mem),
+    driver: new RuntimeGuestDriver(ex, mem, { jspi }),
   };
 }
 
@@ -954,7 +1050,7 @@ export class RuntimeGuestError extends Error {
 }
 
 class RuntimeGuestDriver {
-  constructor(ex, mem) {
+  constructor(ex, mem, { jspi = false } = {}) {
     const need = [
       "wasmcm_alloc",
       "wasmcm_free",
@@ -971,6 +1067,23 @@ class RuntimeGuestDriver {
     }
     this.ex = ex;
     this.mem = mem;
+    this.jspi = jspi;
+    // In JSPI mode, the two entry exports that may re-enter the host
+    // (through embedder-callbacks::host-call) get wrapped in
+    // `WebAssembly.promising`. Everything else on the raw C-ABI is
+    // pure guest work — no host round-trip — so we leave those alone.
+    // Callers who invoke `callExport` or `instantiateWithImports` on
+    // a JSPI driver receive a Promise; sync-mode callers see the
+    // pre-JSPI sync return unchanged.
+    if (jspi) {
+      this._callExportRaw = WebAssembly.promising(ex.wasmcm_call_export_v2);
+      this._instantiateWithImportsRaw = WebAssembly.promising(
+        ex.wasmcm_instantiate_with_imports_v2,
+      );
+    } else {
+      this._callExportRaw = ex.wasmcm_call_export_v2;
+      this._instantiateWithImportsRaw = ex.wasmcm_instantiate_with_imports_v2;
+    }
   }
 
   alloc(size, align = 4) {
@@ -1092,16 +1205,27 @@ class RuntimeGuestDriver {
   /**
    * Drive wasmcm_instantiate_with_imports_v2.
    *
+   * In JSPI mode returns a Promise (the underlying export is wrapped in
+   * `WebAssembly.promising` so any host-call reached during
+   * instantiation can suspend on a Promise-returning router). In sync
+   * mode returns the handle directly, unchanged from pre-JSPI callers.
+   *
    * @param {number} componentHandle
    * @param {Array<{interfaceName: string, providerHandle: number}>} imports
+   * @returns {number | Promise<number>}
    */
   instantiateWithImports(componentHandle, imports) {
+    if (this.jspi) return this.#instantiateWithImportsAsync(componentHandle, imports);
+    return this.#instantiateWithImportsSync(componentHandle, imports);
+  }
+
+  #instantiateWithImportsSync(componentHandle, imports) {
     if (imports.length === 0) {
       // Fast path — no imports frame allocation.
       const errPtr = this.alloc(16, 4);
       try {
         new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-        const h = this.ex.wasmcm_instantiate_with_imports_v2(
+        const h = this._instantiateWithImportsRaw(
           componentHandle >>> 0, 0, 0, errPtr,
         ) >>> 0;
         if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
@@ -1132,12 +1256,66 @@ class RuntimeGuestDriver {
         dv2.setUint32(rowBase + 8, providerHandle >>> 0, true);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const h = this.ex.wasmcm_instantiate_with_imports_v2(
+      const h = this._instantiateWithImportsRaw(
         componentHandle >>> 0,
         framePtr,
         frameLen,
         errPtr,
       ) >>> 0;
+      if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
+      return h;
+    } finally {
+      this.free(errPtr, 16);
+      for (let j = namesAllocated.length - 1; j >= 0; j--) {
+        const [np, nl] = namesAllocated[j];
+        this.free(np, nl);
+      }
+      this.free(framePtr, frameLen);
+    }
+  }
+
+  async #instantiateWithImportsAsync(componentHandle, imports) {
+    if (imports.length === 0) {
+      const errPtr = this.alloc(16, 4);
+      try {
+        new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+        const raw = await this._instantiateWithImportsRaw(
+          componentHandle >>> 0, 0, 0, errPtr,
+        );
+        const h = raw >>> 0;
+        if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
+        return h;
+      } finally {
+        this.free(errPtr, 16);
+      }
+    }
+    const namesAllocated = [];
+    const frameLen = 4 + 12 * imports.length;
+    const framePtr = this.alloc(frameLen, 4);
+    const errPtr = this.alloc(16, 4);
+    try {
+      const dv = new DataView(this.mem.memory.buffer);
+      dv.setUint32(framePtr, imports.length, true);
+      for (let i = 0; i < imports.length; i++) {
+        const { interfaceName, providerHandle } = imports[i];
+        const nameBytes = new TextEncoder().encode(interfaceName);
+        const np = this.alloc(Math.max(nameBytes.length, 1), 1);
+        namesAllocated.push([np, nameBytes.length]);
+        new Uint8Array(this.mem.memory.buffer, np, nameBytes.length).set(nameBytes);
+        const rowBase = framePtr + 4 + i * 12;
+        const dv2 = new DataView(this.mem.memory.buffer);
+        dv2.setUint32(rowBase, np, true);
+        dv2.setUint32(rowBase + 4, nameBytes.length, true);
+        dv2.setUint32(rowBase + 8, providerHandle >>> 0, true);
+      }
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const raw = await this._instantiateWithImportsRaw(
+        componentHandle >>> 0,
+        framePtr,
+        frameLen,
+        errPtr,
+      );
+      const h = raw >>> 0;
       if (h === 0) this.#checkErr(errPtr, "wasmcm_instantiate_with_imports_v2");
       return h;
     } finally {
@@ -1318,9 +1496,21 @@ class RuntimeGuestDriver {
   /**
    * Drive wasmcm_call_export_v2.
    *
-   * @returns {Uint8Array} the raw result frame bytes (or empty)
+   * In JSPI mode returns a Promise<Uint8Array>. The underlying export
+   * is wrapped in `WebAssembly.promising` so a Suspending-wrapped
+   * embedder-callbacks router can await async host work (ort-web
+   * `session.run`, `fetch`, anything Promise-returning) mid-call and
+   * resume the wasm stack once it settles. Sync mode returns the frame
+   * directly, unchanged from pre-JSPI callers.
+   *
+   * @returns {Uint8Array | Promise<Uint8Array>} the raw result frame bytes (or empty)
    */
   callExport(instanceHandle, name, argFrame) {
+    if (this.jspi) return this.#callExportAsync(instanceHandle, name, argFrame);
+    return this.#callExportSync(instanceHandle, name, argFrame);
+  }
+
+  #callExportSync(instanceHandle, name, argFrame) {
     const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
     const nameBytes = new TextEncoder().encode(name);
     const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
@@ -1332,7 +1522,7 @@ class RuntimeGuestDriver {
         new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
       }
       new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
-      const resultPtr = this.ex.wasmcm_call_export_v2(
+      const resultPtr = this._callExportRaw(
         instanceHandle >>> 0,
         namePtr,
         nameBytes.length,
@@ -1344,6 +1534,43 @@ class RuntimeGuestDriver {
       // codec returns 0 for a genuinely-empty result frame.
       this.#checkErr(errPtr, "wasmcm_call_export_v2");
       if (resultPtr === 0) return new Uint8Array(0);
+      const dv = new DataView(this.mem.memory.buffer);
+      const totalBytes = dv.getUint32(resultPtr, true);
+      const out = new Uint8Array(this.mem.memory.buffer, resultPtr, totalBytes).slice();
+      this.free(resultPtr, totalBytes);
+      return out;
+    } finally {
+      this.free(errPtr, 16);
+      if (argsPtr !== 0) this.free(argsPtr, args.length);
+      this.free(namePtr, nameBytes.length);
+    }
+  }
+
+  async #callExportAsync(instanceHandle, name, argFrame) {
+    const args = argFrame instanceof Uint8Array ? argFrame : new Uint8Array(argFrame ?? 0);
+    const nameBytes = new TextEncoder().encode(name);
+    const namePtr = this.alloc(Math.max(nameBytes.length, 1), 1);
+    const argsPtr = args.length > 0 ? this.alloc(args.length, 4) : 0;
+    const errPtr = this.alloc(16, 4);
+    try {
+      new Uint8Array(this.mem.memory.buffer, namePtr, nameBytes.length).set(nameBytes);
+      if (argsPtr !== 0) {
+        new Uint8Array(this.mem.memory.buffer, argsPtr, args.length).set(args);
+      }
+      new Uint8Array(this.mem.memory.buffer, errPtr, 16).fill(0);
+      const raw = await this._callExportRaw(
+        instanceHandle >>> 0,
+        namePtr,
+        nameBytes.length,
+        argsPtr,
+        args.length,
+        errPtr,
+      );
+      const resultPtr = raw >>> 0;
+      this.#checkErr(errPtr, "wasmcm_call_export_v2");
+      if (resultPtr === 0) return new Uint8Array(0);
+      // Refresh DataView post-await: any host-side allocation performed
+      // while the wasm stack was suspended may have grown guest memory.
       const dv = new DataView(this.mem.memory.buffer);
       const totalBytes = dv.getUint32(resultPtr, true);
       const out = new Uint8Array(this.mem.memory.buffer, resultPtr, totalBytes).slice();
