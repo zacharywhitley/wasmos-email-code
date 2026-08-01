@@ -18,6 +18,15 @@
 //   ZENOHD_ARGS        — extra zenohd args (default empty)
 //   NO_PUBLISHERS      — if set, don't spawn any publishers (browser
 //                        alone; useful for baseline UI checks)
+//   DENO_PUBLISHERS    — Milestone 18-deno. If > 0, spawn N additional
+//                        publishers via `deno run` alongside the Node
+//                        USERS pool. Uses distinct user IDs (DENO_USER_
+//                        NAMES, default dave/eve/frank/grace/heidi/ivan)
+//                        so the browser's tile panel shows both runtimes.
+//                        Requires `deno` on PATH (see docs/milestone-18-
+//                        deno-distributed.md for prerequisites).
+//   DENO_USER_NAMES    — comma-separated user IDs for the Deno pool.
+//   DENO_BIN           — override the `deno` binary path.
 
 import { spawn } from 'node:child_process';
 import * as http from 'node:http';
@@ -46,6 +55,17 @@ const NO_PUBLISHERS = !!process.env.NO_PUBLISHERS;
 const SKIP_ZENOHD = !!process.env.SKIP_ZENOHD;
 const WS_URL = `ws://127.0.0.1:${WS_PORT}/`;
 
+// ---- M18-deno additions ------------------------------------------------
+// Kept as a strict extension: DENO_PUBLISHERS=0 (the default) is a no-op
+// and the orchestrator behaves identically to the M16-a original. Only
+// when N>0 do we spawn `deno run` processes alongside the Node pool.
+const DENO_PUBLISHERS = parseInt(process.env.DENO_PUBLISHERS || '0', 10);
+const DEFAULT_DENO_NAMES = ['dave', 'eve', 'frank', 'grace', 'heidi', 'ivan', 'judy', 'kyle'];
+const DENO_USER_NAMES = (process.env.DENO_USER_NAMES
+    ? process.env.DENO_USER_NAMES.split(',')
+    : DEFAULT_DENO_NAMES).slice(0, DENO_PUBLISHERS);
+const DENO_BIN = process.env.DENO_BIN || 'deno';
+
 const LOG_DIR = process.env.ORCH_LOG_DIR
     || fs.mkdtempSync(path.join(APP_ROOT, 'logs-'));
 fs.mkdirSync(LOG_DIR, { recursive: true });
@@ -63,6 +83,9 @@ log(`rate:          ${RATE_HZ} Hz per user`);
 log(`duration:      ${DURATION_MS} ms per publisher`);
 log(`churn at ms:   ${CHURN_AT_MS} (kill ${CHURN_KILL_MS} ms)`);
 log(`log dir:       ${LOG_DIR}`);
+if (DENO_PUBLISHERS > 0) {
+    log(`deno pubs:     ${DENO_PUBLISHERS} (${DENO_USER_NAMES.join(', ')}) via ${DENO_BIN}`);
+}
 
 // ---- zenohd ---------------------------------------------------------
 let zenohdProc = null;
@@ -148,11 +171,55 @@ function startPublisher(userId, displayName) {
     publishers.push({ userId, proc });
 }
 
+// ---- M18-deno publisher spawn -----------------------------------------
+// Deliberately parallel to startPublisher(): same log path convention,
+// same log prefix (dpub-<user>.log — the user IDs never collide because
+// the Deno pool defaults to `dave, eve, ...` while the Node pool uses
+// `alice, bob, carol, ...`), same {userId, proc} entry in the shared
+// `publishers` array so shutdown reaps everything uniformly.
+//
+// Deno's --allow-net grant is scoped to the exact host:port of zenohd's
+// loopback listener; --allow-env / --allow-read / --allow-sys are the
+// same broad grants M7-deno documented — see docs/milestone-7-deno-
+// session.md §5 and docs/milestone-18-deno-distributed.md §"permission
+// grants" for the rationale (preview2-shim reads full env at boot).
+function startDenoPublisher(userId, displayName) {
+    const pubLog = path.join(LOG_DIR, `dpub-${userId}.log`);
+    const out = fs.openSync(pubLog, 'w');
+    log(`spawning DENO publisher ${userId} → ${pubLog}`);
+    const proc = spawn(DENO_BIN, [
+        'run',
+        '--config', path.join(APP_ROOT, 'deno.json'),
+        '--allow-env',
+        `--allow-net=127.0.0.1:${WS_PORT}`,
+        '--allow-read',
+        '--allow-sys',
+        path.join(APP_ROOT, 'server', 'publisher-distributed-deno.ts'),
+        '--user', userId,
+        '--display-name', displayName,
+        '--router', WS_URL,
+        '--rate', String(RATE_HZ),
+        '--duration-ms', String(DURATION_MS),
+    ], {
+        cwd: APP_ROOT,
+        env: { ...process.env },
+        stdio: ['ignore', out, out],
+    });
+    proc.on('exit', (code, signal) => {
+        log(`DENO publisher ${userId} exited code=${code} signal=${signal}`);
+    });
+    publishers.push({ userId, proc, runtime: 'deno' });
+}
+
 function startPublishers() {
     if (NO_PUBLISHERS) { log('NO_PUBLISHERS — skipping'); return; }
     for (let i = 0; i < USERS; i++) {
         const name = USER_NAMES[i] || `user${i}`;
         startPublisher(name, name.charAt(0).toUpperCase() + name.slice(1));
+    }
+    for (let i = 0; i < DENO_PUBLISHERS; i++) {
+        const name = DENO_USER_NAMES[i] || `deno${i}`;
+        startDenoPublisher(name, name.charAt(0).toUpperCase() + name.slice(1));
     }
 }
 

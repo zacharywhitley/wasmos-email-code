@@ -1,0 +1,43 @@
+{
+    "//": "Milestone 18-deno — Deno-side distributed publisher config. See docs/milestone-18-deno-distributed.md.",
+    "//imports-rationale": [
+        "Deno resolves bare specifiers via this 'imports' map. Two entries:",
+        "",
+        "  @tegmentum/zenoh-wasm  — the wrapper package. Points at the local",
+        "    dist/ produced by `tsc -p tsconfig.json` inside the wrapper crate,",
+        "    which is materialized under node_modules/ by the `npm install`",
+        "    the demo orchestrator (or the M16-a e2e script step 5) already",
+        "    runs. Deno reads the ESM directly — no `npm install` needed on the",
+        "    Deno side, no npm: URL, no JSR mirror. `file:` deps aren't a first-",
+        "    class Deno primitive, so a plain filesystem path is the least-",
+        "    surprising route here.",
+        "",
+        "  @bytecodealliance/preview2-shim/  — the WASI shim jco emits imports",
+        "    against inside runtime/wasm/session.js. Deno's global import map",
+        "    handles bare-specifier resolution for transitively-loaded modules,",
+        "    so mapping the shim's prefix here covers every subpath jco emits",
+        "    (cli, clocks, filesystem, io, random) in one line. Version 0.17.9",
+        "    pinned to match what the wrapper's package-lock.json resolves via",
+        "    npm — proves byte-identical shim behaviour with Node.",
+        "",
+        "Kept independent of the M7 deno.json (which is a different composed",
+        "artifact + different jco output name). M18 uses the wrapper's dist/",
+        "and runtime/ that Node consumers see."
+    ],
+    "imports": {
+        "@tegmentum/zenoh-wasm": "./node_modules/@tegmentum/zenoh-wasm/dist/index.js",
+        "@bytecodealliance/preview2-shim/": "npm:/@bytecodealliance/preview2-shim@0.17.9/"
+    },
+    "//nodeModulesDir": [
+        "'manual' means Deno does NOT try to install packages or re-materialize",
+        "node_modules/ — it leaves whatever `npm install` in this crate already",
+        "put there alone. That matters because the wrapper's own node_modules/",
+        "(nested under @tegmentum/zenoh-wasm/) is where npm placed preview2-shim,",
+        "and Deno's default 'auto' would try to rewrite that layout. 'manual'",
+        "keeps npm's install authoritative.",
+        "",
+        "See docs/milestone-18-deno-distributed.md §'deno.json setup' for the",
+        "trade-offs of 'auto' vs 'manual' vs 'none'."
+    ],
+    "nodeModulesDir": "manual"
+}
