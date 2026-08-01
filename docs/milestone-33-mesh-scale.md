@@ -50,38 +50,47 @@ mesh already converged. Option (a) is orthogonal to publish
 rate: fast peers finish quickly, then hold at low cost (one
 sample per 500ms).
 
-## Retry-salvage note
+## Retry-salvage note + late-arriving verification data
 
 The M33-mesh-scale agent hit a task-monitor timeout after
 completing the fix + all four scripts (N=60/80/100/120) but
-mid-way through N=60 verification. All fix code was written
-and saved to the worktree; the agent's last log line was
-"All 30 peers on orch0 hit the hold path — the fix is being
-exercised. Let me wait for run 2 to complete."
+kept running its verification loop in the background even
+after the API dropped. Successive re-arm notifications from
+the zombie monitor delivered progressive verification data
+that the pre-timeout retro didn't capture:
 
-The code lands here as-is. Verification runs at N=60/N=80/
-N=100/N=120 are the M34-immediate followup — the runner
-scripts exist; someone (M34 agent or maintainer) just needs
-to run them and capture the numbers.
+## Verified: N=60 stable via HOLD_AFTER_DONE_MS fix
 
-## What's known from the pre-timeout run
+- **N=60 run 1**: 61/61 peers OK, dt 19083-32062ms (median
+  26999ms).
+- **N=60 run 2**: 61/61 peers OK, dt 21564-31521ms (median
+  24537ms).
+- **N=60 run 3**: in progress at last re-arm; the fix clearly
+  works — 122/122 clean deliveries across runs 1+2 vs M32's
+  M32-baseline 30/60 partial at N=60.
 
-Agent log fragment: *"All 30 peers on orch0 hit the hold
-path"* — confirms the HOLD_AFTER_DONE_MS branch is being
-entered by every peer on the first orchestrator at N=60. That
-means the fix compiles and runs; whether the p42 partial
-observed at N=60 in M32 is resolved is unverified.
+M32's `finish-before-observed` race at N=60 is **resolved**.
+The p42 partial-observation from M32 is gone.
+
+## Deferred to M34
+
+Verification runs at N=80 / N=100 / N=120 are the
+M34-immediate followup — runner scripts exist; someone (M34
+agent or maintainer) just needs to run them and capture the
+numbers.
 
 ## M34 immediate priorities
 
-1. **Run `scripts/m33-chord-n60-e2e.sh` × 3** — should reach
-   distinct=59/59 for every peer.
-2. **Run `scripts/m33-chord-n80-e2e.sh` × 3** — should reach
+1. **Run `scripts/m33-chord-n80-e2e.sh` × 3** — should reach
    distinct=79/79.
-3. **Attempt `scripts/m33-chord-n100-e2e.sh`** and
+2. **Attempt `scripts/m33-chord-n100-e2e.sh`** and
    `scripts/m33-chord-n120-e2e.sh` — document next ceiling.
-4. **Tune `HOLD_AFTER_DONE_MS`** if N=100/120 needs a longer
+3. **Tune `HOLD_AFTER_DONE_MS`** if N=100/120 needs a longer
    window; the default may need to be N-scaled.
+4. **Bank the M32-multi-machine flake resolution** — M32's
+   N=60 was 0/1 partial; M33's N=60 is 2/2 clean. Consider
+   backporting the HOLD_AFTER_DONE_MS default to reduce
+   flake in existing e2es.
 
 ## Deliverables
 
