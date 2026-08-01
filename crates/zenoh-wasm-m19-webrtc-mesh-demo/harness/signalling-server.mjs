@@ -97,11 +97,29 @@ import * as http from 'node:http';
 import * as https from 'node:https';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 
 const HTTP_PORT = parseInt(process.env.SIG_PORT || '9988', 10);
 const HOST = process.env.SIG_HOST || '127.0.0.1';
 const VERBOSE = process.env.SIG_VERBOSE === '1';
+// M32-sigport-fix — pidfile-based port ownership. On startup we
+// write a pidfile at `<SIG_SOCK_DIR>/zenoh-wasm-sig-server-<port>.pid`
+// and refuse to launch if that file already names a live PID. On
+// EADDRINUSE we log loudly and exit non-zero instead of letting the
+// unhandled listen 'error' event kill the process with a stack trace
+// (which the M31 multi-orch scripts silently misinterpreted as a
+// "sig-server already up" signal and joined the SIBLING test's
+// signalling server, mixing peer traffic across unrelated runs).
+//
+// Opt out for legacy consumers by setting `SIG_STRICT_PORT=0`.
+// Override the pidfile directory with `SIG_SOCK_DIR=<path>` (default
+// os.tmpdir()); tests using per-run temp dirs can still land the
+// pidfile in a shared location so cross-run collision detection works.
+const STRICT_PORT = process.env.SIG_STRICT_PORT !== '0';
+const SOCK_DIR = process.env.SIG_SOCK_DIR || os.tmpdir();
+const PIDFILE = path.join(SOCK_DIR, `zenoh-wasm-sig-server-${HTTP_PORT}.pid`);
 // M23-mesh (Item D) — peer-left debounce window. When a peer's WS
 // closes, we don't broadcast `peer-left` immediately; instead we
 // stash the peer in a per-token pending map and start a timer. If
@@ -785,10 +803,121 @@ httpServer.on('upgrade', (req, socket, _head) => {
     });
 });
 
+// ---------------------------------------------------------------------
+// M32-sigport-fix — pidfile ownership helpers.
+//
+// The pidfile is written AFTER a successful listen() so we never claim
+// ownership of a port we don't hold. On startup we consult any prior
+// pidfile: if it names a live PID, we refuse to launch (loud error);
+// if the PID is dead, we treat the file as stale and continue. On
+// shutdown we only unlink when the recorded PID matches ours, so a
+// racing sibling can't clobber another instance's marker.
+// ---------------------------------------------------------------------
+function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        // EPERM = process exists but not ours; still counts as alive.
+        if (e && e.code === 'EPERM') return true;
+        return false;
+    }
+}
+
+function readPidfile() {
+    try {
+        const raw = fs.readFileSync(PIDFILE, 'utf-8').trim();
+        const pid = parseInt(raw, 10);
+        if (!Number.isFinite(pid)) return null;
+        return pid;
+    } catch (_) {
+        return null;
+    }
+}
+
+function claimPidfile() {
+    if (!STRICT_PORT) return;
+    const existing = readPidfile();
+    if (existing != null) {
+        if (isProcessAlive(existing)) {
+            log(`ERROR: port ${HTTP_PORT} pidfile ${PIDFILE} names live PID ${existing};`
+                + ` refusing to start (set SIG_STRICT_PORT=0 to override).`);
+            process.exit(3);
+        }
+        log(`stale pidfile ${PIDFILE} (PID ${existing} not alive); removing.`);
+        try { fs.unlinkSync(PIDFILE); } catch (_) {}
+    }
+}
+
+function writePidfile() {
+    if (!STRICT_PORT) return;
+    try {
+        fs.mkdirSync(SOCK_DIR, { recursive: true });
+        // Write via tmp + rename for atomicity so a racing reader
+        // never sees a half-written PID.
+        const tmp = `${PIDFILE}.${process.pid}.tmp`;
+        fs.writeFileSync(tmp, `${process.pid}\n`, { mode: 0o644 });
+        fs.renameSync(tmp, PIDFILE);
+        vlog(`wrote pidfile ${PIDFILE} pid=${process.pid}`);
+    } catch (e) {
+        log(`WARN: could not write pidfile ${PIDFILE}: ${e.message}`);
+    }
+}
+
+function releasePidfile() {
+    if (!STRICT_PORT) return;
+    try {
+        const owner = readPidfile();
+        if (owner === process.pid) {
+            fs.unlinkSync(PIDFILE);
+            vlog(`removed pidfile ${PIDFILE}`);
+        }
+    } catch (_) {}
+}
+
 await initRedis();
-await new Promise((r) => httpServer.listen(HTTP_PORT, HOST, r));
+
+// M32-sigport-fix — pre-listen pidfile check. Bails before we even
+// attempt to bind if another live sig-server owns the port.
+claimPidfile();
+
+// M32-sigport-fix — attach explicit 'error' handler BEFORE listen() so
+// EADDRINUSE surfaces with a diagnostic instead of an unhandled event
+// (which the prior implementation printed as a stack trace, and which
+// downstream driving scripts happily ignored while curl'ing a
+// SIBLING test's still-running sig-server on the same port).
+httpServer.on('error', (e) => {
+    if (e && e.code === 'EADDRINUSE') {
+        log(`ERROR: port ${HTTP_PORT} on ${HOST} already in use (EADDRINUSE).`
+            + ` Another sig-server (this project or otherwise) owns it.`);
+        process.exit(4);
+    }
+    log(`ERROR: httpServer error: ${e && e.message ? e.message : e}`);
+    process.exit(5);
+});
+
+await new Promise((resolve, reject) => {
+    // 'listening' event fires when bind succeeds; the callback below
+    // is equivalent, but keeping both plumbings makes the Promise
+    // reject clearly if 'error' fires before 'listening'.
+    const onError = (e) => reject(e);
+    httpServer.once('error', onError);
+    httpServer.listen(HTTP_PORT, HOST, () => {
+        httpServer.removeListener('error', onError);
+        resolve();
+    });
+}).catch((_e) => {
+    // The httpServer 'error' listener above already handled the exit.
+    // If we get here without process.exit having fired, exit anyway.
+    process.exit(6);
+});
+
+// Bind succeeded — now safe to claim ownership.
+writePidfile();
+
 const scheme = (TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws';
-log(`listening on ${scheme}://${HOST}:${HTTP_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID})`);
+log(`listening on ${scheme}://${HOST}:${HTTP_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''})`);
 
 function shutdown() {
     log('shutting down');
@@ -797,7 +926,12 @@ function shutdown() {
     }
     groups.clear();
     httpServer.close();
+    releasePidfile();
     process.exit(0);
 }
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+// Belt-and-suspenders — normal exit paths (e.g. an uncaught throw
+// after startup) still get the pidfile removed so the next run's
+// stale-file cleanup path isn't the only recovery.
+process.on('exit', releasePidfile);

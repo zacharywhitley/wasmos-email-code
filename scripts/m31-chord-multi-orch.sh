@@ -197,7 +197,19 @@ echo "[m31-multi] step 4/6: jco transpile (--async-mode jspi)"
 # ---- (5) start shared signalling server ----
 echo "[m31-multi] step 5/6: start shared signalling server on port $M31_SIG_PORT"
 SIG_LOG="$LOG_DIR/signalling-server.log"
-SIG_ENV=(env "SIG_PORT=$M31_SIG_PORT")
+# M32-sigport-fix — SIG_STRICT_PORT enables pidfile-based ownership in
+# signalling-server.mjs so we (a) fail loudly on EADDRINUSE instead of
+# letting a sibling test's sig-server answer our peers and (b) refuse
+# to launch when a live pidfile already owns the port. The pidfile
+# lives in $SIG_SOCK_DIR (default os.tmpdir()) so its collision-
+# detection window spans concurrent runs from any shell.
+SIG_SOCK_DIR_DEFAULT="${TMPDIR:-/tmp}"
+: "${SIG_SOCK_DIR:=$SIG_SOCK_DIR_DEFAULT}"
+SIG_PIDFILE="$SIG_SOCK_DIR/zenoh-wasm-sig-server-${M31_SIG_PORT}.pid"
+echo "[m31-multi]   sig sock dir:   $SIG_SOCK_DIR"
+echo "[m31-multi]   sig pidfile:    $SIG_PIDFILE"
+
+SIG_ENV=(env "SIG_PORT=$M31_SIG_PORT" "SIG_STRICT_PORT=1" "SIG_SOCK_DIR=$SIG_SOCK_DIR")
 if [[ -n "${REDIS_URL:-}" ]]; then
     SIG_ENV+=("REDIS_URL=$REDIS_URL")
 fi
@@ -229,6 +241,26 @@ for i in {1..100}; do
     fi
     sleep 0.1
 done
+
+# M32-sigport-fix — verify OUR sig-server (SIG_PID) is actually the one
+# answering on M31_SIG_PORT. If a sibling test's sig-server owns the
+# port and SIG_PID crashed silently, curl above would happily succeed
+# against the foreign instance; the pidfile check catches that.
+if [[ ! -f "$SIG_PIDFILE" ]]; then
+    echo "FAIL: sig server pidfile missing at $SIG_PIDFILE" >&2
+    echo "  sig log tail:" >&2
+    tail -30 "$SIG_LOG" >&2 || true
+    exit 5
+fi
+SIG_PIDFILE_OWNER="$(cat "$SIG_PIDFILE" 2>/dev/null | tr -d '[:space:]')"
+if [[ "$SIG_PIDFILE_OWNER" != "$SIG_PID" ]]; then
+    echo "FAIL: sig server pidfile owner PID $SIG_PIDFILE_OWNER != spawned PID $SIG_PID" >&2
+    echo "  another sig-server is bound to port $M31_SIG_PORT on this host." >&2
+    echo "  sig log tail:" >&2
+    tail -30 "$SIG_LOG" >&2 || true
+    exit 5
+fi
+echo "[m31-multi]   sig server pidfile owner verified (pid=$SIG_PID)"
 
 # ---- (6) spawn TOTAL_ORCHS orchestrators ----
 echo "[m31-multi] step 6/6: spawn $TOTAL_ORCHS orchestrator(s)"

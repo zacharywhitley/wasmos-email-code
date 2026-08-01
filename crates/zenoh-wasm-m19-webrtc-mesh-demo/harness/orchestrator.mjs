@@ -195,16 +195,48 @@ console.log(`[orchestrator] token ${TOKEN}`);
 
 // ---------------------------------------------------------------------
 // (2) Signalling server.
+//
+// M32-sigport-fix — we spawn the sig-server with SIG_STRICT_PORT=1 and
+// a shared SIG_SOCK_DIR (defaults to $TMPDIR), so the sig-server
+// writes a pidfile that names ITS pid. After waitForSig() reports the
+// URL is reachable, we cross-check the pidfile PID against
+// `sigServer.pid`. If they disagree, another sig-server is answering
+// on our port (a leaked sibling from a prior/parallel test run) and
+// we abort loudly rather than silently joining a foreign server —
+// the exact failure mode M31 observed and this milestone addresses.
 // ---------------------------------------------------------------------
+const SIG_SOCK_DIR = process.env.SIG_SOCK_DIR || os.tmpdir();
+const SIG_PIDFILE = path.join(SIG_SOCK_DIR, `zenoh-wasm-sig-server-${SIG_PORT}.pid`);
 const sigServer = spawn(process.execPath, [path.join(CRATE_ROOT, 'harness', 'signalling-server.mjs')], {
-    env: { ...process.env, SIG_PORT: String(SIG_PORT), SIG_VERBOSE: '0' },
+    env: {
+        ...process.env,
+        SIG_PORT: String(SIG_PORT),
+        SIG_STRICT_PORT: process.env.SIG_STRICT_PORT ?? '1',
+        SIG_SOCK_DIR,
+        SIG_VERBOSE: '0',
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
 });
 sigServer.stdout.on('data', (d) => process.stdout.write(`[sig] ${d}`));
 sigServer.stderr.on('data', (d) => process.stderr.write(`[sig!] ${d}`));
+let sigServerExit = null;
+sigServer.on('exit', (code, signal) => {
+    sigServerExit = { code, signal };
+});
 
 async function waitForSig() {
     for (let i = 0; i < 100; i++) {
+        // If the child sig-server has exited before we saw it ready,
+        // abort now — otherwise waitForSig might succeed against a
+        // FOREIGN sig-server that already owned the port (the exact
+        // silent-join failure M32-sigport-fix eliminates).
+        if (sigServerExit) {
+            throw new Error(
+                `signalling server child exited before ready `
+                + `(code=${sigServerExit.code} signal=${sigServerExit.signal}) `
+                + `— check log tail above; another sig-server may own port ${SIG_PORT}`,
+            );
+        }
         try {
             const r = await fetch(`http://127.0.0.1:${SIG_PORT}/`);
             if (r.ok) { console.log('[orchestrator] signalling server ready'); return; }
@@ -214,6 +246,31 @@ async function waitForSig() {
     throw new Error(`signalling server did not come up on port ${SIG_PORT}`);
 }
 await waitForSig();
+
+// M32-sigport-fix — verify the sig-server responding on SIG_PORT is
+// actually the child we spawned. If a sibling test's leaked sig-server
+// still owns the port, its pidfile PID won't match ours (or, for
+// leaks from pre-M32 sig-servers, the pidfile will be absent).
+function verifySigOwnership() {
+    if ((process.env.SIG_STRICT_PORT ?? '1') === '0') return;
+    let ownerRaw;
+    try { ownerRaw = fs.readFileSync(SIG_PIDFILE, 'utf-8').trim(); }
+    catch (e) {
+        throw new Error(
+            `sig-server pidfile missing at ${SIG_PIDFILE}: ${e.message}. `
+            + `A foreign sig-server (from a leaked sibling run) may own port ${SIG_PORT}.`,
+        );
+    }
+    const owner = parseInt(ownerRaw, 10);
+    if (owner !== sigServer.pid) {
+        throw new Error(
+            `sig-server pidfile owner PID ${owner} != spawned child PID ${sigServer.pid}. `
+            + `Another sig-server is bound to port ${SIG_PORT}.`,
+        );
+    }
+    console.log(`[orchestrator] sig-server pidfile owner verified (pid=${sigServer.pid})`);
+}
+verifySigOwnership();
 
 // ---------------------------------------------------------------------
 // (3) Zero-dep CDP client (same as M8).
