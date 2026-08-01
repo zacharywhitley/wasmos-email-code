@@ -1,4 +1,14 @@
-//! `wasmos-scheduler` — Slice S1 of ADR-0013.
+//! `wasmos-scheduler` — Slices S1 → S3 of ADR-0013.
+//!
+//! Slice S3 adds KV-backed persistence ([`kv_store::KvStore`],
+//! wrapping the same `wasm-continuity-kv-backend` substrate
+//! `wasmos:host/kv` uses) and real cron parsing
+//! ([`cron_parse::parse_cron`]). Every state-mutating procedure
+//! from S1 + every firing recorded by the S2 engine now survives
+//! host restart when the crate is opened over a live KV backend.
+//! `InMemoryStore` is retained for tests + boots that lack a KV
+//! provider (ADR-0013 §Persistence "boot-log warning + graceful
+//! fallback" path).
 //!
 //! Publishes eight administrative procedures under the
 //! `wasmos.scheduler` schema as a native Rust [`ProcedureProvider`]:
@@ -82,8 +92,10 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::module_name_repetitions)]
 
+pub mod cron_parse;
 pub mod engine;
 pub mod jobs;
+pub mod kv_store;
 pub mod procedures;
 pub mod provider;
 pub mod store;
@@ -93,6 +105,7 @@ use wasmos_sql_types::procedures::ProcedureProvider;
 
 pub use engine::{Clock, EngineError, SchedulerEngine, SystemClock};
 pub use jobs::{Firing, Job, JobState, Trigger};
+pub use kv_store::KvStore;
 pub use provider::{Config, SchedulerProcedureProvider};
 pub use store::{InMemoryStore, SchedulerStore, StoreError};
 

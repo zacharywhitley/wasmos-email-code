@@ -33,13 +33,14 @@
 //!
 //! # Cron
 //!
-//! Slice S2 deliberately does **not** parse cron expressions —
-//! neither the workspace nor Slice S1 pulled in the `cron` crate,
-//! and the ADR-0013 rollout puts cron firing in Slice S3. The
-//! driver silently skips arming `Trigger::Cron(_)` jobs (they
-//! remain persisted; a Slice-S3 driver upgrade arms them without
-//! any store migration). Callers can still call `trigger-now` on a
-//! cron job to force an out-of-band firing today.
+//! Slice S3 wires in real cron parsing via the `cron` crate
+//! (`crate::cron_parse`). The driver arms `Trigger::Cron(expr)`
+//! jobs by re-parsing on every next-fire computation — the
+//! parse cost is microseconds and the fire cadence never
+//! justifies a per-job schedule cache. Invalid expressions are
+//! rejected at [`crate::procedures::dispatch`] `schedule` time
+//! (see [`crate::cron_parse::parse_cron`]) so a job that made it
+//! into the store always has a parseable trigger.
 
 use std::collections::BinaryHeap;
 use std::sync::{Arc, Mutex};
@@ -582,6 +583,18 @@ async fn driver_loop(
                     let _ = fire_now(
                         &store, &dispatcher, &clock, &rt, entry.job_id,
                     );
+                    // Slice-S3: cron jobs stay Scheduled after
+                    // firing; re-arm the next occurrence from the
+                    // fresh `Schedule::after(now)` so the driver
+                    // keeps firing them. `next_fire_instant`
+                    // returns `None` for a schedule with no future
+                    // firing (once-only cron expression), which is
+                    // silently dropped — a subsequent restart /
+                    // register would re-arm if the situation
+                    // changes.
+                    if matches!(job.trigger, Trigger::Cron(_)) {
+                        rearm(&store, &clock, &mut heap, entry.job_id);
+                    }
                 }
             }
         }
@@ -605,8 +618,8 @@ fn current_dispatcher(slot: &DispatcherSlot) -> Arc<dyn ProcedureDispatcher> {
 }
 
 /// Compute a job's next-fire tokio [`Instant`], if any. Returns
-/// `None` for cron jobs (S2 does not parse cron) and for terminal
-/// / paused states.
+/// `None` for terminal / paused states, or for a cron expression
+/// with no future firings.
 fn next_fire_instant(job: &Job, clock: &Arc<dyn Clock>) -> Option<Instant> {
     if job.state != JobState::Scheduled {
         return None;
@@ -631,7 +644,7 @@ fn next_fire_instant(job: &Job, clock: &Arc<dyn Clock>) -> Option<Instant> {
             // Fire on the next driver tick — anchor at now.
             Some(clock.instant_at(clock.now_unix()))
         }
-        Trigger::Cron(_) => None,
+        Trigger::Cron(expr) => crate::cron_parse::next_fire_from(expr, clock),
     }
 }
 

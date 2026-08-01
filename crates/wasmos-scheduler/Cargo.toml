@@ -40,6 +40,26 @@ log = "0.4"
 # `block_in_place` (see ADR-0013 §Consequences: single-thread
 # tokio deployments will need a different bridge).
 tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
+# Slice S3 (KV-backed persistence). Wraps the same
+# `wasm_continuity_kv_backend::KvStore` that `wasmos:host/kv` sits
+# on today — one Layer-1 KV substrate governs both continuity and
+# scheduler persistence (ADR-0013 §Persistence). Path matches the
+# workspace root's own `[dependencies]` entry for the crate; the
+# repo doesn't use `[workspace.dependencies]` for path deps so
+# each crate names its own relative path.
+wasm-continuity-kv-backend = { path = "../../../wasm-continuity/crates/wasm-continuity-kv-backend" }
+# Slice S3 cron parsing. `cron` builds on `chrono`; we only pull
+# `chrono` because `cron::Schedule::after`/`upcoming` want a
+# `DateTime<Utc>` anchor. Both stay dev-adjacent (no other crate
+# depends on this pin in the scheduler public API).
+cron = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# UUID parsing needed on the KV reload path (job UUID strings
+# stored in the index) — flip from the Slice-S1 `["v7", "serde"]`
+# set to also include the parser.
+# NOTE: `uuid` above already carries "v7" + "serde"; enable
+# nothing extra — `Uuid::parse_str` is available on the default
+# feature set.
 
 [dev-dependencies]
 # The end-to-end integration test drives `CALL wasmos.scheduler.*`
@@ -57,6 +77,10 @@ uuid = { version = "1", features = ["v7"] }
 # `test-util` unlocks `tokio::time::pause` for deterministic
 # timer-advance in the `at`-trigger driver test.
 tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
+# Slice S3 restart-replay test uses the KV backend directly to
+# drop + reopen a KvStore over the same underlying state. Pulls in
+# the same crate the production path uses (path above).
+wasm-continuity-kv-backend = { path = "../../../wasm-continuity/crates/wasm-continuity-kv-backend" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

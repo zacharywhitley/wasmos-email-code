@@ -99,6 +99,15 @@ fn handle_schedule(
             "trigger: expected {{\"kind\":..., \"value\":...}} envelope: {e}"
         ))
     })?;
+    // Slice-S3: pre-parse cron expressions at schedule time so a
+    // malformed cron never lands in the store (and so the driver
+    // never has to invalidate a scheduled row on the fly). The
+    // parser lives in `crate::cron_parse`; it returns
+    // `ProcedureError::InvalidArgument` on any bad expression which
+    // propagates as-is here.
+    if let Trigger::Cron(expr) = &trigger {
+        let _ = crate::cron_parse::parse_cron(expr)?;
+    }
 
     // arguments must be a JSON array (positional argument list per
     // ADR-0013 §Decision). Slice S1 validates shape only; Slice S2
@@ -493,6 +502,53 @@ mod tests {
             )
             .expect_err("must reject malformed trigger");
         assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
+    }
+
+    #[test]
+    fn schedule_rejects_invalid_cron_expression() {
+        // Slice-S3 gate: a malformed cron never lands in the store.
+        // The parser is exercised standalone in `cron_parse::tests`;
+        // this test proves the parser is actually invoked by the
+        // procedure handler (regression against a future edit that
+        // drops the gate).
+        let p = provider();
+        let err = p
+            .invoke(
+                "schedule",
+                &[
+                    Value::String("n".into()),
+                    Value::String("wasmos.system.refresh".into()),
+                    Value::String("[]".into()),
+                    // trigger envelope with a garbage cron body.
+                    Value::String(r#"{"kind":"cron","value":"not-a-cron"}"#.into()),
+                ],
+                &ctx(),
+            )
+            .expect_err("garbage cron must reject");
+        assert!(
+            matches!(err, ProcedureError::InvalidArgument(_)),
+            "want InvalidArgument, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn schedule_accepts_valid_classic_5_field_cron() {
+        // Positive side of the cron gate — the classic 5-field
+        // shape callers actually write (`"0 0 * * *"` — every
+        // midnight) must be accepted by the parser, or a whole
+        // class of ADR-0013 workloads breaks.
+        let p = provider();
+        p.invoke(
+            "schedule",
+            &[
+                Value::String("nightly".into()),
+                Value::String("wasmos.system.refresh".into()),
+                Value::String("[]".into()),
+                Value::String(r#"{"kind":"cron","value":"0 0 * * *"}"#.into()),
+            ],
+            &ctx(),
+        )
+        .expect("classic 5-field cron must succeed");
     }
 
     #[test]
