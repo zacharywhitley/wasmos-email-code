@@ -113,6 +113,14 @@ pub mod projections;
 /// SELECT against the catalog projections landed in slice 3.
 pub mod sql;
 
+/// Slice 9c-2a — scaffolding for WASM-authored DuckDB extensions
+/// layered onto [`sql::SqlService`]'s owned `duckdb::Connection`
+/// via `ducklink-runtime`'s wasm-component loader. Stage 9c-2a
+/// carries only the types + boot-discovery walk; live wasm loading
+/// + DuckDB registration land in Stages 9c-2b/c respectively.
+/// See module docs for the staged breakdown.
+pub mod sql_extensions;
+
 /// Zero-argument WasmOS bootstrap — slice 5 of the arc. Public
 /// `init()` entry point returns a [`bootstrap::System`] handle
 /// carrying the boot record + a live SqlService with the catalog

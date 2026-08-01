@@ -124,9 +124,12 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
              ORDER BY sequence",
         )
         .expect("select boot_events");
-    // Slice 7 emits 3 events in the happy path: phase-0 context,
-    // phase-4 selected, phase-8 published.
-    assert_eq!(out.rows.len(), 3);
+    // Slice 7 baseline emitted 3 events. Slice 9c-2a inserts one
+    // additional phase-6a `sql.extensions.discovered` event between
+    // phase-4 and phase-8 so operators see the extension-discovery
+    // walk in the boot record. Total: 4 events in the happy path
+    // with no operator-supplied SQL extensions.
+    assert_eq!(out.rows.len(), 4);
     // Sequence is monotonic starting at 0.
     for (i, row) in out.rows.iter().enumerate() {
         assert!(matches!(&row[0], Value::S64(v) if *v == i as i64));
@@ -145,6 +148,7 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
         vec![
             "boot.context.assigned",
             "config.discovery.selected",
+            "sql.extensions.discovered",
             "boot.record.published",
         ]
     );

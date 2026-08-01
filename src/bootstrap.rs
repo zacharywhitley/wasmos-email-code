@@ -65,6 +65,9 @@ use crate::projections::{
     ProjectionProvider, SystemProjections,
 };
 use crate::sql::{SqlError, SqlService};
+use crate::sql_extensions::{
+    discover_sql_extensions, DiscoveredExtension, ExtensionInstance,
+};
 
 /// Env var the [`ConfigurationCandidate::EnvPath`] discovery slot
 /// reads for a componentized configuration-provider on disk. See
@@ -507,6 +510,51 @@ pub async fn init() -> Result<System, InitError> {
         ),
     ));
 
+    // Slice 9c-2a — walk WASMOS_SQL_EXTENSIONS_PATH to discover any
+    // WASM-authored DuckDB extensions the operator wants pre-
+    // installed onto the SqlService's DuckDB engine. Failed entries
+    // (missing / non-file) land as `Failed` outcomes so the boot
+    // record surfaces them; successful entries flow into
+    // `build_service_graph` for install-once semantics.
+    let discovered_exts = discover_sql_extensions(&boot_ctx);
+    let (loaded_exts, failed_exts): (Vec<_>, Vec<_>) = discovered_exts
+        .into_iter()
+        .partition(|d| d.is_loaded());
+    let ext_paths: Vec<String> = loaded_exts
+        .iter()
+        .map(|d| d.path().display().to_string())
+        .collect();
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6a",
+        "info",
+        "sql.extensions.discovered",
+        format!(
+            "loaded={} failed={} paths=[{}]",
+            loaded_exts.len(),
+            failed_exts.len(),
+            ext_paths.join(", "),
+        ),
+    ));
+    for failed in &failed_exts {
+        if let DiscoveredExtension::Failed { path, reason } = failed {
+            events.push(make_boot_event(
+                &mut seq,
+                "phase-6a",
+                "warn",
+                "sql.extensions.discovery_failed",
+                format!("path={} reason={reason}", path.display()),
+            ));
+        }
+    }
+    let extension_instances: Vec<ExtensionInstance> = loaded_exts
+        .into_iter()
+        .filter_map(|d| match d {
+            DiscoveredExtension::Loaded(inst) => Some(inst),
+            DiscoveredExtension::Failed { .. } => None,
+        })
+        .collect();
+
     let active_profile = extract_active_profile(&cfg);
     let attempts_records = attempts_to_records(&discovery.attempts);
     let source_records = provenance_to_records(&cfg.provenance);
@@ -539,6 +587,7 @@ pub async fn init() -> Result<System, InitError> {
         attempts_records,
         source_records,
         events,
+        extension_instances,
     )?;
 
     let description = SystemDescription {
@@ -579,6 +628,11 @@ fn build_service_graph(
     attempts: Vec<ConfigurationAttemptRecord>,
     sources: Vec<ConfigurationSourceRecord>,
     boot_events: Vec<BootEventRecord>,
+    // Slice 9c-2a — WASM-authored DuckDB extensions discovered by
+    // `discover_sql_extensions`. Recovery mode deliberately passes
+    // an empty Vec: extensions are capability-adjacent and MUST NOT
+    // run on a Failed system.
+    extensions: Vec<ExtensionInstance>,
 ) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
     // Ready state string mirrors what SystemState::Ready serializes
     // to in the projection — "ready" for healthy, "degraded" when
@@ -605,7 +659,13 @@ fn build_service_graph(
         .with_boot_events(boot_events),
     ) as Arc<dyn ProjectionProvider>;
 
-    let mut sql = SqlService::new()?;
+    // Slice 9c-2a — construct the SqlService with any pre-discovered
+    // WASM-authored DuckDB extensions. `with_extensions` runs
+    // `install_extensions` under a one-shot guard at the tail; Stage
+    // 9c-2a install is a stub (log-only), so this is effectively
+    // `SqlService::new` + a boot-log record. Recovery mode passes
+    // `vec![]` and lands on the same code path (empty install list).
+    let mut sql = SqlService::with_extensions(extensions)?;
     sql.register_provider(projections.clone());
 
     // Slice 8: register the analytical projections alongside
@@ -721,6 +781,13 @@ fn recovery_system(
     // Recovery build_service_graph MAY still fail (SqlService
     // construction). If even that fails, fall back to a zero-sql
     // System — the caller sees state=Failed regardless.
+    //
+    // Slice 9c-2a: recovery-mode boot deliberately passes an empty
+    // extension set. WASM-authored SQL extensions are capability-
+    // adjacent — running them under a Failed system would silently
+    // grant compute against a broken configuration. Operators
+    // inspecting a recovery boot still get the empty catalog view
+    // via `wasmos.system.info`.
     let (sql, providers) = build_service_graph(
         &system_id,
         &boot_id,
@@ -730,6 +797,7 @@ fn recovery_system(
         attempts_records,
         Vec::new(), // no provenance in recovery
         boot_events,
+        Vec::new(), // no extensions in recovery — see rationale above
     )
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())

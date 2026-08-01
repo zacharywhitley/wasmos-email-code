@@ -67,7 +67,7 @@
 //!   grows here later without an ABI change.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 
 use duckdb::types::Value as DuckValue;
 use duckdb::Connection as DuckConn;
@@ -82,6 +82,7 @@ use crate::procedures::{
 use crate::projections::{
     ColumnType, ProjectionError, ProjectionProvider, ScanRequest, Value,
 };
+use crate::sql_extensions::ExtensionInstance;
 
 /// One of the two SQL execution engines the SqlService fronts.
 /// Ownership of a relation is fixed at materialization time via
@@ -195,6 +196,19 @@ pub struct SqlService {
     /// these.
     principal: String,
     capabilities: Vec<String>,
+    /// Slice 9c-2a — discovered WASM-authored DuckDB extensions.
+    /// Populated by [`Self::with_extensions`] or
+    /// [`Self::register_extension`]; installed onto the owned
+    /// `duckdb::Connection` under [`Self::extensions_installed`]'s
+    /// `Once` at [`Self::with_extensions`]'s tail. Stage 9c-2a's
+    /// install is a stub (iterate + log); Stages 9c-2b/c grow the
+    /// live wasm-load + `create_scalar_function` binding path.
+    extensions: Vec<Arc<ExtensionInstance>>,
+    /// One-shot install guard for [`Self::install_extensions`].
+    /// Ensures the DuckDB-side registration path runs exactly once
+    /// per SqlService, even if a future `refresh()` re-entry happens
+    /// to touch this state.
+    extensions_installed: Once,
 }
 
 impl SqlService {
@@ -219,7 +233,34 @@ impl SqlService {
             table_schemas: Mutex::new(HashMap::new()),
             principal: "wasmos-runtime".into(),
             capabilities: Vec::new(),
+            extensions: Vec::new(),
+            extensions_installed: Once::new(),
         })
+    }
+
+    /// Slice 9c-2a — construct a service with the given
+    /// WASM-authored DuckDB extensions preloaded. Runs
+    /// [`Self::install_extensions`] under a one-shot guard at the
+    /// tail so extensions are bound onto the owned
+    /// `duckdb::Connection` exactly once per service.
+    ///
+    /// Recovery-mode boot deliberately calls
+    /// `with_extensions(Vec::new())` (or [`Self::new`], equivalent
+    /// on the empty case): WASM extensions are capability-adjacent
+    /// and MUST NOT run on a Failed system.
+    ///
+    /// Stage 9c-2a's install is a stub (iterate + log; no DuckDB
+    /// binding yet). The Once guard is present so Stages 9c-2b/c
+    /// grow the real binding without changing the public surface.
+    pub fn with_extensions(
+        extensions: Vec<ExtensionInstance>,
+    ) -> Result<Self, SqlError> {
+        let mut svc = Self::new()?;
+        for ext in extensions {
+            svc.extensions.push(Arc::new(ext));
+        }
+        svc.install_extensions()?;
+        Ok(svc)
     }
 
     /// Register a projection provider. Not materialized until the
@@ -236,6 +277,78 @@ impl SqlService {
         provider: Arc<dyn ProcedureProvider>,
     ) {
         self.procedure_providers.push(provider);
+    }
+
+    /// Slice 9c-2a — register a WASM-authored DuckDB extension for
+    /// later installation. Parity with
+    /// [`Self::register_procedure_provider`] for the deferred-install
+    /// path. The extension does not bind onto the owned
+    /// `duckdb::Connection` until [`Self::install_extensions`] runs.
+    ///
+    /// Prefer [`Self::with_extensions`] when the extensions are
+    /// known at construction time — it batches install into the
+    /// same one-shot pass the boot path uses.
+    pub fn register_extension(&mut self, extension: ExtensionInstance) {
+        self.extensions.push(Arc::new(extension));
+    }
+
+    /// Number of registered extensions. Public for the bootstrap
+    /// boot-event emitter and future `wasmos.system.sql_extensions`
+    /// projection.
+    pub fn extensions_len(&self) -> usize {
+        self.extensions.len()
+    }
+
+    /// Iterator over registered extensions. Stable public accessor
+    /// for the eventual `wasmos.system.sql_extensions` projection
+    /// (Stage 9c-3).
+    pub fn extensions(&self) -> impl Iterator<Item = &ExtensionInstance> + '_ {
+        self.extensions.iter().map(|arc| arc.as_ref())
+    }
+
+    /// Slice 9c-2a — install every registered extension onto the
+    /// owned `duckdb::Connection`. STAGE 9c-2a IS A STUB: iterates
+    /// and logs; no DuckDB binding yet. Stage 9c-2c grows this into
+    /// the real `create_scalar_function` call.
+    ///
+    /// Wrapped in `Once::call_once` so re-entry through a future
+    /// `refresh()` cycle cannot re-register a scalar function and
+    /// trigger DuckDB's duplicate-registration error.
+    ///
+    /// Never fails today (Stage 9c-2a install is infallible logging);
+    /// the `Result` return is kept so Stage 9c-2c's real install can
+    /// surface DuckDB errors without a signature bump.
+    pub fn install_extensions(&self) -> Result<(), SqlError> {
+        // Materialize a &self capture so the Once closure can log
+        // details without threading data through call_once's opaque
+        // Fn boundary.
+        let mut install_result: Result<(), SqlError> = Ok(());
+        self.extensions_installed.call_once(|| {
+            log::info!(
+                target: "wasmos.sql.extension",
+                "installing {} SQL extension(s) (stage 9c-2a stub — no DuckDB binding yet)",
+                self.extensions.len(),
+            );
+            for ext in &self.extensions {
+                log::info!(
+                    target: "wasmos.sql.extension",
+                    "sql extension registered: name={} path={} size={}B (install deferred to slice 9c-2c)",
+                    ext.name(),
+                    ext.path().display(),
+                    ext.size_bytes(),
+                );
+            }
+            // Stage 9c-2c will call
+            //   `self.duckdb.create_scalar_function(...)`
+            // for each scalar registration harvested from the
+            // ducklink `ExtensionInstance::drain_pending()`. Failures
+            // will surface into `install_result` via a mutex-guarded
+            // capture (or a redesign that hoists the loop OUT of the
+            // Once closure). Left as-is for the stub — no failure
+            // path exists yet.
+            install_result = Ok(());
+        });
+        install_result
     }
 
     /// (Re)materialize every registered relation into the engine
