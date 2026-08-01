@@ -109,17 +109,87 @@ export function getWakeIntervalMs() {
     return WAKE_INTERVAL_MS;
 }
 
-// Token → live RTCDataChannel registry. Cleared by
+// Token → live RTCDataChannel registry entry. Cleared by
 // unregisterPreconnected after the channel is adopted so the same
 // token isn't handed out twice.
+//
+// Each entry: { dc, buffer, listener, overflowed }.
+//   * dc:         the RTCDataChannel.
+//   * buffer:     Array of `MessageEvent.data` values received in the
+//                 window between DC-open (registerPreconnected call)
+//                 and the wasm-side session's DataChannel constructor
+//                 attaching its own `message` listener. Bounded at
+//                 PRECONNECT_BUFFER_LIMIT to avoid unbounded growth
+//                 if a session never adopts the token.
+//   * listener:   the temporary buffering listener. Removed by the
+//                 DataChannel constructor once ownership transfers.
+//   * overflowed: true once the buffer has dropped at least one
+//                 message due to the bound; used to warn exactly
+//                 once per token.
 const preconnected = new Map();
+
+// M24 — bound the pre-adoption message buffer. The DC-open →
+// session.open window is normally sub-millisecond, so 4096 messages
+// is comfortably above any plausible burst. Set at compile time
+// rather than made configurable to keep the failure mode obvious.
+const PRECONNECT_BUFFER_LIMIT = 4096;
 
 /**
  * Register an already-open RTCDataChannel under a token. Call from
  * the driver AFTER awaiting the data channel's `open` event.
+ *
+ * # M24 message-loss fix
+ *
+ * RTCDataChannel dispatches `message` events synchronously — messages
+ * that arrive before any listener is attached are dropped on the
+ * floor (there's no implicit backing queue on the WHATWG spec side).
+ * Prior to M24, the wasm-side `DataChannel` constructor was the only
+ * listener attachment site, and any SCTP frame arriving between the
+ * driver's `open` event and the wasm session's
+ * `link-network::connect(token)` invocation was lost. In the sequential
+ * single-session-per-pair topology (M22 and earlier), the offerer
+ * often started publishing while the answerer was still initialising
+ * its session — losing the first InitAck / OpenAck of the Zenoh FSM
+ * and hanging the pair.
+ *
+ * This impl attaches a buffering listener at registration time; the
+ * DataChannel constructor drains it into `_queue` and detaches the
+ * listener as it takes ownership. The buffer is bounded — see
+ * PRECONNECT_BUFFER_LIMIT — with a single warn log per token when
+ * exceeded, so runaway backlog (e.g. a session that never adopts
+ * the token) is visible without spamming the console.
  */
 export function registerPreconnected(token, dataChannel) {
-    preconnected.set(token, dataChannel);
+    // Idempotency guard: re-registering the same token would leak the
+    // previous entry's listener. Detach and drop.
+    const prev = preconnected.get(token);
+    if (prev && prev.listener) {
+        try {
+            prev.dc.removeEventListener('message', prev.listener);
+        } catch (_e) { /* dc may have been torn down */ }
+    }
+    // Force ArrayBuffer binaryType so the buffered `MessageEvent.data`
+    // and the DataChannel-constructor `_onMessage` handler see the
+    // same value shape. Some browsers default to 'blob'; setting
+    // explicitly is defensive and matches the DataChannel constructor.
+    dataChannel.binaryType = 'arraybuffer';
+    const entry = { dc: dataChannel, buffer: [], listener: null, overflowed: false };
+    entry.listener = (evt) => {
+        if (entry.buffer.length >= PRECONNECT_BUFFER_LIMIT) {
+            if (!entry.overflowed) {
+                entry.overflowed = true;
+                console.warn(
+                    `registerPreconnected(${token}): pre-adoption buffer exceeded ` +
+                    `${PRECONNECT_BUFFER_LIMIT} messages; dropping subsequent frames ` +
+                    `until DataChannel.connect(token) is called`,
+                );
+            }
+            return;
+        }
+        entry.buffer.push(evt.data);
+    };
+    dataChannel.addEventListener('message', entry.listener);
+    preconnected.set(token, entry);
 }
 
 /**
@@ -129,6 +199,12 @@ export function registerPreconnected(token, dataChannel) {
  * token slot.
  */
 export function unregisterPreconnected(token) {
+    const entry = preconnected.get(token);
+    if (entry && entry.listener) {
+        try {
+            entry.dc.removeEventListener('message', entry.listener);
+        } catch (_e) { /* dc may have been torn down */ }
+    }
     preconnected.delete(token);
 }
 
@@ -158,10 +234,18 @@ export class DataChannel {
      * Look up a preregistered RTCDataChannel by token. Throws
      * RtcError shape on failure — jco's transpiled binding maps
      * thrown values into result::err at the ABI level.
+     *
+     * # M24 buffer handoff
+     *
+     * `registerPreconnected` attaches a temporary buffering listener
+     * to catch messages that arrive before the wasm session opens.
+     * We hand that buffer plus the buffering-listener handle to the
+     * DataChannel constructor, which drains the buffer into `_queue`
+     * and detaches the buffering listener as it takes ownership.
      */
     static connect(token) {
-        const dc = preconnected.get(token);
-        if (!dc) {
+        const entry = preconnected.get(token);
+        if (!entry) {
             throw {
                 tag: 'invalid-state',
                 val: `no preregistered data-channel for ${token}; call registerPreconnected(token, dc) first`,
@@ -169,10 +253,15 @@ export class DataChannel {
         }
         // Consume the registration so the same token can't be adopted twice.
         preconnected.delete(token);
-        return new DataChannel(dc, token);
+        return new DataChannel(entry.dc, token, entry.buffer, entry.listener);
     }
 
-    constructor(dc, token) {
+    // `preBuffer` and `preListener` (M24) are the M24 pre-adoption
+    // buffer + the buffering listener that captured it — see
+    // `registerPreconnected`. Callers that construct a DataChannel
+    // without going through `preconnected` can omit them (they
+    // default to an empty buffer / no listener to detach).
+    constructor(dc, token, preBuffer = null, preListener = null) {
         this._dc = dc;
         this._token = token;
         // Inbound message queue populated by onmessage. Producer is
@@ -293,6 +382,32 @@ export class DataChannel {
                 this._wakeInterval = null;
             }
         };
+
+        // M24 pre-adoption buffer drain. Detach the temporary
+        // buffering listener FIRST so no message is delivered to both
+        // it and `_onMessage`. Then drain the captured buffer into
+        // `_queue` (converted to the same Uint8Array shape `_onMessage`
+        // produces so `recv()` sees uniform values). All of this runs
+        // synchronously within `DataChannel.connect(token)`'s call
+        // stack — no `message` event can interleave between detach and
+        // real-listener attach, so no window is opened.
+        if (preListener) {
+            try {
+                this._dc.removeEventListener('message', preListener);
+            } catch (_e) { /* dc may have been torn down */ }
+        }
+        if (preBuffer && preBuffer.length > 0) {
+            for (const data of preBuffer) {
+                let bytes = null;
+                if (data instanceof ArrayBuffer) {
+                    bytes = new Uint8Array(data);
+                } else if (ArrayBuffer.isView(data)) {
+                    bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+                }
+                if (bytes) this._queue.push(bytes);
+                // silently drop non-binary frames — matches `_onMessage`
+            }
+        }
 
         this._dc.addEventListener('message', this._onMessage);
         this._dc.addEventListener('close', this._onClose);
