@@ -1,0 +1,241 @@
+From 0000000000000000000000000000000000000035 Mon Sep 17 00:00:00 2001
+From: m25 <m25@local>
+Date: Sat, 1 Aug 2026 07:20:00 -0400
+Subject: [PATCH] test(m25-faceclosed-test): deterministic Mux FaceClosed unit test
+
+Adds a deterministic Rust unit test for the
+`Mux::send_push_with_reason -> Err(DropReason::FaceClosed)` path wired
+in patch 0030 (M22-upstream drop-reason enrichment).
+
+The M24 empirical probe in
+`crates/zenoh-wasm-npm-package/examples/m24-faceclosed-probe.mjs`
+could not reliably reproduce the `Weak::upgrade` race on loopback (see
+`docs/milestone-24-probe-doc.md` "Why loopback cannot reliably
+reproduce the race"). Without a deterministic test the FaceClosed
+mapping in `Mux::send_push_with_reason` has no regression guard.
+
+Approach (M24 landing's option 1 - "smallest patch, no new
+integration harness"):
+
+* Add a `broken_transport_unicast()` factory in
+  `io/zenoh-transport/src/unicast/test_helpers.rs`. It builds a
+  `MockTransportUnicastInner`, wraps it in an `Arc`, downgrades to
+  the `Weak` that `TransportUnicast` internally holds, then drops
+  the sole strong `Arc` before returning. Subsequent
+  `TransportUnicast::get_inner()` calls therefore always return
+  `Err("Transport unicast closed")`, and `TransportUnicast::schedule`
+  returns `Err(_)` deterministically. Reuses the existing
+  `MockTransportUnicastInner` (no new mock impl, no new trait
+  boilerplate); the `on_schedule` callback is `unreachable!()` since
+  it should never fire while the transport is broken. Feature-gated
+  the same way `mock_transport_unicast` is (`#[cfg(feature = "test")]`
+  via the whole `test_helpers` module).
+
+* Add `#[cfg(all(test, feature = "test"))] mod tests` at the bottom
+  of `zenoh/src/net/primitives/mux.rs` with three tests:
+
+  1. `send_push_with_reason_broken_transport_maps_to_face_closed` -
+     the primary regression guard. Builds a `Mux` around
+     `broken_transport_unicast()` and asserts `send_push_with_reason`
+     returns `Err(DropReason::FaceClosed)`.
+  2. `send_push_with_reason_healthy_transport_returns_ok` - the
+     control case. Builds a `Mux` around `mock_transport_unicast`
+     whose default `schedule` returns `Ok(true)`; asserts
+     `send_push_with_reason` returns `Ok(())` and that the mock
+     received exactly one scheduled message.
+  3. `send_push_broken_transport_returns_false` - sanity check that
+     the older bool `send_push` path (patch 0026) still collapses
+     the same `TransportUnicast::schedule` failure into `false`, so
+     the two call sites stay behavior-compatible.
+
+Scope-discipline notes:
+
+* Verification: `cargo test -p zenoh --features test --lib mux::tests`
+  (three tests, all pass). The `--features test` flag is required
+  because `test_helpers.rs` is gated by `zenoh-transport`'s `test`
+  feature (existing convention).
+* The counter-invariant `sum(drops_by_reason) == push_drops` lives
+  one layer up in `net::routing::dispatcher::pubsub::route_data` and
+  is out of scope for this patch - already exercised by the
+  `BoundedDropsBySubscriber` unit tests in
+  `net::routing::dispatcher::face::tests`. Adding an integration
+  test that spins up the whole `route_data` fan-out is deferred as
+  M26-followup (see `docs/milestone-25-faceclosed-test.md`).
+* Test-only code, no runtime behavior change, no wasm regen.
+---
+ io/zenoh-transport/src/unicast/test_helpers.rs |  37 +++++
+ zenoh/src/net/primitives/mux.rs                | 109 +++++++++++++++
+ 2 files changed, 146 insertions(+)
+
+diff --git a/io/zenoh-transport/src/unicast/test_helpers.rs b/io/zenoh-transport/src/unicast/test_helpers.rs
+index aa09a6923..e9006bd77 100644
+--- a/io/zenoh-transport/src/unicast/test_helpers.rs
++++ b/io/zenoh-transport/src/unicast/test_helpers.rs
+@@ -162,6 +162,43 @@ pub fn mock_transport_unicast(
+     (transport, inner)
+ }
+
++/// M25-faceclosed-test: deterministic constructor for a [`TransportUnicast`]
++/// whose underlying `Weak<dyn TransportUnicastTrait>` will never upgrade.
++///
++/// Every method on the returned `TransportUnicast` that reaches through
++/// `get_inner()` — most importantly `schedule()` — returns
++/// `Err("Transport unicast closed")` because the sole owning `Arc` is
++/// dropped before this function returns.
++///
++/// This is the deterministic verification path enumerated as option 1 in
++/// `docs/milestone-24-probe-doc.md` §"Deterministic verification path":
++/// the empirical wasm→zenohd probe in `examples/m24-faceclosed-probe.mjs`
++/// cannot reliably reproduce the `Weak::upgrade` race on loopback (see the
++/// probe's landing doc for the three narrower race windows that would be
++/// required), so downstream tests that need to assert on the router-side
++/// `FaceClosed` drop-reason attribution — `Mux::send_push_with_reason`
++/// mapping `Err(_)` from `schedule` to `DropReason::FaceClosed`, and
++/// `route_data`'s `bump_push_drop_by_subscriber(..., FaceClosed)` call
++/// site — use this helper instead.
++pub fn broken_transport_unicast() -> TransportUnicast {
++    let inner = Arc::new(MockTransportUnicastInner {
++        zid: ZenohIdProto::default(),
++        whatami: WhatAmI::Client,
++        // If `schedule` is ever reached the `Weak::upgrade` in
++        // `TransportUnicast::get_inner` succeeded — this callback firing
++        // is the assertion that the "broken" invariant has broken.
++        on_schedule: Arc::new(|_| {
++            unreachable!("broken_transport_unicast: schedule reached — Weak upgrade unexpectedly succeeded")
++        }),
++    });
++    let erased: Arc<dyn TransportUnicastTrait> = inner;
++    let transport = TransportUnicast::from(&erased);
++    // Drop the sole strong reference so `Weak::upgrade` always returns
++    // None. The `TransportUnicast` retains only the `Weak` internally.
++    drop(erased);
++    transport
++}
++
+ pub fn make_transport_manager_builder(
+     #[cfg(feature = "transport_multilink")] max_links: usize,
+     lowlatency_transport: bool,
+diff --git a/zenoh/src/net/primitives/mux.rs b/zenoh/src/net/primitives/mux.rs
+index cff07bdb5..55eb23104 100644
+--- a/zenoh/src/net/primitives/mux.rs
++++ b/zenoh/src/net/primitives/mux.rs
+@@ -266,7 +266,116 @@ impl EPrimitives for Mux {
+         self
+     }
+ }
++
++// Patch 0035 (M25-faceclosed-test — deterministic FaceClosed unit test):
++// exercises `Mux::send_push_with_reason` end-to-end against the two
++// TransportUnicast outcomes it maps to a `DropReason`:
++//
++// * torn-down transport (`Weak::upgrade` fails → `schedule` returns
++//   `Err(_)`) → `Err(DropReason::FaceClosed)`, and
++// * healthy transport (`schedule` returns `Ok(true)`) → `Ok(())`.
++//
++// The FaceClosed path is the M22-upstream drop-reason enrichment (patch
++// 0030) that could not be triggered by the wasm→zenohd loopback probe
++// in `crates/zenoh-wasm-npm-package/examples/m24-faceclosed-probe.mjs`
++// — see `docs/milestone-24-probe-doc.md` §"Why loopback cannot reliably
++// reproduce the race". Without this deterministic test the code path
++// has no regression guard.
++//
++// Requires the `test` feature to be enabled because it uses
++// `zenoh_transport::unicast::test_helpers` (feature-gated in
++// `zenoh-transport` and re-enabled by zenoh's own `test` feature). Run
++// with `cargo test -p zenoh --features test --lib mux::tests`.
++//
++// The counter-invariant `sum(drops_by_reason) == push_drops` lives one
++// layer up in `net::routing::dispatcher::pubsub::route_data`, which
++// bumps `FaceState::drops_by_reason[reason]` and `FaceState::push_drops`
++// off the `reason` returned by this method. That invariant is already
++// exercised by the `BoundedDropsBySubscriber` unit tests in
++// `net::routing::dispatcher::face::tests`; adding an integration test
++// that spins up the whole `route_data` fan-out would exceed the M25
++// scope-discipline budget (see the M25 landing doc, M26-followup).
++#[cfg(all(test, feature = "test"))]
++mod tests {
++    use std::sync::{Arc, Mutex};
+
++    use zenoh_protocol::{
++        core::{Reliability, WhatAmI, ZenohIdProto},
++        network::{NetworkBody, Push},
++    };
++    use zenoh_transport::unicast::test_helpers::{
++        broken_transport_unicast, mock_transport_unicast,
++    };
++
++    use super::{DropReason, EPrimitives, Mux};
++    use crate::net::routing::interceptor::InterceptorsChain;
++
++    /// M25-faceclosed-test: the primary regression guard for patch 0030's
++    /// `Err(_) → DropReason::FaceClosed` mapping. Constructs a `Mux`
++    /// wrapping a `TransportUnicast` whose `Weak` will never upgrade,
++    /// then asserts `send_push_with_reason` returns
++    /// `Err(DropReason::FaceClosed)`.
++    #[test]
++    fn send_push_with_reason_broken_transport_maps_to_face_closed() {
++        let transport = broken_transport_unicast();
++        let mux = Mux::new(transport, InterceptorsChain::empty());
++        let mut push = Push::from(vec![0xAAu8, 0xBB, 0xCC]);
++        let outcome = mux.send_push_with_reason(&mut push, Reliability::Reliable);
++        assert_eq!(
++            outcome,
++            Err(DropReason::FaceClosed),
++            "torn-down transport (Weak::upgrade -> None) must attribute to FaceClosed",
++        );
++    }
++
++    /// M25-faceclosed-test: control case. A healthy mock transport whose
++    /// `schedule` returns `Ok(true)` must produce `Ok(())` from
++    /// `send_push_with_reason`. Together with the FaceClosed assertion
++    /// above this pins both branches of the match on
++    /// `TransportUnicast::schedule`'s return value.
++    #[test]
++    fn send_push_with_reason_healthy_transport_returns_ok() {
++        let scheduled: Arc<Mutex<Vec<NetworkBody>>> = Arc::new(Mutex::new(Vec::new()));
++        let sink = Arc::clone(&scheduled);
++        let (transport, _keepalive) = mock_transport_unicast(
++            ZenohIdProto::default(),
++            WhatAmI::Client,
++            Arc::new(move |msg| sink.lock().unwrap().push(msg.body)),
++        );
++        let mux = Mux::new(transport, InterceptorsChain::empty());
++        let mut push = Push::from(vec![0x11u8, 0x22]);
++        let outcome = mux.send_push_with_reason(&mut push, Reliability::Reliable);
++        assert_eq!(
++            outcome,
++            Ok(()),
++            "healthy transport (schedule -> Ok(true)) must return Ok(())",
++        );
++        assert_eq!(
++            scheduled.lock().unwrap().len(),
++            1,
++            "healthy transport should have forwarded exactly one message to schedule",
++        );
++    }
++
++    /// M25-faceclosed-test: sanity that the same broken transport,
++    /// invoked through the older bool `send_push` path (patch 0026 /
++    /// M18), also reports the drop — as `false` (collapsed) instead of
++    /// the richer `DropReason::FaceClosed` variant. Ensures the two
++    /// call sites stay behavior-compatible on the same underlying
++    /// `TransportUnicast::schedule` failure.
++    #[test]
++    fn send_push_broken_transport_returns_false() {
++        let transport = broken_transport_unicast();
++        let mux = Mux::new(transport, InterceptorsChain::empty());
++        let mut push = Push::from(vec![0xDE, 0xAD]);
++        let ok = mux.send_push(&mut push, Reliability::Reliable);
++        assert!(
++            !ok,
++            "torn-down transport must surface as false from the bool send_push path",
++        );
++    }
++}
++
+ pub struct McastMux {
+     pub handler: TransportMulticast,
+     pub(crate) face: OnceLock<Face>,
+--
+2.55.0
+
