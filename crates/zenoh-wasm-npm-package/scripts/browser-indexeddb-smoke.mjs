@@ -4,6 +4,13 @@
 // `IndexedDBReplayStorage` smoke.
 // Milestone 24 — cross-browser: iterate the smoke across chromium,
 // firefox, and webkit via the `M24_BROWSERS` env knob.
+// Milestone 26 — optional Playwright trace uploads: `M26_TRACE=on`
+// records screenshots + DOM snapshots + sources per scenario into
+// `trace-<browser>-<scenario>.zip` under `M26_TRACE_DIR`. The zips
+// open at https://trace.playwright.dev/ (or via
+// `npx playwright show-trace <file>`) and let a debugger step through
+// every action the harness took, which the plain `smoke.log`
+// transcript cannot show.
 //
 // Runs each scenario from `examples/browser-indexeddb-harness.html`
 // under one or more browser engines, waits for the JSON `#result`
@@ -40,11 +47,21 @@
 //                             non-empty subset of `chromium,firefox,webkit`
 //                             (default `chromium`). Repeats are ignored;
 //                             unknown names abort with exit 2.
+//   M26_TRACE               — "on" to record a Playwright trace per
+//                             scenario (screenshots + snapshots + sources).
+//                             Default off — backward-compatible with M23/M24.
+//                             Trace zips open at trace.playwright.dev.
+//   M26_TRACE_DIR           — where to write `trace-<browser>-<scenario>.zip`.
+//                             Default: process cwd. In CI the shell wrapper
+//                             sets this to the smoke `$LOG_DIR` so the
+//                             existing `upload-artifact` step grabs traces
+//                             alongside `smoke.log`.
 //   PLAYWRIGHT_BROWSERS_PATH — respected by Playwright itself
 //
 // Usage:
 //   node scripts/browser-indexeddb-smoke.mjs
 //   M24_BROWSERS=chromium,firefox,webkit node scripts/browser-indexeddb-smoke.mjs
+//   M26_TRACE=on M26_TRACE_DIR=/tmp/pw-traces node scripts/browser-indexeddb-smoke.mjs
 
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -59,6 +76,16 @@ const HEADLESS = process.env.M23_HEADLESS !== '0';
 const KEEP_LOGS = process.env.M23_KEEP_LOGS === '1';
 const RUN_ID = process.env.M23_RUN_ID || `${process.pid}-${Date.now()}`;
 const FORCE_PORT = parseInt(process.env.M23_PORT || '0', 10);
+
+// M26 — per-scenario Playwright trace recording. Opt-in via
+// `M26_TRACE=on` so M23/M24 callers see byte-identical behaviour when
+// the knob is unset. `M26_TRACE_DIR` defaults to cwd (the package dir
+// when driven by the shell wrapper); CI overrides it to `$LOG_DIR` so
+// the existing artifact-upload step packages traces with `smoke.log`.
+const TRACE_ON = (process.env.M26_TRACE || '').toLowerCase() === 'on';
+const TRACE_DIR = TRACE_ON
+    ? path.resolve(process.env.M26_TRACE_DIR || process.cwd())
+    : null;
 
 const SUPPORTED_BROWSERS = new Set(['chromium', 'firefox', 'webkit']);
 
@@ -185,6 +212,15 @@ const baseUrl = `http://127.0.0.1:${port}`;
 console.log(`[m24-smoke] static server on ${baseUrl} (docroot=${PKG_ROOT})`);
 console.log(`[m24-smoke] runId=${RUN_ID} headless=${HEADLESS} timeout=${TIMEOUT_MS}ms`);
 console.log(`[m24-smoke] browsers=${BROWSERS.join(',')}`);
+if (TRACE_ON) {
+    // Materialise the trace dir up front so a first-scenario failure
+    // still produces a zip (stopChunk would otherwise error if the
+    // parent dir vanished mid-run).
+    fs.mkdirSync(TRACE_DIR, { recursive: true });
+    console.log(`[m26-smoke] trace recording ON — dir=${TRACE_DIR}`);
+} else {
+    console.log('[m26-smoke] trace recording OFF (set M26_TRACE=on to enable)');
+}
 
 // ---- ensure the dist bundle is present ------------------------------
 const distFile = path.join(PKG_ROOT, 'dist', 'replay-storage-indexeddb.js');
@@ -230,6 +266,30 @@ async function runBrowser(name) {
         console.error(`[m24-smoke] [${name}] pageerror: ${err && err.stack ? err.stack : err}`);
     });
 
+    // M26 — start a single tracing session per context, then carve it
+    // into per-scenario chunks via startChunk/stopChunk. This mirrors
+    // the recipe Playwright's own docs recommend for "one zip per
+    // logical step" and keeps trace files bounded (a single big trace
+    // over four scenarios is harder to navigate at trace.playwright.dev
+    // and would also drag persist-write's timeline through persist-read
+    // even when only one scenario broke).
+    if (TRACE_ON) {
+        try {
+            await context.tracing.start({
+                screenshots: true,
+                snapshots: true,
+                sources: true,
+            });
+        } catch (e) {
+            // Non-fatal — a browser that refuses to trace should not
+            // fail the smoke; the transcript is still produced.
+            console.error(
+                `[m26-smoke] [${name}] tracing.start failed (continuing without traces): `
+                    + `${e && e.message ? e.message : e}`,
+            );
+        }
+    }
+
     const perBrowser = [];
     try {
         for (const sc of SCENARIOS) {
@@ -238,51 +298,105 @@ async function runBrowser(name) {
                 + `&runId=${encodeURIComponent(runIdForBrowser)}`;
             console.log(`[m24-smoke] [${name}] --- scenario: ${sc.name} ---`);
             console.log(`[m24-smoke] [${name}] goto ${url}`);
-            await page.goto(url, { waitUntil: 'domcontentloaded' });
-            let raw;
-            try {
-                raw = await page.waitForFunction(
-                    () => {
-                        const el = document.getElementById('result');
-                        return el && el.textContent && el.textContent.length > 0
-                            ? el.textContent
-                            : null;
-                    },
-                    undefined,
-                    { timeout: TIMEOUT_MS, polling: 100 },
-                );
-            } catch (e) {
-                console.error(`[m24-smoke] [${name}] TIMEOUT waiting for #result on ${sc.name}: ${e.message}`);
-                const pageLog = await page
-                    .locator('#log')
-                    .textContent()
-                    .catch(() => '(no log)');
-                console.error(`[m24-smoke] [${name}] page log:\n${pageLog}`);
-                perBrowser.push({ browser: name, scenario: sc.name, status: 'timeout' });
-                continue;
+
+            // Per-scenario trace chunk — one zip covers one scenario's
+            // goto + waitForFunction, so the artifact name mirrors the
+            // scenario that failed.
+            if (TRACE_ON) {
+                await context.tracing
+                    .startChunk({ title: `${name}:${sc.name}` })
+                    .catch((e) => {
+                        console.error(
+                            `[m26-smoke] [${name}] startChunk(${sc.name}) failed: `
+                                + `${e && e.message ? e.message : e}`,
+                        );
+                    });
             }
-            const text = await raw.jsonValue();
-            let parsed;
+
+            let scenarioStatus;
+            let scenarioDetails;
             try {
-                parsed = JSON.parse(text);
-            } catch (e) {
-                console.error(`[m24-smoke] [${name}] non-JSON #result on ${sc.name}: ${text.slice(0, 200)}…`);
-                perBrowser.push({ browser: name, scenario: sc.name, status: 'malformed' });
-                continue;
-            }
-            if (parsed.status === 'ok') {
-                console.log(`[m24-smoke] [${name}]   OK   ${sc.name} details=${JSON.stringify(parsed.details)}`);
-                if (KEEP_LOGS && parsed.log) {
-                    console.log(`[m24-smoke] [${name}]   log:\n${parsed.log}`);
+                await page.goto(url, { waitUntil: 'domcontentloaded' });
+                let raw;
+                try {
+                    raw = await page.waitForFunction(
+                        () => {
+                            const el = document.getElementById('result');
+                            return el && el.textContent && el.textContent.length > 0
+                                ? el.textContent
+                                : null;
+                        },
+                        undefined,
+                        { timeout: TIMEOUT_MS, polling: 100 },
+                    );
+                } catch (e) {
+                    console.error(`[m24-smoke] [${name}] TIMEOUT waiting for #result on ${sc.name}: ${e.message}`);
+                    const pageLog = await page
+                        .locator('#log')
+                        .textContent()
+                        .catch(() => '(no log)');
+                    console.error(`[m24-smoke] [${name}] page log:\n${pageLog}`);
+                    scenarioStatus = 'timeout';
+                    perBrowser.push({ browser: name, scenario: sc.name, status: 'timeout' });
+                    continue;
                 }
-                perBrowser.push({ browser: name, scenario: sc.name, status: 'ok', details: parsed.details });
-            } else {
-                console.error(`[m24-smoke] [${name}]   FAIL ${sc.name}: ${JSON.stringify(parsed.details)}`);
-                if (parsed.log) console.error(`[m24-smoke] [${name}]   page log:\n${parsed.log}`);
-                perBrowser.push({ browser: name, scenario: sc.name, status: 'fail', details: parsed.details });
+                const text = await raw.jsonValue();
+                let parsed;
+                try {
+                    parsed = JSON.parse(text);
+                } catch (e) {
+                    console.error(`[m24-smoke] [${name}] non-JSON #result on ${sc.name}: ${text.slice(0, 200)}…`);
+                    scenarioStatus = 'malformed';
+                    perBrowser.push({ browser: name, scenario: sc.name, status: 'malformed' });
+                    continue;
+                }
+                if (parsed.status === 'ok') {
+                    console.log(`[m24-smoke] [${name}]   OK   ${sc.name} details=${JSON.stringify(parsed.details)}`);
+                    if (KEEP_LOGS && parsed.log) {
+                        console.log(`[m24-smoke] [${name}]   log:\n${parsed.log}`);
+                    }
+                    scenarioStatus = 'ok';
+                    scenarioDetails = parsed.details;
+                    perBrowser.push({ browser: name, scenario: sc.name, status: 'ok', details: parsed.details });
+                } else {
+                    console.error(`[m24-smoke] [${name}]   FAIL ${sc.name}: ${JSON.stringify(parsed.details)}`);
+                    if (parsed.log) console.error(`[m24-smoke] [${name}]   page log:\n${parsed.log}`);
+                    scenarioStatus = 'fail';
+                    scenarioDetails = parsed.details;
+                    perBrowser.push({ browser: name, scenario: sc.name, status: 'fail', details: parsed.details });
+                }
+            } finally {
+                // Always try to flush the chunk — a trace of the failing
+                // scenario is exactly what the milestone exists to
+                // preserve. Absorb write errors so they don't mask the
+                // scenario's own status.
+                if (TRACE_ON) {
+                    const tracePath = path.join(
+                        TRACE_DIR,
+                        `trace-${name}-${sc.name}.zip`,
+                    );
+                    await context.tracing
+                        .stopChunk({ path: tracePath })
+                        .then(() => {
+                            console.log(
+                                `[m26-smoke] [${name}]   trace: ${tracePath} `
+                                    + `(status=${scenarioStatus || 'unknown'})`,
+                            );
+                        })
+                        .catch((e) => {
+                            console.error(
+                                `[m26-smoke] [${name}] stopChunk(${sc.name}) failed: `
+                                    + `${e && e.message ? e.message : e}`,
+                            );
+                        });
+                }
             }
+            void scenarioDetails; // keep the finally-scope var alive for clarity
         }
     } finally {
+        if (TRACE_ON) {
+            await context.tracing.stop().catch(() => {});
+        }
         await context.close().catch(() => {});
         await browser.close().catch(() => {});
     }

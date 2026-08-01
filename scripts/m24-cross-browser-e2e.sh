@@ -38,6 +38,12 @@
 #   M24_SKIP_PLAYWRIGHT_INSTALL — "1" to skip `playwright install`
 #                                 even if browsers look missing (CI
 #                                 path where a wrapper handles installs)
+#   M26_TRACE                  — "on" to record a Playwright trace per
+#                                scenario. Traces land in $LOG_DIR as
+#                                `trace-<browser>-<scenario>.zip` and are
+#                                opened at https://trace.playwright.dev/
+#                                (or via `npx playwright show-trace`).
+#                                Default off — M23/M24 callers unchanged.
 #
 # Exit codes:
 #   0 — every browser passed every scenario.
@@ -52,7 +58,14 @@ cd "$REPO_ROOT"
 : "${LOG_DIR:=$(mktemp -d -t m24-cross-browser-XXXXXX)}"
 : "${M24_SKIP_PLAYWRIGHT_INSTALL:=}"
 : "${M24_BROWSERS:=chromium,firefox,webkit}"
+: "${M26_TRACE:=}"
 export M24_BROWSERS
+export M26_TRACE
+# Route trace output into $LOG_DIR so the CI upload-artifact step packs
+# them alongside smoke.log without needing a second upload block. Only
+# meaningful when M26_TRACE=on; harmless (unread) otherwise. Absolute
+# path so it survives the driver's `cd $PKG_DIR`.
+export M26_TRACE_DIR="$LOG_DIR"
 
 PKG_DIR="crates/zenoh-wasm-npm-package"
 
@@ -60,6 +73,7 @@ echo "[m24-e2e] repo root:     $REPO_ROOT"
 echo "[m24-e2e] package dir:   $PKG_DIR"
 echo "[m24-e2e] log dir:       $LOG_DIR"
 echo "[m24-e2e] browsers:      $M24_BROWSERS"
+echo "[m24-e2e] trace:         ${M26_TRACE:-off} (dir=$M26_TRACE_DIR)"
 
 # ---- preflight ------------------------------------------------------
 echo "[m24-e2e] step 1: preflight"

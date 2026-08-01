@@ -81,6 +81,17 @@ jobs:
             # per matrix cell, so the e2e script can skip its own
             # idempotent `npx playwright install` re-check.
             M24_SKIP_PLAYWRIGHT_INSTALL: "1"
+            # M26 — always record per-scenario Playwright traces. Cost
+            # analysis: ~30-80 KB per trace zip × 4 scenarios × 1 browser
+            # per cell = <400 KB per matrix cell. GitHub Actions artifact
+            # storage is free up to 500 MB per repo and traces are only
+            # kept 7 days (retention-days below), so always-on beats the
+            # complexity of a failure-only trace mode (which Playwright's
+            # `trace-on-first-retry` implies retries — this smoke is a
+            # single shot, not a retryable test-runner suite).
+            # Traces land in $LOG_DIR (see wrapper) and open at
+            # https://trace.playwright.dev/ or via `npx playwright show-trace`.
+            M26_TRACE: "on"
         steps:
             - uses: actions/checkout@v4
 
@@ -127,15 +138,19 @@ jobs:
             - name: Run M24 cross-browser smoke (${{ matrix.browser }})
               run: bash scripts/m24-cross-browser-e2e.sh
 
-            - name: Upload smoke logs on failure
+            - name: Upload smoke logs + traces on failure
               if: failure()
               uses: actions/upload-artifact@v4
               with:
                   name: m24-${{ matrix.browser }}-logs
                   # The e2e script writes each run's logs to a mktemp'd
-                  # /tmp/m24-cross-browser-<rand>/ directory. Grab any of
-                  # them so a failure has smoke.log + playwright install
-                  # transcripts attached to the run.
+                  # /tmp/m24-cross-browser-<rand>/ directory. With M26
+                  # trace recording enabled (see M26_TRACE=on above)
+                  # the same directory now also contains
+                  # `trace-<browser>-<scenario>.zip` per scenario, which
+                  # opens at https://trace.playwright.dev/ (or via
+                  # `npx playwright show-trace <file>`) to step through
+                  # the failing page interaction.
                   path: |
                       /tmp/m24-cross-browser-*/
                   if-no-files-found: ignore
