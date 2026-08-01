@@ -1,0 +1,309 @@
+<!doctype html>
+<html>
+<!--
+    SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+
+    Milestone 23 — real-browser smoke harness for
+    `IndexedDBReplayStorage`. Node-side testing has always used
+    `fake-indexeddb` (see `indexeddb-storage-example.mjs`), which is
+    good for happy-path structural coverage but does not observe
+    real-browser transaction-lifecycle, quota, or async-iterator
+    boundary behaviour. This harness drives the same class through the
+    genuine browser `indexedDB` global under headless Chromium.
+
+    Dispatched by `scripts/browser-indexeddb-smoke.mjs`; each scenario
+    is one page navigation (`?scenario=<name>`). The harness serialises
+    a JSON result into `<pre id="result">` when the scenario finishes
+    or fails, and the driver waits on that element.
+
+    Scenarios:
+
+      roundtrip-cap    — put 100 samples with `maxSamples=100`, then a
+                         101st; verify size=100 and the oldest was
+                         evicted; drain via `loadSince(0n)` and verify
+                         100 entries come back in seq order.
+
+      persist-write    — put 50 samples under db name `m23-persist-<runId>`
+                         (runId is supplied by the driver via a URL
+                         param so the persist pair share a name). Close
+                         the storage handle. Verify size=50.
+
+      persist-read     — open the SAME db name and verify size=50 and
+                         `latestSeq()==50n` without re-writing. Proves
+                         IndexedDB survives navigation.
+
+      ttl              — put 20 samples with `ttlMs=100`, wait 200 ms
+                         real time, then a lazy-reclaim write; verify
+                         `loadSince(0n)` returns only the fresh record.
+
+    All scenarios write:
+      {"status":"ok"|"fail","scenario":"...","details":{...},"log":"..."}
+    to `document.getElementById('result').textContent`.
+-->
+<head>
+    <meta charset="utf-8">
+    <title>M23 IndexedDBReplayStorage browser smoke</title>
+</head>
+<body>
+    <h1>M23 IndexedDBReplayStorage browser smoke</h1>
+    <p>Scenario: <span id="scenario-name">?</span></p>
+    <pre id="log"></pre>
+    <hr>
+    <pre id="result"></pre>
+    <script type="module">
+        import { IndexedDBReplayStorage } from '../dist/replay-storage-indexeddb.js';
+
+        const params = new URLSearchParams(location.search);
+        const scenario = params.get('scenario') || '';
+        const runId = params.get('runId') || `default-${Date.now()}`;
+        document.getElementById('scenario-name').textContent = scenario;
+
+        const logEl = document.getElementById('log');
+        const resultEl = document.getElementById('result');
+        const lines = [];
+        function log(msg) {
+            const line = `[${new Date().toISOString().slice(11, 23)}] ${msg}`;
+            lines.push(line);
+            logEl.textContent = lines.join('\n');
+            // Also mirror to console so `--report console` runs are debuggable.
+            console.log(line);
+        }
+        function report(status, details) {
+            resultEl.textContent = JSON.stringify({
+                status,
+                scenario,
+                runId,
+                details,
+                log: lines.join('\n'),
+            });
+        }
+
+        function mkSample(keyExpr, body) {
+            return {
+                keyExpr,
+                payload: new TextEncoder().encode(body),
+                encoding: 'text/plain',
+            };
+        }
+        async function drain(iter) {
+            const out = [];
+            for await (const e of iter) out.push(e);
+            return out;
+        }
+        function sleep(ms) {
+            return new Promise((r) => setTimeout(r, ms));
+        }
+
+        // -- scenarios ---------------------------------------------------
+
+        async function scenarioRoundtripCap() {
+            const dbName = `m23-roundtrip-${runId}`;
+            log(`open storage ${dbName} (maxSamples=100)`);
+            const s = new IndexedDBReplayStorage({ dbName, maxSamples: 100 });
+            try {
+                // Ensure a clean slate — if a prior harness run left rows,
+                // the cap-verify below would be off. `destroy()` deletes
+                // then leaves the storage ready to re-open on next save.
+                await s.destroy();
+
+                const s2 = new IndexedDBReplayStorage({ dbName, maxSamples: 100 });
+                try {
+                    log('put 100 samples');
+                    for (let i = 1; i <= 100; i++) {
+                        await s2.save(BigInt(i), mkSample(`demo/m23/${i}`, `msg-${i}`));
+                    }
+                    let size = await s2.size();
+                    let latest = await s2.latestSeq();
+                    log(`  after 100: size=${size} latest=${latest}`);
+                    if (size !== 100) throw new Error(`expected size=100 got ${size}`);
+                    if (latest !== 100n) throw new Error(`expected latest=100n got ${latest}`);
+
+                    log('drain via loadSince(0n)');
+                    const drained = await drain(s2.loadSince(0n));
+                    log(`  drained=${drained.length}`);
+                    if (drained.length !== 100) {
+                        throw new Error(`expected 100 drained, got ${drained.length}`);
+                    }
+                    // Verify seq monotonicity and payload integrity of a spot check.
+                    for (let i = 0; i < drained.length; i++) {
+                        const want = BigInt(i + 1);
+                        if (drained[i].seq !== want) {
+                            throw new Error(`seq mismatch at idx=${i}: want=${want} got=${drained[i].seq}`);
+                        }
+                    }
+                    const first = new TextDecoder().decode(drained[0].sample.payload);
+                    if (first !== 'msg-1') throw new Error(`payload spot-check failed: ${first}`);
+
+                    log('put 101st sample (should evict oldest by cap)');
+                    await s2.save(101n, mkSample('demo/m23/101', 'msg-101'));
+                    size = await s2.size();
+                    latest = await s2.latestSeq();
+                    log(`  after 101: size=${size} latest=${latest}`);
+                    if (size !== 100) throw new Error(`cap not enforced: size=${size}`);
+                    if (latest !== 101n) throw new Error(`latest not updated: ${latest}`);
+
+                    // Oldest (seq=1) must be gone.
+                    const afterCap = await drain(s2.loadSince(0n));
+                    const seqs = afterCap.map((e) => e.seq);
+                    if (seqs.includes(1n)) {
+                        throw new Error(`seq=1 should have been evicted; got seqs=[${seqs[0]},…,${seqs[seqs.length - 1]}]`);
+                    }
+                    if (seqs[0] !== 2n) throw new Error(`expected first-remaining=2n got ${seqs[0]}`);
+                    if (seqs[seqs.length - 1] !== 101n) throw new Error(`expected last=101n got ${seqs[seqs.length - 1]}`);
+                    log('  cap eviction verified (oldest=2n, newest=101n)');
+
+                    report('ok', { putCount: 101, finalSize: size, finalLatest: '101' });
+                } finally {
+                    await s2.destroy().catch(() => {});
+                }
+            } catch (e) {
+                report('fail', { error: e && e.stack ? e.stack : String(e) });
+            }
+        }
+
+        async function scenarioPersistWrite() {
+            const dbName = `m23-persist-${runId}`;
+            log(`open storage ${dbName} (persist-write)`);
+            // Destroy first so we start from a known-empty state even if
+            // a previous partial run left data behind.
+            const cleaner = new IndexedDBReplayStorage({ dbName });
+            await cleaner.destroy().catch(() => {});
+
+            const s = new IndexedDBReplayStorage({ dbName });
+            try {
+                log('put 50 samples');
+                for (let i = 1; i <= 50; i++) {
+                    await s.save(BigInt(i), mkSample(`demo/m23/persist/${i}`, `p-${i}`));
+                }
+                const size = await s.size();
+                const latest = await s.latestSeq();
+                log(`  size=${size} latest=${latest}`);
+                if (size !== 50) throw new Error(`expected size=50 got ${size}`);
+                if (latest !== 50n) throw new Error(`expected latest=50n got ${latest}`);
+                // Close the underlying IDB connection — the next scenario
+                // (persist-read) is a fresh page load; leaving the handle
+                // open would still be fine (browser evicts on unload) but
+                // an explicit close is closer to real code.
+                await s.close();
+                log('  closed; ready for persist-read on next navigation');
+                report('ok', { dbName, wroteCount: 50 });
+            } catch (e) {
+                report('fail', { error: e && e.stack ? e.stack : String(e) });
+            }
+        }
+
+        async function scenarioPersistRead() {
+            const dbName = `m23-persist-${runId}`;
+            log(`open storage ${dbName} (persist-read)`);
+            const s = new IndexedDBReplayStorage({ dbName });
+            try {
+                const size = await s.size();
+                const latest = await s.latestSeq();
+                log(`  size=${size} latest=${latest}`);
+                if (size !== 50) {
+                    throw new Error(`persistence broken: expected size=50 got ${size}`);
+                }
+                if (latest !== 50n) {
+                    throw new Error(`persistence broken: expected latest=50n got ${latest}`);
+                }
+                const drained = await drain(s.loadSince(0n));
+                log(`  drained ${drained.length} entries after reload`);
+                if (drained.length !== 50) {
+                    throw new Error(`drain mismatch: expected 50 got ${drained.length}`);
+                }
+                // Payload integrity spot-check across the reload boundary.
+                const first = new TextDecoder().decode(drained[0].sample.payload);
+                const last = new TextDecoder().decode(drained[drained.length - 1].sample.payload);
+                if (first !== 'p-1') throw new Error(`first payload: ${first}`);
+                if (last !== 'p-50') throw new Error(`last payload: ${last}`);
+                log('  payload spot-check passed (first=p-1, last=p-50)');
+                // Leave the DB intact — the driver may want to destroy from
+                // its side or leave for post-mortem. Standard pattern: the
+                // driver's context teardown wipes the profile.
+                await s.close();
+                report('ok', { dbName, readCount: drained.length });
+            } catch (e) {
+                report('fail', { error: e && e.stack ? e.stack : String(e) });
+            }
+        }
+
+        async function scenarioTtl() {
+            const dbName = `m23-ttl-${runId}`;
+            log(`open storage ${dbName} (ttlMs=100)`);
+            const cleaner = new IndexedDBReplayStorage({ dbName });
+            await cleaner.destroy().catch(() => {});
+
+            const s = new IndexedDBReplayStorage({ dbName, ttlMs: 100 });
+            try {
+                log('put 20 samples');
+                for (let i = 1; i <= 20; i++) {
+                    await s.save(BigInt(i), mkSample(`demo/m23/ttl/${i}`, `t-${i}`));
+                }
+                const preSize = await s.size();
+                log(`  size before wait: ${preSize}`);
+                if (preSize !== 20) throw new Error(`expected preSize=20 got ${preSize}`);
+
+                log('sleep 200 ms (TTL is 100 ms)');
+                await sleep(200);
+
+                // TTL reclaim is lazy: it fires on the next write OR on read
+                // (loadSince filters stale entries by savedAt). Do both to
+                // exercise both surfaces.
+                const drained = await drain(s.loadSince(0n));
+                log(`  loadSince(0n) after ttl expiry: ${drained.length} entries (expect 0)`);
+                if (drained.length !== 0) {
+                    const seqs = drained.map((e) => String(e.seq));
+                    throw new Error(`ttl read filter failed: got ${drained.length} entries seqs=${seqs.join(',')}`);
+                }
+
+                // Now force a reclaim-on-write and confirm size drops.
+                log('put seq=21 to trigger reclaim-on-write');
+                await s.save(21n, mkSample('demo/m23/ttl/21', 't-21'));
+                const postSize = await s.size();
+                log(`  size after reclaim-on-write: ${postSize} (expect 1)`);
+                if (postSize !== 1) {
+                    throw new Error(`reclaim-on-write failed: size=${postSize}`);
+                }
+                const finalDrain = await drain(s.loadSince(0n));
+                if (finalDrain.length !== 1 || finalDrain[0].seq !== 21n) {
+                    throw new Error(`expected only seq=21 after reclaim; got count=${finalDrain.length} first=${finalDrain[0]?.seq}`);
+                }
+                log('  ttl reclaim verified');
+                report('ok', { preSize, postSize, finalCount: finalDrain.length });
+            } catch (e) {
+                report('fail', { error: e && e.stack ? e.stack : String(e) });
+            } finally {
+                await s.destroy().catch(() => {});
+            }
+        }
+
+        // -- dispatch ----------------------------------------------------
+        (async () => {
+            try {
+                switch (scenario) {
+                    case 'roundtrip-cap':
+                        await scenarioRoundtripCap();
+                        break;
+                    case 'persist-write':
+                        await scenarioPersistWrite();
+                        break;
+                    case 'persist-read':
+                        await scenarioPersistRead();
+                        break;
+                    case 'ttl':
+                        await scenarioTtl();
+                        break;
+                    default:
+                        report('fail', {
+                            error: `unknown scenario "${scenario}" — expected one of roundtrip-cap|persist-write|persist-read|ttl`,
+                        });
+                }
+            } catch (e) {
+                // Belt-and-braces — every scenario has its own catch, but
+                // if module-load itself throws we still want a report.
+                report('fail', { error: e && e.stack ? e.stack : String(e) });
+            }
+        })();
+    </script>
+</body>
+</html>
