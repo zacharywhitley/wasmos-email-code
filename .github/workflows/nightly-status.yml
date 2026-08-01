@@ -1,0 +1,257 @@
+# SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+#
+# Nightly cross-browser matrix status roll-up (M30-nightly-badge).
+#
+# `cross-browser.yml` fires nightly at 03:00 UTC (M29-ci-polish's
+# scheduled trigger) and produces three per-engine matrix cell
+# results — chromium / firefox / webkit — each morning. Prior to
+# this workflow, spotting "did WebKit start regressing mid-week?"
+# meant clicking into the Actions tab and eyeballing each run row
+# individually; a Firefox-only slip that began three days ago and
+# passed last night was easy to miss.
+#
+# This workflow rolls the last seven scheduled `cross-browser.yml`
+# runs into a single markdown table (browser × day → pass/fail) and
+# keeps that table pinned in the body of a tracking issue tagged
+# `nightly-status`. One place to glance, always current, always the
+# same URL — maintainers can bookmark it.
+#
+# Design choice — issue body vs README badge (M29 M30-followup):
+#
+#   * Chose **Option A** (status issue body update): highest
+#     information density per byte (full 7-row table with per-cell
+#     status and click-through URLs), no external dependency, no
+#     commit noise on `main`, uses the same
+#     `github.rest.issues.*` / `actions.listWorkflowRuns` surface
+#     already exercised by M27's `report-drift` and M28's
+#     `auto-close-drift` on `toolchain-check.yml`.
+#   * Deferred **Option B** (README shields.io badge) to M31 — a
+#     glance-value badge on the repo landing page is nice but only
+#     shows "last nightly green?", not the 7-day per-engine matrix
+#     this issue-body view carries. Revisit once we know whether
+#     maintainers actually click into the tracking issue often
+#     enough to warrant a top-level visual too. See
+#     `docs/milestone-30-nightly-badge.md`.
+#
+# Cadence — daily at 10:00 UTC:
+#   * 10:00 UTC is seven hours after the nightly `cross-browser.yml`
+#     fire at 03:00 UTC, which comfortably clears the ~5-8 min
+#     per-cell wall clock even on a slow shared-runner morning.
+#   * Runs before the European-morning triage sweep the M29-ci-polish
+#     nightly cadence was itself timed for, so a maintainer opening
+#     the tracking issue sees the freshly-rolled seven-day table.
+#   * Sits well clear of `toolchain-check.yml`'s Monday 06:00 UTC
+#     weekly fire, matching the same "don't stack scheduled jobs on
+#     shared runners" rule the M29-ci-polish cadence calibration
+#     documented.
+#
+# Permissions:
+#   * `issues: write` — needed to create the tracking label (first
+#     fire only), find-or-create the tracking issue, and rewrite its
+#     body each run.
+#   * `contents: read` — default; the `github-script` inline JS only
+#     reads repo metadata via the REST API and does not touch the
+#     working tree.
+#   * Least-privilege — `cross-browser.yml` deliberately does NOT
+#     get the `issues: write` grant this workflow needs. Scoping the
+#     write here keeps the blast radius of the browser install /
+#     Playwright / wasm-build surface (which is what the nightly
+#     matrix actually runs) unchanged.
+
+name: Nightly status
+
+on:
+    # Daily at 10:00 UTC — seven hours after `cross-browser.yml`'s
+    # 03:00 UTC nightly fire. See header for the full cadence
+    # rationale.
+    schedule:
+        - cron: "0 10 * * *"
+    # Manual dispatch for testing the roll-up locally (or after a
+    # workflow edit) without waiting for the next 10:00 UTC fire.
+    # No inputs — the script always reads the last 7 scheduled
+    # cross-browser runs, whatever the trigger.
+    workflow_dispatch:
+
+concurrency:
+    # A scheduled fire and a manual dispatch landing at the same
+    # wall-clock would both try to rewrite the same issue body.
+    # Serialise them (do NOT cancel-in-progress) so a manual dispatch
+    # during the daily fire waits for the daily one to finish rather
+    # than losing its update to a race.
+    group: nightly-status-${{ github.workflow }}
+    cancel-in-progress: false
+
+permissions:
+    contents: read
+    issues: write
+
+jobs:
+    nightly-status:
+        name: Roll up nightly cross-browser matrix into tracking issue
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - name: Update nightly-status tracking issue
+              uses: actions/github-script@v7
+              env:
+                  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+              with:
+                  script: |
+                      const label = 'nightly-status';
+                      const titleMarker = '[nightly-status]';
+                      const workflowId = 'cross-browser.yml';
+                      const browsers = ['chromium', 'firefox', 'webkit'];
+                      const historyLimit = 7;
+                      const runUrl = process.env.RUN_URL;
+                      const today = new Date().toISOString().slice(0, 10);
+
+                      // Ensure the tracking label exists. `issues.create`
+                      // with labels does NOT reliably auto-create in a
+                      // repo that has never seen the label; this
+                      // idempotent bootstrap avoids a 422 on first fire.
+                      // Mirrors the pattern `report-drift` uses in
+                      // `toolchain-check.yml` for `toolchain-drift`.
+                      try {
+                          await github.rest.issues.getLabel({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              name: label,
+                          });
+                      } catch (err) {
+                          if (err.status === 404) {
+                              await github.rest.issues.createLabel({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  name: label,
+                                  color: '0e8a16',
+                                  description: 'Nightly cross-browser matrix roll-up; body auto-updated by .github/workflows/nightly-status.yml',
+                              });
+                              console.log(`Created missing label: ${label}`);
+                          } else {
+                              throw err;
+                          }
+                      }
+
+                      // Fetch the last N=7 scheduled runs of
+                      // `cross-browser.yml`. `event: 'schedule'` filters
+                      // out push / pull_request / workflow_dispatch fires,
+                      // so the table always reflects the nightly cadence
+                      // rather than getting polluted by a PR that touched
+                      // the workflow. `per_page: historyLimit` is enough
+                      // — this is a single-workflow query so no
+                      // pagination needed (the fallback path the M30
+                      // brief called out for cross-workflow queries does
+                      // not apply here).
+                      const {data: runsPage} = await github.rest.actions.listWorkflowRuns({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          workflow_id: workflowId,
+                          event: 'schedule',
+                          status: 'completed',
+                          per_page: historyLimit,
+                      });
+                      const runs = runsPage.workflow_runs.slice(0, historyLimit);
+
+                      // Per run, list its jobs and pluck the per-browser
+                      // matrix cell conclusion. Job names are of the
+                      // shape `M24 smoke — <browser>` (see
+                      // `cross-browser.yml`'s `name:` on the matrix job).
+                      // Match on the lowercased trailing browser token
+                      // to be robust to em-dash vs. hyphen or a future
+                      // `name:` tweak; the summary job
+                      // `Cross-browser matrix summary` doesn't end in
+                      // any browser token so it's ignored naturally.
+                      const symbol = (c) => {
+                          if (c === 'success') return 'pass';
+                          if (c === null || c === undefined) return '-';
+                          if (c === 'skipped' || c === 'cancelled') return c;
+                          return 'FAIL';
+                      };
+
+                      const rows = [];
+                      for (const run of runs) {
+                          const date = (run.run_started_at || run.created_at || '').slice(0, 10);
+                          const perBrowser = Object.create(null);
+                          for (const b of browsers) perBrowser[b] = null;
+                          const {data: jobsPage} = await github.rest.actions.listJobsForWorkflowRun({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              run_id: run.id,
+                              per_page: 20,
+                          });
+                          for (const job of jobsPage.jobs) {
+                              const lower = (job.name || '').toLowerCase();
+                              for (const b of browsers) {
+                                  if (lower.endsWith(b)) {
+                                      perBrowser[b] = job.conclusion;
+                                      break;
+                                  }
+                              }
+                          }
+                          rows.push({date, htmlUrl: run.html_url, perBrowser});
+                      }
+
+                      let table;
+                      if (rows.length === 0) {
+                          table = '_No completed scheduled runs of `cross-browser.yml` yet._';
+                      } else {
+                          const header =
+                              '| Date       | Chromium | Firefox | WebKit | Run |\n' +
+                              '|------------|----------|---------|--------|-----|';
+                          const bodyRows = rows.map(r => {
+                              const c = symbol(r.perBrowser.chromium);
+                              const f = symbol(r.perBrowser.firefox);
+                              const w = symbol(r.perBrowser.webkit);
+                              return `| ${r.date} | ${c.padEnd(8)} | ${f.padEnd(7)} | ${w.padEnd(6)} | [log](${r.htmlUrl}) |`;
+                          });
+                          table = [header, ...bodyRows].join('\n');
+                      }
+
+                      const legend =
+                          '`pass` — matrix cell green · ' +
+                          '`FAIL` — matrix cell red · ' +
+                          '`skipped` / `cancelled` — cell did not run · ' +
+                          '`-` — job absent from run (workflow shape changed?)';
+
+                      const body =
+                          `Nightly \`cross-browser.yml\` matrix status — last ${historyLimit} scheduled runs.\n\n` +
+                          `**Auto-updated by \`.github/workflows/nightly-status.yml\`. ` +
+                          `Do not edit by hand — changes will be overwritten on the next daily fire.**\n\n` +
+                          `${table}\n\n` +
+                          `${legend}\n\n` +
+                          `Rationale, cadence, and Option A/B trade-off: see ` +
+                          `\`docs/milestone-30-nightly-badge.md\`.\n\n` +
+                          `Last updated: ${today} — [this update run](${runUrl})`;
+
+                      // Find-or-create the tracking issue. Only one open
+                      // issue with the label at a time — if a maintainer
+                      // manually opened a second, the first (lowest
+                      // number in the API's default ordering) wins and
+                      // the second is left untouched.
+                      const {data: openIssues} = await github.rest.issues.listForRepo({
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          state: 'open',
+                          labels: label,
+                          per_page: 5,
+                      });
+                      if (openIssues.length > 0) {
+                          const issue = openIssues[0];
+                          console.log(`Updating existing tracking issue #${issue.number}`);
+                          await github.rest.issues.update({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              issue_number: issue.number,
+                              body,
+                          });
+                      } else {
+                          const title = `${titleMarker} nightly cross-browser matrix status`;
+                          const {data: created} = await github.rest.issues.create({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              title,
+                              body,
+                              labels: [label],
+                          });
+                          console.log(`Opened tracking issue #${created.number}: ${created.html_url}`);
+                      }
