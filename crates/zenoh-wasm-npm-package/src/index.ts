@@ -14,10 +14,13 @@ export {
     type OpenOptions,
     type WebSocketBindingChoice,
     type ReconnectConfig,
+    type ReplayQueryableConfig,
+    type ReplayHandler,
     type DisconnectHandler,
     type ReconnectHandler,
     type SessionGate,
     type PutStats,
+    type PutBackoffOptions,
 } from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';

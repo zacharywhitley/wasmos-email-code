@@ -15,6 +15,7 @@ export type SessionErrorTag =
     | 'already-closed'
     | 'invalid-key-expr'
     | 'close-ack-timeout'
+    | 'put-ack-timeout'
     | 'other';
 
 /** Errors reported by any session-level operation. */
@@ -55,6 +56,7 @@ export function wrapSessionError(raw: unknown): ZenohSessionError {
             'already-closed',
             'invalid-key-expr',
             'close-ack-timeout',
+            'put-ack-timeout',
             'other',
         ];
         const knownTag = (known as string[]).includes(tag)

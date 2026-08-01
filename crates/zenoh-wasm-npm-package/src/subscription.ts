@@ -48,6 +48,36 @@ const DEFAULT_POLL_INTERVAL_MS = 5;
  */
 const DEFAULT_BATCH_SIZE = 64;
 
+/**
+ * Milestone 18 — adaptive empty-poll backoff cap. When the async
+ * iterator gets an empty batch (`nextSampleBatch` returned []), it
+ * sleeps to give the pump (system priority) breathing room. On
+ * subsequent empty polls the sleep grows exponentially up to
+ * `MAX_EMPTY_BACKOFF_MS`; the moment a non-empty batch arrives, the
+ * counter resets and we return to `pollIntervalMs`.
+ *
+ * The exponent applies AFTER the caller-supplied `pollIntervalMs`
+ * (default 5): 5 → 10 → 20 → 40 → 80 → 160 → 200. Consumers can
+ * override the base via `SubscriptionOptions.pollIntervalMs`; the
+ * cap is fixed because it exists to bound worst-case single-sample
+ * latency after a lull.
+ *
+ * Cap chosen at 200ms — matches the pump interval (500ms) at about
+ * 40% of a cycle, so a sleeping sub wakes up before the next pump
+ * cycle in most cases. Lower values (80ms) empirically caused the
+ * sub to spin-poll during the tail-drain window on M17-bc high-rate
+ * runs. Higher values (500ms+) sat through the pump's active
+ * scheduler window and missed the drain opportunity.
+ *
+ * Motivation: M17-bc's high-rate flake was fast batch polling
+ * contesting the mutex hard enough that the pump's `tryRunExclusive`
+ * skipped every tick. M18 fixes the pump side (priority band); the
+ * adaptive backoff is defense-in-depth on the sub side so the same
+ * bimodal starvation doesn't reappear if some future workload swaps
+ * a differently-shaped scheduler contention pattern in.
+ */
+const MAX_EMPTY_BACKOFF_MS = 200;
+
 /** Options for a subscription's iteration loop. */
 export interface SubscriptionOptions {
     /**
@@ -238,6 +268,15 @@ export class Subscription implements AsyncIterable<Sample> {
      * ```
      */
     async *[Symbol.asyncIterator](): AsyncIterator<Sample> {
+        // M18: adaptive backoff on consecutive empty polls. Starts at
+        // `pollIntervalMs` (default 5ms), doubles on each empty
+        // polling cycle up to `MAX_EMPTY_BACKOFF_MS` (200ms). Resets
+        // to `pollIntervalMs` the moment a non-empty batch arrives.
+        // Defense-in-depth against pump starvation — a runaway sub
+        // that never sees samples eventually stops hammering the
+        // mutex and the pump wins its slot easily. See
+        // MAX_EMPTY_BACKOFF_MS doc-comment for design rationale.
+        let currentBackoffMs = this.pollIntervalMs;
         while (!this.closed) {
             let batch: Sample[];
             try {
@@ -246,6 +285,7 @@ export class Subscription implements AsyncIterable<Sample> {
                 throw wrapSessionError(e);
             }
             if (batch.length > 0) {
+                currentBackoffMs = this.pollIntervalMs;
                 for (const s of batch) {
                     yield s;
                     // Cooperative check: if the consumer called
@@ -257,7 +297,8 @@ export class Subscription implements AsyncIterable<Sample> {
                 }
             } else {
                 if (this.closed) break;
-                await new Promise((r) => setTimeout(r, this.pollIntervalMs));
+                await new Promise((r) => setTimeout(r, currentBackoffMs));
+                currentBackoffMs = Math.min(currentBackoffMs * 2, MAX_EMPTY_BACKOFF_MS);
             }
         }
     }
@@ -289,6 +330,9 @@ export class Subscription implements AsyncIterable<Sample> {
         const drainSize = Math.max(1, size);
         return {
             [Symbol.asyncIterator]: async function* (): AsyncIterator<Sample[]> {
+                // M18 — adaptive backoff (same rationale as the
+                // sample iterator; see that method's comment).
+                let currentBackoffMs = self.pollIntervalMs;
                 while (!self.closed) {
                     let batch: Sample[];
                     try {
@@ -297,10 +341,12 @@ export class Subscription implements AsyncIterable<Sample> {
                         throw wrapSessionError(e);
                     }
                     if (batch.length > 0) {
+                        currentBackoffMs = self.pollIntervalMs;
                         yield batch;
                     } else {
                         if (self.closed) break;
-                        await new Promise((r) => setTimeout(r, self.pollIntervalMs));
+                        await new Promise((r) => setTimeout(r, currentBackoffMs));
+                        currentBackoffMs = Math.min(currentBackoffMs * 2, MAX_EMPTY_BACKOFF_MS);
                     }
                 }
             },

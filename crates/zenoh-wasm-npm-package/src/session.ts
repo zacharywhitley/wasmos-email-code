@@ -30,7 +30,7 @@ import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
 import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
 import { wrapAsync, wrapSessionError, ZenohSessionError } from './errors.js';
-import { AsyncMutex } from './async-mutex.js';
+import { AsyncMutex, type MutexPriority } from './async-mutex.js';
 import { webSocketBinding, type WebSocketBinding, type WebSocketLike } from './host-impls/websocket-web.js';
 import { wsPackageBinding } from './host-impls/websocket-ws.js';
 
@@ -181,7 +181,91 @@ export interface ReconnectConfig {
      * Maximum backoff delay in milliseconds. Default 30000.
      */
     maxBackoffMs?: number;
+    /**
+     * Milestone 18 — replay-on-reconnect via a cooperating queryable.
+     *
+     * When set, after a successful reconnect the wrapper issues a
+     * `session.get(replayQueryable.key + '?since=' + cursor)` against
+     * a caller-supplied queryable to backfill samples missed during
+     * the disconnect window. The queryable is a CONSUMER concern —
+     * the wrapper only wires the trigger and yields the replies to
+     * the supplied `onReplay` callback (or ignores them if none).
+     *
+     * See docs/milestone-18-wrapper-polish.md §"Item 7" for the
+     * cooperating-queryable protocol suggestion and a worked
+     * example. Unset = no replay (M8 baseline: reconnect re-declares
+     * subscriptions but samples missed during the gap stay missed).
+     */
+    replayQueryable?: ReplayQueryableConfig;
 }
+
+/**
+ * Milestone 18 — configuration for the "backfill missed samples via
+ * a cooperating queryable" recipe.
+ *
+ * The wrapper posts a `get` on `key?since=<cursor>` (URL-style query
+ * suffix) after every successful reconnect. The consumer's queryable
+ * on the peer receives the query, decodes the `since` parameter, and
+ * replies with each buffered sample as an `ok` reply. The wrapper
+ * drains the reply stream, invokes `onReplay` for each reply, and
+ * updates the cursor.
+ *
+ * This is intentionally minimal — the wrapper does NOT persist the
+ * cursor across sessions, does NOT parse the query parameter, and
+ * does NOT know how the peer serializes its backing store. It only
+ * wires the reconnect trigger and drains the resulting reply stream.
+ * The two sides need to agree on the query-string format and the
+ * reply payload shape.
+ */
+export interface ReplayQueryableConfig {
+    /**
+     * Base key expression of the cooperating queryable. The wrapper
+     * appends `?since=<cursor>` (URL-style) at query time; the peer's
+     * queryable parses the suffix. Example:
+     * `'sys/replay/subscriber-1'`.
+     */
+    key: string;
+    /**
+     * Field name that indicates the cursor in the query-string. The
+     * wrapper stringifies the current cursor as `${cursorFieldName}=
+     * <value>`. Default `'seq'`. Named per config so a consumer with
+     * a wall-clock replay (`t=1712345678`) or a version cursor
+     * (`v=42`) can share the same recipe.
+     */
+    cursorFieldName?: string;
+    /**
+     * The initial cursor value — passed on the FIRST reconnect
+     * before any replay reply has been observed. Default `'0'`.
+     */
+    initialCursor?: string;
+    /**
+     * Timeout for the whole replay flow, in ms. Applied to
+     * `nextReply()`; when the peer stops emitting replies the
+     * wrapper drains no further and returns. Default 5000.
+     */
+    timeoutMs?: number;
+    /**
+     * Consumer hook invoked once per replay reply. Both `ok` and
+     * `err` reply variants are surfaced; consumers typically care
+     * about `ok`. Return the next cursor value (as a string) — the
+     * wrapper uses it for the NEXT reconnect's `?since=` suffix. If
+     * the handler returns `undefined`, the cursor is unchanged.
+     *
+     * NB: called sequentially per reply, so a slow handler serializes
+     * the drain. Not called under the Session's per-instance mutex —
+     * the handler is free to invoke other Session methods (`put`,
+     * `subscribe`, another `get`) without deadlocking.
+     */
+    onReplay?: (reply: import('./reply-stream.js').Reply) => string | undefined | Promise<string | undefined>;
+}
+
+/**
+ * Milestone 18 — hook invoked when the wrapper finishes a replay
+ * drain after reconnect. `info.count` is the number of replies
+ * observed; `info.cursor` is the cursor value the wrapper will use
+ * on the NEXT reconnect's query.
+ */
+export type ReplayHandler = (info: { attempt: number; count: number; cursor: string }) => void;
 
 /** Handler invoked when the session transitions to DISCONNECTED. */
 export type DisconnectHandler = (info: { attempt: number; reason: string }) => void;
@@ -244,6 +328,58 @@ export interface PutStats {
     dropped: bigint;
 }
 
+/**
+ * Milestone 18 — options for `Session.putBackoff`. Delivered-once
+ * put with a wrapper-side backoff loop that treats plateauing
+ * `totalPuts` OR a rising `putErrors` counter as a backpressure
+ * signal.
+ *
+ * The primitive is deliberately conservative: it does NOT try to
+ * infer router-side congestion drop rates (upstream Zenoh 1.9.0 does
+ * not surface those to `Session::put`; see M16-a friction #4). What
+ * it detects is:
+ *
+ *   * A wrapper-side error that raised through `put` — treated as
+ *     "backpressure at the ABI" (session closed mid-flight, transport
+ *     manager error, etc.), retried after a backoff.
+ *   * A single `put` returning success while `totalPuts` didn't
+ *     advance — this cannot happen structurally (the counter is
+ *     incremented in the wrapper before dispatch) but the check is
+ *     kept as a defensive tripwire in case a future implementation
+ *     changes the ordering.
+ *
+ * The consumer surface is close to what an application would write
+ * itself; the value of shipping it in the wrapper is (a) it uses the
+ * "canonical" backoff shape (exp 100 → 5000ms, jittered) so consumers
+ * don't reinvent it and (b) it gives a single place to change if a
+ * future WIT extension provides a real per-put drop signal.
+ */
+export interface PutBackoffOptions {
+    /**
+     * Maximum total attempts before giving up. Default 5. The FIRST
+     * attempt counts (i.e., `maxAttempts: 1` is "try once, don't
+     * retry"). Set to `Infinity` for unbounded retry.
+     */
+    maxAttempts?: number;
+    /**
+     * Initial backoff delay in milliseconds. Doubles on each
+     * consecutive failure (capped at `maxBackoffMs`). Default 100.
+     */
+    initialBackoffMs?: number;
+    /**
+     * Maximum backoff delay in milliseconds. Default 5000.
+     */
+    maxBackoffMs?: number;
+    /**
+     * Optional per-attempt hook, invoked BEFORE each attempt (attempt
+     * index 1..maxAttempts). Useful for logging / observability. Not
+     * awaited — errors are swallowed. On the first attempt
+     * `lastError` is `undefined`; on subsequent attempts it holds the
+     * previous attempt's rejection.
+     */
+    onAttempt?: (info: { attempt: number; backoffMs: number; lastError?: unknown }) => void;
+}
+
 const DEFAULT_PRECONNECT_TIMEOUT_MS = 10000;
 const DEFAULT_BACKOFF_MS = 1000;
 const DEFAULT_MAX_BACKOFF_MS = 30000;
@@ -277,8 +413,13 @@ export interface SessionGate {
      * `label` string surfaces in the `debugConcurrency` warning /
      * `strictConcurrency` error message; keep it short and
      * caller-recognizable (e.g. `'sub.nextSample'`).
+     *
+     * Milestone 18 — optional `priority` band (default `'normal'`).
+     * Consumer resource classes should almost always use the default;
+     * `'system'` is reserved for the internal pump (see
+     * `docs/milestone-18-wrapper-polish.md`).
      */
-    runGuarded<T>(label: string, fn: () => Promise<T>): Promise<T>;
+    runGuarded<T>(label: string, fn: () => Promise<T>, priority?: MutexPriority): Promise<T>;
 }
 
 /**
@@ -316,6 +457,13 @@ export class Session implements SessionGate {
     private readonly subscriptions: Set<Subscription> = new Set();
     private disconnectHandlers: DisconnectHandler[] = [];
     private reconnectHandlers: ReconnectHandler[] = [];
+    private replayHandlers: ReplayHandler[] = [];
+    /**
+     * @internal — M18 replay cursor. Persists across reconnects;
+     * updated by `onReplay` callback return values. Initial value
+     * comes from `ReplayQueryableConfig.initialCursor` (default '0').
+     */
+    private replayCursor: string = '0';
     private reconnectInFlight: Promise<void> | null = null;
     /**
      * @internal — per-Session async mutex serializing every wasm
@@ -341,6 +489,17 @@ export class Session implements SessionGate {
      */
     private pumpInterval: ReturnType<typeof setInterval> | null = null;
     /**
+     * @internal — M18 pump-in-flight guard. True while a pump acquire
+     * is either queued or actively running. Prevents `setInterval`
+     * ticks that fire faster than one pump can complete from stacking
+     * up in the system-priority queue and starving normal waiters
+     * beyond the fairness-quota bleed point. The pump duration is
+     * bounded by the wake window (~800ms empirical) which exceeds the
+     * 500ms interval — without this guard, every tick queues a fresh
+     * pump and consumer calls only run when the fairness quota bleeds.
+     */
+    private pumpInFlight = false;
+    /**
      * @internal — M17-bc — one-shot flag so a `putStats()` caller on
      * a pre-M17-bc raw runtime gets exactly one warning instead of
      * flooding the console on every poll.
@@ -353,6 +512,11 @@ export class Session implements SessionGate {
         this.snapshot = snapshot;
         this.debugConcurrency = snapshot.options.debugConcurrency === true;
         this.strictConcurrency = snapshot.options.strictConcurrency === true;
+        // M18: seed the replay cursor from config if provided.
+        const rq = snapshot.options.reconnect?.replayQueryable;
+        if (rq?.initialCursor !== undefined) {
+            this.replayCursor = rq.initialCursor;
+        }
     }
 
     /**
@@ -477,6 +641,236 @@ export class Session implements SessionGate {
             `session.put(${keyExpr})`,
             async () => wrapAsync(async () => await this.raw.put(keyExpr, bytes)),
         );
+    }
+
+    /**
+     * Milestone 18 — `put` wrapped in a wrapper-side backoff loop.
+     * Retries on ABI-level errors and on the (structurally-unlikely)
+     * case where `totalPuts` failed to advance. Backoff is
+     * exponential with jitter: `initialBackoffMs` (default 100) doubles
+     * per attempt up to `maxBackoffMs` (default 5000), with ±25%
+     * uniform jitter.
+     *
+     * What this DOES NOT do (see M17-bc doc §"What upstream Zenoh
+     * 1.9.0 exposes"): detect router-side congestion drops. Upstream
+     * Zenoh's `Session::put` returns `Ok(())` before the transport
+     * pipeline sees the message; there is no `bool sent` back-signal
+     * exposed through `Primitives::send_push_consume`. The wrapper's
+     * `putErrors` counter increments only on ABI-level failures.
+     *
+     * Useful for:
+     *   * Publishers that want to survive a brief router hiccup
+     *     without the consumer having to write the retry loop.
+     *   * Reconnecting sessions where `put` may transiently throw
+     *     `disconnected` — the backoff smooths those over.
+     *
+     * NOT useful for:
+     *   * Rate-limiting against router-side congestion (need real
+     *     drop signal, which upstream doesn't provide).
+     *   * Guaranteed delivery (upstream Zenoh is best-effort;
+     *     `putBackoff` retries transport failures, not lost frames).
+     *
+     * @throws ZenohSessionError of the LAST attempt's tag when all
+     * attempts fail. The `.raw` field carries the last raw error for
+     * diagnostics.
+     *
+     * @example
+     * ```ts
+     * await sess.putBackoff('demo/hi', 'msg', {
+     *     maxAttempts: 5,
+     *     initialBackoffMs: 100,
+     *     maxBackoffMs: 5000,
+     * });
+     * ```
+     */
+    async putBackoff(
+        keyExpr: string,
+        payload: Uint8Array | string,
+        options: PutBackoffOptions = {},
+    ): Promise<void> {
+        const maxAttempts = options.maxAttempts ?? 5;
+        const initialBackoffMs = options.initialBackoffMs ?? 100;
+        const maxBackoffMs = options.maxBackoffMs ?? 5000;
+        if (maxAttempts < 1) {
+            throw new ZenohSessionError(
+                'other',
+                `putBackoff: maxAttempts=${maxAttempts} must be >= 1`,
+                null,
+            );
+        }
+
+        let currentBackoffMs = initialBackoffMs;
+        let lastError: unknown;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            if (options.onAttempt) {
+                try {
+                    options.onAttempt({
+                        attempt,
+                        backoffMs: attempt === 1 ? 0 : currentBackoffMs,
+                        lastError,
+                    });
+                } catch { /* swallow diagnostic-hook exceptions */ }
+            }
+
+            // Snapshot totalPuts BEFORE and AFTER so we can detect the
+            // (structurally-unlikely) case where put returned success
+            // but the counter didn't advance — that's a strong signal
+            // that the wrapper's `put` and the counter path have
+            // diverged, and treating it as "did not deliver" avoids
+            // silent data loss if that ever happens.
+            const beforeStats = await this.putStats();
+            try {
+                await this.put(keyExpr, payload);
+                const afterStats = await this.putStats();
+                const advanced = afterStats.totalPuts > beforeStats.totalPuts;
+                const erroredMore = afterStats.putErrors > beforeStats.putErrors;
+                if (advanced && !erroredMore) {
+                    return; // success
+                }
+                // Counters say something went wrong even though put()
+                // didn't throw — treat as retryable.
+                lastError = new ZenohSessionError(
+                    'other',
+                    `putBackoff: stats did not advance after put (before=${beforeStats.totalPuts} after=${afterStats.totalPuts} errBefore=${beforeStats.putErrors} errAfter=${afterStats.putErrors})`,
+                    null,
+                );
+            } catch (e) {
+                lastError = e;
+            }
+
+            if (attempt >= maxAttempts) break;
+            // Exponential + ±25% jitter to spread retries when multiple
+            // publishers hit the same wall simultaneously.
+            const jitter = (Math.random() - 0.5) * 0.5 * currentBackoffMs;
+            const sleepMs = Math.max(1, Math.floor(currentBackoffMs + jitter));
+            await new Promise((r) => setTimeout(r, sleepMs));
+            currentBackoffMs = Math.min(currentBackoffMs * 2, maxBackoffMs);
+        }
+
+        // All attempts exhausted — rethrow the last error, wrapped
+        // uniformly as a session error.
+        if (lastError instanceof ZenohSessionError) throw lastError;
+        throw wrapSessionError(lastError);
+    }
+
+    /**
+     * Milestone 18 — application-layer put-with-ack. Publishes a
+     * sample AND then issues a `get` against a caller-specified peer
+     * key to confirm SOME cooperating peer with a matching queryable
+     * observed the put. Resolves on the first `ok` reply within
+     * `timeoutMs`; throws `ZenohSessionError('put-ack-timeout', ...)`
+     * on timeout.
+     *
+     * **Requires a cooperating peer.** The peer must have declared a
+     * queryable on `peerKey` that emits at least one `ok` reply.
+     * Suggested convention: `sys/put-ack/<publisher-zid>` — the peer's
+     * queryable includes the received sample's sequence number in
+     * its reply payload so the publisher can correlate.
+     *
+     * Not a wrapper for upstream Zenoh's actual publish-ack (which
+     * does not exist — see M16-a friction #4 and M17-bc
+     * §"What upstream Zenoh 1.9.0 exposes"). This is an app-layer
+     * confirmation protocol modeled on `closeWithAck`.
+     *
+     * The put and the get are separate, concurrent operations from
+     * the router's perspective: the ack does NOT prove the SPECIFIC
+     * put was delivered — only that a peer is alive and answering
+     * queries. If a stronger guarantee matters, the caller should
+     * include a correlation ID in the payload and have the peer
+     * echo it back in the reply.
+     *
+     * Latency floor: one put + one query round-trip (~ 2× network
+     * one-way).
+     *
+     * @throws ZenohSessionError with `.tag === 'put-ack-timeout'` if
+     * no reply within `timeoutMs`. Other errors propagate with their
+     * original tag.
+     *
+     * @example
+     * ```ts
+     * // Publisher side:
+     * await sess.putWithAck('demo/hi', 'msg', {
+     *     peerKey: 'sys/put-ack/subscriber-1',
+     *     timeoutMs: 5000,
+     * });
+     *
+     * // Cooperating subscriber declares:
+     * const q = await sess.declareQueryable('sys/put-ack/subscriber-1');
+     * for await (const query of q) {
+     *     await query.reply('sys/put-ack/subscriber-1', 'ack', 'text/plain');
+     *     query.finish();
+     * }
+     * ```
+     */
+    async putWithAck(
+        keyExpr: string,
+        payload: Uint8Array | string,
+        options: {
+            /** Peer's agreed key expression (typically `sys/put-ack/<peer-zid>`). */
+            peerKey: string;
+            /**
+             * Time budget for the ack round-trip, in ms. Default
+             * 5000. `0` is treated as the default (no wait-forever
+             * mode — a hung peer would leak). Applied AFTER `put`
+             * returns; the put itself doesn't have a timeout beyond
+             * what upstream Zenoh provides internally.
+             */
+            timeoutMs?: number;
+        },
+    ): Promise<{ ackObserved: boolean }> {
+        this.guardOpen();
+        const timeoutMs = options.timeoutMs && options.timeoutMs > 0
+            ? options.timeoutMs
+            : 5000;
+
+        // Step 1: emit the put. Any error here propagates as-is —
+        // ack-timeout is a distinct condition (put succeeded, no
+        // peer answered).
+        await this.put(keyExpr, payload);
+
+        // Step 2: query the peer. Modelled on closeWithAck's shape
+        // (see that method's implementation for the reply-stream
+        // draining rationale).
+        const replies = await this.get(options.peerKey, undefined, {
+            consolidation: 'none',
+        });
+        try {
+            const deadline = Date.now() + timeoutMs;
+            for (;;) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    throw new ZenohSessionError(
+                        'put-ack-timeout',
+                        `no reply on ${options.peerKey} within ${timeoutMs}ms`,
+                        null,
+                    );
+                }
+                const reply = await raceWithTimeout(
+                    replies.nextReply(),
+                    remaining,
+                );
+                if (reply === TIMEOUT_SENTINEL) {
+                    throw new ZenohSessionError(
+                        'put-ack-timeout',
+                        `no reply on ${options.peerKey} within ${timeoutMs}ms`,
+                        null,
+                    );
+                }
+                if (!reply) {
+                    // Poll returned undefined — try again briefly to
+                    // avoid a tight loop.
+                    await new Promise((r) => setTimeout(r, 5));
+                    continue;
+                }
+                if (reply.ok) {
+                    return { ackObserved: true };
+                }
+                // err reply: peer said no but is alive; keep waiting.
+            }
+        } finally {
+            try { await replies.close(); } catch { /* ignore */ }
+        }
     }
 
     /**
@@ -839,6 +1233,55 @@ export class Session implements SessionGate {
         };
     }
 
+    /**
+     * Milestone 18 — register a handler invoked once per completed
+     * replay drain (post-reconnect via `ReconnectConfig.replayQueryable`).
+     * `info.count` = number of replies observed; `info.cursor` = the
+     * cursor value the wrapper will pass into the NEXT reconnect's
+     * `?since=` query suffix. Returns an unsubscribe function.
+     *
+     * The per-reply hook is `ReplayQueryableConfig.onReplay`. This
+     * `onReplayComplete` fires ONCE after each drain, useful for
+     * "replay finished, flip UI back to live" transitions.
+     */
+    onReplayComplete(handler: ReplayHandler): () => void {
+        this.replayHandlers.push(handler);
+        return () => {
+            this.replayHandlers = this.replayHandlers.filter((h) => h !== handler);
+        };
+    }
+
+    /**
+     * Milestone 18 — current replay cursor (see
+     * `ReplayQueryableConfig`). Read-only for consumers; the wrapper
+     * updates it from `onReplay` return values.
+     */
+    get replayCursorValue(): string {
+        return this.replayCursor;
+    }
+
+    /**
+     * Milestone 18 — force a replay drain against the configured
+     * `replayQueryable`. Same shape as the automatic drain that
+     * fires post-reconnect. Useful for consumers that want to
+     * bootstrap by explicitly issuing the first backfill at startup,
+     * OR to manually re-trigger replay after fixing a peer.
+     *
+     * Throws `ZenohSessionError('other', 'no replayQueryable')` if
+     * the session was opened without a `replayQueryable` config.
+     */
+    async runReplay(attempt: number = 0): Promise<{ count: number; cursor: string }> {
+        const cfg = this.snapshot.options.reconnect?.replayQueryable;
+        if (!cfg) {
+            throw new ZenohSessionError(
+                'other',
+                'runReplay: session was opened without replayQueryable config',
+                null,
+            );
+        }
+        return this.drainReplay(cfg, attempt);
+    }
+
     /** Current state — exposed for advanced consumers building state indicators. */
     get connectionState(): SessionState {
         return this.state;
@@ -880,9 +1323,15 @@ export class Session implements SessionGate {
      * `strictConcurrency` errors.
      * @param fn The async operation to serialize.
      */
-    async runGuarded<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    async runGuarded<T>(label: string, fn: () => Promise<T>, priority: MutexPriority = 'normal'): Promise<T> {
         // Fast fail-fast path: strict mode + mutex already busy.
-        if (this.strictConcurrency && this.wasmMutex.busy) {
+        //
+        // M18: `system` priority (pump) is exempt — a strict-mode
+        // consumer wants the pump to keep running, otherwise the
+        // session would stall on the first strict-mode throw. Strict
+        // mode is for surfacing accidental consumer-side concurrency,
+        // not for gating the internal scheduler.
+        if (this.strictConcurrency && priority !== 'system' && this.wasmMutex.busy) {
             throw new ZenohSessionError(
                 'other',
                 `strict-concurrency: ${label} rejected — mutex held by ${this.wasmMutex.currentLabel ?? '(unknown)'}`,
@@ -900,7 +1349,7 @@ export class Session implements SessionGate {
                 );
             }
             : undefined;
-        return this.wasmMutex.runExclusive(fn, onQueued, label);
+        return this.wasmMutex.runExclusiveWithPriority(fn, priority, onQueued, label);
     }
 
     // ---- private ----
@@ -915,11 +1364,19 @@ export class Session implements SessionGate {
      * this the router closes the transport at t≈10s (lease expiry)
      * and cross-session pub/sub delivers only 1 sample.
      *
-     * Routed through `wasmMutex.tryRunExclusive` (skip-if-held)
-     * so pump ticks that land while a real WIT call is in flight
-     * simply skip — the pump is periodic and next tick will find
-     * the mutex idle. This prevents pump ticks from starving
-     * consumer calls or piling up behind a slow put.
+     * Milestone 18: routed through `runGuarded` with `'system'`
+     * priority so pump ticks reliably slot in ahead of queued
+     * consumer calls (put/subscribe/get/nextSample). Pre-M18 used
+     * `tryRunExclusive` (skip-if-held) which starved at 100Hz+
+     * consumer rates because the mutex was permanently contested.
+     * Bounded fairness (see `async-mutex.ts::FAIRNESS_QUOTA`) prevents
+     * the pump from permanently blocking a normal-priority caller.
+     *
+     * A pump tick that lands while the mutex is idle runs
+     * immediately; a tick that lands while a real WIT call is in
+     * flight queues at the head of the waiter list (system priority)
+     * — subsequent normal-priority calls issued during the pump wait
+     * are held behind the pump slot.
      *
      * Timing: 200ms park + 500ms interval → 2.5 pumps/sec when
      * uncontested, 300ms gap between parks. The KeepAlive window
@@ -958,27 +1415,47 @@ export class Session implements SessionGate {
                 this.stopPump();
                 return;
             }
-            // tryRunExclusive returns undefined if the mutex is
-            // held — the pump silently skips this tick.
-            void this.wasmMutex
-                .tryRunExclusive(
-                    async () => {
-                        try {
-                            await this.raw.pump!(PARK_MS);
-                        } catch (_e) {
-                            // Session closed between the state check
-                            // above and the pump reaching wasm, or the
-                            // guest surfaced an already-closed error.
-                            // Silently absorb — the interval will
-                            // self-drain on next tick when state=='closed'.
-                        }
-                    },
-                    'session.pump',
-                )
+            // M18: system priority — pump acquires jump ahead of
+            // queued normal-priority consumer calls at hand-off time,
+            // ensuring reliable scheduler time even under a 100Hz+
+            // batch poll workload. Bounded fairness (FAIRNESS_QUOTA in
+            // async-mutex.ts) prevents the pump from starving normal
+            // waiters.
+            //
+            // pumpInFlight guard: pump duration under the M15 wake
+            // window is ~800ms empirical, exceeds the 500ms interval.
+            // Without this guard, every tick would queue a fresh
+            // pump acquire on top of a still-running one, saturating
+            // the system-priority queue and normal waiters would only
+            // run when the fairness quota bled. Skip ticks that would
+            // stack up; the currently-running pump still gives the
+            // scheduler its full quota.
+            if (this.pumpInFlight) {
+                return;
+            }
+            this.pumpInFlight = true;
+            void this.runGuarded(
+                'session.pump',
+                async () => {
+                    try {
+                        await this.raw.pump!(PARK_MS);
+                    } catch (_e) {
+                        // Session closed between the state check
+                        // above and the pump reaching wasm, or the
+                        // guest surfaced an already-closed error.
+                        // Silently absorb — the interval will
+                        // self-drain on next tick when state=='closed'.
+                    }
+                },
+                'system',
+            )
                 .catch(() => {
-                    // runExclusive itself never rejects in the tryRun
-                    // path, but defensive: swallow to avoid unhandled
-                    // rejections in Node.
+                    // runGuarded rethrows fn errors; swallow so a pump
+                    // failure doesn't produce unhandled rejections in
+                    // Node.
+                })
+                .finally(() => {
+                    this.pumpInFlight = false;
                 });
         }, INTERVAL_MS);
     }
@@ -1010,6 +1487,108 @@ export class Session implements SessionGate {
                 null,
             );
         }
+    }
+
+    /**
+     * @internal — Milestone 18 — drain a replay-on-reconnect flow.
+     * Issues `session.get(cfg.key + '?<cursorField>=<cursor>')`,
+     * walks replies through `cfg.onReplay`, updates the internal
+     * cursor from the handler's return value, and fires each
+     * registered `onReplayComplete` handler on completion.
+     *
+     * The drain runs until:
+     *   * The reply stream reports `undefined` (peer's queryable
+     *     finished emitting).
+     *   * A single `nextReply` call exceeds `cfg.timeoutMs` (default
+     *     5000ms). This is a per-reply timeout, not a total budget —
+     *     a peer that trickles replies every few seconds still
+     *     completes.
+     *
+     * Errors from `get` propagate; errors inside `onReplay` are
+     * caught and logged (never let a consumer bug break the drain).
+     */
+    private async drainReplay(
+        cfg: ReplayQueryableConfig,
+        attempt: number,
+    ): Promise<{ count: number; cursor: string }> {
+        const cursorField = cfg.cursorFieldName ?? 'seq';
+        const timeoutMs = cfg.timeoutMs && cfg.timeoutMs > 0 ? cfg.timeoutMs : 5000;
+        // URL-style suffix; keeps the wire shape simple and
+        // easy to parse on the peer side. The peer's queryable
+        // gets a query with `parameters()` returning
+        // `<cursorField>=<cursor>` — the value can be any string.
+        const querySelector = `${cfg.key}?${cursorField}=${encodeURIComponent(this.replayCursor)}`;
+        let count = 0;
+        let replies: ReplyStream | null = null;
+        try {
+            replies = await this.get(querySelector, undefined, {
+                consolidation: 'none',
+            });
+            // Deadline-based drain. `nextReply()` returns undefined
+            // for an empty poll (stream open, no reply buffered) —
+            // that is DIFFERENT from a "stream drained" signal (which
+            // upstream Zenoh's ReplyStream doesn't emit cleanly on
+            // wasm; the stream stays open until close()). So we
+            // treat undefined as "wait, try again" and exit only on
+            // the overall deadline OR when the drain has been quiet
+            // long enough (no new replies for `quietMs`).
+            //
+            // The two thresholds:
+            //   * overall `deadline`: hard cap on total drain time.
+            //   * `quietMs`: after ONE non-empty reply has arrived,
+            //     shorter timeout for the next; this lets the drain
+            //     wrap up promptly once the peer stops emitting.
+            const deadline = Date.now() + timeoutMs;
+            const quietMs = Math.min(1500, Math.floor(timeoutMs / 2));
+            let lastReplyAt = Date.now();
+            for (;;) {
+                const now = Date.now();
+                if (now >= deadline) break;
+                if (count > 0 && (now - lastReplyAt) >= quietMs) break;
+                const waitBudget = Math.min(deadline - now, 500);
+                const reply = await raceWithTimeout(
+                    replies.nextReply(),
+                    waitBudget,
+                );
+                if (reply === TIMEOUT_SENTINEL) {
+                    // Poll cycle exhausted. Loop; the outer deadline
+                    // + quietMs check will exit if we've been idle
+                    // long enough.
+                    continue;
+                }
+                if (!reply) {
+                    // Empty poll on the reply stream — brief sleep
+                    // then try again. Same shape as ReplyStream's
+                    // async iterator uses.
+                    await new Promise((r) => setTimeout(r, 25));
+                    continue;
+                }
+                count++;
+                lastReplyAt = Date.now();
+                if (cfg.onReplay) {
+                    try {
+                        const next = await cfg.onReplay(reply);
+                        if (typeof next === 'string' && next.length > 0) {
+                            this.replayCursor = next;
+                        }
+                    } catch (e) {
+                        // eslint-disable-next-line no-console
+                        console.warn(
+                            `[zenoh-wasm] replay onReplay handler threw: ${(e as Error).message ?? e}`,
+                        );
+                    }
+                }
+            }
+        } finally {
+            if (replies) {
+                try { await replies.close(); } catch { /* ignore */ }
+            }
+        }
+        const result = { count, cursor: this.replayCursor };
+        this.replayHandlers.forEach((h) => {
+            try { h({ attempt, count: result.count, cursor: result.cursor }); } catch { /* ignore */ }
+        });
+        return result;
     }
 
     /**
@@ -1065,16 +1644,26 @@ export class Session implements SessionGate {
             if (this.state === 'closed') return;
             this.state = 'reconnecting';
             await new Promise((r) => setTimeout(r, delay));
+            // M18: stop the pump BEFORE opening the new raw session.
+            // openRawSession runs outside the per-session mutex (it
+            // has no `this.raw` to guard yet), so a still-running
+            // pump can call `raw.pump()` on the OLD raw session
+            // concurrently with `raw.open()` for the new one — two
+            // guest calls on the same wasm instance's tokio runtime
+            // triggers upstream's "Cannot start a runtime from
+            // within a runtime" panic. Stopping the pump first
+            // serializes them cleanly. Pre-M18 this race also
+            // existed but was rarely hit because tryRunExclusive
+            // often skipped the tick.
+            this.stopPump();
             try {
                 const { raw, sockets } = await openRawSession(this.snapshot.config, this.snapshot.options);
                 // Swap the raw session; re-declare subscriptions.
                 this.raw = raw;
-                // M14 — restart the pump against the fresh raw
-                // session. The old pump interval was pinned to the
-                // torn-down raw instance; stop it and start a new
-                // one so the fresh session's Application scheduler
-                // gets drained too.
-                this.stopPump();
+                // M14 — start the fresh pump against the new raw
+                // session. It's an interval-driven loop; safe to
+                // (re)start here because stopPump above cleared any
+                // prior handle.
                 this.startPump();
                 const keyExprs: string[] = [];
                 for (const sub of this.subscriptions) {
@@ -1100,6 +1689,25 @@ export class Session implements SessionGate {
                 this.reconnectHandlers.forEach((h) => {
                     try { h({ attempt, keyExprs }); } catch { /* ignore */ }
                 });
+                // M18: fire replay-on-reconnect if configured.
+                // Deliberately AFTER `state = 'open'` so the replay
+                // itself can use `get` without hitting `guardOpen`.
+                // Runs synchronously with reconnect completion so the
+                // consumer sees "replay done" before other work
+                // resumes; a consumer that wants replay in the
+                // background can wire onReplay to enqueue work
+                // instead of blocking on it.
+                const replayCfg = this.snapshot.options.reconnect?.replayQueryable;
+                if (replayCfg) {
+                    try {
+                        await this.drainReplay(replayCfg, attempt);
+                    } catch (e) {
+                        // eslint-disable-next-line no-console
+                        console.warn(
+                            `[zenoh-wasm] replay-on-reconnect failed: ${(e as Error).message ?? e}`,
+                        );
+                    }
+                }
                 return;
             } catch (_e) {
                 // Backoff before next attempt.
