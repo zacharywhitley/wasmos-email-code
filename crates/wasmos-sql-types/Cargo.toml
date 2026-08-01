@@ -1,0 +1,16 @@
+[package]
+name = "wasmos-sql-types"
+version = "0.1.0"
+edition = "2021"
+description = "Shared SQL surface types for the WasmOS control-plane — the `Value` cell type plus the `ProcedureProvider` / `ProcedureDispatcher` traits and their supporting shapes. Extracted from `wasmos-runtime` so downstream provider crates (component-manager, scheduler, capability-authority) can implement `ProcedureProvider` without pulling the entire runtime crate and thereby creating a workspace-member → root-crate cycle."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"

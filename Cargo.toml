@@ -71,6 +71,15 @@ wasmcm-cm-host-rust = { path = "../wasm-cm/hosts/rust-cm" }
 # public dep to lean on for `wasmos-provider-manifest` custom-section
 # extraction.
 wasmos-resolver = { path = "crates/resolver" }
+# Phase 0 of the unified ProcedureProvider roadmap — the shared
+# `Value` + `ProcedureProvider` + `ProcedureDispatcher` surface.
+# Extracted from `src/{procedures,projections}.rs` so downstream
+# provider crates (component-manager, scheduler, capability-authority)
+# can implement `ProcedureProvider` without pulling this root crate
+# and creating a workspace-member → root-crate cycle. `procedures`
+# and `projections::Value` in this crate are now thin re-export
+# shims over `wasmos-sql-types`.
+wasmos-sql-types = { path = "crates/wasmos-sql-types" }
 wasmparser = "0.253"
 serde_json = "1"
 # wasmos:host/timers backs `wait-for-nanos` with `tokio::time::sleep`

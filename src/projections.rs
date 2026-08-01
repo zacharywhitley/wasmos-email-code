@@ -34,23 +34,13 @@ use std::collections::BTreeMap;
 /// Cell value in a projected row. Mirrors the WIT `value` variant
 /// exactly so slice 4's bindgen bridge is a `#[derive(...)]`-free
 /// From/Into.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Value {
-    Null,
-    Bool(bool),
-    S32(i32),
-    S64(i64),
-    F64(f64),
-    String(String),
-    Bytes(Vec<u8>),
-    /// Nanoseconds since Unix epoch — matches
-    /// `wasip2:host/primitives.clock-wall-now-ns`.
-    TimestampNs(u64),
-    /// Opaque JSON string. Used for columns whose shape is
-    /// dynamic; SQL layer stores as TEXT and applies engine-
-    /// native JSON functions where available.
-    Json(String),
-}
+///
+/// Phase 0 of the unified ProcedureProvider roadmap moved the
+/// canonical definition into the standalone `wasmos-sql-types`
+/// crate; this alias preserves the historical
+/// `wasmos_runtime::projections::Value` path. New consumers SHOULD
+/// depend on `wasmos-sql-types` directly.
+pub use wasmos_sql_types::Value;
 
 /// SQL-mappable primitive column types. Mirror of WIT `column-type`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
