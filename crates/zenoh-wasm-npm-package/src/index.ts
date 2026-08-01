@@ -21,6 +21,8 @@ export {
     type SessionGate,
     type PutStats,
     type PutBackoffOptions,
+    type ConcurrencyCollisionHandler,
+    type ConcurrencyCollisionInfo,
 } from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';
@@ -62,6 +64,9 @@ export { wsPackageBinding } from './host-impls/websocket-ws.js';
 export {
     BoundedReplayQueryable,
     InMemoryReplayStorage,
+    type InMemoryReplayStorageOptions,
+    PerKeyInMemoryReplayStorage,
+    type PerKeyInMemoryReplayStorageOptions,
     type ReplayStorage,
     type BoundedReplayQueryableOptions,
 } from './replay-queryable.js';

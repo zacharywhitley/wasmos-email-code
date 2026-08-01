@@ -115,6 +115,17 @@ export interface RawSession {
      * zeroed counters.
      */
     putStats?(): RawPutStats;
+    /**
+     * Milestone 20-upstream — zero every put-stats counter on the
+     * guest side (patch 0029 `Session::reset_put_stats`). Sync at the
+     * raw layer (just clears atomics + drains the per-subscriber
+     * DashMap); returns void.
+     *
+     * Optional at runtime: older transpiled artifacts (pre-M20) don't
+     * expose it; the wrapper feature-detects. `Session.resetPutStats`
+     * calls the wrapper-side warn-once path in that case.
+     */
+    resetPutStats?(): void;
     subscribe(keyExpr: string): Promise<RawSubscription>;
     declareQueryable(keyExpr: string): Promise<RawQueryable>;
     get(

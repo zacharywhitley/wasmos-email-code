@@ -109,6 +109,37 @@ export interface OpenOptions {
      */
     strictConcurrency?: boolean | 'consumer' | 'all';
     /**
+     * Milestone 21 — hook fired whenever a wasm-crossing call queues
+     * behind another. Complements `strictConcurrency`: strict mode
+     * THROWS on the collision (fail-fast for tests), the callback
+     * OBSERVES it (metrics, structured logging, alerting) without
+     * changing runtime behavior. Both may be set together; the
+     * callback fires BEFORE the strict-mode throw so metrics are
+     * captured even when the caller sees the exception.
+     *
+     * Called synchronously from the acquire path with a small info
+     * object describing the queueing call and the current holder. Do
+     * NOT block or throw inside the callback — it runs on the hot
+     * path of every contested wasm crossing. Errors thrown from the
+     * callback are swallowed silently to avoid polluting the caller's
+     * error surface with an observability bug.
+     *
+     * @example
+     * ```ts
+     * const sess = await Session.open(cfg, {
+     *   onConcurrencyCollision: (info) => {
+     *     metrics.increment('zenoh.mutex.collision', {
+     *       waiter: info.waiterLabel,
+     *       holder: info.holderLabel ?? 'unknown',
+     *       waiter_priority: info.waiterPriority,
+     *       holder_priority: info.holderPriority ?? 'none',
+     *     });
+     *   },
+     * });
+     * ```
+     */
+    onConcurrencyCollision?: ConcurrencyCollisionHandler;
+    /**
      * Milestone 19 — adaptive empty-poll backoff cap (in ms) for
      * subscription iterators. Overrides the wrapper's default of
      * 200 ms. See `subscription.ts` `MAX_EMPTY_BACKOFF_MS` for the
@@ -309,6 +340,33 @@ export interface ReplayQueryableConfig {
  */
 export type ReplayHandler = (info: { attempt: number; count: number; cursor: string }) => void;
 
+/**
+ * Milestone 21 — payload for `onConcurrencyCollision`. Describes one
+ * contested acquire of the per-Session mutex.
+ *
+ * Fields:
+ *   * `waiterLabel` — human-readable label from the queuing caller
+ *     (e.g. `'session.put(demo/hello)'`, `'subscription.nextSample'`).
+ *   * `holderLabel` — the label of the currently-running caller, or
+ *     `null` if the mutex was just handed off in the same microtask.
+ *   * `waiterPriority` / `holderPriority` — `'system'` (pump) vs
+ *     `'normal'` (consumer). Useful for filtering out pump-vs-
+ *     consumer collisions from consumer-vs-consumer noise, mirroring
+ *     the `'consumer'` strict-concurrency mode.
+ *   * `timestampMs` — wall-clock ms at collision observation, useful
+ *     for correlating with sampled logs.
+ */
+export interface ConcurrencyCollisionInfo {
+    waiterLabel: string;
+    holderLabel: string | null;
+    waiterPriority: MutexPriority;
+    holderPriority: MutexPriority | null;
+    timestampMs: number;
+}
+
+/** Milestone 21 — see `OpenOptions.onConcurrencyCollision`. */
+export type ConcurrencyCollisionHandler = (info: ConcurrencyCollisionInfo) => void;
+
 /** Handler invoked when the session transitions to DISCONNECTED. */
 export type DisconnectHandler = (info: { attempt: number; reason: string }) => void;
 /** Handler invoked after a successful reconnect. */
@@ -408,6 +466,58 @@ export interface PutStats {
      * drop-reason enum would still require.
      */
     subscriberDrops: bigint;
+    /**
+     * Milestone 20-upstream / Milestone 21 wrapper — per-recipient
+     * drop breakdown. Keys are the destination face's ZID (lowercase
+     * hex); values are the drop count charged to that subscriber
+     * since the last `resetPutStats` (or since session open). An
+     * empty `Map` here on a modern runtime means every fanned-out
+     * copy has been accepted so far; entries with zero counts are
+     * ELIDED by the underlying store (patch 0029's
+     * `push_drops_per_subscriber` DashMap only inserts on the first
+     * drop for that ZID).
+     *
+     * Sourced from upstream Zenoh patch 0029
+     * (`Face::push_drops_per_subscriber: DashMap<ZenohIdProto,
+     * AtomicU64>`). On pre-M20 raw runtimes the field is an empty
+     * `Map`; the wrapper feature-detects and coerces `undefined` /
+     * `null` at the raw boundary to `new Map()` for a stable
+     * downstream shape.
+     *
+     * Invariant when all patches present:
+     * `sum(entries.values()) == subscriberDrops`.
+     */
+    dropsBySubscriber: Map<string, bigint>;
+    /**
+     * Milestone 20-upstream / Milestone 21 wrapper — per-reason
+     * breakdown of dropped puts. Slot names track upstream's
+     * `DropReason` enum (patch 0029). Today only `queueFull` is
+     * non-zero — the transport-queue-full case is the only one the
+     * upstream instrumentation hits — but the shape reserves slots
+     * for future patches so consumers don't have to widen their
+     * types every time a new reason arrives.
+     *
+     * On pre-M20 raw runtimes every slot is `0n`. Consumers wanting
+     * `queueFull != 0 => congestion signal, other != 0 =>
+     * investigate` semantics get exactly that on modern runtimes and
+     * a benign always-zero shape on older ones.
+     *
+     * Invariant when all patches present:
+     * `queueFull + faceClosed + unknownSubscriber + timeout + other
+     * == dropped`.
+     */
+    dropsByReason: {
+        /** Transport-queue full (currently the only non-zero variant). */
+        queueFull: bigint;
+        /** Face torn down between selection and enqueue. */
+        faceClosed: bigint;
+        /** Selected subscriber ID unresolvable at delivery time. */
+        unknownSubscriber: bigint;
+        /** Delivery deadline exceeded (reserved for a future patch). */
+        timeout: bigint;
+        /** Catch-all for future variants. */
+        other: bigint;
+    };
 }
 
 /**
@@ -565,6 +675,14 @@ export class Session implements SessionGate {
     /** @internal — mirror of `options.debugConcurrency` after `open`. */
     private debugConcurrency = false;
     /**
+     * @internal — M21 — mirror of `options.onConcurrencyCollision`
+     * after `open`. Fired from `runGuarded` on every contested
+     * acquire; may also be set at runtime via
+     * `setConcurrencyCollisionHandler`. `null` when no handler is
+     * installed (the hot path skips the whole notification block).
+     */
+    private collisionHandler: ConcurrencyCollisionHandler | null = null;
+    /**
      * @internal — mirror of `options.strictConcurrency` after `open`.
      * Mutable at runtime via `setStrictConcurrency`.
      *
@@ -614,6 +732,12 @@ export class Session implements SessionGate {
      * flooding the console on every poll.
      */
     private warnedNoPutStats = false;
+    /**
+     * @internal — M21 wrapper — one-shot flag so a `resetPutStats()`
+     * caller on a pre-M20-upstream raw runtime gets exactly one
+     * warning instead of flooding the console.
+     */
+    private warnedNoResetPutStats = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -628,6 +752,7 @@ export class Session implements SessionGate {
         // String values map through 1:1.
         this.strictConcurrencyMode = normalizeStrictConcurrency(snapshot.options.strictConcurrency);
         this._adaptiveBackoffMaxMs = snapshot.options.adaptiveBackoffMaxMs;
+        this.collisionHandler = snapshot.options.onConcurrencyCollision ?? null;
         // M18: seed the replay cursor from config if provided.
         const rq = snapshot.options.reconnect?.replayQueryable;
         if (rq?.initialCursor !== undefined) {
@@ -1033,6 +1158,24 @@ export class Session implements SessionGate {
             ackTimeoutMs?: number;
             /** Maximum total attempts. Default 3. */
             maxAttempts?: number;
+            /**
+             * Milestone 21 — total wall-clock budget across ALL
+             * attempts, in ms. When set (positive), the loop exits
+             * with `put-ack-timeout-final` the moment the accumulated
+             * wall-clock exceeds this budget — takes precedence over
+             * `maxAttempts`. Useful for a "give up after 10 s
+             * regardless of how many retries fit" policy.
+             *
+             * The check happens BEFORE launching the next attempt
+             * and BEFORE the inter-attempt backoff sleep — the
+             * in-flight attempt is allowed to complete (bounded by
+             * `ackTimeoutMs`) but no new attempt starts once the
+             * budget is exceeded.
+             *
+             * Undefined / `0` / negative → no wall-clock budget;
+             * attempts are bounded only by `maxAttempts`.
+             */
+            totalTimeoutMs?: number;
             /** Initial backoff delay between retries (ms). Default 100. */
             initialBackoffMs?: number;
             /** Maximum backoff delay (ms). Default 5000. */
@@ -1051,6 +1194,15 @@ export class Session implements SessionGate {
         const maxAttempts = options.maxAttempts ?? 3;
         const initialBackoffMs = options.initialBackoffMs ?? 100;
         const maxBackoffMs = options.maxBackoffMs ?? 5000;
+        // M21 — wall-clock budget. `totalTimeoutMs > 0` engages the
+        // deadline; otherwise the loop is bounded only by
+        // `maxAttempts` (pre-M21 behaviour).
+        const totalTimeoutMs = options.totalTimeoutMs && options.totalTimeoutMs > 0
+            ? options.totalTimeoutMs
+            : undefined;
+        const deadline = totalTimeoutMs !== undefined
+            ? Date.now() + totalTimeoutMs
+            : undefined;
         if (maxAttempts < 1) {
             throw new ZenohSessionError(
                 'other',
@@ -1061,7 +1213,17 @@ export class Session implements SessionGate {
 
         let currentBackoffMs = initialBackoffMs;
         let lastError: unknown;
+        let attempts = 0;
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            // M21 — check the wall-clock budget BEFORE launching a
+            // fresh attempt. `deadline` is a wall-clock ms stamp; if
+            // we've already blown past it (e.g. previous attempt used
+            // most of the ackTimeoutMs), bail without starting the
+            // next put+get round-trip.
+            if (deadline !== undefined && Date.now() >= deadline) {
+                break;
+            }
+            attempts = attempt;
             if (options.onAttempt) {
                 try {
                     options.onAttempt({
@@ -1072,9 +1234,17 @@ export class Session implements SessionGate {
                 } catch { /* swallow diagnostic-hook exceptions */ }
             }
             try {
+                // Under a wall-clock budget, tighten the per-attempt
+                // ack timeout to the smaller of (configured
+                // ackTimeoutMs, remaining wall-clock). Avoids a case
+                // where the LAST attempt gets to burn the full
+                // ackTimeoutMs beyond the caller's deadline.
+                const effAckTimeoutMs = deadline !== undefined
+                    ? Math.max(1, Math.min(ackTimeoutMs, deadline - Date.now()))
+                    : ackTimeoutMs;
                 const res = await this.putWithAck(keyExpr, payload, {
                     peerKey: options.peerKey,
-                    timeoutMs: ackTimeoutMs,
+                    timeoutMs: effAckTimeoutMs,
                 });
                 return { ackObserved: res.ackObserved, attempts: attempt };
             } catch (e) {
@@ -1092,17 +1262,37 @@ export class Session implements SessionGate {
                 }
             }
             if (attempt >= maxAttempts) break;
+            // M21 — skip the inter-attempt sleep if the deadline
+            // already passed (we'd only wake up to bail on the next
+            // iteration; save the extra latency).
+            if (deadline !== undefined && Date.now() >= deadline) {
+                break;
+            }
             const jitter = (Math.random() - 0.5) * 0.5 * currentBackoffMs;
-            const sleepMs = Math.max(1, Math.floor(currentBackoffMs + jitter));
+            let sleepMs = Math.max(1, Math.floor(currentBackoffMs + jitter));
+            // M21 — cap the sleep at the remaining wall-clock so a
+            // large `maxBackoffMs` under a tight budget doesn't
+            // overshoot the deadline waiting for a retry that will
+            // itself be bailed.
+            if (deadline !== undefined) {
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) break;
+                sleepMs = Math.max(1, Math.min(sleepMs, remaining));
+            }
             await new Promise((r) => setTimeout(r, sleepMs));
             currentBackoffMs = Math.min(currentBackoffMs * 2, maxBackoffMs);
         }
 
-        // All attempts exhausted — throw with the terminal tag.
+        // All attempts exhausted — throw with the terminal tag. The
+        // failure reason is either "ran out of attempts" or "ran out
+        // of wall-clock time"; the message tags which.
         const msg = lastError instanceof Error ? lastError.message : String(lastError);
+        const reason = deadline !== undefined && Date.now() >= deadline
+            ? `wall-clock budget ${totalTimeoutMs}ms exceeded after ${attempts} attempts`
+            : `exhausted ${maxAttempts} attempts`;
         throw new ZenohSessionError(
             'put-ack-timeout-final',
-            `putWithAckBackoff: exhausted ${maxAttempts} attempts against ${options.peerKey} (last: ${msg})`,
+            `putWithAckBackoff: ${reason} against ${options.peerKey} (last: ${msg})`,
             lastError,
         );
     }
@@ -1156,6 +1346,14 @@ export class Session implements SessionGate {
                 lastPutTimestampNs: undefined,
                 dropped: 0n,
                 subscriberDrops: 0n,
+                dropsBySubscriber: new Map(),
+                dropsByReason: {
+                    queueFull: 0n,
+                    faceClosed: 0n,
+                    unknownSubscriber: 0n,
+                    timeout: 0n,
+                    other: 0n,
+                },
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -1169,14 +1367,76 @@ export class Session implements SessionGate {
         // `RawPutStats` has no `dropped` property). Milestone
         // 19-upstream — same defaulting story for `subscriberDrops`
         // (pre-M19 transpiled artifacts have no `subscriberDrops` /
-        // `subscriber-drops` field).
+        // `subscriber-drops` field). Milestone 20-upstream / M21
+        // wrapper — same defaulting story for `dropsBySubscriber` and
+        // `dropsByReason`; the raw shape may be missing them on
+        // pre-M20 transpiled artifacts.
+        const rawDropsByReason = raw.dropsByReason;
+        const dropsByReason = {
+            queueFull: rawDropsByReason?.queueFull ?? 0n,
+            faceClosed: rawDropsByReason?.faceClosed ?? 0n,
+            unknownSubscriber: rawDropsByReason?.unknownSubscriber ?? 0n,
+            timeout: rawDropsByReason?.timeout ?? 0n,
+            other: rawDropsByReason?.other ?? 0n,
+        };
+        const dropsBySubscriber: Map<string, bigint> = new Map();
+        if (Array.isArray(raw.dropsBySubscriber)) {
+            for (const entry of raw.dropsBySubscriber) {
+                if (entry && typeof entry.zid === 'string') {
+                    dropsBySubscriber.set(entry.zid, entry.count ?? 0n);
+                }
+            }
+        }
         return {
             totalPuts: raw.totalPuts,
             putErrors: raw.putErrors,
             lastPutTimestampNs: raw.lastPutTimestampNs,
             dropped: raw.dropped ?? 0n,
             subscriberDrops: raw.subscriberDrops ?? 0n,
+            dropsBySubscriber,
+            dropsByReason,
         };
+    }
+
+    /**
+     * Milestone 20-upstream / Milestone 21 wrapper — zero every
+     * put-stats counter on the guest, including the per-subscriber
+     * DashMap. After this call `putStats()` returns all-zero counters
+     * (until the next `put`) and `dropsBySubscriber` returns an empty
+     * Map.
+     *
+     * The reset is racy on purpose: fresh `put` calls can bump the
+     * counters between the reset call scheduling and the guest
+     * clearing the atomics. This matches upstream's `Session::
+     * reset_put_stats` contract — the reset is best-effort for
+     * observability windowing, not a barrier.
+     *
+     * Not routed through the per-session mutex — matches the
+     * `putStats()` design decision to keep counter reads/writes
+     * outside of any WIT call the caller is trying to observe.
+     *
+     * Falls back to a warn-once no-op when the raw runtime doesn't
+     * expose `resetPutStats` (pre-M20 transpiled artifact). Consumers
+     * writing forward-compatible code can call this in a loop without
+     * a runtime exception on older artifacts.
+     */
+    async resetPutStats(): Promise<void> {
+        if (typeof this.raw.resetPutStats !== 'function') {
+            if (!this.warnedNoResetPutStats) {
+                this.warnedNoResetPutStats = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.resetPutStats: raw runtime is pre-M20-upstream; ' +
+                    'no-op. Re-run regen-runtime.sh to enable.',
+                );
+            }
+            return;
+        }
+        // resetPutStats is sync at the raw layer — the guest just
+        // clears its atomics + drains the per-subscriber DashMap.
+        // Await for future-proofing so a WIT extension that promotes
+        // it to async doesn't break callers.
+        await Promise.resolve(this.raw.resetPutStats());
     }
 
     /**
@@ -1582,6 +1842,53 @@ export class Session implements SessionGate {
     }
 
     /**
+     * Milestone 21 — install (or replace, or clear with `null`) the
+     * concurrency-collision observer at runtime. Same signature as
+     * `OpenOptions.onConcurrencyCollision`. Useful for late-binding
+     * metrics wiring (e.g. Session opened at boot, metrics client
+     * initialized asynchronously later) or for A/B-testing observer
+     * variants without reopening the Session.
+     *
+     * @param handler The new handler, or `null` to remove.
+     */
+    setConcurrencyCollisionHandler(handler: ConcurrencyCollisionHandler | null): void {
+        this.collisionHandler = handler;
+    }
+
+    /**
+     * Milestone 21 — aggregate adaptive-backoff snapshot across every
+     * currently-live subscription. Returns `null` when no
+     * subscriptions exist. Cheap: iterates the tracked-subscription
+     * `Set` and reads the getter on each Subscription. Useful for
+     * observability dashboards ("how long is the average sub sleeping
+     * between poll cycles?") without instrumenting each sub
+     * individually.
+     *
+     * @example
+     * ```ts
+     * const s = sess.subscriptionBackoffStats();
+     * if (s && s.avg > 100) console.warn(`subs are drifting: avg=${s.avg}ms`);
+     * ```
+     */
+    subscriptionBackoffStats(): { min: number; max: number; avg: number; count: number } | null {
+        if (this.subscriptions.size === 0) return null;
+        let min = Number.POSITIVE_INFINITY;
+        let max = 0;
+        let sum = 0;
+        let count = 0;
+        for (const sub of this.subscriptions) {
+            const backoff = (sub as unknown as { currentBackoffMs?: number }).currentBackoffMs;
+            if (typeof backoff !== 'number' || !Number.isFinite(backoff)) continue;
+            if (backoff < min) min = backoff;
+            if (backoff > max) max = backoff;
+            sum += backoff;
+            count++;
+        }
+        if (count === 0) return null;
+        return { min, max, avg: sum / count, count };
+    }
+
+    /**
      * Milestone 10-interim — internal helper used by every resource
      * class (`Subscription`, `Queryable`, `ReplyStream`, `Query`) to
      * serialize its own wasm-crossing calls through this session's
@@ -1596,6 +1903,24 @@ export class Session implements SessionGate {
      * @param fn The async operation to serialize.
      */
     async runGuarded<T>(label: string, fn: () => Promise<T>, priority: MutexPriority = 'normal'): Promise<T> {
+        // M21 — observability hook. Fires BEFORE any strict-mode
+        // throw so metrics are captured even when the caller sees the
+        // exception. Deliberately independent of `debugConcurrency`:
+        // consumers want structured metrics without the console
+        // warnings, and vice versa. Errors from the handler are
+        // swallowed to prevent an observability bug from stopping
+        // real work.
+        if (this.collisionHandler !== null && this.wasmMutex.busy) {
+            try {
+                this.collisionHandler({
+                    waiterLabel: label,
+                    holderLabel: this.wasmMutex.currentLabel,
+                    waiterPriority: priority,
+                    holderPriority: this.wasmMutex.currentPriority,
+                    timestampMs: Date.now(),
+                });
+            } catch { /* swallow observability-hook errors */ }
+        }
         // Fast fail-fast path: strict mode + mutex already busy.
         //
         // M18: `system` priority (pump) never throws itself — a strict-

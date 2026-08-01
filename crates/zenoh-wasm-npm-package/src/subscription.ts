@@ -144,6 +144,19 @@ export class Subscription implements AsyncIterable<Sample> {
      * poll (pre-M18 behaviour).
      */
     private readonly adaptiveBackoffMaxMs: number;
+    /**
+     * @internal — M21 — live snapshot of the adaptive-backoff sleep
+     * this subscription's iterator is currently using between empty
+     * polls. Updated inside every async iterator's poll loop:
+     *   * Reset to `pollIntervalMs` when a batch arrives.
+     *   * Doubled (capped by `adaptiveBackoffMaxMs`) on empty polls.
+     *   * Held between iterations (the iterator's local variable is
+     *     mirrored here so external observers can read it without
+     *     racing the loop).
+     * Publicly readable via the `currentBackoffMs` getter for
+     * observability (see `Session.subscriptionBackoffStats`).
+     */
+    private _currentBackoffMs: number;
     private warnedNoBatch = false;
     /**
      * @internal — the parent Session's `runGuarded` hook, so every
@@ -171,6 +184,30 @@ export class Subscription implements AsyncIterable<Sample> {
                 ? Math.max(0, sessionOverride)
                 : MAX_EMPTY_BACKOFF_MS);
         this.gate = gate;
+        // Prime the observable backoff mirror; the iterator loop
+        // seeds a local from pollIntervalMs on entry — before that
+        // consumers observing `currentBackoffMs` see the same value.
+        this._currentBackoffMs = this.pollIntervalMs;
+    }
+
+    /**
+     * Milestone 21 — live snapshot of this subscription's adaptive-
+     * backoff sleep between empty polls (in ms). Starts at
+     * `pollIntervalMs`; doubles per empty poll up to
+     * `adaptiveBackoffMaxMs`; resets to `pollIntervalMs` on the next
+     * non-empty batch.
+     *
+     * Cheap: a plain field read; no wasm crossing, no mutex. Useful
+     * for a dashboard readout ("subscription X is sleeping N ms
+     * between polls right now") or for correlating a batch stall
+     * with the pump's schedule.
+     *
+     * Reads the last value the iterator loop mirrored — if no
+     * iterator has started yet, returns `pollIntervalMs` (the value
+     * the loop would seed on entry).
+     */
+    get currentBackoffMs(): number {
+        return this._currentBackoffMs;
     }
 
     // ---- Milestone 8 — reconnect hooks (private, exposed as
@@ -319,6 +356,7 @@ export class Subscription implements AsyncIterable<Sample> {
         // — sleep exactly `pollIntervalMs` per empty poll (pre-M18
         // behaviour).
         let currentBackoffMs = this.pollIntervalMs;
+        this._currentBackoffMs = currentBackoffMs;
         while (!this.closed) {
             let batch: Sample[];
             try {
@@ -328,6 +366,7 @@ export class Subscription implements AsyncIterable<Sample> {
             }
             if (batch.length > 0) {
                 currentBackoffMs = this.pollIntervalMs;
+                this._currentBackoffMs = currentBackoffMs;
                 for (const s of batch) {
                     yield s;
                     // Cooperative check: if the consumer called
@@ -342,6 +381,7 @@ export class Subscription implements AsyncIterable<Sample> {
                 await new Promise((r) => setTimeout(r, currentBackoffMs));
                 if (this.adaptiveBackoffMaxMs > 0) {
                     currentBackoffMs = Math.min(currentBackoffMs * 2, this.adaptiveBackoffMaxMs);
+                    this._currentBackoffMs = currentBackoffMs;
                 }
             }
         }
@@ -378,6 +418,7 @@ export class Subscription implements AsyncIterable<Sample> {
                 // sample iterator; see that method's comment).
                 // M19 — cap tunable per subscription / session.
                 let currentBackoffMs = self.pollIntervalMs;
+                self._currentBackoffMs = currentBackoffMs;
                 while (!self.closed) {
                     let batch: Sample[];
                     try {
@@ -387,12 +428,14 @@ export class Subscription implements AsyncIterable<Sample> {
                     }
                     if (batch.length > 0) {
                         currentBackoffMs = self.pollIntervalMs;
+                        self._currentBackoffMs = currentBackoffMs;
                         yield batch;
                     } else {
                         if (self.closed) break;
                         await new Promise((r) => setTimeout(r, currentBackoffMs));
                         if (self.adaptiveBackoffMaxMs > 0) {
                             currentBackoffMs = Math.min(currentBackoffMs * 2, self.adaptiveBackoffMaxMs);
+                            self._currentBackoffMs = currentBackoffMs;
                         }
                     }
                 }

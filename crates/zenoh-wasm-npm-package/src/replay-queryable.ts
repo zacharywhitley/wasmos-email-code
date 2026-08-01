@@ -99,6 +99,39 @@ export interface ReplayStorage {
 }
 
 /**
+ * Milestone 21 — options for `InMemoryReplayStorage`. Accepts EITHER a
+ * bare `maxSamples` count (pre-M21 shorthand: `new
+ * InMemoryReplayStorage(1000)`) OR an options object with `maxSamples`
+ * + `ttlMs` + `now`.
+ */
+export interface InMemoryReplayStorageOptions {
+    /**
+     * Ring buffer capacity. When reached, the next `save` evicts the
+     * oldest entry (FIFO). Default 1000. Must be >= 1.
+     */
+    maxSamples?: number;
+    /**
+     * Milestone 21 — age-based eviction, in ms. When set (positive),
+     * every `save` AND every `loadSince` skips (and, on save, evicts)
+     * entries whose `savedAt` is older than `now() - ttlMs`.
+     *
+     * Applied LAZILY on read (`loadSince` filters `age > ttlMs` out
+     * of the yielded snapshot) so a paused writer doesn't leave
+     * stale samples visible; also applied on write so long-idle
+     * writers don't hold expired storage. Undefined = no TTL
+     * (matches pre-M21 behaviour — samples live until size-based
+     * eviction).
+     */
+    ttlMs?: number;
+    /**
+     * Milestone 21 — clock source. Default `Date.now`. Tests pass a
+     * mockable clock so TTL-eviction assertions don't depend on wall
+     * time.
+     */
+    now?: () => number;
+}
+
+/**
  * Default in-memory `ReplayStorage`. A single ring buffer of the last
  * `maxSamples` samples across ALL keys the BoundedReplayQueryable is
  * subscribed to. Cheap, zero-dependency, safe for demo + small-scale
@@ -106,7 +139,13 @@ export interface ReplayStorage {
  *
  * Overflow semantics: when the buffer reaches `maxSamples`, the next
  * `save` evicts the oldest entry (FIFO). No per-key retention — a
- * high-rate key can flush lower-rate keys out of the buffer.
+ * high-rate key can flush lower-rate keys out of the buffer. For
+ * per-key retention, use `PerKeyInMemoryReplayStorage`.
+ *
+ * Milestone 21 — TTL eviction: when `ttlMs` is set, `save` also
+ * evicts entries whose age is greater than the TTL, and `loadSince`
+ * filters expired entries out of the yielded snapshot so a paused
+ * writer doesn't leave stale samples visible to readers.
  *
  * Concurrency: `loadSince` snapshots the array at call time; new
  * `save` calls during iteration do NOT surface in the current
@@ -117,22 +156,59 @@ export interface ReplayStorage {
  */
 export class InMemoryReplayStorage implements ReplayStorage {
     private readonly maxSamples: number;
-    private buffer: Array<{ seq: bigint; sample: Sample }> = [];
+    private readonly ttlMs: number | undefined;
+    private readonly now: () => number;
+    private buffer: Array<{ seq: bigint; sample: Sample; savedAt: number }> = [];
     private latest: bigint | null = null;
 
-    constructor(maxSamples: number = 1000) {
+    /**
+     * Accepts EITHER a bare `maxSamples` count (matches the pre-M21
+     * one-arg shape `new InMemoryReplayStorage(1000)`) OR an options
+     * object with `maxSamples` + `ttlMs` + `now`.
+     */
+    constructor(maxSamplesOrOptions: number | InMemoryReplayStorageOptions = 1000) {
+        const opts: InMemoryReplayStorageOptions = typeof maxSamplesOrOptions === 'number'
+            ? { maxSamples: maxSamplesOrOptions }
+            : maxSamplesOrOptions;
+        const maxSamples = opts.maxSamples ?? 1000;
         if (!Number.isFinite(maxSamples) || maxSamples < 1) {
             throw new Error(`InMemoryReplayStorage: maxSamples=${maxSamples} must be >= 1`);
         }
         this.maxSamples = Math.floor(maxSamples);
+        if (opts.ttlMs !== undefined) {
+            if (!Number.isFinite(opts.ttlMs) || opts.ttlMs <= 0) {
+                throw new Error(`InMemoryReplayStorage: ttlMs=${opts.ttlMs} must be > 0`);
+            }
+            this.ttlMs = Math.floor(opts.ttlMs);
+        } else {
+            this.ttlMs = undefined;
+        }
+        this.now = opts.now ?? Date.now;
     }
 
     save(seq: bigint, sample: Sample): void {
+        const savedAt = this.now();
+        // M21 — TTL sweep BEFORE size trim so an expired ring doesn't
+        // count against the new sample's size budget. The buffer is
+        // seq-ascending which correlates with savedAt-ascending under
+        // the M21 clock assumption (monotonic `now`), so a prefix
+        // scan finds all stale entries.
+        if (this.ttlMs !== undefined) {
+            const cutoff = savedAt - this.ttlMs;
+            let staleCount = 0;
+            for (const entry of this.buffer) {
+                if (entry.savedAt >= cutoff) break;
+                staleCount++;
+            }
+            if (staleCount > 0) {
+                this.buffer.splice(0, staleCount);
+            }
+        }
         // Push and evict-oldest on overflow. O(1) amortized with
         // small-window shift; Array.shift is O(N) but for N ~= 1000
         // this is nanoseconds per insert. A ring-buffer index would
         // be a micro-optimization not worth the complexity here.
-        this.buffer.push({ seq, sample });
+        this.buffer.push({ seq, sample, savedAt });
         if (this.buffer.length > this.maxSamples) {
             this.buffer.shift();
         }
@@ -140,13 +216,18 @@ export class InMemoryReplayStorage implements ReplayStorage {
     }
 
     async *loadSince(cursor: bigint): AsyncIterable<{ seq: bigint; sample: Sample }> {
+        // M21 — lazy TTL filter on read too, so a paused writer
+        // doesn't leave stale samples visible to a reader.
+        const cutoff = this.ttlMs !== undefined
+            ? this.now() - this.ttlMs
+            : -Infinity;
         // Snapshot the buffer so concurrent `save` calls don't
         // perturb the iteration order.
         const snap = this.buffer.slice();
         for (const entry of snap) {
-            if (entry.seq > cursor) {
-                yield entry;
-            }
+            if (entry.seq <= cursor) continue;
+            if (entry.savedAt < cutoff) continue;
+            yield { seq: entry.seq, sample: entry.sample };
         }
     }
 
@@ -156,6 +237,179 @@ export class InMemoryReplayStorage implements ReplayStorage {
 
     size(): number {
         return this.buffer.length;
+    }
+}
+
+/**
+ * Milestone 21 — options for `PerKeyInMemoryReplayStorage`.
+ */
+export interface PerKeyInMemoryReplayStorageOptions {
+    /**
+     * Ring buffer capacity PER key. Distinct keys get independent
+     * FIFO rings — a high-rate `demo/live` key cannot evict entries
+     * for a lower-rate `demo/config` key. Default 100.
+     */
+    maxSamplesPerKey?: number;
+    /**
+     * Milestone 21 — age-based eviction, in ms. Same semantics as
+     * `InMemoryReplayStorageOptions.ttlMs`. Undefined = no TTL.
+     */
+    ttlMs?: number;
+    /**
+     * Clock source. Default `Date.now`. Tests pass a mockable clock.
+     */
+    now?: () => number;
+}
+
+/**
+ * Milestone 21 — per-key in-memory `ReplayStorage`. Retains up to
+ * `maxSamplesPerKey` samples PER key expression (unlike
+ * `InMemoryReplayStorage`, which shares one global ring across keys).
+ * Prevents high-rate keys from flushing lower-rate keys out of the
+ * buffer — useful when a session multiplexes multiple logical streams
+ * over the same replay window.
+ *
+ * Overflow (per key): FIFO — the oldest entry for that key evicts
+ * when the key's ring reaches its cap. Total memory scales with
+ * `distinct_keys * maxSamplesPerKey`.
+ *
+ * Milestone 21 — TTL eviction: same shape as `InMemoryReplayStorage`.
+ * On `save`, expired entries within THAT KEY's ring are trimmed
+ * first; on `loadSince`, expired entries are filtered from the
+ * yielded snapshot.
+ *
+ * Ordering: `loadSince` yields entries in ascending SEQ order across
+ * ALL keys (the class merges each key's ring into a single sorted
+ * output). This matches `InMemoryReplayStorage`'s ordering so a
+ * subscriber consuming `?since=<seq>` sees the same monotonic seq
+ * stream regardless of which storage the queryable is backed by.
+ *
+ * Concurrency: same as `InMemoryReplayStorage` — snapshots on read;
+ * no locks; single-threaded JS friendly.
+ *
+ * @example
+ * ```ts
+ * import { BoundedReplayQueryable, PerKeyInMemoryReplayStorage } from '@tegmentum/zenoh-wasm';
+ *
+ * const replay = new BoundedReplayQueryable(sess, {
+ *   keyPrefix: 'sys/replay',
+ *   storage: new PerKeyInMemoryReplayStorage({ maxSamplesPerKey: 100, ttlMs: 60_000 }),
+ * });
+ * ```
+ */
+export class PerKeyInMemoryReplayStorage implements ReplayStorage {
+    private readonly maxSamplesPerKey: number;
+    private readonly ttlMs: number | undefined;
+    private readonly now: () => number;
+    private buffers: Map<string, Array<{ seq: bigint; sample: Sample; savedAt: number }>> = new Map();
+    private latest: bigint | null = null;
+    /**
+     * @internal — running total, kept accurate across save/evict.
+     * O(1) `size()` without walking the Map.
+     */
+    private totalCount = 0;
+
+    constructor(options: PerKeyInMemoryReplayStorageOptions = {}) {
+        const maxSamplesPerKey = options.maxSamplesPerKey ?? 100;
+        if (!Number.isFinite(maxSamplesPerKey) || maxSamplesPerKey < 1) {
+            throw new Error(
+                `PerKeyInMemoryReplayStorage: maxSamplesPerKey=${maxSamplesPerKey} must be >= 1`,
+            );
+        }
+        this.maxSamplesPerKey = Math.floor(maxSamplesPerKey);
+        if (options.ttlMs !== undefined) {
+            if (!Number.isFinite(options.ttlMs) || options.ttlMs <= 0) {
+                throw new Error(
+                    `PerKeyInMemoryReplayStorage: ttlMs=${options.ttlMs} must be > 0`,
+                );
+            }
+            this.ttlMs = Math.floor(options.ttlMs);
+        } else {
+            this.ttlMs = undefined;
+        }
+        this.now = options.now ?? Date.now;
+    }
+
+    save(seq: bigint, sample: Sample): void {
+        const savedAt = this.now();
+        const key = sample.keyExpr;
+        let ring = this.buffers.get(key);
+        if (!ring) {
+            ring = [];
+            this.buffers.set(key, ring);
+        }
+        // TTL sweep (this key's ring only). Same prefix-scan as
+        // InMemoryReplayStorage — savedAt is monotonic within a
+        // single storage instance because `now()` never runs
+        // backwards in practice.
+        if (this.ttlMs !== undefined) {
+            const cutoff = savedAt - this.ttlMs;
+            let staleCount = 0;
+            for (const entry of ring) {
+                if (entry.savedAt >= cutoff) break;
+                staleCount++;
+            }
+            if (staleCount > 0) {
+                ring.splice(0, staleCount);
+                this.totalCount -= staleCount;
+            }
+        }
+        ring.push({ seq, sample, savedAt });
+        this.totalCount++;
+        if (ring.length > this.maxSamplesPerKey) {
+            ring.shift();
+            this.totalCount--;
+        }
+        // latest is the global max seq — a monotonically-increasing
+        // caller-supplied value, so we only need to track upward.
+        if (this.latest === null || seq > this.latest) {
+            this.latest = seq;
+        }
+    }
+
+    async *loadSince(cursor: bigint): AsyncIterable<{ seq: bigint; sample: Sample }> {
+        const cutoff = this.ttlMs !== undefined
+            ? this.now() - this.ttlMs
+            : -Infinity;
+        // Merge every key's snapshot into a single seq-ordered
+        // output. For small K (distinct keys) and small N (samples
+        // per key) a straight collect-and-sort is simpler than a
+        // K-way merge and doesn't measurably differ on realistic
+        // buffer sizes (K <= 100, N <= 1000).
+        const collected: Array<{ seq: bigint; sample: Sample }> = [];
+        for (const ring of this.buffers.values()) {
+            for (const entry of ring) {
+                if (entry.seq <= cursor) continue;
+                if (entry.savedAt < cutoff) continue;
+                collected.push({ seq: entry.seq, sample: entry.sample });
+            }
+        }
+        collected.sort((a, b) => {
+            if (a.seq < b.seq) return -1;
+            if (a.seq > b.seq) return 1;
+            return 0;
+        });
+        for (const entry of collected) {
+            yield entry;
+        }
+    }
+
+    latestSeq(): bigint | null {
+        return this.latest;
+    }
+
+    size(): number {
+        return this.totalCount;
+    }
+
+    /**
+     * Milestone 21 — number of distinct keys currently retained.
+     * Useful for observability ("this storage is tracking N logical
+     * streams right now"). Exposed as a getter (not a method) so
+     * a bare `storage.keyCount` access reads the current count.
+     */
+    get keyCount(): number {
+        return this.buffers.size;
     }
 }
 
