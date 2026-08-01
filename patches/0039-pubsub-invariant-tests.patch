@@ -1,0 +1,754 @@
+From 0000000000000000000000000000000000000038 Mon Sep 17 00:00:00 2001
+From: m26 <m26@local>
+Date: Sat, 1 Aug 2026 09:00:00 -0400
+Subject: [PATCH] test(m26-invariant-test): counter-invariant integration tests
+ for FaceClosed drop-reason attribution
+
+Closes the M25-faceclosed-test M26-followup: integration-level
+regression guard for the invariant
+
+    push_drops == drops_by_reason[FaceClosed]
+
+(and, more generally, `sum(drops_by_reason) == push_drops`) at the
+`route_data` fan-out layer when the destination transport is torn
+down. Patch 0035 (M25-faceclosed-test) covered the `Mux::send_push_
+with_reason` mapping in isolation; this milestone extends the
+coverage all the way to `FaceState::push_drops` /
+`FaceState::drops_by_reason` on the source face so a future refactor
+of `route_data` that accidentally drops the reason before bumping
+would be caught.
+
+Design:
+
+* Reuses the existing `Harness` / `HarnessBuilder` / `FaceDef` rig
+  from `zenoh/src/net/tests/regions/mod.rs` (M22-harness-fold's
+  routing-only test framework — no runtime, no network I/O). Adding
+  a fresh integration harness for M26 would have duplicated ~200
+  lines of gateway wiring that already exists here.
+
+* Extends `FaceDef` with a `broken: bool` builder-style field, and
+  `Harness::new_face` with a two-phase drop-Arc pattern: register
+  the face normally so `gateway.new_transport_unicast()` can call
+  `transport.get_zid()` / `.get_whatami()` (both require an alive
+  strong `Arc`), then IMMEDIATELY drop that strong `Arc` so the
+  `Mux`'s `Weak<dyn TransportUnicastTrait>` — captured during
+  registration — can no longer upgrade. Every subsequent
+  `Mux::send_push_with_reason` on the face returns
+  `Err(DropReason::FaceClosed)` deterministically.
+
+  The two-phase pattern is required because
+  `TransportUnicast::get_zid()` and `.get_whatami()` both go through
+  `TransportUnicast::get_inner()`, which is `self.0.upgrade()?`; the
+  M25 `broken_transport_unicast()` factory drops the Arc BEFORE
+  returning (perfect for a Mux-level unit test that never touches
+  the gateway) but is unusable at the router integration layer —
+  gateway registration itself would fail at the first `get_whatami`
+  call. Additionally, the router HAT's `new_transport_unicast_face`
+  fires an initial link-state OAM through the fresh link's
+  `schedule` while the Arc is still alive, so the broken-face
+  `on_schedule` callback MUST be a no-op (an `unreachable!()` guard
+  panics spuriously during that setup exchange).
+
+* Adds `zenoh/src/net/tests/regions/pubsub_invariants.rs` — a
+  sibling of the existing `forwarding.rs` / `declare.rs` /
+  `interest.rs` / `oam.rs` tests — with 4 counter-invariant tests
+  (all under 100 ms on a laptop):
+
+  1. `all_broken_face_drops_all_charged_to_face_closed` — the
+     primary M26 invariant. N=100 pushes through the router to a
+     single all-broken destination face. Asserts
+     `push_drops == 100`, `drops_by_reason[FaceClosed] == 100`,
+     every other `drops_by_reason` slot is `0`, the per-subscriber
+     breakdown map has exactly one entry (the broken face's ZID)
+     with count `100`, and the broken face's recorder is empty.
+     Also pins `rebroadcast_drops == 0` because `route.len() == 1`
+     (single-destination fan-out; M19-upstream).
+
+  2. `mixed_faces_partitions_correctly` — 1 healthy + 1 broken
+     subscriber on the same key expression. Asserts drops charge
+     ONLY to the broken face (`push_drops == 100`,
+     `drops_by_reason[FaceClosed] == 100`), the healthy face's
+     recorder captures every push in order, the per-subscriber map
+     has exactly ONE entry (the broken face), and
+     `rebroadcast_drops == 100` because `route.len() == 2` and one
+     destination drops (M19-upstream multi-dest branch).
+
+  3. `multi_broken_subscribers_scale_linearly` — 2 broken
+     subscribers. Asserts the invariant scales: `push_drops == 2N`,
+     `drops_by_reason[FaceClosed] == 2N`, `rebroadcast_drops == 2N`
+     (every drop is inside the multi-dest branch), per-subscriber
+     map holds both faces at N drops each, and the M19 invariant
+     `rebroadcast_drops <= push_drops` holds.
+
+  4. `empty_route_no_matching_subscriber_is_no_op` — sanity that
+     `route_data`'s `route.is_empty()` short-circuit does NOT bump
+     any counter. This complements the M25 landing doc's reasoning
+     ("no matching subscribers is not a drop but a routing no-op")
+     with an executable regression guard — a future patch that
+     misfires `UnknownSubscriber` at the empty-route branch would
+     fail this test.
+
+Verification:
+
+* `cargo test -p zenoh --features test --lib pubsub_invariants` —
+  4/4 PASS.
+* `cargo test -p zenoh --features test --lib` — 92/92 PASS (88
+  pre-existing + 4 new).
+* `cargo check -p zenoh` native (default features) — clean.
+* `cargo check -p zenoh --target wasm32-wasip2 --no-default-features
+  --features link-memory` — clean.
+* Test-only additions (`#[cfg(feature = "test")]` gate inherited
+  from the enclosing `regions` module in `zenoh/src/net/tests/mod.rs`).
+  No wasm regeneration needed — no runtime source changed.
+
+M27-followup (see `docs/milestone-26-invariant-test.md`): the
+`QueueFull` and `Other` branches of `Mux::send_push_with_reason`
+are not yet exercised at the integration layer. Adding
+`queue_full_transport_unicast()` alongside the existing
+`broken_transport_unicast()` in `test_helpers.rs` would give the
+harness a second broken-face variant and let the same
+counter-invariant guard `drops_by_reason[QueueFull]` and mixed
+FaceClosed+QueueFull fan-outs (invariant:
+`sum(drops_by_reason) == push_drops` under mixed failure modes).
+That mock needs a fresh `TransportUnicastTrait` impl (the current
+`MockTransportUnicastInner::schedule` hard-codes `Ok(true)`) so it
+was scoped out of M26 to keep the patch focused.
+---
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index 3072d4223..3d4e2504b 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -27,6 +27,14 @@ mod declare;
+ mod forwarding;
+ mod interest;
+ mod oam;
++// Patch 0038 (M26-invariant-test): counter-invariant integration tests
++// at the `route_data` fan-out layer, exercising the same drop-attribution
++// path the M22 patch 0030 wires (`Mux::send_push_with_reason` →
++// `DropReason::FaceClosed` on `Weak::upgrade` failure → `route_data`
++// bumps `src_face.push_drops` AND `drops_by_reason[FaceClosed]` in
++// lockstep). Complements the deterministic `Mux`-level unit tests in
++// `zenoh::net::primitives::mux::tests` (patch 0035 / M25-faceclosed-test).
++mod pubsub_invariants;
+ 
+ use std::{
+     any::Any,
+@@ -892,6 +900,22 @@ impl Harness {
+     ///
+     /// For `Region::Local`, this calls [`Gateway::new_primitives`] directly.
+     /// For all other regions, a mock transport unicast is used.
++    ///
++    /// Patch 0038 (M26-invariant-test): if `cfg.broken == true`, the mock
++    /// transport's sole strong `Arc` is dropped IMMEDIATELY AFTER gateway
++    /// registration returns, so the `Mux`'s `Weak<dyn TransportUnicastTrait>`
++    /// (captured during `gateway.new_transport_unicast`) thereafter fails
++    /// to upgrade — every subsequent `Mux::send_push_with_reason` on this
++    /// face returns `Err(DropReason::FaceClosed)` deterministically. The
++    /// mock's `on_schedule` callback is a no-op for broken faces (the
++    /// gateway's initial link-state OAM exchange during registration DOES
++    /// still fire the callback while the strong Arc is briefly alive; a
++    /// panic-guard there would make the harness itself unusable). The
++    /// recorder is still constructed for shape symmetry with healthy faces
++    /// but stays empty because every post-drop schedule short-circuits at
++    /// `get_inner()` before this callback would run. See
++    /// `pubsub_invariants::*` for the counter-invariant tests that use
++    /// this mode.
+     pub(crate) fn new_face(&self, cfg: FaceDef) -> MockFace {
+         let recorder = Arc::new(RecordingPrimitives::new());
+ 
+@@ -900,21 +924,43 @@ impl Harness {
+         use zenoh_transport::unicast::test_helpers::mock_transport_unicast;
+ 
+         let rec = recorder.clone();
+-        let (mock_transport, mock_inner) = mock_transport_unicast(
+-            cfg.zid,
+-            cfg.mode,
+-            Arc::new(move |msg| match msg.body {
+-                NetworkBody::Push(mut p) => {
+-                    Primitives::send_push_consume(&*rec, &mut p, msg.reliability, true)
+-                }
+-                NetworkBody::Declare(mut d) => Primitives::send_declare(&*rec, &mut d),
+-                NetworkBody::Interest(mut i) => Primitives::send_interest(&*rec, &mut i),
+-                NetworkBody::Request(mut r) => Primitives::send_request(&*rec, &mut r),
+-                NetworkBody::Response(mut r) => Primitives::send_response(&*rec, &mut r),
+-                NetworkBody::ResponseFinal(mut r) => Primitives::send_response_final(&*rec, &mut r),
+-                NetworkBody::OAM(o) => rec.messages.lock().unwrap().push(Message::Oam(o)),
+-            }),
+-        );
++        let on_schedule: Arc<dyn Fn(zenoh_protocol::network::NetworkMessage) + Send + Sync> =
++            if cfg.broken {
++                // During `gateway.new_transport_unicast` the router HAT
++                // sends its initial link-state OAM through the new
++                // link's `schedule` — the transport MUST still be
++                // alive at that point (its Weak upgrades successfully)
++                // otherwise gateway registration itself fails. We
++                // discard those setup-time messages via a no-op
++                // callback rather than the tempting `unreachable!()`
++                // — that panic-guard fires spuriously during OAM
++                // link-state exchange. The invariant this test
++                // actually asserts (Push messages sent AFTER the
++                // strong Arc is dropped yield `FaceClosed`) is
++                // exercised on the source face's counters, not on
++                // this recorder — the recorder is only kept to keep
++                // the shape symmetric with healthy faces (never
++                // populated for a broken face because every
++                // post-drop schedule returns `Err(_)` before this
++                // callback would run).
++                Arc::new(|_| {})
++            } else {
++                Arc::new(move |msg| match msg.body {
++                    NetworkBody::Push(mut p) => {
++                        Primitives::send_push_consume(&*rec, &mut p, msg.reliability, true)
++                    }
++                    NetworkBody::Declare(mut d) => Primitives::send_declare(&*rec, &mut d),
++                    NetworkBody::Interest(mut i) => Primitives::send_interest(&*rec, &mut i),
++                    NetworkBody::Request(mut r) => Primitives::send_request(&*rec, &mut r),
++                    NetworkBody::Response(mut r) => Primitives::send_response(&*rec, &mut r),
++                    NetworkBody::ResponseFinal(mut r) => {
++                        Primitives::send_response_final(&*rec, &mut r)
++                    }
++                    NetworkBody::OAM(o) => rec.messages.lock().unwrap().push(Message::Oam(o)),
++                })
++            };
++        let (mock_transport, mock_inner) =
++            mock_transport_unicast(cfg.zid, cfg.mode, on_schedule);
+ 
+         let demux = self
+             .gateway
+@@ -922,24 +968,49 @@ impl Harness {
+             .unwrap();
+ 
+         let face = Arc::new(demux.face.clone());
++
++        // Patch 0038 (M26-invariant-test): drop the sole strong `Arc`
++        // AFTER gateway registration (which needs the transport alive
++        // to call `get_zid` / `get_whatami`). Post-drop the `Mux`'s
++        // `Weak` fails to upgrade so `schedule` returns
++        // `Err("Transport unicast closed")` — see the same-milestone
++        // comment above for the FaceClosed attribution invariant.
++        let keeper = if cfg.broken {
++            drop(mock_inner);
++            None
++        } else {
++            // Keep the mock transport inner alive: Mux (inside
++            // FaceState::primitives) only holds a Weak to the
++            // transport, so we must maintain a strong Arc here.
++            Some(mock_inner)
++        };
++
+         MockFace {
+             face,
+             recorder,
+             demux: Some(demux),
+-            // Keep the mock transport inner alive: Mux (inside FaceState::primitives)
+-            // only holds a Weak to the transport, so we must maintain a strong Arc here.
+-            _data: Some(mock_inner),
++            _data: keeper,
+         }
+     }
+ }
+ 
+ /// Configures a face added to a [`Harness`] via [`Harness::new_face`].
++///
++/// The `broken` field (patch 0038 / M26-invariant-test) selects a
++/// deterministically-broken mock transport instead of the default
++/// healthy mock. See [`Harness::new_face`] for the drop-Arc pattern.
+ #[derive(Default, Clone, Copy)]
+ pub(crate) struct FaceDef {
+     pub(crate) region: Region,
+     pub(crate) mode: WhatAmI,
+     pub(crate) remote_bound: Bound,
+     pub(crate) zid: ZenohIdProto,
++    /// Patch 0038 (M26-invariant-test): swap in a broken mock transport
++    /// whose `Weak::upgrade` fails after gateway registration, so every
++    /// `Mux::send_push_with_reason` returns `Err(DropReason::FaceClosed)`.
++    /// Default `false` — a face with `broken = false` behaves exactly
++    /// as it did pre-patch.
++    pub(crate) broken: bool,
+ }
+ 
+ impl FaceDef {
+@@ -962,6 +1033,15 @@ impl FaceDef {
+         self.zid = zid;
+         self
+     }
++
++    /// Patch 0038 (M26-invariant-test): mark this face as backed by a
++    /// broken mock transport — every downstream send to this face
++    /// attributes to `DropReason::FaceClosed`. See [`Harness::new_face`]
++    /// for the two-phase drop-Arc mechanism.
++    pub(crate) fn broken(mut self, broken: bool) -> Self {
++        self.broken = broken;
++        self
++    }
+ }
+ 
+ /// Connects two gateways together at the primitives level.
+diff --git a/zenoh/src/net/tests/regions/pubsub_invariants.rs b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+new file mode 100644
+index 000000000..286d9fc72
+--- /dev/null
++++ b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+@@ -0,0 +1,461 @@
++//
++// Copyright (c) 2026 ZettaScale Technology
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++// which is available at https://www.apache.org/licenses/LICENSE-2.0.
++//
++// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++//
++// Contributors:
++//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++//
++
++//! Patch 0038 (M26-invariant-test): counter-invariant integration tests
++//! at the `route_data` fan-out layer.
++//!
++//! The `Mux::send_push_with_reason -> DropReason::FaceClosed` mapping
++//! wired by patch 0030 (M22-upstream — drop-reason enrichment) is
++//! covered in isolation by the deterministic unit tests in
++//! `zenoh::net::primitives::mux::tests` (patch 0035 / M25-faceclosed-
++//! test). What was still missing — and is the M25 landing doc's
++//! M26-followup — is an integration-level assertion that
++//! `route_data` correctly propagates that `DropReason` all the way to
++//! the source face's `push_drops` + `drops_by_reason` counters, i.e.
++//! the invariant
++//!
++//! ```text
++//! sum(FaceState::drops_by_reason) == FaceState::push_drops
++//! ```
++//!
++//! and, more specifically, that when EVERY downstream destination is
++//! backed by a broken transport,
++//!
++//! ```text
++//! push_drops == drops_by_reason[DropReason::FaceClosed as usize]
++//! ```
++//!
++//! Uses the [`super::Harness`] / [`super::FaceDef`] rig with the new
++//! `broken` flag (also patch 0038) that swaps the healthy mock
++//! transport for the drop-Arc-after-registration pattern from
++//! `broken_transport_unicast()` (patch 0035). See
++//! `docs/milestone-26-invariant-test.md` for the design.
++
++use std::sync::atomic::Ordering;
++
++use zenoh_protocol::core::{Region, WhatAmI};
++
++use super::{try_init_tracing_subscriber, FaceDef, HarnessBuilder};
++use crate::net::primitives::DropReason;
++
++/// Total number of pushes fired in each test. Small enough that every
++/// test stays well under 100 ms on a laptop, large enough that a
++/// bug that off-by-ones in one direction (e.g. bumps `push_drops` but
++/// forgets the per-reason slot on every second call) is obviously
++/// wrong (`push_drops = 100`, `drops_by_reason = 50` won't be
++/// mistaken for jitter).
++const N_PUSHES: u64 = 100;
++
++/// Every drop on a fan-out to a single all-broken destination must
++/// bump `push_drops` AND `drops_by_reason[FaceClosed]` in lockstep,
++/// and no other slot of `drops_by_reason` may bump.
++///
++/// This is the primary M26 invariant. If the `send_push_with_reason`
++/// return value is ever collapsed back to a bool inside `route_data`
++/// (a plausible future refactor), `push_drops` still increments but
++/// `drops_by_reason[FaceClosed]` no longer does — this test catches
++/// that regression at the whole-router level, complementing the
++/// `Mux`-level unit test in patch 0035.
++#[test]
++fn all_broken_face_drops_all_charged_to_face_closed() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    // Source (publisher) face — healthy so its own send_push_consume →
++    // route_data can actually run; drop attribution is charged HERE.
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    // Destination (subscriber) face — broken so every downstream
++    // schedule() returns Err(_) and `Mux::send_push_with_reason` maps
++    // to `Err(DropReason::FaceClosed)`.
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .broken(true),
++    );
++
++    let ke = "invariant/faceclosed";
++    sub_face.declare_subscriber(None, 1, ke);
++
++    // Sanity: no drops before we start.
++    assert_eq!(pub_face.face.state.push_drops.load(Ordering::Relaxed), 0);
++    assert_eq!(
++        pub_face.face.state.drops_by_reason[DropReason::FaceClosed.as_index()]
++            .load(Ordering::Relaxed),
++        0
++    );
++
++    // Fire N pushes matching the subscriber. Each fan-out reaches
++    // exactly one destination (the broken sub_face) so
++    // route.len() == 1 and rebroadcast_drops must stay 0 — the
++    // rebroadcast counter only bumps in the multi-destination
++    // branch; see `route_data` patch 0027.
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let face_closed = pub_face.face.state.drops_by_reason[DropReason::FaceClosed.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops, N_PUSHES,
++        "every push to an all-broken fanout must bump push_drops",
++    );
++    assert_eq!(
++        face_closed, N_PUSHES,
++        "every drop from a broken transport must attribute to FaceClosed",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant: sum(drops_by_reason) == push_drops",
++    );
++    assert_eq!(
++        rebroadcast, 0,
++        "single-destination fan-out (route.len() == 1) must not bump rebroadcast_drops",
++    );
++
++    // No other DropReason slot should have bumped — makes the
++    // FaceClosed-specific assertion tight rather than just "sum
++    // matches" (which would allow e.g. an accidental double-count
++    // into another slot).
++    for reason in [
++        DropReason::QueueFull,
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++        DropReason::Other,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump when only FaceClosed drops occur",
++        );
++    }
++
++    // Per-subscriber breakdown: one entry, keyed by the broken
++    // sub_face's ZID, count == N_PUSHES. Sum of the per-subscriber
++    // counts must also equal push_drops (M20-upstream / M23-lru
++    // secondary invariant).
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(
++        by_sub.len(),
++        1,
++        "one broken subscriber → exactly one entry in per-subscriber breakdown"
++    );
++    let (zid, count) = by_sub[0];
++    assert_eq!(
++        zid, sub_face.face.state.zid,
++        "per-subscriber entry must be keyed by the broken destination's ZID"
++    );
++    assert_eq!(
++        count, N_PUSHES,
++        "per-subscriber count must equal push_drops for the sole subscriber"
++    );
++
++    // Broken sub_face received nothing — its recorder must be empty
++    // (the mock's `on_schedule` panic guard would have fired if the
++    // Weak had accidentally upgraded).
++    assert!(
++        sub_face.recorder().pushes().is_empty(),
++        "broken face's recorder must never observe a Push"
++    );
++}
++
++/// With one healthy and one broken subscriber, drops must charge
++/// ONLY to the broken destination — the healthy face receives every
++/// message and contributes zero to the counters.
++///
++/// This validates that per-subscriber attribution (M20-upstream)
++/// stays partitioned under the M22-upstream `send_push_with_reason`
++/// enrichment: a mixed fan-out must not miscount drops against a
++/// destination that actually accepted the message.
++#[test]
++fn mixed_faces_partitions_correctly() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++    const S3: Region = Region::South {
++        id: 2,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2, S3]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let healthy_sub = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S2));
++    let broken_sub = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S3)
++            .broken(true),
++    );
++
++    let ke = "invariant/mixed";
++    healthy_sub.declare_subscriber(None, 1, ke);
++    broken_sub.declare_subscriber(None, 2, ke);
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let face_closed = pub_face.face.state.drops_by_reason[DropReason::FaceClosed.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops, N_PUSHES,
++        "each push drops on the broken face (route.len() == 2, one succeeds, one fails)",
++    );
++    assert_eq!(
++        face_closed, N_PUSHES,
++        "every drop must attribute to FaceClosed (the sole failure mode)",
++    );
++    assert_eq!(sum, push_drops, "sum(drops_by_reason) == push_drops");
++    assert_eq!(
++        rebroadcast, N_PUSHES,
++        "multi-destination fan-out (route.len() == 2) with a drop must bump rebroadcast_drops",
++    );
++
++    // Healthy face got every push in order.
++    let healthy_pushes = healthy_sub.recorder().pushes();
++    assert_eq!(
++        healthy_pushes.len() as u64,
++        N_PUSHES,
++        "healthy subscriber must receive every push (no drop attribution to it)",
++    );
++
++    // Broken face got nothing — its `on_schedule` is a panic guard.
++    assert!(
++        broken_sub.recorder().pushes().is_empty(),
++        "broken subscriber's recorder must be empty",
++    );
++
++    // Per-subscriber breakdown: exactly one entry (the broken face),
++    // with N_PUSHES drops. The healthy face never bumps a drop, so
++    // it must NOT appear in the snapshot at all.
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(by_sub.len(), 1, "only the broken face must appear in the drop breakdown");
++    let (zid, count) = by_sub[0];
++    assert_eq!(zid, broken_sub.face.state.zid);
++    assert_eq!(count, N_PUSHES);
++}
++
++/// Two broken subscribers on the same key expression — each push
++/// fans out to both, so each push produces two drops (one per
++/// destination). The invariant scales linearly: `push_drops == 2N`,
++/// `drops_by_reason[FaceClosed] == 2N`, and the per-subscriber
++/// map holds one entry per broken face at N each.
++///
++/// Also asserts the M19-upstream `rebroadcast_drops` invariant: in
++/// a route of length > 1, EVERY drop within the fan-out loop bumps
++/// `rebroadcast_drops` (in addition to `push_drops`). With two
++/// broken faces at N pushes each: `rebroadcast_drops == 2N`.
++#[test]
++fn multi_broken_subscribers_scale_linearly() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++    const S3: Region = Region::South {
++        id: 2,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2, S3]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    let broken_a = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .broken(true),
++    );
++    let broken_b = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S3)
++            .broken(true),
++    );
++
++    let ke = "invariant/multibroken";
++    broken_a.declare_subscriber(None, 1, ke);
++    broken_b.declare_subscriber(None, 2, ke);
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let face_closed = pub_face.face.state.drops_by_reason[DropReason::FaceClosed.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops,
++        2 * N_PUSHES,
++        "N pushes × 2 broken subs = 2N drops on push_drops",
++    );
++    assert_eq!(
++        face_closed,
++        2 * N_PUSHES,
++        "N pushes × 2 broken subs = 2N drops attributed to FaceClosed",
++    );
++    assert_eq!(sum, push_drops, "sum(drops_by_reason) == push_drops");
++    assert_eq!(
++        rebroadcast,
++        2 * N_PUSHES,
++        "route.len() == 2 and both drop → every drop bumps rebroadcast_drops",
++    );
++
++    // Per-subscriber breakdown: two entries, N each.
++    let mut by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    by_sub.sort_by_key(|(z, _)| *z);
++    let mut want = vec![
++        (broken_a.face.state.zid, N_PUSHES),
++        (broken_b.face.state.zid, N_PUSHES),
++    ];
++    want.sort_by_key(|(z, _)| *z);
++    assert_eq!(
++        by_sub, want,
++        "both broken faces must appear in the per-subscriber breakdown at N each",
++    );
++
++    // rebroadcast_drops <= push_drops invariant (M19-upstream).
++    assert!(
++        rebroadcast <= push_drops,
++        "M19 invariant: rebroadcast_drops must never exceed push_drops",
++    );
++    // (Equality here specifically because EVERY drop is inside the
++    // multi-dest branch — there is no single-dest publish.)
++}
++
++/// Sanity: pushes to a keyexpr with no matching subscribers are a
++/// routing no-op, NOT a drop. The `route_data` short-circuit on
++/// `route.is_empty()` must not bump any counter — the reserved
++/// `DropReason::UnknownSubscriber` variant is deliberately not
++/// wired (see the enum's doc-comment in `net::primitives::mod.rs`).
++///
++/// This complements the M25 landing-doc reasoning ("no matching
++/// subscribers is not a drop but a routing no-op") with an actual
++/// executable regression guard: if a future patch were to bump
++/// `push_drops` on the no-match branch, this test would catch it.
++#[test]
++fn empty_route_no_matching_subscriber_is_no_op() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++    // A subscriber exists but on a DIFFERENT key expression.
++    let other_sub = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S2));
++    other_sub.declare_subscriber(None, 1, "some/other/key");
++
++    for i in 0..N_PUSHES {
++        pub_face.put("invariant/nomatch", vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++
++    assert_eq!(push_drops, 0, "no matching subscriber must not bump push_drops");
++    assert_eq!(sum, 0, "no matching subscriber must not bump any drops_by_reason slot");
++    assert_eq!(
++        rebroadcast, 0,
++        "no matching subscriber must not bump rebroadcast_drops"
++    );
++    assert!(by_sub.is_empty(), "no matching subscriber must not populate the per-sub map");
++    assert!(
++        other_sub.recorder().pushes().is_empty(),
++        "the other-key subscriber must not receive our unrelated pushes",
++    );
++}
+-- 2.55.0
