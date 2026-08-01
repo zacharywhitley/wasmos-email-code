@@ -71,6 +71,15 @@ export {
     type BoundedReplayQueryableOptions,
 } from './replay-queryable.js';
 
+// Milestone 22 — canonical rate helper on top of `Session.putStats()`.
+// See src/put-stats-rate-reporter.ts and
+// docs/milestone-22-observability.md.
+export {
+    PutStatsRateReporter,
+    type PutStatsRate,
+    type PutStatsRateReporterOptions,
+} from './put-stats-rate-reporter.js';
+
 // Advanced: escape hatch to the raw jco surface. Consumers who want to
 // drive the composed .wasm without any wrapper can `import { loadRaw }
 // from '@tegmentum/zenoh-wasm'` and call it directly.

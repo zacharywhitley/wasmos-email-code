@@ -482,28 +482,80 @@ interface session {
         /// them beforehand.
         put-stats: func() -> put-stats;
 
-        /// Milestone 20-upstream — zero every M18/M19/M20 push-drop
-        /// counter on this session's source face (the flat
-        /// `dropped` and `subscriber-drops` aggregates, the
-        /// per-reason `drops-by-reason` record, and the
-        /// per-subscriber breakdown map). The wrapper-only counters
-        /// (`total-puts`, `put-errors`, `last-put-timestamp-ns`) are
-        /// deliberately NOT reset — they mean "since session open"
-        /// and consumers expect them monotonic across the session
-        /// lifetime.
+        /// Milestone 20-upstream — zero the M18/M19/M20 push-drop
+        /// counters on this session's source face.
         ///
-        /// Reset is NOT atomic vs. a concurrent `put`: a Push
-        /// arriving on the wire between the reset call and its
-        /// atomic-store completion may race and bump a counter that
-        /// then reads slightly non-zero on the next `put-stats()`
-        /// call. This is a deliberate observability primitive
-        /// trade-off — a strict atomic snapshot-reset would need a
-        /// lock over the increment site that would perturb the
-        /// per-put latency budget the counters were designed to
-        /// stay out of. Consumers that need exact snapshot deltas
-        /// capture the counters BEFORE calling reset and subtract
-        /// on subsequent reads (see the wrapper's `PutStats`
-        /// doc-comment for the epoch pattern).
+        /// # What CLEARS
+        ///
+        /// Every drop-side counter in `put-stats` returns to zero on
+        /// the NEXT `put-stats()` call after this returns:
+        ///
+        ///   * `dropped` — the aggregate downstream-drop counter
+        ///     (client-outbound + router-side re-broadcast).
+        ///   * `subscriber-drops` — the router-side re-broadcast
+        ///     subset.
+        ///   * `drops-by-reason.queue-full` and every reserved slot
+        ///     (`face-closed`, `unknown-subscriber`, `timeout`,
+        ///     `other`).
+        ///   * `drops-by-subscriber` — the per-ZID
+        ///     `push_drops_per_subscriber` map is drained; entries
+        ///     re-materialize on the first fresh drop for that ZID.
+        ///
+        /// # What does NOT CLEAR
+        ///
+        /// The wrapper-only "since-session-open" counters are
+        /// deliberately preserved — consumers expect them
+        /// monotonically increasing across the whole session
+        /// lifetime, and monotonicity is load-bearing for the
+        /// wrapper's `put-backoff` advance-detection heuristic:
+        ///
+        ///   * `total-puts` — running lifetime count of `put` calls.
+        ///   * `put-errors` — running lifetime count of `put`
+        ///     rejections.
+        ///   * `last-put-timestamp-ns` — wall-clock ns of the most
+        ///     recent successful `put`.
+        ///
+        /// If a caller needs to zero those too, they must capture
+        /// them BEFORE `reset-put-stats` and subtract on subsequent
+        /// reads. There is no "full reset" variant.
+        ///
+        /// # Race semantics (NOT ATOMIC)
+        ///
+        /// Reset is NOT atomic with respect to concurrent `put`
+        /// calls; the wrapper documents the same contract at the
+        /// TypeScript layer:
+        ///
+        ///   * A Push arriving on the wire between the reset call
+        ///     and the atomic-store completion may race and bump a
+        ///     counter that then reads slightly non-zero on the
+        ///     next `put-stats()` call. The window is bounded by
+        ///     the number of concurrent puts straddling the reset
+        ///     — usually a handful, sometimes zero.
+        ///   * A `put-stats()` call issued between the reset
+        ///     scheduling and the atomic-store completion MAY read
+        ///     pre-reset values.
+        ///
+        /// A strict atomic snapshot-reset would need a lock over
+        /// the increment site — that would perturb the per-put
+        /// latency budget the counters were designed to stay out
+        /// of. The observability primitive is intentionally
+        /// best-effort.
+        ///
+        /// # Recommended usage
+        ///
+        ///   * Call `reset-put-stats` at known-quiescent points
+        ///     (application-controlled epochs, e.g. end of a
+        ///     workload phase) so the race window is empty.
+        ///   * For windowed rates over a live workload, use the
+        ///     wrapper's `PutStatsRateReporter` (or a
+        ///     consumer-owned diff loop over `put-stats()`) — that
+        ///     avoids the reset race entirely by diffing snapshots
+        ///     instead of zeroing.
+        ///   * Do NOT rely on `reset-put-stats` as a fence for
+        ///     put-side traffic. Nothing about the reset affects
+        ///     in-flight or subsequent `put` semantics.
+        ///
+        /// # Return
         ///
         /// Idempotent — a second call on an already-zero counter
         /// set is a no-op that returns `Ok(())`. Returns

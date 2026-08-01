@@ -1399,17 +1399,77 @@ export class Session implements SessionGate {
     }
 
     /**
-     * Milestone 20-upstream / Milestone 21 wrapper — zero every
-     * put-stats counter on the guest, including the per-subscriber
-     * DashMap. After this call `putStats()` returns all-zero counters
-     * (until the next `put`) and `dropsBySubscriber` returns an empty
-     * Map.
+     * Milestone 20-upstream / Milestone 21 wrapper — zero the
+     * guest-side drop counters (`dropped`, `subscriberDrops`, every
+     * slot of `dropsByReason`, and every entry of `dropsBySubscriber`).
      *
-     * The reset is racy on purpose: fresh `put` calls can bump the
-     * counters between the reset call scheduling and the guest
-     * clearing the atomics. This matches upstream's `Session::
-     * reset_put_stats` contract — the reset is best-effort for
-     * observability windowing, not a barrier.
+     * ## What clears
+     *
+     * These fields on the NEXT `putStats()` snapshot are zeroed:
+     *
+     *   * `dropped` — aggregate downstream-drop counter.
+     *   * `subscriberDrops` — router-side fan-out drop subset.
+     *   * `dropsBySubscriber` — the per-ZID map (drained; consumers
+     *     see an empty `Map` until the first fresh drop repopulates
+     *     an entry).
+     *   * `dropsByReason.queueFull` / `.faceClosed` /
+     *     `.unknownSubscriber` / `.timeout` / `.other` — every slot.
+     *
+     * ## What does NOT clear
+     *
+     * These are wrapper-owned "since-session-open" counters and are
+     * INTENTIONALLY preserved across `resetPutStats` — consumers
+     * expect them monotonic across the whole session lifetime:
+     *
+     *   * `totalPuts` — running lifetime count of `put()` calls.
+     *   * `putErrors` — running lifetime count of `put()` rejections.
+     *   * `lastPutTimestampNs` — nanoseconds-since-epoch of the most
+     *     recent successful `put`.
+     *
+     * If your metric plot needs a monotonic reset for those too,
+     * capture them before `resetPutStats` and subtract on subsequent
+     * reads (the wrapper does NOT ship a "clear everything" variant
+     * because a monotonic totalPuts is load-bearing for at least
+     * `putBackoff`'s advance-detection heuristic).
+     *
+     * ## Race semantics
+     *
+     * Reset is NOT atomic with respect to concurrent `put` calls:
+     *
+     *   * A `put()` in flight while `resetPutStats()` executes may
+     *     bump a counter that then reads slightly non-zero on the
+     *     next `putStats()` call. The observed non-zero value is
+     *     bounded by the number of concurrent puts that straddle
+     *     the reset — usually a handful, sometimes zero.
+     *   * A `putStats()` call issued between `resetPutStats()`
+     *     scheduling and the guest clearing the atomics MAY read
+     *     the pre-reset values.
+     *   * The wrapper's diff-based helpers (`PutStatsRateReporter`)
+     *     clamp negative deltas to zero so a mid-window reset does
+     *     not surface as a downward spike on rate plots.
+     *
+     * These semantics match upstream's `Session::reset_put_stats`
+     * contract (patch 0029): the reset is a best-effort observability
+     * primitive, not a barrier. A strict atomic snapshot-reset would
+     * need a lock over the increment site that would perturb the
+     * per-put latency budget the counters were designed to stay out
+     * of.
+     *
+     * ## Recommended usage
+     *
+     *   * Call `resetPutStats()` at known-quiescent points
+     *     (application-controlled epochs, e.g. "end of a workload
+     *     phase") to zero the drop counters at a moment when the
+     *     race window is empty.
+     *   * For windowed rates (drops/sec, per-subscriber drop rate,
+     *     per-reason breakdown over the last N ms), use
+     *     `PutStatsRateReporter` — it computes deltas between
+     *     snapshots without a reset, so mid-window puts are not
+     *     racy against a reset that never happens.
+     *   * For lifetime totals, keep reading `totalPuts` etc. — they
+     *     survive any reset.
+     *
+     * ## Runtime routing
      *
      * Not routed through the per-session mutex — matches the
      * `putStats()` design decision to keep counter reads/writes
@@ -1419,6 +1479,17 @@ export class Session implements SessionGate {
      * expose `resetPutStats` (pre-M20 transpiled artifact). Consumers
      * writing forward-compatible code can call this in a loop without
      * a runtime exception on older artifacts.
+     *
+     * @example
+     * ```ts
+     * // Application-epoch reset pattern:
+     * const before = await sess.putStats();
+     * await runWorkloadPhase();
+     * const after = await sess.putStats();
+     * const dropsThisPhase = after.dropped - before.dropped;
+     * await sess.resetPutStats();
+     * // Next phase starts with dropped=0 (modulo the race window).
+     * ```
      */
     async resetPutStats(): Promise<void> {
         if (typeof this.raw.resetPutStats !== 'function') {
