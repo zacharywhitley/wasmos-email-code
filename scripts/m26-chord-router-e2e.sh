@@ -63,6 +63,16 @@ export MESH_SIZE="${MESH_SIZE:-5}"
 export MESH_MULTI_LINK=1
 export MESH_TOPOLOGY=chord
 export MESH_ZENOH_MODE=router
+# M28 — router HAT's `TreesComputationWorker` runs on a 100ms delay +
+# one-tick queue, and under Chord's sparse graph the linkstate trees
+# take noticeably longer to converge than peer HAT's single-hop
+# declaration propagation. The M19 default 2000ms settle window
+# consistently races the publish loop against tree convergence,
+# producing intermittent 1-3/4 results per peer. 10000ms is the
+# smallest value that gives clean 4/4 across 3+ consecutive N=5
+# runs on this hardware; consumers can override the env var to
+# tune for their infra.
+export M19_SETTLE_MS="${M19_SETTLE_MS:-10000}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec bash "$REPO_ROOT/scripts/m19-webrtc-mesh-e2e.sh" "$@"

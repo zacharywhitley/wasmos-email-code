@@ -769,7 +769,13 @@ async function runMeshSessionSingleLink(mesh) {
     // Give peer-mode declarations a moment to propagate across the
     // fresh peer routing table (subscriber declarations must reach
     // all N-1 remote peers before we start publishing).
-    await new Promise((r) => setTimeout(r, 2000));
+    // M28: SETTLE_MS overrides the default 2000ms; router HAT's tree
+    // computation runs on a 100ms delay + one-tick queue and needs
+    // more convergence time under Chord's sparse graph than peer HAT's
+    // single-hop declaration propagation.
+    const SETTLE_MS = Math.max(500, parseInt(params.get('settlems') || '2000', 10));
+    log(`m19: settle before publish for ${SETTLE_MS}ms`);
+    await new Promise((r) => setTimeout(r, SETTLE_MS));
 
     const observed = [];
     const distinctSources = new Set();

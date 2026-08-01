@@ -49,6 +49,14 @@ const SIG_PORT = parseInt(process.env.M19_SIG_PORT || '9989', 10);
 const CDP_PORT_BASE = parseInt(process.env.M19_CDP_PORT_BASE || '9340', 10);
 const OVERALL_TIMEOUT_MS = parseInt(process.env.M19_TIMEOUT_MS || '180000', 10);
 const M19_COUNT = Math.max(1, parseInt(process.env.M19_COUNT || '5', 10));
+// M28 — settle time (ms) after subscribe, before publish. Threaded
+// to driver.js as ?settlems=. Router HAT's TreesComputationWorker
+// runs on a 100ms delay + one-tick queue and needs more convergence
+// time under Chord's sparse graph than peer HAT's single-hop
+// declaration propagation. Default 2000 preserves existing baselines
+// unchanged; the M28-chord-verify runs bump this to 10000+ to
+// diagnose whether router-HAT convergence is the ceiling.
+const M19_SETTLE_MS = Math.max(500, parseInt(process.env.M19_SETTLE_MS || '2000', 10));
 const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
 // M23-mesh — session-shape + topology knobs.
 //   * MESH_MULTI_LINK — 1 (default) opens ONE session with N-1
@@ -347,7 +355,8 @@ const allPeersQ = `&allPeers=${encodeURIComponent(PEER_IDS.join(','))}`;
 // so scripts/m26-chord-router-e2e.sh can flip it for the whole mesh
 // run without editing per-browser URLs.
 const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}`;
+const settleQ = `&settlems=${M19_SETTLE_MS}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}`;
 console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait
