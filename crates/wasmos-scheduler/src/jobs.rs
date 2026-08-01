@@ -137,6 +137,67 @@ pub struct Job {
     /// if any. Slice S1 never sets this (no firings happen). Slice
     /// S2's firing engine stamps it after each dispatch completes.
     pub last_firing_at: Option<u64>,
+    /// History of firings for this job. Slice S1 always empty; Slice
+    /// S2's firing engine (both timer-driven and `trigger-now`) appends
+    /// one entry per dispatch. `describe` surfaces this list. Kept
+    /// unbounded in S2 — bounded retention lands with `purge-history`
+    /// gaining real semantics in S4.
+    #[serde(default)]
+    pub firings: Vec<Firing>,
+}
+
+/// One record of a job firing — recorded by both the timer-driven
+/// driver task and `trigger-now`. Persisted alongside the [`Job`]
+/// itself in Slice-S2's [`crate::store::InMemoryStore`]; Slice-S3's
+/// KV store will hoist these out to the `sched/firing/{uuid}/{op-id}`
+/// keys ADR-0013 §Persistence names.
+///
+/// A firing is only recorded once `dispatcher.dispatch(...)` has
+/// returned (or errored) — so `started_at <= completed_at` always
+/// holds and `result_summary` is a terminal summary rather than a
+/// mid-flight status. The workflow substrate follow-up ADR (see
+/// ADR-0013 §Consequences) is what would grow mid-flight progress.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Firing {
+    /// The job that fired.
+    pub job_id: Uuid,
+    /// `sched:{uuid}` workflow-id per ADR-0013 §Workflow-id-semantics —
+    /// same string `trigger-now` returned (for a trigger-now firing)
+    /// or the same shape the driver task minted (for a timer-driven
+    /// firing).
+    pub workflow_id: String,
+    /// Wall-clock nanoseconds since Unix epoch at dispatch start.
+    pub started_at: u64,
+    /// Wall-clock nanoseconds since Unix epoch at dispatch return.
+    pub completed_at: u64,
+    /// Human-readable terminal summary — one of `"ok:void"`,
+    /// `"ok:rows[N]"`, `"ok:workflow-id"`, or `"err:<variant>"`.
+    /// Stringly-typed by design in S2; a typed `FiringOutcome` shape
+    /// lands with S4's `describe` extension.
+    pub result_summary: String,
+}
+
+impl Firing {
+    /// Construct a firing record from its parts. Callers stamp the
+    /// summary based on the [`ProcedureResult`] the dispatcher
+    /// returned. Extracted so the timer-driven driver task and the
+    /// `trigger-now` sync path emit an identical shape.
+    #[must_use]
+    pub fn new(
+        job_id: Uuid,
+        workflow_id: String,
+        started_at: u64,
+        completed_at: u64,
+        result_summary: String,
+    ) -> Self {
+        Self {
+            job_id,
+            workflow_id,
+            started_at,
+            completed_at,
+            result_summary,
+        }
+    }
 }
 
 impl Job {
@@ -161,6 +222,7 @@ impl Job {
             state: JobState::Scheduled,
             created_at,
             last_firing_at: None,
+            firings: Vec::new(),
         }
     }
 }

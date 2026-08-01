@@ -32,6 +32,14 @@ thiserror = "2"
 # in. Slice S2 uses this heavily; Slice S1 only warns on unexpected
 # state transitions.
 log = "0.4"
+# Slice S2: the async firing engine lives on tokio's timer +
+# mpsc/oneshot channels + spawn primitives. The sync `invoke`
+# provider path bridges into this runtime via `block_in_place` +
+# `oneshot::Receiver::blocking_recv` per ADR-0013 §Sync-invoke →
+# async-tokio bridging. `rt-multi-thread` is required for
+# `block_in_place` (see ADR-0013 §Consequences: single-thread
+# tokio deployments will need a different bridge).
+tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
 
 [dev-dependencies]
 # The end-to-end integration test drives `CALL wasmos.scheduler.*`
@@ -44,6 +52,11 @@ wasmos-runtime = { path = "../.." }
 # `features` list on `uuid` to avoid pulling `parse` machinery into
 # the production build — Slice S1's crate code only needs `now_v7`.
 uuid = { version = "1", features = ["v7"] }
+# Slice S2 integration tests drive the async firing engine + the
+# sync/tokio bridge, both of which require a real tokio runtime.
+# `test-util` unlocks `tokio::time::pause` for deterministic
+# timer-advance in the `at`-trigger driver test.
+tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -37,21 +37,106 @@
 //! unit tests, which drive `provider.invoke(...)` directly.
 
 use std::sync::Arc;
+use std::sync::Mutex as StdMutex;
+use std::time::Duration;
 
 use wasmos_runtime::sql::SqlService;
-use wasmos_scheduler::{install, InMemoryStore, SchedulerEngine, SchedulerStore};
+use wasmos_scheduler::{
+    install, Firing, InMemoryStore, SchedulerEngine, SchedulerStore,
+};
+use wasmos_sql_types::dispatcher::ProcedureDispatcher;
+use wasmos_sql_types::procedures::{
+    InvocationContext, ProcedureError, ProcedureResult,
+};
+use wasmos_sql_types::Value;
 
 /// Build an `SqlService` with a `SchedulerProcedureProvider`
 /// registered under `wasmos.scheduler`. Returns the service and the
 /// underlying store so tests can assert on store state directly
 /// where the CALL surface is too lossy (e.g. verifying JobState
 /// without threading it through the row JSON).
+///
+/// **Metadata-only** — no tokio driver is spawned. Tests that need
+/// the S2 firing path use [`service_with_driver`] instead. The
+/// metadata-only shape keeps the S1 tests (`list`, `schedule`,
+/// `pause`/`resume`/`cancel`, `describe`, `purge-history`)
+/// deterministic even for once-on-boot triggers, which would
+/// otherwise fire immediately under a live driver and transition to
+/// Completed mid-test.
 fn service_with_scheduler() -> (SqlService, Arc<dyn SchedulerStore>) {
     let store: Arc<dyn SchedulerStore> = Arc::new(InMemoryStore::new());
     let engine = Arc::new(SchedulerEngine::new(store.clone()));
     let mut svc = SqlService::new().expect("open in-memory SqlService");
     svc.register_procedure_provider(install(engine));
     (svc, store)
+}
+
+/// Test-only [`ProcedureDispatcher`] that captures every dispatch
+/// call. Distinct from the metadata-only path — this is what the
+/// `trigger-now` + driver-task tests hand to
+/// [`SchedulerEngine::spawn`] to observe firings.
+#[derive(Debug, Default)]
+struct CapturingDispatcher {
+    calls: StdMutex<Vec<(String, String, Vec<Value>)>>,
+}
+impl CapturingDispatcher {
+    fn calls(&self) -> Vec<(String, String, Vec<Value>)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+impl ProcedureDispatcher for CapturingDispatcher {
+    fn dispatch(
+        &self,
+        schema: &str,
+        procedure: &str,
+        arguments: &[Value],
+        _context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        self.calls.lock().unwrap().push((
+            schema.into(),
+            procedure.into(),
+            arguments.to_vec(),
+        ));
+        Ok(ProcedureResult::Void)
+    }
+}
+
+/// Build an `SqlService` with a **live** scheduler driver spawned on
+/// the current tokio runtime, plus a [`CapturingDispatcher`] the
+/// caller can assert against. Used by Slice-S2 firing-path tests.
+fn service_with_driver() -> (
+    SqlService,
+    Arc<dyn SchedulerStore>,
+    Arc<CapturingDispatcher>,
+    SchedulerEngine,
+) {
+    let store: Arc<dyn SchedulerStore> = Arc::new(InMemoryStore::new());
+    let dispatcher: Arc<CapturingDispatcher> = Arc::new(CapturingDispatcher::default());
+    let engine = SchedulerEngine::spawn(
+        tokio::runtime::Handle::current(),
+        store.clone(),
+        Arc::clone(&dispatcher) as Arc<dyn ProcedureDispatcher>,
+    );
+    let mut svc = SqlService::new().expect("open in-memory SqlService");
+    svc.register_procedure_provider(install(Arc::new(engine.clone())));
+    (svc, store, dispatcher, engine)
+}
+
+/// Poll `f` every 10ms up to 3s. Returns the closure's `Some(_)`
+/// when it lands; panics on timeout. Used to synchronise on the
+/// off-thread dispatch task the driver spawns.
+async fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(
+            tokio::time::Instant::now() <= deadline,
+            "wait_for: timed out"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
 }
 
 /// Extract the fabricated job-id string returned by `schedule`. The
@@ -227,18 +312,41 @@ fn call_pause_and_resume_and_cancel_transition_state() {
     assert_eq!(cancelled.state, wasmos_scheduler::JobState::Cancelled);
 }
 
-#[test]
-fn call_trigger_now_returns_prefixed_workflow_id_column() {
-    let (svc, _store) = service_with_scheduler();
-    let handle = schedule_job(&svc, "wf");
+/// Slice-S2: trigger-now under a live driver actually dispatches
+/// through the `ProcedureDispatcher` and records a firing on the
+/// job.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trigger_now_fires_via_dispatcher_and_records_firing() {
+    let (svc, store, dispatcher, engine) = service_with_driver();
+    // Schedule under a cron trigger so the driver's timer path does
+    // NOT fire it — this test only exercises the trigger-now path.
+    // We bypass the CALL parser (which splits on `,` and mangles
+    // cron/JSON envelopes) by using the direct store put_job — the
+    // dispatched-target still routes through the CALL surface, but
+    // the schedule step is store-direct.
+    let id = uuid::Uuid::now_v7();
+    let job = wasmos_scheduler::Job::new(
+        id,
+        "trigger-me".into(),
+        "test.echo".into(),
+        r#"["hi", 1]"#.into(),
+        wasmos_scheduler::Trigger::Cron("* * * * *".into()),
+        0,
+    );
+    store.put_job(job).unwrap();
+
+    // CALL trigger-now through the SQL surface — the sync provider
+    // bridge exercises `block_in_place` internally to park the
+    // worker while the driver task services the FireNow command.
+    // `#[tokio::test(flavor = "multi_thread")]` gives us the
+    // multi-thread flavor `block_in_place` requires.
+    let handle_str = id.to_string();
     let out = svc
         .execute(&format!(
-            "CALL wasmos.scheduler.trigger-now('{handle}')"
+            "CALL wasmos.scheduler.trigger-now('{handle_str}')"
         ))
         .expect("trigger-now");
-    // ProcedureResult::WorkflowId surfaces as a single-row single-
-    // column result named "workflow_id" per
-    // procedure_result_to_query_result.
+    // Result shape: single "workflow_id" column, one row.
     assert_eq!(out.column_names, vec!["workflow_id"]);
     assert_eq!(out.rows.len(), 1);
     let wf = match &out.rows[0][0] {
@@ -249,9 +357,121 @@ fn call_trigger_now_returns_prefixed_workflow_id_column() {
         wf.starts_with("sched:"),
         "workflow id must carry the scheduler namespace prefix: {wf}"
     );
-    let tail = wf.strip_prefix("sched:").unwrap();
-    let firing = uuid::Uuid::parse_str(tail).expect("firing uuid parses");
-    assert_eq!(firing.get_version_num(), 7);
+
+    // Wait for the off-thread dispatch task to record the firing.
+    let calls = wait_for(|| {
+        let c = dispatcher.calls();
+        if c.is_empty() { None } else { Some(c) }
+    })
+    .await;
+    assert_eq!(calls.len(), 1, "dispatcher must be called once");
+    assert_eq!(calls[0].0, "test", "target schema");
+    assert_eq!(calls[0].1, "echo", "target procedure");
+    // Argument decode: `["hi", 1]` → String, S64
+    assert!(matches!(&calls[0].2[0], Value::String(s) if s == "hi"));
+    assert!(matches!(&calls[0].2[1], Value::S64(1)));
+
+    // The firing must show up in `describe`.
+    // Expect at least 2 rows once the firing lands: the job def +
+    // the one firing row. Race-tolerant: poll until the append
+    // lands (dispatch runs off-thread).
+    let (job_row, firing_row) = wait_for(|| {
+        let out = svc
+            .execute(&format!("CALL wasmos.scheduler.describe('{id}')"))
+            .ok()?;
+        if out.rows.len() < 2 {
+            return None;
+        }
+        let job_row = match &out.rows[0][0] {
+            wasmos_runtime::projections::Value::String(s)
+            | wasmos_runtime::projections::Value::Json(s) => s.clone(),
+            _ => return None,
+        };
+        let firing_row = match &out.rows[1][0] {
+            wasmos_runtime::projections::Value::String(s)
+            | wasmos_runtime::projections::Value::Json(s) => s.clone(),
+            _ => return None,
+        };
+        Some((job_row, firing_row))
+    })
+    .await;
+    assert!(
+        job_row.contains(&id.to_string()),
+        "job row must reference id: {job_row}"
+    );
+    assert!(
+        firing_row.contains(&wf),
+        "firing row must reference the returned workflow id {wf}: {firing_row}"
+    );
+    assert!(
+        firing_row.contains(r#""result_summary":"ok:void""#),
+        "firing row must carry the ok summary: {firing_row}"
+    );
+
+    engine.shutdown(Duration::from_secs(2)).unwrap();
+}
+
+/// Slice-S2: an `at`-trigger job wired to fire imminently is
+/// dispatched by the driver's timer path without the caller having
+/// to invoke `trigger-now`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn schedule_with_at_trigger_fires_at_time_via_driver_task() {
+    let (svc, store, dispatcher, engine) = service_with_driver();
+    let _ = svc; // driver-task test doesn't need the CALL surface
+
+    // now + 1 second. Job::new uses created_at = 0 by default when
+    // the caller does not pass wall-clock ns; we DO pass an
+    // explicit created_at so `After` semantics stay deterministic.
+    let now_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let id = uuid::Uuid::now_v7();
+    let job = wasmos_scheduler::Job::new(
+        id,
+        "at-timer".into(),
+        "test.timer".into(),
+        "[]".into(),
+        wasmos_scheduler::Trigger::At(now_unix + 1),
+        now_unix * 1_000_000_000,
+    );
+    store.put_job(job).unwrap();
+    // Notify the driver so it arms the timer without waiting for
+    // the next rebuild-heap tick (which currently only fires on
+    // startup or explicit register).
+    engine.notify_and_wait(id).expect("notify");
+
+    // Wait up to 3s for the driver's timer to trip and the
+    // dispatched task to complete.
+    let calls = wait_for(|| {
+        let c = dispatcher.calls();
+        if c.is_empty() { None } else { Some(c) }
+    })
+    .await;
+    assert_eq!(calls.len(), 1, "driver must fire the at-trigger once");
+    assert_eq!(calls[0].0, "test");
+    assert_eq!(calls[0].1, "timer");
+
+    // The firing must be recorded on the job.
+    let firings: Vec<Firing> = wait_for(|| {
+        let f = store.list_firings(id).unwrap();
+        if f.is_empty() { None } else { Some(f) }
+    })
+    .await;
+    assert_eq!(firings.len(), 1);
+    assert!(firings[0].workflow_id.starts_with("sched:"));
+    assert_eq!(firings[0].result_summary, "ok:void");
+
+    engine.shutdown(Duration::from_secs(2)).unwrap();
+}
+
+/// Slice-S2: shutdown drains the driver task and is idempotent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_stops_driver_task() {
+    let (_svc, _store, _dispatcher, engine) = service_with_driver();
+    engine.shutdown(Duration::from_secs(2)).unwrap();
+    // A second shutdown is a no-op (Ok).
+    engine.shutdown(Duration::from_secs(1)).unwrap();
 }
 
 #[test]

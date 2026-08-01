@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 use uuid::Uuid;
 
-use crate::jobs::{Job, JobState};
+use crate::jobs::{Firing, Job, JobState};
 
 /// Failure modes the store surfaces. Small enum so the procedure
 /// handlers can map to `ProcedureError` variants at the API
@@ -115,6 +115,28 @@ pub trait SchedulerStore: std::fmt::Debug + Send + Sync {
     /// [`JobState::next_after`] rejects `(current, target)`;
     /// [`StoreError::Internal`] on lock poisoning.
     fn transition(&self, id: Uuid, target: JobState) -> Result<Job, StoreError>;
+
+    /// Append a firing record to the job's history, and stamp
+    /// [`Job::last_firing_at`] with the firing's `completed_at`.
+    /// Slice-S2's driver task and the sync `trigger-now` path both
+    /// route through this so `describe` sees a uniform history
+    /// regardless of which fire path produced the record.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] when `id` is not present;
+    /// [`StoreError::Internal`] on lock poisoning.
+    fn append_firing(&self, id: Uuid, firing: Firing) -> Result<(), StoreError>;
+
+    /// List a job's firings history in insertion order. Convenience
+    /// accessor over `get_job(...).firings` so callers that only
+    /// need the history do not clone the entire job.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] when `id` is not present;
+    /// [`StoreError::Internal`] on lock poisoning.
+    fn list_firings(&self, id: Uuid) -> Result<Vec<Firing>, StoreError>;
 }
 
 /// Slice-S1 store. Bare `HashMap` under a single [`Mutex`] — the
@@ -190,6 +212,23 @@ impl SchedulerStore for InMemoryStore {
             .map_err(|(from, to)| StoreError::IllegalTransition { from, to })?;
         job.state = next;
         Ok(job.clone())
+    }
+
+    fn append_firing(&self, id: Uuid, firing: Firing) -> Result<(), StoreError> {
+        let mut guard = self.jobs.lock().map_err(poisoned)?;
+        let job = guard.get_mut(&id).ok_or(StoreError::NotFound(id))?;
+        // Stamp last_firing_at first — a debugger inspecting the
+        // record mid-append never sees a firing pushed onto the
+        // history without the top-level cursor updated.
+        job.last_firing_at = Some(firing.completed_at);
+        job.firings.push(firing);
+        Ok(())
+    }
+
+    fn list_firings(&self, id: Uuid) -> Result<Vec<Firing>, StoreError> {
+        let guard = self.jobs.lock().map_err(poisoned)?;
+        let job = guard.get(&id).ok_or(StoreError::NotFound(id))?;
+        Ok(job.firings.clone())
     }
 }
 

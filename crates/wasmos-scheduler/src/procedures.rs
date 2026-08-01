@@ -34,7 +34,7 @@ use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureR
 use wasmos_sql_types::Value;
 
 use crate::engine::SchedulerEngine;
-use crate::jobs::{Job, JobState, Trigger};
+use crate::jobs::{Firing, Job, JobState, Trigger};
 use crate::store::StoreError;
 
 /// Prefix the Slice-S1 stub `trigger-now` uses for the fabricated
@@ -125,6 +125,12 @@ fn handle_schedule(
         wall_clock_ns(),
     );
     engine.store().put_job(job).map_err(store_err)?;
+    // If the async driver is running, notify it so a fresh At /
+    // After / OnceOnBoot trigger arms without waiting for the next
+    // driver tick. Fire-and-return — a metadata-only engine (Slice
+    // S1 shape) simply has no driver, and the persisted job still
+    // survives.
+    engine.notify_job_registered(job_id);
     Ok(ProcedureResult::Rows(vec![Value::String(job_id.to_string())]))
 }
 
@@ -143,11 +149,19 @@ fn handle_transition(
 }
 
 // ---------------------------------------------------------------------
-// trigger-now — Slice-S1 STUB.
+// trigger-now — Slice-S2 real firing path.
 //
-// Returns a synthetic `sched:{uuid}` workflow-id but does not
-// actually spawn a downstream CALL. The async firing engine +
-// re-entrant dispatch land in Slice S2.
+// When the engine has a driver (spawned via `SchedulerEngine::spawn`)
+// this sends `Command::FireNow` through the mpsc bridge and blocks
+// on the oneshot reply. The driver looks up the job, mints a
+// `sched:{uuid}` workflow-id, spawns the dispatched CALL on the
+// runtime, and replies with the workflow-id. The dispatched CALL
+// records its own firing on the job before completing.
+//
+// When the engine has no driver (`SchedulerEngine::new` — metadata
+// -only mode used by store-focused unit tests) the bridge returns
+// `Internal("scheduler engine not spawned")`. Real production use
+// goes through `spawn` and always has a driver.
 // ---------------------------------------------------------------------
 
 fn handle_trigger_now(
@@ -155,13 +169,12 @@ fn handle_trigger_now(
     args: &[Value],
 ) -> Result<ProcedureResult, ProcedureError> {
     let id = decode_single_uuid(args, "job_id")?;
-    // The job must exist — a `trigger-now` against a bogus id is a
-    // caller bug even under the stub. This also matches Slice-S2's
-    // eventual semantics (the driver task would look up the target
-    // procedure from the job record).
-    let _job = engine.store().get_job(id).map_err(store_err)?;
-    let firing_id = Uuid::now_v7();
-    let workflow_id = format!("{WORKFLOW_ID_PREFIX}{firing_id}");
+    // Fast-path bounds-check the job exists so a missing id
+    // NotFounds before the driver round-trip. The driver also
+    // checks — the double-check is defence-in-depth against the
+    // driver dropping between check and dispatch.
+    let _ = engine.store().get_job(id).map_err(store_err)?;
+    let workflow_id = engine.trigger_now(id)?;
     Ok(ProcedureResult::WorkflowId(workflow_id))
 }
 
@@ -203,10 +216,15 @@ fn handle_describe(
     let id = decode_single_uuid(args, "job_id")?;
     let job = engine.store().get_job(id).map_err(store_err)?;
     // ADR-0013 §Procedure-surface: `describe` returns "1 row of
-    // definition + N rows of firings history". Slice S1 has no
-    // firings, so the result is exactly the one definition row.
-    // Firings land with Slice S2's engine.
-    let rows = vec![Value::Json(job_row_json(&job))];
+    // definition + N rows of firings history". Slice S2 populates
+    // the firings history from the job's live `firings` vec so a
+    // caller who called `trigger-now` above (or whose At/After
+    // trigger already fired) sees the terminal outcome inline.
+    let mut rows = Vec::with_capacity(1 + job.firings.len());
+    rows.push(Value::Json(job_row_json(&job)));
+    for firing in &job.firings {
+        rows.push(Value::Json(firing_row_json(firing)));
+    }
     Ok(ProcedureResult::Rows(rows))
 }
 
@@ -341,6 +359,32 @@ fn job_row_json(job: &Job) -> String {
     // string map keys / non-finite floats — this struct has
     // neither, so the fallback is defence-in-depth: never panic a
     // `list()` / `describe()` call.
+    serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
+}
+
+/// One firing row shape published by `describe()`. Kept in sync
+/// with [`Firing`] but distinct so future firing-row fields (e.g.
+/// duration_ns, dispatcher-side correlation id) can land without
+/// bumping [`Firing`]'s wire shape.
+#[derive(Debug, Clone, Serialize)]
+struct FiringRow<'a> {
+    kind: &'static str,
+    job_id: String,
+    workflow_id: &'a str,
+    started_at: u64,
+    completed_at: u64,
+    result_summary: &'a str,
+}
+
+fn firing_row_json(f: &Firing) -> String {
+    let row = FiringRow {
+        kind: "firing",
+        job_id: f.job_id.to_string(),
+        workflow_id: &f.workflow_id,
+        started_at: f.started_at,
+        completed_at: f.completed_at,
+        result_summary: &f.result_summary,
+    };
     serde_json::to_string(&row).unwrap_or_else(|_| "{}".into())
 }
 
@@ -533,26 +577,28 @@ mod tests {
     }
 
     #[test]
-    fn trigger_now_returns_prefixed_workflow_id() {
+    fn trigger_now_metadata_only_engine_errors_internal() {
+        // Slice-S1 provider (metadata-only engine, no driver spawned)
+        // no longer stubs trigger-now — the S2 contract requires a
+        // driver. See the tokio integration test in
+        // `tests/scheduler_sql.rs` for the real firing path.
         let p = provider();
         let id = schedule_once(&p, "wf");
-        let out = p
+        let err = p
             .invoke("trigger-now", &[Value::String(id.to_string())], &ctx())
-            .expect("trigger-now");
-        let ProcedureResult::WorkflowId(wf) = out else {
-            panic!("expected WorkflowId, got {out:?}");
-        };
-        assert!(
-            wf.starts_with(WORKFLOW_ID_PREFIX),
-            "workflow id must carry the scheduler namespace prefix: {wf}"
-        );
-        let tail = wf.strip_prefix(WORKFLOW_ID_PREFIX).unwrap();
-        let firing = Uuid::parse_str(tail).expect("firing uuid parses");
-        assert_eq!(firing.get_version_num(), 7);
+            .expect_err("trigger-now without driver must fail");
+        match err {
+            ProcedureError::Internal(msg) => {
+                assert!(msg.contains("not spawned"), "{msg}");
+            }
+            other => panic!("expected Internal, got {other:?}"),
+        }
     }
 
     #[test]
     fn trigger_now_missing_job_reports_not_found() {
+        // Job-existence check fires BEFORE the driver round-trip so
+        // this NotFound path works on metadata-only engines too.
         let p = provider();
         let bogus = Uuid::now_v7();
         let err = p

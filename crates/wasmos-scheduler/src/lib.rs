@@ -91,8 +91,8 @@ pub mod store;
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
 
-pub use engine::SchedulerEngine;
-pub use jobs::{Job, JobState, Trigger};
+pub use engine::{Clock, EngineError, SchedulerEngine, SystemClock};
+pub use jobs::{Firing, Job, JobState, Trigger};
 pub use provider::{Config, SchedulerProcedureProvider};
 pub use store::{InMemoryStore, SchedulerStore, StoreError};
 
