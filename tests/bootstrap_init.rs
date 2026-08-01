@@ -127,13 +127,13 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
     // Slice 7 baseline emitted 3 events. Slice 9c-2a inserts one
     // additional phase-6a `sql.extensions.discovered` event between
     // phase-4 and phase-8 so operators see the extension-discovery
-    // walk in the boot record. Slice S5 (this file) inserts a
-    // `phase-6b` `system.capability_authority.wired` event between
-    // extensions-discovery and boot.record.published so operators
-    // see the capability-authority wiring in the boot record too.
-    // Total: 5 events in the happy path with no operator-supplied
-    // SQL extensions and no genesis grants.
-    assert_eq!(out.rows.len(), 5);
+    // walk in the boot record. Slice S5 inserts `phase-6b`
+    // `system.capability_authority.wired`; the CM + scheduler
+    // boot wiring inserts `phase-6c` `system.component_manager.wired`
+    // and `phase-6d` `system.scheduler.wired`. Total: 7 events in
+    // the happy path with no operator-supplied SQL extensions and
+    // no genesis grants.
+    assert_eq!(out.rows.len(), 7);
     // Sequence is monotonic starting at 0.
     for (i, row) in out.rows.iter().enumerate() {
         assert!(matches!(&row[0], Value::S64(v) if *v == i as i64));
@@ -154,6 +154,8 @@ async fn init_publishes_boot_events_via_sql_in_sequence() {
             "config.discovery.selected",
             "sql.extensions.discovered",
             "system.capability_authority.wired",
+            "system.component_manager.wired",
+            "system.scheduler.wired",
             "boot.record.published",
         ]
     );

@@ -91,6 +91,25 @@ wasmos-sql-types = { path = "crates/wasmos-sql-types" }
 # which cargo tolerates). Present-but-permissive at S5; the S7
 # enforcement flip lands separately.
 wasmos-capability-authority = { path = "crates/wasmos-capability-authority" }
+# ADR-0010 Slice-C wiring — bootstrap constructs a `ComponentManager`
+# and registers it on the boot-time `SqlService` as a
+# `ProcedureProvider` (CALL surface: `wasmos.components.*`). The
+# manager crate does NOT depend on `wasmos-runtime` in its main deps
+# (only a dev-dep back arrow for its own integration tests), so the
+# runtime → component-manager arrow closes here without a production
+# cycle. Present-but-permissive at this slice; enforcement flip lands
+# with the capability-authority S7 slice.
+wasmos-component-manager = { path = "crates/wasmos-component-manager" }
+# ADR-0013 Slice-S1/S2 wiring — bootstrap constructs a
+# `SchedulerEngine` and registers it on the boot-time `SqlService`
+# as a `ProcedureProvider` (CALL surface: `wasmos.scheduler.*`). Same
+# cycle-free installation shape the component-manager entry uses: the
+# scheduler crate has `wasmos-runtime` only as a dev-dep. This slice
+# ships an internal-error `ProcedureDispatcher` stub for the engine's
+# re-entrant dispatch slot — a real SqlService-backed dispatcher
+# requires the SqlService self-reference and lands in a separate
+# slice.
+wasmos-scheduler = { path = "crates/wasmos-scheduler" }
 wasmparser = "0.253"
 serde_json = "1"
 # wasmos:host/timers backs `wait-for-nanos` with `tokio::time::sleep`

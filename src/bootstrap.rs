@@ -58,6 +58,19 @@ use wasmos_capability_authority::{
     install as install_authority, install_projections as install_authority_projections,
     CapabilityAuthority,
 };
+use wasmos_component_manager::{
+    install as install_component_manager, ComponentManager,
+    Config as ComponentManagerConfig,
+};
+use wasmos_scheduler::{
+    install as install_scheduler, InMemoryStore as SchedulerInMemoryStore,
+    SchedulerEngine, SchedulerStore,
+};
+use wasmos_sql_types::dispatcher::ProcedureDispatcher;
+use wasmos_sql_types::procedures::{
+    InvocationContext as ProcInvocationContext, ProcedureError, ProcedureResult,
+};
+use wasmos_sql_types::Value as ProcValue;
 
 use crate::analytics::AnalyticsProjections;
 use crate::capability_authority_boot::{
@@ -192,6 +205,23 @@ pub struct System {
     /// SELECT surface are both live; the central check flip lands
     /// with S7).
     authority: Arc<CapabilityAuthority>,
+    /// ADR-0010 Slice-C — the component manager wired at boot as a
+    /// [`ProcedureProvider`](wasmos_sql_types::procedures::ProcedureProvider)
+    /// (CALL surface: `wasmos.components.*`). Held here so downstream
+    /// subsystems reaching through [`System::components`] observe the
+    /// same handle the SqlService's `procedure_providers` vector
+    /// holds. No projection provider at this slice — CM projections
+    /// (`wasmos.components.*` SELECT views) land in a separate slot.
+    component_manager: Arc<ComponentManager>,
+    /// ADR-0013 Slice-S1/S2 — the scheduler engine wired at boot as
+    /// a [`ProcedureProvider`](wasmos_sql_types::procedures::ProcedureProvider)
+    /// (CALL surface: `wasmos.scheduler.*`). Constructed with an
+    /// in-memory [`SchedulerInMemoryStore`] and an internal-error
+    /// [`BootDispatcher`] stub — the real dispatcher requires a
+    /// SqlService self-reference and lands in a follow-on slice.
+    /// Cloned engine handle is what the CALL surface reads; the same
+    /// `Arc` the SqlService's provider vector holds.
+    scheduler: Arc<SchedulerEngine>,
 }
 
 impl System {
@@ -250,6 +280,62 @@ impl System {
     /// S7 flips the central check.
     pub fn authority(&self) -> &Arc<CapabilityAuthority> {
         &self.authority
+    }
+
+    /// Handle to the boot-wired [`ComponentManager`]. ADR-0010
+    /// Slice-C wired the manager as a
+    /// [`ProcedureProvider`](wasmos_sql_types::procedures::ProcedureProvider)
+    /// on the SqlService; this accessor exposes the same `Arc`
+    /// so callers who need to reach the manager outside the SQL
+    /// surface (native embedders driving `load` / `instantiate`
+    /// directly) observe the same in-memory registry the CALL
+    /// surface mutates.
+    pub fn components(&self) -> &Arc<ComponentManager> {
+        &self.component_manager
+    }
+
+    /// Handle to the boot-wired [`SchedulerEngine`]. ADR-0013
+    /// Slice-S1/S2 wired the scheduler as a
+    /// [`ProcedureProvider`](wasmos_sql_types::procedures::ProcedureProvider)
+    /// on the SqlService; this accessor exposes the same `Arc`
+    /// so callers who need direct access to the engine (native
+    /// embedders driving `trigger_now` or reading the store
+    /// without a SQL round-trip) observe the same store the CALL
+    /// surface mutates. The engine wired at boot is metadata-only
+    /// (no driver task, an internal-error dispatcher stub) until a
+    /// follow-on slice closes the SqlService self-reference and
+    /// swaps in [`SchedulerEngine::spawn`].
+    pub fn scheduler(&self) -> &Arc<SchedulerEngine> {
+        &self.scheduler
+    }
+}
+
+/// Stub [`ProcedureDispatcher`] wired into the boot-time
+/// [`SchedulerEngine`]. Every dispatch returns
+/// [`ProcedureError::Internal`] because the real dispatcher needs a
+/// SqlService self-reference the boot path cannot hand out until the
+/// SqlService is already constructed — a chicken-and-egg the
+/// scheduler's re-entrant-dispatch slice will resolve by threading a
+/// `Weak<SqlService>` (or equivalent) into the engine. Until then
+/// the scheduler's timer-driven + `trigger-now` paths through this
+/// stub trip Internal, matching the "engine not spawned" behaviour
+/// of a metadata-only engine — a permissive, non-firing wiring
+/// while the boot surface stabilizes.
+#[derive(Debug, Default)]
+struct BootDispatcher;
+
+impl ProcedureDispatcher for BootDispatcher {
+    fn dispatch(
+        &self,
+        schema: &str,
+        procedure: &str,
+        _arguments: &[ProcValue],
+        _context: &ProcInvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        Err(ProcedureError::Internal(format!(
+            "bootstrap scheduler dispatcher stub: {schema}.{procedure} unreachable \
+             until SqlService self-reference lands"
+        )))
     }
 }
 
@@ -636,6 +722,40 @@ pub async fn init() -> Result<System, InitError> {
         ),
     ));
 
+    // ADR-0010 Slice-C — construct the component manager. `Config`
+    // is the empty Slice-B placeholder; a real config-derived shape
+    // (default lane preference, size caps, principal source) lands
+    // when the manager's config surface grows. Any construction
+    // failure funnels through `InitError::ServiceInitializationFailed`
+    // via the `From<EngineInitError>` we implement below so the boot
+    // record surfaces the failure in the same shape as the
+    // capability-authority error path.
+    let component_manager = build_component_manager()?;
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6c",
+        "info",
+        "system.component_manager.wired",
+        "engine=wasmtime registry=in-memory".to_string(),
+    ));
+
+    // ADR-0013 Slice-S1/S2 — construct the scheduler engine behind
+    // an in-memory store. Boot deliberately wires the metadata-only
+    // engine (no driver task) and pairs it with the
+    // internal-error `BootDispatcher` stub: the real dispatcher
+    // requires a SqlService self-reference that does not exist yet
+    // in `init()` (the SqlService is built two steps down in
+    // `build_service_graph`). Swapping in `SchedulerEngine::spawn`
+    // is a follow-on slice that owns the self-reference plumbing.
+    let scheduler = build_scheduler();
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6d",
+        "info",
+        "system.scheduler.wired",
+        "store=in-memory driver=none dispatcher=stub".to_string(),
+    ));
+
     // Phase 6-7: build the initial service graph. Slice 6 still has
     // one service (SqlService fronting SystemProjections); the
     // configuration id/version/digest come from whichever candidate
@@ -666,6 +786,8 @@ pub async fn init() -> Result<System, InitError> {
         events,
         extension_instances,
         authority.clone(),
+        component_manager.clone(),
+        scheduler.clone(),
     )?;
 
     let description = SystemDescription {
@@ -685,7 +807,37 @@ pub async fn init() -> Result<System, InitError> {
         discovery: discovery.attempts,
         providers,
         authority,
+        component_manager,
+        scheduler,
     })
+}
+
+/// Construct the boot-time [`ComponentManager`]. Split out so the
+/// happy-path boot and the recovery-mode boot share one construction
+/// site — if the manager grows a boot-record write, both paths pick
+/// it up. See the `From<EngineInitError>` impl below for the failure
+/// mapping.
+fn build_component_manager() -> Result<Arc<ComponentManager>, InitError> {
+    let cm = ComponentManager::new(ComponentManagerConfig::default())?;
+    Ok(Arc::new(cm))
+}
+
+/// Construct the boot-time metadata-only [`SchedulerEngine`]. Store
+/// is a fresh [`SchedulerInMemoryStore`]; no driver task is spawned
+/// and the engine's dispatch slot lands on the internal-error
+/// [`BootDispatcher`] stub. See `BootDispatcher`'s doc for the
+/// self-reference deferral rationale.
+fn build_scheduler() -> Arc<SchedulerEngine> {
+    let store: Arc<dyn SchedulerStore> = Arc::new(SchedulerInMemoryStore::new());
+    Arc::new(SchedulerEngine::new(store))
+}
+
+impl From<wasmos_component_manager::EngineInitError> for InitError {
+    fn from(e: wasmos_component_manager::EngineInitError) -> Self {
+        InitError::ServiceInitializationFailed(format!(
+            "component-manager engine: {e}"
+        ))
+    }
 }
 
 /// Build the SqlService + projection providers with the current
@@ -723,6 +875,21 @@ fn build_service_graph(
     // enforcement is on (Slice 11 permissive check stays); the S7
     // flip lands under `capability-authority.enforce = true`.
     authority: Arc<CapabilityAuthority>,
+    // ADR-0010 Slice-C — the component manager registered on the
+    // SqlService as a ProcedureProvider (CALL surface:
+    // `wasmos.components.*`). Recovery-mode boot passes a manager
+    // too so the CALL surface remains live under Failed — the
+    // catalog is empty but reachable, matching the shape the
+    // authority observability surfaces take for consistency.
+    component_manager: Arc<ComponentManager>,
+    // ADR-0013 Slice-S1/S2 — the scheduler engine registered on the
+    // SqlService as a ProcedureProvider (CALL surface:
+    // `wasmos.scheduler.*`). Metadata-only in this slice (no driver
+    // task) — the CALL surface reads the store; `trigger-now` errors
+    // Internal until the driver + real dispatcher land. Recovery-mode
+    // boot passes an engine so operators inspecting a Failed system
+    // still see the (empty) scheduler catalog.
+    scheduler: Arc<SchedulerEngine>,
 ) -> Result<(SqlService, Vec<Arc<dyn ProjectionProvider>>), InitError> {
     // Ready state string mirrors what SystemState::Ready serializes
     // to in the projection — "ready" for healthy, "degraded" when
@@ -781,6 +948,19 @@ fn build_service_graph(
     sql.register_procedure_provider(install_authority(authority.clone()));
     let authority_projections = install_authority_projections(authority);
     sql.register_provider(authority_projections.clone());
+
+    // ADR-0010 Slice-C — register the component manager as a
+    // ProcedureProvider. No projection provider at this slice; CM
+    // SELECT views (`wasmos.components.*`) land in a separate slot
+    // per the task scope (they would grow the sqlite_master
+    // table-count guard in `analytics_projections`).
+    sql.register_procedure_provider(install_component_manager(component_manager));
+
+    // ADR-0013 Slice-S1/S2 — register the scheduler engine as a
+    // ProcedureProvider. No projection provider — the scheduler
+    // ships its catalog through CALLs today; SELECT-side projections
+    // are a separate slice.
+    sql.register_procedure_provider(install_scheduler(scheduler));
 
     sql.refresh()?;
 
@@ -901,6 +1081,19 @@ fn recovery_system(
         wasmos_capability_authority::GenesisPolicy::None,
     )
     .expect("in-memory capability-authority store always opens");
+    // ADR-0010 Slice-C — recovery-mode boot wires the component
+    // manager too so the CALL surface is live under Failed and the
+    // catalog view (empty) is queryable. Construction failure here
+    // (essentially "wasmtime engine init broken") falls back to
+    // panic through `expect`, matching the recovery-authority path
+    // above — a wasmtime that cannot construct an Engine cannot run
+    // wasmos in any mode.
+    let recovery_component_manager = build_component_manager()
+        .expect("component-manager engine construction infallible in practice");
+    // ADR-0013 Slice-S1/S2 — recovery-mode boot wires the scheduler
+    // engine too. Metadata-only + dispatcher stub matches the happy
+    // path; construction is infallible.
+    let recovery_scheduler = build_scheduler();
     let (sql, providers) = build_service_graph(
         &system_id,
         &boot_id,
@@ -912,6 +1105,8 @@ fn recovery_system(
         boot_events,
         Vec::new(), // no extensions in recovery — see rationale above
         recovery_authority.clone(),
+        recovery_component_manager.clone(),
+        recovery_scheduler.clone(),
     )
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())
@@ -934,6 +1129,8 @@ fn recovery_system(
         discovery: attempts,
         providers,
         authority: recovery_authority,
+        component_manager: recovery_component_manager,
+        scheduler: recovery_scheduler,
     }
 }
 
