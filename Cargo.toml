@@ -252,6 +252,16 @@ exclude = [
   # reproduce), the signalling-protocol spec, and the wasm-peer-
   # mode blocker for session-level two-browser.
   "crates/zenoh-wasm-m8-webrtc-two-browser-demo",
+  # M19 — N-browser mesh WebRTC demo. NOT a Rust crate: JS-only
+  # signalling server + harness + host-impl symlink into M7's webrtc.js.
+  # Demonstrates N=3 browsers each with N-1=2 pairwise Zenoh sessions
+  # (JS-layer fan-out; native Zenoh multi-link routing deferred to
+  # M20 via upstream orchestrator.rs patches). See
+  # docs/milestone-19-webrtc-scale.md for the landing record and
+  # STUN/TURN configuration guide.
+  # Round-trip via:
+  #   scripts/m19-webrtc-mesh-e2e.sh
+  "crates/zenoh-wasm-m19-webrtc-mesh-demo",
   # M9 — realistic demo consumer application built on top of the shipped
   # @tegmentum/zenoh-wasm npm package. NOT a Rust crate at all (no
   # Cargo.toml): a JS-only Node + browser presence-board demo whose sole

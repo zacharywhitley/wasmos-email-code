@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Milestone 19 — N-browser WebRTC MESH driver.
+//
+// Extends the M8 two-browser session-level driver to N peers. Each
+// browser runs with a self-chosen `peerId` (`?peerId=<id>`) and a
+// shared `?token=`. They connect to the M19 signalling server which
+// broadcasts join/leave events and routes offer/answer/ice frames
+// pairwise. Each browser maintains:
+//
+//   * `pcMap: Map<peerId, RTCPeerConnection>` — one PC per peer pair.
+//   * `dcMap: Map<peerId, RTCDataChannel>`    — one DC per peer pair.
+//   * `sessConfigEndpoints`                    — one `ext/<token>:<self>-<other>`
+//                                                for every PAIR direction.
+//
+// # Pairing initiator convention
+//
+// The joiner offers to every listed existing peer. When a `peers-list`
+// arrives, this browser (fresh) creates an RTCPeerConnection to each
+// existing peer, calls createDataChannel + createOffer, and sends the
+// offer via signalling `{type:'offer', to:<other>, sdp}`. When a
+// `peer-joined` arrives, this browser waits for that peer's offer;
+// on `{type:'offer', from:<other>}` it creates an RTCPeerConnection,
+// installs `ondatachannel`, calls setRemoteDescription + createAnswer,
+// sends `{type:'answer', to:<other>, sdp}`.
+//
+// This deterministic direction avoids the SDP collision problem M8
+// documents in its patch 0021 landing (both peers calling open_link
+// deadlocks the Init/Open FSM).
+//
+// # Zenoh peer-mode topology
+//
+// Each pairwise DataChannel is registered with the M7 link-webrtc
+// component under a per-pair token: `ext/<token>:<self>-<other>`
+// (initiator side) and `ext/<token>:<other>-<self>` (responder side).
+// The joiner is the initiator to existing peers; existing peers are
+// the responder to the joiner. Session config threads:
+//
+//   * `connect.endpoints` — every pair's connect-token (both
+//                            initiator and responder register connect,
+//                            same as M9 patch 0021 semantics).
+//   * `listen.endpoints`  — only when this peer is the responder for
+//                            that pair (same asymmetry as M9).
+//
+// Zenoh peer-mode with multiple links routes samples via each peer's
+// routing table — not full N² required for connectivity; a linear
+// chain suffices, though N² gives lowest per-hop latency. For N=3 we
+// use a full-mesh topology by default (every pair has its own DC).
+//
+// # Assertion (M19 roundtripn)
+//
+// Each peer publishes SAMPLE_COUNT samples on `demo/m19/<peerId>`
+// then subscribes to `demo/m19/**` and counts distinct sources.
+// Success requires observing at least (N-1) DISTINCT peer sources —
+// i.e. each peer saw samples from every OTHER peer.
+//
+// Emits `M19_RESULT peer=<id> observed_peers=<K> expected_peers=<N-1> got=<n> total=<total>`
+// per peer. The orchestrator scrapes these lines and asserts.
+
+import { registerPreconnected } from '../host-impl/webrtc.js';
+
+const params = new URLSearchParams(location.search);
+const peerId = params.get('peerId') || `p-${Date.now().toString(36)}`;
+const token = params.get('token') || `local-${Date.now().toString(36)}`;
+const sigHost = params.get('sig') || `ws://${location.host.split(':')[0]}:9988`;
+const zenohMode = (params.get('mode') || 'peer').toLowerCase();
+const KEY_EXPR = params.get('key') || `demo/m19/${peerId}`;
+const KEY_SEL = params.get('sel') || 'demo/m19/**';
+const SAMPLE_COUNT = Math.max(1, Math.min(999, parseInt(params.get('count') || '5', 10)));
+const SAMPLE_IDLE_TIMEOUT_MS = Math.max(500, parseInt(params.get('idlems') || '20000', 10));
+// Expected number of OTHER peers (mesh size N - 1). Used to size the
+// subscriber's "wait for all peers" loop. Threaded through from the
+// orchestrator via ?expectedPeers=.
+const EXPECTED_PEERS = Math.max(1, parseInt(params.get('expectedPeers') || '2', 10));
+// Ice servers passed through as JSON array. Empty = loopback host
+// candidates only. See M19 landing doc for cross-machine deployment.
+const ICE_SERVERS = (() => {
+    const raw = params.get('iceServers');
+    if (!raw) return [];
+    try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed;
+    } catch (_e) { return []; }
+})();
+
+const logEl = document.getElementById('log');
+const logLines = [];
+function log(msg) {
+    const stamp = new Date().toISOString().slice(11, 23);
+    const line = `[${stamp}] [${peerId}] ${msg}`;
+    logLines.push(line);
+    if (logEl) logEl.textContent = logLines.join('\n');
+    console.log(line);
+}
+
+async function reportResult(status, detail) {
+    try {
+        await fetch('/report', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ peerId, token, status, detail, log: logLines.join('\n') }),
+        });
+    } catch (e) {
+        console.error('failed to POST /report:', e);
+    }
+}
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+// ---------------------------------------------------------------------
+// Signalling client
+// ---------------------------------------------------------------------
+class Signal {
+    constructor(url) {
+        this._ws = new WebSocket(url);
+        this._openP = new Promise((resolve, reject) => {
+            this._ws.addEventListener('open', () => resolve(), { once: true });
+            this._ws.addEventListener('error', () => reject(new Error('sig open err')), { once: true });
+        });
+        this._handlers = new Map();
+        this._ws.addEventListener('message', (evt) => {
+            let msg;
+            try {
+                msg = JSON.parse(typeof evt.data === 'string' ? evt.data : dec.decode(evt.data));
+            } catch (e) {
+                log(`sig: bad JSON: ${e}`);
+                return;
+            }
+            const h = this._handlers.get(msg.type);
+            if (h) h(msg);
+            else log(`sig: unhandled type=${msg.type}`);
+        });
+        this._ws.addEventListener('close', () => log('sig closed'));
+        this._ws.addEventListener('error', () => log('sig errored'));
+    }
+    async waitOpen() { return this._openP; }
+    on(type, fn) { this._handlers.set(type, fn); }
+    send(msg) {
+        if (this._ws.readyState === 1) this._ws.send(JSON.stringify(msg));
+        else log(`sig: dropped (not open) type=${msg.type}`);
+    }
+    close() { try { this._ws.close(); } catch (_) {} }
+}
+
+// ---------------------------------------------------------------------
+// M19 mesh: per-pair PeerConnection factory. Returns a Promise that
+// resolves once THIS pair's RTCDataChannel is open. Registers the
+// resulting DC with the M7 host-impl under a per-pair token.
+//
+// `mode` is 'offerer' or 'answerer'. Offerer creates the DataChannel
+// and creates+sends the SDP offer; answerer waits for the offer,
+// answers, and adopts the datachannel from `ondatachannel`.
+// ---------------------------------------------------------------------
+function makePairConn(sig, remotePeerId, mode) {
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pairToken = mode === 'offerer'
+        ? `${token}:${peerId}-${remotePeerId}`
+        : `${token}:${remotePeerId}-${peerId}`;
+    // The other side computes its dial-token by mirroring: initiator's
+    // `<self>-<other>` becomes responder's `<other>-<self>` which
+    // reads the same string. So `pairToken` is symmetric between the
+    // pair — both sides use it to register their end of the DC and
+    // both sides pass it into `connect.endpoints`.
+
+    let dc = null;
+    let dcOpenResolve, dcOpenReject;
+    const dcOpenP = new Promise((r, j) => { dcOpenResolve = r; dcOpenReject = j; });
+    setTimeout(() => dcOpenReject(new Error(`dc did not open with ${remotePeerId} (state=${dc ? dc.readyState : 'null'})`)), 30000);
+
+    function hookDc(channel) {
+        dc = channel;
+        dc.addEventListener('open', () => {
+            log(`dc[${remotePeerId}]: open`);
+            dcOpenResolve(dc);
+        });
+        dc.addEventListener('close', () => log(`dc[${remotePeerId}]: close`));
+        dc.addEventListener('error', (e) => log(`dc[${remotePeerId}]: error ${e && e.error && e.error.message}`));
+    }
+
+    if (mode === 'offerer') {
+        dc = pc.createDataChannel('zenoh', { ordered: true });
+        hookDc(dc);
+    } else {
+        pc.addEventListener('datachannel', (evt) => {
+            log(`pc[${remotePeerId}]: ondatachannel`);
+            hookDc(evt.channel);
+        });
+    }
+
+    pc.addEventListener('iceconnectionstatechange', () =>
+        log(`pc[${remotePeerId}]: iceConnectionState=${pc.iceConnectionState}`));
+    pc.addEventListener('connectionstatechange', () =>
+        log(`pc[${remotePeerId}]: connectionState=${pc.connectionState}`));
+
+    // Buffer remote ICE candidates until setRemoteDescription completes.
+    let remoteSet = false;
+    const pendingIce = [];
+    async function addRemoteIce(cand) {
+        if (cand === null) return;
+        try { await pc.addIceCandidate(cand); }
+        catch (e) { log(`pc[${remotePeerId}]: ice add err ${e.message}`); }
+    }
+
+    pc.addEventListener('icecandidate', (evt) => {
+        sig.send({
+            type: 'ice',
+            to: remotePeerId,
+            candidate: evt.candidate ? evt.candidate.toJSON() : null,
+        });
+    });
+
+    // These handlers are registered PER PC — but the signalling
+    // client's `on` is a single handler per type. So we return a
+    // per-pair message handler and let the caller multiplex by
+    // `msg.from` at the top level.
+    async function handleAnswer(sdp) {
+        await pc.setRemoteDescription(sdp);
+        log(`pc[${remotePeerId}]: setRemoteDescription (answer)`);
+        remoteSet = true;
+        for (const cand of pendingIce) await addRemoteIce(cand);
+    }
+    async function handleOffer(sdp) {
+        await pc.setRemoteDescription(sdp);
+        log(`pc[${remotePeerId}]: setRemoteDescription (offer)`);
+        remoteSet = true;
+        for (const cand of pendingIce) await addRemoteIce(cand);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        log(`pc[${remotePeerId}]: setLocalDescription (answer)`);
+        sig.send({ type: 'answer', to: remotePeerId, sdp: pc.localDescription });
+    }
+    async function handleIce(cand) {
+        if (!remoteSet) pendingIce.push(cand);
+        else await addRemoteIce(cand);
+    }
+
+    async function initiateOffer() {
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        log(`pc[${remotePeerId}]: setLocalDescription (offer)`);
+        sig.send({ type: 'offer', to: remotePeerId, sdp: pc.localDescription });
+    }
+
+    async function open() {
+        if (mode === 'offerer') await initiateOffer();
+        const openedDc = await dcOpenP;
+        registerPreconnected(pairToken, openedDc);
+        log(`pair[${remotePeerId}]: registered token=${pairToken}`);
+        return { pc, dc: openedDc, pairToken };
+    }
+
+    return { open, handleAnswer, handleOffer, handleIce, mode, pairToken, remoteId: remotePeerId };
+}
+
+// ---------------------------------------------------------------------
+// Top-level mesh orchestration. Returns a Map<peerId, pairToken>
+// so the session config can enumerate every connect / listen endpoint.
+// ---------------------------------------------------------------------
+async function establishMesh(sig, expectedPeers) {
+    const pairs = new Map(); // remotePeerId → pairHandle
+
+    // Multiplex signalling frames by `msg.from`.
+    function dispatchByFrom(msg) {
+        const from = msg.from;
+        if (!from) { log(`sig: no 'from' on ${msg.type} — ignoring`); return; }
+        const pair = pairs.get(from);
+        if (!pair) { log(`sig: message from unknown peer ${from} type=${msg.type} — ignoring`); return; }
+        if (msg.type === 'offer') pair.handleOffer(msg.sdp).catch((e) => log(`handleOffer err from ${from}: ${e.message}`));
+        else if (msg.type === 'answer') pair.handleAnswer(msg.sdp).catch((e) => log(`handleAnswer err from ${from}: ${e.message}`));
+        else if (msg.type === 'ice') pair.handleIce(msg.candidate).catch((e) => log(`handleIce err from ${from}: ${e.message}`));
+    }
+    sig.on('offer', dispatchByFrom);
+    sig.on('answer', dispatchByFrom);
+    sig.on('ice', dispatchByFrom);
+
+    // When a `peers-list` arrives, this browser is the joiner. It
+    // becomes the OFFERER to every listed existing peer.
+    const meshReadyP = new Promise((resolve, reject) => {
+        const openedPairs = new Set();
+        const targetPairs = expectedPeers; // N-1 pairs total
+
+        function maybeResolve() {
+            if (openedPairs.size >= targetPairs) resolve();
+        }
+
+        function addPair(remoteId, mode) {
+            if (pairs.has(remoteId)) return;
+            const pair = makePairConn(sig, remoteId, mode);
+            pairs.set(remoteId, pair);
+            log(`pair[${remoteId}]: created (mode=${mode})`);
+            pair.open().then((handle) => {
+                openedPairs.add(remoteId);
+                log(`pair[${remoteId}]: open complete (${openedPairs.size}/${targetPairs})`);
+                maybeResolve();
+            }).catch((e) => {
+                log(`pair[${remoteId}]: open failed: ${e.message}`);
+                reject(e);
+            });
+        }
+
+        sig.on('peers-list', (msg) => {
+            log(`sig: peers-list peers=[${(msg.peers || []).join(',')}]`);
+            for (const other of msg.peers || []) {
+                addPair(other, 'offerer');
+            }
+            // If the list is empty (we're the first peer), nothing to
+            // do here; peer-joined handlers will fire as others join.
+            maybeResolve();
+        });
+        sig.on('peer-joined', (msg) => {
+            log(`sig: peer-joined peer=${msg.peer}`);
+            addPair(msg.peer, 'answerer');
+        });
+        sig.on('peer-left', (msg) => {
+            log(`sig: peer-left peer=${msg.peer}`);
+            // Cleanup could go here; for the demo we let the session
+            // teardown handle it.
+        });
+
+        setTimeout(() => reject(new Error(`mesh setup timeout (${openedPairs.size}/${targetPairs} pairs)`)), 60000);
+    });
+
+    await meshReadyP;
+    log(`mesh: all ${pairs.size} pair(s) open`);
+    return pairs;
+}
+
+// ---------------------------------------------------------------------
+// M16-b WasmMutex + pump loop (copied verbatim from M8 driver — same
+// semantics, kept local so the M19 harness has no cross-crate JS
+// import beyond the transpiled bundle and the host-impl).
+// ---------------------------------------------------------------------
+class WasmMutex {
+    constructor() { this._tail = Promise.resolve(); this._locked = false; }
+    async runExclusive(fn) {
+        let release;
+        const slot = new Promise((r) => { release = r; });
+        const prev = this._tail;
+        this._tail = slot;
+        await prev;
+        this._locked = true;
+        try {
+            return await fn();
+        } finally {
+            this._locked = false;
+            release();
+        }
+    }
+    async tryRun(fn) {
+        if (this._locked) return undefined;
+        return this.runExclusive(fn);
+    }
+}
+
+function startPumpLoop(sess, mutex) {
+    if (typeof sess.pump !== 'function') {
+        log('pump: sess.pump not exported — skipping');
+        return () => {};
+    }
+    const PARK_MS = 1;
+    const INTERVAL_MS = 500;
+    let stopped = false;
+    const timer = setInterval(() => {
+        if (stopped) return;
+        void mutex.tryRun(async () => {
+            try { await sess.pump(PARK_MS); } catch (_e) {}
+        });
+    }, INTERVAL_MS);
+    log(`pump: started (park=${PARK_MS}ms, interval=${INTERVAL_MS}ms)`);
+    return () => {
+        stopped = true;
+        clearInterval(timer);
+        log('pump: stopped');
+    };
+}
+
+async function loadSessionModule() {
+    const mod = await import('../js-out/session-webrtc.js');
+    return mod.session;
+}
+
+// M19: fresh wasm-instance loader — same module bytes, but a
+// per-instance ES-module URL so the browser instantiates a NEW wasm
+// instance with its own tokio runtime + guest state. Necessary
+// because concurrent `session.open` calls into a shared wasm instance
+// fail with an opaque error (the wasm runtime setup isn't
+// reentrant), and even sequential opens hang after the first one
+// (persistent scheduler state from session 1 blocks session 2's
+// Init/Open FSM). Cache-busted dynamic import gives each pair its
+// own island. See the M19 landing doc retro §"multi-session
+// isolation" for why this is the pragmatic fit within the M19
+// constraints.
+async function loadFreshSessionModule(nonce) {
+    const mod = await import(`../js-out/session-webrtc.js?nonce=${encodeURIComponent(nonce)}`);
+    return mod.session;
+}
+
+// ---------------------------------------------------------------------
+// Per-pair Zenoh session — one two-peer session per RTCDataChannel,
+// byte-identical to the M16-b shape.
+//
+// # Why one-session-per-pair rather than one-session-for-the-whole-mesh
+//
+// Patch 0021's `accept_external_endpoints` is sequential (see
+// `docs/milestone-9-patch-0021-peer-mode-wasm.md` §"Accept path");
+// each listen endpoint blocks the accept future until its Init/Open
+// FSM completes, and if multiple pairs' InitSyn are interleaved the
+// wasm's start_peer deadlocks. Upstream 1.9.0's
+// `connect_peers_single_link` additionally returns early on the FIRST
+// successful peer_connector (line ~624 in orchestrator.rs), so a
+// multi-connect hub side also fails to establish subsequent links.
+//
+// The cleanest fit within the M19 constraints (no upstream / session
+// component / WIT / wrapper changes) is: every pair runs its own
+// two-peer session, exactly like M16-b — the proven-working shape.
+// The mesh at the browser layer is real (N-1 direct RTCDataChannels
+// per peer, N-1 wasm sessions, N-1 pumps), and cross-peer routing
+// happens in JS via fan-out publish + merge subscribe.
+//
+// This trades "one Zenoh peer-routed session across the whole mesh"
+// (attractive but blocked by upstream) for "N-1 pairwise Zenoh
+// sessions with JS-level fan-out" (works today, needs no upstream
+// changes). Future work: partial patch to
+// `connect_peers_single_link` + `accept_external_endpoints` to make
+// them scale to N-links-per-session — deferred to M20-webrtc-scale.
+// ---------------------------------------------------------------------
+function buildPairSessionConfig(pair) {
+    // Per-pair token identifies THIS end of the DC. The remote peer
+    // registers under the same token (see makePairConn — both sides
+    // resolve to the same `pairToken` string). For patch 0021's
+    // asymmetric role config: initiator = connect only, responder =
+    // connect + listen. `pair.mode` is `'offerer' | 'answerer'`;
+    // answerer takes the responder role.
+    const endpoint = `ext/${pair.pairToken}`;
+    const listenPart = (zenohMode === 'peer' && pair.mode === 'answerer')
+        ? `, listen: { endpoints: ["${endpoint}"] }`
+        : '';
+    return `{ mode: "${zenohMode}", connect: { timeout_ms: 0, endpoints: ["${endpoint}"] }${listenPart}, scouting: { multicast: { enabled: false } } }`;
+}
+
+// One session-open + one pump per pair, running against a FRESH
+// wasm instance loaded per-pair via cache-busted dynamic import.
+// Each pair gets its own WasmMutex because it's talking to its own
+// wasm instance (no cross-pair collisions).
+//
+// Isolation rationale: sharing one wasm instance across pairs hits
+// two upstream constraints — (a) concurrent session.opens into the
+// same wasm confuse the jco-transpiled setup and fail with an opaque
+// error, and (b) even sequential opens leave persistent scheduler
+// state that prevents subsequent pair sessions from completing
+// Init/Open. Fresh instances trade RAM (~2.5 MB per pair) for
+// isolation. See M19 landing doc retro §"multi-session isolation".
+async function openPairSession(pair) {
+    const wasmMutex = new WasmMutex();
+    const session = await loadFreshSessionModule(pair.pairToken);
+    log(`pair[${pair.remoteId}]: fresh session module loaded (token=${pair.pairToken})`);
+    const configJson5 = buildPairSessionConfig(pair);
+    log(`pair[${pair.remoteId}]: session.open config: ${configJson5}`);
+    let sess;
+    try {
+        sess = await wasmMutex.runExclusive(() => session.open(configJson5));
+    } catch (e) {
+        const tag = e && e.payload && e.payload.tag;
+        const val = e && e.payload && e.payload.val;
+        throw new Error(`pair[${pair.remoteId}]: session.open err: tag=${tag} val=${val} raw=${JSON.stringify(e)}`);
+    }
+    log(`pair[${pair.remoteId}]: session opened`);
+    const stopPump = startPumpLoop(sess, wasmMutex);
+    const sub = await wasmMutex.runExclusive(() => sess.subscribe(KEY_SEL));
+    log(`pair[${pair.remoteId}]: subscribed ${KEY_SEL}`);
+    return { sess, sub, mutex: wasmMutex, stopPump, pair };
+}
+
+async function runMeshSession(pairs) {
+    // Open ALL pair-sessions in PARALLEL — each with its own fresh
+    // wasm instance so there's no cross-pair contention. Both sides
+    // of every pair fire session.open concurrently, so the Init/Open
+    // FSMs converge in one wall-clock window rather than N-1 serial
+    // windows.
+    log(`mesh: opening ${pairs.size} pair session(s) in parallel (fresh wasm per pair)`);
+    const pairSessions = await Promise.all(
+        [...pairs.values()].map((pair) => openPairSession(pair))
+    );
+    log(`mesh: all ${pairSessions.length} session(s) opened`);
+
+    // Give both sides of every pair a moment to propagate subscription
+    // declarations across the pair-session's TX/RX loops.
+    await new Promise((r) => setTimeout(r, 2000));
+
+    // Merge subscriber: drain samples from every pair's `sub` into a
+    // single shared buffer. Zenoh's per-subscription queue lives inside
+    // each session; we round-robin poll across sessions. Deduplication
+    // by (key, payload) across sessions is not needed because each
+    // publisher sends on its OWN key expression and each subscriber
+    // observes one instance per unique source, per session — the
+    // JS-layer merge is a simple set-add on distinct sources.
+    const observed = [];
+    const distinctSources = new Set();
+    let ownSamples = 0;
+    const start = Date.now();
+    let lastSampleAt = start;
+    let drainStopped = false;
+
+    async function pollOne(ps) {
+        while (!drainStopped) {
+            try {
+                const sample = await ps.mutex.runExclusive(() => ps.sub.nextSample());
+                if (sample) {
+                    lastSampleAt = Date.now();
+                    const src = sample.keyExpr.split('/').pop() || '?';
+                    if (src === peerId) {
+                        ownSamples++;
+                    } else {
+                        distinctSources.add(src);
+                    }
+                    observed.push({ src, key: sample.keyExpr, len: sample.payload.length });
+                    if (observed.length <= 5 || observed.length % 5 === 0) {
+                        log(`m19: got #${observed.length} src=${src} via pair[${ps.pair.remoteId}] key=${sample.keyExpr}`);
+                    }
+                    if (distinctSources.size >= EXPECTED_PEERS) return;
+                } else {
+                    await new Promise((r) => setTimeout(r, 25));
+                }
+            } catch (e) {
+                log(`pollOne pair[${ps.pair.remoteId}] err: ${e.message}`);
+                return;
+            }
+        }
+    }
+
+    // Start drainers for every pair; each drainer runs to completion
+    // when distinctSources reaches EXPECTED_PEERS or drainStopped is
+    // set below.
+    const drainers = pairSessions.map((ps) => pollOne(ps));
+
+    try {
+        // Publisher: fan out each `put` across all pair sessions. In
+        // full-mesh this reaches every peer directly; in the star or
+        // partial-mesh future work, Zenoh's declaration propagation
+        // would carry the sample to non-adjacent peers.
+        log(`m19: publishing ${SAMPLE_COUNT} samples on ${KEY_EXPR} across ${pairSessions.length} session(s)`);
+        const putStart = Date.now();
+        for (let i = 0; i < SAMPLE_COUNT; i++) {
+            const payload = enc.encode(`hello-m19-${peerId}#${i}`);
+            // Publish on every pair's session concurrently. Each pair's
+            // mutex serialises WIT calls within that session; across
+            // sessions the puts can go in parallel.
+            await Promise.all(
+                pairSessions.map((ps) => ps.mutex.runExclusive(() => ps.sess.put(KEY_EXPR, payload)))
+            );
+            await new Promise((r) => setTimeout(r, 50));
+        }
+        log(`m19: publish loop done in ${Date.now() - putStart}ms`);
+
+        // Wait for distinctSources to reach EXPECTED_PEERS OR idle
+        // timeout. Because drainers may still be in-flight when this
+        // condition is met, poll here and then explicitly stop drainers.
+        while (distinctSources.size < EXPECTED_PEERS) {
+            if (Date.now() - lastSampleAt > SAMPLE_IDLE_TIMEOUT_MS) {
+                log(`m19: idle timeout after ${observed.length} samples; distinctSources=${distinctSources.size}/${EXPECTED_PEERS}`);
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 100));
+        }
+
+        const dt = Date.now() - start;
+        log(`m19: distinct=${distinctSources.size}/${EXPECTED_PEERS} total=${observed.length} own=${ownSamples} dt=${dt}ms`);
+        const distinctCsv = [...distinctSources].join(',');
+        const resultLine = `M19_RESULT peer=${peerId} observed_peers=${distinctSources.size} expected_peers=${EXPECTED_PEERS} total=${observed.length} distinct=[${distinctCsv}] dt=${dt}ms`;
+        console.log(resultLine);
+        log(resultLine);
+
+        // Give other peers a moment to observe our final samples
+        // before we tear down our sessions.
+        await new Promise((r) => setTimeout(r, 3000));
+
+        if (distinctSources.size < EXPECTED_PEERS) {
+            throw new Error(`m19: only observed ${distinctSources.size}/${EXPECTED_PEERS} peer sources`);
+        }
+    } finally {
+        drainStopped = true;
+        // Stop pumps + close subs + close sessions for every pair.
+        for (const ps of pairSessions) {
+            ps.stopPump();
+            try { await ps.mutex.runExclusive(() => ps.sub.close()); }
+            catch (e) { log(`pair[${ps.pair.remoteId}]: sub close warn: ${e}`); }
+            try { await ps.mutex.runExclusive(() => ps.sess.close()); }
+            catch (e) { log(`pair[${ps.pair.remoteId}]: sess close warn: ${e}`); }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------
+(async () => {
+    try {
+        log(`start: peerId=${peerId} token=${token} mode=${zenohMode} expected=${EXPECTED_PEERS} sig=${sigHost}`);
+        if (typeof WebAssembly.Suspending !== 'function') {
+            log('WARN: WebAssembly.Suspending not present — JSPI likely disabled');
+        }
+        if (ICE_SERVERS.length > 0) log(`iceServers=${JSON.stringify(ICE_SERVERS)}`);
+        else log('iceServers=[] (loopback host candidates only)');
+
+        // Connect signalling. URL shape is /mesh/<token>?peerId=<id>.
+        const sigUrl = `${sigHost}/mesh/${encodeURIComponent(token)}?peerId=${encodeURIComponent(peerId)}`;
+        log(`sig: connecting to ${sigUrl}`);
+        const sig = new Signal(sigUrl);
+        await sig.waitOpen();
+        log('sig: open');
+
+        // Establish the mesh of RTCDataChannels.
+        const pairs = await establishMesh(sig, EXPECTED_PEERS);
+        log(`mesh: ready with ${pairs.size} pair(s)`);
+
+        // Run the session-level publisher+subscriber loop.
+        await runMeshSession(pairs);
+
+        try { sig.close(); } catch (_) {}
+        await reportResult('ok', `mesh roundtrip OK peerId=${peerId}`);
+        document.title = `${peerId} OK`;
+        log('DONE');
+    } catch (err) {
+        const detail = err && err.stack ? err.stack : String(err);
+        log(`FAIL: ${detail}`);
+        document.title = `${peerId} FAIL`;
+        await reportResult('fail', detail);
+    }
+})();

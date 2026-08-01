@@ -71,6 +71,29 @@ const M16B_COUNT = parseInt(process.env.M16B_COUNT || '25', 10);
 // Defaults to full count; can lower via env for tail-tolerance smoke
 // runs. The publisher always sends M16B_COUNT.
 const M16B_MIN = parseInt(process.env.M16B_MIN || String(M16B_COUNT), 10);
+// M19-a: ICE server configuration. Consumers set ICE_SERVERS_JSON to
+// a JSON array of RTCIceServer entries and the orchestrator threads
+// it through to both browser windows via the `iceServers` query
+// param. Default = "" (loopback host candidates only) so M8/M16-b
+// keep behaving byte-identically on same-machine dev. Typical
+// values:
+//   ICE_SERVERS_JSON='[{"urls":"stun:stun.l.google.com:19302"}]'
+//   ICE_SERVERS_JSON='[{"urls":"turn:turn.example.com:3478","username":"u","credential":"p"}]'
+// See docs/milestone-19-webrtc-scale.md for cross-machine deployment.
+const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
+if (ICE_SERVERS_JSON) {
+    // Fail fast if the JSON is malformed rather than pushing a bad
+    // value through to the browsers where it silently degrades to
+    // iceServers=[].
+    try {
+        const parsed = JSON.parse(ICE_SERVERS_JSON);
+        if (!Array.isArray(parsed)) throw new Error('not an array');
+        console.log(`[orchestrator] ICE_SERVERS_JSON parsed OK (${parsed.length} entries)`);
+    } catch (e) {
+        console.error(`[orchestrator] ICE_SERVERS_JSON invalid: ${e.message}`);
+        process.exit(2);
+    }
+}
 const TOKEN = `m8-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 const CHROME =
     process.env.CHROME_BINARY ||
@@ -308,7 +331,8 @@ await cdpA.attachNewPage('about:blank');
 await cdpB.attachNewPage('about:blank');
 
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&level=${LEVEL}&mode=${ZENOH_MODE}&assert=${M9_ASSERT}&count=${M16B_COUNT}`;
+const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&level=${LEVEL}&mode=${ZENOH_MODE}&assert=${M9_ASSERT}&count=${M16B_COUNT}${iceServersQ}`;
 const urlA = `${pageBase}?role=A&${commonQ}`;
 const urlB = `${pageBase}?role=B&${commonQ}`;
 

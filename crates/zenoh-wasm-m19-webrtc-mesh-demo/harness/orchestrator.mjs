@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Milestone 19 — N-browser mesh orchestrator.
+//
+// Responsibilities:
+//   1. Start an ephemeral HTTP server serving harness/, host-impl/,
+//      and js-out/; POST /report from each browser window.
+//   2. Start the M19 mesh signalling server (spawned as a child).
+//   3. Spawn N headless Chromium instances via --remote-debugging-port
+//      and CDP (no chromedriver — macOS AMFI blocker per M8).
+//   4. Attach a CDP session to each; navigate each to
+//      index.html?peerId=<id>&expectedPeers=<N-1>&token=<shared>.
+//   5. Wait for POST /report from ALL N windows or a timeout.
+//   6. Assert all succeeded, print combined log, exit 0/1.
+//
+// Environment (all optional):
+//   * MESH_SIZE — number of peers (default 3).
+//   * M19_HTTP_PORT — 0 = ephemeral.
+//   * M19_SIG_PORT — default 9989 (avoids collision with M8's 9988).
+//   * M19_CDP_PORT_BASE — default 9340; each peer uses BASE+i.
+//   * M19_TIMEOUT_MS — overall timeout (default 180000).
+//   * M19_COUNT — samples-per-peer (default 5).
+//   * ICE_SERVERS_JSON — RTCIceServer JSON array; default = [].
+
+import * as http from 'node:http';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CRATE_ROOT = path.resolve(__dirname, '..');
+const M8_ROOT = path.resolve(CRATE_ROOT, '..', 'zenoh-wasm-m8-webrtc-two-browser-demo');
+
+// We reuse M8's js-out (composed session-webrtc bundle + link-webrtc)
+// since the wasm side is identical. The e2e script ensures the M8
+// bundle is built before running us.
+const SERVE_ROOTS = [
+    { prefix: '/host-impl/', dir: path.join(CRATE_ROOT, 'host-impl') },
+    { prefix: '/js-out/', dir: path.join(M8_ROOT, 'js-out') },
+    { prefix: '/vendor/', dir: path.join(CRATE_ROOT, 'harness', 'vendor') },
+    { prefix: '/', dir: path.join(CRATE_ROOT, 'harness') },
+];
+
+const MESH_SIZE = Math.max(2, parseInt(process.env.MESH_SIZE || '3', 10));
+const HTTP_PORT = parseInt(process.env.M19_HTTP_PORT || '0', 10);
+const SIG_PORT = parseInt(process.env.M19_SIG_PORT || '9989', 10);
+const CDP_PORT_BASE = parseInt(process.env.M19_CDP_PORT_BASE || '9340', 10);
+const OVERALL_TIMEOUT_MS = parseInt(process.env.M19_TIMEOUT_MS || '180000', 10);
+const M19_COUNT = Math.max(1, parseInt(process.env.M19_COUNT || '5', 10));
+const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
+if (ICE_SERVERS_JSON) {
+    try {
+        const parsed = JSON.parse(ICE_SERVERS_JSON);
+        if (!Array.isArray(parsed)) throw new Error('not an array');
+        console.log(`[orchestrator] ICE_SERVERS_JSON parsed OK (${parsed.length} entries)`);
+    } catch (e) {
+        console.error(`[orchestrator] ICE_SERVERS_JSON invalid: ${e.message}`);
+        process.exit(2);
+    }
+}
+const TOKEN = `m19-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
+const CHROME =
+    process.env.CHROME_BINARY ||
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+
+const PEER_IDS = Array.from({ length: MESH_SIZE }, (_, i) => `p${i + 1}`);
+const EXPECTED_PEERS = MESH_SIZE - 1;
+
+console.log(`[orchestrator] mesh size=${MESH_SIZE} peers=${PEER_IDS.join(',')}`);
+
+// ---------------------------------------------------------------------
+// (1) Static HTTP server + /report collector.
+// ---------------------------------------------------------------------
+const reports = new Map(); // peerId → payload
+let reportsResolve;
+const allReportsP = new Promise((r) => (reportsResolve = r));
+
+function mimeOf(ext) {
+    switch (ext) {
+        case '.html': return 'text/html; charset=utf-8';
+        case '.js':
+        case '.mjs': return 'application/javascript; charset=utf-8';
+        case '.wasm': return 'application/wasm';
+        case '.json': return 'application/json; charset=utf-8';
+        default: return 'application/octet-stream';
+    }
+}
+
+const httpServer = http.createServer((req, res) => {
+    if (req.method === 'POST' && req.url === '/report') {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+            let payload;
+            try { payload = JSON.parse(Buffer.concat(chunks).toString('utf-8')); }
+            catch (e) { payload = { peerId: '?', status: 'fail', detail: `bad JSON: ${e}` }; }
+            reports.set(payload.peerId || '?', payload);
+            res.writeHead(204).end();
+            if (reports.size >= MESH_SIZE) reportsResolve();
+        });
+        return;
+    }
+    if (req.method !== 'GET') { res.writeHead(405).end(); return; }
+    const urlPath = new URL(req.url, 'http://x').pathname;
+    let match = null;
+    for (const root of SERVE_ROOTS) {
+        if (urlPath.startsWith(root.prefix)) {
+            const rel = urlPath.slice(root.prefix.length) || 'index.html';
+            match = path.join(root.dir, rel);
+            if (!match.startsWith(root.dir)) match = null;
+            else break;
+        }
+    }
+    if (!match) { res.writeHead(404).end(`not found: ${urlPath}`); return; }
+    fs.readFile(match, (err, data) => {
+        if (err) { res.writeHead(404).end(`not found: ${urlPath}`); return; }
+        res.writeHead(200, { 'content-type': mimeOf(path.extname(match)) }).end(data);
+    });
+});
+await new Promise((r) => httpServer.listen(HTTP_PORT, '127.0.0.1', r));
+const httpPort = httpServer.address().port;
+const pageBase = `http://127.0.0.1:${httpPort}/index.html`;
+console.log(`[orchestrator] http port ${httpPort}`);
+console.log(`[orchestrator] token ${TOKEN}`);
+
+// ---------------------------------------------------------------------
+// (2) Signalling server.
+// ---------------------------------------------------------------------
+const sigServer = spawn(process.execPath, [path.join(CRATE_ROOT, 'harness', 'signalling-server.mjs')], {
+    env: { ...process.env, SIG_PORT: String(SIG_PORT), SIG_VERBOSE: '0' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+});
+sigServer.stdout.on('data', (d) => process.stdout.write(`[sig] ${d}`));
+sigServer.stderr.on('data', (d) => process.stderr.write(`[sig!] ${d}`));
+
+async function waitForSig() {
+    for (let i = 0; i < 100; i++) {
+        try {
+            const r = await fetch(`http://127.0.0.1:${SIG_PORT}/`);
+            if (r.ok) { console.log('[orchestrator] signalling server ready'); return; }
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`signalling server did not come up on port ${SIG_PORT}`);
+}
+await waitForSig();
+
+// ---------------------------------------------------------------------
+// (3) Zero-dep CDP client (same as M8).
+// ---------------------------------------------------------------------
+class Cdp {
+    constructor(wsUrl) {
+        this.socket = new globalThis.WebSocket(wsUrl);
+        this._nextId = 1;
+        this._pending = new Map();
+        this._openP = new Promise((resolve, reject) => {
+            this.socket.addEventListener('open', () => resolve(), { once: true });
+            this.socket.addEventListener('error', () => reject(new Error('cdp WS err')), { once: true });
+        });
+        this.socket.addEventListener('message', (evt) => {
+            let msg;
+            try { msg = JSON.parse(evt.data); } catch (_) { return; }
+            if (msg.id) {
+                const p = this._pending.get(msg.id);
+                if (p) {
+                    this._pending.delete(msg.id);
+                    if (msg.error) p.reject(new Error(`cdp: ${JSON.stringify(msg.error)}`));
+                    else p.resolve(msg.result);
+                }
+            } else if (msg.method === 'Target.receivedMessageFromTarget') {
+                const sid = msg.params.sessionId;
+                const inner = JSON.parse(msg.params.message);
+                if (inner.id) {
+                    const key = `${sid}:${inner.id}`;
+                    const p = this._pending.get(key);
+                    if (p) {
+                        this._pending.delete(key);
+                        if (inner.error) p.reject(new Error(`cdp sess: ${JSON.stringify(inner.error)}`));
+                        else p.resolve(inner.result);
+                    }
+                }
+            }
+        });
+    }
+    async open() { return this._openP; }
+    _send(method, params = {}) {
+        const id = this._nextId++;
+        const p = new Promise((resolve, reject) => this._pending.set(id, { resolve, reject }));
+        this.socket.send(JSON.stringify({ id, method, params }));
+        return p;
+    }
+    _sendSession(sid, method, params = {}) {
+        const innerId = this._nextId++;
+        const p = new Promise((resolve, reject) => this._pending.set(`${sid}:${innerId}`, { resolve, reject }));
+        this.socket.send(JSON.stringify({
+            id: this._nextId++,
+            method: 'Target.sendMessageToTarget',
+            params: { sessionId: sid, message: JSON.stringify({ id: innerId, method, params }) },
+        }));
+        return p;
+    }
+    async attachNewPage(url = 'about:blank') {
+        const { targetId } = await this._send('Target.createTarget', { url });
+        const { sessionId } = await this._send('Target.attachToTarget', { targetId, flatten: false });
+        this._sid = sessionId;
+        this._tid = targetId;
+        await this._sendSession(sessionId, 'Runtime.enable', {});
+        await this._sendSession(sessionId, 'Page.enable', {});
+        return { sessionId, targetId };
+    }
+    async navigate(url) {
+        return this._sendSession(this._sid, 'Page.navigate', { url });
+    }
+    async evaluate(expression) {
+        const r = await this._sendSession(this._sid, 'Runtime.evaluate', {
+            expression, awaitPromise: false, returnByValue: true,
+        });
+        if (r.exceptionDetails) throw new Error(`eval exception: ${JSON.stringify(r.exceptionDetails)}`);
+        return r.result && r.result.value;
+    }
+    async closeTarget() {
+        if (this._tid) {
+            try { await this._send('Target.closeTarget', { targetId: this._tid }); }
+            catch (_) {}
+        }
+    }
+    close() { try { this.socket.close(); } catch (_) {} }
+}
+
+async function waitForCdp(port, timeoutMs = 15000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+        try {
+            const r = await fetch(`http://127.0.0.1:${port}/json/version`);
+            if (r.ok) return await r.json();
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`Chrome CDP did not come up on port ${port} in ${timeoutMs}ms`);
+}
+
+// ---------------------------------------------------------------------
+// (4) Launch N Chrome instances.
+// ---------------------------------------------------------------------
+const spawnedChrome = [];
+function chromeSpawn(peerId, cdpPort) {
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), `m19-chrome-${peerId}-`));
+    const args = [
+        '--headless=new',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--no-sandbox',
+        '--no-first-run',
+        '--no-default-browser-check',
+        `--user-data-dir=${userDataDir}`,
+        `--remote-debugging-port=${cdpPort}`,
+        '--force-webrtc-ip-handling-policy=default_public_interface_only',
+        'about:blank',
+    ];
+    console.log(`[chrome-${peerId}] spawn on CDP port ${cdpPort}, user-data-dir=${userDataDir}`);
+    const proc = spawn(CHROME, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    proc.stdout.on('data', (d) => process.stdout.write(`[chrome-${peerId}] ${d}`));
+    proc.stderr.on('data', (d) => process.stderr.write(`[chrome-${peerId}!] ${d}`));
+    spawnedChrome.push({ peerId, proc, userDataDir });
+    return proc;
+}
+
+let cleanupCalled = false;
+function cleanup() {
+    if (cleanupCalled) return;
+    cleanupCalled = true;
+    try { sigServer.kill('SIGTERM'); } catch (_) {}
+    for (const { proc, userDataDir } of spawnedChrome) {
+        try { proc.kill('SIGTERM'); } catch (_) {}
+        setTimeout(() => { try { proc.kill('SIGKILL'); } catch (_) {} }, 2000);
+        try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch (_) {}
+    }
+    try { httpServer.close(); } catch (_) {}
+}
+process.on('exit', cleanup);
+process.on('SIGINT', () => { cleanup(); process.exit(130); });
+process.on('SIGTERM', () => { cleanup(); process.exit(143); });
+
+// Spawn all N Chromes.
+const cdps = new Map(); // peerId → { proc, cdp, port }
+for (let i = 0; i < MESH_SIZE; i++) {
+    const port = CDP_PORT_BASE + i;
+    chromeSpawn(PEER_IDS[i], port);
+    cdps.set(PEER_IDS[i], { port });
+}
+
+// Wait for all CDP endpoints in parallel.
+await Promise.all(PEER_IDS.map(async (peerId) => {
+    const entry = cdps.get(peerId);
+    const v = await waitForCdp(entry.port);
+    console.log(`[orchestrator] Chrome ${peerId} up: ${v.Browser}`);
+    const cdp = new Cdp(v.webSocketDebuggerUrl);
+    await cdp.open();
+    await cdp.attachNewPage('about:blank');
+    entry.cdp = cdp;
+}));
+
+const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
+const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}`;
+
+// Navigate all peers. Peers are naturally staggered by the CDP wait
+// above; peer p1 lands first, then p2, then p3 — so the "peers-list"
+// arriving at p2 already contains p1, and p3's list contains p1 and
+// p2. No explicit sleep needed; the mesh-formation logic in driver.js
+// handles arbitrary arrival order.
+for (const peerId of PEER_IDS) {
+    const url = `${pageBase}?peerId=${encodeURIComponent(peerId)}&${commonQ}`;
+    await cdps.get(peerId).cdp.navigate(url);
+    console.log(`[orchestrator] ${peerId} -> ${url}`);
+    // Small stagger so joins are strictly ordered — bounds the number
+    // of concurrent join-time offers to <= mesh_size. Also gives the
+    // wasm bundle load enough time to happen before subsequent peers
+    // start expecting connections back.
+    await new Promise((r) => setTimeout(r, 500));
+}
+
+// ---------------------------------------------------------------------
+// (5) Wait for all /report POSTs (or timeout).
+// ---------------------------------------------------------------------
+const timer = new Promise((_, reject) =>
+    setTimeout(() => reject(new Error(`overall timeout after ${OVERALL_TIMEOUT_MS}ms`)), OVERALL_TIMEOUT_MS),
+);
+const poll = setInterval(async () => {
+    for (const peerId of PEER_IDS) {
+        const entry = cdps.get(peerId);
+        try {
+            const last = await entry.cdp.evaluate(
+                '(document.getElementById("log")?.textContent || "").split("\\n").filter(Boolean).slice(-3).join("\\n") || "(empty)"'
+            );
+            console.log(`[poll/${peerId}]\n${last}`);
+        } catch (e) {
+            console.log(`[poll/${peerId}] err ${e.message}`);
+        }
+    }
+}, 10000);
+
+try {
+    await Promise.race([allReportsP, timer]);
+} finally {
+    clearInterval(poll);
+}
+
+let rc = 0;
+for (const peerId of PEER_IDS) {
+    const r = reports.get(peerId);
+    console.log(`--- ${peerId} log ---`);
+    console.log(r?.log || '(missing)');
+    if (!r || r.status !== 'ok') {
+        console.error(`FAIL ${peerId}: ${r?.detail || '(no report)'}`);
+        rc = 1;
+    }
+}
+
+if (rc !== 0) {
+    for (const peerId of PEER_IDS) {
+        const entry = cdps.get(peerId);
+        try {
+            const errs = await entry.cdp.evaluate(
+                '(window.__errors || []).join("\\n---\\n") || "(no captured errors)"'
+            );
+            console.error(`[page-errors/${peerId}]\n${errs}`);
+        } catch (_) {}
+    }
+}
+
+for (const peerId of PEER_IDS) {
+    try { await cdps.get(peerId).cdp.closeTarget(); } catch (_) {}
+    cdps.get(peerId).cdp.close();
+}
+cleanup();
+
+if (rc === 0) {
+    // Extract per-peer M19_RESULT lines and count how many peers saw
+    // >= EXPECTED_PEERS distinct sources.
+    let allGood = true;
+    let observedTotal = 0;
+    for (const peerId of PEER_IDS) {
+        const log = (reports.get(peerId) || {}).log || '';
+        const m = log.match(/M19_RESULT peer=(\S+) observed_peers=(\d+) expected_peers=(\d+) total=(\d+) distinct=\[([^\]]*)\] dt=(\d+)ms/);
+        if (!m) {
+            console.log(`FAIL: peer ${peerId} did not emit M19_RESULT`);
+            allGood = false;
+            continue;
+        }
+        const observed = parseInt(m[2], 10);
+        const expected = parseInt(m[3], 10);
+        observedTotal += observed;
+        if (observed < expected) {
+            console.log(`FAIL: peer ${peerId} observed ${observed}/${expected} distinct peers`);
+            allGood = false;
+        }
+    }
+    if (allGood) {
+        console.log(`mesh session roundtrip OK: ${MESH_SIZE} browsers, each received samples from ${EXPECTED_PEERS} peers`);
+        console.log(`webrtc mesh session roundtrip OK (${MESH_SIZE} browsers, ${observedTotal} distinct-source observations)`);
+    } else {
+        rc = 1;
+    }
+}
+process.exit(rc);

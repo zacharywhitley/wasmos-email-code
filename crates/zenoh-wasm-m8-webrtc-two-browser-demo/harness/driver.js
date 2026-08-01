@@ -69,6 +69,29 @@ const SAMPLE_COUNT = Math.max(1, Math.min(999, parseInt(params.get('count') || '
 // the previous one arrived. Bounds tail-latency without penalising
 // slow router-in-browser wake cycles.
 const SAMPLE_IDLE_TIMEOUT_MS = Math.max(500, parseInt(params.get('idlems') || '15000', 10));
+// M19-a: ICE server configuration. Consumers pass a JSON-encoded array
+// of RTCIceServer entries via the `iceServers` query param — the
+// orchestrator threads this through from the ICE_SERVERS_JSON env var.
+// Default = empty (loopback host candidates only) so M8/M16-b keep
+// behaving byte-identically on same-machine dev. See
+// docs/milestone-19-webrtc-scale.md for cross-machine deployment
+// (STUN suffices for classic-NAT; TURN needed for symmetric NAT /
+// hard firewalls).
+const ICE_SERVERS = (() => {
+    const raw = params.get('iceServers');
+    if (!raw) return [];
+    try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+            console.warn(`iceServers not an array; ignoring: ${raw}`);
+            return [];
+        }
+        return parsed;
+    } catch (e) {
+        console.warn(`iceServers JSON parse failed: ${e}; ignoring`);
+        return [];
+    }
+})();
 
 const logEl = document.getElementById('log');
 const logLines = [];
@@ -163,8 +186,16 @@ async function pairAcrossSignalling() {
     log('sig: peer-ready received');
 
     // Set up RTCPeerConnection. IceServers empty → loopback host
-    // candidates only (both browsers on the same machine).
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    // candidates only (both browsers on the same machine). M19-a:
+    // when the orchestrator passes `iceServers=<JSON>`, use them —
+    // e.g. `[{"urls":"stun:stun.l.google.com:19302"}]` for STUN or
+    // `[{"urls":"turn:...","username":"u","credential":"p"}]` for TURN.
+    if (ICE_SERVERS.length > 0) {
+        log(`pc: iceServers=${JSON.stringify(ICE_SERVERS)}`);
+    } else {
+        log('pc: iceServers=[] (loopback host candidates only)');
+    }
+    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
     let dc = null;
     const dcOpenP = new Promise((resolve, reject) => {
         // Handle both roles: A creates DC, B waits for it.
