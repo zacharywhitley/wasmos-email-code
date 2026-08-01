@@ -1,0 +1,21 @@
+[package]
+name = "wasm-continuity-transport"
+description = "Synchronous transport for continuity envelopes between two substrate instances. Implements a length-prefixed JSON frame protocol over a byte stream — TCP loopback for cross-process, in-memory pipe for tests. Every send/receive is blocking; concurrency is the caller's problem. Enforces one envelope + one ack per direction so the source has an unambiguous 'destination accepted / destination rejected' signal to gate its own fencing on."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true

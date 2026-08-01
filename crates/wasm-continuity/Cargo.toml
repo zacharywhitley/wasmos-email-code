@@ -1,0 +1,22 @@
+[package]
+name = "wasm-continuity"
+description = "Phase 1 of the WasmOS state continuity substrate: portable workload identity, generation, versioned continuity envelope, resource/effect/capability state, and the runtime-agnostic SafePoint/Freeze/Restore trait surface. Semantic model only; no transport, no runtime adapter, no resource profiles. Independent of any specific Wasm engine — informed by WebAssembly/WASI proposal discussion #946 (State Continuity Profiles) and the vISA reference implementation, but implemented from first principles so equivalent observable behavior is evidence the abstraction is genuinely portable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

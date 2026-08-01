@@ -1,0 +1,61 @@
+[Unit]
+Description=wasm-continuity envelope receiver
+Documentation=https://github.com/wasmos/wasm-continuity
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wcs
+Group=wcs
+
+# Binary path. Adjust if you install elsewhere. The binary is
+# `wasm-continuity-example-service-runner`'s output — `cargo install
+# --path crates/wasm-continuity-example-service-runner --root /usr/local`
+# drops it at /usr/local/bin/wasm-continuity-service-runner.
+ExecStart=/usr/local/bin/wasm-continuity-service-runner
+
+Environment=WCS_BIND_ADDR=0.0.0.0:8080
+Environment=WCS_ADMIN_BIND_ADDR=127.0.0.1:9090
+Environment=WCS_ENVELOPE_DIR=/var/lib/wasm-continuity/envelopes
+Environment=WCS_AUDIT_PATH=/var/log/wasm-continuity/audit.jsonl
+Environment=RUST_BACKTRACE=1
+# The admin socket is bound to loopback so /metrics and /healthz are
+# only reachable to node-local scrapers by default. If you scrape from
+# another host, front it with your monitoring reverse proxy or change
+# the bind address here.
+
+# Make sure the state and audit dirs exist and are owned by the service
+# user before ExecStart runs.
+StateDirectory=wasm-continuity
+LogsDirectory=wasm-continuity
+StateDirectoryMode=0750
+LogsDirectoryMode=0750
+
+Restart=on-failure
+RestartSec=2s
+
+# Sandbox — the service is a plain HTTP receiver, nothing else.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/wasm-continuity /var/log/wasm-continuity
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# stdout/stderr go to the journal — the audit sink writes its own JSONL
+# file separately.
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

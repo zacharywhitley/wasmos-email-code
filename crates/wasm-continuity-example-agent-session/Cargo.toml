@@ -1,0 +1,26 @@
+[package]
+name = "wasm-continuity-example-agent-session"
+description = "Track B narrative workload — an AI-agent chat session that survives pause / kill / migration. Models multi-turn conversation state + in-flight tool calls; the interesting bit is that a tool call whose outcome is unknown at freeze time carries an `Indeterminate` status through the envelope so the destination can decide (retry, discard, surface to caller) rather than silently double-fire the side effect. Exercises the substrate's semantic model on a shape adopters care about right now (long-running agent loops that mustn't lose state on a redeploy or crash)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-macros = { path = "../wasm-continuity-macros" }
+
+[dev-dependencies]
+wasm-continuity-testkit = { path = "../wasm-continuity-testkit" }
+
+[lints]
+workspace = true

@@ -1,0 +1,45 @@
+[package]
+name = "wasm-continuity-graph-girder"
+description = "Compose GraphContinuity + GirderContinuity — relocate N Girder actors together as one graph. Single graph-level fence, single graph envelope carrying N members' state, single atomic destination spawn. Additive on top of both wasm-continuity-graph and wasm-continuity-girder — no modification to either."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-placement = { path = "../wasm-continuity-placement" }
+wasm-continuity-graph = { path = "../wasm-continuity-graph" }
+wasm-continuity-girder = { path = "../wasm-continuity-girder" }
+# Re-exports ResumePolicy for the graph-preemption coordinator so callers
+# don't need to add a direct dependency on it to name the dispatch policy.
+wasm-continuity-preemption-wasmtime = { path = "../wasm-continuity-preemption-wasmtime" }
+girder-runtime = { path = "../../../girder/crates/girder-runtime" }
+girder-core = { path = "../../../girder/crates/girder-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+# Girder Runtime::call is async; freezes bridge through
+# tokio::task::block_in_place — same pattern as wasm-continuity-girder.
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "macros"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+# Integration tests for coordinated preemption instantiate the same
+# `PreemptibleActorSupervisor` API the sibling
+# `wasm-continuity-girder::tests::actor_preempted_by_external_request`
+# uses; wat + preemption-wasmtime provide the guest + policy names.
+wat = "1.254"
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+
+[lints]
+workspace = true

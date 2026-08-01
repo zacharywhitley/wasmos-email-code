@@ -1,0 +1,50 @@
+# Minimum-viable deployment of the wasm-continuity envelope receiver.
+# One service, no external dependencies, no TLS. Terminate TLS at a
+# reverse proxy in front of this in real environments.
+#
+# `docker compose -f examples/deploy-compose/docker-compose.yml up`
+# from the workspace root. The build context is the workspace root so
+# the Dockerfile can copy the full Cargo workspace.
+
+services:
+  wasm-continuity:
+    build:
+      # Workspace root — the multi-stage Dockerfile compiles from source.
+      context: ../..
+      dockerfile: examples/deploy-compose/Dockerfile
+    image: wasm-continuity-service-runner:latest
+    container_name: wasm-continuity
+    restart: unless-stopped
+    ports:
+      # Handoff socket (source workloads POST /handoff here).
+      - "8080:8080"
+      # Admin socket: GET /healthz, GET /metrics. Keep on the private
+      # side of your network — expose only if scraping remotely.
+      - "9090:9090"
+    environment:
+      # Overrides are optional — defaults match what the Dockerfile bakes in.
+      WCS_BIND_ADDR: "0.0.0.0:8080"
+      WCS_ADMIN_BIND_ADDR: "0.0.0.0:9090"
+      WCS_ENVELOPE_DIR: "/var/lib/wasm-continuity/envelopes"
+      WCS_AUDIT_PATH: "/var/log/wasm-continuity/audit.jsonl"
+      RUST_BACKTRACE: "1"
+    volumes:
+      - envelopes:/var/lib/wasm-continuity
+      - audit:/var/log/wasm-continuity
+    # Hit /healthz on the admin port. No busybox curl in the runtime
+    # image, so use a bash /dev/tcp probe that greps for `200 OK`.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9090 &&
+          printf 'GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          head -n1 <&3 | grep -q '200 OK'
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  envelopes:
+  audit:

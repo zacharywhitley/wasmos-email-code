@@ -1,0 +1,73 @@
+[package]
+name = "wasm-continuity-example-form-recovery"
+description = "Track B / B2 narrative workload — a browser-tab form that survives kill -9. A single-form UI (title, body, priority, cursor, dirty flag) is modeled as a workload whose entire state is logical: no KV, no HTTP, no timers. Every field change produces a fresh envelope; the envelope on disk (or in localStorage) is the only thing that has to survive between the tab closing and the user reopening it. Demonstrates the substrate's cheapest possible workload shape — pure LogicalState round-tripped through the standard Substrate freeze/restore path — because that shape is the one most real client-side workloads will actually be."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+# rlib for the native kill-9 test + downstream Rust callers; cdylib for the
+# `cargo component build` output — the Wasm component the browser demo drives
+# through the runtime-guest. Both live in one crate so the guest shim wraps
+# the SAME `Form` + macro-generated Snapshotable that the native test proves.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# `default-features = false` drops the `heapless-cas` default that would
+# otherwise pull in `heapless` → `getrandom 0.4`. We only need `use-std`
+# (Vec-shaped `to_stdvec`/`from_bytes`), which the workload's mutations
+# already rely on.
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-example-durable-continuation = { path = "../wasm-continuity-example-durable-continuation" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-macros = { path = "../wasm-continuity-macros" }
+
+# wit-bindgen runtime is only needed when building the cdylib for the
+# wasm32 target — pulling it in unconditionally would drag it into every
+# native workspace build for zero benefit. Version matches
+# `wasm-continuity-example-girder-counter` and the reference
+# `guest-continuity-counter` scaffold.
+#
+# `uuid` inherits `v4` + `v7` from the workspace, both of which need a
+# randomness source. The workspace's native builds get it from OS APIs
+# via `getrandom`'s default backend; on wasm32-unknown-unknown (the
+# component-build target — see `.cargo/config.toml`) neither the native
+# nor the wasi backends apply, so we enable `rng-getrandom` on uuid and
+# turn on `getrandom`'s `wasm_js` backend (Web Crypto's
+# `crypto.getRandomValues`). The runtime-guest running this component
+# in the browser will satisfy that call through the standard Web Crypto
+# API — the same one `embedder-callbacks-impl.mjs::readRandom` uses.
+[target.'cfg(target_family = "wasm")'.dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+uuid = { version = "1", features = ["rng-getrandom"] }
+# uuid → getrandom 0.3. Backend selection is a rustc cfg
+# (`--cfg getrandom_backend="custom"`), not a Cargo feature; the flag
+# lives in `.cargo/config.toml`. We provide the stub impl
+# (`__getrandom_v03_custom`) in `src/lib.rs` so getrandom links; the
+# workload_id is hardcoded and no runtime path actually reaches it.
+getrandom = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+wasm-continuity-testkit = { path = "../wasm-continuity-testkit" }
+
+# `cargo component build -p wasm-continuity-example-form-recovery` targets
+# the `workload` world declared in `wit/form-recovery.wit`. The world's
+# `form` interface exports the WIT surface the browser demo drives via
+# `driver.callExport(instance, "wasm-continuity:form-recovery/form#set-title", …)`.
+[package.metadata.component]
+package = "wasm-continuity:form-recovery"
+
+[package.metadata.component.target]
+path = "wit"
+world = "workload"
+
+[lints]
+workspace = true

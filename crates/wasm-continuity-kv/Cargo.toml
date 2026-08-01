@@ -1,0 +1,25 @@
+[package]
+name = "wasm-continuity-kv"
+description = "KV resource profile — bridges the in-memory KV backend to the WasmOS continuity ResourceProfile trait. Freeze snapshots the store state into an envelope-carriable form; restore rehydrates the store on the destination; reconcile_effect consults the op journal via `lookup_op` to answer 'did this write actually happen?' for effects whose ack the source lost, mapping `Committed → Succeeded`, `Rejected → Failed`, `Uncertain` or `None → Indeterminate`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-kv-backend = { path = "../wasm-continuity-kv-backend" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+wasm-continuity-conformance = { path = "../wasm-continuity-conformance" }
+
+[lints]
+workspace = true

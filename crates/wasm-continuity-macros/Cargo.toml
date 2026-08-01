@@ -1,0 +1,20 @@
+[package]
+name = "wasm-continuity-macros"
+description = "Proc-macro ergonomics for the WasmOS continuity substrate. `#[continuity_workload]` on a data struct emits Snapshotable + inherent snapshot/hydrate methods that agree with the workload's declared encoding; `#[continuity_mutation]` on a method injects a FenceGuard argument, prepends the fence-check, auto-flips the workload's `dirty` field, and lifts the return type into Result<_, MutationError>. Together they shrink a substrate-facing workload from ~300 lines of ceremony to ~50 lines of declarative shape."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,40 @@
+[package]
+name = "wasm-continuity-transport-http"
+description = "HTTP-based envelope transport for continuity handoffs. Server accepts POST /handoff with a JSON envelope body and returns HandoffAck as JSON. Rust client for tests; the intended production client is a browser via `fetch`. Compatible with the `EnvelopeChannel` trait shape from `wasm-continuity-transport` — this crate provides HTTP-flavored HandoffAck plumbing without depending on the TCP transport."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-transport = { path = "../wasm-continuity-transport" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+hyper = { version = "1", features = ["server", "client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "macros", "sync", "time"] }
+# `rustls-tls` gives reqwest HTTPS via rustls (matches the server-side
+# tokio-rustls stack so there's one crypto backend, not two).
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+# Optional TLS acceptor. Kept as a hard dep (not feature-gated) because
+# the surface is small and keeping the build simple beats the token
+# code-size saving of a feature. Both crates use ring by default.
+tokio-rustls = "0.26"
+rustls-pemfile = "2"
+
+[dev-dependencies]
+# Self-signed cert generator for the HTTPS round-trip test. Dev-only —
+# no runtime consumer needs this.
+rcgen = "0.13"
+
+[lints]
+workspace = true

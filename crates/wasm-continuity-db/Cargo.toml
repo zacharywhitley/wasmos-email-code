@@ -1,0 +1,24 @@
+[package]
+name = "wasm-continuity-db"
+description = "Database session resource profile — Disposition::Reconnect for idle sessions, Disposition::Reject or rollback-and-reconnect for sessions with an open transaction (workload's declared policy). Session identity is a connection string; the profile carries the identity + in-transaction flag + policy across freeze/restore. In-process reference session registry for tests; production embedders wire the profile to a real DB adapter (sqlx / diesel / rusqlite / etc.)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+wasm-continuity-conformance = { path = "../wasm-continuity-conformance" }
+
+[lints]
+workspace = true

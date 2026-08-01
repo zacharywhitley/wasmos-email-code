@@ -1,0 +1,30 @@
+[package]
+name = "wasm-continuity-graph"
+description = "Whole-graph continuity — compose N workloads into one freeze/restore unit. Single envelope, single fence quiesce/commit, single lifecycle. MVP: parallel restore (no dependency ordering yet). Uses the graph_id field reserved on EnvelopeBody in Phase 1."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+blake3 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+
+[dev-dependencies]
+wasm-continuity-example-counter = { path = "../wasm-continuity-example-counter" }
+wasm-continuity-kv = { path = "../wasm-continuity-kv" }
+wasm-continuity-kv-backend = { path = "../wasm-continuity-kv-backend" }
+
+[lints]
+workspace = true

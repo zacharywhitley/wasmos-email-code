@@ -1,0 +1,25 @@
+[package]
+name = "wasm-continuity-handoff-demo"
+description = "Phase 3 end-to-end proof: two Substrates on separate threads, each with its own KV store and FenceGuard, moving a counter workload through a real TCP handoff. Asserts the §8 invariant that no two instances are simultaneously authoritative — after a successful handoff the source's FenceGuard is Fenced and every mutation attempt returns FenceError; after a rejected handoff the source resumes normally with authority intact."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde_json = { workspace = true }
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-example-counter = { path = "../wasm-continuity-example-counter" }
+wasm-continuity-fencing = { path = "../wasm-continuity-fencing" }
+wasm-continuity-kv = { path = "../wasm-continuity-kv" }
+wasm-continuity-kv-backend = { path = "../wasm-continuity-kv-backend" }
+wasm-continuity-transport = { path = "../wasm-continuity-transport" }
+
+[lints]
+workspace = true

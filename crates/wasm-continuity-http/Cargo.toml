@@ -1,0 +1,24 @@
+[package]
+name = "wasm-continuity-http"
+description = "HTTP request resource profile — Disposition::Reconnect. Workload observes an HTTP request by (method, url, idempotency-key, op-id); freeze snapshots the request identity + in-flight status; restore lets the destination reconnect an HTTP client and reconcile any in-flight requests via a query-by-op-id journal analogous to the KV profile. In-memory reference client for tests; production embedders wire the profile to a real hyper/reqwest/fetch adapter that participates in the op-journal contract."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+wasm-continuity-conformance = { path = "../wasm-continuity-conformance" }
+
+[lints]
+workspace = true

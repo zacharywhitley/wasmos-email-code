@@ -1,0 +1,7 @@
+# wasm32-unknown-unknown avoids the WASI-preview1 imports that
+# `wasm32-wasip1` would pull in via Rust std — this guest doesn't
+# need WASI at all; the wasm-continuity:actor exports are pure
+# component-model calls. Mirrors ../guest-continuity-counter/.cargo
+# in the sibling wasmos repo.
+[build]
+target = "wasm32-unknown-unknown"

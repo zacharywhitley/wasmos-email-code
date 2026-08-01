@@ -1,0 +1,90 @@
+// Browser-lane implementation of `wasmos:host/embedder-callbacks@0.1.0`.
+//
+// Sibling to `examples/wasmos-embedder/src/embedder-callbacks-impl.mjs`
+// (Node lane). The only differences from the Node file are the two
+// helpers at the bottom:
+//
+//   * `nowMonotonicNs()` — Node uses `process.hrtime.bigint()`, we
+//     synthesise the same "nanoseconds since some fixed origin"
+//     bigint from `performance.now()`. Accuracy is millisecond-level
+//     on most browsers (with sub-ms via `performance.timeOrigin` +
+//     high-res timer permission); the important property is
+//     monotonicity, which `performance.now()` provides.
+//
+//   * `readRandom(len)` — Node uses `crypto.randomFillSync`; we use
+//     the Web Crypto API `crypto.getRandomValues`. Same guarantees
+//     (CSPRNG), same output shape (`Uint8Array` of `len` bytes).
+//
+// Everything else — the router registry, the `hostCall` dispatch, the
+// `encodeSingleU64Frame` codec — is byte-for-byte identical to the
+// Node lane. Keep the two files in sync when you touch either.
+//
+// # Registry
+//
+// Router callbacks are keyed on `providerHandle`. The harness binds
+// them before it drives `RuntimeInstance.instantiate`. If a call
+// arrives before its provider is bound we surface a string error.
+
+const HOST_VT_U64 = 8; // `codec` frame tag for u64 — matches
+// wasmcm-runtime-guest's `codec::TAG_U64`. Distinct from the value-frame
+// tags in transport-impl.mjs (which use HOST_VT_I64=1); the codec speaks
+// its own tagged wire that mirrors ComponentValue::U64.
+
+const routers = new Map();
+
+/**
+ * Register a router for a provider handle. Callback signature:
+ *   (funcIdx: number, args: Uint8Array) => Uint8Array | throws string
+ */
+export function registerRouter(providerHandle, router) {
+  routers.set(providerHandle >>> 0, router);
+}
+
+export function clearRouters() {
+  routers.clear();
+}
+
+export function hostCall(providerHandle, funcIdx, args) {
+  const router = routers.get(providerHandle >>> 0);
+  if (!router) {
+    // Match the Rust CM lane's `no ProviderRouter registered` message.
+    throw `no ProviderRouter registered for providerHandle=${providerHandle}`;
+  }
+  return router(funcIdx >>> 0, args instanceof Uint8Array ? args : new Uint8Array(args));
+}
+
+/**
+ * Encode `[u32 total_bytes | u32 count | u32 tag | u64 payload]` = 20 bytes.
+ * Matches `wasmcm_runtime_guest::codec::encode_frame` for a single u64.
+ */
+export function encodeSingleU64Frame(value) {
+  const buf = new Uint8Array(20);
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(0, 20, true);
+  dv.setUint32(4, 1, true);
+  dv.setUint32(8, HOST_VT_U64, true);
+  dv.setBigUint64(12, BigInt.asUintN(64, BigInt(value)), true);
+  return buf;
+}
+
+// Browser high-res monotonic clock. `performance.now()` returns
+// milliseconds-since-timeOrigin as a double; multiply by 1e6 and
+// convert to bigint for nanosecond wire compatibility. Monotonic per
+// HR-TIME §5. Accuracy is capped at 100 µs in most browsers unless
+// COOP+COEP grant sub-ms; the sandwich test only asserts elapsed > 0
+// so the reduction is fine here.
+export function nowMonotonicNs() {
+  return BigInt(Math.round(performance.now() * 1_000_000));
+}
+
+// Web Crypto CSPRNG. Available in Window, Worker, and modern Node
+// (via globalThis.crypto since v19). Same output shape as the Node
+// randomFillSync fill.
+export function readRandom(len) {
+  const buf = new Uint8Array(len >>> 0);
+  if (buf.length > 0) crypto.getRandomValues(buf);
+  return buf;
+}
+
+export const BROWSER_EMBEDDER_CALLBACKS_NOT_IMPLEMENTED_TAG =
+  "BROWSER_EMBEDDER_CALLBACKS_NOT_IMPLEMENTED";

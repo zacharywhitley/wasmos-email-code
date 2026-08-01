@@ -1,0 +1,22 @@
+[package]
+name = "wasm-continuity-example-service-runner"
+description = "Thin runnable binary demonstrating a wasm-continuity envelope receiver — the smallest composition that produces a long-running HTTP endpoint accepting continuity handoffs, verifying integrity, and persisting each envelope atomically to disk. Configured via environment variables; suitable for the docker-compose and systemd deployment examples that ship alongside `docs/deployment.md`."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "wasm-continuity-service-runner"
+path = "src/main.rs"
+
+[dependencies]
+wasm-continuity = { path = "../wasm-continuity" }
+wasm-continuity-driver = { path = "../wasm-continuity-driver" }
+wasm-continuity-example-durable-continuation = { path = "../wasm-continuity-example-durable-continuation" }
+wasm-continuity-transport-http = { path = "../wasm-continuity-transport-http" }
+
+[lints]
+workspace = true

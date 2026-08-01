@@ -1,0 +1,37 @@
+[package]
+name = "wasm-continuity-example-girder-counter"
+description = "Reference continuity-capable Girder actor — a Wasm component exporting the wasm-continuity:actor/lifecycle interface plus a small counter domain. Mirrors wasm-continuity-example-counter's shape and demonstrates the state-carry contract the Girder host drives via Runtime::call verb paths."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[package.metadata.component]
+package = "wasm-continuity:actor"
+
+[package.metadata.component.target]
+path = "../wasm-continuity-girder/wit"
+world = "actor-with-counter"
+
+# cargo-component does NOT honor the wasm-tools `deps/` convention for an
+# external target dir — dependencies must be declared explicitly. The
+# `girder:actor` package is sourced from Girder's canonical contract; the
+# `wit/deps/girder-actor/actor.wit` copy in the target dir exists for
+# tooling that DOES follow the convention (wasm-tools, wit-bindgen-cli).
+[package.metadata.component.target.dependencies]
+"girder:actor" = { path = "../../../girder/wit/actor.wit" }
+
+[package.metadata.component.dependencies]
+
+[lints]
+workspace = true
