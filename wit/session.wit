@@ -471,6 +471,33 @@ interface session {
         /// epoch (same convention `last-put-timestamp-ns` uses
         /// for its `None`).
         reset-epoch: u64,
+
+        /// Milestone 30-wit-observability — the effective total cap
+        /// on this session's source-face
+        /// `push_drops_by_subscriber` LRU container. Sourced from
+        /// `Primitives::push_drops_by_subscriber_cap()` on the
+        /// source face, which is
+        /// `cap_per_shard * BoundedDropsBySubscriber::SHARDS`
+        /// (16). Reflects any `update-config` that has resized the
+        /// cap since session open (patch 0044 /
+        /// M28-live-config-hook + patch 0040 /
+        /// `BoundedDropsBySubscriber::resize_cap`).
+        ///
+        /// The reported value can differ slightly from the value
+        /// passed to `update-config` because the total cap is
+        /// rounded up to a per-shard multiple via
+        /// `cap.div_ceil(SHARDS) * SHARDS` — e.g. an update to
+        /// `500` reports back as `512` (16 * 32). See the
+        /// `BoundedDropsBySubscriber` type-level doc in
+        /// `upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs`
+        /// for the rounding rationale.
+        ///
+        /// Zero when running against a pre-M30 upstream whose
+        /// `Primitives` trait has no `push_drops_by_subscriber_cap`
+        /// accessor (the trait default returns 0). Consumers
+        /// distinguish "cap not exposed" from "cap explicitly 0"
+        /// via version detection at the wrapper layer.
+        drops-by-subscriber-cap: u64,
     }
 
     /// Milestone 20-upstream — per-reason drop breakdown record,
@@ -536,6 +563,40 @@ interface session {
         count: u64,
     }
 
+    /// Milestone 30-wit-observability — congestion-control strategy
+    /// applied on the wire for a single `put` call. Mirrors upstream
+    /// `zenoh_protocol::core::CongestionControl`; used by
+    /// `session.put-with-options` to override the session default on
+    /// a per-put basis. See patch 0046 (M29-widen-schedule) for the
+    /// `SendOutcome::Timeout` -> `DropReason::Timeout` mapping that
+    /// makes the `block-first` variant observable through
+    /// `put-stats.drops-by-reason.timeout`.
+    variant congestion-control {
+        /// BLOCK — publisher waits when the downstream queue is
+        /// full; no drop, no timeout. Highest latency under
+        /// congestion but never surfaces a drop.
+        block,
+        /// DROP (upstream default for Push) — publisher discards
+        /// the sample if the downstream queue is full. Charges
+        /// `put-stats.drops-by-reason.queue-full`.
+        drop,
+        /// BLOCK-FIRST — publisher waits up to a transport-side
+        /// `wait_before_drop` deadline (upstream config knob
+        /// `qos.publication.congestion_control.drop.wait_before_drop`),
+        /// then drops if the queue is still full. Timeout drops
+        /// charge `put-stats.drops-by-reason.timeout`. The `u32`
+        /// argument is retained in the ABI for a future upstream
+        /// extension that promotes `wait_before_drop` from a
+        /// session-wide config knob to a per-put override;
+        /// upstream 1.9.0 does not consume it (the actual wait
+        /// budget comes from the transport manager). Callers that
+        /// want an explicit deadline should configure it via the
+        /// zenohd config; the argument is documented as a hint
+        /// only. Pass `0` when the wait time is left to the
+        /// transport default.
+        block-first(u32),
+    }
+
     /// A live Zenoh session. State — including the tokio runtime, the
     /// per-session `ExternalLinkRegistry` (patch 0019), and every open
     /// `subscription` — lives inside the resource; dropping it closes
@@ -546,6 +607,36 @@ interface session {
         /// message enters the local send queue; does NOT wait for peer
         /// acknowledgement.
         put: func(key-expr: string, payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 30-wit-observability — companion to `put` that
+        /// accepts a per-call `congestion-control` override. Kept as
+        /// a dedicated method (rather than widening `put`'s ABI) so
+        /// the M5+ shape of `put` stays byte-stable — every
+        /// wrapper / driver / benchmark that touched `put(key,
+        /// payload) -> result<_, session-error>` continues to
+        /// compile with zero changes.
+        ///
+        /// When `congestion-control` is `none`, the semantics are
+        /// exactly `put(key-expr, payload)` — upstream Zenoh
+        /// applies its own default (`CongestionControl::Drop` for
+        /// Push traffic; see
+        /// `zenoh_protocol::core::CongestionControl::DEFAULT_PUSH`).
+        /// Callers who want the default behaviour should prefer
+        /// `put` (fewer bytes on the wire; no ABI cost for the
+        /// option variant).
+        ///
+        /// When `congestion-control` is `some(block-first(_))`, the
+        /// resulting DropReason charge changes from `queue-full`
+        /// to `timeout` if the transport-layer `wait_before_drop`
+        /// deadline expires. See the `congestion-control`
+        /// variant's doc for the transport-side wiring and the
+        /// `put-stats.drops-by-reason.timeout` doc for the
+        /// observability path.
+        put-with-options: func(
+            key-expr: string,
+            payload: list<u8>,
+            congestion-control: option<congestion-control>,
+        ) -> result<_, session-error>;
 
         /// Milestone 17-bc — read the current put stats snapshot for
         /// this session. Cheap: reads two atomic counters and one

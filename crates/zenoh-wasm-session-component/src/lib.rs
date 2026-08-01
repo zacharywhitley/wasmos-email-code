@@ -111,16 +111,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bindings::exports::zenoh::runtime::session::{
-    DropsByReason as WitDropsByReason, DropsBySubscriberEntry as WitDropsBySubscriberEntry,
-    Guest as SessionGuest, GuestQuery, GuestQueryable, GuestReplyStream, GuestSession,
-    GuestSubscription, PutStats as WitPutStats, Query as QueryResourceHandle,
-    QueryConsolidation as WitQueryConsolidation, Queryable as QueryableResourceHandle,
-    ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle, Sample as WitSample,
-    Session as SessionResourceHandle, SessionError, Subscription as SubscriptionResourceHandle,
+    CongestionControl as WitCongestionControl, DropsByReason as WitDropsByReason,
+    DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestQuery,
+    GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription, PutStats as WitPutStats,
+    Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
+    Queryable as QueryableResourceHandle, ReplyResult as WitReplyResult,
+    ReplyStream as ReplyStreamResourceHandle, Sample as WitSample, Session as SessionResourceHandle,
+    SessionError, Subscription as SubscriptionResourceHandle,
 };
 
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::pubsub::Subscriber;
+use zenoh::qos::CongestionControl;
 use zenoh::query::{ConsolidationMode, Query as ZenohQuery, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
 use zenoh::Session as ZenohSession;
@@ -249,6 +251,96 @@ pub struct SessionResource {
     last_put_ts_ns: AtomicU64,
 }
 
+impl SessionResource {
+    /// Milestone 30-wit-observability — shared body for `put` and
+    /// `put_with_options`. Increment counters, dispatch to upstream
+    /// `Session::put(...)`, optionally applying a per-call
+    /// `CongestionControl` override.
+    ///
+    /// `cc = None` matches upstream's default behaviour (Push traffic
+    /// uses `CongestionControl::Drop` per
+    /// `CongestionControl::DEFAULT_PUSH`); passing `Some(...)`
+    /// selects the wire strategy for this one put. See
+    /// wit/session.wit `congestion-control` variant doc for the
+    /// per-variant semantics and the ObservationPath through
+    /// `put-stats.drops-by-reason.timeout` for the BlockFirst
+    /// deadline case.
+    fn put_impl(
+        &self,
+        key_expr: String,
+        payload: Vec<u8>,
+        cc: Option<WitCongestionControl>,
+    ) -> Result<(), SessionError> {
+        // Milestone 17-bc — increment total_puts BEFORE we take the
+        // mutex/dispatch. Every call that reached this method counts,
+        // whether or not the session is still open. This matches the
+        // WIT record's contract: `total-puts` is "every call that
+        // reached this component".
+        self.put_total.fetch_add(1, Ordering::Relaxed);
+
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => {
+                // Closed session: record as an error and short-circuit.
+                self.put_errors.fetch_add(1, Ordering::Relaxed);
+                return Err(SessionError::AlreadyClosed);
+            }
+        };
+        let cc_upstream = cc.map(wit_congestion_to_upstream);
+        // Milestone 14 — Runtime::block_on so the per-link write_loop
+        // task actually gets polled during this WIT call.
+        let result: Result<(), SessionError> = drive(async {
+            let mut builder = session.put(key_expr.as_str(), payload);
+            if let Some(cc) = cc_upstream {
+                builder = builder.congestion_control(cc);
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::Other(format!("put failed: {e}")))
+        });
+        match &result {
+            Ok(()) => {
+                // Stamp last-put wall-clock so callers can detect
+                // "puts stopped flowing" without diffing counters
+                // across their own timer. Use SystemTime::now — the
+                // WASI-Preview 2 wall-clock is fine here (nanos
+                // precision).
+                let now_ns = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(0);
+                if now_ns > 0 {
+                    self.last_put_ts_ns.store(now_ns, Ordering::Relaxed);
+                }
+            }
+            Err(_) => {
+                self.put_errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        result
+    }
+}
+
+/// M30-wit-observability — map the WIT `congestion-control` variant
+/// onto upstream Zenoh's `CongestionControl` enum. The `u32` payload
+/// on `BlockFirst` is documented as a hint on the WIT side; upstream
+/// 1.9.0 does not consume it (the wait budget lives on the transport
+/// manager as a session-wide config knob). Kept in the ABI so a
+/// future upstream extension that promotes `wait_before_drop` to a
+/// per-put override lands without an ABI bump.
+///
+/// The `BlockFirst` variant is only present with the `unstable`
+/// feature — this crate carries it, so no `#[cfg]` gate is needed
+/// here.
+fn wit_congestion_to_upstream(cc: WitCongestionControl) -> CongestionControl {
+    match cc {
+        WitCongestionControl::Block => CongestionControl::Block,
+        WitCongestionControl::Drop => CongestionControl::Drop,
+        WitCongestionControl::BlockFirst(_wait_hint_ms) => CongestionControl::BlockFirst,
+    }
+}
+
 /// The Rust type wrapped by the WIT `resource subscription`. Owns the
 /// upstream `Subscriber` and drains samples via the handler's
 /// `try_recv` (non-blocking, matches WIT `next-sample: option<sample>`).
@@ -345,50 +437,23 @@ impl SessionGuest for Component {
 
 impl GuestSession for SessionResource {
     fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
-        // Milestone 17-bc — increment total_puts BEFORE we take the
-        // mutex/dispatch. Every call that reached this method counts,
-        // whether or not the session is still open. This matches the
-        // WIT record's contract: `total-puts` is "every call that
-        // reached this component".
-        self.put_total.fetch_add(1, Ordering::Relaxed);
+        self.put_impl(key_expr, payload, None)
+    }
 
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            None => {
-                // Closed session: record as an error and short-circuit.
-                self.put_errors.fetch_add(1, Ordering::Relaxed);
-                return Err(SessionError::AlreadyClosed);
-            }
-        };
-        // Milestone 14 — Runtime::block_on so the per-link write_loop
-        // task actually gets polled during this WIT call.
-        let result: Result<(), SessionError> = drive(async {
-            session
-                .put(key_expr.as_str(), payload)
-                .await
-                .map_err(|e| SessionError::Other(format!("put failed: {e}")))
-        });
-        match &result {
-            Ok(()) => {
-                // Stamp last-put wall-clock so callers can detect
-                // "puts stopped flowing" without diffing counters
-                // across their own timer. Use SystemTime::now — the
-                // WASI-Preview 2 wall-clock is fine here (nanos
-                // precision).
-                let now_ns = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .map(|d| d.as_nanos() as u64)
-                    .unwrap_or(0);
-                if now_ns > 0 {
-                    self.last_put_ts_ns.store(now_ns, Ordering::Relaxed);
-                }
-            }
-            Err(_) => {
-                self.put_errors.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        result
+    /// Milestone 30-wit-observability — companion to `put` with a
+    /// per-call `congestion-control` override. Shared body with
+    /// `put` via `SessionResource::put_impl`; the only difference is
+    /// whether the builder gets a `.congestion_control(...)` applied.
+    /// See wit/session.wit `session.put-with-options` for the ABI
+    /// contract and the design note explaining why this is a
+    /// dedicated method rather than a widened `put`.
+    fn put_with_options(
+        &self,
+        key_expr: String,
+        payload: Vec<u8>,
+        congestion_control: Option<WitCongestionControl>,
+    ) -> Result<(), SessionError> {
+        self.put_impl(key_expr, payload, congestion_control)
     }
 
     /// Milestone 17-bc — snapshot the wrapper-side put counters plus
@@ -445,6 +510,7 @@ impl GuestSession for SessionResource {
             drops_by_subscriber_vec,
             drops_by_subscriber_evicted,
             reset_epoch,
+            drops_by_subscriber_cap,
         ) = match self.inner.lock().unwrap().as_ref() {
             Some(session) => (
                 session.push_drop_count().unwrap_or(0),
@@ -453,8 +519,16 @@ impl GuestSession for SessionResource {
                 session.drops_by_subscriber().unwrap_or_default(),
                 session.drops_by_subscriber_evicted().unwrap_or(0),
                 session.reset_epoch().unwrap_or(0),
+                // M30-wit-observability — effective total cap on the
+                // source face's per-subscriber drop LRU container.
+                // Rounded to `cap_per_shard * SHARDS` upstream (see
+                // the `push_drops_by_subscriber_cap` doc on
+                // `zenoh::Session`). Zero when the session is closed
+                // or the container returns 0 (defensive; the trait
+                // default returns 0 on non-Face primitives).
+                session.push_drops_by_subscriber_cap().unwrap_or(0),
             ),
-            None => (0, 0, [0u64; 5], Vec::new(), 0, 0),
+            None => (0, 0, [0u64; 5], Vec::new(), 0, 0, 0),
         };
         // Map upstream `[u64; DropReason::COUNT]` -> WIT record slot
         // by array position. The DropReason discriminant order in
@@ -493,6 +567,7 @@ impl GuestSession for SessionResource {
             drops_by_subscriber,
             drops_by_subscriber_evicted,
             reset_epoch,
+            drops_by_subscriber_cap,
         }
     }
 

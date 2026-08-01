@@ -25,7 +25,7 @@
 //     WebSockets and hands them to the guest via registerPreconnected.
 
 import { isRawConfig, serializeConfig, serializeConfigUpdate, type SessionConfig, type SessionConfigUpdate, type RawConfig, type QueryConsolidation } from './config.js';
-import { loadRaw, type RawSession } from './raw.js';
+import { loadRaw, type RawSession, type RawCongestionControl } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
 import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
@@ -604,7 +604,91 @@ export interface PutStats {
      * `undefined`).
      */
     resetEpoch: bigint;
+
+    /**
+     * Milestone 30-wit-observability — effective total cap on
+     * this session's source-face `push_drops_by_subscriber` LRU
+     * container. Reflects any live `Session.updateConfig({
+     * observability: { dropsBySubscriberCap: N }})` call that
+     * has happened since session open (via patch 0044 /
+     * M28-live-config-hook + patch 0040 / `resize_cap`).
+     *
+     * Sourced from a new upstream
+     * `Primitives::push_drops_by_subscriber_cap` accessor (default
+     * returns 0; `Face` overrides with `cap_per_shard * SHARDS`).
+     * Sets the ceiling for `dropsBySubscriber.size` — once the
+     * per-subscriber map fills to this many unique ZIDs, further
+     * fresh drop-victims trigger LRU eviction and bump
+     * `dropsBySubscriberEvicted`.
+     *
+     * ## Rounding
+     *
+     * The reported value can differ slightly from the value
+     * passed to `updateConfig` because the total cap is rounded
+     * up to a per-shard multiple via `cap.div_ceil(SHARDS) *
+     * SHARDS` (SHARDS = 16). Examples:
+     *   * `updateConfig(500)` reports back `512n` (16 × 32).
+     *   * `updateConfig(512)` reports back `512n` (unchanged).
+     *   * `updateConfig(1000)` reports back `1008n` (16 × 63).
+     *
+     * See the `BoundedDropsBySubscriber` type-level doc in
+     * `upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs`
+     * for the rounding rationale.
+     *
+     * ## Consumer usage
+     *
+     * Probes verifying an `updateConfig` cap flip observe this
+     * field directly rather than trying to trigger a real
+     * eviction storm to see `dropsBySubscriberEvicted` move — the
+     * cap update is applied synchronously by
+     * `TablesLock::update_config`, but eviction only fires on
+     * actual overflow (which a benign put+subscribe workload
+     * won't produce).
+     *
+     * ## Fallback
+     *
+     * `0n` on pre-M30 raw runtimes whose transpiled shape lacks
+     * `dropsBySubscriberCap` — the wrapper feature-detects and
+     * coerces `undefined` to `0n` at the boundary. Consumers can
+     * distinguish "cap not exposed" from "cap explicitly 0" via
+     * version detection at the wrapper layer.
+     */
+    dropsBySubscriberCap: bigint;
 }
+
+/**
+ * Milestone 30-wit-observability — per-put congestion-control
+ * override, accepted by `Session.putWithOptions`. Mirrors upstream
+ * `zenoh_protocol::core::CongestionControl` (see the
+ * `CongestionControl::DEFAULT_PUSH` doc-comment upstream for the
+ * per-variant story):
+ *
+ *   * `'block'` — publisher waits when the downstream queue is
+ *     full. No drop, no timeout — highest latency under
+ *     congestion but the sample always makes it out.
+ *   * `'drop'` — upstream default for Push traffic; publisher
+ *     discards the sample if the queue is full. Charges
+ *     `putStats().dropsByReason.queueFull`.
+ *   * `{ blockFirst: waitBeforeDropMs }` — publisher waits up to
+ *     a transport-layer `wait_before_drop` deadline, then drops
+ *     if the queue is still full. Timeout drops charge
+ *     `putStats().dropsByReason.timeout` (patch 0046,
+ *     M29-widen-schedule).
+ *
+ * The `blockFirst` field is documented as a hint. Upstream 1.9.0
+ * does NOT consume it — the wait budget lives on the transport
+ * manager as a session-wide config knob
+ * (`qos.publication.congestion_control.drop.wait_before_drop`).
+ * Passing a value here is forward-compat for a future upstream
+ * extension that promotes `wait_before_drop` to a per-put
+ * override; today the wire behaviour is identical for every
+ * positive value. Callers who want a specific wait deadline
+ * should configure it on the zenohd side.
+ */
+export type CongestionControl =
+    | 'block'
+    | 'drop'
+    | { blockFirst: number };
 
 /**
  * Milestone 18 — options for `Session.putBackoff`. Delivered-once
@@ -841,6 +925,16 @@ export class Session implements SessionGate {
      * may still have every M20-through-M23 method).
      */
     private warnedNoUpdateConfig = false;
+    /**
+     * @internal — M30 wrapper — one-shot flag so a
+     * `putWithOptions()` caller on a pre-M30 raw runtime gets
+     * exactly one warning instead of flooding the console.
+     * Independent of every other warn-once flag — `putWithOptions`
+     * degrades separately (pre-M30 raw runtimes still have every
+     * other M20/M23/M29 method; only the per-call CongestionControl
+     * override is missing).
+     */
+    private warnedNoPutWithOptions = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -988,6 +1082,81 @@ export class Session implements SessionGate {
         await this.runGuarded(
             `session.put(${keyExpr})`,
             async () => wrapAsync(async () => await this.raw.put(keyExpr, bytes)),
+        );
+    }
+
+    /**
+     * Milestone 30-wit-observability — companion to `put` with a
+     * per-call `congestionControl` override. Enables a probe to
+     * force the transport-layer `BlockFirst` `wait_before_drop`
+     * path (which charges `putStats().dropsByReason.timeout` on
+     * expiry, patch 0046 / M29-widen-schedule).
+     *
+     * Passing `options.congestionControl = undefined` (or omitting
+     * `options` entirely) is equivalent to `put(keyExpr, payload)`
+     * — upstream applies its own default
+     * (`CongestionControl::Drop` for Push). Callers who want the
+     * default should prefer `put` (one fewer WIT parameter, no
+     * option-variant marshalling cost).
+     *
+     * Fallback: pre-M30 raw runtimes don't expose
+     * `putWithOptions` on the WIT surface. The wrapper feature-
+     * detects and falls back to a warn-once no-op that still
+     * dispatches through the plain `put`, dropping the
+     * congestion-control override. Consumers writing forward-
+     * compatible code can call this in a loop without a runtime
+     * exception on older artifacts.
+     *
+     * @example
+     * ```ts
+     * // Force the BlockFirst timeout path (probes only — most
+     * // consumers should stick with the default `put`).
+     * await sess.putWithOptions('demo/hi', 'msg', {
+     *     congestionControl: { blockFirst: 100 },
+     * });
+     * const stats = await sess.putStats();
+     * if (stats.dropsByReason.timeout > 0n) {
+     *     console.log(`observed ${stats.dropsByReason.timeout} timeout drops`);
+     * }
+     * ```
+     */
+    async putWithOptions(
+        keyExpr: string,
+        payload: Uint8Array | string,
+        options?: { congestionControl?: CongestionControl },
+    ): Promise<void> {
+        this.guardOpen();
+        const bytes = typeof payload === 'string'
+            ? new TextEncoder().encode(payload)
+            : payload;
+        const rawCc = options?.congestionControl !== undefined
+            ? congestionToRaw(options.congestionControl)
+            : undefined;
+        // Pre-M30 fallback: no putWithOptions on the raw side. Warn
+        // once, then dispatch through plain `put` — that path uses
+        // the upstream default (CongestionControl::Drop for Push),
+        // matching what the M30 probe expects when it cannot force
+        // BlockFirst.
+        if (typeof this.raw.putWithOptions !== 'function') {
+            if (!this.warnedNoPutWithOptions) {
+                this.warnedNoPutWithOptions = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.putWithOptions: raw runtime is pre-M30; ' +
+                    'falling back to plain put() and dropping the congestion-control override. ' +
+                    'Re-run regen-runtime.sh to enable.',
+                );
+            }
+            await this.runGuarded(
+                `session.put(${keyExpr}) [putWithOptions-fallback]`,
+                async () => wrapAsync(async () => await this.raw.put(keyExpr, bytes)),
+            );
+            return;
+        }
+        const rawFn = this.raw.putWithOptions.bind(this.raw);
+        await this.runGuarded(
+            `session.putWithOptions(${keyExpr})`,
+            async () => wrapAsync(async () => await rawFn(keyExpr, bytes, rawCc)),
         );
     }
 
@@ -1464,6 +1633,8 @@ export class Session implements SessionGate {
                 dropsBySubscriberEvicted: 0n,
                 // M23 — unset sentinel when the raw side is pre-M17-bc.
                 resetEpoch: 0n,
+                // M30 — unset sentinel when the raw side is pre-M17-bc.
+                dropsBySubscriberCap: 0n,
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -1517,6 +1688,11 @@ export class Session implements SessionGate {
             // wrapper `PutStats.resetEpoch` doc for the "0n = unset"
             // convention.
             resetEpoch: raw.resetEpoch ?? 0n,
+            // Milestone 30-wit-observability — effective total cap
+            // on the source-face `push_drops_by_subscriber` LRU
+            // container. `??` defaulting for pre-M30 raw runtimes
+            // whose transpiled shape lacks `dropsBySubscriberCap`.
+            dropsBySubscriberCap: raw.dropsBySubscriberCap ?? 0n,
         };
     }
 
@@ -3018,6 +3194,36 @@ function randomAckToken(): Uint8Array {
         }
     }
     return buf;
+}
+
+/**
+ * @internal — Milestone 30-wit-observability — coerce the wrapper's
+ * `CongestionControl` shape (a plain string OR `{blockFirst: number}`)
+ * into the raw jco variant shape (`{tag: 'block'|'drop'|'block-first',
+ * val?: number}`).
+ *
+ * The `blockFirst` value is passed through as-is. Upstream 1.9.0
+ * does not consume it (the wait budget lives on the transport
+ * manager) but the ABI carries it so a future upstream extension
+ * lands without a wrapper bump. `blockFirst` accepts any finite
+ * non-negative number; the raw side accepts `u32`, so values above
+ * `Number.MAX_SAFE_INTEGER` or negative get clamped to `0` here so
+ * they don't overflow the `u32` cast at the WIT boundary.
+ */
+function congestionToRaw(cc: CongestionControl): RawCongestionControl {
+    if (cc === 'block') return { tag: 'block' };
+    if (cc === 'drop') return { tag: 'drop' };
+    if (typeof cc === 'object' && cc !== null && 'blockFirst' in cc) {
+        const v = cc.blockFirst;
+        const clamped = Number.isFinite(v) && v >= 0
+            ? Math.min(Math.trunc(v), 0xffff_ffff)
+            : 0;
+        return { tag: 'block-first', val: clamped };
+    }
+    // Unreachable under the exported type; kept as a defensive
+    // fallback so a caller who bypasses TS still gets a sane raw
+    // shape rather than an ABI panic.
+    return { tag: 'drop' };
 }
 
 async function registerWithHostImpl(url: string, ws: WebSocketLike): Promise<void> {

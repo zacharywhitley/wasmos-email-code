@@ -83,6 +83,18 @@ export interface PutStats {
   dropsBySubscriber: Array<DropsBySubscriberEntry>,
   dropsBySubscriberEvicted: bigint,
   resetEpoch: bigint,
+  dropsBySubscriberCap: bigint,
+}
+export type CongestionControl = CongestionControlBlock | CongestionControlDrop | CongestionControlBlockFirst;
+export interface CongestionControlBlock {
+  tag: 'block',
+}
+export interface CongestionControlDrop {
+  tag: 'drop',
+}
+export interface CongestionControlBlockFirst {
+  tag: 'block-first',
+  val: number,
 }
 
 export class Link {
@@ -130,6 +142,7 @@ export class Session {
    */
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
+  putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined): void;
   putStats(): PutStats;
   resetPutStats(): void;
   resetPutStatsAtEpoch(epoch: bigint): void;

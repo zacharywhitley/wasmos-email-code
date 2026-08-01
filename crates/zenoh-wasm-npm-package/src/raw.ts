@@ -105,7 +105,31 @@ export interface RawPutStats {
      * `Session::reset_epoch()`). See wit/session.wit
      * `put-stats.reset-epoch` for the "0 = unset" convention. */
     resetEpoch?: bigint;
+    /** Milestone 30-wit-observability — effective total cap on the
+     * source-face `push_drops_by_subscriber` LRU container.
+     * Sourced from a new upstream `Primitives::push_drops_by_subscriber_cap`
+     * accessor added in M30 (default returns 0; Face overrides
+     * with `cap_per_shard * SHARDS`). `undefined` when running
+     * against a pre-M30 runtime whose WIT `put-stats` record has
+     * no `drops-by-subscriber-cap` field; the wrapper feature-
+     * detects and coerces `undefined` to `0n` at the boundary so
+     * downstream consumers see a stable `bigint` shape. */
+    dropsBySubscriberCap?: bigint;
 }
+
+/** Milestone 30-wit-observability — raw jco-side congestion-control
+ * variant. Mirrors the WIT `congestion-control` variant. Passed to
+ * `RawSession.putWithOptions` as an override for a single put call.
+ *
+ * The `blockFirst.val` field is documented as a hint (upstream
+ * 1.9.0 does not consume it — the wait budget lives on the
+ * transport manager as a session-wide config knob). Kept in the
+ * shape for a future upstream extension that promotes
+ * `wait_before_drop` to a per-put override. */
+export type RawCongestionControl =
+    | { tag: 'block' }
+    | { tag: 'drop' }
+    | { tag: 'block-first'; val: number };
 
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
  * Shape mirrors the WIT `drops-by-reason` record; slot order matches
@@ -132,6 +156,23 @@ export interface RawDropsBySubscriberEntry {
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */
 export interface RawSession {
     put(keyExpr: string, payload: Uint8Array): Promise<void>;
+    /**
+     * Milestone 30-wit-observability — companion to `put` that
+     * accepts a per-call `congestion-control` override.
+     *
+     * Optional at runtime: pre-M30 transpiled artifacts don't
+     * expose it. The wrapper `Session.putWithOptions` feature-
+     * detects and falls back to a warn-once no-op that still
+     * dispatches through the plain `put` (dropping the
+     * `congestion-control` override — matches the pre-M30
+     * behaviour where every put used the upstream session
+     * default).
+     */
+    putWithOptions?(
+        keyExpr: string,
+        payload: Uint8Array,
+        congestionControl: RawCongestionControl | undefined,
+    ): Promise<void>;
     /**
      * Milestone 17-bc — synchronous snapshot of wrapper-side put
      * counters. Sync at the raw layer because it does no async work

@@ -1827,6 +1827,32 @@ pub mod exports {
                     /// epoch (same convention `last-put-timestamp-ns` uses
                     /// for its `None`).
                     pub reset_epoch: u64,
+                    /// Milestone 30-wit-observability — the effective total cap
+                    /// on this session's source-face
+                    /// `push_drops_by_subscriber` LRU container. Sourced from
+                    /// `Primitives::push_drops_by_subscriber_cap()` on the
+                    /// source face, which is
+                    /// `cap_per_shard * BoundedDropsBySubscriber::SHARDS`
+                    /// (16). Reflects any `update-config` that has resized the
+                    /// cap since session open (patch 0044 /
+                    /// M28-live-config-hook + patch 0040 /
+                    /// `BoundedDropsBySubscriber::resize_cap`).
+                    ///
+                    /// The reported value can differ slightly from the value
+                    /// passed to `update-config` because the total cap is
+                    /// rounded up to a per-shard multiple via
+                    /// `cap.div_ceil(SHARDS) * SHARDS` — e.g. an update to
+                    /// `500` reports back as `512` (16 * 32). See the
+                    /// `BoundedDropsBySubscriber` type-level doc in
+                    /// `upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs`
+                    /// for the rounding rationale.
+                    ///
+                    /// Zero when running against a pre-M30 upstream whose
+                    /// `Primitives` trait has no `push_drops_by_subscriber_cap`
+                    /// accessor (the trait default returns 0). Consumers
+                    /// distinguish "cap not exposed" from "cap explicitly 0"
+                    /// via version detection at the wrapper layer.
+                    pub drops_by_subscriber_cap: u64,
                 }
                 impl ::core::fmt::Debug for PutStats {
                     fn fmt(
@@ -1846,7 +1872,65 @@ pub mod exports {
                                 &self.drops_by_subscriber_evicted,
                             )
                             .field("reset-epoch", &self.reset_epoch)
+                            .field(
+                                "drops-by-subscriber-cap",
+                                &self.drops_by_subscriber_cap,
+                            )
                             .finish()
+                    }
+                }
+                /// Milestone 30-wit-observability — congestion-control strategy
+                /// applied on the wire for a single `put` call. Mirrors upstream
+                /// `zenoh_protocol::core::CongestionControl`; used by
+                /// `session.put-with-options` to override the session default on
+                /// a per-put basis. See patch 0046 (M29-widen-schedule) for the
+                /// `SendOutcome::Timeout` -> `DropReason::Timeout` mapping that
+                /// makes the `block-first` variant observable through
+                /// `put-stats.drops-by-reason.timeout`.
+                #[derive(Clone, Copy)]
+                pub enum CongestionControl {
+                    /// BLOCK — publisher waits when the downstream queue is
+                    /// full; no drop, no timeout. Highest latency under
+                    /// congestion but never surfaces a drop.
+                    Block,
+                    /// DROP (upstream default for Push) — publisher discards
+                    /// the sample if the downstream queue is full. Charges
+                    /// `put-stats.drops-by-reason.queue-full`.
+                    Drop,
+                    /// BLOCK-FIRST — publisher waits up to a transport-side
+                    /// `wait_before_drop` deadline (upstream config knob
+                    /// `qos.publication.congestion_control.drop.wait_before_drop`),
+                    /// then drops if the queue is still full. Timeout drops
+                    /// charge `put-stats.drops-by-reason.timeout`. The `u32`
+                    /// argument is retained in the ABI for a future upstream
+                    /// extension that promotes `wait_before_drop` from a
+                    /// session-wide config knob to a per-put override;
+                    /// upstream 1.9.0 does not consume it (the actual wait
+                    /// budget comes from the transport manager). Callers that
+                    /// want an explicit deadline should configure it via the
+                    /// zenohd config; the argument is documented as a hint
+                    /// only. Pass `0` when the wait time is left to the
+                    /// transport default.
+                    BlockFirst(u32),
+                }
+                impl ::core::fmt::Debug for CongestionControl {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            CongestionControl::Block => {
+                                f.debug_tuple("CongestionControl::Block").finish()
+                            }
+                            CongestionControl::Drop => {
+                                f.debug_tuple("CongestionControl::Drop").finish()
+                            }
+                            CongestionControl::BlockFirst(e) => {
+                                f.debug_tuple("CongestionControl::BlockFirst")
+                                    .field(e)
+                                    .finish()
+                            }
+                        }
                     }
                 }
                 /// A live Zenoh session. State — including the tokio runtime, the
@@ -3148,6 +3232,180 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_put_with_options_cabi<
+                    T: GuestSession,
+                >(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                    arg3: *mut u8,
+                    arg4: usize,
+                    arg5: i32,
+                    arg6: i32,
+                    arg7: i32,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let len1 = arg4;
+                    let result3 = T::put_with_options(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                        _rt::Vec::from_raw_parts(arg3.cast(), len1, len1),
+                        match arg5 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let v2 = match arg6 {
+                                        0 => CongestionControl::Block,
+                                        1 => CongestionControl::Drop,
+                                        n => {
+                                            debug_assert_eq!(n, 2, "invalid enum discriminant");
+                                            let e2 = arg7 as u32;
+                                            CongestionControl::BlockFirst(e2)
+                                        }
+                                    };
+                                    v2
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result3 {
+                        Ok(_) => {
+                            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr4
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_put_with_options<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_session_put_stats_cabi<T: GuestSession>(
                     arg0: *mut u8,
                 ) -> *mut u8 {
@@ -3166,6 +3424,7 @@ pub mod exports {
                         drops_by_subscriber: drops_by_subscriber2,
                         drops_by_subscriber_evicted: drops_by_subscriber_evicted2,
                         reset_epoch: reset_epoch2,
+                        drops_by_subscriber_cap: drops_by_subscriber_cap2,
                     } = result0;
                     *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
                     *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
@@ -3235,6 +3494,9 @@ pub mod exports {
                     *ptr1
                         .add(96 + 2 * ::core::mem::size_of::<*const u8>())
                         .cast::<i64>() = _rt::as_i64(reset_epoch2);
+                    *ptr1
+                        .add(104 + 2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<i64>() = _rt::as_i64(drops_by_subscriber_cap2);
                     ptr1
                 }
                 #[doc(hidden)]
@@ -5104,6 +5366,36 @@ pub mod exports {
                         key_expr: _rt::String,
                         payload: _rt::Vec<u8>,
                     ) -> Result<(), SessionError>;
+                    /// Milestone 30-wit-observability — companion to `put` that
+                    /// accepts a per-call `congestion-control` override. Kept as
+                    /// a dedicated method (rather than widening `put`'s ABI) so
+                    /// the M5+ shape of `put` stays byte-stable — every
+                    /// wrapper / driver / benchmark that touched `put(key,
+                    /// payload) -> result<_, session-error>` continues to
+                    /// compile with zero changes.
+                    ///
+                    /// When `congestion-control` is `none`, the semantics are
+                    /// exactly `put(key-expr, payload)` — upstream Zenoh
+                    /// applies its own default (`CongestionControl::Drop` for
+                    /// Push traffic; see
+                    /// `zenoh_protocol::core::CongestionControl::DEFAULT_PUSH`).
+                    /// Callers who want the default behaviour should prefer
+                    /// `put` (fewer bytes on the wire; no ABI cost for the
+                    /// option variant).
+                    ///
+                    /// When `congestion-control` is `some(block-first(_))`, the
+                    /// resulting DropReason charge changes from `queue-full`
+                    /// to `timeout` if the transport-layer `wait_before_drop`
+                    /// deadline expires. See the `congestion-control`
+                    /// variant's doc for the transport-side wiring and the
+                    /// `put-stats.drops-by-reason.timeout` doc for the
+                    /// observability path.
+                    fn put_with_options(
+                        &self,
+                        key_expr: _rt::String,
+                        payload: _rt::Vec<u8>,
+                        congestion_control: Option<CongestionControl>,
+                    ) -> Result<(), SessionError>;
                     /// Milestone 17-bc — read the current put stats snapshot for
                     /// this session. Cheap: reads two atomic counters and one
                     /// atomic timestamp; no lock, no async work. Callers poll this
@@ -5554,6 +5846,21 @@ pub mod exports {
                         u8,) { unsafe { $($path_to_types)*::
                         __post_return_method_session_put::<<$ty as $($path_to_types)*::
                         Guest >::Session > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.put-with-options")]
+                        unsafe extern "C" fn export_method_session_put_with_options(arg0
+                        : * mut u8, arg1 : * mut u8, arg2 : usize, arg3 : * mut u8, arg4
+                        : usize, arg5 : i32, arg6 : i32, arg7 : i32,) -> * mut u8 {
+                        unsafe { $($path_to_types)*::
+                        _export_method_session_put_with_options_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2, arg3,
+                        arg4, arg5, arg6, arg7) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-with-options")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_put_with_options(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_session_put_with_options::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.put-stats")] unsafe
                         extern "C" fn export_method_session_put_stats(arg0 : * mut u8,)
                         -> * mut u8 { unsafe { $($path_to_types)*::
@@ -5716,10 +6023,10 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 104 + 2 * ::core::mem::size_of::<*const u8>()],
+                    >; 112 + 2 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 104
+                    [::core::mem::MaybeUninit::uninit(); 112
                         + 2 * ::core::mem::size_of::<*const u8>()],
                 );
             }
@@ -5952,8 +6259,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2913] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd9\x15\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3087] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x87\x17\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -5968,7 +6275,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01Bf\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
+-network@0.1.0\x05\x03\x01Bk\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
 \x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0econnec\
 t-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01s\0\
 \x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -5980,39 +6287,42 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
 reply-stream\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unknown-subscrib\
 erw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x17\x01r\x02\x03zids\x05\
-countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x09\x0atotal-p\
+countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0a\x0atotal-p\
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
 w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
-edw\x0breset-epochw\x04\0\x09put-stats\x03\0\x1c\x04\0\x07session\x03\x01\x01h\x0d\
-\x01k\x0c\x01@\x01\x04self\x1f\0\x20\x04\0\x20[method]subscription.next-sample\x01\
-!\x01p\x0c\x01@\x02\x04self\x1f\x09max-county\0\"\x04\0&[method]subscription.nex\
-t-sample-batch\x01#\x01@\x01\x04self\x1f\x01\0\x04\0\x1a[method]subscription.clo\
-se\x01$\x01h\x14\x01@\x01\x04self%\0s\x04\0\x16[method]query.key-expr\x01&\x04\0\
-\x18[method]query.parameters\x01&\x01k\x08\x01@\x01\x04self%\0'\x04\0\x15[method\
-]query.payload\x01(\x01ks\x01@\x01\x04self%\0)\x04\0\x16[method]query.encoding\x01\
-*\x01j\0\x01\x05\x01@\x04\x04self%\x08key-exprs\x07payload\x08\x08encodings\0+\x04\
-\0\x13[method]query.reply\x01,\x01@\x02\x04self%\x07messages\0+\x04\0\x19[method\
-]query.reply-error\x01-\x01@\x01\x04self%\x01\0\x04\0\x14[method]query.finish\x01\
-.\x01h\x15\x01i\x14\x01k0\x01@\x01\x04self/\01\x04\0\x1c[method]queryable.next-q\
-uery\x012\x01@\x01\x04self/\x01\0\x04\0\x17[method]queryable.close\x013\x01h\x16\
-\x01k\x13\x01@\x01\x04self4\05\x04\0\x1f[method]reply-stream.next-reply\x016\x01\
-@\x01\x04self4\x01\0\x04\0\x1a[method]reply-stream.close\x017\x01h\x1e\x01@\x03\x04\
-self8\x08key-exprs\x07payload\x08\0+\x04\0\x13[method]session.put\x019\x01@\x01\x04\
-self8\0\x1d\x04\0\x19[method]session.put-stats\x01:\x01@\x01\x04self8\0+\x04\0\x1f\
-[method]session.reset-put-stats\x01;\x01@\x02\x04self8\x05epochw\0+\x04\0([metho\
-d]session.reset-put-stats-at-epoch\x01<\x01i\x0d\x01j\x01=\x01\x05\x01@\x02\x04s\
-elf8\x08key-exprs\0>\x04\0\x19[method]session.subscribe\x01?\x01i\x15\x01j\x01\xc0\
-\0\x01\x05\x01@\x02\x04self8\x08key-exprs\0\xc1\0\x04\0![method]session.declare-\
-queryable\x01B\x01i\x16\x01j\x01\xc3\0\x01\x05\x01@\x04\x04self8\x08selectors\x07\
-payload'\x0dconsolidation\x0f\0\xc4\0\x04\0\x13[method]session.get\x01E\x04\0\x15\
-[method]session.close\x01;\x01@\x02\x04self8\x0atimeout-msy\0+\x04\0\x1b[method]\
-session.close-async\x01F\x01@\x02\x04self8\x07park-msy\0+\x04\0\x14[method]sessi\
-on.pump\x01G\x01@\x02\x04self8\x0cconfig-json5s\0+\x04\0\x1d[method]session.upda\
-te-config\x01H\x01i\x1e\x01j\x01\xc9\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xca\0\
-\x04\0\x04open\x01K\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:run\
-time/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\
-\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen\
--rust\x060.41.0";
+edw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09put-stats\x03\0\x1c\x01\
+q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\
+\x03\0\x1e\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self!\0\"\x04\0\
+\x20[method]subscription.next-sample\x01#\x01p\x0c\x01@\x02\x04self!\x09max-coun\
+ty\0$\x04\0&[method]subscription.next-sample-batch\x01%\x01@\x01\x04self!\x01\0\x04\
+\0\x1a[method]subscription.close\x01&\x01h\x14\x01@\x01\x04self'\0s\x04\0\x16[me\
+thod]query.key-expr\x01(\x04\0\x18[method]query.parameters\x01(\x01k\x08\x01@\x01\
+\x04self'\0)\x04\0\x15[method]query.payload\x01*\x01ks\x01@\x01\x04self'\0+\x04\0\
+\x16[method]query.encoding\x01,\x01j\0\x01\x05\x01@\x04\x04self'\x08key-exprs\x07\
+payload\x08\x08encodings\0-\x04\0\x13[method]query.reply\x01.\x01@\x02\x04self'\x07\
+messages\0-\x04\0\x19[method]query.reply-error\x01/\x01@\x01\x04self'\x01\0\x04\0\
+\x14[method]query.finish\x010\x01h\x15\x01i\x14\x01k2\x01@\x01\x04self1\03\x04\0\
+\x1c[method]queryable.next-query\x014\x01@\x01\x04self1\x01\0\x04\0\x17[method]q\
+ueryable.close\x015\x01h\x16\x01k\x13\x01@\x01\x04self6\07\x04\0\x1f[method]repl\
+y-stream.next-reply\x018\x01@\x01\x04self6\x01\0\x04\0\x1a[method]reply-stream.c\
+lose\x019\x01h\x20\x01@\x03\x04self:\x08key-exprs\x07payload\x08\0-\x04\0\x13[me\
+thod]session.put\x01;\x01k\x1f\x01@\x04\x04self:\x08key-exprs\x07payload\x08\x12\
+congestion-control<\0-\x04\0\x20[method]session.put-with-options\x01=\x01@\x01\x04\
+self:\0\x1d\x04\0\x19[method]session.put-stats\x01>\x01@\x01\x04self:\0-\x04\0\x1f\
+[method]session.reset-put-stats\x01?\x01@\x02\x04self:\x05epochw\0-\x04\0([metho\
+d]session.reset-put-stats-at-epoch\x01@\x01i\x0d\x01j\x01\xc1\0\x01\x05\x01@\x02\
+\x04self:\x08key-exprs\0\xc2\0\x04\0\x19[method]session.subscribe\x01C\x01i\x15\x01\
+j\x01\xc4\0\x01\x05\x01@\x02\x04self:\x08key-exprs\0\xc5\0\x04\0![method]session\
+.declare-queryable\x01F\x01i\x16\x01j\x01\xc7\0\x01\x05\x01@\x04\x04self:\x08sel\
+ectors\x07payload)\x0dconsolidation\x0f\0\xc8\0\x04\0\x13[method]session.get\x01\
+I\x04\0\x15[method]session.close\x01?\x01@\x02\x04self:\x0atimeout-msy\0-\x04\0\x1b\
+[method]session.close-async\x01J\x01@\x02\x04self:\x07park-msy\0-\x04\0\x14[meth\
+od]session.pump\x01K\x01@\x02\x04self:\x0cconfig-json5s\0-\x04\0\x1d[method]sess\
+ion.update-config\x01L\x01i\x20\x01j\x01\xcd\0\x01\x05\x01@\x01\x0cconfig-json5s\
+\0\xce\0\x04\0\x04open\x01O\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%z\
+enoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\
+\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
+bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

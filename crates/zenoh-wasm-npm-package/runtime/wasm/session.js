@@ -6253,6 +6253,161 @@ Session.prototype.put = async function put(arg1, arg2) {
   return retCopy.val;
   
 };
+let session010MethodSessionPutWithOptions;
+
+Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3) {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  var ptr2 = utf8Encode(arg1, realloc3, memory1);
+  var len2 = utf8EncodedLen;
+  var val3 = arg2;
+  var len3 = val3.byteLength;
+  var ptr3 = realloc3(0, 0, 1, len3 * 1);
+  var src3 = new Uint8Array(val3.buffer || val3, val3.byteOffset, len3 * 1);
+  (new Uint8Array(memory1.buffer, ptr3, len3 * 1)).set(src3);
+  var variant5 = arg3;
+  let variant5_0;
+  let variant5_1;
+  let variant5_2;
+  if (variant5 === null || variant5=== undefined) {
+    variant5_0 = 0;
+    variant5_1 = 0;
+    variant5_2 = 0;
+  } else {
+    const e = variant5;
+    var variant4 = e;
+    let variant4_0;
+    let variant4_1;
+    switch (variant4.tag) {
+      case 'block': {
+        variant4_0 = 0;
+        variant4_1 = 0;
+        break;
+      }
+      case 'drop': {
+        variant4_0 = 1;
+        variant4_1 = 0;
+        break;
+      }
+      case 'block-first': {
+        const e = variant4.val;
+        variant4_0 = 2;
+        variant4_1 = toUint32(e);
+        break;
+      }
+      default: {
+        throw new TypeError(`invalid variant tag value \`${JSON.stringify(variant4.tag)}\` (received \`${variant4}\`) specified for \`CongestionControl\``);
+      }
+    }
+    variant5_0 = 1;
+    variant5_1 = variant4_0;
+    variant5_2 = variant4_1;
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.put-with-options"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.put-with-options',
+    paramCount: 8,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionPutWithOptions');
+  const ret = session010MethodSessionPutWithOptions(handle0, ptr2, len2, ptr3, len3, variant5_0, variant5_1, variant5_2);
+  endCurrentTask(4);
+  let variant11;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      variant11= {
+        tag: 'ok',
+        val: undefined
+      };
+      break;
+    }
+    case 1: {
+      let variant10;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr6 = dataView(memory1).getUint32(ret + 8, true);
+          var len6 = dataView(memory1).getUint32(ret + 12, true);
+          var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
+          variant10= {
+            tag: 'config-parse',
+            val: result6
+          };
+          break;
+        }
+        case 1: {
+          var ptr7 = dataView(memory1).getUint32(ret + 8, true);
+          var len7 = dataView(memory1).getUint32(ret + 12, true);
+          var result7 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr7, len7));
+          variant10= {
+            tag: 'connect-failed',
+            val: result7
+          };
+          break;
+        }
+        case 2: {
+          variant10= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
+          var len8 = dataView(memory1).getUint32(ret + 12, true);
+          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
+          variant10= {
+            tag: 'invalid-key-expr',
+            val: result8
+          };
+          break;
+        }
+        case 4: {
+          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
+          var len9 = dataView(memory1).getUint32(ret + 12, true);
+          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
+          variant10= {
+            tag: 'other',
+            val: result9
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant11= {
+        tag: 'err',
+        val: variant10
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.put-with-options"][Instruction::Return]', {
+    funcName: '[method]session.put-with-options',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant11;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn4(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
 let session010MethodSessionPutStats;
 
 Session.prototype.putStats = function putStats() {
@@ -6319,6 +6474,7 @@ Session.prototype.putStats = function putStats() {
     dropsBySubscriber: result4,
     dropsBySubscriberEvicted: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 96, true)),
     resetEpoch: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 104, true)),
+    dropsBySubscriberCap: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 112, true)),
   };
   
   let cstate = getOrCreateAsyncState(4);
@@ -7852,6 +8008,7 @@ const $init = (() => {
     session010MethodReplyStreamNextReply = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply']);
     session010MethodReplyStreamClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]reply-stream.close']);
     session010MethodSessionPut = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.put']);
+    session010MethodSessionPutWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]session.put-with-options'];
     session010MethodSessionPutStats = exports6['zenoh:runtime/session@0.1.0#[method]session.put-stats'];
     session010MethodSessionResetPutStats = exports6['zenoh:runtime/session@0.1.0#[method]session.reset-put-stats'];
     session010MethodSessionResetPutStatsAtEpoch = exports6['zenoh:runtime/session@0.1.0#[method]session.reset-put-stats-at-epoch'];

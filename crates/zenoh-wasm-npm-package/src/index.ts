@@ -23,6 +23,7 @@ export {
     type PutBackoffOptions,
     type ConcurrencyCollisionHandler,
     type ConcurrencyCollisionInfo,
+    type CongestionControl,
 } from './session.js';
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';
@@ -105,4 +106,5 @@ export {
     type RawReplyResult,
     type RawQueryConsolidation,
     type RawPutStats,
+    type RawCongestionControl,
 } from './raw.js';
