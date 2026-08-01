@@ -2,7 +2,7 @@
 //! procedures through a live `wasmos_runtime::sql::SqlService`
 //! `CALL` pipeline.
 //!
-//! Slice-A goals:
+//! Slice-B goals (Slice-A goals still enforced):
 //!
 //! 1. **Registration path works.** Constructing a
 //!    [`ComponentManager`], upcasting it via
@@ -14,20 +14,40 @@
 //!    `CALL wasmos.components.list()` returns an empty row set on a
 //!    fresh registry.
 //! 3. **State mutation is visible on next read.** A
-//!    `CALL wasmos.components.load('name', '{}', '{}')` returns a
-//!    fabricated UUIDv7 id, and a subsequent
+//!    `CALL wasmos.components.load('name', '<base64>', '{}')`
+//!    returns a fabricated UUIDv7 id, and a subsequent
 //!    `CALL wasmos.components.list()` shows one row containing that
 //!    id.
+//! 4. **Slice B — `load` compiles real bytes.** A CALL with a
+//!    base64-encoded valid component populates sha256 (64-hex) +
+//!    non-zero size on the `list()` row.
+//! 5. **Slice B — invalid bytes → `InvalidArgument`.** A CALL with
+//!    base64-encoded garbage surfaces as `SqlError::InvalidArgument`.
 //!
 //! The test drives `SqlService::execute(...)` — the same entry point
 //! `wasmos-runtime` embedders (and the future WIT-bindgen provider)
-//! use. It deliberately does NOT touch `wasmtime` or `wasm-cm`;
-//! Slice B onward exercises those.
+//! use. It deliberately does NOT wire wasm-cm; that arrives with
+//! Slice D.
 
 use std::sync::Arc;
 
+use base64::Engine as _;
 use wasmos_component_manager::{install, ComponentManager};
 use wasmos_runtime::sql::SqlService;
+
+/// Minimum viable component bytes — the same 10-byte
+/// `wat::parse_str("(component)")` fixture the loader unit tests
+/// use. Hermetic, no `dist/` dependency.
+fn tiny_component_bytes() -> Vec<u8> {
+    wat::parse_str("(component)").expect("wat parses empty component")
+}
+
+/// Base64-encoded tiny component — the CALL argument shape the
+/// Slice-B loader accepts through the bytes-branch of
+/// `resolve_source`.
+fn tiny_component_b64() -> String {
+    base64::engine::general_purpose::STANDARD.encode(tiny_component_bytes())
+}
 
 /// Build an `SqlService` with a `ComponentManager` provider
 /// registered under `wasmos.components`.
@@ -109,13 +129,12 @@ fn call_list_on_fresh_registry_returns_empty() {
 fn call_load_then_list_sees_fabricated_handle() {
     let (svc, _mgr) = service_with_component_manager();
 
-    // Load a fake component. Slice A doesn't crack the envelope,
-    // so we pass an empty JSON literal for both source + provenance.
-    let out = svc
-        .execute(
-            "CALL wasmos.components.load('demo', '{}', '{}')",
-        )
-        .expect("CALL load");
+    // Slice B: `load` now actually compiles the resolved bytes, so
+    // we pass base64-encoded real component bytes rather than the
+    // Slice-A opaque `'{}'` literal.
+    let sql =
+        format!("CALL wasmos.components.load('demo', '{}', '{{}}')", tiny_component_b64());
+    let out = svc.execute(&sql).expect("CALL load");
     assert_eq!(out.rows.len(), 1, "load returns one scalar row");
     let cell = &out.rows[0][0];
     // Extract the handle string; sqlite_to_value maps
@@ -150,14 +169,18 @@ fn call_load_then_list_sees_fabricated_handle() {
         row_json.contains(r#""name":"demo""#),
         "list row must include the load name: {row_json}"
     );
+    assert!(
+        row_json.contains(r#""lane":"native""#),
+        "Slice-B real load stamps the native lane: {row_json}"
+    );
 }
 
 #[test]
 fn call_load_then_instantiate_then_instances_shows_row() {
     let (svc, _mgr) = service_with_component_manager();
-    let load = svc
-        .execute("CALL wasmos.components.load('c1', '{}', '{}')")
-        .expect("load");
+    let load_sql =
+        format!("CALL wasmos.components.load('c1', '{}', '{{}}')", tiny_component_b64());
+    let load = svc.execute(&load_sql).expect("load");
     let component_id = match &load.rows[0][0] {
         wasmos_runtime::projections::Value::String(s) => s.clone(),
         other => panic!("string handle expected, got {other:?}"),
@@ -198,6 +221,9 @@ fn call_load_then_instantiate_then_instances_shows_row() {
 
 #[test]
 fn call_start_returns_workflow_id_column() {
+    // `start` still routes through the fabricating stub in Slice B —
+    // Slice E rewires it on the workflow substrate. Opaque `'{}'`
+    // source stays acceptable.
     let (svc, _mgr) = service_with_component_manager();
     let out = svc
         .execute("CALL wasmos.components.start('boot', '{}', '{}')")
@@ -229,5 +255,88 @@ fn call_unknown_component_procedure_returns_not_found() {
             wasmos_runtime::sql::SqlError::NotFound(_)
         ),
         "got {err:?}"
+    );
+}
+
+#[test]
+fn load_real_component_populates_sha256_and_size() {
+    // Slice-B contract: a CALL wasmos.components.load(...) with a
+    // real component in its bytes-branch source populates the
+    // `list()` row with a 64-hex sha256 and a non-zero size that
+    // matches the byte length.
+    let (svc, _mgr) = service_with_component_manager();
+    let bytes = tiny_component_bytes();
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let load_sql = format!("CALL wasmos.components.load('real', '{b64}', '{{}}')");
+    let load = svc.execute(&load_sql).expect("load real component");
+    let handle = match &load.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        other => panic!("string handle expected, got {other:?}"),
+    };
+
+    let listed = svc
+        .execute("CALL wasmos.components.list()")
+        .expect("list post-real-load");
+    assert_eq!(listed.rows.len(), 1);
+    let row_json = match &listed.rows[0][0] {
+        wasmos_runtime::projections::Value::String(s) => s.clone(),
+        wasmos_runtime::projections::Value::Json(s) => s.clone(),
+        other => panic!("string/json expected, got {other:?}"),
+    };
+    // Row contains the fabricated handle.
+    assert!(row_json.contains(&handle), "row: {row_json}");
+    // sha256 field is a 64-char lowercase hex string.
+    let sha_marker = r#""sha256":""#;
+    let sha_start =
+        row_json.find(sha_marker).expect("row must carry sha256 field") + sha_marker.len();
+    let sha_end = sha_start
+        + row_json[sha_start..]
+            .find('"')
+            .expect("closing quote for sha256");
+    let sha_hex = &row_json[sha_start..sha_end];
+    assert_eq!(sha_hex.len(), 64, "sha256 hex is 64 chars: {sha_hex}");
+    assert!(
+        sha_hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+        "lowercase hex only: {sha_hex}"
+    );
+    // size field matches the input byte length.
+    let size_marker = format!(r#""size":{}"#, bytes.len());
+    assert!(
+        row_json.contains(&size_marker),
+        "row must carry size={}: {row_json}",
+        bytes.len()
+    );
+    // And the lane is native — Slice B always picks native.
+    assert!(
+        row_json.contains(r#""lane":"native""#),
+        "Slice-B loads land on native lane: {row_json}"
+    );
+}
+
+#[test]
+fn load_invalid_bytes_returns_invalid_argument() {
+    // Slice-B contract: base64-encoded 3-byte garbage resolves via
+    // the bytes-branch, then wasmtime rejects the parse; the
+    // provider maps `LoaderError::Compile` to
+    // `ProcedureError::InvalidArgument`, which SqlService surfaces
+    // as `SqlError::InvalidArgument`.
+    let (svc, _mgr) = service_with_component_manager();
+    let garbage_b64 =
+        base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+    let sql = format!("CALL wasmos.components.load('bad', '{garbage_b64}', '{{}}')");
+    let err = svc.execute(&sql).expect_err("garbage must not compile");
+    assert!(
+        matches!(err, wasmos_runtime::sql::SqlError::InvalidArgument(_)),
+        "got {err:?}"
+    );
+
+    // And no partial row was persisted.
+    let listed = svc
+        .execute("CALL wasmos.components.list()")
+        .expect("list after failed load");
+    assert!(
+        listed.rows.is_empty(),
+        "failed load must not leave a row: {:?}",
+        listed.rows
     );
 }

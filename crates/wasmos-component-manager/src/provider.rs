@@ -3,12 +3,20 @@
 //!
 //! Owns:
 //!
+//! - A `wasmtime::Engine` (Slice B). One engine per manager rather
+//!   than one shared with `wasmos-runtime` — the CM crate is
+//!   cycle-free with the runtime by design (see `lib.rs` §
+//!   Installation pattern) and grabbing an engine off `HostState`
+//!   would need to close that cycle. The single-engine assumption
+//!   is called out in [`ComponentManager::engine`]'s doc; Slice C+
+//!   flipping to a shared engine is an internal change with no
+//!   public surface impact.
 //! - The in-memory [`Registry`] under a single [`Mutex`] (so
 //!   `&self`-only `ProcedureProvider::invoke` can mutate).
 //! - The idempotency ring buffer keyed on
 //!   [`InvocationContext::operation_id`] (see
 //!   [`crate::procedures::IdempotencyCache`]).
-//! - A [`Config`] snapshot for future tuning knobs (empty in Slice A).
+//! - A [`Config`] snapshot for future tuning knobs (empty in Slice B).
 //!
 //! The `procedures()` list is compiled once at construction time and
 //! cloned per call — the seven definitions are small and never
@@ -22,18 +30,19 @@ use wasmos_sql_types::procedures::{
     ProcedureError, ProcedureProvider, ProcedureResult, ReturnShape,
 };
 use wasmos_sql_types::Value;
+use wasmtime::Engine;
 
 use crate::procedures::{dispatch, IdempotencyCache};
 use crate::registry::Registry;
 
-/// Slice-A configuration. Deliberately empty so future knobs
+/// Slice-B configuration. Deliberately empty so future knobs
 /// (default lane preference, size caps, principal source) land as
 /// additive field additions without a signature bump on
 /// [`ComponentManager::new`].
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     /// Reserved. Placeholder so `Default` + struct-update syntax
-    /// stays valid when Slice B grows real fields.
+    /// stays valid when future slices grow real fields.
     #[doc(hidden)]
     pub _reserved: (),
 }
@@ -46,10 +55,23 @@ pub struct Config {
 /// mutates (write to the registry, write to the cache), so an
 /// `RwLock` would never grant a read lock in isolation. `Mutex` is
 /// simpler and matches the `ProcedureProvider` `&self` contract.
+///
+/// The manager owns a private `wasmtime::Engine` (Slice B) so the
+/// `load` procedure can call
+/// `wasmtime::component::Component::from_binary` without a
+/// wasmos-runtime → component-manager dep arrow. Slice C+ may
+/// promote this to a shared engine passed at construction; the
+/// public surface (`ComponentManager::new`, `Default`) stays
+/// stable across that flip.
 #[derive(Debug)]
 pub struct ComponentManager {
-    #[allow(dead_code)] // Slice B onward reads config fields.
+    #[allow(dead_code)] // Slice C onward reads config fields.
     config: Config,
+    /// Slice-B engine used by `load` for `Component::from_binary`.
+    /// Constructed with only `wasm_component_model(true)` — the
+    /// linker features the `HostComponentLinker` needs land with
+    /// Slice C's instantiate wiring, not here.
+    engine: Engine,
     /// Registry + idempotency cache under one lock. The pair is
     /// updated atomically per `invoke` — the cache stores the
     /// result of the same call that mutated the registry.
@@ -74,20 +96,57 @@ pub struct State {
 
 impl ComponentManager {
     /// Construct a component manager with the given config.
-    /// Infallible in Slice A — no I/O, no engine construction.
-    #[must_use]
-    pub fn new(config: Config) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from building the internal
+    /// `wasmtime::Engine`. In practice `Engine::new` with just
+    /// `wasm_component_model(true)` set does not fail on supported
+    /// hosts; this returns `Result` so future slices can add
+    /// engine-level knobs (e.g. tuning `Config::async_support`)
+    /// without a signature bump.
+    pub fn new(config: Config) -> Result<Self, EngineInitError> {
+        let mut wt = wasmtime::Config::new();
+        wt.wasm_component_model(true);
+        let engine =
+            Engine::new(&wt).map_err(|e| EngineInitError(format!("{e:#}")))?;
+        Ok(Self {
             config,
+            engine,
             state: Mutex::new(State::default()),
             definitions: build_definitions(),
-        }
+        })
+    }
+
+    /// Borrow the manager's private engine. Used by
+    /// [`crate::procedures`]`::handle_load` to hand into
+    /// [`crate::loader::load`].
+    ///
+    /// Slice-B design: exactly one engine per manager. Slice C
+    /// may switch to sharing an engine passed in at construction —
+    /// that lift is internal (this accessor keeps returning
+    /// `&Engine`) so no downstream needs to know which lane owns
+    /// the engine.
+    #[must_use]
+    pub fn engine(&self) -> &Engine {
+        &self.engine
     }
 }
 
+/// Wraps a `wasmtime::Engine::new` failure. Split out from
+/// [`crate::loader::LoaderError`] because engine construction happens
+/// once at manager build time, not per `load` call.
+#[derive(Debug, thiserror::Error)]
+#[error("component manager: engine construction failed: {0}")]
+pub struct EngineInitError(String);
+
 impl Default for ComponentManager {
     fn default() -> Self {
-        Self::new(Config::default())
+        // `Engine::new(wasm_component_model(true))` never fails on
+        // supported hosts; `expect` here so `Default` stays cheap
+        // for tests. Production callers should prefer `::new(...)`
+        // to surface the error explicitly.
+        Self::new(Config::default()).expect("engine construction infallible in practice")
     }
 }
 
@@ -317,5 +376,16 @@ mod tests {
         assert_eq!(by_name["instances"], ExecutionClass::Idempotent);
         assert_eq!(by_name["stop"], ExecutionClass::Atomic);
         assert_eq!(by_name["start"], ExecutionClass::Workflow);
+    }
+
+    #[test]
+    fn engine_is_component_model_enabled() {
+        // Sanity: the manager's engine must accept a
+        // minimum-viable component. Confirms `wasm_component_model(true)`
+        // reached `Engine::new`.
+        let cm = ComponentManager::default();
+        let bytes = wat::parse_str("(component)").expect("wat");
+        wasmtime::component::Component::from_binary(cm.engine(), &bytes)
+            .expect("engine must parse empty component");
     }
 }

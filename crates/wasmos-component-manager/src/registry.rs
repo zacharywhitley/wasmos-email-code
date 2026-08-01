@@ -1,19 +1,27 @@
-//! In-memory registry backing the Slice A component manager.
+//! In-memory registry backing the component manager.
 //!
 //! Two flat maps: `components` and `instances`. Both keyed by
-//! [`Uuid`] (UUIDv7 handles). Records hold caller-supplied metadata
-//! only — no compiled `wasmtime::component::Component`, no live
-//! `wasmtime::Store`; those land with Slices B / C when the manager
-//! grows real load / instantiate paths.
+//! [`Uuid`] (UUIDv7 handles).
+//!
+//! Slice A held caller-supplied metadata only. Slice B (ADR-0010
+//! §Rollout step 3) grows [`ComponentRecord`] to also hold the
+//! compiled `wasmtime::component::Component` (through the
+//! [`Compiled`] newtype so the outer struct can still derive
+//! `Debug`) plus the sha256 + byte size the `list()` row shape
+//! publishes. `instances` records stay untouched — Slice C wires
+//! live `wasmtime::Store` handles under [`InstanceRecord`].
 //!
 //! A `bindings` table (per-instance capability wiring records) is
-//! **deferred to Slice B** — the shape depends on how the native
+//! **still deferred** — the shape depends on how the native
 //! lane surfaces its `HostComponentLinker` capability set, which is
 //! Slice C work. Adding a third field to this struct is cheap when
 //! that lands.
 
 use std::collections::HashMap;
+use std::sync::Arc;
+
 use uuid::Uuid;
+use wasmtime::component::Component;
 
 /// Hint at which wasm-cm lane a component was loaded on. Recorded
 /// at `load` time so `instantiate` for the same component uses the
@@ -21,11 +29,13 @@ use uuid::Uuid;
 ///
 /// Slice A never actually picks a lane — every fabricated load is
 /// tagged [`LaneHint::Unresolved`]. Slice B populates
-/// [`LaneHint::Native`] / [`LaneHint::WasmCm`] based on
-/// `wasmos-cm-selector` output.
+/// [`LaneHint::Native`] on every real compile; the WasmCM lane
+/// selection arrives with Slice D.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaneHint {
-    /// Slice A default — lane selection deferred.
+    /// Slice A default — lane selection deferred. Still tagged on
+    /// records created via the fabricating `load_into_registry`
+    /// (Slice-A stub) path that `start` uses through Slice B.
     Unresolved,
     /// Native `wasmtime::component::Component` pass-through lane.
     Native,
@@ -33,13 +43,33 @@ pub enum LaneHint {
     WasmCm,
 }
 
-/// One loaded component, as far as Slice A is concerned.
+/// The compiled `wasmtime::component::Component` held on a
+/// [`ComponentRecord`], wrapped so the outer struct can still
+/// `#[derive(Debug)]`.
+///
+/// `wasmtime::component::Component` derives only `Clone` (checked
+/// against wasmtime 47.0.2 `runtime/component/component.rs`), so
+/// this wrapper provides a `Debug` impl that prints an opaque
+/// placeholder. `Clone` is auto-derived because `Arc<T>: Clone`.
+#[derive(Clone)]
+pub struct Compiled(pub Arc<Component>);
+
+impl std::fmt::Debug for Compiled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Compiled(<wasmtime::component::Component>)")
+    }
+}
+
+/// One loaded component.
 ///
 /// Fields mirror the row shape `wasmos.components.list()` publishes:
-/// `id`, `name`, `sha256`, `size`, `loaded_at`, `principal`. Slice A
-/// leaves `sha256` and `size` empty because it does not decode the
-/// source envelope's bytes yet — Slice B computes them from the
-/// `wasmtime::component::Component::from_binary` input.
+/// `id`, `name`, `sha256`, `size`, `loaded_at`, `principal`. Slice B
+/// (ADR-0010 §Rollout step 3) fills in `sha256` (hex-encoded) and
+/// `size` from the resolved bytes and attaches the compiled
+/// artifact via [`compiled`]; Slice-A `load_into_registry` still
+/// used by `start` leaves those three fields empty / `None`.
+///
+/// [`compiled`]: Self::compiled
 #[derive(Debug, Clone)]
 pub struct ComponentRecord {
     /// UUIDv7 handle. Also the map key; duplicated on the record so
@@ -48,30 +78,41 @@ pub struct ComponentRecord {
     /// Caller-supplied name from the `load(name, ...)` call. Not
     /// unique — two loads of the same name produce two distinct ids.
     pub name: String,
-    /// Raw source envelope JSON string
-    /// (`{"bytes": "<b64>"} | {"path": "<abs>"} | {"cas": "<digest>"}`).
-    /// Kept as-is; parsing lands with Slice B when the loader
-    /// actually needs the bytes.
+    /// Raw source envelope string as the caller supplied it.
+    /// Kept as-is even on the Slice-B real-compile path — the
+    /// resolved bytes live only in the compiled component, and the
+    /// envelope stays for audit / replay purposes.
     pub source_envelope: String,
     /// Raw `policy-json` provenance blob from the `load(_, _, provenance)`
-    /// call. Opaque to Slice A.
+    /// call. Opaque to the manager.
     pub provenance: String,
-    /// Empty string in Slice A. Slice B fills in the hex digest of the
-    /// resolved bytes.
+    /// Lowercase hex-encoded SHA-256 of the resolved source bytes
+    /// on the Slice-B real-compile path; empty when the record
+    /// came from the Slice-A `load_into_registry` stub (still used
+    /// by `start`).
     pub sha256: String,
-    /// Zero in Slice A. Slice B fills in the byte length of the
-    /// resolved source.
+    /// Byte length of the resolved source on the Slice-B real-
+    /// compile path; zero on the Slice-A stub path.
     pub size: u64,
     /// Wall-clock nanoseconds since Unix epoch at load time. Best-
-    /// effort — Slice A uses `SystemTime::now`; the boot-log
-    /// timestamp source will replace it when the manager is wired in.
+    /// effort — the loader uses `SystemTime::now`; the boot-log
+    /// timestamp source will replace it when the manager is wired
+    /// in.
     pub loaded_at_ns: u64,
     /// Principal from the `InvocationContext` — records who loaded
     /// this component. Empty when the ctx principal is empty.
     pub principal: String,
-    /// Lane recorded at load time (Slice A: always
-    /// [`LaneHint::Unresolved`]).
+    /// Lane recorded at load time. Slice B stamps
+    /// [`LaneHint::Native`] on every real load; the Slice-A stub
+    /// still tags [`LaneHint::Unresolved`].
     pub lane: LaneHint,
+    /// The parsed + validated `wasmtime::component::Component`.
+    /// `Some` on the Slice-B real-compile path; `None` on the
+    /// Slice-A stub path used by `start`. Held under `Arc` (via
+    /// [`Compiled`]) so Slice-C `instantiate` reaches the same
+    /// artifact without a second parse or a defensive clone of
+    /// the whole record.
+    pub compiled: Option<Compiled>,
 }
 
 /// One live instance of a loaded component.
@@ -87,7 +128,7 @@ pub struct InstanceRecord {
     /// instantiating against an unknown component id is rejected.
     pub component_id: Uuid,
     /// Raw `policy-json` config blob from the
-    /// `instantiate(_, config)` call. Opaque to Slice A.
+    /// `instantiate(_, config)` call. Opaque to Slice B.
     pub config: String,
     /// Wall-clock nanoseconds since Unix epoch at instantiation.
     pub started_at_ns: u64,
@@ -138,9 +179,9 @@ impl Registry {
 
     /// Insert an instance record. Rejects with
     /// [`RegistryError::ComponentNotLoaded`] if the referenced
-    /// component id is not currently loaded — Slice A honours the
-    /// referential-integrity constraint even though the load / unload
-    /// path is stubbed.
+    /// component id is not currently loaded — the registry honours
+    /// referential integrity even though live wasmtime instantiation
+    /// is a Slice-C+ concern.
     ///
     /// # Errors
     ///
@@ -240,6 +281,7 @@ mod tests {
             loaded_at_ns: 0,
             principal: "test".into(),
             lane: LaneHint::Unresolved,
+            compiled: None,
         }
     }
 
@@ -323,5 +365,63 @@ mod tests {
         assert_eq!(r.instances(None).count(), 3);
         assert_eq!(r.instances(Some(c1)).count(), 2);
         assert_eq!(r.instances(Some(c2)).count(), 1);
+    }
+
+    #[test]
+    fn compiled_component_round_trips_through_registry() {
+        // Slice-B check: an `Arc<Component>` stored under
+        // `ComponentRecord.compiled` survives insert → fetch → drop
+        // with the same underlying pointer. Uses the same tiny
+        // `(component)` bytes the loader tests do.
+        let bytes = wat::parse_str("(component)").expect("wat parses empty component");
+        let mut cfg = wasmtime::Config::new();
+        cfg.wasm_component_model(true);
+        let engine = wasmtime::Engine::new(&cfg).expect("engine");
+        let component = Component::from_binary(&engine, &bytes).expect("compile");
+        let arc = Arc::new(component);
+        let ptr_before = Arc::as_ptr(&arc);
+
+        let id = Uuid::now_v7();
+        let mut record = mk_component(id, "compiled");
+        record.compiled = Some(Compiled(arc.clone()));
+        let mut r = Registry::new();
+        r.insert_component(record);
+
+        let stored = r
+            .components()
+            .next()
+            .expect("one component")
+            .compiled
+            .as_ref()
+            .expect("compiled set")
+            .0
+            .clone();
+        assert_eq!(
+            Arc::as_ptr(&stored),
+            ptr_before,
+            "same Arc pointer flows through the registry"
+        );
+    }
+
+    #[test]
+    fn compiled_debug_impl_hides_opaque_component() {
+        // `wasmtime::component::Component` doesn't derive Debug in
+        // wasmtime 47.0.2; the Compiled wrapper prints an opaque
+        // placeholder so `ComponentRecord` can still derive Debug.
+        let bytes = wat::parse_str("(component)").expect("wat parses");
+        let mut cfg = wasmtime::Config::new();
+        cfg.wasm_component_model(true);
+        let engine = wasmtime::Engine::new(&cfg).expect("engine");
+        let component = Component::from_binary(&engine, &bytes).expect("compile");
+        let c = Compiled(Arc::new(component));
+        let dbg = format!("{c:?}");
+        assert!(
+            dbg.contains("Compiled"),
+            "Debug string should identify wrapper: {dbg}"
+        );
+        assert!(
+            dbg.contains("wasmtime::component::Component"),
+            "Debug string should name the inner type: {dbg}"
+        );
     }
 }

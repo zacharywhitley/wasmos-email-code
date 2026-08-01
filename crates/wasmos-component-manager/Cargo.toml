@@ -2,7 +2,7 @@
 name = "wasmos-component-manager"
 version = "0.1.0"
 edition = "2021"
-description = "Component manager for WasmOS — Slice A of ADR-0010 (`wasmos.components.*` procedure surface). Publishes seven administrative procedures under the `wasmos.components` schema as a native Rust `ProcedureProvider`. Slice A ships the crate skeleton, an in-memory registry, and the seven-procedure surface with fabricated UUIDv7 handles; slices B onward wire the real `wasmtime::component` / WasmCM `RuntimeGuest` load and instantiate paths. Deliberately does not depend on `wasmos-runtime` so a future runtime → component-manager boot arrow closes without a workspace cycle."
+description = "Component manager for WasmOS — Slice B of ADR-0010 (`wasmos.components.*` procedure surface). Publishes seven administrative procedures under the `wasmos.components` schema as a native Rust `ProcedureProvider`. Slice A shipped the crate skeleton, an in-memory registry, and the seven-procedure surface with fabricated UUIDv7 handles; Slice B upgrades `load` to compile the resolved bytes into a real `wasmtime::component::Component` and populate sha256 + size on the record while the id stays a fabricated UUIDv7. Slices C onward add native `instantiate` + `stop`, the WasmCM lane, and real `start`. Deliberately does not depend on `wasmos-runtime` so a future runtime → component-manager boot arrow closes without a workspace cycle."
 license = "MIT OR Apache-2.0"
 
 [lib]
@@ -11,7 +11,7 @@ crate-type = ["rlib"]
 [dependencies]
 # Shared `ProcedureProvider` + `Value` surface extracted from
 # `wasmos-runtime` (Phase 0 of the unified ProcedureProvider roadmap).
-# This is the only wasmos crate we depend on for Slice A — keeps the
+# This is the only wasmos crate we depend on for Slice B — keeps the
 # component manager cycle-free with `wasmos-runtime`, which will
 # eventually import this crate for boot wiring.
 wasmos-sql-types = { path = "../wasmos-sql-types" }
@@ -28,6 +28,24 @@ serde = { version = "1", features = ["derive"] }
 # WIT permits today.
 serde_json = "1"
 thiserror = "2"
+# Slice B — real `wasmtime::component::Component::from_binary` compile
+# in the `load` procedure. `component-model-bytes` matches the root
+# `wasmos-runtime` pin at Cargo.toml:59 so a single wasmtime copy
+# dedups across the workspace (crucial: two copies of wasmtime with
+# different features would double-link `Engine` and pull in the whole
+# JIT twice). No `wasmtime-wasi` and no `wasmcm-host-rust` yet —
+# instantiate + linker wiring land with Slice C.
+wasmtime = { version = "47.0.2", features = ["component-model-bytes"] }
+# Slice B — sha256 of the resolved bytes populates the `list()` row
+# shape (per ADR-0010 §The procedure catalog). `sha2` is already in
+# Cargo.lock via wasmtime's transitive graph, so pinning `0.10` here
+# dedups rather than duplicating.
+sha2 = "0.10"
+# Slice B — bytes-vs-path source discrimination in `load`. When the
+# `source` string is not an existing filesystem path, we fall back
+# to a base64 decode. `0.22` already flows through the tree via
+# reqwest / rustls; pinning here dedups.
+base64 = "0.22"
 
 [dev-dependencies]
 # The end-to-end integration test drives `CALL wasmos.components.*`
@@ -38,8 +56,13 @@ thiserror = "2"
 wasmos-runtime = { path = "../.." }
 # UUIDv7 parsing in the tests. Kept out of the [dependencies]
 # `features` list on `uuid` to avoid pulling `parse` machinery into
-# the production build — Slice A's crate code only needs `now_v7`.
+# the production build — crate code only needs `now_v7`.
 uuid = { version = "1", features = ["v7"] }
+# Slice B — hermetic fixture generation for the integration test.
+# `wat::parse_str("(component)")` produces a valid minimum-viable
+# component in 10 bytes without pulling a multi-MB `.wasm` fixture
+# into the test binary. Matches the workspace-root pin at Cargo.toml:62.
+wat = "1.0"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

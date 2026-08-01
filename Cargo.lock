@@ -4880,12 +4880,16 @@ dependencies = [
 name = "wasmos-component-manager"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror 2.0.18",
  "uuid",
  "wasmos-runtime",
  "wasmos-sql-types",
+ "wasmtime 47.0.2",
+ "wat",
 ]
 
 [[package]]

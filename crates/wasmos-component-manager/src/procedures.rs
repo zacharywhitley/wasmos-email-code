@@ -20,7 +20,7 @@
 //! The [`IdempotencyCache`] is a fixed 16-slot ring — enough for
 //! sequential control-plane retries without unbounded growth.
 //! Older entries fall off silently; a caller whose retry window
-//! exceeds 16 intervening calls re-executes the operation. Slice-A
+//! exceeds 16 intervening calls re-executes the operation. Slice-B
 //! bound is intentional; a persistent cache lives with the workflow
 //! substrate (ADR-0010 Slice-E).
 
@@ -33,12 +33,12 @@ use wasmos_sql_types::procedures::{
 };
 use wasmos_sql_types::Value;
 
-use crate::loader::load_into_registry;
+use crate::loader::{self, load_into_registry, LoaderError};
 use crate::provider::ComponentManager;
 use crate::registry::{ComponentRecord, InstanceRecord, RegistryError};
 
 /// Fixed capacity of the [`IdempotencyCache`] ring buffer — small
-/// on purpose so Slice A stays bounded without a durability story.
+/// on purpose so Slice B stays bounded without a durability story.
 pub const IDEMPOTENCY_SLOTS: usize = 16;
 
 /// Fixed-size LRU-ish memoisation of `(operation_id -> result)` for
@@ -135,7 +135,9 @@ fn handle_list(cm: &ComponentManager) -> Result<ProcedureResult, ProcedureError>
 }
 
 // ---------------------------------------------------------------------
-// load — fabricates a component-id.
+// load — Slice B: resolve → compile → insert. Returns the fabricated
+// component-id (UUIDv7); the compiled `wasmtime::component::Component`
+// lives on the registry record for Slice C's `instantiate`.
 // ---------------------------------------------------------------------
 
 fn handle_load(
@@ -148,19 +150,29 @@ fn handle_load(
 
     // Idempotency: repeated operation_id returns the previously
     // assigned handle rather than creating a second component.
+    // Checked BEFORE the compile call so a same-operation retry
+    // short-circuits without a redundant `Component::from_binary`.
     if let Some(op) = ctx.operation_id.as_deref() {
         if let Some(cached) = state.idempotency.get(op) {
             return Ok(cached);
         }
     }
 
-    let outcome = load_into_registry(
+    // Slice-B real compile path. Failed compiles do NOT populate
+    // the idempotency cache — a caller with a fresh operation-id
+    // retrying after fixing bad bytes must not get the stale error
+    // back. This matches the ADR-0010 §Notes idempotency shape:
+    // "returns the previously assigned handle" implies success.
+    let outcome = loader::load(
         &mut state.registry,
+        cm.engine(),
         name,
         source,
         provenance,
         ctx.principal.clone(),
-    );
+    )
+    .map_err(loader_err)?;
+
     let result = ProcedureResult::Rows(vec![Value::String(
         outcome.component_id.to_string(),
     )]);
@@ -186,7 +198,9 @@ fn handle_unload(
 
 // ---------------------------------------------------------------------
 // instantiate — fabricates an instance-id against an existing
-// component. Same idempotency shape as `load`.
+// component. Same idempotency shape as `load`. Slice B does NOT
+// touch the compiled `wasmtime::component::Component` on the
+// referenced record — instance construction lands with Slice C.
 // ---------------------------------------------------------------------
 
 fn handle_instantiate(
@@ -267,7 +281,11 @@ fn handle_stop(
 }
 
 // ---------------------------------------------------------------------
-// start — workflow-class; Slice A returns a synthetic terminal id.
+// start — workflow-class; still returns a synthetic terminal id
+// through Slice B. Uses the fabricating `load_into_registry` stub
+// rather than the real compile path so `start` calls with opaque
+// source strings (the Slice-A shape) continue to work; Slice E
+// rewires this to the workflow substrate.
 // ---------------------------------------------------------------------
 
 fn handle_start(
@@ -373,7 +391,7 @@ fn value_to_uuid(v: &Value, name: &str) -> Result<Uuid, ProcedureError> {
 
 /// Row shape published by `list()`. Matches the ADR-0010 table
 /// definition (`id, name, sha256, size, loaded_at, principal`) plus
-/// the Slice-A `lane` field so tests can observe deferred lane
+/// the crate-internal `lane` field so tests can observe lane
 /// selection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ComponentRow<'a> {
@@ -441,6 +459,15 @@ fn registry_err(e: RegistryError) -> ProcedureError {
     }
 }
 
+/// Slice-B mapping: every loader failure is caller-fixable
+/// (bad source string, unreadable file, unparseable bytes), so
+/// they all surface as `InvalidArgument` rather than `Internal`.
+/// Slice C+ may split I/O errors out as a distinct provider-
+/// retryable class if a retry semantic emerges.
+fn loader_err(e: LoaderError) -> ProcedureError {
+    ProcedureError::InvalidArgument(format!("{e}"))
+}
+
 /// Mutex poison → Internal. A poisoned mutex means an earlier
 /// `invoke` panicked mid-mutation; safest is to refuse further
 /// operations rather than potentially observe partial state.
@@ -461,7 +488,21 @@ fn wall_clock_ns() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
     use wasmos_sql_types::procedures::ProcedureProvider;
+
+    /// Minimum viable component bytes for tests exercising the
+    /// Slice-B compile path. `wat::parse_str("(component)")` is
+    /// the same fixture the loader unit tests use.
+    fn tiny_component_bytes() -> Vec<u8> {
+        wat::parse_str("(component)").expect("wat parses empty component")
+    }
+
+    /// Base64-encoded tiny component — the form the Slice-B loader
+    /// accepts via the bytes-branch of `resolve_source`.
+    fn tiny_component_b64() -> String {
+        base64::engine::general_purpose::STANDARD.encode(tiny_component_bytes())
+    }
 
     fn ctx(op: Option<&str>) -> InvocationContext {
         InvocationContext {
@@ -480,7 +521,7 @@ mod tests {
                 "load",
                 &[
                     Value::String("demo".into()),
-                    Value::String(r#"{"path":"/opt/demo.wasm"}"#.into()),
+                    Value::String(tiny_component_b64()),
                     Value::String(r#"{}"#.into()),
                 ],
                 &ctx(None),
@@ -505,17 +546,27 @@ mod tests {
             panic!("expected Json cell");
         };
         assert!(row.contains(id_str), "list row must include fabricated id");
+        // Slice B — row now carries real sha256 + size.
+        assert!(
+            row.contains(r#""lane":"native""#),
+            "real load lands on native lane: {row}"
+        );
+        assert!(
+            !row.contains(r#""sha256":""""#),
+            "sha256 must not be empty after real compile: {row}"
+        );
     }
 
     #[test]
     fn idempotent_load_returns_same_handle() {
         let cm = ComponentManager::default();
+        let b64 = tiny_component_b64();
         let call = |op: &str| {
             cm.invoke(
                 "load",
                 &[
                     Value::String("demo".into()),
-                    Value::String("{}".into()),
+                    Value::String(b64.clone()),
                     Value::String("{}".into()),
                 ],
                 &ctx(Some(op)),
@@ -528,6 +579,35 @@ mod tests {
         // A fresh operation_id creates a new handle.
         let third = call("op-2");
         assert_ne!(format!("{first:?}"), format!("{third:?}"));
+    }
+
+    #[test]
+    fn load_bad_bytes_surfaces_invalid_argument() {
+        // Slice-B compile error should map to InvalidArgument via
+        // `loader_err`. Pass base64 of 3-byte garbage — resolves,
+        // then wasmtime rejects on parse.
+        let cm = ComponentManager::default();
+        let b64 =
+            base64::engine::general_purpose::STANDARD.encode([0x00u8, 0x01, 0x02]);
+        let err = cm
+            .invoke(
+                "load",
+                &[
+                    Value::String("bad".into()),
+                    Value::String(b64),
+                    Value::String("{}".into()),
+                ],
+                &ctx(None),
+            )
+            .expect_err("must reject");
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)), "{err:?}");
+        // And no partial registry row.
+        let ProcedureResult::Rows(rows) =
+            cm.invoke("list", &[], &ctx(None)).unwrap()
+        else {
+            panic!()
+        };
+        assert!(rows.is_empty(), "failed load must not leave a row: {rows:?}");
     }
 
     #[test]
@@ -552,7 +632,7 @@ mod tests {
                 "load",
                 &[
                     Value::String("c".into()),
-                    Value::String("{}".into()),
+                    Value::String(tiny_component_b64()),
                     Value::String("{}".into()),
                 ],
                 &ctx(None),
@@ -602,13 +682,14 @@ mod tests {
     #[test]
     fn instances_filter_by_component_id() {
         let cm = ComponentManager::default();
+        let b64 = tiny_component_b64();
         let load = |name: &str| {
             let ProcedureResult::Rows(rows) = cm
                 .invoke(
                     "load",
                     &[
                         Value::String(name.into()),
-                        Value::String("{}".into()),
+                        Value::String(b64.clone()),
                         Value::String("{}".into()),
                     ],
                     &ctx(None),
@@ -652,6 +733,10 @@ mod tests {
 
     #[test]
     fn start_returns_synthetic_workflow_id_and_records_component() {
+        // `start` still routes through `load_into_registry` — the
+        // Slice-A stub — so the opaque `{}` source stays acceptable
+        // through Slice B. Slice E swaps `start` onto the workflow
+        // substrate.
         let cm = ComponentManager::default();
         let out = cm
             .invoke(

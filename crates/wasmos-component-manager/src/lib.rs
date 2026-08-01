@@ -1,4 +1,4 @@
-//! `wasmos-component-manager` — Slice A of ADR-0010.
+//! `wasmos-component-manager` — Slice B of ADR-0010.
 //!
 //! Publishes seven administrative procedures under the
 //! `wasmos.components` schema as a native Rust [`ProcedureProvider`]:
@@ -13,15 +13,24 @@
 //! | `wasmos.components.stop(instance_id)` | `atomic` | `wasmos:component-manager/stop` |
 //! | `wasmos.components.start(name, source, config)` | `workflow` | `wasmos:component-manager/start` |
 //!
-//! # Slice A boundary
+//! # Slice B boundary
 //!
 //! - `list`, `instances`, `unload`, `stop` mutate the in-memory
-//!   registry directly.
-//! - `load`, `instantiate`, `start` record caller-supplied intent
-//!   and return fabricated UUIDv7 handles — **no `wasmtime` or
-//!   `wasm-cm` linkage yet**. Slices B onward wire the real
-//!   `wasmtime::component::Component::from_binary` and
-//!   `RuntimeGuest::{parse,instantiate}_component` paths.
+//!   registry directly (unchanged from Slice A).
+//! - `load` now compiles the resolved source into a real
+//!   `wasmtime::component::Component::from_binary`, populates
+//!   sha256 (hex) + byte size on the record, and stores the
+//!   compiled artifact under `ComponentRecord.compiled` for
+//!   Slice-C `instantiate` to pick up. The `source` argument is
+//!   resolved via a path-first / base64-fallback heuristic
+//!   documented on `loader::resolve_source`.
+//! - `instantiate` still fabricates a UUIDv7 instance id and
+//!   never touches the compiled component — Slice C wires the
+//!   `HostComponentLinker` path.
+//! - `start` still returns a synthetic terminal workflow-id and
+//!   routes through the fabricating `load_into_registry` stub so
+//!   opaque source strings continue to work — Slice E rewires
+//!   `start` on the workflow substrate.
 //!
 //! # Capability grammar
 //!
@@ -44,7 +53,7 @@
 //! use wasmos_component_manager::ComponentManager;
 //! use wasmos_sql_types::procedures::ProcedureProvider;
 //!
-//! let cm = Arc::new(ComponentManager::new(Default::default()));
+//! let cm = Arc::new(ComponentManager::new(Default::default())?);
 //! let provider: Arc<dyn ProcedureProvider> = wasmos_component_manager::install(cm);
 //! sql_service.register_procedure_provider(provider);
 //! ```
@@ -71,7 +80,7 @@ pub mod registry;
 use std::sync::Arc;
 use wasmos_sql_types::procedures::ProcedureProvider;
 
-pub use provider::{ComponentManager, Config};
+pub use provider::{ComponentManager, Config, EngineInitError};
 pub use registry::{ComponentRecord, InstanceRecord, LaneHint};
 
 /// Upcast a [`ComponentManager`] into an `Arc<dyn ProcedureProvider>`
