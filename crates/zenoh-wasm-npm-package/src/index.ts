@@ -80,6 +80,14 @@ export {
     type PutStatsRateReporterOptions,
 } from './put-stats-rate-reporter.js';
 
+// Milestone 23 — canonical Prometheus text-format exporter built on
+// PutStatsRateReporter. See src/prometheus-exporter.ts and
+// docs/milestone-23-prometheus.md.
+export {
+    PrometheusExporter,
+    type PrometheusExporterOptions,
+} from './prometheus-exporter.js';
+
 // Advanced: escape hatch to the raw jco surface. Consumers who want to
 // drive the composed .wasm without any wrapper can `import { loadRaw }
 // from '@tegmentum/zenoh-wasm'` and call it directly.
