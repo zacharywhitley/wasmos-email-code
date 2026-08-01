@@ -97,6 +97,33 @@ export interface PrometheusExporterOptions {
  * Every line additionally carries the exporter's static `labels` +
  * (if set) `session="<sessionId>"`.
  *
+ * ### Epoch label (M24-rate-reset)
+ *
+ * When the most recent snapshot carries a non-zero
+ * `PutStatsRate.resetEpoch` (i.e., a caller has issued
+ * `PutStatsRateReporter.resetAtEpoch()` or
+ * `Session.resetPutStatsAtEpoch()`), the exporter surfaces the epoch
+ * as an additional `epoch="<n>"` label on the rate families
+ * (`puts_per_second`, `drops_per_second`). This lets a Prometheus
+ * consumer correlate a rate line with the specific workload-phase
+ * reset it followed. When `resetEpoch === 0n` (unset sentinel — no
+ * epoch-anchored reset has ever landed), the label is omitted so a
+ * consumer that never uses epoch resets sees the pre-M24 output
+ * shape unchanged.
+ *
+ * The label ONLY tags the RATE families — absolute counter families
+ * (`puts_total`, `drops_total`, etc.) are cumulative and are
+ * intentionally NOT epoch-tagged; an epoch reset does not clear
+ * `totalPuts` / `putErrors` (see the `Session.resetPutStats` doc
+ * for the exhaustive list of what a reset clears).
+ *
+ * Cardinality: this label only changes on `resetAtEpoch()` calls,
+ * which by convention are a per-workload-phase event (start/stop,
+ * config swap) — not per snapshot. A caller who stamps a fresh
+ * epoch on every tick will produce one new time-series per tick;
+ * that's a valid but unusual pattern, and Prometheus will handle
+ * it (with the corresponding storage cost).
+ *
  * ### Render behaviour before first tick
  *
  * If `render()` is called BEFORE the first snapshot lands (i.e., inside
@@ -280,11 +307,19 @@ export class PrometheusExporter {
 
         // --- gauge families (skipped before first rate tick) ---
         if (rate) {
+            // Epoch label: only surfaced when a non-zero epoch has
+            // been stamped by a `resetPutStatsAtEpoch(...)` call
+            // (either via `Session` directly or via the reporter's
+            // `resetAtEpoch()` companion). `0n` is the "unset"
+            // sentinel — see `PutStats.resetEpoch` for the contract.
+            const epochLabels: Array<[string, string]> = rate.resetEpoch !== 0n
+                ? [['epoch', rate.resetEpoch.toString()]]
+                : [];
             parts.push(this.family(
                 'puts_per_second',
                 'gauge',
                 'Puts per second measured over the last snapshot window.',
-                [{ value: formatRate(rate.putsPerSec) }],
+                [{ labels: epochLabels, value: formatRate(rate.putsPerSec) }],
             ));
             const routerRate = rate.subscriberDropsPerSec;
             const clientRate = Math.max(0, rate.dropsPerSec - routerRate);
@@ -294,8 +329,8 @@ export class PrometheusExporter {
                 'Drops per second measured over the last snapshot window, ' +
                 'split by drop side.',
                 [
-                    { labels: [['side', 'client']], value: formatRate(clientRate) },
-                    { labels: [['side', 'router']], value: formatRate(routerRate) },
+                    { labels: [...epochLabels, ['side', 'client']], value: formatRate(clientRate) },
+                    { labels: [...epochLabels, ['side', 'router']], value: formatRate(routerRate) },
                 ],
             ));
         }

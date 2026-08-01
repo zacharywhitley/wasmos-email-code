@@ -81,6 +81,8 @@ export interface PutStats {
   subscriberDrops: bigint,
   dropsByReason: DropsByReason,
   dropsBySubscriber: Array<DropsBySubscriberEntry>,
+  dropsBySubscriberEvicted: bigint,
+  resetEpoch: bigint,
 }
 
 export class Link {
@@ -130,6 +132,7 @@ export class Session {
   put(keyExpr: string, payload: Uint8Array): void;
   putStats(): PutStats;
   resetPutStats(): void;
+  resetPutStatsAtEpoch(epoch: bigint): void;
   subscribe(keyExpr: string): Subscription;
   declareQueryable(keyExpr: string): Queryable;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;

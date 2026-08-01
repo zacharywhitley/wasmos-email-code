@@ -97,6 +97,19 @@ export interface PutStatsRate {
      * gauge metrics) don't need a separate `session.putStats()` call.
      */
     absolutePutStats: PutStats;
+    /**
+     * Convenience mirror of `absolutePutStats.resetEpoch` — the
+     * cursor stamped by the most recent
+     * `Session.resetPutStatsAtEpoch()` call (or `0n` if only the
+     * plain `resetPutStats()` variant was used, or no reset has
+     * been issued). Surfaced at the top level so a metrics exporter
+     * can label a rate line with the epoch without reaching into
+     * `absolutePutStats`.
+     *
+     * See `PutStats.resetEpoch` (session.ts) for the full contract,
+     * including the `0n` "unset" sentinel convention.
+     */
+    resetEpoch: bigint;
 }
 
 /**
@@ -167,6 +180,17 @@ interface HistoryEntry {
  *   * **Manual — bypass**: call `session.putStats()` yourself if the
  *     canonical shape doesn't fit. This class is opt-in sugar; nothing
  *     stops a consumer from re-implementing the diff loop.
+ *
+ * Two reset flavours are exposed:
+ *
+ *   * `reset()` — clears the reporter ring AND calls plain
+ *     `session.resetPutStats()`. The epoch cursor slot (surfaced by
+ *     `PutStatsRate.resetEpoch`) is preserved untouched.
+ *   * `resetAtEpoch(epoch)` — clears the reporter ring AND calls
+ *     `session.resetPutStatsAtEpoch(epoch)`, stamping `epoch` on the
+ *     cursor slot so subsequent snapshots carry
+ *     `resetEpoch === epoch` for correlation with a workload phase
+ *     tag by a downstream metrics pipeline.
  *
  * @example
  * ```ts
@@ -295,6 +319,39 @@ export class PutStatsRateReporter {
     }
 
     /**
+     * Cursor-anchored companion to `reset()`. Calls
+     * `Session.resetPutStatsAtEpoch(epoch)` on the underlying
+     * session, then clears the reporter's internal snapshot ring
+     * so the next `snapshot()` / `rates()` yield starts a fresh
+     * baseline.
+     *
+     * Enables metrics pipelines to correlate exported rate deltas
+     * with a workload-phase tag: on phase change, call
+     * `reporter.resetAtEpoch(newEpoch)`; every subsequent
+     * `snapshot()` carries `resetEpoch === newEpoch` (mirrored at
+     * both the top level and inside `absolutePutStats`), so the
+     * exporter / dashboard can label rate lines by the epoch that
+     * generated them.
+     *
+     * The clamp-to-zero rate semantics from the plain `reset()`
+     * apply here too — a snapshot straddling this call sees
+     * `putsPerSec` / `dropsPerSec` clamp non-negative if the
+     * counters zeroed mid-window, so metric plots don't show a
+     * spurious downward spike.
+     *
+     * @param epoch Opaque u64. Convention: wall-clock ms,
+     *              seconds-since-startup, or an application-defined
+     *              logical clock. `0` is the "unset" sentinel — do
+     *              not use as a live epoch (a snapshot reading
+     *              `resetEpoch === 0n` cannot be distinguished from
+     *              "no epoch reset ever issued").
+     */
+    async resetAtEpoch(epoch: bigint | number): Promise<void> {
+        this.history = [];
+        await this.session.resetPutStatsAtEpoch(epoch);
+    }
+
+    /**
      * The current retained history depth (number of snapshots
      * retained for smoothing). Useful for tests and debugging.
      */
@@ -373,6 +430,7 @@ export class PutStatsRateReporter {
             dropsBySubscriberDelta,
             dropsByReasonDelta,
             absolutePutStats: after.stats,
+            resetEpoch: after.stats.resetEpoch,
         };
     }
 }
