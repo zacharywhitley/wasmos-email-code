@@ -49,6 +49,35 @@ const SIG_PORT = parseInt(process.env.M19_SIG_PORT || '9989', 10);
 const CDP_PORT_BASE = parseInt(process.env.M19_CDP_PORT_BASE || '9340', 10);
 const OVERALL_TIMEOUT_MS = parseInt(process.env.M19_TIMEOUT_MS || '180000', 10);
 const M19_COUNT = Math.max(1, parseInt(process.env.M19_COUNT || '5', 10));
+// M30-chord-large — per-peer stagger between successive Chromium
+// navigate() calls. Originally 500ms fixed; M29 retro flagged this
+// as the top pre-run overhead source (10 × 500ms = 5s at N=10; 20 ×
+// 500ms = 10s at N=20). M30 lowers the default to 200ms and makes
+// it env-overridable. The stagger's purpose is to bound the number
+// of concurrent join-time offers to the WS signalling server (see
+// signalling-server.mjs — synchronous socket writes, no backpressure).
+// Empirically at 200ms/peer up to N=20 the signalling server keeps
+// up cleanly; drops manifest as `dc did not open` (currently zero
+// in observed runs). Set to a larger value if signalling appears
+// saturated on slower hardware.
+const M19_NAV_STAGGER_MS = Math.max(
+    0,
+    parseInt(process.env.M19_NAV_STAGGER_MS || '200', 10),
+);
+// M30-chord-large — CDP port allocation guard. Historically the
+// orchestrator assumed CDP_PORT_BASE + MESH_SIZE - 1 sits within the
+// ephemeral safe range 9340..9399. At MESH_SIZE=20 with the default
+// base 9340 that ceiling is 9359 (fine); at MESH_SIZE=60+ we would
+// spill into 9400+. This check bails early with a clear message
+// instead of failing mid-spawn with a bind conflict.
+const CDP_PORT_MAX = CDP_PORT_BASE + MESH_SIZE - 1;
+if (CDP_PORT_MAX > 9999) {
+    console.error(
+        `[orchestrator] CDP port range ${CDP_PORT_BASE}..${CDP_PORT_MAX} exceeds 9999 ceiling; ` +
+        `raise M19_CDP_PORT_BASE or lower MESH_SIZE`,
+    );
+    process.exit(2);
+}
 // M28 — settle time (ms) after subscribe, before publish. Threaded
 // to driver.js as ?settlems=. Router HAT's TreesComputationWorker
 // runs on a 100ms delay + one-tick queue and needs more convergence
@@ -268,7 +297,19 @@ class Cdp {
     close() { try { this.socket.close(); } catch (_) {} }
 }
 
-async function waitForCdp(port, timeoutMs = 15000) {
+// M30-chord-large — CDP wait timeout scales with MESH_SIZE. At N=20
+// the second N=20 run of M30 hit a `Chrome CDP did not come up in
+// 15000ms` when 20 Chrome processes contended for CPU/disk during
+// simultaneous boot. Baseline 15s + 500ms/peer past N=10 tracks the
+// observed 20–25s worst-case boot when the machine is warm but under
+// load. Env override for slower CI hardware.
+const CDP_WAIT_TIMEOUT_MS = Math.max(
+    5000,
+    parseInt(process.env.M19_CDP_WAIT_TIMEOUT_MS
+        || String(15000 + Math.max(0, MESH_SIZE - 10) * 500), 10),
+);
+
+async function waitForCdp(port, timeoutMs = CDP_WAIT_TIMEOUT_MS) {
     const start = Date.now();
     while (Date.now() - start < timeoutMs) {
         try {
@@ -322,12 +363,25 @@ process.on('exit', cleanup);
 process.on('SIGINT', () => { cleanup(); process.exit(130); });
 process.on('SIGTERM', () => { cleanup(); process.exit(143); });
 
-// Spawn all N Chromes.
+// Spawn all N Chromes. M30-chord-large — small inter-spawn stagger
+// (env `M19_CHROME_SPAWN_STAGGER_MS`, default 50ms) reduces the
+// thundering-herd problem when 20 Chrome processes contend for
+// CPU/disk while initializing (observed at N=20: CDP port bind
+// exceeded the 15s waitForCdp timeout when spawning all-at-once).
+// 50ms × N=20 = 1s total added wall clock, tiny relative to the
+// 25+s Chrome boot itself, and it eliminates the boot-time races.
+const CHROME_SPAWN_STAGGER_MS = Math.max(
+    0,
+    parseInt(process.env.M19_CHROME_SPAWN_STAGGER_MS || '50', 10),
+);
 const cdps = new Map(); // peerId → { proc, cdp, port }
 for (let i = 0; i < MESH_SIZE; i++) {
     const port = CDP_PORT_BASE + i;
     chromeSpawn(PEER_IDS[i], port);
     cdps.set(PEER_IDS[i], { port });
+    if (CHROME_SPAWN_STAGGER_MS > 0 && i < MESH_SIZE - 1) {
+        await new Promise((r) => setTimeout(r, CHROME_SPAWN_STAGGER_MS));
+    }
 }
 
 // Wait for all CDP endpoints in parallel.
@@ -368,11 +422,14 @@ for (const peerId of PEER_IDS) {
     const url = `${pageBase}?peerId=${encodeURIComponent(peerId)}&${commonQ}`;
     await cdps.get(peerId).cdp.navigate(url);
     console.log(`[orchestrator] ${peerId} -> ${url}`);
-    // Small stagger so joins are strictly ordered — bounds the number
-    // of concurrent join-time offers to <= mesh_size. Also gives the
-    // wasm bundle load enough time to happen before subsequent peers
-    // start expecting connections back.
-    await new Promise((r) => setTimeout(r, 500));
+    // M30-chord-large — configurable stagger (default 200ms; env
+    // `M19_NAV_STAGGER_MS`). Bounds the number of concurrent join-
+    // time offers on the WS signalling server. At N=20 the previous
+    // fixed 500ms/peer added 10s of pre-run wall clock; 200ms cuts
+    // that to 4s while preserving deterministic joiner ordering.
+    if (M19_NAV_STAGGER_MS > 0) {
+        await new Promise((r) => setTimeout(r, M19_NAV_STAGGER_MS));
+    }
 }
 
 // ---------------------------------------------------------------------
