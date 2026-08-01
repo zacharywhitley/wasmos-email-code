@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>wasmos-browser scaffold — runtime-guest smoke</title>
+    <style>
+      html {
+        color-scheme: light dark;
+        font: 15px/1.5 system-ui, sans-serif;
+      }
+      body {
+        margin: 3rem auto;
+        max-width: 44rem;
+        padding: 0 1.5rem;
+      }
+      h1 { font-size: 1.4rem; margin-bottom: 0.4rem; }
+      p { color: color-mix(in srgb, currentColor 70%, transparent); }
+      code, pre {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.9em;
+      }
+      #status {
+        margin: 1.5rem 0 0.4rem;
+        padding: 0.6rem 0.9rem;
+        border-radius: 6px;
+        border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+      }
+      #status.ok { border-color: #3a3; }
+      #status.err { border-color: #c33; }
+      #log {
+        margin-top: 1.5rem;
+        padding: 0.6rem 0.9rem;
+        border-radius: 6px;
+        background: color-mix(in srgb, currentColor 6%, transparent);
+        white-space: pre-wrap;
+        min-height: 6rem;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>wasmos-browser — runtime-guest smoke test</h1>
+    <p>
+      Fetches <code>/wasmcm_runtime_guest.wasm</code>, instantiates it
+      via the browser's built-in <code>WebAssembly.instantiate</code>,
+      binds the <code>wasmos:host/transport@0.1.0</code> +
+      <code>wasmos:host/embedder-callbacks@0.1.0</code> WIT interfaces
+      as closures per the wit-js-bindgen runtime-guest pattern. No
+      jco — the runtime-guest is the portable executor.
+    </p>
+    <div id="status">Booting…</div>
+    <pre id="log"></pre>
+    <script type="module" src="./src/smoke.mjs"></script>
+  </body>
+</html>

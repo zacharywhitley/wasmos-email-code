@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>form-recovery — browser tab that survives close</title>
+    <style>
+      html {
+        color-scheme: light dark;
+        font: 15px/1.5 system-ui, sans-serif;
+      }
+      body {
+        margin: 3rem auto;
+        max-width: 44rem;
+        padding: 0 1.5rem;
+      }
+      h1 { font-size: 1.4rem; margin-bottom: 0.4rem; display: flex; align-items: center; gap: 0.5rem; }
+      p { color: color-mix(in srgb, currentColor 70%, transparent); }
+      label { display: block; margin: 1rem 0 0.25rem; font-weight: 600; }
+      input[type="text"], textarea {
+        width: 100%;
+        padding: 0.5rem 0.6rem;
+        border-radius: 6px;
+        border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        box-sizing: border-box;
+      }
+      textarea { min-height: 10rem; resize: vertical; font-family: inherit; }
+      .radio-row { display: flex; gap: 1rem; margin-top: 0.25rem; }
+      .radio-row label { display: inline-flex; align-items: center; gap: 0.3rem; margin: 0; font-weight: normal; }
+      .dot {
+        display: inline-block;
+        width: 0.7rem;
+        height: 0.7rem;
+        border-radius: 50%;
+        background: color-mix(in srgb, currentColor 30%, transparent);
+        transition: background 0.2s;
+      }
+      .dot.dirty { background: #e33; }
+      #status {
+        margin: 1.5rem 0 0.4rem;
+        padding: 0.6rem 0.9rem;
+        border-radius: 6px;
+        border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+        font-size: 0.9em;
+      }
+      #status.ok { border-color: #3a3; }
+      #status.err { border-color: #c33; }
+      .meta {
+        display: flex;
+        gap: 1rem;
+        margin-top: 0.5rem;
+        font-size: 0.85em;
+        color: color-mix(in srgb, currentColor 60%, transparent);
+      }
+      .meta code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>
+      form-recovery
+      <span id="dirtyDot" class="dot" title="unsaved changes"></span>
+    </h1>
+    <p>
+      A form whose state survives closing the tab. Every edit is
+      debounced-serialised to <code>localStorage</code>; on reload
+      the state is hydrated back. Title, body, priority, cursor
+      offset, and the dirty flag all round-trip.
+    </p>
+
+    <div id="status">Booting…</div>
+
+    <label for="title">Title</label>
+    <input id="title" type="text" placeholder="Subject line" />
+
+    <label for="body">Body</label>
+    <textarea id="body" placeholder="Long text — the piece a user would most hate to retype."></textarea>
+
+    <label>Priority</label>
+    <div class="radio-row">
+      <label><input type="radio" name="priority" value="low" /> Low</label>
+      <label><input type="radio" name="priority" value="normal" /> Normal</label>
+      <label><input type="radio" name="priority" value="high" /> High</label>
+    </div>
+
+    <div class="meta">
+      <span>cursor: <code id="cursor">0</code></span>
+      <span>envelope: <code id="envSize">0</code> B</span>
+      <span>saves: <code id="saveCount">0</code></span>
+      <span>runtime-guest: <code id="rgStatus">…</code></span>
+    </div>
+
+    <script type="module" src="./main.mjs"></script>
+  </body>
+</html>

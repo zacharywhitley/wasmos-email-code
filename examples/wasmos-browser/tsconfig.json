@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "allowJs": true,
+    "checkJs": false,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "lib": ["ES2022", "DOM"]
+  },
+  "include": [
+    "src/index.mjs",
+    "src/wasmcm-runtime-guest-loader.mjs",
+    "src/transport-impl.mjs",
+    "src/embedder-callbacks-impl.mjs",
+    "src/index.d.mts",
+    "src/wasmcm-runtime-guest-loader.d.mts"
+  ]
+}
