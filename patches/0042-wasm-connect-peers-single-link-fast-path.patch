@@ -1,0 +1,150 @@
+Patch 0040 — wasm `connect_peers_single_link` fast-path (M27).
+
+Unblocks `Session.open({ mode: 'peer' | 'router' })` from wasm-wasip2
+consumers (Node.js against zenohd via `ext/ws://…`, and browser peer
+mode wired via the M19 mesh). Pre-M27 the wasm probe hung
+indefinitely at `Session.open`; zenohd's log showed a WebSocket
+accept but no InitSyn ever arrived from the wasm side. Root-caused
+in `connect_peers_single_link → peers_connector_retry`.
+
+## Symptom
+
+Before patch 0040, running
+`crates/zenoh-wasm-npm-package/examples/m26-wasm-router-probe.mjs`
+(or the equivalent shape with `mode: 'peer'`) against a live zenohd
+`--listen ws/127.0.0.1:7447` hangs forever inside `Session.open`.
+Zenohd log:
+
+    Will use Universal transport!
+    New transport link accepted from … (Inbound, ws)
+    Failed to accept link before deadline (10000ms)
+
+I.e. the JS-side WebSocket connect succeeded, but the wasm-side
+`open_link` FSM never sent InitSyn. Client mode
+(`crates/zenoh-wasm-npm-package/examples/node-hello.mjs`) opens
+against the same zenohd immediately.
+
+## Root cause
+
+In `zenoh/src/net/runtime/orchestrator.rs::connect_peers_single_link`,
+the loop over `peers` gates the fast (no-retry) call to
+`peer_connector(endpoint).await` on:
+
+    if retry_config.timeout().is_zero()
+        || self.get_global_connect_timeout().is_zero() { … }
+    else { peers_to_retry.push(endpoint); }
+
+The connect-timeout defaults
+(`commons/zenoh-config/src/defaults.rs::connect::timeout_ms`) are
+mode-dependent:
+
+    router: Some(-1),   // => Duration::MAX; NOT zero
+    peer:   Some(-1),   // => Duration::MAX; NOT zero
+    client: Some(0),    // => Duration::ZERO; hits the fast path
+
+So client mode on wasm always fast-paths; peer/router mode always
+fall into `peers_connector_retry`. That function relies on
+`tokio::select!` on `tokio::time::sleep(wait_time)` inside a
+`FuturesUnordered` loop.
+
+On wasm the whole `zenoh::open(config).await` chain executes behind
+`ZRuntime::Application.block_in_place(fut)`. Patch 0023 §B routes
+`block_in_place` through a reentry-safe manual-poll spin with a
+`wasm_noop_waker` whenever it is called from inside
+`Runtime::block_on` (which is the case here, because the session
+component wraps `zenoh::open(...).await` in
+`ZRUNTIME_POOL.block_on(&ZRuntime::Application, …)`).
+
+The tokio scheduler is therefore blocked (it is running the outer
+`block_on`); no scheduler tick fires the time driver; no timer
+future queued during the spin ever observes its deadline pass;
+`tokio::time::sleep(Duration::ZERO)` returns Pending on the first
+poll and never resolves.
+
+Diagnostic trace (`[m27-diag]` markers added and reverted in the
+same milestone) confirmed the hang exactly here:
+
+    peers_connector_retry: seeding retry task for
+        ext/ws://127.0.0.1:7447/ wait_time=ZERO
+    peers_connector_retry: entering while-loop over tasks
+    wait_next_peer_retry: entering select, wait_time=0ns
+    <hangs indefinitely — no "sleep fired" line ever prints>
+
+## Fix
+
+On wasm, always take the fast (no-retry) path in
+`connect_peers_single_link`. The retry loop is not meaningful for
+wasm callers anyway: connect endpoints on wasm are always
+`ext/<key>` locators pre-registered in the per-session
+`ExternalLinkRegistry` (patch 0019). Either the key is present at
+`open` time or it isn't — retrying with a wall-clock delay does not
+add runway. The fast path calls `peer_connector(endpoint).await`
+inline, whose only tokio-time dependency is
+`tokio::time::timeout(open_timeout, …)` around the Init/Open FSM
+which does resolve — see the timeout wrapper on wasip2 in
+`io/zenoh-transport/src/unicast/manager.rs::open_transport_unicast`.
+
+Native semantics unchanged: the `#[cfg(not(target_family = "wasm"))]`
+branch keeps the original `is_zero() || is_zero()` predicate
+verbatim.
+
+## Scope
+
+- 1 file: `zenoh/src/net/runtime/orchestrator.rs`
+- 1 hunk: replaces the `if <predicate>` opening with a cfg-gated
+  `take_fast_path` binding and a bare `if take_fast_path`.
+- No changes to `peers_connector_retry` — it stays intact for the
+  native branches, and continues to compile on wasm even though
+  nothing reaches it there.
+- No changes to `connect.timeout_ms` defaults — those are upstream
+  semantics we do not want to fork.
+
+## Verification
+
+- `cargo check -p zenoh --features unstable`: clean.
+- `cargo check -p zenoh-wasm-session-component --target
+  wasm32-wasip2`: clean.
+- `node crates/zenoh-wasm-npm-package/examples/m26-wasm-router-
+  probe.mjs`: opens in ~120 ms, 3/3 local echoes.
+- `node crates/zenoh-wasm-npm-package/examples/node-hello.mjs`:
+  client mode still works (unchanged path).
+
+diff --git a/zenoh/src/net/runtime/orchestrator.rs b/zenoh/src/net/runtime/orchestrator.rs
+--- a/zenoh/src/net/runtime/orchestrator.rs
++++ b/zenoh/src/net/runtime/orchestrator.rs
+@@ -815,7 +815,34 @@
+         for peer in peers {
+             let endpoint = peer.clone();
+             let retry_config = self.get_connect_retry_config(&endpoint);
+-            if retry_config.timeout().is_zero() || self.get_global_connect_timeout().is_zero() {
++            // Patch 0040 (M27): on wasm, always take the fast (no-retry)
++            // path regardless of `connect.timeout_ms` / `retry.period_init_ms`.
++            //
++            // Rationale. The retry path (`peers_connector_retry`) uses
++            // `tokio::select!` on `tokio::time::sleep(wait_time)`. When the
++            // whole `zenoh::open(...).await` chain runs behind
++            // `ZRuntime::Application.block_in_place(fut)` (which patch 0023
++            // routes through a reentry-safe manual poll with a noop waker
++            // when nested inside `Runtime::block_on`), the tokio scheduler
++            // isn't polling: any tokio time-driver-backed future queued
++            // during the spin never observes its deadline pass. `sleep(ZERO)`
++            // becomes indefinite Pending; the whole retry loop hangs.
++            //
++            // The condition below matches the effective behavior of client
++            // mode on wasm today (where `defaults::connect::timeout_ms.client
++            // = 0` sends every endpoint straight through the fast path).
++            // For peer/router the default is -1 (=> Duration::MAX), which is
++            // what steers them into the retry loop. Wasm has no meaningful
++            // retry runway here — endpoints are pre-registered in the
++            // per-session `ExternalLinkRegistry`, so `peer_connector` either
++            // succeeds or fails on the first try; there is nothing to retry
++            // against.
++            #[cfg(target_family = "wasm")]
++            let take_fast_path = true;
++            #[cfg(not(target_family = "wasm"))]
++            let take_fast_path = retry_config.timeout().is_zero()
++                || self.get_global_connect_timeout().is_zero();
++            if take_fast_path {
+                 tracing::debug!(
+                     "Try to connect: {:?}: global timeout: {:?}, retry: {:?}",
+                     endpoint,
