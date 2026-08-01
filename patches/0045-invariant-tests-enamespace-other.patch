@@ -1,0 +1,377 @@
+From f794a2f24eef8c697296c2fd7b528286dccdde8f Mon Sep 17 00:00:00 2001
+From: m29 <m29@local>
+Date: Sat, 1 Aug 2026 13:46:17 -0400
+Subject: [PATCH] test(m29-enamespace-other): ENamespace-Other integration test
+ at route_data
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Closes the M28-followup coverage gap for the SECOND `DropReason::Other`
+source patch 0030 (M22-upstream — drop-reason enrichment) wired:
+`ENamespace::send_push_with_reason` returning `Err(DropReason::Other)` on
+ingress-namespace prefix mismatch. M28 patch 0043 covered the analogous
+`Mux::can_schedule → false → Other` interceptor branch; this patch covers
+the second `Other` source at the same `route_data` counter-attribution
+site so no fold-in regression in either code path silently reattributes
+one axis onto another.
+
+Design (Option 3 from `docs/milestone-29-enamespace-other.md` §design —
+chose the local-session `new_session_with_namespace` approach over the
+Option 1 `MockScheduleMode::NamespaceMismatch` variant + Option 2
+`FaceDef.namespace` field alternatives because both would need a new
+seam in `Gateway::new_transport_unicast` between mock-transport
+construction and gateway registration — the transport-unicast path
+constructs the `Mux` internally and offers no seam for wrapping the
+primitives in an `ENamespace`. `Gateway::new_session` already accepts
+an arbitrary `Arc<dyn EPrimitives + Send + Sync>` — the exact
+construction path production wasm sessions with a namespace take
+through `Runtime::new_primitives` — so a test helper can wrap a
+`RecordingPrimitives` in `ENamespace::new(namespace, recorder)` and
+pass it in with zero production-code changes):
+
+* `zenoh/src/net/tests/regions/mod.rs`:
+  * New `Harness::new_session_with_namespace(namespace)` helper.
+    Constructs a local session whose `FaceState::primitives` is an
+    `ENamespace::new(namespace, recorder)` — same construction path as
+    `Runtime::new_primitives` when `Config::namespace` is set. Test-
+    only; callers that don't need namespace enforcement keep using
+    `new_session`.
+  * Import addition: `crate::net::routing::namespace::ENamespace`.
+
+* `zenoh/src/net/tests/regions/pubsub_invariants.rs`:
+  * Module doc-comment extended with the M29 row of the coverage
+    matrix and the ENamespace-Other observable at this layer (patch
+    0030 wires TWO `Other` sources — the `Mux::can_schedule` branch
+    and the `ENamespace::handle_namespace_ingress` branch).
+  * One new test appended below the M28 tests:
+    `enamespace_ingress_mismatch_charges_other` —
+    single-destination fan-out to an ENamespace-wrapped local
+    subscriber whose namespace does NOT cover the pushed wire_expr.
+    Asserts `push_drops == 100`, `drops_by_reason[Other] == 100`,
+    every other slot 0, per-sub map has one entry at 100, and —
+    specific to the ENamespace-Other axis — the destination
+    recorder is EMPTY (the ENamespace short-circuits at
+    `handle_namespace_ingress` BEFORE forwarding to the wrapped
+    inner primitives; same observable pattern as the M28 patch 0043
+    `Mux::can_schedule → false` recorder-empty assertion, at the
+    layer one above).
+  * Import addition: `zenoh_keyexpr::OwnedNonWildKeyExpr`.
+
+Verification:
+
+* `cargo test -p zenoh --features test --lib pubsub_invariants` —
+  10/10 PASS (4 M26 + 3 M27 + 2 M28 + 1 M29).
+* `cargo test -p zenoh --features test --lib` — 103/103 PASS (102
+  pre-existing + 1 new).
+* `cargo check -p zenoh` native (default features) — clean.
+* `cargo check -p zenoh --target wasm32-wasip2 --no-default-features
+  --features link-memory` — clean.
+* Test-only additions (`#[cfg(feature = "test")]` gate on
+  `zenoh::net::tests::regions`). No wasm regen — no runtime source
+  changed, the new helper lives entirely under the test harness.
+  Same reasoning as the M26 / M27 / M28 landing docs.
+* Baselines untouched — the M11 / M21 / M22 / M23 e2e scripts were
+  not re-run because no source under `crates/zenoh-wasm-*` changed
+  and the patch's blast radius is confined to `#[cfg(feature =
+  "test")]` code in `zenoh`. Same precedent as M26 / M27 / M28.
+---
+ zenoh/src/net/tests/regions/mod.rs            |  38 ++++
+ .../net/tests/regions/pubsub_invariants.rs    | 199 +++++++++++++++++-
+ 2 files changed, 227 insertions(+), 10 deletions(-)
+
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index d0e0e9d..cbcda94 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -77,6 +77,7 @@ use crate::net::{
+         dispatcher::face::Face,
+         gateway::{Gateway, GatewayBuilder},
+         interceptor::{InterceptorContext, InterceptorTrait, InterceptorsChain},
++        namespace::ENamespace,
+         RoutingContext,
+     },
+     runtime::{Runtime, RuntimeBuilder},
+@@ -936,6 +937,43 @@ impl Harness {
+         }
+     }
+ 
++    /// Patch 0045 (M29-enamespace-other): construct a local session whose
++    /// [`FaceState::primitives`] is an [`ENamespace`] wrapping the
++    /// per-face [`RecordingPrimitives`]. Any push the router routes to
++    /// this face whose `wire_expr` does not begin with `namespace` is
++    /// rejected by [`ENamespace::send_push_with_reason`] with
++    /// `Err(DropReason::Other)` (patch 0030 M22-upstream) — the src
++    /// face's `push_drops` and `drops_by_reason[Other]` counters bump in
++    /// lockstep, and the wrapped recorder is never consulted (mirroring
++    /// the M28 `InterceptorReject` recorder-empty invariant).
++    ///
++    /// Uses `gateway.new_session` (the same construction path production
++    /// wasm sessions use through
++    /// `Runtime::new_primitives`) rather than
++    /// `gateway.new_transport_unicast`, because the transport-unicast
++    /// path constructs the `Mux` internally and offers no seam for
++    /// wrapping the primitives in an `ENamespace`. See
++    /// `docs/milestone-29-enamespace-other.md` for the Option decision
++    /// (local-session vs gateway-seam) and the M30-followup.
++    ///
++    /// Test-only. Callers that don't need namespace enforcement should
++    /// keep using [`new_session`](Self::new_session).
++    pub(crate) fn new_session_with_namespace(
++        &self,
++        namespace: zenoh_keyexpr::OwnedNonWildKeyExpr,
++    ) -> MockFace {
++        let recorder = Arc::new(RecordingPrimitives::new());
++        let primitives: Arc<dyn EPrimitives + Send + Sync> =
++            Arc::new(ENamespace::new(namespace, recorder.clone()));
++        let face = self.gateway.new_session(primitives);
++        MockFace {
++            face,
++            recorder,
++            demux: None,
++            _data: None,
++        }
++    }
++
+     /// Attach a mock face to the gateway and return its handle.
+     ///
+     /// For `Region::Local`, this calls [`Gateway::new_primitives`] directly.
+diff --git a/zenoh/src/net/tests/regions/pubsub_invariants.rs b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+index 76d50a6..465ec54 100644
+--- a/zenoh/src/net/tests/regions/pubsub_invariants.rs
++++ b/zenoh/src/net/tests/regions/pubsub_invariants.rs
+@@ -13,8 +13,9 @@
+ //
+ 
+ //! Patch 0038 (M26-invariant-test) + patch 0040 (M27-invariant-queue)
+-//! + patch 0043 (M28-other-drop-test): counter-invariant integration
+-//! tests at the `route_data` fan-out layer.
++//! + patch 0043 (M28-other-drop-test) + patch 0045
++//! (M29-enamespace-other): counter-invariant integration tests at the
++//! `route_data` fan-out layer.
+ //!
+ //! `Mux::send_push_with_reason` (patch 0030, M22-upstream — drop-reason
+ //! enrichment) has four observable outcomes:
+@@ -27,14 +28,21 @@
+ //!   (destination pipeline refused).
+ //! * `Ok(true)` from `schedule` → `Ok(())` (healthy).
+ //!
+-//! The M28 additions close the coverage matrix at this layer:
++//! `ENamespace::send_push_with_reason` (patch 0030, same milestone)
++//! adds a fifth `Other`-yielding path: `handle_namespace_ingress`
++//! returning `false` — the destination face's namespace prefix does
++//! not cover the pushed `wire_expr`. Both `Other` sources converge on
++//! the same `route_data` counter-attribution site.
+ //!
+-//! | DropReason axis  | M26 patch 0038 | M27 patch 0040 | M28 patch 0043 |
+-//! |------------------|---------------|---------------|---------------|
+-//! | `FaceClosed`     | ✓ (Broken)    | ✓ (mixed)     | ✓ (mixed all-4)|
+-//! | `QueueFull`      |               | ✓ (all + alt) | ✓ (mixed all-4)|
+-//! | `Other`          |               |               | ✓ (dedicated + mixed) |
+-//! | Healthy control  | ✓ (mixed)     | ✓ (alt)       | ✓ (mixed all-4)|
++//! After M29 the coverage matrix at this layer is:
++//!
++//! | DropReason axis        | M26 patch 0038 | M27 patch 0040 | M28 patch 0043 | M29 patch 0045 |
++//! |------------------------|---------------|---------------|---------------|----------------|
++//! | `FaceClosed`           | Broken        | mixed         | mixed all-4   |                |
++//! | `QueueFull`            |               | all + alt     | mixed all-4   |                |
++//! | `Other` (Mux)          |               |               | dedicated + mixed |            |
++//! | `Other` (ENamespace)   |               |               |               | dedicated      |
++//! | Healthy control        | mixed         | alt           | mixed all-4   |                |
+ //!
+ //! `UnknownSubscriber` and `Timeout` remain unwired at the source
+ //! (see the `DropReason` enum doc in `net::primitives::mod.rs`) — no
+@@ -59,7 +67,13 @@
+ //! InterceptorReject stores an always-rejecting `InterceptorsChain`
+ //! on the destination `Mux` (patch 0043) after gateway registration
+ //! so the injection cannot perturb setup-time OAM / Declare traffic.
+-//! See `docs/milestone-28-other-drop-test.md` for the design.
++//! The M29 ENamespace-Other test uses `Harness::new_session_with_
++//! namespace` (patch 0045 addition), which constructs a local session
++//! whose `FaceState::primitives` is an `ENamespace::new(namespace,
++//! recorder)` — the same construction path production wasm sessions
++//! with a namespace take through `Runtime::new_primitives`. See
++//! `docs/milestone-28-other-drop-test.md` and
++//! `docs/milestone-29-enamespace-other.md` for the designs.
+ 
+ use std::sync::atomic::Ordering;
+ 
+@@ -67,6 +81,16 @@ use zenoh_protocol::core::{Region, WhatAmI};
+ 
+ use super::{try_init_tracing_subscriber, FaceDef, HarnessBuilder, MockScheduleMode};
+ use crate::net::primitives::DropReason;
++// Patch 0045 (M29-enamespace-other): the second `DropReason::Other`
++// source added by patch 0030 (M22-upstream — drop-reason enrichment) is
++// `ENamespace::send_push_with_reason`'s ingress-prefix rejection. The
++// `Harness::new_session_with_namespace` helper wraps a local session's
++// primitives in `ENamespace`, so a push whose `wire_expr` does not
++// match the namespace prefix is charged to `Other` at the same
++// `route_data` counter site the M28 patch 0043 tests exercise via the
++// `Mux::can_schedule → false` interceptor branch. See
++// `docs/milestone-29-enamespace-other.md` for the design.
++use zenoh_keyexpr::OwnedNonWildKeyExpr;
+ 
+ /// Total number of pushes fired in each test. Small enough that every
+ /// test stays well under 100 ms on a laptop, large enough that a
+@@ -1144,3 +1168,158 @@ fn mixed_all_four_reasons_partition_correctly() {
+         "each failing face must appear in the per-subscriber breakdown at N (healthy face absent)",
+     );
+ }
++
++// -----------------------------------------------------------------------------
++// M29-enamespace-other (patch 0045): coverage for the SECOND `Other` source
++// wired by patch 0030 — `ENamespace::send_push_with_reason` returning
++// `Err(DropReason::Other)` on ingress-namespace mismatch. The M28 patch 0043
++// tests cover the `Mux::can_schedule → false → Other` branch that fires when
++// an interceptor rejects a message before it reaches the transport pipeline.
++// This test covers the analogous prefix-filter branch that fires one layer
++// up in the ENamespace wrapper.
++//
++// Uses the `Harness::new_session_with_namespace` helper (patch 0045 addition),
++// which constructs a local session whose `FaceState::primitives` is an
++// `ENamespace::new(namespace, recorder)` — the same construction path
++// production wasm sessions with a namespace take through
++// `Runtime::new_primitives`.
++// -----------------------------------------------------------------------------
++
++/// Every drop on a fan-out to a single ENamespace-wrapped destination whose
++/// namespace prefix does NOT match the pushed `wire_expr` must bump
++/// `push_drops` AND `drops_by_reason[Other]` in lockstep, and no other slot
++/// of `drops_by_reason` may bump. Structural analogue of the M28
++/// `interceptor_reject_face_drops_all_charged_to_other` test, for the
++/// second `Other` source patch 0030 wired.
++///
++/// Because ENamespace short-circuits at `handle_namespace_ingress` BEFORE
++/// forwarding to the wrapped inner primitives (the per-face
++/// `RecordingPrimitives`), the destination's recorder must be empty for
++/// pushes — same observable used by M28 to prove the rejection preceded
++/// the transport pipeline. The M28 empty-recorder assertion applies here
++/// for the exact same reason at the ENamespace layer.
++#[test]
++fn enamespace_ingress_mismatch_charges_other() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++
++    // `[Region::Local, S1]` — Local for the ENamespace-wrapped subscriber
++    // session (added via `new_session_with_namespace`), S1 for the
++    // publishing peer (added via `new_face`). Same-harness routing
++    // fans out pushes from the S1 face to Local subscribers when the
++    // subscriber's declared key expression matches the push key.
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1])
++        .build();
++
++    let pub_face = g.new_face(FaceDef::default().mode(WhatAmI::Peer).region(S1));
++
++    // ENamespace-wrapped local session. Namespace `allowed` — any push
++    // whose `wire_expr` does NOT begin with `allowed/` gets rejected at
++    // `ENamespace::handle_namespace_ingress` and charged to `Other`.
++    let namespace = OwnedNonWildKeyExpr::try_from("allowed".to_string())
++        .expect("`allowed` is a valid non-wild key expression");
++    let sub_face = g.new_session_with_namespace(namespace);
++
++    // Subscriber declares a keyexpr OUTSIDE the namespace. The declare
++    // is injected via `Face::send_declare` (session→router direction),
++    // which does NOT pass through `ENamespace::send_declare` (which
++    // guards the router→session direction only) — so the router
++    // registers the subscription against `denied/x` on this face. Every
++    // subsequent push matching `denied/x` therefore routes to this
++    // face's `FaceState::primitives` (== ENamespace), which then
++    // rejects the wire_expr as not starting with `allowed/` and returns
++    // `Err(DropReason::Other)`.
++    let ke = "denied/x";
++    sub_face.declare_subscriber(None, 1, ke);
++
++    // Sanity: no drops before we start, and the Other slot is clean.
++    assert_eq!(pub_face.face.state.push_drops.load(Ordering::Relaxed), 0);
++    assert_eq!(
++        pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++            .load(Ordering::Relaxed),
++        0
++    );
++
++    for i in 0..N_PUSHES {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    let push_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    let other = pub_face.face.state.drops_by_reason[DropReason::Other.as_index()]
++        .load(Ordering::Relaxed);
++    let rebroadcast = pub_face
++        .face
++        .state
++        .rebroadcast_drops
++        .load(Ordering::Relaxed);
++    let sum: u64 = pub_face
++        .face
++        .state
++        .drops_by_reason
++        .iter()
++        .map(|a| a.load(Ordering::Relaxed))
++        .sum();
++
++    assert_eq!(
++        push_drops, N_PUSHES,
++        "every push to an ENamespace-rejecting fanout must bump push_drops",
++    );
++    assert_eq!(
++        other, N_PUSHES,
++        "every drop from an ENamespace-rejecting face must attribute to Other",
++    );
++    assert_eq!(
++        sum, push_drops,
++        "primary invariant: sum(drops_by_reason) == push_drops",
++    );
++    assert_eq!(
++        rebroadcast, 0,
++        "single-destination fan-out (route.len() == 1) must not bump rebroadcast_drops",
++    );
++
++    // No other DropReason slot should have bumped.
++    for reason in [
++        DropReason::QueueFull,
++        DropReason::FaceClosed,
++        DropReason::UnknownSubscriber,
++        DropReason::Timeout,
++    ] {
++        assert_eq!(
++            pub_face.face.state.drops_by_reason[reason.as_index()].load(Ordering::Relaxed),
++            0,
++            "reason {reason:?} must not bump when only ENamespace-Other drops occur",
++        );
++    }
++
++    // Per-subscriber breakdown: one entry, keyed by the ENamespace-
++    // wrapped sub_face's ZID, count == N_PUSHES.
++    let by_sub = pub_face.face.state.push_drops_by_subscriber.snapshot();
++    assert_eq!(
++        by_sub.len(),
++        1,
++        "one ENamespace-rejecting subscriber → exactly one entry in per-subscriber breakdown",
++    );
++    let (zid, count) = by_sub[0];
++    assert_eq!(
++        zid, sub_face.face.state.zid,
++        "per-subscriber entry must be keyed by the ENamespace-wrapped destination's ZID",
++    );
++    assert_eq!(
++        count, N_PUSHES,
++        "per-subscriber count must equal push_drops for the sole subscriber",
++    );
++
++    // The ENamespace rejection short-circuits at `handle_namespace_
++    // ingress` BEFORE forwarding to the wrapped inner primitives (the
++    // recorder). Recorder must therefore see zero pushes — the M28-
++    // equivalent observable for the ENamespace-Other source.
++    assert!(
++        sub_face.recorder().pushes().is_empty(),
++        "ENamespace-rejected pushes must never reach the wrapped inner primitives",
++    );
++}
+-- 
+2.55.0
+
