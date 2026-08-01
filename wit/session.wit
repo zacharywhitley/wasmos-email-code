@@ -353,6 +353,19 @@ interface session {
         /// Wall-clock nanoseconds since Unix epoch of the most recent
         /// successful `put`. `None` if no successful `put` yet.
         last-put-timestamp-ns: option<u64>,
+        /// Milestone 18-upstream — count of Push messages that were
+        /// dropped by the CLIENT-SIDE outbound transport pipeline
+        /// (this session's own transport queue to the router filled
+        /// up and refused the message). Sourced from the upstream
+        /// patch 0026 counter (`Face::push_drop_count`); zero when
+        /// running against a pre-0026 upstream. Note this does NOT
+        /// track ROUTER-SIDE re-broadcast drops (those happen on the
+        /// remote router when re-fanning-out to subscribers and are
+        /// not visible to the publisher without an application-level
+        /// ack channel). See docs/milestone-18-upstream-router-drop.md
+        /// for the distinction and what a per-key breakdown would
+        /// need.
+        dropped: u64,
     }
 
     /// A live Zenoh session. State — including the tokio runtime, the

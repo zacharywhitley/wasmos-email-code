@@ -6293,6 +6293,7 @@ Session.prototype.putStats = function putStats() {
     totalPuts: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 0, true)),
     putErrors: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 8, true)),
     lastPutTimestampNs: variant2,
+    dropped: BigInt.asUintN(64, dataView(memory1).getBigInt64(ret + 32, true)),
   };
 };
 let session010MethodSessionSubscribe;

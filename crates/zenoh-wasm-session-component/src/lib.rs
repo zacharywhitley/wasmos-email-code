@@ -355,14 +355,33 @@ impl GuestSession for SessionResource {
         result
     }
 
-    /// Milestone 17-bc — snapshot the wrapper-side put counters. See
-    /// the WIT record's doc-comment for what upstream would need to
-    /// change to make queue-depth / router-drop fields real. Cheap:
-    /// three atomic reads, no mutex.
+    /// Milestone 17-bc — snapshot the wrapper-side put counters plus
+    /// (Milestone 18-upstream) the real upstream `push_drop_count()`
+    /// pulled through patch 0026 (`Face::push_drops` counter).
+    ///
+    /// Cheap: three atomic reads on wrapper-owned counters + one
+    /// non-blocking `RwLock::read` inside `session.push_drop_count()`
+    /// that never contends with a live `put()` (put takes a `zwrite!`
+    /// only in the closed-session bail path). If the session has
+    /// been closed the upstream call returns `Err(SessionClosedError)`
+    /// and we surface 0 for `dropped` — the caller already has
+    /// `put_errors` as the "session unhealthy" signal.
     fn put_stats(&self) -> WitPutStats {
         let total = self.put_total.load(Ordering::Relaxed);
         let errors = self.put_errors.load(Ordering::Relaxed);
         let ts = self.last_put_ts_ns.load(Ordering::Relaxed);
+        // Milestone 18-upstream — pull the real push-drop counter
+        // through patch 0026's `Session::push_drop_count`. Held
+        // behind the same `inner` mutex we use for `put()` because
+        // the accessor lives on `ZenohSession` and dropping the
+        // session mid-call would panic on an unwrap; the mutex is
+        // uncontended in the observability polling shape (see the
+        // WIT record's design note on why `putStats()` sits outside
+        // the wrapper-level mutex).
+        let dropped = match self.inner.lock().unwrap().as_ref() {
+            Some(session) => session.push_drop_count().unwrap_or(0),
+            None => 0,
+        };
         WitPutStats {
             total_puts: total,
             put_errors: errors,
@@ -370,6 +389,7 @@ impl GuestSession for SessionResource {
             // for why we use 0-as-sentinel instead of an Option (atomic
             // types don't compose with Option without a Mutex).
             last_put_timestamp_ns: if ts == 0 { None } else { Some(ts) },
+            dropped,
         }
     }
 

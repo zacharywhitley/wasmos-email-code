@@ -221,6 +221,27 @@ export interface PutStats {
      * successful `put`. `undefined` when no successful `put` yet.
      */
     lastPutTimestampNs?: bigint;
+    /**
+     * Milestone 18-upstream — count of Push messages dropped at
+     * this session's CLIENT-SIDE outbound transport pipeline
+     * (the wasm session's own WebSocket / external link TX queue
+     * to the router filled up and refused the message).
+     *
+     * Sourced from upstream Zenoh patch 0026 (adds
+     * `Face::push_drops: AtomicU64` and exposes it through
+     * `Primitives::push_drop_count()`). `0n` when running against
+     * a pre-M18 runtime whose `put-stats` WIT record has no
+     * `dropped` field.
+     *
+     * This does NOT track ROUTER-SIDE re-broadcast drops (which
+     * happen after the router has accepted our Push, when it
+     * re-fans out to subscribers whose faces are congested).
+     * Those are still silent to the publisher without an
+     * application-level ack channel; see
+     * docs/milestone-18-upstream-router-drop.md for the
+     * distinction and what per-key breakdowns would need.
+     */
+    dropped: bigint;
 }
 
 const DEFAULT_PRECONNECT_TIMEOUT_MS = 10000;
@@ -505,6 +526,7 @@ export class Session implements SessionGate {
                 totalPuts: 0n,
                 putErrors: 0n,
                 lastPutTimestampNs: undefined,
+                dropped: 0n,
             };
         }
         // Direct call — the raw method is synchronous (three atomic
@@ -512,12 +534,15 @@ export class Session implements SessionGate {
         // transparently so `await` is safe.
         const raw = await this.raw.putStats();
         // Copy into our wrapper-owned interface so a future divergence
-        // between raw and wrapper shapes doesn't leak. The two are
-        // structurally identical today.
+        // between raw and wrapper shapes doesn't leak. Milestone
+        // 18-upstream — `dropped` is defaulted to `0n` when the raw
+        // shape is pre-M18 (older transpiled artifact whose
+        // `RawPutStats` has no `dropped` property).
         return {
             totalPuts: raw.totalPuts,
             putErrors: raw.putErrors,
             lastPutTimestampNs: raw.lastPutTimestampNs,
+            dropped: raw.dropped ?? 0n,
         };
     }
 

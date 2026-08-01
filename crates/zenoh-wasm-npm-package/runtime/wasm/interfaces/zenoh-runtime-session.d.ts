@@ -66,6 +66,7 @@ export interface PutStats {
   totalPuts: bigint,
   putErrors: bigint,
   lastPutTimestampNs?: bigint,
+  dropped: bigint,
 }
 
 export class Link {

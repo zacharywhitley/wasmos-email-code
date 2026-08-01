@@ -1622,6 +1622,19 @@ pub mod exports {
                     /// Wall-clock nanoseconds since Unix epoch of the most recent
                     /// successful `put`. `None` if no successful `put` yet.
                     pub last_put_timestamp_ns: Option<u64>,
+                    /// Milestone 18-upstream — count of Push messages that were
+                    /// dropped by the CLIENT-SIDE outbound transport pipeline
+                    /// (this session's own transport queue to the router filled
+                    /// up and refused the message). Sourced from the upstream
+                    /// patch 0026 counter (`Face::push_drop_count`); zero when
+                    /// running against a pre-0026 upstream. Note this does NOT
+                    /// track ROUTER-SIDE re-broadcast drops (those happen on the
+                    /// remote router when re-fanning-out to subscribers and are
+                    /// not visible to the publisher without an application-level
+                    /// ack channel). See docs/milestone-18-upstream-router-drop.md
+                    /// for the distinction and what a per-key breakdown would
+                    /// need.
+                    pub dropped: u64,
                 }
                 impl ::core::fmt::Debug for PutStats {
                     fn fmt(
@@ -1632,6 +1645,7 @@ pub mod exports {
                             .field("total-puts", &self.total_puts)
                             .field("put-errors", &self.put_errors)
                             .field("last-put-timestamp-ns", &self.last_put_timestamp_ns)
+                            .field("dropped", &self.dropped)
                             .finish()
                     }
                 }
@@ -2946,6 +2960,7 @@ pub mod exports {
                         total_puts: total_puts2,
                         put_errors: put_errors2,
                         last_put_timestamp_ns: last_put_timestamp_ns2,
+                        dropped: dropped2,
                     } = result0;
                     *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
                     *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
@@ -2958,6 +2973,7 @@ pub mod exports {
                             *ptr1.add(16).cast::<u8>() = (0i32) as u8;
                         }
                     };
+                    *ptr1.add(32).cast::<i64>() = _rt::as_i64(dropped2);
                     ptr1
                 }
                 #[doc(hidden)]
@@ -4987,8 +5003,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2510] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc6\x12\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 2519] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xcf\x12\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -5013,34 +5029,34 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 \x01r\x05\x08key-exprs\x07payload\x08\x08encodings\x0ctimestamp-ns\x09\x0bsource\
 -info\x0a\x04\0\x05reply\x03\0\x10\x01q\x02\x02ok\x01\x11\0\x03err\x01s\0\x04\0\x0c\
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
-reply-stream\x03\x01\x01r\x03\x0atotal-putsw\x0aput-errorsw\x15last-put-timestam\
-p-ns\x09\x04\0\x09put-stats\x03\0\x17\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\
-\x01@\x01\x04self\x1a\0\x1b\x04\0\x20[method]subscription.next-sample\x01\x1c\x01\
-p\x0c\x01@\x02\x04self\x1a\x09max-county\0\x1d\x04\0&[method]subscription.next-s\
-ample-batch\x01\x1e\x01@\x01\x04self\x1a\x01\0\x04\0\x1a[method]subscription.clo\
-se\x01\x1f\x01h\x14\x01@\x01\x04self\x20\0s\x04\0\x16[method]query.key-expr\x01!\
-\x04\0\x18[method]query.parameters\x01!\x01k\x08\x01@\x01\x04self\x20\0\"\x04\0\x15\
-[method]query.payload\x01#\x01ks\x01@\x01\x04self\x20\0$\x04\0\x16[method]query.\
-encoding\x01%\x01j\0\x01\x05\x01@\x04\x04self\x20\x08key-exprs\x07payload\x08\x08\
-encodings\0&\x04\0\x13[method]query.reply\x01'\x01@\x02\x04self\x20\x07messages\0\
-&\x04\0\x19[method]query.reply-error\x01(\x01@\x01\x04self\x20\x01\0\x04\0\x14[m\
-ethod]query.finish\x01)\x01h\x15\x01i\x14\x01k+\x01@\x01\x04self*\0,\x04\0\x1c[m\
-ethod]queryable.next-query\x01-\x01@\x01\x04self*\x01\0\x04\0\x17[method]queryab\
-le.close\x01.\x01h\x16\x01k\x13\x01@\x01\x04self/\00\x04\0\x1f[method]reply-stre\
-am.next-reply\x011\x01@\x01\x04self/\x01\0\x04\0\x1a[method]reply-stream.close\x01\
-2\x01h\x19\x01@\x03\x04self3\x08key-exprs\x07payload\x08\0&\x04\0\x13[method]ses\
-sion.put\x014\x01@\x01\x04self3\0\x18\x04\0\x19[method]session.put-stats\x015\x01\
-i\x0d\x01j\x016\x01\x05\x01@\x02\x04self3\x08key-exprs\07\x04\0\x19[method]sessi\
-on.subscribe\x018\x01i\x15\x01j\x019\x01\x05\x01@\x02\x04self3\x08key-exprs\0:\x04\
-\0![method]session.declare-queryable\x01;\x01i\x16\x01j\x01<\x01\x05\x01@\x04\x04\
-self3\x08selectors\x07payload\"\x0dconsolidation\x0f\0=\x04\0\x13[method]session\
-.get\x01>\x01@\x01\x04self3\0&\x04\0\x15[method]session.close\x01?\x01@\x02\x04s\
-elf3\x0atimeout-msy\0&\x04\0\x1b[method]session.close-async\x01@\x01@\x02\x04sel\
-f3\x07park-msy\0&\x04\0\x14[method]session.pump\x01A\x01i\x19\x01j\x01\xc2\0\x01\
-\x05\x01@\x01\x0cconfig-json5s\0\xc3\0\x04\0\x04open\x01D\x04\0\x1bzenoh:runtime\
-/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\
-\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dw\
-it-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+reply-stream\x03\x01\x01r\x04\x0atotal-putsw\x0aput-errorsw\x15last-put-timestam\
+p-ns\x09\x07droppedw\x04\0\x09put-stats\x03\0\x17\x04\0\x07session\x03\x01\x01h\x0d\
+\x01k\x0c\x01@\x01\x04self\x1a\0\x1b\x04\0\x20[method]subscription.next-sample\x01\
+\x1c\x01p\x0c\x01@\x02\x04self\x1a\x09max-county\0\x1d\x04\0&[method]subscriptio\
+n.next-sample-batch\x01\x1e\x01@\x01\x04self\x1a\x01\0\x04\0\x1a[method]subscrip\
+tion.close\x01\x1f\x01h\x14\x01@\x01\x04self\x20\0s\x04\0\x16[method]query.key-e\
+xpr\x01!\x04\0\x18[method]query.parameters\x01!\x01k\x08\x01@\x01\x04self\x20\0\"\
+\x04\0\x15[method]query.payload\x01#\x01ks\x01@\x01\x04self\x20\0$\x04\0\x16[met\
+hod]query.encoding\x01%\x01j\0\x01\x05\x01@\x04\x04self\x20\x08key-exprs\x07payl\
+oad\x08\x08encodings\0&\x04\0\x13[method]query.reply\x01'\x01@\x02\x04self\x20\x07\
+messages\0&\x04\0\x19[method]query.reply-error\x01(\x01@\x01\x04self\x20\x01\0\x04\
+\0\x14[method]query.finish\x01)\x01h\x15\x01i\x14\x01k+\x01@\x01\x04self*\0,\x04\
+\0\x1c[method]queryable.next-query\x01-\x01@\x01\x04self*\x01\0\x04\0\x17[method\
+]queryable.close\x01.\x01h\x16\x01k\x13\x01@\x01\x04self/\00\x04\0\x1f[method]re\
+ply-stream.next-reply\x011\x01@\x01\x04self/\x01\0\x04\0\x1a[method]reply-stream\
+.close\x012\x01h\x19\x01@\x03\x04self3\x08key-exprs\x07payload\x08\0&\x04\0\x13[\
+method]session.put\x014\x01@\x01\x04self3\0\x18\x04\0\x19[method]session.put-sta\
+ts\x015\x01i\x0d\x01j\x016\x01\x05\x01@\x02\x04self3\x08key-exprs\07\x04\0\x19[m\
+ethod]session.subscribe\x018\x01i\x15\x01j\x019\x01\x05\x01@\x02\x04self3\x08key\
+-exprs\0:\x04\0![method]session.declare-queryable\x01;\x01i\x16\x01j\x01<\x01\x05\
+\x01@\x04\x04self3\x08selectors\x07payload\"\x0dconsolidation\x0f\0=\x04\0\x13[m\
+ethod]session.get\x01>\x01@\x01\x04self3\0&\x04\0\x15[method]session.close\x01?\x01\
+@\x02\x04self3\x0atimeout-msy\0&\x04\0\x1b[method]session.close-async\x01@\x01@\x02\
+\x04self3\x07park-msy\0&\x04\0\x14[method]session.pump\x01A\x01i\x19\x01j\x01\xc2\
+\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xc3\0\x04\0\x04open\x01D\x04\0\x1bzenoh:r\
+untime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\
+\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
+wit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

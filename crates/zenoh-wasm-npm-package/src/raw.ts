@@ -30,19 +30,28 @@
 // from outside the WIT resource path) which TS handles poorly in
 // re-export chains.
 
-/** Raw jco-side put-stats snapshot (Milestone 17-bc). Shape mirrors
- * the WIT `put-stats` record. `lastPutTimestampNs` is `undefined`
- * when no successful `put` has happened yet on this session.
+/** Raw jco-side put-stats snapshot (Milestone 17-bc, extended in
+ * Milestone 18-upstream with the `dropped` counter sourced from
+ * upstream patch 0026's `Face::push_drops`). Shape mirrors the WIT
+ * `put-stats` record. `lastPutTimestampNs` is `undefined` when no
+ * successful `put` has happened yet on this session.
  *
  * Field semantics come straight from `wit/session.wit`'s
- * `put-stats` doc-comment — see there for what upstream Zenoh does
- * and doesn't expose, and why some fields (router-drop count,
- * transport queue depth) are deliberately absent.
+ * `put-stats` doc-comment — see there (and
+ * docs/milestone-18-upstream-router-drop.md) for what `dropped`
+ * does and does NOT count (client-side outbound transport drops;
+ * NOT router-side re-broadcast drops).
  */
 export interface RawPutStats {
     totalPuts: bigint;
     putErrors: bigint;
     lastPutTimestampNs?: bigint;
+    /** Milestone 18-upstream — count of Push messages dropped at
+     * the client-side outbound transport pipeline (transport queue
+     * full toward the router). `undefined` when running against a
+     * pre-M18 runtime whose WIT `put-stats` record has no
+     * `dropped` field. */
+    dropped?: bigint;
 }
 
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */

@@ -1,0 +1,220 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index e5660c8ca..6d4afaa2d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -6272,6 +6272,7 @@ version = "1.9.0"
+ dependencies = [
+  "zenoh-config",
+  "zenoh-link-commons",
++ "zenoh-link-external",
+  "zenoh-link-quic",
+  "zenoh-link-quic_datagram",
+  "zenoh-link-serial",
+@@ -6321,6 +6322,21 @@ dependencies = [
+  "zenoh-util",
+ ]
+ 
++[[package]]
++name = "zenoh-link-external"
++version = "1.9.0"
++dependencies = [
++ "async-trait",
++ "flume",
++ "tokio",
++ "tracing",
++ "zenoh-core",
++ "zenoh-link-commons",
++ "zenoh-protocol",
++ "zenoh-result",
++ "zenoh-runtime",
++]
++
+ [[package]]
+ name = "zenoh-link-quic"
+ version = "1.9.0"
+@@ -6686,6 +6702,7 @@ dependencies = [
+  "event-listener 5.4.1",
+  "futures",
+  "tokio",
++ "web-time",
+  "zenoh-buffers",
+  "zenoh-collections",
+  "zenoh-core",
+@@ -6722,6 +6739,7 @@ dependencies = [
+  "tokio",
+  "tokio-util",
+  "tracing",
++ "web-time",
+  "zenoh-buffers",
+  "zenoh-codec",
+  "zenoh-config",
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 5ad38b7f0..4526479e0 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -973,6 +973,32 @@ impl Session {
+         self.0.runtime.hlc()
+     }
+ 
++    /// Patch 0026 (M18-upstream — router-drop counter): return the
++    /// monotonically-increasing count of Push messages that this
++    /// session's outbound face has originated but that were dropped
++    /// at some downstream face's TX pipeline (transport queue full /
++    /// congestion drop). See the increment site in
++    /// `net::routing::dispatcher::pubsub::route_data` and the
++    /// per-`Face` counter on `FaceState.push_drops`.
++    ///
++    /// Returns `Err(SessionClosedError)` if the session has been
++    /// closed (its `state.primitives` has been dropped). The value
++    /// is a running total for the life of the session — consumers
++    /// snapshot deltas between polls to derive rate.
++    ///
++    /// The counter tracks CLIENT-SIDE outbound backpressure drops
++    /// (this session's own transport pipeline can't send fast
++    /// enough over the wire); it does NOT track ROUTER-SIDE
++    /// re-broadcast drops (those happen on the peer/router after
++    /// this session's Push has been fully accepted by the wire).
++    /// See docs/milestone-18-upstream-router-drop.md for the
++    /// distinction.
++    pub fn push_drop_count(&self) -> ZResult<u64> {
++        let state = zread!(self.0.state);
++        let primitives = state.primitives()?;
++        Ok(primitives.push_drop_count())
++    }
++
+     /// Close the zenoh [`Session`](Session).
+     ///
+     /// Every subscriber and queryable declared will stop receiving data, and further attempts to
+diff --git a/zenoh/src/net/primitives/mod.rs b/zenoh/src/net/primitives/mod.rs
+index 8d2f7b2ed..4e304f533 100644
+--- a/zenoh/src/net/primitives/mod.rs
++++ b/zenoh/src/net/primitives/mod.rs
+@@ -45,6 +45,21 @@ pub trait Primitives: Send + Sync {
+ 
+     fn send_close(&self);
+ 
++    /// Patch 0026 (M18-upstream — router-drop counter): number of Push
++    /// messages that this primitive originated but that were dropped
++    /// at some downstream face's outbound TX pipeline (transport
++    /// queue full / congestion drop). Default impl returns 0 — impls
++    /// that do not route (e.g. `WeakSession` receive-side,
++    /// `DummyPrimitives`, test recording impls) have no drops to
++    /// report. `Face` (source-side face in the local mini-router)
++    /// overrides to return the accumulated `push_drops` counter kept
++    /// on its `FaceState`; `Namespace` forwards to its wrapped
++    /// primitives. Monotonic, per-primitive; callers snapshot deltas.
++    #[inline(always)]
++    fn push_drop_count(&self) -> u64 {
++        0
++    }
++
+     #[allow(dead_code)]
+     fn as_any(&self) -> &dyn Any;
+ }
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index b077ff85b..48d5fb915 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -15,7 +15,10 @@ use std::{
+     any::Any,
+     collections::HashMap,
+     fmt::{self, Debug},
+-    sync::{Arc, Weak},
++    sync::{
++        atomic::{AtomicU64, Ordering},
++        Arc, Weak,
++    },
+     time::Duration,
+ };
+ 
+@@ -140,6 +143,17 @@ pub struct FaceState {
+     pub(crate) is_local: bool,
+     #[cfg(feature = "stats")]
+     pub(crate) stats: Option<zenoh_stats::TransportStats>,
++    /// Patch 0026 (M18-upstream — router-drop counter): monotonically-
++    /// incrementing count of Push messages that this face originated
++    /// but that were dropped at some downstream face's outbound TX
++    /// pipeline (see the increment site in `route_data`
++    /// (dispatcher/pubsub.rs)). Exposed via `Primitives::push_drop_count`
++    /// on the owning `Face` and surfaced to the wasm session's
++    /// `putStats().dropped` field. `Arc<AtomicU64>` because the
++    /// Face and its dispatcher-side callers share ownership of the
++    /// FaceState via `Arc<Face>` and the counter must be readable
++    /// through the `dyn Primitives` handle without a lock.
++    pub(crate) push_drops: Arc<AtomicU64>,
+ }
+ 
+ pub(crate) struct FaceStateBuilder(FaceState);
+@@ -174,6 +188,7 @@ impl FaceStateBuilder {
+             is_local: false,
+             #[cfg(feature = "stats")]
+             stats: None,
++            push_drops: Arc::new(AtomicU64::new(0)),
+         })
+     }
+ 
+@@ -696,6 +711,14 @@ impl Primitives for Face {
+         route_send_response_final(&self.tables, &mut self.state.clone(), msg.rid);
+     }
+ 
++    /// Patch 0026 (M18-upstream): expose the source-face push-drop
++    /// counter (bumped in `route_data` when a downstream face's
++    /// outbound TX pipeline drops one of our Push messages) through
++    /// the `Primitives` handle held by `SessionState.primitives`.
++    fn push_drop_count(&self) -> u64 {
++        self.state.push_drops.load(Ordering::Relaxed)
++    }
++
+     #[tracing::instrument(level = "debug", skip(self), fields(src = %self), ret)]
+     fn send_close(&self) {
+         let mut state = self.state.clone();
+diff --git a/zenoh/src/net/routing/dispatcher/pubsub.rs b/zenoh/src/net/routing/dispatcher/pubsub.rs
+index d1249d858..9176e8f55 100644
+--- a/zenoh/src/net/routing/dispatcher/pubsub.rs
++++ b/zenoh/src/net/routing/dispatcher/pubsub.rs
+@@ -273,6 +273,25 @@ pub fn route_data(
+         if dst_face.primitives.send_push(msg, reliability) {
+             #[cfg(feature = "stats")]
+             payload_observer.observe_payload(zenoh_stats::Tx, dst_face, msg);
++        } else {
++            // Patch 0026 (M18-upstream — router-drop counter): the
++            // downstream face's outbound TX pipeline refused the
++            // message (transport queue full / congestion drop — see
++            // `TransmissionPipelineProducer::push_network_message` in
++            // io/zenoh-transport/src/common/pipeline.rs). Bump the
++            // originating face's monotonic counter so a wasm session
++            // can surface a real `putStats().dropped` value instead
++            // of the wrapper-only approximation shipped in M17-bc.
++            //
++            // The counter is charged to `src_face` (the caller), not
++            // `dst_face` (the pipeline that dropped), because it is
++            // the caller who wants to observe backpressure on its
++            // outbound path — the same reason the `#[cfg(stats)] Rx`
++            // observation upstream at line 266 sits on the src_face's
++            // stats handle.
++            src_face
++                .push_drops
++                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+         }
+     };
+ 
+diff --git a/zenoh/src/net/routing/namespace.rs b/zenoh/src/net/routing/namespace.rs
+index 52fac3fa7..b358a7f92 100644
+--- a/zenoh/src/net/routing/namespace.rs
++++ b/zenoh/src/net/routing/namespace.rs
+@@ -121,6 +121,15 @@ impl Primitives for Namespace {
+         self.primitives.send_close();
+     }
+ 
++    /// Patch 0026 (M18-upstream — router-drop counter): forward to
++    /// the wrapped primitives so a Namespace-wrapped session (see
++    /// `Runtime::new_primitives` which wraps in `Namespace` when
++    /// `runtime.namespace` is Some) still surfaces the underlying
++    /// Face's `push_drops` counter.
++    fn push_drop_count(&self) -> u64 {
++        self.primitives.push_drop_count()
++    }
++
+     fn as_any(&self) -> &dyn std::any::Any {
+         self
+     }
