@@ -138,6 +138,10 @@ portable `Link` compose in both directions. The full inventory is in
 
 ## Design docs
 
+For a top-level index of every `docs/milestone-*.md` landing record
+(chronological table + topic index + cross-milestone chain
+highlights), see **[`docs/MILESTONES.md`](docs/MILESTONES.md)**.
+
 The reading order for a new maintainer:
 
 - **`docs/wasm-portability-audit.md`** — the origin story. Milestone 0's
