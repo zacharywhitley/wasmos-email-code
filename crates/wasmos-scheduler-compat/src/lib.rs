@@ -218,7 +218,7 @@ impl ProcedureProvider for ChronosSchedulerCompat {
             "cancel" => self.transition_and_forward(arguments, context, TransitionKind::Cancel),
             "pause" => self.transition_and_forward(arguments, context, TransitionKind::Pause),
             "resume" => self.transition_and_forward(arguments, context, TransitionKind::Resume),
-            "trigger-now" => self.chronos.invoke("trigger-now", arguments, context),
+            "trigger-now" => self.invoke_trigger_now(arguments, context),
             "list" => self.invoke_list(arguments, context),
             "describe" => self.invoke_describe(arguments, context),
             "purge-history" => self.invoke_purge_history(),
@@ -336,6 +336,31 @@ impl ChronosSchedulerCompat {
                 ProcedureResult::Rows(_) => Ok(ProcedureResult::Void),
                 other => Ok(other),
             },
+        }
+    }
+
+    /// Forward `trigger-now` to Chronos, then rewrite the returned
+    /// workflow-id from Chronos's native `chronos:{execution-uuid}`
+    /// form to ADR-0013's `sched:{firing-uuid}` form. External
+    /// `wasmos:scheduler/admin` callers parse the `sched:` prefix,
+    /// so the compat surface must speak their vocabulary. Other
+    /// result variants pass through unchanged as a defensive default.
+    fn invoke_trigger_now(
+        &self,
+        arguments: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        let result = self.chronos.invoke("trigger-now", arguments, context)?;
+        match result {
+            ProcedureResult::WorkflowId(s) => {
+                let remapped = if let Some(rest) = s.strip_prefix("chronos:") {
+                    format!("sched:{rest}")
+                } else {
+                    s
+                };
+                Ok(ProcedureResult::WorkflowId(remapped))
+            }
+            other => Ok(other),
         }
     }
 
@@ -817,9 +842,57 @@ mod tests {
             .invoke("trigger-now", &[Value::String(job_id)], &ctx())
             .unwrap();
         match triggered {
-            ProcedureResult::WorkflowId(s) => assert!(s.starts_with("chronos:")),
+            ProcedureResult::WorkflowId(s) => {
+                assert!(
+                    s.starts_with("sched:"),
+                    "workflow-id should carry ADR-0013 sched: prefix, got {s}"
+                );
+                let rest = s.strip_prefix("sched:").unwrap();
+                uuid::Uuid::parse_str(rest).unwrap_or_else(|e| {
+                    panic!("sched:{rest} — expected valid UUID, got {e}")
+                });
+            }
             other => panic!("expected WorkflowId, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn trigger_now_workflow_id_matches_sched_uuid_grammar() {
+        let (_, adapter) = make_adapter();
+        let scheduled = adapter
+            .invoke(
+                "schedule",
+                &[
+                    Value::String("grammar-check".into()),
+                    Value::String("wasmos.components.start".into()),
+                    Value::String("[]".into()),
+                    Value::String(r#"{"kind":"at","value":1800000060}"#.into()),
+                    Value::String(String::new()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        let job_id = match scheduled {
+            ProcedureResult::Rows(mut rows) => match rows.remove(0) {
+                Value::String(s) => s,
+                other => panic!("{other:?}"),
+            },
+            _ => panic!(),
+        };
+        let triggered = adapter
+            .invoke("trigger-now", &[Value::String(job_id)], &ctx())
+            .unwrap();
+        let workflow_id = match triggered {
+            ProcedureResult::WorkflowId(s) => s,
+            other => panic!("expected WorkflowId, got {other:?}"),
+        };
+        // Exact ADR-0013 shape: "sched:" + 36-char UUID.
+        assert_eq!(workflow_id.len(), "sched:".len() + 36, "{workflow_id}");
+        assert!(workflow_id.starts_with("sched:"), "{workflow_id}");
+        let uuid_part = &workflow_id["sched:".len()..];
+        uuid::Uuid::parse_str(uuid_part).expect("uuid portion must parse");
+        // And explicitly does NOT leak the Chronos prefix.
+        assert!(!workflow_id.starts_with("chronos:"), "{workflow_id}");
     }
 
     #[test]
