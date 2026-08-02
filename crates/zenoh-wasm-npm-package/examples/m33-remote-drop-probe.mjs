@@ -10,47 +10,56 @@
 // docs/milestone-32-remote-router-design.md §Option B for the
 // mechanism.
 //
-// # Current M33 behaviour (before M34 wire integration)
+// # Current behaviour (M34 wire integration is active)
 //
-// The M33 landing ships the wrapper surface + upstream aggregator +
-// Session-side receiver + callback delivery. It does NOT yet ship
-// the on-wire DropNotice frame delivery (that's the M34 followup —
-// bolt onto OAM(OAM_DROP_NOTICE) or a similar carrier).
+// M33 shipped the wrapper surface + upstream aggregator + Session-
+// side receiver + callback delivery. M34 (patch 0051) added the
+// missing wire hop: an `OAM_DROP_NOTICE` frame flushed by the
+// router's per-face background task every 250ms, decoded on the
+// publisher-side demux, and routed into the Session's remote-drop
+// counters via an auto-installed delivery hook.
 //
-// So on M33 today, `remoteDropped` reads `0n` even against a
-// M33-patched router: the router's per-face aggregator IS bumped
-// on every drop, but there is no wire mechanism to deliver the
-// aggregated notice back to the publisher. `remoteDropNoticeCount`
-// also stays at 0n.
+// On M34+ against a M34-patched zenohd, `remoteDropped` bumps
+// UNDER SUSTAINED REMOTE-SIDE CONGESTION. In a healthy single-
+// subscriber probe workload the router does NOT actually drop
+// anything (the local subscriber drains at line rate), so
+// `remoteDropped` stays at 0n as an expected steady-state
+// observation — same as any other "no-drops-observed" probe. The
+// probe therefore asserts:
 //
-// This probe therefore ASSERTS the "fields are present and
-// exposed as `0n`" invariant — same shape as the pre-M23
-// `dropsBySubscriberEvicted` probe (which was zero until an actual
-// eviction happened), just with a different "why zero" story.
+//   * The fields are present, correctly typed, and readable.
+//   * `sum(remoteDropsByReason) == remoteDropped` (M33 invariant;
+//     trivially true when both are zero, load-bearing when a
+//     congested test forces drops).
+//   * If `remoteDropped > 0` then `remoteDropNoticeCount > 0`
+//     (the notice-count is monotone in the drop path).
+//   * `resetPutStats()` clears the remote counters (M33 addendum).
 //
-// # What the probe verifies (M33 MVP)
+// A separate stress probe (M34-followup) will force actual drops
+// via a slow-subscriber setup and assert `remoteDropped > 0`
+// deterministically; the current probe is the "wrapper surface +
+// invariants" regression guard.
+//
+// # What the probe verifies
 //
 //   1. `putStats()` returns the enriched shape (`remoteDropped`,
 //      `remoteDropsByReason`, `remoteDropNoticeCount` all present).
 //   2. Every M33 slot reads `0n` on a fresh session.
-//   3. `resetPutStats()` succeeds (and, on M33, the counters were
-//      already 0 so nothing observable changed — but the call is a
-//      wrapper-level regression check).
-//   4. After a high-rate publish that saturates the LOCAL router's
-//      pipeline, `putStats().dropped` may bump (that's the M18
-//      counter path) but `remoteDropped` stays at 0n — the M33 path
-//      is not yet wire-active.
-//   5. `remoteDropsByReason` sums to `remoteDropped` (trivially,
-//      both zero). Invariant enforcement infrastructure ready for
-//      when M34 lights up the delivery pipe.
+//   3. `resetPutStats()` succeeds and clears remote counters
+//      (M33-addendum reset semantic).
+//   4. After a burst, `remoteDropsByReason` sums to `remoteDropped`
+//      (the M33 primary invariant — trivially satisfied when both
+//      are zero, load-bearing when a slow-subscriber setup forces
+//      drops).
+//   5. If `remoteDropped > 0` then `remoteDropNoticeCount > 0`
+//      (the wire path fired at least once).
 //
 // # What the probe does NOT verify
 //
-//   * Actual DropNotice frames on the wire (M34 scope).
-//   * Multi-hop notice chaining (M34+).
-//   * Rate-based flush cadence (no timer wired in M33 MVP; the
-//     `Face::emit_drop_notice()` entrypoint is currently called
-//     only by the Rust integration test, not any production path).
+//   * Actual DropNotice frames on the wire in the healthy path
+//     (a single-subscriber workload does not force drops; the
+//     M34-followup stress probe covers that scenario).
+//   * Multi-hop notice chaining (M35+).
 //
 // # Usage
 //   node examples/m33-remote-drop-probe.mjs
@@ -62,7 +71,7 @@
 //   M33_PROBE_COUNT — number of puts to fire (default 200).
 //
 // Success line:
-//   m33-remote-drop-probe OK: remoteDropped=0 remoteNotices=0 (M33 MVP)
+//   m33-remote-drop-probe OK: remoteDropped=N remoteNotices=M
 
 import { Session } from '../dist/index.js';
 
@@ -155,17 +164,26 @@ async function main() {
             );
         }
 
-        // M33 MVP-specific check: remoteDropped is still 0n because
-        // there is no on-wire delivery yet. When M34 lands, this
-        // check will need to relax to "may be > 0n depending on
-        // router congestion" — but for M33, staying at 0n is the
-        // expected pre-integration behaviour.
-        if (s1.remoteDropped !== 0n || s1.remoteDropNoticeCount !== 0n) {
-            log(
-                `NOTE: remoteDropped=${s1.remoteDropped} / notices=${s1.remoteDropNoticeCount} — `
-                + `M34 delivery pipe is active (M33 MVP expected both to be 0n; not treating as an error)`,
+        // M34 wire is active: if the router observed any drops on
+        // this session's face and the 250ms flush cadence has ticked
+        // at least once, `remoteDropped` may be > 0n. Enforce the
+        // notice-count monotonicity invariant here: any nonzero
+        // remote-drop-count implies at least one DropNotice frame
+        // was successfully applied (the aggregator elides empty
+        // notices, so a nonzero count means a nonzero delta arrived).
+        if (s1.remoteDropped > 0n && s1.remoteDropNoticeCount === 0n) {
+            throw new Error(
+                `M34 invariant violation: remoteDropped=${s1.remoteDropped} > 0`
+                + ` but remoteDropNoticeCount=0 — a nonzero drop delta must be`
+                + ` carried by at least one DropNotice frame`,
             );
         }
+        // Give the router's 250ms flush cadence a couple of ticks
+        // to fire in case there was any tail-end delivery, then
+        // re-read for the summary log.
+        await new Promise((r) => setTimeout(r, 600));
+        const s1b = await sess.putStats();
+        log(`stage 1b (after M34 flush window): ${fmtRemote(s1b)}`);
 
         // Stage 2 — resetPutStats should succeed and clear
         // remote counters too (the M33-addendum reset semantic).
@@ -184,8 +202,8 @@ async function main() {
 
         await sub.close();
         console.log(
-            `m33-remote-drop-probe OK: remoteDropped=${s1.remoteDropped} `
-            + `remoteNotices=${s1.remoteDropNoticeCount} (M33 MVP)`,
+            `m33-remote-drop-probe OK: remoteDropped=${s1b.remoteDropped} `
+            + `remoteNotices=${s1b.remoteDropNoticeCount}`,
         );
     } finally {
         await sess.close();

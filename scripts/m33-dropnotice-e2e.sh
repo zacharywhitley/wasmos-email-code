@@ -64,8 +64,8 @@ if [[ "$NODE_MAJOR" -lt 22 ]]; then
 fi
 
 # ---- (2) patch canary ----
-# The M33 upstream patch adds a `DropNotice` symbol under the network
-# module. Grep for it as the "patches applied" canary.
+# Two-step check: (a) M33 DropNotice type present, (b) M34 OAM id
+# reservation present.
 if [[ "${M33_SKIP_PATCH_CANARY:-0}" == "1" ]]; then
     echo "  patch canary skipped (M33_SKIP_PATCH_CANARY=1)"
 elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
@@ -74,6 +74,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0050 canary present"
+    if ! grep -q "OAM_DROP_NOTICE" upstream/zenoh/commons/zenoh-protocol/src/network/oam.rs; then
+        echo "  patch 0051 (M34-dropnotice-wire) not applied (OAM_DROP_NOTICE canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0051 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -104,11 +109,13 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     set -e
     echo "[m33-e2e]   --- rust-tests tail ---"
     tail -20 "$A_LOG"
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 5 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 5 passing tests; see $A_LOG)"
+    # Patch 0050 (M33) contributes 5 tests; patch 0051 (M34 wire
+    # delivery) contributes 4 more. Total: 9.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 9 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 9 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (5/5 dropnotice tests passed)"
+    echo "[m33-e2e]   phase A OK (9/9 dropnotice tests passed — 5 M33 + 4 M34)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----
