@@ -122,6 +122,7 @@ pub mod install;
 pub mod planner;
 pub mod procedures;
 pub mod projections;
+pub mod retention;
 pub mod store;
 pub mod store_sqlite;
 pub mod types;

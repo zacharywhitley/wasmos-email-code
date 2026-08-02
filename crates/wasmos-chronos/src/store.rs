@@ -363,6 +363,40 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         &self,
         limit: u32,
     ) -> Result<Vec<JobRevision>, SchedulerError>;
+
+    // --- Retention (compactor) ---
+
+    /// Delete an execution row + any terminal state attached to it.
+    ///
+    /// Terminal-only precondition: refuses to delete an execution in
+    /// [`ExecutionState::Pending`], [`ExecutionState::Claimed`], or
+    /// [`ExecutionState::Running`] — those represent live in-flight
+    /// work and deleting them would silently drop it. Returns
+    /// [`SchedulerError::Conflict`] in that case.
+    ///
+    /// Returns [`SchedulerError::NotFound`] if the id is unknown.
+    /// Idempotency: repeated calls on an already-deleted id return
+    /// `NotFound` — callers upstream (the retention compactor) treat
+    /// that as a benign race.
+    fn delete_execution(&self, id: ExecutionId) -> Result<(), SchedulerError>;
+
+    /// Delete an occurrence row and cascade-delete every execution
+    /// that references it.
+    ///
+    /// Terminal-only precondition on the occurrence itself: refuses
+    /// to delete an occurrence in [`OccurrenceState::Pending`],
+    /// [`OccurrenceState::Eligible`], [`OccurrenceState::Claimed`],
+    /// [`OccurrenceState::Running`], or [`OccurrenceState::RetryWait`].
+    /// Returns [`SchedulerError::Conflict`] in that case.
+    ///
+    /// The cascade does not require the child executions to be
+    /// terminal — an active execution rooted at a terminal occurrence
+    /// is a shape the store shouldn't create in the first place, and
+    /// the compactor prefers to delete evidence of retention decisions
+    /// atomically rather than partially.
+    ///
+    /// Returns [`SchedulerError::NotFound`] if the id is unknown.
+    fn delete_occurrence(&self, id: OccurrenceId) -> Result<(), SchedulerError>;
 }
 
 // ---------------------------------------------------------------------
@@ -1063,6 +1097,49 @@ impl ChronosStore for InMemoryStore {
         });
         all.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(all)
+    }
+
+    fn delete_execution(&self, id: ExecutionId) -> Result<(), SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let existing = state
+            .executions
+            .get(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id}")))?;
+        if matches!(
+            existing.state,
+            ExecutionState::Pending | ExecutionState::Claimed | ExecutionState::Running
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "execution {id} is in active state {:?}; retention refuses to delete live work",
+                existing.state
+            )));
+        }
+        state.executions.remove(&id);
+        Ok(())
+    }
+
+    fn delete_occurrence(&self, id: OccurrenceId) -> Result<(), SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let existing = state
+            .occurrences
+            .get(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("occurrence {id}")))?;
+        if matches!(
+            existing.state,
+            OccurrenceState::Pending
+                | OccurrenceState::Eligible
+                | OccurrenceState::Claimed
+                | OccurrenceState::Running
+                | OccurrenceState::RetryWait
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "occurrence {id} is in active state {:?}; retention refuses to delete live work",
+                existing.state
+            )));
+        }
+        state.executions.retain(|_, e| e.occurrence_id != id);
+        state.occurrences.remove(&id);
+        Ok(())
     }
 }
 
@@ -1847,5 +1924,123 @@ mod tests {
             matches!(err, SchedulerError::NotFound(_)),
             "expected NotFound, got {err:?}",
         );
+    }
+
+    // ------------------------------------------------------------
+    // delete_execution / delete_occurrence (retention compactor)
+    // ------------------------------------------------------------
+
+    #[test]
+    fn delete_execution_removes_terminal_execution() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let exec = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                exec.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        store.delete_execution(exec.id).unwrap();
+        assert!(store.get_execution(exec.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_execution_refuses_active_execution() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        // Pending — active.
+        let pending = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let err = store.delete_execution(pending.id).unwrap_err();
+        assert!(
+            matches!(err, SchedulerError::Conflict(_)),
+            "expected Conflict for Pending, got {err:?}",
+        );
+        assert!(store.get_execution(pending.id).unwrap().is_some());
+        // Running — active.
+        let running = store
+            .create_execution(occ_id, job_id, 2, None, now())
+            .unwrap();
+        store.mark_execution_running(running.id, now()).unwrap();
+        let err = store.delete_execution(running.id).unwrap_err();
+        assert!(
+            matches!(err, SchedulerError::Conflict(_)),
+            "expected Conflict for Running, got {err:?}",
+        );
+        assert!(store.get_execution(running.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn delete_occurrence_cascades_to_executions() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "cascade"), creator(), now())
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_800_000_100);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Succeeded,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        // Two terminal executions attached; one execution for a
+        // different occurrence that must survive.
+        let e1 = store
+            .create_execution(occ.id, job.id, 1, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e1.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        let e2 = store
+            .create_execution(occ.id, job.id, 2, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e2.id,
+                ExecutionState::Failed,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        let unrelated_occ = Uuid::now_v7();
+        let e_other = store
+            .create_execution(unrelated_occ, job.id, 1, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e_other.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+
+        store.delete_occurrence(occ.id).unwrap();
+
+        assert!(store.get_occurrence(occ.id).unwrap().is_none());
+        assert!(store.get_execution(e1.id).unwrap().is_none());
+        assert!(store.get_execution(e2.id).unwrap().is_none());
+        assert!(store.get_execution(e_other.id).unwrap().is_some());
     }
 }

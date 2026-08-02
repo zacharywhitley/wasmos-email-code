@@ -1643,6 +1643,85 @@ impl ChronosStore for SqliteStore {
         Ok(out)
     }
 
+    fn delete_execution(&self, id: ExecutionId) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        // Precondition check: refuse to delete an active execution.
+        let mut stmt = conn
+            .prepare("SELECT state FROM chronos_executions WHERE execution_id = ?1")
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &id.to_string()).map_err(convert_err)?;
+        let state = match stmt.step().map_err(convert_err)? {
+            StepResult::Done => {
+                return Err(SchedulerError::NotFound(format!("execution {id}")));
+            }
+            StepResult::Row => parse_execution_state(&read_text(stmt.column_value(0))?)?,
+        };
+        drop(stmt);
+        if matches!(
+            state,
+            ExecutionState::Pending | ExecutionState::Claimed | ExecutionState::Running
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "execution {id} is in active state {state:?}; retention refuses to delete live work"
+            )));
+        }
+        let mut del = conn
+            .prepare("DELETE FROM chronos_executions WHERE execution_id = ?1")
+            .map_err(convert_err)?;
+        del.bind_text_ref(1, &id.to_string()).map_err(convert_err)?;
+        let _ = del.step().map_err(convert_err)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn delete_occurrence(&self, id: OccurrenceId) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        // Precondition check: refuse to delete an active occurrence.
+        let mut stmt = conn
+            .prepare("SELECT state FROM chronos_occurrences WHERE occurrence_id = ?1")
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &id.to_string()).map_err(convert_err)?;
+        let state = match stmt.step().map_err(convert_err)? {
+            StepResult::Done => {
+                return Err(SchedulerError::NotFound(format!("occurrence {id}")));
+            }
+            StepResult::Row => parse_occurrence_state(&read_text(stmt.column_value(0))?)?,
+        };
+        drop(stmt);
+        if matches!(
+            state,
+            OccurrenceState::Pending
+                | OccurrenceState::Eligible
+                | OccurrenceState::Claimed
+                | OccurrenceState::Running
+                | OccurrenceState::RetryWait
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "occurrence {id} is in active state {state:?}; retention refuses to delete live work"
+            )));
+        }
+        // Cascade to executions.
+        let mut del_execs = conn
+            .prepare("DELETE FROM chronos_executions WHERE occurrence_id = ?1")
+            .map_err(convert_err)?;
+        del_execs
+            .bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = del_execs.step().map_err(convert_err)?;
+        drop(del_execs);
+        let mut del_occ = conn
+            .prepare("DELETE FROM chronos_occurrences WHERE occurrence_id = ?1")
+            .map_err(convert_err)?;
+        del_occ
+            .bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = del_occ.step().map_err(convert_err)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn scan_all_job_revisions(
         &self,
         limit: u32,
@@ -2330,5 +2409,119 @@ mod tests {
         let job = reopened.get_job(job_id).unwrap().unwrap();
         assert_eq!(job.namespace, "prod");
         assert_eq!(job.name, "restart-me");
+    }
+
+    // ------------------------------------------------------------
+    // delete_execution / delete_occurrence (retention compactor)
+    // ------------------------------------------------------------
+
+    #[test]
+    fn sqlite_delete_execution_removes_terminal_execution() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let exec = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                exec.id,
+                crate::types::ExecutionState::Succeeded,
+                crate::types::ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        store.delete_execution(exec.id).unwrap();
+        assert!(store.get_execution(exec.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn sqlite_delete_execution_refuses_active_execution() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let pending = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let err = store.delete_execution(pending.id).unwrap_err();
+        assert!(
+            matches!(err, SchedulerError::Conflict(_)),
+            "expected Conflict for Pending, got {err:?}",
+        );
+        assert!(store.get_execution(pending.id).unwrap().is_some());
+        let running = store
+            .create_execution(occ_id, job_id, 2, None, now())
+            .unwrap();
+        store.mark_execution_running(running.id, now()).unwrap();
+        let err = store.delete_execution(running.id).unwrap_err();
+        assert!(
+            matches!(err, SchedulerError::Conflict(_)),
+            "expected Conflict for Running, got {err:?}",
+        );
+        assert!(store.get_execution(running.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn sqlite_delete_occurrence_cascades_to_executions() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "cascade"), creator(), now())
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_800_000_100);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Succeeded,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        let e1 = store
+            .create_execution(occ.id, job.id, 1, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e1.id,
+                crate::types::ExecutionState::Succeeded,
+                crate::types::ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        let e2 = store
+            .create_execution(occ.id, job.id, 2, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e2.id,
+                crate::types::ExecutionState::Failed,
+                crate::types::ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        let unrelated_occ = Uuid::now_v7();
+        let e_other = store
+            .create_execution(unrelated_occ, job.id, 1, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e_other.id,
+                crate::types::ExecutionState::Succeeded,
+                crate::types::ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+
+        store.delete_occurrence(occ.id).unwrap();
+
+        assert!(store.get_occurrence(occ.id).unwrap().is_none());
+        assert!(store.get_execution(e1.id).unwrap().is_none());
+        assert!(store.get_execution(e2.id).unwrap().is_none());
+        assert!(store.get_execution(e_other.id).unwrap().is_some());
     }
 }

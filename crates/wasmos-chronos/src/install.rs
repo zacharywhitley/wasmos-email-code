@@ -61,6 +61,7 @@ use crate::driver::{ChronosDriver, DriverConfig};
 use crate::planner::{Planner, PlannerConfig};
 use crate::procedures::ChronosProcedureProvider;
 use crate::projections::ChronosProjectionProvider;
+use crate::retention::{spawn_retention, RetentionCompactor, RetentionConfig, RetentionDriver};
 use crate::store::ChronosStore;
 
 /// Everything callers need after [`install_all`] returns.
@@ -92,6 +93,12 @@ pub struct ChronosHandles {
     /// route through it instead of the boot stub. See
     /// [`ProcedureDispatcherSlot`] for the design rationale.
     pub procedure_dispatcher_slot: ProcedureDispatcherSlot,
+    /// The running retention compactor task — hold onto it; drop
+    /// or call [`RetentionDriver::shutdown`] to stop the periodic
+    /// compaction ticks. Kept separate from [`ChronosDriver`] so a
+    /// slow retention pass cannot delay planner/dispatcher ticks
+    /// (see [`crate::retention`] module docs).
+    pub retention_driver: RetentionDriver,
 }
 
 impl ChronosHandles {
@@ -142,6 +149,9 @@ pub struct InstallOptions {
     /// [`ChronosProjectionProvider::with_authority`] for the
     /// row-level semantics.
     pub projection_authority: Option<Arc<CapabilityAuthority>>,
+    /// Retention compactor config (defaults to
+    /// [`RetentionConfig::default`] — 1h per Chronos spec §42).
+    pub retention: Option<RetentionConfig>,
 }
 
 impl std::fmt::Debug for InstallOptions {
@@ -155,6 +165,7 @@ impl std::fmt::Debug for InstallOptions {
                 "projection_authority",
                 &self.projection_authority.as_ref().map(|_| "<attached>"),
             )
+            .field("retention", &self.retention)
             .finish()
     }
 }
@@ -229,9 +240,17 @@ pub fn install_all(
 
     // Planner — pure store + clock consumer, no shared state.
     let planner = Arc::new(Planner::new(
-        store,
-        clock,
+        Arc::clone(&store),
+        Arc::clone(&clock),
         options.planner.unwrap_or_default(),
+    ));
+
+    // Retention compactor — separate tokio task so a slow retention
+    // pass cannot delay planner/dispatcher ticks. See
+    // `crate::retention` module docs.
+    let compactor = Arc::new(RetentionCompactor::new(
+        Arc::clone(&store),
+        Arc::clone(&clock),
     ));
 
     // Driver — spawns on the current tokio runtime. Panics here
@@ -242,12 +261,18 @@ pub fn install_all(
         options.driver.unwrap_or_default(),
     );
 
+    let retention_driver = spawn_retention(
+        compactor,
+        options.retention.unwrap_or_default(),
+    );
+
     ChronosHandles {
         procedure_provider,
         projection_provider,
         driver,
         cancellation,
         procedure_dispatcher_slot,
+        retention_driver,
     }
 }
 
