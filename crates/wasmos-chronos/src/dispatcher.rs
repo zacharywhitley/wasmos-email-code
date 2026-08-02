@@ -38,13 +38,27 @@
 //! marshalling, etc.). S1 tests exercise no-arg service targets,
 //! which are sufficient for the S1 exit criterion.
 //!
-//! # Capability enforcement (deferred)
+//! # Capability enforcement
 //!
-//! S1 does not consult `wasmos-capability-authority` from the
-//! dispatch path — that lands in S2 alongside the seven-step
-//! enforcement flow from ADR-0015 §Capability enforcement. Every
-//! dispatched call in S1 succeeds the (missing) authorization gate
-//! and reaches the target.
+//! S2b wires the dispatch-time check via a [`CapabilityChecker`]
+//! trait. Dispatcher accepts an optional
+//! `Arc<dyn CapabilityChecker>` on construction; when set, the
+//! dispatcher calls `check_dispatch(&principal, &capability)` before
+//! invoking each target. Deny transitions the Occurrence to
+//! `Blocked` (spec §18); Permit proceeds.
+//!
+//! The trait is deliberately local to Chronos rather than depending
+//! on `wasmos-capability-authority` directly — keeps this crate's
+//! dep tree light. A production adapter that wraps
+//! `wasmos_capability_authority::CapabilityAuthority` lives outside
+//! this crate (e.g. in `wasmos-chronos-e2e` or wherever the boot
+//! wiring assembles the dispatcher).
+//!
+//! Per-attempt re-checking (spec §Capability enforcement D7) is
+//! implicit: each retry creates a new Execution and flows through
+//! `run_execution` again, which re-invokes the checker. A running
+//! execution cannot detect a mid-flight revocation without push
+//! notifications from the authority (a filed follow-up).
 //!
 //! # Jitter
 //!
@@ -65,8 +79,31 @@ use crate::core::{retry_delay, RetryDecision};
 use crate::store::ChronosStore;
 use crate::types::{
     Datetime, ExecutionError, ExecutionId, ExecutionResult, ExecutionState, InvocationTarget, Job,
-    JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, SchedulerError,
+    JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, PrincipalRef, SchedulerError,
 };
+
+/// Capability-authority gate consulted before each dispatch.
+///
+/// Chronos supplies the delegated principal from `execution-identity`
+/// and a capability derived from the job's target (typically
+/// `wasmos:chronos/dispatch@target=<schema>/<procedure>`). The
+/// implementor returns `Ok(())` on permit or `Err(reason)` on deny.
+///
+/// The trait is intentionally minimal — Chronos owns everything
+/// above `check_dispatch` (deriving the capability string, mapping
+/// PrincipalRef, transitioning state on deny). Production wraps
+/// `wasmos_capability_authority::CapabilityAuthority` in an adapter
+/// that lives outside this crate to keep the dep tree light.
+pub trait CapabilityChecker: Send + Sync {
+    /// Check whether `principal` may dispatch `capability`. On deny
+    /// the returned reason is stapled onto the Occurrence's
+    /// `blocked_reason` and logged.
+    fn check_dispatch(
+        &self,
+        principal: &PrincipalRef,
+        capability: &str,
+    ) -> Result<(), String>;
+}
 
 /// Dispatcher configuration.
 #[derive(Debug, Clone, Copy)]
@@ -112,6 +149,7 @@ pub struct Dispatcher {
     procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
     config: DispatcherConfig,
     jitter: Mutex<SplitMix64>,
+    checker: Option<Arc<dyn CapabilityChecker>>,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -139,6 +177,7 @@ impl Dispatcher {
             procedure_dispatcher,
             config,
             jitter: Mutex::new(SplitMix64::new(seed)),
+            checker: None,
         }
     }
 
@@ -149,6 +188,15 @@ impl Dispatcher {
         procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
     ) -> Self {
         Self::new(store, clock, procedure_dispatcher, DispatcherConfig::default())
+    }
+
+    /// Enable dispatch-time capability enforcement. Without this
+    /// call the dispatcher runs without a checker — every dispatch
+    /// succeeds the (missing) gate.
+    #[must_use]
+    pub fn with_checker(mut self, checker: Arc<dyn CapabilityChecker>) -> Self {
+        self.checker = Some(checker);
+        self
     }
 
     /// Run one dispatcher tick.
@@ -260,6 +308,28 @@ impl Dispatcher {
         now: Datetime,
         report: &mut DispatcherReport,
     ) -> Result<(), SchedulerError> {
+        // Capability gate — dispatch-time check per ADR-0015
+        // §Capability enforcement step 5. Deny transitions the
+        // occurrence to Blocked and terminates the execution.
+        if let Err(reason) = self.check_capability(job) {
+            self.store.complete_execution(
+                exec.id,
+                ExecutionState::Failed,
+                ExecutionResult::Failure(ExecutionError {
+                    domain: "chronos.capability".into(),
+                    code: "denied".into(),
+                    message: reason,
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                now,
+            )?;
+            self.store
+                .set_occurrence_state(occ.id, OccurrenceState::Blocked)?;
+            report.executions_failed += 1;
+            return Ok(());
+        }
         // Transition to Running + stamp started_at.
         let exec = self.store.mark_execution_running(exec.id, now)?;
         // Invoke the target.
@@ -363,6 +433,14 @@ impl Dispatcher {
             .map_err(procedure_err_to_execution_err)
     }
 
+    fn check_capability(&self, job: &Job) -> Result<(), String> {
+        let Some(checker) = &self.checker else {
+            return Ok(());
+        };
+        let cap = derive_dispatch_capability(&job.target);
+        checker.check_dispatch(&job.identity.principal, &cap)
+    }
+
     fn now_datetime(&self) -> Datetime {
         let ns = self.clock.now_ns();
         let secs = ns / 1_000_000_000;
@@ -382,6 +460,27 @@ impl Dispatcher {
 // ---------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------
+
+/// Derive the ADR-0012-grammar capability string for dispatching
+/// this target. `service` targets produce
+/// `wasmos:chronos/dispatch@target=<schema>/<procedure>`. Other
+/// target kinds return a shape parallel enough for the check trait
+/// to reject them cleanly.
+fn derive_dispatch_capability(target: &InvocationTarget) -> String {
+    match target {
+        InvocationTarget::Service(s) => {
+            format!("wasmos:chronos/dispatch@target={}/{}", s.service, s.operation)
+        }
+        InvocationTarget::Component(c) => format!(
+            "wasmos:chronos/dispatch@target=component:{}/{}",
+            c.interface_name, c.function_name
+        ),
+        InvocationTarget::Actor(a) => format!(
+            "wasmos:chronos/dispatch@target=actor:{}/{}",
+            a.actor, a.message_type
+        ),
+    }
+}
 
 fn build_context(exec_id: ExecutionId, occ_id: OccurrenceId) -> InvocationContext {
     // S1: no capability enforcement, so principal and capabilities
@@ -769,6 +868,118 @@ mod tests {
         assert_eq!(r2.retries_scheduled, 0);
         let occ_final = inmem.get_occurrence(occ.id).unwrap().unwrap();
         assert_eq!(occ_final.state, OccurrenceState::Failed);
+    }
+
+    struct AllowingChecker;
+    impl CapabilityChecker for AllowingChecker {
+        fn check_dispatch(
+            &self,
+            _principal: &PrincipalRef,
+            _capability: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct DenyingChecker {
+        reason: String,
+    }
+    impl CapabilityChecker for DenyingChecker {
+        fn check_dispatch(
+            &self,
+            _principal: &PrincipalRef,
+            _capability: &str,
+        ) -> Result<(), String> {
+            Err(self.reason.clone())
+        }
+    }
+
+    #[test]
+    fn tick_invokes_target_when_checker_permits() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_checker(Arc::new(AllowingChecker));
+        let (_job, occ) = seed_pending_occurrence(&inmem);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(mock.call_count(), 1);
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Succeeded);
+    }
+
+    #[test]
+    fn tick_blocks_occurrence_when_checker_denies_and_skips_invocation() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_checker(Arc::new(DenyingChecker {
+            reason: "grant expired".into(),
+        }));
+        let (_job, occ) = seed_pending_occurrence(&inmem);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_failed, 1);
+        assert_eq!(mock.call_count(), 0, "denied dispatch must not reach target");
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Blocked);
+        // Verify the execution recorded the capability failure.
+        let execs = inmem.list_executions_for_occurrence(occ.id).unwrap();
+        assert_eq!(execs.len(), 1);
+        assert_eq!(execs[0].state, ExecutionState::Failed);
+        match &execs[0].result {
+            Some(ExecutionResult::Failure(err)) => {
+                assert_eq!(err.domain, "chronos.capability");
+                assert_eq!(err.code, "denied");
+                assert!(err.message.contains("grant expired"));
+                assert!(!err.retryable);
+            }
+            other => panic!("expected Failure result, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn derive_dispatch_capability_produces_adr_0012_grammar() {
+        use crate::types::{
+            ActorTarget, ComponentReference, ComponentTarget, ServiceTarget,
+        };
+        let s = InvocationTarget::Service(ServiceTarget {
+            service: "wasmos.components".into(),
+            operation: "start".into(),
+            request: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        assert_eq!(
+            derive_dispatch_capability(&s),
+            "wasmos:chronos/dispatch@target=wasmos.components/start"
+        );
+        let c = InvocationTarget::Component(ComponentTarget {
+            component: ComponentReference::InstalledName("zerofs".into()),
+            interface_name: "wasmos:zerofs/snapshots".into(),
+            function_name: "create".into(),
+            interface_hash: None,
+            arguments: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        assert!(derive_dispatch_capability(&c).contains("component:"));
+        let a = InvocationTarget::Actor(ActorTarget {
+            actor: "printer-42".into(),
+            message_type: "Print".into(),
+            payload: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        assert!(derive_dispatch_capability(&a).contains("actor:"));
     }
 
     #[test]

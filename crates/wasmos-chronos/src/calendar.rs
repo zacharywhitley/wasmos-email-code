@@ -54,8 +54,6 @@
 
 use std::str::FromStr;
 
-use chrono::TimeZone;
-
 use crate::types::{
     CronSchedule, Datetime, Duration, IntervalMode, IntervalSchedule, OnceSchedule, Schedule,
     SchedulerError,
