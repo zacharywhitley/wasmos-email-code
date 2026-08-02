@@ -296,6 +296,42 @@ Counter's `metadata()` still returns SELF={addr} as its view_id
 (the diagnostic surface). Revert to `self.view_id.clone()` after
 the underlying bypass is fixed.
 
+**Session-10 result: bypass site definitively pinned.**
+
+Added wasm-cm trace ops 27-30 (commit `00a0855`):
+- op 27 fires with `task=22 (TAG_BORROW) slot=1 value=0x1` for
+  every metadata call — confirms `call_export_core` receives
+  arg[0] as `ComponentValue::Borrow(1)`. Good.
+- op 28 fires with `task=172 value=0xFFFFFFFE` — **`wire_of`'s
+  imported-scope early-return path (line 519) fires**. The
+  host-facing TypeIdx 172 resolves to a synthetic imported id
+  (`component_scope == u32::MAX`).
+- op 30 (attempted search-all-tables fallback) does NOT fire —
+  meaning handle=1 exists nowhere in wasm-cm's outer tables.
+  So `adopt_wire_handle_by_ty` on the mount return ALSO took the
+  imported-scope early-return and never stored the resource.
+
+The RES-new trace (op 19) shows the guest's own resource.new
+stored under **TypeIdx 45** — a different type-idx than 172. Both
+refer to the same view-session, but wasm-cm's type-idx→id
+resolution produces different ids for guest-defined vs.
+host-facing views of the same resource.
+
+**Real fix requires one of:**
+
+1. Fix the type-idx→resource-id resolution so a guest-exported
+   resource's host-facing TypeIdx (172) resolves to the same
+   id as the guest-facing TypeIdx (45), not to imported-scope
+   u32::MAX.
+2. Have `adopt_wire_handle_by_ty` on guest-return of `own<T>`
+   store the entry under a real accessible id (skip the imported
+   early-return for guest-defined types), so wire_of can look
+   it up.
+
+Either fix would make `wire_of(handle=1)` return `rep=0x1101c0`,
+and command's `call_indirect` would dispatch through valid vtable
+pointers. Both walls would close.
+
 **Fix paths (session 9+):**
 
 1. **Sync-WIT downgrade** (path 1c from session-3 fanout) —

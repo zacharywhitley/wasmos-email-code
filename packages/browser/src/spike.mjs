@@ -86,6 +86,10 @@ async function main() {
         "WIRE-byid",    //24: wire_of_by_id returning (task=id.slot, slot=handle_in, value=rep_out)
         "WIRE-imp ",    //25: wire_of_by_id imported pass-through (value=0xFFFFFFFE)
         "WIRE-esc ",    //26: wire_of_by_id "no local table" pass-through (value=0xFFFFFFFF)
+        "CALL-a0 ",     //27: call_export_core entry; task=kind (21=Own/22=Borrow/1=S32/2=U32/99=other), slot=argc, value=handle
+        "WIRE-imp2",    //28: wire_of imported early-return (value=0xFFFFFFFE)
+        "WIRE-esc2",    //29: wire_of "no local table" escape (value=0xFFFFFFFF)
+        "WIRE-fnd ",    //30: wire_of imported-scope FOUND rep via table search
       ];
       for (let i = start; i < cursor; i++) {
         const base = (i % 256) * 32;
