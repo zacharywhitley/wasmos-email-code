@@ -434,24 +434,27 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
             );
         }
 
-        // SAFETY: single-threaded, leaf. Post-ADR-010 Phase 2A the
-        // runtime call reaches `wasmos:host/transport@0.1.0` imports
-        // via `wit_bindgen::generate!` (see `crate::host_imports`);
-        // whatever failure the embedder surfaces from those calls
-        // propagates back through `Error` here.
-        unsafe {
-            with_state(|state| {
-                match state
-                    .runtime
-                    .instantiate_with_imports(arc_parsed.clone(), import_map)
-                {
-                    Ok(inst) => {
-                        let handle = state.register_instance(arc_parsed, inst);
-                        Ok(RuntimeInstance::new(RuntimeInstanceImpl { slot: handle }))
-                    }
-                    Err(e) => Err(map_runtime_err(&e)),
-                }
-            })
+        // Wall 27 (JSPI re-entry safety): drop the `with_state` borrow
+        // before `instantiate_with_imports`. Instantiation runs
+        // constructor code that can dispatch host callbacks; those
+        // can JSPI-suspend the outer stack, and JS-fired re-entrant
+        // entry-point calls that reach `with_state` would trap on
+        // RefCell double-borrow. Mirrors
+        // `crate::exports::wasmcm_instantiate_with_imports_v2`.
+        let runtime_ptr: *mut wasmcm_runtime::Runtime<crate::host_engine::HostEngineWasm> =
+            with_state(|state| &mut state.runtime as *mut _);
+        // SAFETY: raw pointer to the singleton's `runtime` field.
+        // Valid on wasm32-unknown-unknown as long as `GLOBAL.inner` is
+        // not cleared during the call — no code path does that.
+        let instantiate_result = unsafe {
+            (*runtime_ptr).instantiate_with_imports(arc_parsed.clone(), import_map)
+        };
+        match instantiate_result {
+            Ok(inst) => {
+                let handle = with_state(|state| state.register_instance(arc_parsed, inst));
+                Ok(RuntimeInstance::new(RuntimeInstanceImpl { slot: handle }))
+            }
+            Err(e) => Err(map_runtime_err(&e)),
         }
     }
 
@@ -479,26 +482,37 @@ impl GuestRuntimeInstance for RuntimeInstanceImpl {
 
         let slot = self.slot.0 as usize;
 
-        // SAFETY: single-threaded, leaf. See `instantiate` for the
-        // env-import ceiling note.
-        unsafe {
-            with_state(|state| {
-                let Some((_, instance)) =
-                    state.instances.get_mut(slot).and_then(Option::as_mut)
-                else {
-                    return Err(Error {
-                        code: ErrorCode::Other,
-                        message: alloc::string::String::from(
-                            "call-export: instance handle out of range",
-                        ),
-                    });
-                };
-                let engine_ptr: *mut _ = state.runtime.engine_mut();
-                match instance.call_export(&mut *engine_ptr, &name, &decoded_args) {
-                    Ok(results) => Ok(codec::encode_frame(&results)),
-                    Err(e) => Err(map_runtime_err(&e)),
-                }
-            })
+        // Wall 27 (JSPI re-entry safety): drop the `with_state` borrow
+        // before `call_export` so JSPI-suspending host callbacks do
+        // not race a re-entering entry-point's `with_state` on the
+        // RefCell. Mirrors `crate::exports::wasmcm_call_export_v2`.
+        let lookup = with_state(|state| {
+            let Some((_, instance)) = state.instances.get_mut(slot).and_then(Option::as_mut)
+            else {
+                return None;
+            };
+            let instance_ptr: *mut wasmcm_runtime::RuntimeInstance = instance;
+            let engine_ptr: *mut _ = state.runtime.engine_mut();
+            Some((instance_ptr, engine_ptr))
+        });
+        let Some((instance_ptr, engine_ptr)) = lookup else {
+            return Err(Error {
+                code: ErrorCode::Other,
+                message: alloc::string::String::from(
+                    "call-export: instance handle out of range",
+                ),
+            });
+        };
+        // SAFETY: raw pointers remain valid on wasm32-unknown-unknown
+        // (single-threaded) as long as `state.instances` is not
+        // reallocated and `GLOBAL.inner` is not cleared. Re-entering
+        // callers observed on the adopt pipeline touch neither.
+        let call_result = unsafe {
+            (*instance_ptr).call_export(&mut *engine_ptr, &name, &decoded_args)
+        };
+        match call_result {
+            Ok(results) => Ok(codec::encode_frame(&results)),
+            Err(e) => Err(map_runtime_err(&e)),
         }
     }
 

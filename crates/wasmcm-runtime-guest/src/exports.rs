@@ -1366,28 +1366,37 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
             return 0;
         }
     };
-    // ADR-015 INV-5: with_state RefCell-checks re-entrancy internally.
-    with_state(|state| {
+    // Wall 27 (JSPI re-entry safety): mirror `wasmcm_call_export_v2`'s
+    // split. `runtime.instantiate_with_imports` runs constructor code
+    // that can dispatch host callbacks; those may JSPI-suspend the
+    // outer stack, and JS-fired re-entrant entry-point calls that
+    // reach `with_state` would trap on RefCell double-borrow.
+    //
+    // Phase 1: resolve the component + provider entries under a brief
+    // `with_state` borrow and stash raw pointers we need afterwards.
+    // Phase 2: run the actual instantiation outside any borrow.
+    // Phase 3: register the resulting instance under a brief re-borrow.
+    struct Prepared {
+        component: Arc<wasmcm_ir::Component>,
+        resolved: Vec<(String, u32, u32, Option<wasmcm_runtime::HostCallbackMemory>)>,
+        runtime_ptr: *mut wasmcm_runtime::Runtime<crate::host_engine::HostEngineWasm>,
+    }
+
+    let prep_result: Result<Prepared, (u32, String, u32)> = with_state(|state| {
         let Some(component) = state
             .components
             .get(component_handle as usize)
             .and_then(Option::as_ref)
             .cloned()
         else {
-            write_err(
-                out_err_ptr,
+            return Err((
                 h::HOST_ERR_INVALID_HANDLE,
-                "component handle out of range",
+                String::from("component handle out of range"),
                 0,
-            );
-            return 0;
+            ));
         };
-        // Cross-check every provider handle resolves to a
-        // registered row. This catches "host passed a stale /
-        // zero handle" before we hit the runtime, which cannot
-        // consult the provider table itself.
-        let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> =
-            BTreeMap::new();
+        let mut resolved: Vec<(String, u32, u32, Option<wasmcm_runtime::HostCallbackMemory>)> =
+            Vec::with_capacity(imports.len());
         for row in &imports {
             let Some(entry) = state.host_provider(HostProviderHandle(row.provider_handle))
             else {
@@ -1396,45 +1405,67 @@ pub extern "C" fn wasmcm_instantiate_with_imports_v2(
                     row.provider_handle,
                     row.name,
                 );
-                write_err(out_err_ptr, h::HOST_ERR_INVALID_HANDLE, &msg, 0);
-                return 0;
+                return Err((h::HOST_ERR_INVALID_HANDLE, msg, 0));
             };
-            let provider_handle = row.provider_handle;
-            let num_funcs = entry.num_funcs;
-            // Holdout-3.5 memory-mode: read whatever the raw-extern
-            // `wasmcm_host_provider_attach_memory` companion stashed on
-            // the entry (may be `None` for pre-memory-mode callers).
-            // Mirrors the WIT-native site in `wit_bindings.rs`.
-            let provider_memory = entry.memory;
-            let dispatch: HostCallbackDispatch =
-                alloc::sync::Arc::new(move |func_idx, args| {
-                    host_callback_dispatch(provider_handle, func_idx, args)
-                });
-            import_map.insert(
+            resolved.push((
                 row.name.to_string(),
-                ImportedInstance::HostCallback {
-                    provider_id: HostProviderId(provider_handle),
-                    num_funcs,
-                    dispatch,
-                    // Holdout-3.5: `provider_memory` is
-                    // `Some(HostCallbackMemory)` iff the host called
-                    // `wasmcm_host_provider_attach_memory` on this
-                    // provider before instantiation. `None` preserves
-                    // pre-memory-mode behaviour (the runtime falls
-                    // back to `opts_derived_memory`).
-                    memory: provider_memory,
-                },
-            );
+                row.provider_handle,
+                entry.num_funcs,
+                entry.memory,
+            ));
         }
-        match state.runtime.instantiate_with_imports(component.clone(), import_map) {
-            Ok(inst) => state.register_instance(component, inst).0,
-            Err(e) => {
-                let (tag, msg, sub) = err_of_runtime(&e);
-                write_err(out_err_ptr, tag, &msg, sub);
-                0
-            }
+        let runtime_ptr: *mut _ = &mut state.runtime;
+        Ok(Prepared { component, resolved, runtime_ptr })
+    });
+    let Prepared { component, resolved, runtime_ptr } = match prep_result {
+        Ok(p) => p,
+        Err((tag, msg, sub)) => {
+            write_err(out_err_ptr, tag, &msg, sub);
+            return 0;
         }
-    })
+    };
+
+    // Build the import_map outside the borrow. The `dispatch` closures
+    // capture the raw `provider_handle` only; they do not reach into
+    // `state` themselves — the callback body (`host_callback_dispatch`)
+    // is a leaf that uses `dispatch_alloc` + the `wasmcm_host_call`
+    // extern (no `with_state`).
+    let mut import_map: BTreeMap<alloc::string::String, ImportedInstance<'_>> = BTreeMap::new();
+    for (name, provider_handle, num_funcs, provider_memory) in resolved {
+        let dispatch: HostCallbackDispatch =
+            alloc::sync::Arc::new(move |func_idx, args| {
+                host_callback_dispatch(provider_handle, func_idx, args)
+            });
+        import_map.insert(
+            name,
+            ImportedInstance::HostCallback {
+                provider_id: HostProviderId(provider_handle),
+                num_funcs,
+                dispatch,
+                memory: provider_memory,
+            },
+        );
+    }
+
+    // Phase 2: no `with_state` borrow live. The runtime may drive
+    // guest constructor code that invokes host callbacks; those await
+    // freely without tripping the RefCell.
+    //
+    // SAFETY: `runtime_ptr` remains valid as long as `GLOBAL.inner` is
+    // not cleared and `state.runtime` is not replaced. Both hold under
+    // the re-entering call shapes the adopt pipeline exercises.
+    let instantiate_result = unsafe {
+        (*runtime_ptr).instantiate_with_imports(component.clone(), import_map)
+    };
+
+    match instantiate_result {
+        Ok(inst) => with_state(|state| state.register_instance(component, inst).0),
+        Err(e) => {
+            let (tag, msg, sub) = err_of_runtime(&e);
+            write_err(out_err_ptr, tag, &msg, sub);
+            0
+        }
+    }
 }
 
 /// The per-callback body invoked from an
