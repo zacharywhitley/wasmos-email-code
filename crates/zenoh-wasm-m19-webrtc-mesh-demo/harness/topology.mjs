@@ -233,6 +233,125 @@ export async function computeAllTopologies(allPeerIds, token, opts = {}) {
     return out;
 }
 
+// ---------------------------------------------------------------------
+// M38-nat-impl-phase1 — ICE-candidate preference reasoning.
+//
+// Given the local peer's STUN-discovered reflexive address and the
+// map of remote peers' advertised public addresses (populated from
+// the sig-server's peers-list + peer-joined frames), summarise for
+// each pair whether the pair should prefer:
+//   * `host-only` — same-LAN /24 subnet; direct host candidates
+//     resolve without leaving the switch, no relay needed.
+//   * `srflx-preferred` — local + remote both have public addresses
+//     and their /24 subnets differ; a WebRTC ICE gathering pair that
+//     enumerates BOTH host + server-reflexive candidates will
+//     nevertheless converge on the server-reflexive pair because
+//     the two host candidates are unreachable across the NAT
+//     boundary. The hint documents that expectation.
+//   * `lan-only` — no advertised public address for the remote peer.
+//     Either the remote peer had STUN disabled or same-LAN mode;
+//     the pair uses host candidates and works as long as they're
+//     on the same L2/L3 domain.
+//   * `no-info` — the local peer has no public address of its own
+//     (STUN disabled/unreachable); ICE picks the best pair it can
+//     without our hinting.
+//
+// This is a DIAGNOSTIC helper. WebRTC's ICE (RFC 5245 §5.7.2) does
+// its own candidate priority calculation and pair-selection; there
+// is no JS-side API to override those choices short of Phase 3
+// (manual candidate trickling). The hints emitted here surface
+// which pair we EXPECT to converge on which candidate class, so an
+// operator debugging a failed cross-NAT pair can compare the
+// observed `iceConnectionState` transitions against the expected
+// path.
+//
+// Same-subnet heuristic: `/24` prefix match. Deliberately crude —
+// matches the crudeness in stun-client.mjs's `sameLanSubnet` and is
+// good enough for the Phase 1 scope (distinguishing "192.168.1.x
+// vs 192.168.1.y" from "192.168.1.x vs 10.0.0.y"). A production
+// implementation would consult the local route table (see the M37
+// design doc §"Phase 3 NAT-sim").
+// ---------------------------------------------------------------------
+function isIpv4Literal(s) {
+    return typeof s === 'string' && /^\d{1,3}(\.\d{1,3}){3}$/.test(s);
+}
+
+function sameSlash24(a, b) {
+    if (!isIpv4Literal(a) || !isIpv4Literal(b)) return false;
+    const pa = a.split('.').map((n) => parseInt(n, 10));
+    const pb = b.split('.').map((n) => parseInt(n, 10));
+    if (pa.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+    if (pb.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return false;
+    return pa[0] === pb[0] && pa[1] === pb[1] && pa[2] === pb[2];
+}
+
+// Classify a single pair. Returns { peerId, class, reason } where
+// `class` is one of 'host-only', 'srflx-preferred', 'lan-only',
+// 'no-info'.
+export function classifyPairIceHint(peerId, localPublicAddress, remotePublicAddress) {
+    if (!localPublicAddress) {
+        return {
+            peerId,
+            class: 'no-info',
+            reason: 'local peer has no reflexive address (STUN off/unreachable)',
+        };
+    }
+    if (!remotePublicAddress) {
+        return {
+            peerId,
+            class: 'lan-only',
+            reason: 'remote peer did not advertise a reflexive address',
+        };
+    }
+    if (sameSlash24(localPublicAddress.host, remotePublicAddress.host)) {
+        return {
+            peerId,
+            class: 'host-only',
+            reason: `same /24 subnet (${localPublicAddress.host} vs ${remotePublicAddress.host}); host candidates reach directly`,
+        };
+    }
+    return {
+        peerId,
+        class: 'srflx-preferred',
+        reason: `cross-subnet (${localPublicAddress.host} vs ${remotePublicAddress.host}); ICE should converge on server-reflexive pair`,
+    };
+}
+
+// Bulk helper. Returns { hints: [], summaryLines: [] } where hints
+// is the per-pair classification array and summaryLines is a
+// compact set of log-ready strings the driver can `.map(log)`.
+export function describeIceCandidatePreference({
+    localPublicAddress,
+    remotePublicAddresses,
+    pairs,
+}) {
+    const hints = [];
+    const counts = { 'host-only': 0, 'srflx-preferred': 0, 'lan-only': 0, 'no-info': 0 };
+    for (const peerId of (pairs || [])) {
+        const remote = remotePublicAddresses instanceof Map
+            ? remotePublicAddresses.get(peerId)
+            : (remotePublicAddresses && remotePublicAddresses[peerId]);
+        const h = classifyPairIceHint(peerId, localPublicAddress, remote);
+        hints.push(h);
+        counts[h.class] = (counts[h.class] || 0) + 1;
+    }
+    const summaryLines = [];
+    const total = hints.length;
+    const parts = [];
+    for (const k of ['host-only', 'srflx-preferred', 'lan-only', 'no-info']) {
+        if (counts[k]) parts.push(`${k}=${counts[k]}`);
+    }
+    summaryLines.push(`ice-candidate-preference (${total} pair(s)): ${parts.join(' ') || '(none)'}`);
+    // Emit a per-pair line only for the interesting classes so the
+    // log stays readable at N=100 mesh scales.
+    for (const h of hints) {
+        if (h.class === 'srflx-preferred' || h.class === 'no-info') {
+            summaryLines.push(`pair[${h.peerId}]: ${h.class} — ${h.reason}`);
+        }
+    }
+    return { hints, summaryLines };
+}
+
 // Diameter check: BFS from each peer, verify longest shortest-path
 // ≤ ceil(log2(N)) + 2 (Chord's asymptotic guarantee plus a small
 // slack for the discrete N).

@@ -28,6 +28,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// M38-nat-impl-phase1 — Node.js STUN client for reflexive-address
+// discovery. Runs once per orchestrator (see below for the shared-
+// address rationale) and threads the result through to each browser
+// via URL query params.
+import { discoverPublicAddressFromEnv } from './stun-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CRATE_ROOT = path.resolve(__dirname, '..');
@@ -511,8 +516,57 @@ for (let i = 0; i < PEER_IDS.length; i++) {
 }
 await Promise.all(attachPromises);
 
+// ---------------------------------------------------------------------
+// M38-nat-impl-phase1 — STUN discovery of the orchestrator machine's
+// reflexive (public) address. Runs ONCE per orchestrator because every
+// browser peer we launch shares the same NAT boundary (they're all
+// tunnelled through the same public IP:port when the machine sits
+// behind a router). We only pass the HOST portion downstream; the port
+// is a UDP-flow-specific mapping and doesn't apply to the per-peer WS
+// / DC flows the browsers will initiate. That's OK — the field's role
+// in Phase 1 is to advertise "this peer is behind THIS public IP",
+// which is enough for downstream code to distinguish same-LAN pairs
+// from cross-NAT pairs.
+//
+// Failures (network unreachable, DNS failure, all servers timed out,
+// M19_STUN_DISABLED=1) return null and every peer registers with
+// publicAddress omitted — same-machine + LAN modes work identically.
+//
+// Env knobs consumed by discoverPublicAddressFromEnv:
+//   * M19_STUN_SERVERS   — CSV of `host:port` (default
+//                          `stun.l.google.com:19302`)
+//   * M19_STUN_TIMEOUT_MS — per-server timeout (default 3000)
+//   * M19_STUN_DISABLED   — set to '1' to opt out
+// ---------------------------------------------------------------------
+let publicAddress = null;
+try {
+    publicAddress = await discoverPublicAddressFromEnv(
+        process.env,
+        (msg) => console.log(`[orchestrator/stun] ${msg}`),
+    );
+} catch (e) {
+    // discoverPublicAddressFromEnv never throws in practice; belt-
+    // and-suspenders so an unexpected library bug can't take the
+    // orchestrator down.
+    console.log(`[orchestrator/stun] unexpected error ${e.message}; proceeding LAN-only`);
+    publicAddress = null;
+}
+if (publicAddress) {
+    console.log(`[orchestrator] m38: reflexive address ${publicAddress.host}:${publicAddress.port} (via ${publicAddress.serverUsed})`);
+} else {
+    console.log(`[orchestrator] m38: no reflexive address discovered — peers register LAN-only`);
+}
+
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
 const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
+// M38-nat-impl-phase1 — thread the discovered publicHost/publicPort
+// into each browser's URL. Omitted when discovery returned null so
+// the driver's URL-param parser cleanly falls through to
+// publicAddress=null (byte-identical behaviour to the pre-M38 flow
+// for any peer whose orchestrator opted out of STUN).
+const publicAddressQ = publicAddress
+    ? `&publicHost=${encodeURIComponent(publicAddress.host)}&publicPort=${publicAddress.port}`
+    : '';
 // M23-mesh: thread the session-shape + topology + roster through the URL.
 // The full peer roster lets driver.js compute the Chord topology
 // symmetrically on every peer without needing a coordination round-trip.
@@ -527,7 +581,7 @@ const allPeersQ = `&allPeers=${encodeURIComponent(PEER_IDS.join(','))}`;
 const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
 const settleQ = `&settlems=${M19_SETTLE_MS}`;
 const holdQ = `&holdAfterDoneMs=${M19_HOLD_AFTER_DONE_MS}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}`;
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}`;
 console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait

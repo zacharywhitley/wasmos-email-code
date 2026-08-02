@@ -145,6 +145,28 @@ const ICE_SERVERS = (() => {
     } catch (_e) { return []; }
 })();
 
+// M38-nat-impl-phase1 — reflexive (public) IP:port for THIS browser,
+// discovered by the orchestrator via a Node.js STUN client
+// (harness/stun-client.mjs) BEFORE the browser is launched. The
+// orchestrator threads the values through as URL query params
+// `publicHost` and `publicPort`; when either is absent (STUN
+// disabled, unreachable, or same-LAN deployment), both remain null
+// and the peer registers with the sig-server without a public
+// address entry. Downstream: the sig-server includes these in its
+// peers-list / peer-joined broadcasts so every OTHER peer sees this
+// peer's advertised public address. See docs/milestone-38-nat-impl-
+// phase1.md §"Runbook" for how to verify.
+const PUBLIC_HOST = params.get('publicHost') || '';
+const PUBLIC_PORT_RAW = params.get('publicPort') || '';
+const PUBLIC_PORT = (() => {
+    const n = parseInt(PUBLIC_PORT_RAW, 10);
+    if (!Number.isFinite(n) || n <= 0 || n > 65535) return 0;
+    return n;
+})();
+const PUBLIC_ADDRESS = (PUBLIC_HOST && PUBLIC_PORT)
+    ? { host: PUBLIC_HOST, port: PUBLIC_PORT }
+    : null;
+
 const logEl = document.getElementById('log');
 const logLines = [];
 function log(msg) {
@@ -351,6 +373,18 @@ function makePairConn(sig, remotePeerId, mode) {
 // ---------------------------------------------------------------------
 async function establishMesh(sig, expectedPeers, chordSet = null) {
     const pairs = new Map(); // remotePeerId → pairHandle
+    // M38-nat-impl-phase1 — cache of remote peers' STUN-discovered
+    // reflexive addresses (populated from `peers-list.publicAddresses`
+    // on join and from each `peer-joined.publicAddress` thereafter).
+    // Used by the topology.mjs `describeIceCandidatePreference`
+    // helper to pick whether the local peer should log a "prefer
+    // public candidate" hint when the local host isn't in the same
+    // LAN subnet. In Phase 1 this is diagnostic-only — WebRTC's
+    // built-in ICE (RFC 5245 priority algorithm) still decides which
+    // candidate pair actually wins. A future phase (see the M37
+    // design doc §"Phase 3 ICE trickling") would use this map to
+    // trickle a manual server-reflexive candidate.
+    const remotePublicAddresses = new Map();
     // M20 (item 10): optional callback invoked from the peer-left
     // handler after the pair's PC/DC are closed and the pair is
     // removed from `pairs`. The mesh-demo's runMeshSession installs
@@ -400,6 +434,20 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
 
         sig.on('peers-list', (msg) => {
             log(`sig: peers-list peers=[${(msg.peers || []).join(',')}]`);
+            // M38-nat-impl-phase1 — record any advertised
+            // publicAddresses for later reference. Absent entries
+            // (undefined) and null entries are equivalent: the peer
+            // did not advertise a reflexive address.
+            if (msg.publicAddresses && typeof msg.publicAddresses === 'object') {
+                let recorded = 0;
+                for (const [id, addr] of Object.entries(msg.publicAddresses)) {
+                    if (addr && addr.host && addr.port) {
+                        remotePublicAddresses.set(id, addr);
+                        recorded++;
+                    }
+                }
+                if (recorded > 0) log(`m38: recorded ${recorded} advertised publicAddress entries from peers-list`);
+            }
             for (const other of msg.peers || []) {
                 // M23-mesh (Item B): skip peers not in my Chord
                 // successor set. Both sides skip symmetrically, so
@@ -416,7 +464,16 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
             maybeResolve();
         });
         sig.on('peer-joined', (msg) => {
-            log(`sig: peer-joined peer=${msg.peer}`);
+            // M38-nat-impl-phase1 — remote peer's advertised
+            // reflexive address rides along in the peer-joined
+            // frame; record it so `topology.describeIceCandidate
+            // Preference` can advise on cross-subnet reachability.
+            if (msg.publicAddress && msg.publicAddress.host && msg.publicAddress.port) {
+                remotePublicAddresses.set(msg.peer, msg.publicAddress);
+                log(`sig: peer-joined peer=${msg.peer} public=${msg.publicAddress.host}:${msg.publicAddress.port}`);
+            } else {
+                log(`sig: peer-joined peer=${msg.peer}`);
+            }
             if (chordSet && !chordSet.has(msg.peer)) {
                 log(`chord: skip accept from ${msg.peer} (not in successor set)`);
                 return;
@@ -494,6 +551,11 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
         // M20 (item 10): callback setter for runMeshSession to install
         // its per-pair-session teardown routine.
         setOnPeerLeft(fn) { onPeerLeftCb = fn; },
+        // M38-nat-impl-phase1 — publicAddresses map (peerId →
+        // { host, port }) surfaces cross-NAT reachability info to
+        // callers that want to log or reason about it. Empty when
+        // every peer is same-LAN or when STUN was disabled.
+        remotePublicAddresses,
     };
 }
 
@@ -1171,9 +1233,29 @@ async function runMeshSessionPerPair(mesh) {
         }
         if (ICE_SERVERS.length > 0) log(`iceServers=${JSON.stringify(ICE_SERVERS)}`);
         else log('iceServers=[] (loopback host candidates only)');
+        // M38-nat-impl-phase1 — log the local peer's STUN-discovered
+        // reflexive address (or "none" when the orchestrator did not
+        // supply one). This is the ground-truth line an operator or
+        // an assertion script greps for to confirm STUN discovery
+        // ran end-to-end.
+        if (PUBLIC_ADDRESS) {
+            log(`m38: publicAddress=${PUBLIC_ADDRESS.host}:${PUBLIC_ADDRESS.port} (STUN discovery)`);
+        } else {
+            log('m38: publicAddress=none (STUN disabled/unreachable, LAN-only mode)');
+        }
 
-        // Connect signalling. URL shape is /mesh/<token>?peerId=<id>.
-        const sigUrl = `${sigHost}/mesh/${encodeURIComponent(token)}?peerId=${encodeURIComponent(peerId)}`;
+        // Connect signalling. URL shape is
+        //   /mesh/<token>?peerId=<id>[&publicHost=<h>&publicPort=<p>].
+        // M38-nat-impl-phase1 — publicHost/publicPort are optional
+        // additions; the sig-server treats missing values as
+        // "publicAddress: null" and every pre-M38 sig-server ignores
+        // the params silently. Same wire compatibility as every
+        // other backward-compatible sig-server extension in the
+        // M19 → M38 arc.
+        const publicParams = PUBLIC_ADDRESS
+            ? `&publicHost=${encodeURIComponent(PUBLIC_ADDRESS.host)}&publicPort=${PUBLIC_ADDRESS.port}`
+            : '';
+        const sigUrl = `${sigHost}/mesh/${encodeURIComponent(token)}?peerId=${encodeURIComponent(peerId)}${publicParams}`;
         log(`sig: connecting to ${sigUrl}`);
         const sig = new Signal(sigUrl);
         await sig.waitOpen();
@@ -1198,6 +1280,27 @@ async function runMeshSessionPerPair(mesh) {
         // Establish the mesh of RTCDataChannels.
         const mesh = await establishMesh(sig, expectedPairs, chordSet);
         log(`mesh: ready with ${mesh.pairs.size} pair(s)`);
+
+        // M38-nat-impl-phase1 — summarise remote peers' advertised
+        // public addresses. `describeIceCandidatePreference` (in
+        // topology.mjs) surfaces a hint per pair: same-LAN peers
+        // prefer host candidates by default; cross-subnet peers get
+        // a "prefer public candidate" log line as documentation for
+        // operators diagnosing NAT traversal. The actual candidate
+        // selection is still WebRTC's job (RFC 5245 priority) — this
+        // is diagnostic-only in Phase 1.
+        try {
+            const { describeIceCandidatePreference } =
+                await import('./topology.mjs');
+            const hints = describeIceCandidatePreference({
+                localPublicAddress: PUBLIC_ADDRESS,
+                remotePublicAddresses: mesh.remotePublicAddresses,
+                pairs: [...mesh.pairs.keys()],
+            });
+            for (const h of hints.summaryLines) log(`m38: ${h}`);
+        } catch (e) {
+            log(`m38: describeIceCandidatePreference skipped: ${e.message}`);
+        }
 
         // Run the session-level publisher+subscriber loop.
         await runMeshSession(mesh);

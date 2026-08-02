@@ -717,7 +717,12 @@ function onRedisRoute(channel, payload) {
 
 function onRedisRoster(channel, payload) {
     // channel = "sig:mesh:roster:<token>"; payload =
-    // { event: 'joined'|'left', peerId, srcInstance }.
+    // { event: 'joined'|'left', peerId, srcInstance, publicAddress? }.
+    // M38-nat-impl-phase1 — publicAddress is optional in the payload;
+    // pre-M38 sig-servers publish without it and we treat those
+    // remote peers as having a null public address (LAN-only /
+    // unknown). Post-M38, joined events carry the peer's reflexive
+    // address so cross-instance drivers can see it too.
     const token = channel.slice(REDIS_ROSTER_CHANNEL_PREFIX.length);
     let ev;
     try { ev = JSON.parse(payload); } catch (_e) { return; }
@@ -725,15 +730,29 @@ function onRedisRoster(channel, payload) {
     if (!remoteRoster.has(token)) remoteRoster.set(token, new Map());
     const rr = remoteRoster.get(token);
     if (ev.event === 'joined') {
-        rr.set(ev.peerId, ev.srcInstance);
-        // Broadcast a peer-joined to all LOCAL peers in this token.
+        // Store as { srcInstance, publicAddress } — earlier M20 code
+        // stored just the srcInstance string; M38 upgrades the value
+        // shape to an object. Readers upgrade their unpacking
+        // simultaneously (see the join-time publicAddresses build
+        // in the WS upgrade handler).
+        rr.set(ev.peerId, {
+            srcInstance: ev.srcInstance,
+            publicAddress: ev.publicAddress || null,
+        });
+        // Broadcast a peer-joined to all LOCAL peers in this token,
+        // carrying the remote peer's reflexive address so drivers
+        // record it identically to a same-instance peer-joined.
         const group = groups.get(token);
         if (group) {
             for (const p of group.values()) {
-                p.send({ type: 'peer-joined', peer: ev.peerId });
+                p.send({
+                    type: 'peer-joined',
+                    peer: ev.peerId,
+                    publicAddress: ev.publicAddress || null,
+                });
             }
         }
-        vlog(`redis-roster ${token} joined ${ev.peerId}@${ev.srcInstance}`);
+        vlog(`redis-roster ${token} joined ${ev.peerId}@${ev.srcInstance} public=${ev.publicAddress ? ev.publicAddress.host + ':' + ev.publicAddress.port : 'none'}`);
     } else if (ev.event === 'left') {
         rr.delete(ev.peerId);
         if (rr.size === 0) remoteRoster.delete(token);
@@ -755,11 +774,17 @@ function publishRoute(token, from, to, msg) {
     );
 }
 
-function publishRoster(token, event, peerId) {
+function publishRoster(token, event, peerId, publicAddress = null) {
     if (!redis) return;
+    // M38-nat-impl-phase1 — `publicAddress` is threaded through the
+    // Redis roster event so remote sig-server instances can populate
+    // their remoteRoster entries with the peer's reflexive address.
+    // Pre-M38 payloads (no publicAddress field) parse cleanly on the
+    // receiver — `ev.publicAddress` is simply undefined and stored
+    // as null.
     redis.publish(
         REDIS_ROSTER_CHANNEL_PREFIX + token,
-        JSON.stringify({ event, peerId, srcInstance: INSTANCE_ID }),
+        JSON.stringify({ event, peerId, srcInstance: INSTANCE_ID, publicAddress }),
     );
 }
 
@@ -773,10 +798,27 @@ function vlog(...a) {
 }
 
 class Peer {
-    constructor(socket, token, peerId) {
+    constructor(socket, token, peerId, publicAddress = null) {
         this.socket = socket;
         this.token = token;
         this.peerId = peerId;
+        // M38-nat-impl-phase1 — reflexive (server-reflexive)
+        // IP:port for this peer as discovered by its own STUN client
+        // pre-registration. May be null when the peer is on LAN with
+        // no public NAT boundary, when STUN was disabled
+        // (M19_STUN_DISABLED=1), or when every configured STUN server
+        // was unreachable. Passed by the client in the WS upgrade
+        // URL query params `publicHost=<host>&publicPort=<port>`.
+        //
+        // Downstream: this field is included in the `peers-list`
+        // frame the sig-server sends on join (under
+        // `publicAddresses[<peerId>]`) and in the `peer-joined`
+        // broadcast (under `publicAddress`). Cross-instance peers
+        // via Redis roster carry the same field in the Redis
+        // roster payload so drivers see remote peers' public
+        // addresses regardless of which sig-server instance owns
+        // the peer.
+        this.publicAddress = publicAddress;
         this.buf = Buffer.alloc(0);
         this.alive = true;
     }
@@ -828,6 +870,20 @@ function currentPeerCount() {
 // this endpoint reports THIS sig-server's local ownership only).
 const httpServer = makeHttpServer((req, res) => {
     if (req.method === 'GET' && req.url === '/status') {
+        // M38-nat-impl-phase1 — /status surfaces the per-peer
+        // publicAddress under `roster.<token>.<peerId>.publicAddress`.
+        // Consumers (assertion scripts, ops dashboards) can query
+        // this endpoint to verify STUN discovery worked without
+        // needing to eavesdrop on the WS protocol.
+        const roster = {};
+        for (const [token, peers] of groups) {
+            roster[token] = {};
+            for (const [pid, peer] of peers) {
+                roster[token][pid] = {
+                    publicAddress: peer.publicAddress || null,
+                };
+            }
+        }
         const body = {
             shardId: SHARD_ID,
             host: ANNOUNCE_HOST,
@@ -842,6 +898,7 @@ const httpServer = makeHttpServer((req, res) => {
             tls: !!(TLS_KEY_PATH && TLS_CERT_PATH),
             jwt: !!JWT_SECRET,
             redis: !!redis,
+            roster,
         };
         res.writeHead(200, { 'content-type': 'application/json' })
             .end(JSON.stringify(body));
@@ -881,6 +938,21 @@ httpServer.on('upgrade', (req, socket, _head) => {
     const peerId = url.searchParams.get('peerId') || '';
     if (!peerId) {
         socket.destroy(); return;
+    }
+    // M38-nat-impl-phase1 — optional publicHost / publicPort query
+    // params carry the peer's STUN-discovered reflexive address.
+    // Both must be present to record a non-null publicAddress; a
+    // publicPort that isn't a positive integer is treated as absent.
+    // See stun-client.mjs for how the caller discovers these; see
+    // Peer.publicAddress for the downstream fan-out.
+    let joinPublicAddress = null;
+    const rawPublicHost = url.searchParams.get('publicHost') || '';
+    const rawPublicPort = url.searchParams.get('publicPort') || '';
+    if (rawPublicHost && rawPublicPort) {
+        const p = parseInt(rawPublicPort, 10);
+        if (Number.isFinite(p) && p > 0 && p <= 65535) {
+            joinPublicAddress = { host: rawPublicHost, port: p };
+        }
     }
 
     // M20 (item 8, part 1): JWT auth gate. Enabled only when
@@ -952,7 +1024,7 @@ httpServer.on('upgrade', (req, socket, _head) => {
         return;
     }
 
-    const peer = new Peer(socket, token, peerId);
+    const peer = new Peer(socket, token, peerId, joinPublicAddress);
     // Snapshot existing peers BEFORE inserting the new one so the
     // new peer's `peers-list` doesn't include itself.
     const existingIds = [...group.keys()];
@@ -960,19 +1032,58 @@ httpServer.on('upgrade', (req, socket, _head) => {
     const rr = remoteRoster.get(token);
     const remoteIds = rr ? [...rr.keys()] : [];
     group.set(peerId, peer);
-    log(`peer joined: ${token}:${peerId} (local ${group.size}, remote ${remoteIds.length})`);
+    // M38-nat-impl-phase1 — log the peer's advertised reflexive
+    // address on join. Absent (`publicAddress=null`) means the peer
+    // is either same-LAN, has STUN disabled, or every configured
+    // STUN server failed. Present means at least one STUN server
+    // answered with an XOR-MAPPED-ADDRESS and cross-NAT connectivity
+    // should be reachable in principle (WebRTC ICE will confirm).
+    const publicSuffix = joinPublicAddress
+        ? ` public=${joinPublicAddress.host}:${joinPublicAddress.port}`
+        : ' public=none';
+    log(`peer joined: ${token}:${peerId} (local ${group.size}, remote ${remoteIds.length})${publicSuffix}`);
 
     // (1) Send the new peer the list of ALL peers (local + remote).
     //     It will initiate offers to each of them.
-    peer.send({ type: 'peers-list', peers: [...existingIds, ...remoteIds] });
+    //     M38-nat-impl-phase1 — publicAddresses is a peerId → { host,
+    //     port } | null map, keyed by every peer in `peers`. Absent
+    //     entries mean the peer never advertised a public address;
+    //     null entries mean the peer explicitly reported none.
+    //     Cross-instance peers land under `null` in this snapshot —
+    //     the roster event that seeded them didn't carry the field
+    //     pre-M38; those addresses become visible when the sig-server
+    //     restarts under M38-aware peers on both sides.
+    const publicAddresses = {};
+    for (const id of existingIds) {
+        const p = group.get(id);
+        publicAddresses[id] = p ? p.publicAddress : null;
+    }
+    for (const id of remoteIds) {
+        const remoteEntry = rr.get(id);
+        publicAddresses[id] = (remoteEntry && typeof remoteEntry === 'object')
+            ? (remoteEntry.publicAddress || null)
+            : null;
+    }
+    peer.send({
+        type: 'peers-list',
+        peers: [...existingIds, ...remoteIds],
+        publicAddresses,
+    });
 
     // (2) Broadcast the new peer's arrival to all local existing peers,
     //     and publish a roster event so remote instances broadcast too.
+    //     M38-nat-impl-phase1 — the joiner's publicAddress rides
+    //     along in the peer-joined frame so existing peers can
+    //     record it without needing a follow-up round-trip.
     for (const other of group.values()) {
         if (other === peer) continue;
-        other.send({ type: 'peer-joined', peer: peerId });
+        other.send({
+            type: 'peer-joined',
+            peer: peerId,
+            publicAddress: joinPublicAddress,
+        });
     }
-    publishRoster(token, 'joined', peerId);
+    publishRoster(token, 'joined', peerId, joinPublicAddress);
 
     socket.on('data', (chunk) => {
         peer.buf = Buffer.concat([peer.buf, chunk]);
@@ -1007,7 +1118,14 @@ httpServer.on('upgrade', (req, socket, _head) => {
                 const rr2 = remoteRoster.get(token);
                 if (rr2 && rr2.has(toId)) {
                     publishRoute(token, peerId, toId, msg);
-                    vlog(`redis-route ${token} ${peerId} -> ${toId}@${rr2.get(toId)} type=${msg.type}`);
+                    // M38-nat-impl-phase1 — remoteRoster values grew
+                    // from a bare srcInstance string to an object
+                    // { srcInstance, publicAddress }; log accordingly.
+                    const entry = rr2.get(toId);
+                    const srcInstance = (entry && typeof entry === 'object')
+                        ? entry.srcInstance
+                        : entry;
+                    vlog(`redis-route ${token} ${peerId} -> ${toId}@${srcInstance} type=${msg.type}`);
                 } else {
                     vlog(`route miss ${token}:${peerId} -> ${toId} type=${msg.type}`);
                 }
