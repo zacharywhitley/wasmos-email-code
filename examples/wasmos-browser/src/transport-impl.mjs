@@ -696,6 +696,7 @@ export function hostFuncTypeSize(funcHandle) {
 export function hostCall(funcHandle, argsFrame) {
   const rec = funcs.get(funcHandle);
   if (!rec) throw err(HOST_ERR_INVALID_HANDLE, "host-call: invalid func handle");
+  console.error(`[JS hostCall] fh=${funcHandle} kind=${rec.kind} cbId=${rec.callbackId} name=${rec.name ?? '(?)'} argsLen=${argsFrame?.length} bytes=[${argsFrame ? Array.from(argsFrame).slice(0, 64).map((b)=>b.toString(16).padStart(2,'0')).join(' ') : ''}]`);
   const args = decodeValueFrame(
     argsFrame instanceof Uint8Array ? argsFrame : new Uint8Array(argsFrame),
   );
@@ -725,14 +726,26 @@ export function hostCall(funcHandle, argsFrame) {
   const wrapCallError = (e) => {
     if (e && typeof e === "object" && "tag" in e && "message" in e) return e;
     const msg = e && e.message ? String(e.message) : String(e);
-    return err(HOST_ERR_TRAP, `host-call: ${msg}`, HOST_TRAP_OTHER);
+    // Bake the trap's JS stack into the wrapped message so the runtime-
+    // guest's diagnostic uplift (`err_of_runtime`) can surface a wasm
+    // frame or wit-bindgen callsite through to the caller instead of
+    // opaque "unreachable". The stack is often several kilobytes; the
+    // truncation floor here matches the runtime-guest's err_msg
+    // capacity to avoid mid-frame cutoffs, and the marker delimits
+    // the boundary so downstream parsers can peel it off.
+    const stack = e && e.stack ? String(e.stack).slice(0, 4096) : "";
+    const detail = stack ? `${msg}\n--- js stack ---\n${stack}` : msg;
+    return err(HOST_ERR_TRAP, `host-call: ${detail}`, HOST_TRAP_OTHER);
   };
   let result;
   try {
     result = rec.callable(...jsArgs);
   } catch (e) {
+    console.error(`[JS hostCall] fh=${funcHandle} callable threw:`, e);
+    if (e && e.stack) console.error(e.stack);
     throw wrapCallError(e);
   }
+  console.error(`[JS hostCall] fh=${funcHandle} callable returned:`, typeof result, result instanceof Promise ? '(Promise)' : result);
   // JSPI path: `rec.callable` (the shim minted by `hostCreateHostFunc`)
   // routes through the promising-wrapped CM `dispatch-host-callback`
   // and therefore returns a `Promise<...>`. Await it and encode when it
@@ -906,6 +919,7 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
   const outResultPtrSlot = scratchPtr;
   const outResultLenSlot = scratchPtr + 4;
   const outErrPtr = scratchPtr + 8;
+  console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} argsLen=${argsLen}`);
   try {
     guestDispatchHostFunc(
       BigInt.asUintN(64, callbackId),
@@ -915,7 +929,9 @@ function invokeViaRawDispatch(callbackId, argsFrame, resultTags) {
       outResultLenSlot,
       outErrPtr,
     );
+    console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} dispatchHostFunc returned`);
   } catch (e) {
+    console.error(`[JS invokeViaRawDispatch] cbId=${callbackId} dispatchHostFunc threw:`, e);
     throw new Error(
       `host-create-host-func trampoline: wasmcm_dispatch_host_func trap: ${e && e.message ? e.message : e}`,
     );
