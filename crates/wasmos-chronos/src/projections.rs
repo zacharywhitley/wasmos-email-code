@@ -68,13 +68,20 @@
 //! | `revision` | S64 | no | 1-based revision number |
 //! | `effective_at_ns` | S64 | no | Nanoseconds since Unix epoch |
 //!
-//! # Row-level authorization (deferred)
+//! # Row-level authorization
 //!
-//! Every row is exposed to every caller — matches wasmos-scheduler +
-//! wasmos-capability-authority's Slice-S4 posture, where row-level
-//! auth waits for the capability-authority S7 enforcement flip.
-//! Chronos will layer own-namespace filtering here when the flip
-//! lands.
+//! When constructed via [`ChronosProjectionProvider::new`] alone the
+//! provider is permissive — every row is exposed to every caller,
+//! matching the pre-S7 posture. Callers that want row-level filtering
+//! attach an [`Arc<CapabilityAuthority>`] via
+//! [`ChronosProjectionProvider::with_authority`]; `scan()` then
+//! consults `authority.check(&caller_principal, wasmos:chronos/read,
+//! [namespace = <row.namespace>])` for each candidate row and drops
+//! rows the caller is not authorized to see. `jobs` carries the
+//! namespace on the row itself; `occurrences`, `executions`, and
+//! `job_revisions` carry only `job_id`, so a per-scan
+//! `HashMap<JobId, String>` cache resolves each owning job's
+//! namespace once per tick to avoid an N+1 hit on the store.
 //!
 //! # Filter pushdown (partial)
 //!
@@ -91,9 +98,14 @@
 //! unparseable filters return [`ProjectionError::UnsupportedFilter`];
 //! anything else the SQL layer filters atop as before.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use uuid::Uuid;
+use wasmos_capability::CapabilityId;
+use wasmos_capability_authority::{
+    CapabilityAuthority, Constraint, Decision, Principal, PrincipalKind,
+};
 use wasmos_sql_types::projections::{
     ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider, RelationDefinition,
     RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
@@ -102,8 +114,17 @@ use wasmos_sql_types::value::Value;
 
 use crate::store::{ChronosStore, JobsFilter};
 use crate::types::{
-    Datetime, ExecutionResult, ExecutionState, JobState, OccurrenceState, PageRequest,
+    Datetime, ExecutionResult, ExecutionState, JobId, JobState, OccurrenceState, PageRequest,
 };
+
+/// The read capability rows are checked against under the row-level
+/// authorization pass — same string the CALL surface's `get-job` /
+/// `list-jobs` / `list-occurrences` procedures gate on.
+const READ_CAP: &str = "wasmos:chronos/read";
+/// The constraint key row-level authorization scopes a grant against.
+/// Grants written as `wasmos:chronos/read` + `namespace = "<ns>"` are
+/// what limit a caller to jobs in `<ns>`.
+const NAMESPACE_CONSTRAINT_KEY: &str = "namespace";
 
 /// Fully-qualified schema for Chronos projections.
 pub const SCHEMA: &str = "wasmos.chronos";
@@ -119,18 +140,55 @@ pub const RELATION_JOB_REVISIONS: &str = "job_revisions";
 /// [`ProjectionProvider`] impl for Chronos.
 pub struct ChronosProjectionProvider {
     store: Arc<dyn ChronosStore>,
+    /// Optional row-level authority. When `None`, `scan()` returns
+    /// every row the store yields (the pre-S7 permissive posture).
+    /// When `Some`, each candidate row is filtered by
+    /// [`CapabilityAuthority::check`] against
+    /// `(caller_principal, wasmos:chronos/read, namespace = <row.namespace>)`.
+    authority: Option<Arc<CapabilityAuthority>>,
 }
 
 impl std::fmt::Debug for ChronosProjectionProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChronosProjectionProvider").finish()
+        f.debug_struct("ChronosProjectionProvider")
+            .field("authority", &self.authority.as_ref().map(|_| "<attached>"))
+            .finish_non_exhaustive()
     }
 }
 
 impl ChronosProjectionProvider {
     /// Construct a projection provider over the given store.
+    ///
+    /// The returned provider is *permissive* — every row the store
+    /// yields is exposed to every caller. Callers that want the
+    /// row-level authorization pass (ADR-0015 §Consequences follow-up,
+    /// post-S7) attach a [`CapabilityAuthority`] via
+    /// [`Self::with_authority`]. Keeping this constructor
+    /// authority-free preserves the pre-S7 posture for callers that
+    /// have not yet migrated.
     pub fn new(store: Arc<dyn ChronosStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            authority: None,
+        }
+    }
+
+    /// Attach a [`CapabilityAuthority`] to the provider so `scan()`
+    /// enforces row-level authorization.
+    ///
+    /// For each candidate row, `scan()` calls
+    /// `authority.check(&caller_principal, wasmos:chronos/read,
+    /// [namespace = <row.namespace>])` and drops rows the caller is
+    /// not authorized to see. For `wasmos.chronos.jobs` the row's
+    /// namespace is on the row itself; for `occurrences`, `executions`,
+    /// and `job_revisions` a per-scan `HashMap<JobId, String>` cache
+    /// resolves each owning job's namespace once per tick — the
+    /// alternative (an unconditional `get_job` per row) would be an
+    /// N+1 hit on the store.
+    #[must_use]
+    pub fn with_authority(mut self, authority: Arc<CapabilityAuthority>) -> Self {
+        self.authority = Some(authority);
+        self
     }
 }
 
@@ -205,20 +263,116 @@ impl ProjectionProvider for ChronosProjectionProvider {
             .and_then(|l| u32::try_from(l).ok())
             .unwrap_or(u32::MAX);
         let filter = request.filter.as_deref();
+        // Row-level auth guard. Absent means permissive — the pre-S7
+        // posture the plain `new` constructor documents.
+        let auth = self
+            .authority
+            .as_ref()
+            .map(|a| (Arc::clone(a), parse_principal_wire(&request.principal)));
         match request.relation_name.as_str() {
-            RELATION_JOBS => scan_jobs(self.store.as_ref(), limit, filter),
-            RELATION_OCCURRENCES => scan_occurrences(self.store.as_ref(), limit, filter),
-            RELATION_EXECUTIONS => scan_executions(self.store.as_ref(), limit, filter),
-            RELATION_JOB_REVISIONS => scan_job_revisions(self.store.as_ref(), limit, filter),
+            RELATION_JOBS => scan_jobs(self.store.as_ref(), limit, filter, auth.as_ref()),
+            RELATION_OCCURRENCES => {
+                scan_occurrences(self.store.as_ref(), limit, filter, auth.as_ref())
+            }
+            RELATION_EXECUTIONS => {
+                scan_executions(self.store.as_ref(), limit, filter, auth.as_ref())
+            }
+            RELATION_JOB_REVISIONS => {
+                scan_job_revisions(self.store.as_ref(), limit, filter, auth.as_ref())
+            }
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
+}
+
+/// Return `true` if the caller identified by `principal` is
+/// authorized to read a row whose owning job lives in `namespace`.
+///
+/// Consults `authority.check(&principal, wasmos:chronos/read,
+/// [namespace = <namespace>])` and returns `true` on
+/// [`Decision::Permit`] / `false` on [`Decision::Deny`]. A malformed
+/// `wasmos:chronos/read` constant would be a build-time typo — we
+/// treat any construction failure as a deny (fail-closed).
+fn is_namespace_visible(
+    authority: &CapabilityAuthority,
+    principal: &Principal,
+    namespace: &str,
+) -> bool {
+    let Ok(capability) = CapabilityId::new(READ_CAP) else {
+        // Defense-in-depth: fail closed if the constant is ever
+        // corrupted at build time. Practically unreachable.
+        return false;
+    };
+    let constraints = [Constraint::new(
+        NAMESPACE_CONSTRAINT_KEY,
+        serde_json::Value::String(namespace.to_string()),
+    )];
+    matches!(
+        authority.check(principal, &capability, &constraints),
+        Decision::Permit
+    )
+}
+
+/// Look up a job's namespace, memoizing the answer in `cache` so a
+/// per-tick scan over N rows costs at most `distinct(job_id)`
+/// `get_job` lookups rather than N.
+///
+/// Returns `None` if the store no longer carries a row for `job_id` —
+/// the caller uses that as a signal to drop the row (a dangling
+/// occurrence / execution / revision whose parent has been hard-
+/// deleted cannot be attributed to any namespace and so cannot pass
+/// a namespace-scoped grant check).
+fn resolve_namespace(
+    store: &dyn ChronosStore,
+    cache: &mut HashMap<JobId, Option<String>>,
+    job_id: JobId,
+) -> Option<String> {
+    if let Some(cached) = cache.get(&job_id) {
+        return cached.clone();
+    }
+    let ns = store
+        .get_job(job_id)
+        .ok()
+        .flatten()
+        .map(|j| j.namespace);
+    cache.insert(job_id, ns.clone());
+    ns
+}
+
+/// Parse the SqlService wire-form principal into the typed
+/// [`Principal`] the authority's `check(...)` API expects.
+///
+/// Wire form is `"kind:id"` (e.g. `"user:alice"`); bare strings
+/// without a recognized `kind:` prefix fall back to
+/// [`PrincipalKind::Service`] — matches the shape `src/sql.rs`'s
+/// `parse_principal_wire` uses so the projection surface behaves the
+/// same way the CALL surface does. Duplicated here (rather than
+/// imported from `wasmos-runtime`) so `wasmos-chronos` stays free of
+/// the runtime dep (ADR-0015 §Crate layout).
+fn parse_principal_wire(raw: &str) -> Principal {
+    if let Some((kind_str, id)) = raw.split_once(':') {
+        if !id.is_empty() {
+            let kind = match kind_str {
+                "boot" => Some(PrincipalKind::Boot),
+                "component" => Some(PrincipalKind::Component),
+                "session" => Some(PrincipalKind::Session),
+                "service" => Some(PrincipalKind::Service),
+                "user" => Some(PrincipalKind::User),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                return Principal::new(kind, id);
+            }
+        }
+    }
+    Principal::service(raw)
 }
 
 fn scan_jobs(
     store: &dyn ChronosStore,
     limit: u32,
     filter: Option<&str>,
+    auth: Option<&(Arc<CapabilityAuthority>, Principal)>,
 ) -> Result<RowStream, ProjectionError> {
     let mut namespace: Option<String> = None;
     let mut state: Option<JobState> = None;
@@ -262,6 +416,15 @@ fn scan_jobs(
     let rows = page
         .jobs
         .into_iter()
+        // Row-level auth: drop jobs the caller is not authorized to
+        // see in the namespace they live in. `namespace` is on the
+        // row itself, so this is a straight per-row check with no
+        // store lookups.
+        .filter(|s| {
+            auth.is_none_or(|(authority, principal)| {
+                is_namespace_visible(authority, principal, &s.namespace)
+            })
+        })
         .map(|s| Row {
             columns: vec![
                 Value::String(s.id.to_string()),
@@ -282,6 +445,7 @@ fn scan_occurrences(
     store: &dyn ChronosStore,
     limit: u32,
     filter: Option<&str>,
+    auth: Option<&(Arc<CapabilityAuthority>, Principal)>,
 ) -> Result<RowStream, ProjectionError> {
     let mut state: Option<OccurrenceState> = None;
     let mut job_id: Option<Uuid> = None;
@@ -315,10 +479,22 @@ fn scan_occurrences(
     let occurrences = store
         .scan_all_occurrences(limit)
         .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    // Per-scan namespace cache. Occurrences do not carry `namespace`
+    // directly, so a naive per-row `get_job` would be O(rows). The
+    // cache keeps it O(distinct(job_id)) which is what "N+1 avoidance"
+    // means here.
+    let mut ns_cache: HashMap<JobId, Option<String>> = HashMap::new();
     let rows = occurrences
         .into_iter()
         .filter(|o| state.is_none_or(|s| s == o.state))
         .filter(|o| job_id.is_none_or(|j| j == o.job_id))
+        .filter(|o| {
+            auth.is_none_or(|(authority, principal)| {
+                resolve_namespace(store, &mut ns_cache, o.job_id)
+                    .as_deref()
+                    .is_some_and(|ns| is_namespace_visible(authority, principal, ns))
+            })
+        })
         .map(|o| Row {
             columns: vec![
                 Value::String(o.id.to_string()),
@@ -340,6 +516,7 @@ fn scan_executions(
     store: &dyn ChronosStore,
     limit: u32,
     filter: Option<&str>,
+    auth: Option<&(Arc<CapabilityAuthority>, Principal)>,
 ) -> Result<RowStream, ProjectionError> {
     let mut state: Option<ExecutionState> = None;
     let mut job_id: Option<Uuid> = None;
@@ -373,10 +550,19 @@ fn scan_executions(
     let executions = store
         .scan_all_executions(limit)
         .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    // Per-scan namespace cache; see `scan_occurrences` for rationale.
+    let mut ns_cache: HashMap<JobId, Option<String>> = HashMap::new();
     let rows = executions
         .into_iter()
         .filter(|e| state.is_none_or(|s| s == e.state))
         .filter(|e| job_id.is_none_or(|j| j == e.job_id))
+        .filter(|e| {
+            auth.is_none_or(|(authority, principal)| {
+                resolve_namespace(store, &mut ns_cache, e.job_id)
+                    .as_deref()
+                    .is_some_and(|ns| is_namespace_visible(authority, principal, ns))
+            })
+        })
         .map(|e| Row {
             columns: vec![
                 Value::String(e.id.to_string()),
@@ -398,6 +584,7 @@ fn scan_job_revisions(
     store: &dyn ChronosStore,
     limit: u32,
     filter: Option<&str>,
+    auth: Option<&(Arc<CapabilityAuthority>, Principal)>,
 ) -> Result<RowStream, ProjectionError> {
     let mut job_id: Option<Uuid> = None;
     let mut revision: Option<u64> = None;
@@ -435,10 +622,19 @@ fn scan_job_revisions(
     let revisions = store
         .scan_all_job_revisions(limit)
         .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    // Per-scan namespace cache; see `scan_occurrences` for rationale.
+    let mut ns_cache: HashMap<JobId, Option<String>> = HashMap::new();
     let rows = revisions
         .into_iter()
         .filter(|r| job_id.is_none_or(|j| j == r.job_id))
         .filter(|r| revision.is_none_or(|v| v == r.revision))
+        .filter(|r| {
+            auth.is_none_or(|(authority, principal)| {
+                resolve_namespace(store, &mut ns_cache, r.job_id)
+                    .as_deref()
+                    .is_some_and(|ns| is_namespace_visible(authority, principal, ns))
+            })
+        })
         .map(|r| Row {
             columns: vec![
                 Value::String(r.job_id.to_string()),
@@ -1427,6 +1623,276 @@ mod tests {
         match err {
             ProjectionError::UnsupportedFilter(_) => {}
             other => panic!("expected UnsupportedFilter, got {other:?}"),
+        }
+    }
+
+    // ---- Row-level authorization (S7 follow-up) ----------------------
+    //
+    // These tests exercise the `.with_authority(...)` builder that
+    // layers row-level filtering onto the projection surface. Each
+    // test seeds a `CapabilityAuthority` with a grant scoped to a
+    // specific namespace, then asserts that a scan by a caller whose
+    // grant matches only `prod` sees only `prod` rows even when the
+    // store carries rows from other namespaces (`staging` etc.).
+
+    use wasmos_capability::CapabilityId as AuthCapabilityId;
+    use wasmos_capability_authority::{
+        CapabilityAuthority as Auth, Constraint as AuthConstraint,
+        GenesisPolicy, Grant, Principal as AuthPrincipal, SqliteGrantStore,
+    };
+
+    fn scan_ctx_as(schema: &str, relation: &str, principal_wire: &str) -> ScanRequest {
+        ScanRequest {
+            schema_name: schema.into(),
+            relation_name: relation.into(),
+            filter: None,
+            limit: None,
+            principal: principal_wire.into(),
+            capabilities: vec!["wasmos:chronos/read".into()],
+        }
+    }
+
+    /// Build a fresh in-memory `CapabilityAuthority` seeded with a
+    /// single `wasmos:chronos/read` grant for `user:<name>` scoped to
+    /// `namespace = <ns>`. Every other namespace should deny under
+    /// this authority.
+    fn auth_with_ns_grant(user: &str, ns: &str) -> Arc<Auth> {
+        let grant = Grant {
+            grant_id: uuid::Uuid::now_v7(),
+            principal: AuthPrincipal::user(user),
+            capability: AuthCapabilityId::new("wasmos:chronos/read").unwrap(),
+            constraints: vec![AuthConstraint::new(
+                "namespace",
+                serde_json::Value::String(ns.into()),
+            )],
+            expires_at: None,
+            granted_by: AuthPrincipal::service("wasmos-runtime"),
+            granted_at: 1,
+            revoked_at: None,
+            provenance: None,
+        };
+        let store: Arc<dyn wasmos_capability_authority::GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        Arc::new(
+            Auth::open(store, GenesisPolicy::Config(vec![grant])).expect("open authority"),
+        )
+    }
+
+    #[test]
+    fn scan_jobs_returns_all_rows_when_no_authority_attached() {
+        // Pre-S7 permissive default: without `.with_authority(...)`
+        // the provider must expose every row the store carries,
+        // regardless of the caller's namespace. Guards the
+        // pre-existing behavior every existing embedder relies on.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        inmem
+            .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .create_job(spec_in("staging", "b"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx_as("wasmos.chronos", "jobs", "user:anyone"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2, "permissive default must expose every row");
+    }
+
+    #[test]
+    fn scan_jobs_filters_rows_when_authority_denies_namespace() {
+        // Alice's grant is scoped to `namespace=prod`. A scan by
+        // `user:alice` must see the prod job and NOT the staging one.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let authority = auth_with_ns_grant("alice", "prod");
+        let projections =
+            ChronosProjectionProvider::new(store).with_authority(authority);
+
+        inmem
+            .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .create_job(
+                spec_in("staging", "staging-b"),
+                creator(),
+                Datetime::from_unix_secs(1_000),
+            )
+            .unwrap();
+
+        let rows = projections
+            .scan(&scan_ctx_as("wasmos.chronos", "jobs", "user:alice"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1, "only the prod row should survive");
+        assert_eq!(rows.rows[0].columns[1], Value::String("prod".into()));
+        assert_eq!(rows.rows[0].columns[2], Value::String("prod-a".into()));
+
+        // A caller with NO matching grant (bob) sees nothing.
+        let rows = projections
+            .scan(&scan_ctx_as("wasmos.chronos", "jobs", "user:bob"))
+            .unwrap();
+        assert!(
+            rows.rows.is_empty(),
+            "caller without any grant must see zero rows"
+        );
+    }
+
+    #[test]
+    fn scan_occurrences_filters_by_owning_job_namespace() {
+        // Occurrences carry `job_id` but not `namespace` directly.
+        // The provider must resolve each occurrence's owning job's
+        // namespace and filter by that — verifying the per-scan
+        // `HashMap<JobId, String>` lookup path.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let authority = auth_with_ns_grant("carol", "prod");
+        let projections =
+            ChronosProjectionProvider::new(store).with_authority(authority);
+
+        let prod = inmem
+            .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let staging = inmem
+            .create_job(
+                spec_in("staging", "staging-b"),
+                creator(),
+                Datetime::from_unix_secs(1_000),
+            )
+            .unwrap();
+        inmem
+            .materialize_occurrences(
+                prod.id,
+                1,
+                vec![
+                    make_occurrence(prod.id, 2_000),
+                    make_occurrence(prod.id, 3_000),
+                ],
+                None,
+            )
+            .unwrap();
+        inmem
+            .materialize_occurrences(
+                staging.id,
+                1,
+                vec![make_occurrence(staging.id, 4_000)],
+                None,
+            )
+            .unwrap();
+
+        let rows = projections
+            .scan(&scan_ctx_as("wasmos.chronos", "occurrences", "user:carol"))
+            .unwrap();
+        assert_eq!(
+            rows.rows.len(),
+            2,
+            "only the two prod occurrences should survive; staging is denied"
+        );
+        // Column index 1 is `job_id`; both surviving rows must belong
+        // to the prod job.
+        for row in &rows.rows {
+            match &row.columns[1] {
+                Value::String(s) => assert_eq!(s, &prod.id.to_string()),
+                other => panic!("expected prod job_id, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn scan_executions_filters_by_owning_job_namespace() {
+        // Same shape as `scan_occurrences_filters_by_owning_job_namespace`
+        // but on executions — different store scan method, same
+        // namespace-cache-based filter.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let authority = auth_with_ns_grant("dan", "prod");
+        let projections =
+            ChronosProjectionProvider::new(store).with_authority(authority);
+
+        let prod = inmem
+            .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let staging = inmem
+            .create_job(
+                spec_in("staging", "staging-b"),
+                creator(),
+                Datetime::from_unix_secs(1_000),
+            )
+            .unwrap();
+        let prod_occ = uuid::Uuid::now_v7();
+        let staging_occ = uuid::Uuid::now_v7();
+        inmem
+            .create_execution(prod_occ, prod.id, 1, None, Datetime::from_unix_secs(2_000))
+            .unwrap();
+        inmem
+            .create_execution(
+                staging_occ,
+                staging.id,
+                1,
+                None,
+                Datetime::from_unix_secs(2_001),
+            )
+            .unwrap();
+
+        let rows = projections
+            .scan(&scan_ctx_as("wasmos.chronos", "executions", "user:dan"))
+            .unwrap();
+        assert_eq!(
+            rows.rows.len(),
+            1,
+            "only the prod execution should survive; staging is denied"
+        );
+        // Column index 2 is `job_id`.
+        match &rows.rows[0].columns[2] {
+            Value::String(s) => assert_eq!(s, &prod.id.to_string()),
+            other => panic!("expected prod job_id, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn scan_job_revisions_filters_by_owning_job_namespace() {
+        // job_revisions carry `job_id` but not `namespace`; same
+        // filter shape as occurrences / executions.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let authority = auth_with_ns_grant("erin", "prod");
+        let projections =
+            ChronosProjectionProvider::new(store).with_authority(authority);
+
+        let prod = inmem
+            .create_job(spec_in("prod", "prod-a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        // Bump prod job to revision 2 so job_revisions carries 2 rows
+        // for it.
+        inmem
+            .set_job_state(
+                prod.id,
+                prod.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        let _staging = inmem
+            .create_job(
+                spec_in("staging", "staging-b"),
+                creator(),
+                Datetime::from_unix_secs(1_200),
+            )
+            .unwrap();
+
+        let rows = projections
+            .scan(&scan_ctx_as("wasmos.chronos", "job_revisions", "user:erin"))
+            .unwrap();
+        assert_eq!(
+            rows.rows.len(),
+            2,
+            "prod carries 2 revisions; staging revision must be filtered out"
+        );
+        for row in &rows.rows {
+            match &row.columns[0] {
+                Value::String(s) => assert_eq!(s, &prod.id.to_string()),
+                other => panic!("expected prod job_id, got {other:?}"),
+            }
         }
     }
 }

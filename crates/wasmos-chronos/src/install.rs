@@ -46,6 +46,7 @@
 
 use std::sync::Arc;
 
+use wasmos_capability_authority::CapabilityAuthority;
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::ProcedureProvider;
 use wasmos_sql_types::projections::ProjectionProvider;
@@ -106,6 +107,16 @@ pub struct InstallOptions {
     /// same behavior as [`Dispatcher::new`] without
     /// [`Dispatcher::with_checker`].
     pub checker: Option<Arc<dyn CapabilityChecker>>,
+    /// Optional [`CapabilityAuthority`] the projection provider
+    /// consults for row-level authorization (ADR-0015 §Consequences
+    /// follow-up, post-S7). Absent means the projection provider
+    /// exposes every row to every caller — the pre-S7 permissive
+    /// posture. Only the projection provider is wired against this
+    /// authority; the procedure provider goes through the SqlService's
+    /// central CALL-time check instead. See
+    /// [`ChronosProjectionProvider::with_authority`] for the
+    /// row-level semantics.
+    pub projection_authority: Option<Arc<CapabilityAuthority>>,
 }
 
 impl std::fmt::Debug for InstallOptions {
@@ -115,6 +126,10 @@ impl std::fmt::Debug for InstallOptions {
             .field("planner", &self.planner)
             .field("driver", &self.driver)
             .field("checker", &self.checker.as_ref().map(|_| "<checker>"))
+            .field(
+                "projection_authority",
+                &self.projection_authority.as_ref().map(|_| "<attached>"),
+            )
             .finish()
     }
 }
@@ -160,9 +175,15 @@ pub fn install_all(
     );
 
     // Projection provider — read surface, independent of the
-    // registry/dispatcher plumbing.
-    let projection_provider: Arc<dyn ProjectionProvider> =
-        Arc::new(ChronosProjectionProvider::new(Arc::clone(&store)));
+    // registry/dispatcher plumbing. Optionally wired against a
+    // caller-supplied CapabilityAuthority for row-level auth
+    // (ADR-0015 §Consequences follow-up, post-S7). Absent means
+    // permissive — the pre-S7 posture.
+    let mut projection = ChronosProjectionProvider::new(Arc::clone(&store));
+    if let Some(authority) = options.projection_authority {
+        projection = projection.with_authority(authority);
+    }
+    let projection_provider: Arc<dyn ProjectionProvider> = Arc::new(projection);
 
     // Dispatcher — same shared registry, optional caller-supplied
     // capability checker.
@@ -383,6 +404,103 @@ mod tests {
             matches!(outcome, Ok(Ok(()))),
             "driver.shutdown() should complete cleanly: {outcome:?}",
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_with_projection_authority_wires_it_through() {
+        // When `InstallOptions.projection_authority` is set, the
+        // projection provider `install_all` returns must enforce the
+        // caller's namespace grant on `wasmos.chronos.jobs` — i.e.
+        // the authority must reach the projection scan path via the
+        // helper's wiring, not just live as a bag object on the
+        // options struct.
+        use wasmos_capability::CapabilityId as AuthCapabilityId;
+        use wasmos_capability_authority::{
+            CapabilityAuthority as Auth, Constraint as AuthConstraint,
+            GenesisPolicy, Grant, Principal as AuthPrincipal, SqliteGrantStore,
+        };
+        use wasmos_sql_types::projections::ScanRequest;
+
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let procedure_dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(MockDispatcher);
+
+        // Seed an authority with a single grant scoped to
+        // namespace=prod for user:frank.
+        let grant = Grant {
+            grant_id: uuid::Uuid::now_v7(),
+            principal: AuthPrincipal::user("frank"),
+            capability: AuthCapabilityId::new("wasmos:chronos/read").unwrap(),
+            constraints: vec![AuthConstraint::new(
+                "namespace",
+                serde_json::Value::String("prod".into()),
+            )],
+            expires_at: None,
+            granted_by: AuthPrincipal::service("wasmos-runtime"),
+            granted_at: 1,
+            revoked_at: None,
+            provenance: None,
+        };
+        let grant_store: Arc<dyn wasmos_capability_authority::GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let authority: Arc<Auth> = Arc::new(
+            Auth::open(grant_store, GenesisPolicy::Config(vec![grant])).unwrap(),
+        );
+
+        let handles = install_all(
+            Arc::clone(&store) as Arc<dyn ChronosStore>,
+            Arc::clone(&clock) as Arc<dyn wasmos_time::Clock>,
+            procedure_dispatcher,
+            InstallOptions {
+                driver: Some(DriverConfig {
+                    planner_period: Duration::from_hours(1),
+                    dispatcher_period: Duration::from_hours(1),
+                }),
+                projection_authority: Some(Arc::clone(&authority)),
+                ..InstallOptions::default()
+            },
+        );
+
+        // Seed two jobs — one in `prod`, one in `staging`.
+        let mut prod_spec = valid_spec();
+        prod_spec.namespace = "prod".into();
+        prod_spec.name = "prod-job".into();
+        let mut staging_spec = valid_spec();
+        staging_spec.namespace = "staging".into();
+        staging_spec.name = "staging-job".into();
+        store
+            .create_job(prod_spec, creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        store
+            .create_job(staging_spec, creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+
+        // Scan as user:frank via the installed projection provider —
+        // must see only the prod row.
+        let req = ScanRequest {
+            schema_name: "wasmos.chronos".into(),
+            relation_name: "jobs".into(),
+            filter: None,
+            limit: None,
+            principal: "user:frank".into(),
+            capabilities: vec!["wasmos:chronos/read".into()],
+        };
+        let rows = handles
+            .projection_provider
+            .scan(&req)
+            .expect("scan should succeed");
+        assert_eq!(
+            rows.rows.len(),
+            1,
+            "install_all's projection provider must apply the row-level auth wired via projection_authority; got {} rows",
+            rows.rows.len(),
+        );
+        // Column 1 is `namespace`, column 2 is `name`.
+        assert_eq!(rows.rows[0].columns[1], Value::String("prod".into()));
+        assert_eq!(rows.rows[0].columns[2], Value::String("prod-job".into()));
+
+        let _ = handles.driver.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -4924,6 +4924,7 @@ dependencies = [
  "tokio",
  "uuid",
  "wasmos-capability",
+ "wasmos-capability-authority",
  "wasmos-sql-types",
  "wasmos-time",
 ]

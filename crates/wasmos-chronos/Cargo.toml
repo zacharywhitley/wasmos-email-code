@@ -24,6 +24,18 @@ wasmos-time = { path = "../wasmos-time" }
 # wasmos:chronos/read + wasmos:chronos/dispatch@target=... follow
 # the same shape wasmos-capability-authority uses.
 wasmos-capability = { path = "../wasmos-capability" }
+# Row-level authorization on the projection surface (ADR-0015
+# §Consequences follow-up, post-S7). Optional at wire time — a
+# `ChronosProjectionProvider` without `.with_authority(...)` stays
+# permissive, matching the pre-S7 posture — but the dep is normal
+# because tests construct real `CapabilityAuthority` fixtures.
+# Cycle-free: wasmos-capability-authority does NOT depend on
+# wasmos-chronos (Chronos boot runs after authority boot), and its
+# own deps are `wasmos-sql-types`, `wasmos-capability`, `rusqlite`,
+# `serde`, `serde_json`, `uuid`, `thiserror`, `log` — no
+# wasmos-runtime pulled transitively, so `cargo check -p
+# wasmos-chronos` stays fast.
+wasmos-capability-authority = { path = "../wasmos-capability-authority" }
 # UUIDv7 for job-id / execution-id / attempt-id / claim-id
 # (sortable, time-ordered). UUIDv5 for deterministic occurrence-id
 # via SHA-1 namespace hashing per Chronos spec §7.3 — the id is a
