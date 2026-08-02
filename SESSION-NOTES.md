@@ -92,9 +92,53 @@ stable across the whole lift (task=1 throughout). No nested
 begin_task. `!state.is_null()` at wit-bindgen-rt-0.44 async_support.rs:390
 (and equivalent in wit-bindgen-0.60) MUST pass — state is 0x110180.
 
-**So the panic is NOT `assert!(!state.is_null())`.** The three walls
-proposed in prior sessions (`context_get returning null`, JSPI-nested
-task strand, `waitable_set unwrap`) are all falsified by the trace.
+**CONFIRMED ROOT CAUSE (session 6 wasm bytecode analysis):**
+
+The panic IS `assert!(!state.is_null())` firing on line 578 —
+BECAUSE the guest sees the return value as 0, even though wasm-cm's
+trampoline returned 0x110180.
+
+Evidence: `wasm-tools print` on the counter shows callback
+(wasm-function[224]) as:
+
+```wasm
+call context_get::get       ;; returns from JS import
+local.tee 4                 ;; state = returned value
+i32.eqz                     ;; 1 if state == 0
+br_if 0 (;@1;)              ;; branch to panic block if state == 0
+i32.const 0
+call context_set::set       ;; would fire only if state != 0 (NEVER DOES)
+...
+;; @1 end (panic):
+i32.const 1055412  ;; ptr to "assertion failed: !state.is_null()"
+i32.const 34       ;; strlen
+i32.const 1055448  ;; caller location
+call panicking::panic
+unreachable         ;; ← PC 0x10989
+```
+
+Trace op #8 (GET-ret 0x110180) proves wasm-cm's trampoline RETURNS
+0x110180 to JS. Bytecode + trap PC prove the guest SEES 0. Something
+between JS and wasm zeros the value.
+
+**The bug: JSPI/Promise mismatch on the wasm import boundary.**
+Under JSPI mode, `frec.callable` (the JS binding for the counter's
+`[context-get-0]` import) returns a `Promise<value>` (via
+`invokeViaCmDispatch` → JSPI-promising-wrapped `dispatchHostCallbackCm`).
+The counter's wasm expects a sync i32 return. WebAssembly coerces
+the Promise via `Number(promise)` → `NaN` → `0` for i32. Guest
+reads 0. `assert!(!state.is_null())` panics.
+
+Attempted fix (`WebAssembly.Suspending(frec.callable)` at
+transport-impl.mjs:521) reverted — the fix triggers
+`SuspendError: trying to suspend JS frames` because the call chain
+between runtime-guest and the counter has intermediate JS frames
+(runtime-guest's `host-call` extern → JS → `counterInstance.exports[...]`
+→ counter wasm) that block JSPI's suspend propagation.
+
+**Real fix requires**: promising-wrapping the intermediate JS
+bridge OR restructuring the invocation path so pure wasm-to-wasm
+JSPI suspension is possible. Deep wit-js-bindgen architecture work.
 
 **Actual location.** Between GET-ret (#8) and END (#9), NO further
 context ops fire and NO trampoline entry appears. Meaning the panic
@@ -112,28 +156,35 @@ mount**. That falsifies the "leftover waitables from wit_stream::new
 in mount body" sub-hypothesis. The panic is not from `!remaining_work`
 in the poll loop because `waitables.is_empty()` is trivially true.
 
-**Diagnostic path for next session:**
+**Fix paths (session 6+):**
 
-Step 1 landed and falsified: no waitable/stream ops fire in mount.
-Step 2 is now the concrete path forward:
+1. **Promising-wrap the runtime-guest→counter bridge in the JS
+   loader** — the `host-call` extern that runtime-guest uses to
+   invoke counter exports needs to be structured so JSPI-suspension
+   in the counter's imports can unwind cleanly back to the outer
+   promising boundary. Requires changes in
+   `~/git/wit-js-bindgen/examples/wasmos-browser/src/wasmcm-runtime-guest-loader.mjs`
+   and probably transport-impl.mjs. Non-trivial — needs care with
+   the promising/suspending contract chain.
 
-1. **Vendor-patch wit-bindgen 0.60** with distinguishable panic
-   strings at each assert/unwrap in `async_support::callback`,
-   `TaskState::callback`, and `TaskState::poll`. The current asserts
-   all pass `"assertion failed: !state.is_null()"`-style static
-   strings that don't survive the wasm-JSPI trap boundary back to JS.
-   Distinct strings make the failing site pinpointable by inspecting
-   the counter's rodata for whichever string was referenced by the
-   trap PC.
-2. Alternative: modify wit-bindgen's guest generator (or the
-   vendored copy) to emit trace-buffer writes at each control-flow
-   branch inside the async wrapper, mirroring §15.9's canon-op
-   trace pattern in guest space.
-3. Alternative: dump the counter's async-lift `[async-lift]#mount`
-   function via `wasm-tools objdump` at the PC 0x10989 in
-   wit_bindgen_rt::async_support::callback (offset 0x5780 in
-   wasm-function[104]) to identify the exact instruction sequence
-   between the trampoline return and the panic entry.
+2. **Make canon.context.{get,set} bypass the JS Promise round-trip
+   entirely** — instead of dispatching context ops through
+   `hostCreateHostFunc` (which returns a Promise under JSPI), have
+   runtime-guest.wasm expose a synchronous path for these trivial
+   scalar ops. wasm-cm's `synthesize_context_{get,set}_trampoline`
+   could store state directly in a wasm-side slot that the counter's
+   imports read via a lightweight sync wrapper.
+
+3. **Sync-WIT downgrade (path 1c from the earlier fan-out)** —
+   drop `async` from the WIT so the counter uses sync imports.
+   Bypasses the whole JSPI/context path. Path 1c worktree was
+   preserved at `.claude/worktrees/agent-a0bfb055872aa9d68/`
+   (gitignored); merge it, land the ~5 LOC `wire_of` fix in
+   wasm-cm/marshal.rs that path 1c's next-wall analysis
+   identified, and Phase 1 ships.
+
+Path 3 remains the fastest to a running demo. Paths 1 and 2 preserve
+the async surface but each involve non-trivial architectural work.
 
 Historical (pre-trace) hypotheses retracted. All mitigations are
 known-correct in the in-process wasmtime test path (all wasmcm-runtime
