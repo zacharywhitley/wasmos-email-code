@@ -370,11 +370,8 @@ LOCAL_KEY="manifest:${SIG_MANIFEST_REDIS_KEY}:orch-${SHARD_INDEX}"
 for iter in $(seq 1 600); do
     if command -v redis-cli >/dev/null 2>&1; then
         # Parse redis URL for host/port for redis-cli invocations.
-        REDIS_HOST_ARG="$(printf '%s' "$REDIS_URL" | sed -E 's#^redis://([^:/@]+@)?([^:/]+).*#\2#')"
-        REDIS_PORT_ARG="$(printf '%s' "$REDIS_URL" | sed -E 's#^redis://([^:/@]+@)?[^:/]+:([0-9]+).*#\2#')"
-        if [[ -z "$REDIS_PORT_ARG" || "$REDIS_PORT_ARG" == "$REDIS_URL" ]]; then
-            REDIS_PORT_ARG=6379
-        fi
+        REDIS_HOST_ARG="$(node -e 'const u=new URL(process.argv[1]); console.log(u.hostname)' "$REDIS_URL")"
+        REDIS_PORT_ARG="$(node -e 'const u=new URL(process.argv[1]); console.log(u.port || 6379)' "$REDIS_URL")"
         VAL="$(redis-cli -h "$REDIS_HOST_ARG" -p "$REDIS_PORT_ARG" GET "$LOCAL_KEY" 2>/dev/null || true)"
         if [[ -n "$VAL" ]]; then
             echo "[m37-split-shard/${SHARD_INDEX}] local sig-server registered: $LOCAL_KEY"
