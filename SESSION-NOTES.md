@@ -156,35 +156,57 @@ mount**. That falsifies the "leftover waitables from wit_stream::new
 in mount body" sub-hypothesis. The panic is not from `!remaining_work`
 in the poll loop because `waitables.is_empty()` is trivially true.
 
-**Fix paths (session 6+):**
+**FIX LANDED (session 6+):**
 
-1. **Promising-wrap the runtime-guest→counter bridge in the JS
-   loader** — the `host-call` extern that runtime-guest uses to
-   invoke counter exports needs to be structured so JSPI-suspension
-   in the counter's imports can unwind cleanly back to the outer
-   promising boundary. Requires changes in
-   `~/git/wit-js-bindgen/examples/wasmos-browser/src/wasmcm-runtime-guest-loader.mjs`
-   and probably transport-impl.mjs. Non-trivial — needs care with
-   the promising/suspending contract chain.
+Path 2 variant took hold with a one-line change: in
+`~/git/wit-js-bindgen/examples/wasmos-browser/src/wasmcm-runtime-guest-loader.mjs`
+line 915, changed the JSPI-mode `registerDispatchHostCallback` from
+`async (…) { await rawFn(…) }` to a plain sync callback that invokes
+the RAW (non-promising-wrapped) `dispatchHostCallbackCm` export
+directly. Result: `invokeViaCmDispatch` in transport-impl.mjs
+returns a sync value under JSPI for scalar canon ops, WebAssembly
+coerces to i32 correctly, guest sees the real pointer.
 
-2. **Make canon.context.{get,set} bypass the JS Promise round-trip
-   entirely** — instead of dispatching context ops through
-   `hostCreateHostFunc` (which returns a Promise under JSPI), have
-   runtime-guest.wasm expose a synchronous path for these trivial
-   scalar ops. wasm-cm's `synthesize_context_{get,set}_trampoline`
-   could store state directly in a wasm-side slot that the counter's
-   imports read via a lightweight sync wrapper.
+Spike run post-fix (2026-08-02):
 
-3. **Sync-WIT downgrade (path 1c from the earlier fan-out)** —
-   drop `async` from the WIT so the counter uses sync imports.
-   Bypasses the whole JSPI/context path. Path 1c worktree was
-   preserved at `.claude/worktrees/agent-a0bfb055872aa9d68/`
-   (gitignored); merge it, land the ~5 LOC `wire_of` fix in
-   wasm-cm/marshal.rs that path 1c's next-wall analysis
-   identified, and Phase 1 ships.
+```
+[spike] mountView OK — viewId=
+[spike] metadata: id= applicationInstance=counter-app- version=0 placement=browser
+[spike] snapshot: version=0 rootId=counter:root nodeCount=5
+```
 
-Path 3 remains the fastest to a running demo. Paths 1 and 2 preserve
-the async surface but each involve non-trivial architectural work.
+Mount + metadata + snapshot all succeed. Ships the sync-lift methods
+on `view-session` (metadata, snapshot). Two follow-up walls remain:
+
+1. **`command` (async fn method) traps with
+   `RuntimeError: table index is out of bounds`** at
+   `wasm-function[126]:0x7aa0` inside the counter's
+   `__export_method_view_session_command_cabi`. Stack shows it's
+   through `TaskState::callback → FuturesUnordered::poll_next`.
+   Likely a `call_indirect` on a bad function-table index — needs
+   investigation into whether the counter's async command handler
+   is stashing an incorrect Rust vtable pointer, or if wasm-cm's
+   marshalling for `own<view-session>` args is off (per path-1c's
+   parallel `wire_of` finding).
+
+2. **Empty view_id in metadata output** — the counter's mount body
+   does `format!("counter-{}", NEXT_VIEW_SEQ.fetch_add(1, ...))`
+   which should produce "counter-0", but metadata returns
+   `id=""` and `applicationInstance="counter-app-"`. String
+   marshalling for lifted returns from the async-lift path may
+   be dropping the payload bytes. Metadata IS sync (not async fn)
+   but is called on an `own<view-session>` created by an async
+   `mount` — the resource-handle-to-rep resolution path may be
+   returning an empty session.
+
+Neither is on the JSPI/context path we just fixed. Both are new
+walls in the resource-marshalling / async-return path.
+
+**Uncommitted:** the wit-js-bindgen loader.mjs change is local
+(~5 LOC). Considered a workaround; a proper wit-js-bindgen fix
+would maintain the raw sync path for scalar ops while preserving
+the promising wrap for ops that legitimately yield. Documented in
+wit-js-bindgen loader.mjs comment at line 891.
 
 Historical (pre-trace) hypotheses retracted. All mitigations are
 known-correct in the in-process wasmtime test path (all wasmcm-runtime
