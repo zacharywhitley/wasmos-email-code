@@ -24,10 +24,14 @@ wasmos-time = { path = "../wasmos-time" }
 # wasmos:chronos/read + wasmos:chronos/dispatch@target=... follow
 # the same shape wasmos-capability-authority uses.
 wasmos-capability = { path = "../wasmos-capability" }
-# UUIDv7 for job-id, occurrence-id, execution-id, attempt-id,
-# claim-id. Serde feature for round-tripping through the SQLite
-# store per ADR-0015 §Persistence.
-uuid = { version = "1", features = ["v7", "serde"] }
+# UUIDv7 for job-id / execution-id / attempt-id / claim-id
+# (sortable, time-ordered). UUIDv5 for deterministic occurrence-id
+# via SHA-1 namespace hashing per Chronos spec §7.3 — the id is a
+# pure function of `(job_id, revision, scheduled_at)` so restart
+# and leader changes cannot duplicate occurrences. Serde feature
+# for round-tripping through the SQLite store per ADR-0015
+# §Persistence.
+uuid = { version = "1", features = ["v5", "v7", "serde"] }
 serde = { version = "1", features = ["derive"] }
 # Serialization of policy payloads (misfire, concurrency, retry,
 # timeout, delivery, failure, retention, placement) as JSON blobs
