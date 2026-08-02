@@ -80,24 +80,9 @@ mod component {
 
     impl GuestViewSession for CounterSession {
         fn metadata(&self) -> ViewMetadata {
-            // §15.9 DIAG (session-9 evidence): the counter reports
-            // `SELF=0x1` here — i.e. the guest dereferences address 1
-            // instead of the Box::into_raw pointer wasm-cm's
-            // resource.new stored (0x1101c0 per trace op #14). That
-            // proves some lowering path in wasm-cm passes the raw
-            // handle=1 to the guest without going through wire_of.
-            // Kept as a diagnostic surface; revert to `id: self.view_id.clone()`
-            // once the bypass is identified and fixed.
-            let self_addr = self as *const CounterSession as usize;
-            let view_id_addr = &self.view_id as *const String as usize;
             ViewMetadata {
-                id: format!("SELF={:#x}", self_addr),
-                application_instance: format!(
-                    "VID_ADDR={:#x} VID_LEN={} VID_PTR={:#x}",
-                    view_id_addr,
-                    self.view_id.len(),
-                    self.view_id.as_ptr() as usize,
-                ),
+                id: self.view_id.clone(),
+                application_instance: "wasmos-ui-test-components/counter".to_string(),
                 version: self.version.get(),
                 placement: "browser".to_string(),
             }

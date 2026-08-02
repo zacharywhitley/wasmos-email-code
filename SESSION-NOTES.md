@@ -2,6 +2,33 @@
 
 State of the WasmOS–Elena Reactive UI Integration.
 
+**Session 13 update (2026-08-02) — COUNTER WORKS END-TO-END:** The
+parser-level type-resolution fix (path #1 from the earlier
+diagnosis) landed in wasm-cm. `node packages/browser/src/spike.mjs`
+now runs cleanly through the full lifecycle:
+
+```
+[spike] mountView OK — viewId=counter-1
+[spike] metadata: id=counter-1 applicationInstance=wasmos-ui-test-components/counter version=0 placement=browser
+[spike] snapshot: version=0 rootId=counter:root nodeCount=5
+[spike] initial counter value: '42'
+[spike] command(increment by 3) accepted — commandId=cnt-counter-1-1
+[spike] counter value after increment: '45' (version 1)
+[spike] detach OK
+[spike] shutdown OK
+```
+
+Fix: in `wasmcm-runtime/src/lib.rs`, `build_resource_id_index` and
+`instantiate_with_ref_imports` now accept an optional
+`ParentInstantiationContext`. When a nested component (the
+wit-bindgen 0.60 shim-component) is instantiated, its
+`SharedResourceRegistry` is shared (`Arc::clone`) with the outer's,
+and its `type_idx_to_id` entries for `Origin::Import`-flavoured
+resource types map to the outer's real `ResourceId` — not to a
+synthetic `component_scope=u32::MAX` id. Method self-args lowered
+via the shim now hit the SAME `ResourceTable` the guest's
+`resource.new` populates. All 73 wasmcm-runtime tests still pass.
+
 **Session 3+ update (2026-08-02):** wasm-cm gained (in order):
 - tier-B task-id-keyed context store on `AsyncTaskTable` (commit `cf5080a`)
 - M12e-alpha callback-return decode + per-instance wake queue (`06dffb4`)
