@@ -29,6 +29,18 @@ export class Querier {
         this.gate = gate;
     }
 
+    /** Milestone 62 — this querier's key expression. */
+    keyExpr(): string {
+        if (this.undeclared || typeof this.raw.keyExpr !== 'function') return '';
+        return this.raw.keyExpr();
+    }
+
+    /** Milestone 62 — this querier's EntityGlobalId as "zid/eid". */
+    id(): string {
+        if (this.undeclared || typeof this.raw.id !== 'function') return '';
+        return this.raw.id();
+    }
+
     async get(payload?: Uint8Array | string): Promise<ReplyStream> {
         if (this.undeclared) {
             throw wrapSessionError(new Error('Querier already undeclared'));

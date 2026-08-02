@@ -58,6 +58,26 @@ export class Publisher {
     }
 
     /**
+     * Milestone 62 — this publisher's key expression.
+     */
+    keyExpr(): string {
+        if (this.undeclared || typeof this.raw.keyExpr !== 'function') {
+            return '';
+        }
+        return this.raw.keyExpr();
+    }
+
+    /**
+     * Milestone 62 — this publisher's EntityGlobalId as "zid/eid".
+     */
+    id(): string {
+        if (this.undeclared || typeof this.raw.id !== 'function') {
+            return '';
+        }
+        return this.raw.id();
+    }
+
+    /**
      * Publish a Put sample on this publisher's key. Awaits upstream
      * `Publisher::put(payload).await`. Rejects with a `SessionError`
      * on transport failure (session closed, key-expr rejected, etc.).

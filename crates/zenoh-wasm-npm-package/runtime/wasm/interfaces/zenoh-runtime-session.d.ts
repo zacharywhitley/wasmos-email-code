@@ -192,6 +192,8 @@ export class Publisher {
    * This type does not have a public constructor.
    */
   private constructor();
+  keyExpr(): string;
+  id(): string;
   put(payload: Uint8Array): void;
   putWithOptions(payload: Uint8Array, attachment: Uint8Array | undefined, encoding: string | undefined): void;
   'delete'(): void;
@@ -205,6 +207,8 @@ export class Querier {
    * This type does not have a public constructor.
    */
   private constructor();
+  keyExpr(): string;
+  id(): string;
   get(payload: Uint8Array | undefined): ReplyStream;
   matchingStatus(): boolean;
   undeclare(): void;

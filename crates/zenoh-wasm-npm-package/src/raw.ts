@@ -507,12 +507,20 @@ export interface RawQueryable {
  */
 /** Milestone 60 — raw jco-side querier. */
 export interface RawQuerier {
+    /** Milestone 62 — this querier's key expression. */
+    keyExpr?(): string;
+    /** Milestone 62 — this querier's EntityGlobalId as "zid/eid". */
+    id?(): string;
     get(payload: Uint8Array | undefined): Promise<RawReplyStream>;
     matchingStatus(): Promise<boolean>;
     undeclare(): Promise<void>;
 }
 
 export interface RawPublisher {
+    /** Milestone 62 — this publisher's key expression. */
+    keyExpr?(): string;
+    /** Milestone 62 — this publisher's EntityGlobalId as "zid/eid". */
+    id?(): string;
     put(payload: Uint8Array): Promise<void>;
     /** Milestone 54 — matching status snapshot. */
     matchingStatus?(): Promise<boolean>;

@@ -369,6 +369,12 @@ interface session {
     /// key + query defaults (target, consolidation, timeout, etc.)
     /// so repeat gets on the same key skip the per-call resolve.
     resource querier {
+        /// Milestone 62 — this querier's key expression.
+        key-expr: func() -> string;
+
+        /// Milestone 62 — this querier's EntityGlobalId as "zid/eid" hex.
+        id: func() -> string;
+
         /// Issue a query on this querier's key with the configured
         /// defaults. Optional per-call payload attaches to the query.
         get: func(payload: option<list<u8>>) -> result<reply-stream, session-error>;
@@ -406,6 +412,13 @@ interface session {
     /// undeclare only, and inherits upstream Zenoh defaults for
     /// everything else.
     resource publisher {
+        /// Milestone 62 — this publisher's key expression.
+        key-expr: func() -> string;
+
+        /// Milestone 62 — this publisher's EntityGlobalId as "zid/eid"
+        /// hex string.
+        id: func() -> string;
+
         /// Publish a payload sample on this publisher's key. Awaits
         /// upstream `Publisher::put(payload).await`. Fire-and-forget
         /// from the caller's view; upstream returns once the sample

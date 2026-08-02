@@ -1852,6 +1852,25 @@ impl GuestQuery for QueryResource {
 // ---------------------------------------------------------------------------
 
 impl GuestPublisher for PublisherResource {
+    /// Milestone 62 — this publisher's key expression.
+    fn key_expr(&self) -> String {
+        match self.inner.lock().unwrap().as_ref() {
+            Some(p) => p.key_expr().as_str().to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// Milestone 62 — this publisher's EntityGlobalId as "zid/eid".
+    fn id(&self) -> String {
+        match self.inner.lock().unwrap().as_ref() {
+            Some(p) => {
+                let eid = p.id();
+                format!("{}/{}", eid.zid(), eid.eid())
+            }
+            None => String::new(),
+        }
+    }
+
     fn put(&self, payload: Vec<u8>) -> Result<(), SessionError> {
         let inner = self.inner.lock().unwrap();
         let publisher = match inner.as_ref() {
@@ -1960,6 +1979,25 @@ impl GuestPublisher for PublisherResource {
 // ---------------------------------------------------------------------------
 
 impl GuestQuerier for QuerierResource {
+    /// Milestone 62 — this querier's key expression.
+    fn key_expr(&self) -> String {
+        match self.inner.lock().unwrap().as_ref() {
+            Some(q) => q.key_expr().as_str().to_string(),
+            None => String::new(),
+        }
+    }
+
+    /// Milestone 62 — this querier's EntityGlobalId as "zid/eid".
+    fn id(&self) -> String {
+        match self.inner.lock().unwrap().as_ref() {
+            Some(q) => {
+                let eid = q.id();
+                format!("{}/{}", eid.zid(), eid.eid())
+            }
+            None => String::new(),
+        }
+    }
+
     fn get(&self, payload: Option<Vec<u8>>) -> Result<ReplyStreamResourceHandle, SessionError> {
         let inner = self.inner.lock().unwrap();
         let querier = match inner.as_ref() {

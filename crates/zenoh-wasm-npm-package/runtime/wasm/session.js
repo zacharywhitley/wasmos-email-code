@@ -6773,13 +6773,83 @@ ReplyStream.prototype.close = async function close() {
     postReturn: false
   });
 };
-let session010MethodQuerierGet;
+let session010MethodQuerierKeyExpr;
 
 class Querier{
   constructor () {
     throw new Error('"Querier" resource does not define a constructor');
   }
 }
+
+Querier.prototype.keyExpr = function keyExpr() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Querier" resource.');
+  }
+  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]querier.key-expr"][Instruction::CallWasm] enter', {
+    funcName: '[method]querier.key-expr',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodQuerierKeyExpr');
+  const ret = session010MethodQuerierKeyExpr(handle0);
+  endCurrentTask(4);
+  var ptr2 = dataView(memory1).getUint32(ret + 0, true);
+  var len2 = dataView(memory1).getUint32(ret + 4, true);
+  var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]querier.key-expr"][Instruction::Return]', {
+    funcName: '[method]querier.key-expr',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result2;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn2(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
+let session010MethodQuerierId;
+
+Querier.prototype.id = function id() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Querier" resource.');
+  }
+  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]querier.id"][Instruction::CallWasm] enter', {
+    funcName: '[method]querier.id',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodQuerierId');
+  const ret = session010MethodQuerierId(handle0);
+  endCurrentTask(4);
+  var ptr2 = dataView(memory1).getUint32(ret + 0, true);
+  var len2 = dataView(memory1).getUint32(ret + 4, true);
+  var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]querier.id"][Instruction::Return]', {
+    funcName: '[method]querier.id',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result2;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn2(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
+let session010MethodQuerierGet;
 
 Querier.prototype.get = function get(arg1) {
   var handle1 = this[symbolRscHandle];
@@ -7084,13 +7154,83 @@ LivelinessToken.prototype.undeclare = function undeclare() {
     postReturn: false
   });
 };
-let session010MethodPublisherPut;
+let session010MethodPublisherKeyExpr;
 
 class Publisher{
   constructor () {
     throw new Error('"Publisher" resource does not define a constructor');
   }
 }
+
+Publisher.prototype.keyExpr = function keyExpr() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Publisher" resource.');
+  }
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.key-expr"][Instruction::CallWasm] enter', {
+    funcName: '[method]publisher.key-expr',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodPublisherKeyExpr');
+  const ret = session010MethodPublisherKeyExpr(handle0);
+  endCurrentTask(4);
+  var ptr2 = dataView(memory1).getUint32(ret + 0, true);
+  var len2 = dataView(memory1).getUint32(ret + 4, true);
+  var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.key-expr"][Instruction::Return]', {
+    funcName: '[method]publisher.key-expr',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result2;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn2(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
+let session010MethodPublisherId;
+
+Publisher.prototype.id = function id() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Publisher" resource.');
+  }
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.id"][Instruction::CallWasm] enter', {
+    funcName: '[method]publisher.id',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodPublisherId');
+  const ret = session010MethodPublisherId(handle0);
+  endCurrentTask(4);
+  var ptr2 = dataView(memory1).getUint32(ret + 0, true);
+  var len2 = dataView(memory1).getUint32(ret + 4, true);
+  var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.id"][Instruction::Return]', {
+    funcName: '[method]publisher.id',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result2;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn2(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
+let session010MethodPublisherPut;
 
 Publisher.prototype.put = function put(arg1) {
   var handle1 = this[symbolRscHandle];
@@ -12334,7 +12474,7 @@ const $init = (() => {
     }));
     postReturn0 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]subscription.next-sample'];
     postReturn1 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch'];
-    postReturn2 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.key-expr'];
+    postReturn2 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]publisher.id'];
     postReturn3 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.encoding'];
     realloc3 = exports6.cabi_realloc;
     postReturn4 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]publisher.delete'];
@@ -12360,10 +12500,14 @@ const $init = (() => {
     session010MethodQueryableClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]queryable.close']);
     session010MethodReplyStreamNextReply = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply']);
     session010MethodReplyStreamClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]reply-stream.close']);
+    session010MethodQuerierKeyExpr = exports6['zenoh:runtime/session@0.1.0#[method]querier.key-expr'];
+    session010MethodQuerierId = exports6['zenoh:runtime/session@0.1.0#[method]querier.id'];
     session010MethodQuerierGet = exports6['zenoh:runtime/session@0.1.0#[method]querier.get'];
     session010MethodQuerierMatchingStatus = exports6['zenoh:runtime/session@0.1.0#[method]querier.matching-status'];
     session010MethodQuerierUndeclare = exports6['zenoh:runtime/session@0.1.0#[method]querier.undeclare'];
     session010MethodLivelinessTokenUndeclare = exports6['zenoh:runtime/session@0.1.0#[method]liveliness-token.undeclare'];
+    session010MethodPublisherKeyExpr = exports6['zenoh:runtime/session@0.1.0#[method]publisher.key-expr'];
+    session010MethodPublisherId = exports6['zenoh:runtime/session@0.1.0#[method]publisher.id'];
     session010MethodPublisherPut = exports6['zenoh:runtime/session@0.1.0#[method]publisher.put'];
     session010MethodPublisherPutWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]publisher.put-with-options'];
     session010MethodPublisherDelete = exports6['zenoh:runtime/session@0.1.0#[method]publisher.delete'];
