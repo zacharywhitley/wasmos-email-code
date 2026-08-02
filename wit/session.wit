@@ -808,6 +808,22 @@ interface session {
         peers: list<string>,
     }
 
+    /// Milestone 64 — Zenoh node type. Mirrors upstream
+    /// `zenoh_protocol::core::WhatAmI`.
+    enum what-am-i {
+        router,
+        peer,
+        client,
+    }
+
+    /// Milestone 64 — one Hello message from a discovered Zenoh node,
+    /// as delivered by `scout(...)`.
+    record hello {
+        zid: string,
+        whatami: what-am-i,
+        locators: list<string>,
+    }
+
     /// Milestone 47 — QoS priority class for outbound user messages.
     /// Mirrors upstream `zenoh::qos::Priority` (which omits the
     /// protocol-level `Control` class reserved for internal
@@ -1344,6 +1360,18 @@ interface session {
     /// to the network-factory shape (memory factory needs a distinct
     /// composition world; see design §I).
     open: func(config-json5: string) -> result<session, session-error>;
+
+    /// Milestone 64 — scout for peers. Returns Hello messages
+    /// gathered within `timeout-ms`. `what` filters by node type
+    /// (`None` = router | peer). `config-json5` supplies scouting
+    /// config (multicast interface, port). No session required.
+    /// Browser hosts may find scouting unavailable (no UDP multicast)
+    /// and return empty; wasmtime/Node hosts get real results.
+    scout: func(
+        what: option<what-am-i>,
+        config-json5: option<string>,
+        timeout-ms: u64,
+    ) -> result<list<hello>, session-error>;
 
     /// Milestone 55 — validate `key` as a Zenoh key expression
     /// per the KEL grammar. Returns `true` when valid; `false`

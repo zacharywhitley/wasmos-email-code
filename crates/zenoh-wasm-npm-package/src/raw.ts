@@ -568,6 +568,22 @@ export interface RawSessionNamespace {
     keyexprCanonize?(key: string): string;
     keyexprIntersects?(a: string, b: string): boolean;
     keyexprIncludes?(a: string, b: string): boolean;
+    /** Milestone 64 — scout (unavailable on wasm; returns error). */
+    scout?(
+        what: RawWhatAmI | undefined,
+        configJson5: string | undefined,
+        timeoutMs: bigint,
+    ): Promise<RawHello[]>;
+}
+
+/** Milestone 64 — Zenoh node type. */
+export type RawWhatAmI = 'router' | 'peer' | 'client';
+
+/** Milestone 64 — one discovered Zenoh node. */
+export interface RawHello {
+    zid: string;
+    whatami: RawWhatAmI;
+    locators: string[];
 }
 
 let _cached: RawSessionNamespace | undefined;

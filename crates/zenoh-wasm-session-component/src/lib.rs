@@ -124,8 +124,9 @@ use bindings::exports::zenoh::runtime::session::{
     Queryable as QueryableResourceHandle, Reliability as WitReliability,
     ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle,
     Sample as WitSample, Session as SessionResourceHandle, SessionError,
-    SessionInfo as WitSessionInfo, Subscription as SubscriptionResourceHandle,
-    Timestamp as WitTimestamp,
+    Hello as WitHello, SessionInfo as WitSessionInfo,
+    Subscription as SubscriptionResourceHandle,
+    Timestamp as WitTimestamp, WhatAmI as WitWhatAmI,
 };
 
 use zenoh::handlers::FifoChannelHandler;
@@ -708,6 +709,24 @@ impl SessionGuest for Component {
     // -----------------------------------------------------------------
     // Milestone 55 — KeyExpr helpers (pure, no session required).
     // -----------------------------------------------------------------
+
+    /// Milestone 64 — scout for peers via multicast discovery.
+    /// Upstream gates `zenoh::scouting` on `#[cfg(not(target_family
+    /// = "wasm"))]` — UDP multicast is unavailable in wasm hosts
+    /// (browsers can't do it; wasip2 UDP is limited). Returns a
+    /// clear error on the wasm target; the WIT surface is kept for
+    /// API completeness on future non-wasm compositions.
+    fn scout(
+        _what: Option<WitWhatAmI>,
+        _config_json5: Option<String>,
+        _timeout_ms: u64,
+    ) -> Result<Vec<WitHello>, SessionError> {
+        Err(SessionError::Other(
+            "scouting unavailable in wasm target — upstream zenoh::scouting is \
+             gated on #[cfg(not(target_family = \"wasm\"))]. Use explicit \
+             `connect.endpoints` in session config instead.".to_string(),
+        ))
+    }
 
     fn keyexpr_is_valid(key: String) -> bool {
         zenoh::key_expr::keyexpr::new(key.as_str()).is_ok()

@@ -32,6 +32,7 @@ export { Publisher } from './publisher.js';
 export { LivelinessToken } from './liveliness.js';
 export { Querier } from './querier.js';
 export { Encoding, type EncodingName } from './encoding.js';
+export { scout, type Hello, type WhatAmI } from './scout.js';
 export {
     keyexprIsValid,
     keyexprCanonize,

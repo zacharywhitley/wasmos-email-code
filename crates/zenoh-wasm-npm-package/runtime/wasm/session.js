@@ -5031,6 +5031,7 @@ let postReturn6;
 let postReturn7;
 let postReturn8;
 let postReturn9;
+let postReturn10;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -11950,6 +11951,203 @@ async function open(arg0) {
   return retCopy.val;
   
 }
+let session010Scout;
+
+function scout(arg0, arg1, arg2) {
+  var variant1 = arg0;
+  let variant1_0;
+  let variant1_1;
+  if (variant1 === null || variant1=== undefined) {
+    variant1_0 = 0;
+    variant1_1 = 0;
+  } else {
+    const e = variant1;
+    var val0 = e;
+    let enum0;
+    switch (val0) {
+      case 'router': {
+        enum0 = 0;
+        break;
+      }
+      case 'peer': {
+        enum0 = 1;
+        break;
+      }
+      case 'client': {
+        enum0 = 2;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val0}" is not one of the cases of what-am-i`);
+      }
+    }
+    variant1_0 = 1;
+    variant1_1 = enum0;
+  }
+  var variant3 = arg1;
+  let variant3_0;
+  let variant3_1;
+  let variant3_2;
+  if (variant3 === null || variant3=== undefined) {
+    variant3_0 = 0;
+    variant3_1 = 0;
+    variant3_2 = 0;
+  } else {
+    const e = variant3;
+    var ptr2 = utf8Encode(e, realloc3, memory1);
+    var len2 = utf8EncodedLen;
+    variant3_0 = 1;
+    variant3_1 = ptr2;
+    variant3_2 = len2;
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="scout"][Instruction::CallWasm] enter', {
+    funcName: 'scout',
+    paramCount: 6,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010Scout');
+  const ret = session010Scout(variant1_0, variant1_1, variant3_0, variant3_1, variant3_2, toUint64(arg2));
+  endCurrentTask(4);
+  let variant14;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var len8 = dataView(memory1).getUint32(ret + 8, true);
+      var base8 = dataView(memory1).getUint32(ret + 4, true);
+      var result8 = [];
+      for (let i = 0; i < len8; i++) {
+        const base = base8 + i * 20;
+        var ptr4 = dataView(memory1).getUint32(base + 0, true);
+        var len4 = dataView(memory1).getUint32(base + 4, true);
+        var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
+        let enum5;
+        switch (dataView(memory1).getUint8(base + 8, true)) {
+          case 0: {
+            enum5 = 'router';
+            break;
+          }
+          case 1: {
+            enum5 = 'peer';
+            break;
+          }
+          case 2: {
+            enum5 = 'client';
+            break;
+          }
+          default: {
+            throw new TypeError('invalid discriminant specified for WhatAmI');
+          }
+        }
+        var len7 = dataView(memory1).getUint32(base + 16, true);
+        var base7 = dataView(memory1).getUint32(base + 12, true);
+        var result7 = [];
+        for (let i = 0; i < len7; i++) {
+          const base = base7 + i * 8;
+          var ptr6 = dataView(memory1).getUint32(base + 0, true);
+          var len6 = dataView(memory1).getUint32(base + 4, true);
+          var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
+          result7.push(result6);
+        }
+        result8.push({
+          zid: result4,
+          whatami: enum5,
+          locators: result7,
+        });
+      }
+      variant14= {
+        tag: 'ok',
+        val: result8
+      };
+      break;
+    }
+    case 1: {
+      let variant13;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
+          var len9 = dataView(memory1).getUint32(ret + 12, true);
+          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
+          variant13= {
+            tag: 'config-parse',
+            val: result9
+          };
+          break;
+        }
+        case 1: {
+          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
+          var len10 = dataView(memory1).getUint32(ret + 12, true);
+          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
+          variant13= {
+            tag: 'connect-failed',
+            val: result10
+          };
+          break;
+        }
+        case 2: {
+          variant13= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr11 = dataView(memory1).getUint32(ret + 8, true);
+          var len11 = dataView(memory1).getUint32(ret + 12, true);
+          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
+          variant13= {
+            tag: 'invalid-key-expr',
+            val: result11
+          };
+          break;
+        }
+        case 4: {
+          var ptr12 = dataView(memory1).getUint32(ret + 8, true);
+          var len12 = dataView(memory1).getUint32(ret + 12, true);
+          var result12 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr12, len12));
+          variant13= {
+            tag: 'other',
+            val: result12
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant14= {
+        tag: 'err',
+        val: variant13
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="scout"][Instruction::Return]', {
+    funcName: 'scout',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant14;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn10(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+}
 let session010KeyexprIsValid;
 
 function keyexprIsValid(arg0) {
@@ -12483,6 +12681,7 @@ const $init = (() => {
     postReturn7 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.declare-keyexpr'];
     postReturn8 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.info'];
     postReturn9 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
+    postReturn10 = exports6['cabi_post_zenoh:runtime/session@0.1.0#scout'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
     session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
@@ -12543,6 +12742,7 @@ const $init = (() => {
     session010MethodSessionPump = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.pump']);
     session010MethodSessionUpdateConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.update-config'];
     session010Open = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#open']);
+    session010Scout = exports6['zenoh:runtime/session@0.1.0#scout'];
     session010KeyexprIsValid = exports6['zenoh:runtime/session@0.1.0#keyexpr-is-valid'];
     session010KeyexprCanonize = exports6['zenoh:runtime/session@0.1.0#keyexpr-canonize'];
     session010KeyexprIntersects = exports6['zenoh:runtime/session@0.1.0#keyexpr-intersects'];
@@ -12586,6 +12786,7 @@ const session010 = {
   keyexprIntersects: keyexprIntersects,
   keyexprIsValid: keyexprIsValid,
   open: open,
+  scout: scout,
   
 };
 

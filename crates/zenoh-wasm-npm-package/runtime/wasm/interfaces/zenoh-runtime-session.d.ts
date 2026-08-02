@@ -1,5 +1,6 @@
 /** @module Interface zenoh:runtime/session@0.1.0 **/
 export function open(configJson5: string): Session;
+export function scout(what: WhatAmI | undefined, configJson5: string | undefined, timeoutMs: bigint): Array<Hello>;
 export function keyexprIsValid(key: string): boolean;
 export function keyexprCanonize(key: string): string;
 export function keyexprIntersects(a: string, b: string): boolean;
@@ -144,6 +145,21 @@ export interface SessionInfo {
   zid: string,
   routers: Array<string>,
   peers: Array<string>,
+}
+/**
+ * # Variants
+ * 
+ * ## `"router"`
+ * 
+ * ## `"peer"`
+ * 
+ * ## `"client"`
+ */
+export type WhatAmI = 'router' | 'peer' | 'client';
+export interface Hello {
+  zid: string,
+  whatami: WhatAmI,
+  locators: Array<string>,
 }
 /**
  * # Variants
