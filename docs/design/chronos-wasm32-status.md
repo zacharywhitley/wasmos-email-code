@@ -50,7 +50,7 @@ calls. Constraint discrimination still keys off the stable
 `SQLITE_CONSTRAINT_PRIMARYKEY = 1555`) — same policy the native
 store uses.
 
-## `WitSqliteStore` — what this commit lands
+## `WitSqliteStore`
 
 `crates/wasmos-chronos/src/store_sqlite_wit.rs`
 (`#![cfg(target_arch = "wasm32")]`) contains:
@@ -61,12 +61,14 @@ store uses.
   WIT `connection` resource and run `SCHEMA_V1`. Because the WIT
   `execute` takes one statement at a time, `finish_open` splits the
   DDL on `;` before dispatching.
-- `impl ChronosStore for WitSqliteStore` with priority-1 methods
-  wired end-to-end (`create_job`, `get_job`) and the remaining
-  methods returning `SchedulerError::InternalError("todo:
-  WitSqliteStore.<name>")`. Follow-up commits fill the rest in
-  against the same WIT resource API — the shape mirrors
-  `store_sqlite.rs` one-to-one.
+- `impl ChronosStore for WitSqliteStore` — every `ChronosStore` method
+  is implemented against the WIT resource API. The port mirrors
+  `store_sqlite.rs` one-to-one: same SQL strings, same JSON
+  policy-blob encoding, same UUID + nanosecond-timestamp
+  representation. `execute_with_params` collapses the native
+  prepare/bind/step/`conn.changes()` dance into one call;
+  `query_with_params` returns the full `query-result` up front so scan
+  paths iterate over rows without a streaming loop.
 
 Cargo.toml is target-gated so the two SQLite substrates never coexist
 in a single build:
@@ -87,34 +89,26 @@ runtime component exports.
 
 ## Remaining blockers for a full `cargo check -p wasmos-chronos --target wasm32-wasip2 --lib`
 
-Fixing the SQLite substrate is necessary but not sufficient. Two
-independent blockers remain in adjacent crates; both were called out
-in the previous status document and remain accurate:
+`wasmos-capability-authority`'s `rusqlite (bundled)` blocker has been
+closed — the authority now ships the same two-store split (native
+`rusqlite`, wasm32 WIT-imported via `sqlink:wasm@0.1.0/high-level`)
+and `cargo check -p wasmos-capability-authority --target
+wasm32-wasip2 --lib` succeeds. One blocker remains:
 
-1. **`wasmos-capability-authority` pulls `rusqlite` with the
-   `bundled` feature.** That transitively re-pulls `libsqlite3-sys`
-   via a different path, so a wasm32 build of Chronos still trips on
-   the same WASI-sysroot requirement — this time from the authority
-   crate's dep graph. Fix scope: refactor the authority to swap
-   `rusqlite (bundled)` for `sqlite-component-core` on native and a
-   WIT-imported connection on wasm32 (mirroring the two-store split
-   this crate just introduced), OR feature-gate the authority
-   dependency out on wasm32 and accept a permissive-mode authority
-   there. Outside this commit's scope.
-2. **`tokio` feature `rt-multi-thread`.** Chronos enables it (see
+1. **`tokio` feature `rt-multi-thread`.** Chronos enables it (see
    `crates/wasmos-chronos/Cargo.toml` line 59) because the ADR-0013
    sync-invoke bridge calls `tokio::task::block_in_place`, which
    panics on a current-thread runtime. `wasm32-wasip2` has no OS
    threads and tokio's multi-thread runtime is not supported there.
    Any wasm32 build needs a `LocalSet` bridge — a known limitation
-   ADR-0013 already flags for the single-threaded case. Also outside
-   this commit's scope.
+   ADR-0013 already flags for the single-threaded case. The failure
+   currently surfaces as `tokio` refusing to compile with anything
+   beyond `sync,macros,io-util,rt,time`. Fixing this is the last
+   step before an end-to-end wasm32 Chronos build succeeds.
 
-Consequently `cargo check -p wasmos-chronos --target wasm32-wasip2
---lib` still fails today; the failure is on the two adjacent
-concerns above, not on the SQLite substrate. `WitSqliteStore` itself
-type-checks against the WIT resource ABI and is ready for consumers
-that swap it in once the authority + tokio refactors land.
+`WitSqliteStore` and its capability-authority sibling both type-check
+against the WIT resource ABI today and are ready for consumers that
+swap them in once the tokio bridge lands.
 
 The `chrono` `clock` feature and `uuid` v7 (both need a wall-clock /
 entropy source) route through `wasi:clocks` / `wasi:random` on
