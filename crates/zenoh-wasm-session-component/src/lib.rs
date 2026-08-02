@@ -116,6 +116,7 @@ use bindings::exports::zenoh::runtime::session::{
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestPublisher,
     GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
     LivelinessToken as LivelinessTokenResourceHandle, GuestLivelinessToken,
+    Locality as WitLocality,
     Priority as WitPriority, Publisher as PublisherResourceHandle, PutStats as WitPutStats,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
     QueryTarget as WitQueryTarget,
@@ -129,6 +130,7 @@ use bindings::exports::zenoh::runtime::session::{
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::liveliness::LivelinessToken as ZenohLivelinessToken;
 use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
+use zenoh::sample::Locality;
 use zenoh::qos::{CongestionControl, Priority, Reliability};
 use zenoh::query::{ConsolidationMode, Query as ZenohQuery, QueryTarget, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
@@ -353,6 +355,60 @@ impl SessionResource {
         result
     }
 
+    /// Milestone 56 — shared body for subscribe variants.
+    fn subscribe_impl(
+        &self,
+        key_expr: String,
+        allowed_origin: Option<WitLocality>,
+    ) -> Result<SubscriptionResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let sub = drive(async {
+            let mut builder = session.declare_subscriber(key_expr.as_str());
+            if let Some(o) = allowed_origin {
+                builder = builder.allowed_origin(wit_locality_to_upstream(o));
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("subscribe failed: {e}")))
+        })?;
+        Ok(SubscriptionResourceHandle::new(SubscriptionResource {
+            inner: Mutex::new(Some(sub)),
+        }))
+    }
+
+    /// Milestone 56 — shared body for declare-queryable variants.
+    fn declare_queryable_impl(
+        &self,
+        key_expr: String,
+        complete: Option<bool>,
+        allowed_origin: Option<WitLocality>,
+    ) -> Result<QueryableResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let queryable = drive(async {
+            let mut builder = session.declare_queryable(key_expr.as_str());
+            if let Some(c) = complete {
+                builder = builder.complete(c);
+            }
+            if let Some(o) = allowed_origin {
+                builder = builder.allowed_origin(wit_locality_to_upstream(o));
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-queryable failed: {e}")))
+        })?;
+        Ok(QueryableResourceHandle::new(QueryableResource {
+            inner: Mutex::new(Some(queryable)),
+        }))
+    }
+
     /// Milestone 51 — shared body for declare-publisher variants.
     fn declare_publisher_impl(
         &self,
@@ -497,6 +553,15 @@ fn wit_reliability_to_upstream(r: WitReliability) -> Reliability {
     match r {
         WitReliability::BestEffort => Reliability::BestEffort,
         WitReliability::Reliable => Reliability::Reliable,
+    }
+}
+
+/// Milestone 56 — WIT locality enum -> upstream `Locality`.
+fn wit_locality_to_upstream(l: WitLocality) -> Locality {
+    match l {
+        WitLocality::SessionLocal => Locality::SessionLocal,
+        WitLocality::Remote => Locality::Remote,
+        WitLocality::Any => Locality::Any,
     }
 }
 
@@ -913,20 +978,16 @@ impl GuestSession for SessionResource {
     }
 
     fn subscribe(&self, key_expr: String) -> Result<SubscriptionResourceHandle, SessionError> {
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            None => return Err(SessionError::AlreadyClosed),
-        };
-        let sub = drive(async {
-            session
-                .declare_subscriber(key_expr.as_str())
-                .await
-                .map_err(|e| SessionError::InvalidKeyExpr(format!("subscribe failed: {e}")))
-        })?;
-        Ok(SubscriptionResourceHandle::new(SubscriptionResource {
-            inner: Mutex::new(Some(sub)),
-        }))
+        self.subscribe_impl(key_expr, None)
+    }
+
+    /// Milestone 56 — subscribe with builder options.
+    fn subscribe_with_options(
+        &self,
+        key_expr: String,
+        allowed_origin: Option<WitLocality>,
+    ) -> Result<SubscriptionResourceHandle, SessionError> {
+        self.subscribe_impl(key_expr, allowed_origin)
     }
 
     /// Milestone 14 — persistent scheduler pump. See module docs.
@@ -1040,20 +1101,17 @@ impl GuestSession for SessionResource {
         &self,
         key_expr: String,
     ) -> Result<QueryableResourceHandle, SessionError> {
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            None => return Err(SessionError::AlreadyClosed),
-        };
-        let queryable = drive(async {
-            session
-                .declare_queryable(key_expr.as_str())
-                .await
-                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-queryable failed: {e}")))
-        })?;
-        Ok(QueryableResourceHandle::new(QueryableResource {
-            inner: Mutex::new(Some(queryable)),
-        }))
+        self.declare_queryable_impl(key_expr, None, None)
+    }
+
+    /// Milestone 56 — declare queryable with builder options.
+    fn declare_queryable_with_options(
+        &self,
+        key_expr: String,
+        complete: Option<bool>,
+        allowed_origin: Option<WitLocality>,
+    ) -> Result<QueryableResourceHandle, SessionError> {
+        self.declare_queryable_impl(key_expr, complete, allowed_origin)
     }
 
     /// Milestone 50 — declare a liveliness token. Forwards to

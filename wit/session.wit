@@ -712,6 +712,18 @@ interface session {
         block-first(u32),
     }
 
+    /// Milestone 56 — where a subscriber/queryable accepts data from
+    /// or where a publisher sends to. Mirrors upstream
+    /// `zenoh::sample::Locality`. `any` is upstream default.
+    enum locality {
+        /// Only entities in the same session (in-process).
+        session-local,
+        /// Only remote entities (excludes same-session).
+        remote,
+        /// Both local and remote (upstream default).
+        any,
+    }
+
     /// Milestone 49 — how many queryables a `get` reaches. Mirrors
     /// upstream `QueryTarget`. `best-matching` is upstream's default.
     enum query-target {
@@ -1009,11 +1021,30 @@ interface session {
         /// for the poll model and backpressure trade-off.
         subscribe: func(key-expr: string) -> result<subscription, session-error>;
 
+        /// Milestone 56 — subscribe with extended builder options.
+        /// `allowed-origin` restricts which sources trigger this
+        /// subscriber's callbacks (Any / SessionLocal / Remote).
+        subscribe-with-options: func(
+            key-expr: string,
+            allowed-origin: option<locality>,
+        ) -> result<subscription, session-error>;
+
         /// Declare a queryable on `key-expr` (a possibly-wildcarded
         /// selector, e.g. `demo/query/*`). Returns a `queryable`
         /// resource whose `next-query` yields incoming queries.
         /// Milestone 7 — Get/Queryable functional completeness.
         declare-queryable: func(key-expr: string) -> result<queryable, session-error>;
+
+        /// Milestone 56 — declare queryable with builder options.
+        /// `complete` marks the queryable as capable of serving
+        /// every query matching its key (used by `AllComplete`
+        /// query-target routing). `allowed-origin` restricts which
+        /// queriers can reach it.
+        declare-queryable-with-options: func(
+            key-expr: string,
+            complete: option<bool>,
+            allowed-origin: option<locality>,
+        ) -> result<queryable, session-error>;
 
         /// Milestone 50 — declare a liveliness token on `key-expr`.
         /// The token is alive as long as the returned resource is alive;

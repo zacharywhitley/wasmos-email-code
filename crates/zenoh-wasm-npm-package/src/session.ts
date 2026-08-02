@@ -2043,11 +2043,32 @@ export class Session implements SessionGate {
      * yielding (samples during the gap are lost — Zenoh's own model
      * doesn't guarantee delivery through disconnects).
      */
-    async subscribe(keyExpr: string, opts?: SubscriptionOptions): Promise<Subscription> {
+    async subscribe(
+        keyExpr: string,
+        opts?: SubscriptionOptions & {
+            /** Milestone 56 — restrict to session-local / remote / any. */
+            allowedOrigin?: import('./raw.js').RawLocality;
+        },
+    ): Promise<Subscription> {
         this.guardOpen();
-        const rawSub = await this.runGuarded(
-            `session.subscribe(${keyExpr})`,
-            async () => wrapAsync(async () => await this.raw.subscribe(keyExpr)),
+        const rawSub = await (opts?.allowedOrigin !== undefined
+            ? (() => {
+                if (typeof this.raw.subscribeWithOptions !== 'function') {
+                    throw new Error(
+                        'session.subscribe(options) unavailable — wasm baseline predates M56.',
+                    );
+                }
+                return this.runGuarded(
+                    `session.subscribe(${keyExpr}) [with-options]`,
+                    async () => wrapAsync(async () => await this.raw.subscribeWithOptions!(
+                        keyExpr, opts.allowedOrigin,
+                    )),
+                );
+            })()
+            : this.runGuarded(
+                `session.subscribe(${keyExpr})`,
+                async () => wrapAsync(async () => await this.raw.subscribe(keyExpr)),
+            )
         );
         const sub = new Subscription(rawSub, opts, this);
         // Remember key-expr + options for post-reconnect re-declare.
@@ -2061,12 +2082,37 @@ export class Session implements SessionGate {
      * Declare a queryable on `keyExpr`. Returns a `Queryable` that
      * implements `AsyncIterable<Query>`; iterate to receive queries
      * matching the key expression and reply via `query.reply(...)`.
+     *
+     * Milestone 56 — optional `complete` (this queryable serves the
+     * full key-set — participates in `AllComplete` routing) and
+     * `allowedOrigin` (session-local / remote / any).
      */
-    async declareQueryable(keyExpr: string, opts?: QueryableOptions): Promise<Queryable> {
+    async declareQueryable(
+        keyExpr: string,
+        opts?: QueryableOptions & {
+            complete?: boolean;
+            allowedOrigin?: import('./raw.js').RawLocality;
+        },
+    ): Promise<Queryable> {
         this.guardOpen();
-        const rawQ = await this.runGuarded(
-            `session.declareQueryable(${keyExpr})`,
-            async () => wrapAsync(async () => await this.raw.declareQueryable(keyExpr)),
+        const rawQ = await (opts?.complete !== undefined || opts?.allowedOrigin !== undefined
+            ? (() => {
+                if (typeof this.raw.declareQueryableWithOptions !== 'function') {
+                    throw new Error(
+                        'session.declareQueryable(options) unavailable — wasm baseline predates M56.',
+                    );
+                }
+                return this.runGuarded(
+                    `session.declareQueryable(${keyExpr}) [with-options]`,
+                    async () => wrapAsync(async () => await this.raw.declareQueryableWithOptions!(
+                        keyExpr, opts.complete, opts.allowedOrigin,
+                    )),
+                );
+            })()
+            : this.runGuarded(
+                `session.declareQueryable(${keyExpr})`,
+                async () => wrapAsync(async () => await this.raw.declareQueryable(keyExpr)),
+            )
         );
         return new Queryable(rawQ, opts, this);
     }

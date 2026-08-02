@@ -5169,26 +5169,26 @@ function trampoline31(handle) {
     exports4['14'](handleEntry.rep);
   }
 }
-const trampoline32 = rscTableCreateOwn.bind(null, handleTable17);
 const handleTable18 = [T_FLAG, 0];
 const finalizationRegistry18 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable18, handle);
-  exports4['15'](rep);
+  exports4['16'](rep);
 });
 
 handleTables[18] = handleTable18;
-const trampoline33 = rscTableCreateOwn.bind(null, handleTable18);
-function trampoline34(handle) {
+function trampoline32(handle) {
   const handleEntry = rscTableRemove(handleTable18, handle);
   if (handleEntry.own) {
     
-    exports4['15'](handleEntry.rep);
+    exports4['16'](handleEntry.rep);
   }
 }
+const trampoline33 = rscTableCreateOwn.bind(null, handleTable17);
+const trampoline34 = rscTableCreateOwn.bind(null, handleTable18);
 const handleTable19 = [T_FLAG, 0];
 const finalizationRegistry19 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable19, handle);
-  exports4['16'](rep);
+  exports4['15'](rep);
 });
 
 handleTables[19] = handleTable19;
@@ -5197,7 +5197,7 @@ function trampoline36(handle) {
   const handleEntry = rscTableRemove(handleTable19, handle);
   if (handleEntry.own) {
     
-    exports4['16'](handleEntry.rep);
+    exports4['15'](handleEntry.rep);
   }
 }
 const handleTable20 = [T_FLAG, 0];
@@ -5586,10 +5586,10 @@ class Query{
 
 Query.prototype.keyExpr = function keyExpr() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.key-expr"][Instruction::CallWasm] enter', {
     funcName: '[method]query.key-expr',
     paramCount: 1,
@@ -5621,10 +5621,10 @@ let session010MethodQueryParameters;
 
 Query.prototype.parameters = function parameters() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.parameters"][Instruction::CallWasm] enter', {
     funcName: '[method]query.parameters',
     paramCount: 1,
@@ -5656,10 +5656,10 @@ let session010MethodQueryPayload;
 
 Query.prototype.payload = function payload() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.payload"][Instruction::CallWasm] enter', {
     funcName: '[method]query.payload',
     paramCount: 1,
@@ -5705,10 +5705,10 @@ let session010MethodQueryEncoding;
 
 Query.prototype.encoding = function encoding() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.encoding"][Instruction::CallWasm] enter', {
     funcName: '[method]query.encoding',
     paramCount: 1,
@@ -5754,10 +5754,10 @@ let session010MethodQueryReply;
 
 Query.prototype.reply = async function reply(arg1, arg2, arg3) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var val3 = arg2;
@@ -5874,10 +5874,10 @@ let session010MethodQueryReplyWithOptions;
 Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
   var ptr0 = realloc3(0, 0, 8, 80);
   var handle2 = this[symbolRscHandle];
-  if (!handle2 || (handleTable18[(handle2 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle2 || (handleTable19[(handle2 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle1 = handleTable18[(handle2 << 1) + 1] & ~T_FLAG;
+  var handle1 = handleTable19[(handle2 << 1) + 1] & ~T_FLAG;
   dataView(memory1).setInt32(ptr0 + 0, handle1, true);
   var ptr3 = utf8Encode(arg1, realloc3, memory1);
   var len3 = utf8EncodedLen;
@@ -6111,10 +6111,10 @@ let session010MethodQueryReplyDel;
 
 Query.prototype.replyDel = function replyDel(arg1, arg2) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var variant4 = arg2;
@@ -6242,10 +6242,10 @@ let session010MethodQueryReplyError;
 
 Query.prototype.replyError = async function replyError(arg1) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.reply-error"][Instruction::CallWasm] enter', {
@@ -6354,10 +6354,10 @@ let session010MethodQueryReplyErrorWithEncoding;
 
 Query.prototype.replyErrorWithEncoding = function replyErrorWithEncoding(arg1, arg2) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var variant4 = arg2;
@@ -6482,10 +6482,10 @@ let session010MethodQueryFinish;
 
 Query.prototype.finish = function finish() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.finish"][Instruction::CallWasm] enter', {
     funcName: '[method]query.finish',
     paramCount: 1,
@@ -6512,10 +6512,10 @@ class Queryable{
 
 Queryable.prototype.nextQuery = async function nextQuery() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Queryable" resource.');
   }
-  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]queryable.next-query"][Instruction::CallWasm] enter', {
     funcName: '[method]queryable.next-query',
     paramCount: 1,
@@ -6535,13 +6535,13 @@ Queryable.prototype.nextQuery = async function nextQuery() {
       var handle3 = dataView(memory1).getInt32(ret + 4, true);
       var rsc2 = new.target === Query ? this : Object.create(Query.prototype);
       Object.defineProperty(rsc2, symbolRscHandle, { writable: true, value: handle3});
-      finalizationRegistry18.register(rsc2, handle3, rsc2);
+      finalizationRegistry19.register(rsc2, handle3, rsc2);
       Object.defineProperty(rsc2, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry18.unregister(rsc2);
-        rscTableRemove(handleTable18, handle3);
+        finalizationRegistry19.unregister(rsc2);
+        rscTableRemove(handleTable19, handle3);
         rsc2[symbolDispose] = emptyFunc;
         rsc2[symbolRscHandle] = undefined;
-        exports4['15'](handleTable18[(handle3 << 1) + 1] & ~T_FLAG);
+        exports4['15'](handleTable19[(handle3 << 1) + 1] & ~T_FLAG);
       }});
       variant4 = rsc2;
       break;
@@ -6562,10 +6562,10 @@ let session010MethodQueryableClose;
 
 Queryable.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Queryable" resource.');
   }
-  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]queryable.close"][Instruction::CallWasm] enter', {
     funcName: '[method]queryable.close',
     paramCount: 1,
@@ -8587,6 +8587,163 @@ Session.prototype.subscribe = async function subscribe(arg1) {
   return retCopy.val;
   
 };
+let session010MethodSessionSubscribeWithOptions;
+
+Session.prototype.subscribeWithOptions = function subscribeWithOptions(arg1, arg2) {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable21[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  var ptr2 = utf8Encode(arg1, realloc3, memory1);
+  var len2 = utf8EncodedLen;
+  var variant4 = arg2;
+  let variant4_0;
+  let variant4_1;
+  if (variant4 === null || variant4=== undefined) {
+    variant4_0 = 0;
+    variant4_1 = 0;
+  } else {
+    const e = variant4;
+    var val3 = e;
+    let enum3;
+    switch (val3) {
+      case 'session-local': {
+        enum3 = 0;
+        break;
+      }
+      case 'remote': {
+        enum3 = 1;
+        break;
+      }
+      case 'any': {
+        enum3 = 2;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val3}" is not one of the cases of locality`);
+      }
+    }
+    variant4_0 = 1;
+    variant4_1 = enum3;
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.subscribe-with-options"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.subscribe-with-options',
+    paramCount: 5,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionSubscribeWithOptions');
+  const ret = session010MethodSessionSubscribeWithOptions(handle0, ptr2, len2, variant4_0, variant4_1);
+  endCurrentTask(4);
+  let variant12;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var handle6 = dataView(memory1).getInt32(ret + 4, true);
+      var rsc5 = new.target === Subscription ? this : Object.create(Subscription.prototype);
+      Object.defineProperty(rsc5, symbolRscHandle, { writable: true, value: handle6});
+      finalizationRegistry15.register(rsc5, handle6, rsc5);
+      Object.defineProperty(rsc5, symbolDispose, { writable: true, value: function () {
+        finalizationRegistry15.unregister(rsc5);
+        rscTableRemove(handleTable15, handle6);
+        rsc5[symbolDispose] = emptyFunc;
+        rsc5[symbolRscHandle] = undefined;
+        exports4['19'](handleTable15[(handle6 << 1) + 1] & ~T_FLAG);
+      }});
+      variant12= {
+        tag: 'ok',
+        val: rsc5
+      };
+      break;
+    }
+    case 1: {
+      let variant11;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr7 = dataView(memory1).getUint32(ret + 8, true);
+          var len7 = dataView(memory1).getUint32(ret + 12, true);
+          var result7 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr7, len7));
+          variant11= {
+            tag: 'config-parse',
+            val: result7
+          };
+          break;
+        }
+        case 1: {
+          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
+          var len8 = dataView(memory1).getUint32(ret + 12, true);
+          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
+          variant11= {
+            tag: 'connect-failed',
+            val: result8
+          };
+          break;
+        }
+        case 2: {
+          variant11= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
+          var len9 = dataView(memory1).getUint32(ret + 12, true);
+          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
+          variant11= {
+            tag: 'invalid-key-expr',
+            val: result9
+          };
+          break;
+        }
+        case 4: {
+          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
+          var len10 = dataView(memory1).getUint32(ret + 12, true);
+          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
+          variant11= {
+            tag: 'other',
+            val: result10
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant12= {
+        tag: 'err',
+        val: variant11
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.subscribe-with-options"][Instruction::Return]', {
+    funcName: '[method]session.subscribe-with-options',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant12;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn4(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
 let session010MethodSessionDeclareQueryable;
 
 Session.prototype.declareQueryable = async function declareQueryable(arg1) {
@@ -8612,13 +8769,13 @@ Session.prototype.declareQueryable = async function declareQueryable(arg1) {
       var handle4 = dataView(memory1).getInt32(ret + 4, true);
       var rsc3 = new.target === Queryable ? this : Object.create(Queryable.prototype);
       Object.defineProperty(rsc3, symbolRscHandle, { writable: true, value: handle4});
-      finalizationRegistry19.register(rsc3, handle4, rsc3);
+      finalizationRegistry18.register(rsc3, handle4, rsc3);
       Object.defineProperty(rsc3, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry19.unregister(rsc3);
-        rscTableRemove(handleTable19, handle4);
+        finalizationRegistry18.unregister(rsc3);
+        rscTableRemove(handleTable18, handle4);
         rsc3[symbolDispose] = emptyFunc;
         rsc3[symbolRscHandle] = undefined;
-        exports4['16'](handleTable19[(handle4 << 1) + 1] & ~T_FLAG);
+        exports4['16'](handleTable18[(handle4 << 1) + 1] & ~T_FLAG);
       }});
       variant10= {
         tag: 'ok',
@@ -8696,6 +8853,174 @@ Session.prototype.declareQueryable = async function declareQueryable(arg1) {
     postReturn: true
   });
   const retCopy = variant10;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn4(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
+let session010MethodSessionDeclareQueryableWithOptions;
+
+Session.prototype.declareQueryableWithOptions = function declareQueryableWithOptions(arg1, arg2, arg3) {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable21[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  var ptr2 = utf8Encode(arg1, realloc3, memory1);
+  var len2 = utf8EncodedLen;
+  var variant3 = arg2;
+  let variant3_0;
+  let variant3_1;
+  if (variant3 === null || variant3=== undefined) {
+    variant3_0 = 0;
+    variant3_1 = 0;
+  } else {
+    const e = variant3;
+    variant3_0 = 1;
+    variant3_1 = e ? 1 : 0;
+  }
+  var variant5 = arg3;
+  let variant5_0;
+  let variant5_1;
+  if (variant5 === null || variant5=== undefined) {
+    variant5_0 = 0;
+    variant5_1 = 0;
+  } else {
+    const e = variant5;
+    var val4 = e;
+    let enum4;
+    switch (val4) {
+      case 'session-local': {
+        enum4 = 0;
+        break;
+      }
+      case 'remote': {
+        enum4 = 1;
+        break;
+      }
+      case 'any': {
+        enum4 = 2;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val4}" is not one of the cases of locality`);
+      }
+    }
+    variant5_0 = 1;
+    variant5_1 = enum4;
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.declare-queryable-with-options"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.declare-queryable-with-options',
+    paramCount: 7,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionDeclareQueryableWithOptions');
+  const ret = session010MethodSessionDeclareQueryableWithOptions(handle0, ptr2, len2, variant3_0, variant3_1, variant5_0, variant5_1);
+  endCurrentTask(4);
+  let variant13;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var handle7 = dataView(memory1).getInt32(ret + 4, true);
+      var rsc6 = new.target === Queryable ? this : Object.create(Queryable.prototype);
+      Object.defineProperty(rsc6, symbolRscHandle, { writable: true, value: handle7});
+      finalizationRegistry18.register(rsc6, handle7, rsc6);
+      Object.defineProperty(rsc6, symbolDispose, { writable: true, value: function () {
+        finalizationRegistry18.unregister(rsc6);
+        rscTableRemove(handleTable18, handle7);
+        rsc6[symbolDispose] = emptyFunc;
+        rsc6[symbolRscHandle] = undefined;
+        exports4['16'](handleTable18[(handle7 << 1) + 1] & ~T_FLAG);
+      }});
+      variant13= {
+        tag: 'ok',
+        val: rsc6
+      };
+      break;
+    }
+    case 1: {
+      let variant12;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
+          var len8 = dataView(memory1).getUint32(ret + 12, true);
+          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
+          variant12= {
+            tag: 'config-parse',
+            val: result8
+          };
+          break;
+        }
+        case 1: {
+          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
+          var len9 = dataView(memory1).getUint32(ret + 12, true);
+          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
+          variant12= {
+            tag: 'connect-failed',
+            val: result9
+          };
+          break;
+        }
+        case 2: {
+          variant12= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
+          var len10 = dataView(memory1).getUint32(ret + 12, true);
+          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
+          variant12= {
+            tag: 'invalid-key-expr',
+            val: result10
+          };
+          break;
+        }
+        case 4: {
+          var ptr11 = dataView(memory1).getUint32(ret + 8, true);
+          var len11 = dataView(memory1).getUint32(ret + 12, true);
+          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
+          variant12= {
+            tag: 'other',
+            val: result11
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant13= {
+        tag: 'err',
+        val: variant12
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.declare-queryable-with-options"][Instruction::Return]', {
+    funcName: '[method]session.declare-queryable-with-options',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant13;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -10809,15 +11134,15 @@ const $init = (() => {
       '[export]zenoh:runtime/session@0.1.0': {
         '[resource-drop]liveliness-token': trampoline38,
         '[resource-drop]publisher': trampoline31,
-        '[resource-drop]query': trampoline34,
-        '[resource-drop]queryable': trampoline36,
+        '[resource-drop]query': trampoline36,
+        '[resource-drop]queryable': trampoline32,
         '[resource-drop]reply-stream': trampoline29,
         '[resource-drop]session': trampoline43,
         '[resource-drop]subscription': trampoline30,
         '[resource-new]liveliness-token': trampoline37,
-        '[resource-new]publisher': trampoline32,
-        '[resource-new]query': trampoline33,
-        '[resource-new]queryable': trampoline35,
+        '[resource-new]publisher': trampoline33,
+        '[resource-new]query': trampoline35,
+        '[resource-new]queryable': trampoline34,
         '[resource-new]reply-stream': trampoline27,
         '[resource-new]session': trampoline42,
         '[resource-new]subscription': trampoline26,
@@ -11041,7 +11366,9 @@ const $init = (() => {
     session010MethodSessionResetPutStats = exports6['zenoh:runtime/session@0.1.0#[method]session.reset-put-stats'];
     session010MethodSessionResetPutStatsAtEpoch = exports6['zenoh:runtime/session@0.1.0#[method]session.reset-put-stats-at-epoch'];
     session010MethodSessionSubscribe = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.subscribe']);
+    session010MethodSessionSubscribeWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]session.subscribe-with-options'];
     session010MethodSessionDeclareQueryable = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.declare-queryable']);
+    session010MethodSessionDeclareQueryableWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]session.declare-queryable-with-options'];
     session010MethodSessionLivelinessDeclareToken = exports6['zenoh:runtime/session@0.1.0#[method]session.liveliness-declare-token'];
     session010MethodSessionLivelinessDeclareSubscriber = exports6['zenoh:runtime/session@0.1.0#[method]session.liveliness-declare-subscriber'];
     session010MethodSessionLivelinessGet = exports6['zenoh:runtime/session@0.1.0#[method]session.liveliness-get'];

@@ -114,6 +114,16 @@ export interface CongestionControlBlockFirst {
 /**
  * # Variants
  * 
+ * ## `"session-local"`
+ * 
+ * ## `"remote"`
+ * 
+ * ## `"any"`
+ */
+export type Locality = 'session-local' | 'remote' | 'any';
+/**
+ * # Variants
+ * 
  * ## `"best-matching"`
  * 
  * ## `"all"`
@@ -234,7 +244,9 @@ export class Session {
   resetPutStats(): void;
   resetPutStatsAtEpoch(epoch: bigint): void;
   subscribe(keyExpr: string): Subscription;
+  subscribeWithOptions(keyExpr: string, allowedOrigin: Locality | undefined): Subscription;
   declareQueryable(keyExpr: string): Queryable;
+  declareQueryableWithOptions(keyExpr: string, complete: boolean | undefined, allowedOrigin: Locality | undefined): Queryable;
   livelinessDeclareToken(keyExpr: string): LivelinessToken;
   livelinessDeclareSubscriber(keyExpr: string): Subscription;
   livelinessGet(keyExpr: string, timeoutMs: bigint | undefined): ReplyStream;

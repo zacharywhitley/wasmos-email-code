@@ -160,6 +160,9 @@ export interface RawTimestamp {
 /** Milestone 49 — QueryTarget for get. */
 export type RawQueryTarget = 'best-matching' | 'all' | 'all-complete';
 
+/** Milestone 56 — Locality (allowed-origin for sub/queryable). */
+export type RawLocality = 'session-local' | 'remote' | 'any';
+
 /** Milestone 50 — raw liveliness token. */
 export interface RawLivelinessToken {
     undeclare(): Promise<void>;
@@ -259,7 +262,18 @@ export interface RawSession {
      */
     resetPutStatsAtEpoch?(epoch: bigint): void;
     subscribe(keyExpr: string): Promise<RawSubscription>;
+    /** Milestone 56 — subscribe with builder options. */
+    subscribeWithOptions?(
+        keyExpr: string,
+        allowedOrigin: RawLocality | undefined,
+    ): Promise<RawSubscription>;
     declareQueryable(keyExpr: string): Promise<RawQueryable>;
+    /** Milestone 56 — declare queryable with builder options. */
+    declareQueryableWithOptions?(
+        keyExpr: string,
+        complete: boolean | undefined,
+        allowedOrigin: RawLocality | undefined,
+    ): Promise<RawQueryable>;
     /**
      * Milestone 44 — declare a publisher on `keyExpr`. Returns a
      * `RawPublisher` for repeat put/delete on that key. Optional at
