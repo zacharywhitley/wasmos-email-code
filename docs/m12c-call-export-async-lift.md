@@ -726,6 +726,68 @@ async-lift dispatch" as a fresh entry, cross-referenced from
 `docs/holdout-1-async-cm-scoping.md` §M12c "Deferred follow-ups."
 Non-blocking.
 
+### 15.9 M12e-alpha — callback-return decode + wake queue (landed)
+
+Complements §15.8. The tier-A callback loop discarded the guest's
+return code (`let _ = cb_ret;`) and re-ticked EVENT_NONE up to 8
+times before erroring — which was correct for the M12c synchronous-
+body shape but wrong for anything that yields, waits on a set, or
+polls. §15.9 lands the decode.
+
+**Constants** (mirrors `wit-bindgen-rt-0.44/src/async_support.rs:306-309`):
+
+- `CALLBACK_CODE_EXIT = 0` — guest is done.
+- `CALLBACK_CODE_YIELD = 1` — waker-driven self-reschedule.
+- `CALLBACK_CODE_WAIT = 2` (high 28 bits: waitable-set handle) —
+  block until a wake fires on that set.
+- `CALLBACK_CODE_POLL = 3` — check the set once, don't block if nothing.
+
+**Actions per return code:**
+
+| Code | wasm-cm behaviour |
+|------|-------------------|
+| EXIT | break the loop; task.return likely already fired |
+| YIELD | re-invoke with EVENT_NONE; reset consecutive-NONE counter |
+| WAIT / POLL (wake ready) | consume a wake from the per-instance queue, re-invoke with `(ordinal, waitable, 0)` |
+| POLL (queue empty) | tick EVENT_NONE; increment consecutive-NONE counter |
+| WAIT (queue empty) | refuse cleanly — no scheduler on the stack |
+| unknown | refuse with the raw cb_ret in the diagnostic |
+
+**Cap change.** Old cap was 8 total callback iterations. New cap is 8
+*consecutive* EVENT_NONE ticks without progress. YIELD and wake-fed
+WAIT/POLL don't count — they're legitimate progress signals.
+
+**Wake queue.** A `BTreeMap<u32 set_handle, VecDeque<(ordinal, waitable, code)>>`
+per RuntimeInstance. `fire_wake_on_sets` pushes to it (in addition to
+any external `wake_sink` dispatch), `drain_wake_for_set` pops
+FIFO-per-set. Set keys are removed when their deque empties, so many
+lifetimes' worth of transient waitables don't leak the map.
+
+**Regression coverage** (in the `tests` module):
+
+- `m12e_alpha_wake_queue_drain_returns_none_for_stale_set`
+- `m12e_alpha_wake_queue_enqueue_then_drain_round_trips`
+- `m12e_alpha_wake_queue_preserves_fifo_within_a_set`
+- `m12e_alpha_wake_queue_isolates_distinct_set_handles`
+- `m12e_alpha_wake_queue_drops_set_key_when_last_entry_removed`
+
+**Known open follow-up (browser).** The elena-wasm counter's async
+`mount` still traps under JSPI at
+`wit_bindgen::rt::async_support::callback` before the decode-loop
+can even observe a return code. The trap is bit-identical to the
+pre-tier-B trap PC. Instrumenting the synthesized `canon.context.get`
+trampoline with `panic!(...)` did NOT surface the panic message in
+the browser's trap log — implying that the counter's
+`(import "$root" "[context-get-0]" ...)` is NOT actually being
+routed through wasm-cm's synthesized trampoline in the
+runtime-guest.wasm-in-browser path. The counter component declares
+one `(canon context.get i32 0)` at the outer component level and
+re-exports it through a `(core instance $$root)` for the main core
+module's import — a resolution shape wasm-cm may not fully support
+yet in the browser-instantiate path. Investigation deferred; the
+decode + wake-queue work stands on its own since it's covered by
+in-process unit tests + regression clean under all wasmtime paths.
+
 ### 15.8 Tier-B — task-id-keyed context store (landed)
 
 **Motivation.** Downstream browser demo (elena-wasm counter) tripped

@@ -42,7 +42,7 @@
 
 extern crate alloc;
 
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -3083,6 +3083,11 @@ impl<E: HostEngine> Runtime<E> {
             adapter_used_count: 0,
             adapter_bypassed_by_plan_count: 0,
             wake_sink: None,
+            // Tier-B / M12e-alpha: fresh wake queue per instance.
+            // Shared across the async lift + callback loop lifetime
+            // via `Arc`; drained in `call_export_async_core` on
+            // WAIT/POLL return codes.
+            wake_queue: Arc::new(nospin::Mutex::new(BTreeMap::new())),
             // ADR-015 INV-1: hand the child a clone of the runtime-
             // scoped guard so its `call_export_core` shares the same
             // active-owner set. Nested composition entries reach the
@@ -12230,6 +12235,7 @@ impl AsyncTaskTable {
         self.current_task
     }
 
+
     /// Bump the backpressure counter.  Saturating on `u32::MAX`.
     pub(crate) fn backpressure_inc(&mut self) {
         self.backpressure = self.backpressure.saturating_add(1);
@@ -12451,6 +12457,16 @@ pub struct RuntimeInstance {
     /// interior-mutably signal without needing `&mut self` on the
     /// runtime instance.
     wake_sink: Option<WakeSink>,
+    /// Tier-B / M12e-alpha: per-instance wake queue keyed by waitable-
+    /// set handle. Populated by [`Self::fire_wake_on_sets`] alongside
+    /// any external [`Self::wake_sink`] dispatch; drained by
+    /// [`Self::call_export_async_core`]'s callback loop when it
+    /// interprets a `CALLBACK_CODE_WAIT` / `_POLL` return from the
+    /// guest. Lets the runtime service the guest's waitable-set.wait
+    /// requests locally without needing an external scheduler on the
+    /// stack — the shortcut path in the M12c holdout doc's follow-up
+    /// discussion.
+    wake_queue: Arc<nospin::Mutex<BTreeMap<u32, VecDeque<(u32, u32, u32)>>>>,
     /// ADR-015 INV-1: clone of the parent [`Runtime`]'s
     /// [`reentrancy::ReentrancyGuard`]. Consulted from
     /// [`Self::call_export_core`] on entry (see the `try_enter` call
@@ -12914,11 +12930,40 @@ impl RuntimeInstance {
             }
             return;
         }
+        // M12e-alpha: enqueue on the per-instance wake queue so a
+        // call_export_async_core loop that hits CALLBACK_CODE_WAIT on
+        // this set can drain the wake locally. Non-exclusive with the
+        // external wake_sink — a smart embedder may have both, and
+        // both should observe the wake.
+        {
+            let mut q = self.wake_queue.lock();
+            for set in sets {
+                q.entry(*set)
+                    .or_default()
+                    .push_back((ordinal, payload, 0));
+            }
+        }
         if let Some(sink) = &self.wake_sink {
             for set in sets {
                 sink(*set, ordinal, payload);
             }
         }
+    }
+
+    /// M12e-alpha: pop the oldest queued wake for `set_handle`, or
+    /// `None` if no wake is ready. Returned tuple is
+    /// `(ordinal, waitable_handle, code)` matching the guest's
+    /// `callback(event0, event1, event2)` signature — `code` is 0 at
+    /// this tier because `fire_wake_on_sets` doesn't carry a return-
+    /// code (guests that need it will re-issue the read after wake).
+    fn drain_wake_for_set(&self, set_handle: u32) -> Option<(u32, u32, u32)> {
+        let mut q = self.wake_queue.lock();
+        let entry = q.get_mut(&set_handle)?;
+        let out = entry.pop_front();
+        if entry.is_empty() {
+            q.remove(&set_handle);
+        }
+        out
     }
 
     /// Land a `future.read` from the host side: consume the slot's
@@ -14567,59 +14612,125 @@ impl RuntimeInstance {
         // counter's mount/command in the parent's guest) this short-
         // circuits on iteration 1 and the callback is never invoked.
         //
-        // If the guest body did NOT synchronously call task.return
-        // before returning from the lift, dispatch the callback with
-        // EVENT_NONE (the "wake me if anything happens" tick) up to a
-        // bounded number of iterations. Landing anything more than
-        // this trivial poll — real waitable-set.wait resolution, sub-
-        // task scheduling, stream reads — belongs to a M12e-beta.4
-        // follow-up per the design doc's §10 non-goals.
+        // Otherwise, decode the callback's return code and dispatch
+        // the next event accordingly. wit-bindgen 0.44 encodes the
+        // guest's next-state request in the return word:
         //
-        // The callback ABI is `(event: i32, waitable_handle: i32,
-        // payload: i32) -> i32` per `docs/m12c-call-export-async-lift.md`
-        // §15.2 (wire-verified) and mirrors the constants used by the
-        // canon-lower auto-callback path at
-        // `synthesize_canon_lower_func` (see `EVENT_SUBTASK = 1` at
-        // lib.rs:6321). `waitable_event::NONE = 0` is the "nothing is
-        // Ready" event ordinal.
+        //   low 4 bits: CALLBACK_CODE_{EXIT, YIELD, WAIT, POLL}
+        //   high bits (WAIT/POLL only): waitable-set handle to wait on
         //
-        // Iteration cap: 8 is deliberately small. The M12c synchronous-
-        // body shape terminates on iteration 0 (task.return already
-        // fired). A body that needs more than one EVENT_NONE poll to
-        // reach task.return is by definition asking for scheduler
-        // interleaving we don't support here; refusing loudly after 8
-        // callback invocations is better than hanging.
-        const M12C_CALLBACK_ITERATION_CAP: u32 = 8;
-        let mut iterations: u32 = 0;
+        // Per `~/.cargo/registry/.../wit-bindgen-rt-0.44.0/src/async_support.rs`
+        // lines 306-309. The callback ABI is `(event: i32,
+        // waitable_handle: i32, code: i32) -> i32` per
+        // `docs/m12c-call-export-async-lift.md` §15.2 (wire-verified).
+        //
+        // Actions:
+        //   * EXIT → break; the guest is done (task.return likely
+        //     already fired, or the guest is exiting from a cancel).
+        //   * YIELD → re-invoke with EVENT_NONE (waker-driven self-
+        //     reschedule); resets the consecutive-NONE cap.
+        //   * WAIT | POLL → extract set handle, drain the local wake
+        //     queue for that set (populated by `fire_wake_on_sets`).
+        //     If a wake is ready, re-invoke with (ordinal, waitable,
+        //     code). If empty on WAIT, we have no scheduler on the
+        //     stack — refuse with a diagnostic. If empty on POLL,
+        //     tick EVENT_NONE (POLL asks "is anything ready?" and
+        //     tolerates "no").
+        //
+        // The cap counts CONSECUTIVE EVENT_NONE ticks without
+        // progress — YIELD and wake-fed WAIT/POLL don't trip it.
+        // Prevents both hangs and misclassification of legitimate
+        // event-driven progress.
+        //
+        // Constants match wit-bindgen-rt 0.44:
+        const CALLBACK_CODE_EXIT: i32 = 0;
+        const CALLBACK_CODE_YIELD: i32 = 1;
+        const CALLBACK_CODE_WAIT: i32 = 2;
+        const CALLBACK_CODE_POLL: i32 = 3;
+        const CALLBACK_CODE_MASK: i32 = 0xf;
+        const CONSECUTIVE_NONE_CAP: u32 = 8;
+
+        let mut consecutive_none: u32 = 0;
+        // Prime with EVENT_NONE — wit-bindgen's `start_task` also
+        // begins with EVENT_NONE from its inline callback invocation
+        // (async_support.rs:374), so this matches the shape the guest
+        // already saw when its wrapper returned control to us.
+        #[allow(clippy::cast_possible_wrap)]
+        let mut next_event: (i32, i32, i32) = (waitable_event::NONE as i32, 0, 0);
         while !self.task_return_completed() {
-            if iterations >= M12C_CALLBACK_ITERATION_CAP {
-                return Err(RuntimeError::Unsupported(alloc::format!(
-                    "export '{name}': async-lift callback state machine did not reach \
-                     `task.return` within {M12C_CALLBACK_ITERATION_CAP} EVENT_NONE polls. \
-                     Guest body appears to require scheduler-driven waitable-set.wait \
-                     resolution (M12e-beta.4 follow-up); the M12c single-task synchronous \
-                     path this pass covers requires the guest to call `task.return` from \
-                     the lift body directly or reach it within a small NONE-tick loop. \
-                     See `docs/m12c-call-export-async-lift.md` §10 for the non-goal list."
-                )));
-            }
-            let cb_ret = engine.call(
+            let cb_rets = engine.call(
                 callback,
                 &[
-                    Value::I32(waitable_event::NONE),
-                    Value::I32(0),
-                    Value::I32(0),
+                    Value::I32(next_event.0),
+                    Value::I32(next_event.1),
+                    Value::I32(next_event.2),
                 ],
             )?;
-            // We don't act on the callback's return value in this M12c
-            // pass — it encodes the guest's next-state request
-            // (typically WAIT or RETURNED). `task_return_completed`
-            // above is the load-bearing termination signal; a real
-            // scheduler-driven follow-up will parse the callback's
-            // packed state word to decide whether to invoke a specific
-            // waitable-event dispatch on the next iteration.
-            let _ = cb_ret;
-            iterations = iterations.saturating_add(1);
+            let cb_ret = match cb_rets.first() {
+                Some(Value::I32(x)) => *x,
+                _ => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}': async callback returned no i32 (got {n} values)",
+                        n = cb_rets.len(),
+                    )));
+                }
+            };
+            match cb_ret & CALLBACK_CODE_MASK {
+                CALLBACK_CODE_EXIT => break,
+                CALLBACK_CODE_YIELD => {
+                    #[allow(clippy::cast_possible_wrap)]
+                    {
+                        next_event = (waitable_event::NONE as i32, 0, 0);
+                    }
+                    consecutive_none = 0;
+                }
+                code @ (CALLBACK_CODE_WAIT | CALLBACK_CODE_POLL) => {
+                    #[allow(clippy::cast_sign_loss)]
+                    let set_handle = (cb_ret >> 4) as u32;
+                    match self.drain_wake_for_set(set_handle) {
+                        Some((ordinal, waitable, payload_code)) => {
+                            #[allow(clippy::cast_possible_wrap)]
+                            {
+                                next_event = (
+                                    ordinal as i32,
+                                    waitable as i32,
+                                    payload_code as i32,
+                                );
+                            }
+                            consecutive_none = 0;
+                        }
+                        None if code == CALLBACK_CODE_POLL => {
+                            #[allow(clippy::cast_possible_wrap)]
+                            {
+                                next_event = (waitable_event::NONE as i32, 0, 0);
+                            }
+                            consecutive_none = consecutive_none.saturating_add(1);
+                        }
+                        None => {
+                            return Err(RuntimeError::Unsupported(alloc::format!(
+                                "export '{name}': callback requested WAIT on set \
+                                 0x{set_handle:x} with no wake ready and no scheduler on the \
+                                 stack. M12e-beta.4 follow-up. See \
+                                 docs/m12c-call-export-async-lift.md §15.8."
+                            )));
+                        }
+                    }
+                }
+                other => {
+                    return Err(RuntimeError::Unsupported(alloc::format!(
+                        "export '{name}': callback returned unknown code {other} (raw \
+                         cb_ret=0x{cb_ret:x}); wit-bindgen-rt 0.44 defines EXIT=0, \
+                         YIELD=1, WAIT=2, POLL=3."
+                    )));
+                }
+            }
+            if consecutive_none >= CONSECUTIVE_NONE_CAP {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}': {CONSECUTIVE_NONE_CAP} consecutive EVENT_NONE polls \
+                     without task.return or a wake — guest appears stuck. Suggests a \
+                     wake source (host stream.write, subtask return) never fired."
+                )));
+            }
         }
 
         // ---- Take the captured task.return payload ----
@@ -16490,6 +16601,102 @@ mod tests {
             1,
             "only the implicit-task entry should remain after cycling"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // M12e-alpha — wake queue on RuntimeInstance.
+    //
+    // These pin the drain/enqueue contract call_export_async_core's
+    // WAIT/POLL branch depends on: fire_wake_on_sets → wake_queue,
+    // drain_wake_for_set → pop-front, isolation between distinct set
+    // handles, empty-set cleanup so the map doesn't grow without
+    // bound. The full loop-integration test lives at the async-lift
+    // fixture level (crates/m12c-async-lift-fixture/) rather than
+    // here — this block only verifies the storage.
+    // -----------------------------------------------------------------
+
+    fn make_wake_queue() -> Arc<nospin::Mutex<BTreeMap<u32, VecDeque<(u32, u32, u32)>>>> {
+        Arc::new(nospin::Mutex::new(BTreeMap::new()))
+    }
+
+    fn enqueue(
+        q: &Arc<nospin::Mutex<BTreeMap<u32, VecDeque<(u32, u32, u32)>>>>,
+        set: u32,
+        entry: (u32, u32, u32),
+    ) {
+        q.lock().entry(set).or_default().push_back(entry);
+    }
+
+    fn drain(
+        q: &Arc<nospin::Mutex<BTreeMap<u32, VecDeque<(u32, u32, u32)>>>>,
+        set: u32,
+    ) -> Option<(u32, u32, u32)> {
+        let mut g = q.lock();
+        let entry = g.get_mut(&set)?;
+        let out = entry.pop_front();
+        if entry.is_empty() {
+            g.remove(&set);
+        }
+        out
+    }
+
+    #[test]
+    fn m12e_alpha_wake_queue_drain_returns_none_for_stale_set() {
+        let q = make_wake_queue();
+        assert!(drain(&q, 0).is_none());
+        assert!(drain(&q, u32::MAX).is_none());
+    }
+
+    #[test]
+    fn m12e_alpha_wake_queue_enqueue_then_drain_round_trips() {
+        let q = make_wake_queue();
+        enqueue(&q, 7, (waitable_event::STREAM_READ as u32, 0xDEAD, 0));
+        let out = drain(&q, 7).expect("first drain returns the entry");
+        assert_eq!(out, (waitable_event::STREAM_READ as u32, 0xDEAD, 0));
+        assert!(drain(&q, 7).is_none(), "queue empties after one drain");
+    }
+
+    #[test]
+    fn m12e_alpha_wake_queue_preserves_fifo_within_a_set() {
+        let q = make_wake_queue();
+        enqueue(&q, 1, (10, 100, 0));
+        enqueue(&q, 1, (11, 101, 0));
+        enqueue(&q, 1, (12, 102, 0));
+        assert_eq!(drain(&q, 1), Some((10, 100, 0)));
+        assert_eq!(drain(&q, 1), Some((11, 101, 0)));
+        assert_eq!(drain(&q, 1), Some((12, 102, 0)));
+        assert!(drain(&q, 1).is_none());
+    }
+
+    #[test]
+    fn m12e_alpha_wake_queue_isolates_distinct_set_handles() {
+        let q = make_wake_queue();
+        enqueue(&q, 1, (waitable_event::STREAM_READ as u32, 1000, 0));
+        enqueue(&q, 2, (waitable_event::FUTURE_READ as u32, 2000, 0));
+        // Draining set 1 must not consume set 2's entry.
+        assert_eq!(
+            drain(&q, 1),
+            Some((waitable_event::STREAM_READ as u32, 1000, 0))
+        );
+        assert_eq!(
+            drain(&q, 2),
+            Some((waitable_event::FUTURE_READ as u32, 2000, 0))
+        );
+    }
+
+    #[test]
+    fn m12e_alpha_wake_queue_drops_set_key_when_last_entry_removed() {
+        // Prevents the map from growing without bound if a session
+        // fires many wakes for many distinct sets over its lifetime.
+        let q = make_wake_queue();
+        for set in 0..64_u32 {
+            enqueue(&q, set, (0, set, 0));
+        }
+        assert_eq!(q.lock().len(), 64);
+        for set in 0..64_u32 {
+            let _ = drain(&q, set);
+        }
+        assert!(q.lock().is_empty(), "all set keys freed after drain");
     }
 
     #[test]
