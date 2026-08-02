@@ -242,6 +242,22 @@ impl Dispatcher {
                 .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
             return Ok(());
         };
+        // Concurrency policy gate — spec §13. AllowOverlap proceeds
+        // unconditionally; ForbidOverlap skips when the job has an
+        // active execution. Replace + Queue are typed but not
+        // fully implemented — they degrade to ForbidOverlap-skip
+        // for S2c and get proper handling in a follow-up (Replace
+        // needs cooperative cancellation; Queue needs occurrence
+        // queue-position tracking).
+        if !matches!(
+            job.policies.concurrency,
+            crate::types::ConcurrencyPolicy::AllowOverlap
+        ) && self.store.has_active_execution_for_job(job.id)?
+        {
+            self.store
+                .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+            return Ok(());
+        }
         // Create the first execution.
         let exec = self
             .store
@@ -980,6 +996,32 @@ mod tests {
             argument_encoding: ArgumentEncoding::Json,
         });
         assert!(derive_dispatch_capability(&a).contains("actor:"));
+    }
+
+    #[test]
+    fn tick_skips_new_occurrence_when_forbid_overlap_and_active_execution_exists() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        // ForbidOverlap policy (default in spec_with_retry helper).
+        let (job, occ) = seed_pending_occurrence(&inmem);
+        // Simulate a prior execution still in Pending state (as if
+        // a previous tick is still awaiting dispatch or the last
+        // attempt is mid-retry). Different occurrence-id than `occ`.
+        let prior_occ_id = uuid::Uuid::now_v7();
+        inmem
+            .create_execution(prior_occ_id, job.id, 1, None, Datetime::from_unix_secs(1_050))
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        // The eligible occurrence should be Skipped, not dispatched.
+        assert_eq!(report.occurrences_dispatched, 0);
+        assert_eq!(mock.call_count(), 0);
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Skipped);
     }
 
     #[test]

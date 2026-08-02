@@ -280,6 +280,14 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         &self,
         occurrence_id: OccurrenceId,
     ) -> Result<Vec<Execution>, SchedulerError>;
+
+    /// True if the job has any execution currently in an active state
+    /// (`Pending`, `Claimed`, or `Running`). Used by the dispatcher
+    /// to enforce concurrency policies like `ForbidOverlap`.
+    fn has_active_execution_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<bool, SchedulerError>;
 }
 
 // ---------------------------------------------------------------------
@@ -862,6 +870,22 @@ impl ChronosStore for InMemoryStore {
         matching.sort_by_key(|e| e.attempt_count);
         Ok(matching)
     }
+
+    fn has_active_execution_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<bool, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state.executions.values().any(|e| {
+            e.job_id == job_id
+                && matches!(
+                    e.state,
+                    ExecutionState::Pending
+                        | ExecutionState::Claimed
+                        | ExecutionState::Running
+                )
+        }))
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1288,6 +1312,30 @@ mod tests {
         assert_eq!(all[0].attempt_count, 1);
         assert_eq!(all[1].attempt_count, 2);
         assert_eq!(all[2].attempt_count, 3);
+    }
+
+    #[test]
+    fn has_active_execution_for_job_reflects_state_transitions() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        assert!(!store.has_active_execution_for_job(job_id).unwrap());
+        let exec = store.create_execution(occ_id, job_id, 1, None, now()).unwrap();
+        // Pending counts as active.
+        assert!(store.has_active_execution_for_job(job_id).unwrap());
+        store.mark_execution_running(exec.id, now()).unwrap();
+        // Running counts as active.
+        assert!(store.has_active_execution_for_job(job_id).unwrap());
+        store
+            .complete_execution(
+                exec.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        // Terminal — no longer active.
+        assert!(!store.has_active_execution_for_job(job_id).unwrap());
     }
 
     #[test]

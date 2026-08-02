@@ -1426,6 +1426,27 @@ impl ChronosStore for SqliteStore {
         }
         Ok(out)
     }
+
+    fn has_active_execution_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<bool, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT 1 FROM chronos_executions
+                 WHERE job_id = ?1
+                       AND state IN ('pending', 'claimed', 'running')
+                 LIMIT 1",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &job_id.to_string())
+            .map_err(convert_err)?;
+        match stmt.step().map_err(convert_err)? {
+            StepResult::Row => Ok(true),
+            StepResult::Done => Ok(false),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
