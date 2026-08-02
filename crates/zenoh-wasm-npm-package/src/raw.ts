@@ -212,6 +212,35 @@ export interface RawDropNoticeGateStat {
     cadenceMs: bigint;
 }
 
+/** Milestone 42-face-cadence-history (patch 0062) — raw jco-side
+ * entry of the per-face cadence-transition history ring returned by
+ * `RawSession.dropNoticeCadenceHistory(faceId)`. Shape mirrors the
+ * WIT `cadence-history-entry` record.
+ *
+ * `timestampMs` — milliseconds since the Unix epoch at the moment
+ * the transition was recorded on the router. Same wall-clock anchor
+ * `RawPutStats.lastPutTimestampNs` uses one layer up, so operators
+ * can cross-reference cadence transitions against `putStats`
+ * snapshots on the same time axis. A pathological pre-1970 clock
+ * reads as `0n` verbatim.
+ *
+ * `cadenceMs` — the cadence value written into the router's
+ * per-face atomic at this transition. `0n` mirrors the M37 "no
+ * wire-flush task running" sentinel; any positive value is the ms
+ * tick cadence the running task uses at this transition. Adjacent
+ * equal-cadence entries are legitimate — a `0 → 0` `updateConfig`
+ * walk still records the operator's intent.
+ *
+ * Entries in `RawSession.dropNoticeCadenceHistory` are ordered
+ * oldest-first (front of the router-side VecDeque first, most
+ * recent last). The ring's capacity is a router implementation
+ * detail (16 at time of writing); older entries drop off the
+ * oldest end. */
+export interface RawCadenceHistoryEntry {
+    timestampMs: bigint;
+    cadenceMs: bigint;
+}
+
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */
 export interface RawSession {
     put(keyExpr: string, payload: Uint8Array): Promise<void>;
@@ -351,6 +380,25 @@ export interface RawSession {
      * feature-detects and returns an empty array with a warn-once.
      */
     dropNoticeGateStats?(): RawDropNoticeGateStat[];
+    /**
+     * Milestone 42-face-cadence-history (patch 0062) — snapshot the
+     * bounded per-face cadence-transition history ring for `faceId`
+     * on this session's local mini-router. Companion to
+     * `dropNoticeGateStats` above: that accessor surfaces the
+     * CURRENT per-face cadence; this one surfaces the HISTORY of
+     * past transitions, so operators can observe cadence flap
+     * between two `dropNoticeGateStats` snapshots.
+     *
+     * Sync at the raw layer — the upstream accessor takes a brief
+     * tables read-lock to look up the face, then a brief per-face
+     * Mutex to clone the ring into a Vec; no async work, no
+     * `.await`, no `drive(...)` on the guest.
+     *
+     * Optional at runtime: pre-M42 transpiled artifacts don't
+     * expose it. The wrapper `Session.dropNoticeCadenceHistory()`
+     * feature-detects and returns an empty array with a warn-once.
+     */
+    dropNoticeCadenceHistory?(faceId: bigint): RawCadenceHistoryEntry[];
 }
 
 /** Raw jco-side subscription. */

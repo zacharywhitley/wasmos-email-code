@@ -5030,6 +5030,7 @@ let postReturn4;
 let postReturn5;
 let postReturn6;
 let postReturn7;
+let postReturn8;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -7595,6 +7596,48 @@ Session.prototype.dropNoticeGateStats = function dropNoticeGateStats() {
   return retCopy;
   
 };
+let session010MethodSessionDropNoticeCadenceHistory;
+
+Session.prototype.dropNoticeCadenceHistory = function dropNoticeCadenceHistory(arg1) {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.drop-notice-cadence-history"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.drop-notice-cadence-history',
+    paramCount: 2,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionDropNoticeCadenceHistory');
+  const ret = session010MethodSessionDropNoticeCadenceHistory(handle0, toUint64(arg1));
+  endCurrentTask(4);
+  var len2 = dataView(memory1).getUint32(ret + 4, true);
+  var base2 = dataView(memory1).getUint32(ret + 0, true);
+  var result2 = [];
+  for (let i = 0; i < len2; i++) {
+    const base = base2 + i * 16;
+    result2.push({
+      timestampMs: BigInt.asUintN(64, dataView(memory1).getBigInt64(base + 0, true)),
+      cadenceMs: BigInt.asUintN(64, dataView(memory1).getBigInt64(base + 8, true)),
+    });
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.drop-notice-cadence-history"][Instruction::Return]', {
+    funcName: '[method]session.drop-notice-cadence-history',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result2;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn8(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
 let session010Open;
 
 async function open(arg0) {
@@ -8052,6 +8095,7 @@ const $init = (() => {
     postReturn5 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply'];
     postReturn6 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
     postReturn7 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats'];
+    postReturn8 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.drop-notice-cadence-history'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
     session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
@@ -8079,6 +8123,7 @@ const $init = (() => {
     session010MethodSessionPump = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.pump']);
     session010MethodSessionUpdateConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.update-config'];
     session010MethodSessionDropNoticeGateStats = exports6['zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats'];
+    session010MethodSessionDropNoticeCadenceHistory = exports6['zenoh:runtime/session@0.1.0#[method]session.drop-notice-cadence-history'];
     session010Open = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#open']);
   })();
   let promise, resolve, reject;

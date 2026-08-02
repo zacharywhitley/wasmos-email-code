@@ -137,6 +137,16 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0061 canary present"
+    # Patch 0062 (M42-face-cadence-history) adds a per-face history
+    # ring surfaced through `Session::drop_notice_cadence_history()`.
+    # The canary greps the accessor method name in session.rs; the
+    # `drop_notice_cadence_history` identifier is unique to patch
+    # 0062 and stable across future minor edits to the doc text.
+    if ! grep -q "drop_notice_cadence_history" upstream/zenoh/zenoh/src/api/session.rs; then
+        echo "  patch 0062 (M42-face-cadence-history) not applied (drop_notice_cadence_history accessor missing from session.rs)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0062 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -195,12 +205,15 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # (the widened `Session::drop_notice_gate_stats()` accessor surfaces
     # cadence_ms=250 on a capable face with default cadence; cadence_ms=0
     # on both off variants — non-capable and cadence-zero-config).
-    # Total: 35.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 35 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 35 passing tests; see $A_LOG)"
+    # Patch 0062 (M42-face-cadence-history) contributes 2 more
+    # (bounded per-face ring captures the initial spawn cadence for
+    # ON_CAPABLE faces; a live `update_config` retune appends a
+    # second history entry with the new cadence). Total: 37.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 37 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 37 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (35/35 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3+2 M39 + 2 M40)"
+    echo "[m33-e2e]   phase A OK (37/37 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3+2 M39 + 2 M40 + 2 M42)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----

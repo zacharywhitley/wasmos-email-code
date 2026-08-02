@@ -1,0 +1,751 @@
+From c005ce5b892d2718bfd43d477bedf4cb81a4ee67 Mon Sep 17 00:00:00 2001
+From: m42 <m42@local>
+Date: Sun, 2 Aug 2026 15:54:53 -0400
+Subject: [PATCH] feat(m42-face-cadence-history): ring buffer of per-face
+ cadence transitions
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Adds a bounded per-face cadence-transition history ring to close the
+"current cadence only" gap M40 (patch 0061) surfaced. M40 widened
+`Session::drop_notice_gate_stats()` to include `cadence_ms` alongside
+`outcome` so operators could observe the CURRENT per-face flush
+cadence — but only the LAST value. A face whose cadence flapped
+between values inside a debug window looked identical to a face that
+never moved. M42 keeps the last 16 (timestamp, cadence) transitions
+per face and exposes them via a dedicated per-face accessor.
+
+Storage: `Arc<Mutex<VecDeque<(u64, u64)>>>` on `FaceState`, capacity
+`FACE_CADENCE_HISTORY_CAP` (16). Entries are
+`(timestamp_ms_since_unix_epoch, cadence_ms)` tuples. Older entries
+drop off the front (FIFO); the cap keeps memory bounded at 256 B/face
+regardless of retune churn.
+
+Write funnel: `FaceState::retune_drop_notice_wire_flush_cadence_ms`
+(patch 0055) — the single method both `Gateway::new_transport_unicast`
+(initial spawn via `Face::spawn_drop_notice_wire_flush`) and
+`TablesLock::update_config` (live retune walk) call. The M42 push
+sits BEFORE the M37 `ms == 0 || old != 0` early return so history
+captures the full transition set:
+  * face-creation spawn on ON_CAPABLE faces (1 initial entry with the
+    resolved cadence)
+  * every update_config walk that actually changes the target cadence
+    on this face (tables.rs short-circuits `old == target` walks
+    before calling into `retune_...`, so no-op walks don't push
+    duplicates)
+
+Timestamp anchor: milliseconds since the Unix epoch
+(`SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64`).
+Same wall-clock anchor `Session::put-stats.last-put-timestamp-ns`
+uses one layer up, so operators can cross-reference cadence
+transitions against zenohd logs or put-stats snapshots on the same
+time axis. Pre-1970 clocks read as `0` via `unwrap_or_default` and
+surface verbatim — no panic, no wrap.
+
+Sentinel semantics on `cadence_ms`: identical to the M37 semantics
+on `drop_notice_wire_flush_cadence_ms` — `0` means "no wire-flush
+task"; any positive value is the ms cadence the running task uses.
+Adjacent equal-cadence entries are permitted (a `0 → 0` walk
+legitimately records an operator-triggered zero-transition delta).
+
+Faces resolving to any OFF variant at creation time skip the initial
+retune call (there's no task to spawn), so their history stays
+empty until the first update_config walk that actually changes
+their target cadence — for an operator asking "did this face's
+cadence flap?", an empty history means "no transitions ever
+happened on this face", which is the truth for an always-off face.
+
+Wired sites:
+  * `zenoh/src/net/routing/dispatcher/face.rs`:
+    - New `FaceState.drop_notice_cadence_history:
+      Arc<Mutex<VecDeque<(u64, u64)>>>` field (preallocated at the
+      ring cap).
+    - New `pub(crate) const FACE_CADENCE_HISTORY_CAP: usize = 16`.
+    - `FaceState::retune_drop_notice_wire_flush_cadence_ms` pushes a
+      `(now_ms, ms)` entry into the ring BEFORE the M37 early-return,
+      popping the front when the ring is at cap. Both write sites
+      (gateway.rs spawn + tables.rs walk) share this hook — no
+      change to the callers.
+    - Added `VecDeque` to the `std::collections` import group.
+  * `zenoh/src/api/session.rs`:
+    - New `Session::drop_notice_cadence_history(face_id: u64) ->
+      Vec<(u64, u64)>` accessor. Same closed-session /
+      non-static-runtime / poisoned-lock fallbacks (empty Vec)
+      patch 0056 established. Additionally returns empty on
+      unknown face id. Look-up is `HashMap<FaceId, Arc<FaceState>>::get`
+      by id, then a brief per-face `Mutex` lock to clone the ring
+      into a `Vec`.
+  * `zenoh/src/net/tests/regions/dropnotice.rs`:
+    - `m42_cadence_history_captures_initial_spawn` — ON_CAPABLE
+      face immediately post-creation has exactly one history entry
+      with cadence=250 (M34 default). Asserts both the router-side
+      Mutex<VecDeque> directly AND the Session accessor's
+      Vec<(u64, u64)> projection.
+    - `m42_cadence_history_captures_retune` — baseline
+      ON_CAPABLE face at 250 → live `update_config` to 500 → history
+      grows to exactly 2 entries, oldest carrying 250 and newest
+      carrying 500; the accessor's newest-timestamp >= oldest
+      arm nails the oldest-first iteration order.
+
+Wrapper surface (WIT / wasm):
+  * `wit/session.wit` — new `cadence-history-entry { timestamp-ms:
+    u64, cadence-ms: u64 }` record + new
+    `session.drop-notice-cadence-history(face-id: u64) ->
+    list<cadence-history-entry>` method. Additive to the existing
+    session interface — no widening of any existing record shape;
+    no ABI break on `drop-notice-gate-stat`. Pre-M42 transpiled
+    guests / hosts simply lack the new method; the TS wrapper
+    feature-detects and warns-once.
+  * `crates/zenoh-wasm-session-component/src/lib.rs` — new
+    `GuestSession::drop_notice_cadence_history` delegates to the
+    upstream Session accessor and projects the `Vec<(u64, u64)>`
+    into `Vec<WitCadenceHistoryEntry>`. Closed-session branch
+    surfaces empty verbatim.
+  * `crates/zenoh-wasm-session-component/src/bindings.rs` —
+    regenerated by `cargo component build`. Adds the
+    `CadenceHistoryEntry` repr(C) struct and the new cabi export
+    shims for the accessor.
+  * `crates/zenoh-wasm-npm-package/src/raw.ts` — new
+    `RawCadenceHistoryEntry { timestampMs: bigint; cadenceMs:
+    bigint }` interface + new optional
+    `dropNoticeCadenceHistory?(faceId: bigint):
+    RawCadenceHistoryEntry[]` on `RawSession`.
+  * `crates/zenoh-wasm-npm-package/src/session.ts` — new
+    `CadenceHistoryEntry` public interface + new
+    `Session.dropNoticeCadenceHistory(faceId: bigint):
+    Promise<CadenceHistoryEntry[]>` wrapper with feature-detect
+    warn-once for pre-M42 raw runtimes.
+  * `crates/zenoh-wasm-npm-package/runtime/wasm/**` — regenerated:
+    `session.core3.wasm` + `.baseline-hash` + generated interface
+    files.
+
+Backward-compat:
+  * Zero on-wire protocol change (router-internal state only).
+  * ABI-additive at the WIT boundary — new record + new method, no
+    change to any pre-M42 record shape. Pre-M42 transpiled
+    artifacts simply lack the new accessor; feature-detected at
+    the wrapper.
+  * Memory bound: 16 * (8 + 8) = 256 B/face for the ring; 1000
+    faces = 256 KB total. Negligible against the existing per-face
+    aggregator + push-drop-map footprint.
+  * `cargo test -p zenoh --features "test unstable" --lib` —
+    146/146 passing (144 baseline + 2 new M42).
+  * `cargo check -p zenoh` native + wasm32-wasip2 clean.
+
+See docs/milestone-42-face-cadence-history.md for the landing story.
+---
+ zenoh/src/api/session.rs                  | 112 ++++++++
+ zenoh/src/net/routing/dispatcher/face.rs  | 114 +++++++-
+ zenoh/src/net/tests/regions/dropnotice.rs | 327 ++++++++++++++++++++++
+ 3 files changed, 552 insertions(+), 1 deletion(-)
+
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index 92365db93..cf32fb4e2 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -1527,6 +1527,118 @@ impl Session {
+         out
+     }
+ 
++    /// Patch 0062 (M42-face-cadence-history) — snapshot the bounded
++    /// per-face cadence-transition history ring for a single face on
++    /// this session's local mini-router. Companion to
++    /// `Session::drop_notice_gate_stats()` (patches 0056/0061): that
++    /// accessor surfaces the CURRENT per-face outcome + cadence;
++    /// this one surfaces the HISTORY — the last N cadence transitions
++    /// stamped with millisecond-precision wall-clock timestamps.
++    ///
++    /// Rationale (`drop_notice_gate_stats` alone is insufficient):
++    /// an operator polling `drop_notice_gate_stats` between two
++    /// consecutive `update_config` retunes sees only the LAST
++    /// cadence value — a face whose cadence flapped mid-window
++    /// (say `250 → 500 → 250` inside a 60 s debug interval) looks
++    /// identical to a face that never moved. The history ring
++    /// captures the transitions so post-hoc analysis reconstructs
++    /// the flap even if no scraper was polling at the flap
++    /// timestamps.
++    ///
++    /// Returns a `Vec<(timestamp_ms, cadence_ms)>` where:
++    ///   * `timestamp_ms` — milliseconds since the Unix epoch at the
++    ///     moment the transition was recorded. Same anchor
++    ///     `Session::put-stats.last-put-timestamp-ns` uses so an
++    ///     operator can cross-reference against zenohd logs on the
++    ///     same time axis. A pathological pre-1970 clock reads as
++    ///     `0` (`SystemTime::duration_since(UNIX_EPOCH)` errored →
++    ///     `unwrap_or_default()`); the read side surfaces the
++    ///     `0` verbatim rather than panicking.
++    ///   * `cadence_ms` — the cadence written into the per-face
++    ///     `drop_notice_wire_flush_cadence_ms` atomic at that
++    ///     transition. `0` mirrors the M37 sentinel ("no wire-flush
++    ///     task"); any non-zero value is the ms cadence the running
++    ///     task uses. Adjacent equal-cadence entries are permitted
++    ///     (a `0 → 0` `update_config` walk pushes a zero-transition
++    ///     entry — legitimate debug data).
++    ///
++    /// # Ordering
++    ///
++    /// Oldest transition first (front of the ring), newest last
++    /// (back of the ring). Once the ring hits its cap
++    /// (`FACE_CADENCE_HISTORY_CAP = 16` at time of writing —
++    /// see the constant on `net::routing::dispatcher::face`),
++    /// the oldest entry drops off the front on the next write.
++    ///
++    /// # Empty return
++    ///
++    /// An empty `Vec` means one of:
++    ///   * `face_id` does not identify a face on this session's
++    ///     mini-router (unknown id, or stale id from a torn-down
++    ///     face).
++    ///   * The session has been closed (`state.primitives` is
++    ///     `None`) — mirrors `drop_notice_gate_stats` fallback.
++    ///   * The runtime is a plugin runtime (`static_runtime()`
++    ///     returns `None`) — the wasm surface never exposes this
++    ///     method there anyway.
++    ///   * The face exists but has never seen a cadence write —
++    ///     always-off faces (`OFF_NON_CAPABLE`, `OFF_CADENCE_ZERO`,
++    ///     `OFF_PER_FACE_OVERRIDE_ZERO` at creation) start with an
++    ///     empty ring and stay empty until an `update_config` walk
++    ///     changes their target cadence.
++    ///
++    /// # Lock cost
++    ///
++    /// Grabs the router's `TablesLock::tables` read lock briefly
++    /// to look up the face, then the per-face `Mutex` on the ring
++    /// briefly to clone the `VecDeque` into a `Vec`. Both are
++    /// short-hold locks; the accessor is safe to call from a
++    /// sub-second polling loop.
++    pub fn drop_notice_cadence_history(&self, face_id: u64) -> Vec<(u64, u64)> {
++        // Bail out early on closed session — same fallback shape as
++        // `drop_notice_gate_stats` above.
++        {
++            let state = zread!(self.0.state);
++            if state.primitives.is_none() {
++                return Vec::new();
++            }
++        }
++        // Plugin-runtime fallback: the wasm surface never exposes
++        // this method through the WIT boundary against a plugin
++        // runtime, but the Rust accessor is public — return an
++        // empty snapshot instead of panicking.
++        let runtime = match self.0.runtime.static_runtime() {
++            Some(r) => r,
++            None => return Vec::new(),
++        };
++        let router = runtime.router();
++        let tables_lock = &router.tables;
++        // Poisoned tables lock surfaces as empty rather than
++        // propagating panic through the WIT boundary.
++        let tables_guard = match tables_lock.tables.read() {
++            Ok(g) => g,
++            Err(_) => return Vec::new(),
++        };
++        // Look up the face by id. The u64→usize cast is safe on
++        // 64-bit hosts (the only wasm target we ship against
++        // targets 32-bit pointers but FaceId is stored as usize
++        // upstream; wasm callers still round-trip u64 cleanly
++        // because our face population never exceeds 2^32).
++        let face_state = match tables_guard.data.faces.get(&(face_id as usize)) {
++            Some(fs) => fs,
++            None => return Vec::new(),
++        };
++        // Take the ring's mutex only long enough to clone the
++        // VecDeque into a Vec; release before returning. A
++        // poisoned mutex (write-side panic elsewhere) surfaces
++        // as an empty snapshot rather than propagating.
++        let hist = match face_state.drop_notice_cadence_history.lock() {
++            Ok(g) => g,
++            Err(_) => return Vec::new(),
++        };
++        hist.iter().copied().collect()
++    }
++
+     /// Close the zenoh [`Session`](Session).
+     ///
+     /// Every subscriber and queryable declared will stop receiving data, and further attempts to
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index c8610ab02..ed3b2e04a 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -13,7 +13,7 @@
+ //
+ use std::{
+     any::Any,
+-    collections::HashMap,
++    collections::{HashMap, VecDeque},
+     fmt::{self, Debug},
+     sync::{
+         atomic::{AtomicU64, AtomicUsize, Ordering},
+@@ -877,8 +877,77 @@ pub struct FaceState {
+     /// don't go through the unicast InitSyn negotiation — those
+     /// paths never touch the wire flush task anyway.
+     pub(crate) peer_supports_drop_notice: bool,
++    /// Patch 0062 (M42-face-cadence-history): bounded ring buffer of
++    /// past `(timestamp-ms-since-unix-epoch, cadence-ms)` transitions
++    /// for this face's wire-flush cadence slot. Every write into
++    /// `drop_notice_wire_flush_cadence_ms` — face-creation-time spawn
++    /// via `Gateway::new_transport_unicast` (patch 0055) AND every
++    /// `TablesLock::update_config` retune walk (patch 0055/0057) —
++    /// funnels through `FaceState::retune_drop_notice_wire_flush_cadence_ms`
++    /// and pushes an entry here. The current-cadence field (patch 0055)
++    /// shows the LAST value; this ring keeps the HISTORY so operators
++    /// debugging a mis-tuned face can see whether a face's cadence
++    /// flapped between values inside a debug window.
++    ///
++    /// Capacity: [`FACE_CADENCE_HISTORY_CAP`] (16). Small, fixed,
++    /// per-face — memory bounded at 16 * (8 + 8) = 256 B per face
++    /// regardless of retune churn. Older entries drop off the front
++    /// (FIFO / `pop_front`); this is a debug tool, not an auditable
++    /// journal — operators care about "the last few transitions", not
++    /// "every transition since router boot".
++    ///
++    /// Timestamps: milliseconds since the Unix epoch (as
++    /// `SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64`).
++    /// UNIX-epoch anchoring (rather than a boot-relative
++    /// `LazyLock<Instant>`) lets operators correlate transitions
++    /// against zenohd logs / metrics scrapers that use wall-clock
++    /// timestamps — the same anchor `Session::put-stats.last-put-
++    /// timestamp-ns` uses one layer up. A pathological pre-1970
++    /// clock reads as `0` (`unwrap_or_default()`), which the read
++    /// side surfaces verbatim — no panic, no wrap.
++    ///
++    /// `Arc<Mutex<VecDeque<...>>>` (not a lock-free ring) because the
++    /// write cadence is negligible — one push per retune, and retunes
++    /// happen on operator config-update walks (rare) or once per face
++    /// at creation. The mutex hold-time is a `push_back` + optional
++    /// `pop_front`; the read side takes the same short mutex in
++    /// `Session::drop_notice_cadence_history` and clones the VecDeque
++    /// into a `Vec<(u64, u64)>`. Contention is essentially zero on
++    /// this slot; the mutex is chosen over a lock-free ring for
++    /// implementation simplicity, not for performance.
++    ///
++    /// Default: empty `VecDeque` with capacity `FACE_CADENCE_HISTORY_CAP`
++    /// preallocated. The first entry is pushed by the first call to
++    /// `retune_drop_notice_wire_flush_cadence_ms` — for an ON_CAPABLE
++    /// face this happens at `Gateway::new_transport_unicast` time
++    /// (via `Face::spawn_drop_notice_wire_flush`), so ON_CAPABLE
++    /// faces observe exactly one entry immediately post-creation.
++    /// Faces resolving to any OFF variant at creation time skip the
++    /// initial retune call (there's no task to spawn), so their
++    /// history stays empty until the first `update_config` walk
++    /// that actually changes the target cadence on this face; if
++    /// no such walk ever fires the history stays empty for the
++    /// face's lifetime. That's honest — for an operator asking
++    /// "did this face's cadence flap?", "empty history" means "no
++    /// cadence transitions ever happened on this face", which is
++    /// the truth for a face that has always been off.
++    pub(crate) drop_notice_cadence_history: Arc<Mutex<VecDeque<(u64, u64)>>>,
+ }
+ 
++/// Patch 0062 (M42-face-cadence-history) — bounded capacity of the
++/// per-face `drop_notice_cadence_history` ring buffer.
++///
++/// 16 entries per face. Rationale: this is a debug tool for post-hoc
++/// inspection of "did this face's cadence flap during my debug
++/// window?" — a small window is fine, and the bound is what keeps
++/// the memory cost negligible regardless of an operator writing an
++/// `update_config` loop at high frequency. At 16 * (8 + 8) = 256 B
++/// per face, a router with 1000 live faces spends ~256 KB on the
++/// ring buffers — a rounding error relative to the per-face
++/// aggregator + push-drop-map footprint already established by
++/// earlier patches.
++pub(crate) const FACE_CADENCE_HISTORY_CAP: usize = 16;
++
+ /// Patch 0054 (M37-gate-audit) — labelled encoding for the values
+ /// stored in [`FaceState::drop_notice_gate_outcome`]. See the field
+ /// doc for the semantic breakdown; this module exists so operator
+@@ -1019,6 +1088,17 @@ impl FaceStateBuilder {
+             // default — those paths never spawn the wire-flush task,
+             // so the value is inert on them.
+             peer_supports_drop_notice: false,
++            // Patch 0062 (M42-face-cadence-history): empty ring at
++            // build time. The first entry is appended by
++            // `Gateway::new_transport_unicast`'s call to
++            // `retune_drop_notice_wire_flush_cadence_ms` — even a
++            // "no task, cadence=0" face gets a single history entry
++            // stamping the initial resolution. Preallocate the
++            // VecDeque at the ring's cap so the first
++            // `FACE_CADENCE_HISTORY_CAP` pushes never re-allocate.
++            drop_notice_cadence_history: Arc::new(Mutex::new(
++                VecDeque::with_capacity(FACE_CADENCE_HISTORY_CAP),
++            )),
+         })
+     }
+ 
+@@ -1370,6 +1450,38 @@ impl FaceState {
+         let old = state
+             .drop_notice_wire_flush_cadence_ms
+             .swap(ms, Ordering::Relaxed);
++        // Patch 0062 (M42-face-cadence-history): stamp this transition
++        // (even a `0 → 0` no-op or an `n → n` idempotent retune) into
++        // the per-face history ring so operators debugging a
++        // mis-tuned face see the full transition log, not just the
++        // current value. The ring is bounded at
++        // `FACE_CADENCE_HISTORY_CAP` (16); older entries drop off
++        // the front. Timestamp anchor: milliseconds since the Unix
++        // epoch — same wall-clock anchor `Session::put-stats.last-
++        // put-timestamp-ns` uses, so an operator correlating cadence
++        // transitions against `put-stats` snapshots reads both series
++        // on the same time axis. A pathological pre-1970 clock reads
++        // as `0` (`unwrap_or_default`); the read side surfaces that
++        // verbatim.
++        //
++        // The push happens BEFORE the `ms == 0 || old != 0` early
++        // return below so history captures both retune-in-place
++        // (`n → m`) and the disable transitions the early return
++        // handles (`n → 0`). A `0 → 0` push is harmless — it
++        // records that an operator invoked update_config with a
++        // cadence-zero delta that landed on an already-off face,
++        // which is legitimately useful debug data.
++        {
++            let ts_ms = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap_or_default()
++                .as_millis() as u64;
++            let mut hist = state.drop_notice_cadence_history.lock().unwrap();
++            if hist.len() >= FACE_CADENCE_HISTORY_CAP {
++                hist.pop_front();
++            }
++            hist.push_back((ts_ms, ms));
++        }
+         // Two "no spawn" cases:
+         //   * ms == 0 — we're disabling. Either no task is running
+         //     (old == 0, harmless double-store) or one is running
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 347bcc8be..05c807804 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -3380,3 +3380,330 @@ fn m40_cadence_stats_shows_zero_for_off_variants() {
+         );
+     }
+ }
++
++// -------------------------------------------------------------------
++// Patch 0062 (M42-face-cadence-history) — per-face cadence-transition
++// history ring surfaced through `Session::drop_notice_cadence_history()`.
++//
++// M40 (patch 0061) surfaces the CURRENT per-face cadence via
++// `Session::drop_notice_gate_stats()`. That's enough to answer "what
++// cadence is this face at right now?" but not "did this face's
++// cadence flap between values during my debug window?" — an operator
++// polling the current-cadence accessor only sees the LAST value.
++// M42 adds a bounded ring buffer (cap 16) of past
++// (timestamp_ms, cadence_ms) transitions per face, exposed through
++// a dedicated per-face accessor.
++//
++// Storage: `Arc<Mutex<VecDeque<(u64, u64)>>>` on `FaceState`. Write
++// site: `FaceState::retune_drop_notice_wire_flush_cadence_ms` — the
++// single funnel that both `Gateway::new_transport_unicast` (initial
++// spawn) and `TablesLock::update_config` (live retune walk) go
++// through. Timestamps are wall-clock milliseconds since the Unix
++// epoch — same anchor `put-stats.last-put-timestamp-ns` uses.
++//
++// The two tests below lock in the "ring captures the transitions"
++// contract:
++//
++//   * `m42_cadence_history_captures_initial_spawn` — an ON_CAPABLE
++//     face immediately post-creation has exactly one history entry,
++//     recording the resolved cadence (250ms default).
++//   * `m42_cadence_history_captures_retune` — a live `update_config`
++//     retune from 250 → 500 on an ON_CAPABLE face grows the history
++//     from 1 entry to 2, with the second entry carrying the new
++//     cadence value.
++// -------------------------------------------------------------------
++
++/// M42 — after face creation an ON_CAPABLE face's cadence-history
++/// ring has exactly one entry recording the initial spawn cadence.
++///
++/// Harness cfg: default (no cadence override, no per-face override).
++/// Face A: capable peer + default 250ms cadence → ON_CAPABLE.
++/// `Gateway::new_transport_unicast`'s `Face::spawn_drop_notice_wire_flush`
++/// call funnels through `FaceState::retune_drop_notice_wire_flush_cadence_ms`,
++/// which pushes one `(ts_ms, 250)` entry into the ring.
++///
++/// The `Session::drop_notice_cadence_history(face_id)` accessor
++/// clones the ring into a `Vec<(u64, u64)>` in oldest-first order;
++/// the assertion checks length == 1 and cadence == 250.
++///
++/// The timestamp arm asserts only "non-zero" — the exact value
++/// depends on wall-clock time at test invocation, which we can't
++/// pin down. A `0` timestamp would only appear on a pathological
++/// pre-1970 clock (`SystemTime::duration_since(UNIX_EPOCH)`
++/// errored → `unwrap_or_default`).
++#[test]
++fn m42_cadence_history_captures_initial_spawn() {
++    use crate::api::session;
++    use zenoh_core::Wait;
++
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++
++    // Region::Local is required so `Gateway::new_session` can
++    // register the session's own local face (same-shape comment as
++    // the M39 correlation test above).
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1])
++        .build();
++
++    // Face A: capable peer + default cadence → ON_CAPABLE. Initial
++    // spawn goes through `Face::spawn_drop_notice_wire_flush(250ms)`
++    // which calls `retune_drop_notice_wire_flush_cadence_ms(state,
++    // 250)` — one ring entry.
++    let face_a = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    let a_id = face_a.face.state.id as u64;
++
++    // Router-side truth (belt-and-braces): the ring on this face has
++    // exactly one entry with cadence=250 immediately post-creation.
++    // This is a precondition for the Session accessor arm below —
++    // if the ring itself doesn't have the entry, the accessor
++    // can't surface it.
++    {
++        let hist = face_a
++            .face
++            .state
++            .drop_notice_cadence_history
++            .lock()
++            .unwrap();
++        assert_eq!(
++            hist.len(),
++            1,
++            "M42 precondition broken: face A ring must have exactly \
++             one entry immediately post-creation (initial spawn via \
++             Gateway::new_transport_unicast → \
++             Face::spawn_drop_notice_wire_flush); observed {} \
++             entries: {:?}",
++            hist.len(),
++            hist.iter().collect::<Vec<_>>(),
++        );
++        let (_ts, cadence) = hist.front().unwrap();
++        assert_eq!(
++            *cadence, 250,
++            "M42 precondition broken: face A's sole initial entry \
++             must carry cadence=250 (M34 default); observed {}",
++            cadence,
++        );
++    }
++
++    // Wasm-side snapshot — the M42 accessor MUST reproduce the ring
++    // contents verbatim.
++    let runtime = g
++        .runtime()
++        .expect("M42 harness must be built with a Runtime")
++        .clone();
++    let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
++    let history = sess.drop_notice_cadence_history(a_id);
++    assert_eq!(
++        history.len(),
++        1,
++        "M42 broken: Session::drop_notice_cadence_history(a_id) must \
++         surface exactly the one ring entry populated at face \
++         creation; observed {} entries: {:?}",
++        history.len(),
++        history,
++    );
++    let (ts, cadence) = history[0];
++    assert_eq!(
++        cadence, 250,
++        "M42 broken: the sole history entry's cadence must match \
++         the resolved initial cadence (250ms M34 default); observed \
++         {}",
++        cadence,
++    );
++    assert!(
++        ts > 0,
++        "M42 broken: the sole history entry's timestamp must be a \
++         non-zero millisecond-since-Unix-epoch stamp (the write-site \
++         uses `SystemTime::now().duration_since(UNIX_EPOCH)` and any \
++         reasonable machine clock reads well above zero); observed {}. \
++         A zero here means either the write-site skipped stamping or \
++         the system clock is pre-1970 (`unwrap_or_default` path).",
++        ts,
++    );
++}
++
++/// M42 — a live `TablesLock::update_config` retune of an ON_CAPABLE
++/// face's cadence appends a second history entry carrying the new
++/// cadence value.
++///
++/// Baseline: face A at atomic=250, ring=[(_, 250)]. Retune: config
++/// cadence 250 → 500 via `update_config`. The M37 per-face walk
++/// (patch 0055) composes with the M42 write-hook so the atomic
++/// swap AND the ring push fire together — the ring grows to
++/// [(_, 250), (_, 500)], oldest-first.
++///
++/// Locks in the "retune captures a transition" contract: without
++/// M42 the operator polling `drop_notice_gate_stats` between two
++/// consecutive retunes would see only the LAST cadence value; the
++/// history ring reconstructs the transition even if no scraper was
++/// polling at the exact instant of the retune.
++///
++/// Note: the tables.rs walk short-circuits when a face's target
++/// cadence already matches the atomic (`old == face_target → return`
++/// before calling into `retune_...`), so a `n → n` no-op walk does
++/// NOT push a duplicate entry. This test's `250 → 500` walk is a
++/// real transition and DOES push.
++#[test]
++fn m42_cadence_history_captures_retune() {
++    use crate::api::session;
++    use zenoh_core::Wait;
++
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Default cadence (250ms) + capable peer → task spawned at
++    // atomic=250 at face creation; ring populated with one entry.
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1, S2])
++        .build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    // Sub face keeps the topology non-degenerate but is not asserted
++    // on directly — the M42 test is purely about the pub face's
++    // history ring.
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    let a_id = pub_face.face.state.id as u64;
++
++    // Baseline precondition: ring has exactly one entry (the initial
++    // spawn from Gateway::new_transport_unicast).
++    let baseline_len = pub_face
++        .face
++        .state
++        .drop_notice_cadence_history
++        .lock()
++        .unwrap()
++        .len();
++    assert_eq!(
++        baseline_len, 1,
++        "M42 precondition broken: baseline ring must have exactly \
++         one entry (initial spawn); observed {}",
++        baseline_len,
++    );
++
++    // Live-update to 500ms via `TablesLock::update_config`.
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_cadence_ms(Some(500))
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config with a valid observability delta should succeed");
++
++    // Assertion (1): the atomic retuned in place (M37 behaviour
++    // preserved — sanity anchor for the M42 arm below).
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        500,
++        "M42 precondition broken: TablesLock::update_config must \
++         still retune the M37 atomic (the M42 write-hook lives \
++         INSIDE `retune_drop_notice_wire_flush_cadence_ms`, so if \
++         the atomic didn't move the history push didn't fire either)",
++    );
++
++    // Assertion (2): the router-side ring grew by exactly one entry
++    // carrying the new cadence value.
++    {
++        let hist = pub_face
++            .face
++            .state
++            .drop_notice_cadence_history
++            .lock()
++            .unwrap();
++        assert_eq!(
++            hist.len(),
++            2,
++            "M42 broken: retune 250 → 500 must append exactly one \
++             history entry (initial spawn + this retune = 2); \
++             observed {} entries: {:?}",
++            hist.len(),
++            hist.iter().collect::<Vec<_>>(),
++        );
++        let (_ts0, cadence0) = hist.front().unwrap();
++        let (_ts1, cadence1) = hist.back().unwrap();
++        assert_eq!(
++            *cadence0, 250,
++            "M42 broken: oldest ring entry must carry the initial \
++             spawn cadence (250ms); observed {}",
++            cadence0,
++        );
++        assert_eq!(
++            *cadence1, 500,
++            "M42 broken: newest ring entry must carry the retune \
++             target (500ms); observed {}",
++            cadence1,
++        );
++    }
++
++    // Assertion (3): the Session accessor surfaces the same 2-entry
++    // history verbatim, oldest-first.
++    let runtime = g
++        .runtime()
++        .expect("M42 harness must be built with a Runtime")
++        .clone();
++    let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
++    let history = sess.drop_notice_cadence_history(a_id);
++    assert_eq!(
++        history.len(),
++        2,
++        "M42 broken: Session::drop_notice_cadence_history(a_id) must \
++         surface both ring entries (initial spawn + retune); \
++         observed {} entries: {:?}",
++        history.len(),
++        history,
++    );
++    assert_eq!(
++        history[0].1, 250,
++        "M42 broken: accessor's oldest entry must carry cadence=250; \
++         observed {}",
++        history[0].1,
++    );
++    assert_eq!(
++        history[1].1, 500,
++        "M42 broken: accessor's newest entry must carry cadence=500; \
++         observed {}",
++        history[1].1,
++    );
++    // Belt-and-braces: newest timestamp must be >= oldest (a
++    // monotonic wall clock — the retune push fires strictly after
++    // the initial-spawn push). A regression here would suggest the
++    // ring iteration order flipped.
++    assert!(
++        history[1].0 >= history[0].0,
++        "M42 broken: newest history entry's timestamp ({}) must be \
++         >= oldest ({}) — the ring iterates oldest-first, and the \
++         retune push fires strictly after the initial-spawn push",
++        history[1].0, history[0].0,
++    );
++}
+-- 
+2.55.0
+

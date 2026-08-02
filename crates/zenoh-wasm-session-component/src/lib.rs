@@ -111,6 +111,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bindings::exports::zenoh::runtime::session::{
+    CadenceHistoryEntry as WitCadenceHistoryEntry,
     CongestionControl as WitCongestionControl,
     DropNoticeGateStat as WitDropNoticeGateStat, DropsByReason as WitDropsByReason,
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestQuery,
@@ -757,6 +758,44 @@ impl GuestSession for SessionResource {
                 // running" sentinel — surfaced verbatim across the WIT
                 // boundary so wrapper consumers can correlate outcome
                 // and cadence as documented on the WIT record.
+                cadence_ms,
+            })
+            .collect()
+    }
+
+    /// Milestone 42-face-cadence-history — snapshot the bounded
+    /// per-face cadence-transition history ring for `face_id` on
+    /// this session's local mini-router. Companion to
+    /// `drop_notice_gate_stats` above: that accessor surfaces the
+    /// CURRENT cadence; this one surfaces the HISTORY of past
+    /// transitions (last 16 by default) so operators can observe
+    /// cadence flap between two `drop_notice_gate_stats` snapshots.
+    ///
+    /// Delegates to `Session::drop_notice_cadence_history(face_id)`
+    /// (patch 0062) which returns a `Vec<(u64, u64)>` in
+    /// oldest-first order. The projection here converts each
+    /// tuple into a `WitCadenceHistoryEntry { timestamp_ms,
+    /// cadence_ms }` — same wall-clock ms-since-Unix-epoch anchor
+    /// upstream stamps at write time.
+    ///
+    /// Closed-session behavior: upstream's accessor returns an
+    /// empty `Vec` on closed / plugin-runtime / poisoned-lock /
+    /// unknown-face branches; the guest surfaces empty verbatim,
+    /// matching the "empty instead of error" pattern the M38
+    /// gate-stats accessor established.
+    fn drop_notice_cadence_history(&self, face_id: u64) -> Vec<WitCadenceHistoryEntry> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            // Closed session — empty snapshot mirrors upstream's
+            // own closed-session fallback.
+            None => return Vec::new(),
+        };
+        session
+            .drop_notice_cadence_history(face_id)
+            .into_iter()
+            .map(|(timestamp_ms, cadence_ms)| WitCadenceHistoryEntry {
+                timestamp_ms,
                 cadence_ms,
             })
             .collect()

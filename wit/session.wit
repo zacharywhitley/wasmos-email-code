@@ -714,6 +714,51 @@ interface session {
         cadence-ms: u64,
     }
 
+    /// Milestone 42-face-cadence-history — one entry of the bounded
+    /// per-face cadence-transition history ring, surfaced through
+    /// `session.drop-notice-cadence-history(face-id)`. Companion to
+    /// `drop-notice-gate-stat.cadence-ms` (M40): that field carries
+    /// the CURRENT per-face cadence; this record represents ONE of
+    /// the last N (default 16) transitions THAT face's cadence went
+    /// through, so operators debugging a mis-tuned face can see
+    /// whether the cadence flapped between values inside a debug
+    /// window even if no scraper was polling at the flap instant.
+    ///
+    /// Rationale for the split: the wire-flush cadence for any face
+    /// is retunable (`update_config` walks in the M37 patch chain);
+    /// polling only the current value between two retunes loses the
+    /// intermediate. The router keeps a small bounded ring so
+    /// post-hoc analysis reconstructs the transition sequence.
+    ///
+    /// `timestamp-ms` — milliseconds since the Unix epoch at the
+    /// moment the transition was recorded on the router. Same
+    /// wall-clock anchor `put-stats.last-put-timestamp-ns` uses one
+    /// layer up, so operators can cross-reference cadence
+    /// transitions against zenohd logs / put-stats snapshots on the
+    /// same time axis. A pathological pre-1970 clock reads as `0`
+    /// (write-site uses `SystemTime::duration_since(UNIX_EPOCH).
+    /// unwrap_or_default()`) — surfaced verbatim rather than
+    /// erroring out.
+    ///
+    /// `cadence-ms` — the cadence value written into the per-face
+    /// atomic at this transition. Sentinel `0` mirrors the M37 "no
+    /// wire-flush task running" semantics; any positive value is
+    /// the ms tick cadence the running task uses. Adjacent
+    /// equal-cadence entries are legitimate — a `0 → 0`
+    /// `update_config` walk that landed on an already-off face
+    /// still records the operator's intent.
+    ///
+    /// The ring's capacity (16 at time of writing) is a router
+    /// implementation detail — the wrapper reports whatever entries
+    /// the accessor returns without asserting on the exact bound.
+    /// Older entries drop off the front (FIFO), so a probe polling
+    /// this accessor at a rate below the retune rate will observe
+    /// transitions silently disappear off the oldest end.
+    record cadence-history-entry {
+        timestamp-ms: u64,
+        cadence-ms: u64,
+    }
+
     /// Milestone 30-wit-observability — congestion-control strategy
     /// applied on the wire for a single `put` call. Mirrors upstream
     /// `zenoh_protocol::core::CongestionControl`; used by
@@ -1116,6 +1161,61 @@ interface session {
         /// snapshots produce stable ordering — diff-based probes
         /// don't see spurious re-orderings.
         drop-notice-gate-stats: func() -> list<drop-notice-gate-stat>;
+
+        /// Milestone 42-face-cadence-history — snapshot the bounded
+        /// per-face cadence-transition history ring for a single
+        /// face on this session's local mini-router. Companion to
+        /// `drop-notice-gate-stats` above: that accessor surfaces
+        /// the CURRENT per-face `outcome` + `cadence-ms`; this one
+        /// surfaces the HISTORY (last N transitions, oldest first)
+        /// so operators can observe cadence flap even between two
+        /// consecutive `drop-notice-gate-stats` snapshots.
+        ///
+        /// Rationale: `drop-notice-gate-stats.cadence-ms` alone is
+        /// insufficient for post-hoc diagnosis — a face whose
+        /// cadence went `250 → 500 → 250` inside the polling gap
+        /// looks identical to a face that never moved. The history
+        /// ring reconstructs the transition sequence.
+        ///
+        /// Returns a `list<cadence-history-entry>` in oldest-first
+        /// order (front of the ring first, most recent last). See
+        /// the `cadence-history-entry` record for the per-tuple
+        /// timestamp + cadence semantics.
+        ///
+        /// # Empty list means one of
+        ///
+        ///   * `face-id` doesn't identify a live face on this
+        ///     session's mini-router (unknown id, or stale id
+        ///     from a torn-down face).
+        ///   * The session has been closed — same closed-session
+        ///     fallback the sibling `drop-notice-gate-stats`
+        ///     uses.
+        ///   * The face exists but has never seen a cadence write
+        ///     — always-off faces (`off-non-capable`,
+        ///     `off-cadence-zero`, `off-per-face-override-zero` at
+        ///     creation) start with an empty ring and stay empty
+        ///     until an `update_config` walk changes their target
+        ///     cadence. An empty list is honest — "no transitions
+        ///     ever happened" is the truth for an always-off face.
+        ///
+        /// # Cost
+        ///
+        /// One brief read-lock on the router tables to look up the
+        /// face by id, then one brief per-face `Mutex` on the ring
+        /// to clone the `VecDeque` into a `list`. Both are
+        /// short-hold locks; safe to call from a sub-second
+        /// polling loop for a small number of faces (bounded by
+        /// the ring cap, 16 entries per call).
+        ///
+        /// # Not error-returning
+        ///
+        /// Deliberately NOT `result<_, session-error>` — a
+        /// diagnostic poller iterating faces from
+        /// `drop-notice-gate-stats` shouldn't need a special-case
+        /// branch to keep reading history across a face teardown
+        /// or session close. Empty list is the "nothing to see
+        /// here" sentinel.
+        drop-notice-cadence-history: func(face-id: u64) -> list<cadence-history-entry>;
     }
 
     /// Open a Zenoh session against the supplied JSON5 config string.

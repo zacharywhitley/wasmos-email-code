@@ -844,6 +844,52 @@ export interface DropNoticeGateStat {
 }
 
 /**
+ * Milestone 42-face-cadence-history (patch 0062) — one entry of the
+ * bounded per-face cadence-transition history ring, surfaced by
+ * `Session.dropNoticeCadenceHistory(faceId)`. Companion to
+ * `DropNoticeGateStat.cadenceMs` (M40): that field carries the
+ * CURRENT per-face cadence; this record represents ONE of the past
+ * transitions the router has stamped for a face, so operators can
+ * reconstruct a cadence flap even if no scraper was polling at the
+ * flap instant.
+ *
+ * Rationale: `dropNoticeGateStats().cadenceMs` alone is insufficient
+ * for post-hoc diagnosis — a face whose cadence went
+ * `250 → 500 → 250` inside the polling gap looks identical to a face
+ * that never moved. The history ring reconstructs the transition
+ * sequence.
+ *
+ * `timestampMs` — milliseconds since the Unix epoch at the moment
+ * the transition was recorded on the router. Same wall-clock anchor
+ * `PutStats.lastPutTimestampNs` uses one layer up (nanoseconds
+ * there vs milliseconds here — the ring's ms resolution is fine for
+ * cadence-transition granularity; retunes are operator-scale
+ * events, not sub-ms events). A pathological pre-1970 router clock
+ * surfaces as `0n` verbatim rather than throwing.
+ *
+ * `cadenceMs` — the cadence written into the router's per-face
+ * atomic at this transition. `0n` mirrors the M37 "no wire-flush
+ * task running" sentinel; any positive value is the ms tick cadence
+ * the running task uses. Adjacent equal-cadence entries are
+ * legitimate — a `0 → 0` `updateConfig` walk still records the
+ * operator's intent.
+ *
+ * Entries in the returned array are ordered oldest-first. The
+ * ring's cap (16 at time of writing) is a router implementation
+ * detail — the wrapper reports whatever the accessor returned
+ * without asserting on the exact bound. Older transitions drop off
+ * the oldest end as new transitions push in.
+ *
+ * See docs/milestone-42-face-cadence-history.md for the full
+ * design story, including the write-hook rationale and the
+ * "always-off face returns empty history" honesty note.
+ */
+export interface CadenceHistoryEntry {
+    timestampMs: bigint;
+    cadenceMs: bigint;
+}
+
+/**
  * Milestone 18 — options for `Session.putBackoff`. Delivered-once
  * put with a wrapper-side backoff loop that treats plateauing
  * `totalPuts` OR a rising `putErrors` counter as a backpressure
@@ -1097,6 +1143,15 @@ export class Session implements SessionGate {
      * only the gate-audit accessor is missing.
      */
     private warnedNoDropNoticeGateStats = false;
+    /**
+     * @internal — M42 wrapper — one-shot flag so a
+     * `dropNoticeCadenceHistory()` caller on a pre-M42 raw runtime
+     * gets exactly one warning instead of flooding the console.
+     * Independent of every other warn-once flag — pre-M42 raw
+     * runtimes still have every other M20/M23/M29/M30/M33/M38/M40
+     * method; only the per-face cadence history accessor is missing.
+     */
+    private warnedNoDropNoticeCadenceHistory = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -2286,6 +2341,94 @@ export class Session implements SessionGate {
             // slot. `0n` means "no wire-flush task running" for this
             // face — see the DropNoticeGateStat type doc for the
             // correlation contract with `outcome`.
+            cadenceMs: entry.cadenceMs,
+        }));
+    }
+
+    /**
+     * Milestone 42-face-cadence-history (patch 0062) — snapshot the
+     * bounded per-face cadence-transition history ring for a single
+     * face on this session's local mini-router. Companion to
+     * `dropNoticeGateStats()`: that accessor surfaces the CURRENT
+     * per-face cadence; this one surfaces the HISTORY of past
+     * transitions, so operators can observe cadence flap between
+     * two `dropNoticeGateStats` snapshots.
+     *
+     * ## Why the split
+     *
+     * Polling `dropNoticeGateStats()` at a low rate loses
+     * transitions — a face whose cadence went `250 → 500 → 250`
+     * inside the polling gap reads identical to a face that never
+     * moved. The router keeps a small bounded ring (default cap
+     * 16) so post-hoc analysis reconstructs the transition sequence
+     * even if no scraper was polling at the flap instant.
+     *
+     * ## Return shape
+     *
+     * `Promise<CadenceHistoryEntry[]>`, oldest transition first
+     * (front of the router's `VecDeque` first, most recent last).
+     * The ring's cap (16 today) is a router implementation detail —
+     * the wrapper reports whatever the accessor returned. Older
+     * transitions drop off the oldest end as new transitions push
+     * in.
+     *
+     * ## Empty array means one of
+     *
+     *   * `faceId` doesn't identify a live face on this session's
+     *     mini-router (unknown id, or stale id from a torn-down
+     *     face).
+     *   * The session has been closed.
+     *   * The raw runtime is pre-M42 (feature-detected with a
+     *     warn-once — the pre-M42 code path returns `[]`).
+     *   * The face exists but has never seen a cadence write —
+     *     always-off faces
+     *     (`off-non-capable`/`off-cadence-zero`/`off-per-face-override-zero`
+     *     at creation) start with an empty ring and stay empty
+     *     until an `updateConfig` walk changes their target
+     *     cadence. An empty array is HONEST — "no transitions
+     *     ever happened" is the truth for an always-off face.
+     *
+     * ## Runtime routing + fallback
+     *
+     * Not routed through the per-Session mutex — the accessor is a
+     * pair of short-hold locks on the guest side (tables read-lock
+     * + per-face Mutex on the ring), so serializing it behind an
+     * in-flight `put` would give the caller a stale snapshot at
+     * the exact moment they most want a live one. Matches the
+     * routing shape of `putStats()` and `dropNoticeGateStats()`.
+     *
+     * @example
+     * ```ts
+     * const gateStats = await sess.dropNoticeGateStats();
+     * for (const s of gateStats) {
+     *     const history = await sess.dropNoticeCadenceHistory(s.faceId);
+     *     if (history.length > 1) {
+     *         const cadences = history.map(h => h.cadenceMs);
+     *         console.log(`face ${s.faceId} cadence history: ${cadences.join(' -> ')}`);
+     *     }
+     * }
+     * ```
+     */
+    async dropNoticeCadenceHistory(faceId: bigint): Promise<CadenceHistoryEntry[]> {
+        if (typeof this.raw.dropNoticeCadenceHistory !== 'function') {
+            if (!this.warnedNoDropNoticeCadenceHistory) {
+                this.warnedNoDropNoticeCadenceHistory = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.dropNoticeCadenceHistory: raw runtime is pre-M42; ' +
+                    'returning empty list. Re-run regen-runtime.sh to enable.',
+                );
+            }
+            return [];
+        }
+        // Sync at the raw layer (guest accessor is a pair of
+        // short-hold locks — tables read-lock + per-face ring
+        // mutex); wrap with Promise.resolve so a future WIT
+        // extension that promotes it to async doesn't break the
+        // wrapper.
+        const raw = await Promise.resolve(this.raw.dropNoticeCadenceHistory(faceId));
+        return raw.map((entry) => ({
+            timestampMs: entry.timestampMs,
             cadenceMs: entry.cadenceMs,
         }));
     }

@@ -93,6 +93,10 @@ export interface DropNoticeGateStat {
   outcome: number,
   cadenceMs: bigint,
 }
+export interface CadenceHistoryEntry {
+  timestampMs: bigint,
+  cadenceMs: bigint,
+}
 export type CongestionControl = CongestionControlBlock | CongestionControlDrop | CongestionControlBlockFirst;
 export interface CongestionControlBlock {
   tag: 'block',
@@ -162,6 +166,7 @@ export class Session {
   pump(parkMs: number): void;
   updateConfig(configJson5: string): void;
   dropNoticeGateStats(): Array<DropNoticeGateStat>;
+  dropNoticeCadenceHistory(faceId: bigint): Array<CadenceHistoryEntry>;
 }
 
 export class Subscription {
