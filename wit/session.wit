@@ -1225,6 +1225,28 @@ interface session {
     /// to the network-factory shape (memory factory needs a distinct
     /// composition world; see design §I).
     open: func(config-json5: string) -> result<session, session-error>;
+
+    /// Milestone 55 — validate `key` as a Zenoh key expression
+    /// per the KEL grammar. Returns `true` when valid; `false`
+    /// when the string violates the KE syntax. Pure — no session
+    /// required.
+    keyexpr-is-valid: func(key: string) -> bool;
+
+    /// Milestone 55 — canonize `key` in-place (upstream's
+    /// `autocanonize`). Returns the canonicalized form. Errors
+    /// (via `session-error::invalid-key-expr`) when the input
+    /// is not a valid key expression.
+    keyexpr-canonize: func(key: string) -> result<string, session-error>;
+
+    /// Milestone 55 — does key expression `a` intersect `b`?
+    /// Wildcard-aware: `demo/*` intersects `demo/x`. Two invalid
+    /// key-exprs return `false` (fail-safe).
+    keyexpr-intersects: func(a: string, b: string) -> bool;
+
+    /// Milestone 55 — does key expression `a` include `b`?
+    /// Wildcard-aware: `demo/*` includes `demo/x` but `demo/x`
+    /// does NOT include `demo/*`.
+    keyexpr-includes: func(a: string, b: string) -> bool;
 }
 
 /// The composed session world. Imports `link` (the shared resource +

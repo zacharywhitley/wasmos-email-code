@@ -503,6 +503,11 @@ export type RawReplyResult =
 /** Raw jco-side session namespace (from `session.js`). */
 export interface RawSessionNamespace {
     open(configJson5: string): Promise<RawSession>;
+    /** Milestone 55 — KeyExpr helpers (pure). */
+    keyexprIsValid?(key: string): boolean;
+    keyexprCanonize?(key: string): string;
+    keyexprIntersects?(a: string, b: string): boolean;
+    keyexprIncludes?(a: string, b: string): boolean;
 }
 
 let _cached: RawSessionNamespace | undefined;

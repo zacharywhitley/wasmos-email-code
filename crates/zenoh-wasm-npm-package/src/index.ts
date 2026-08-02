@@ -30,6 +30,12 @@ export { Query } from './query.js';
 export { Queryable, type QueryableOptions } from './queryable.js';
 export { Publisher } from './publisher.js';
 export { LivelinessToken } from './liveliness.js';
+export {
+    keyexprIsValid,
+    keyexprCanonize,
+    keyexprIntersects,
+    keyexprIncludes,
+} from './keyexpr.js';
 export type { SampleKind } from './sample.js';
 export type { SessionInfo, Timestamp } from './session.js';
 export {

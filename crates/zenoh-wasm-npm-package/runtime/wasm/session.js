@@ -5030,6 +5030,7 @@ let postReturn5;
 let postReturn6;
 let postReturn7;
 let postReturn8;
+let postReturn9;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -10477,6 +10478,189 @@ async function open(arg0) {
   return retCopy.val;
   
 }
+let session010KeyexprIsValid;
+
+function keyexprIsValid(arg0) {
+  var ptr0 = utf8Encode(arg0, realloc3, memory1);
+  var len0 = utf8EncodedLen;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-is-valid"][Instruction::CallWasm] enter', {
+    funcName: 'keyexpr-is-valid',
+    paramCount: 2,
+    async: false,
+    postReturn: false,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010KeyexprIsValid');
+  const ret = session010KeyexprIsValid(ptr0, len0);
+  endCurrentTask(4);
+  var bool1 = ret;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-is-valid"][Instruction::Return]', {
+    funcName: 'keyexpr-is-valid',
+    paramCount: 1,
+    async: false,
+    postReturn: false
+  });
+  return bool1 == 0 ? false : (bool1 == 1 ? true : throwInvalidBool());
+}
+let session010KeyexprCanonize;
+
+function keyexprCanonize(arg0) {
+  var ptr0 = utf8Encode(arg0, realloc3, memory1);
+  var len0 = utf8EncodedLen;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-canonize"][Instruction::CallWasm] enter', {
+    funcName: 'keyexpr-canonize',
+    paramCount: 2,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010KeyexprCanonize');
+  const ret = session010KeyexprCanonize(ptr0, len0);
+  endCurrentTask(4);
+  let variant7;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var ptr1 = dataView(memory1).getUint32(ret + 4, true);
+      var len1 = dataView(memory1).getUint32(ret + 8, true);
+      var result1 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr1, len1));
+      variant7= {
+        tag: 'ok',
+        val: result1
+      };
+      break;
+    }
+    case 1: {
+      let variant6;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr2 = dataView(memory1).getUint32(ret + 8, true);
+          var len2 = dataView(memory1).getUint32(ret + 12, true);
+          var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+          variant6= {
+            tag: 'config-parse',
+            val: result2
+          };
+          break;
+        }
+        case 1: {
+          var ptr3 = dataView(memory1).getUint32(ret + 8, true);
+          var len3 = dataView(memory1).getUint32(ret + 12, true);
+          var result3 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr3, len3));
+          variant6= {
+            tag: 'connect-failed',
+            val: result3
+          };
+          break;
+        }
+        case 2: {
+          variant6= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr4 = dataView(memory1).getUint32(ret + 8, true);
+          var len4 = dataView(memory1).getUint32(ret + 12, true);
+          var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
+          variant6= {
+            tag: 'invalid-key-expr',
+            val: result4
+          };
+          break;
+        }
+        case 4: {
+          var ptr5 = dataView(memory1).getUint32(ret + 8, true);
+          var len5 = dataView(memory1).getUint32(ret + 12, true);
+          var result5 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr5, len5));
+          variant6= {
+            tag: 'other',
+            val: result5
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant7= {
+        tag: 'err',
+        val: variant6
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-canonize"][Instruction::Return]', {
+    funcName: 'keyexpr-canonize',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant7;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn9(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+}
+let session010KeyexprIntersects;
+
+function keyexprIntersects(arg0, arg1) {
+  var ptr0 = utf8Encode(arg0, realloc3, memory1);
+  var len0 = utf8EncodedLen;
+  var ptr1 = utf8Encode(arg1, realloc3, memory1);
+  var len1 = utf8EncodedLen;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-intersects"][Instruction::CallWasm] enter', {
+    funcName: 'keyexpr-intersects',
+    paramCount: 4,
+    async: false,
+    postReturn: false,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010KeyexprIntersects');
+  const ret = session010KeyexprIntersects(ptr0, len0, ptr1, len1);
+  endCurrentTask(4);
+  var bool2 = ret;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-intersects"][Instruction::Return]', {
+    funcName: 'keyexpr-intersects',
+    paramCount: 1,
+    async: false,
+    postReturn: false
+  });
+  return bool2 == 0 ? false : (bool2 == 1 ? true : throwInvalidBool());
+}
+let session010KeyexprIncludes;
+
+function keyexprIncludes(arg0, arg1) {
+  var ptr0 = utf8Encode(arg0, realloc3, memory1);
+  var len0 = utf8EncodedLen;
+  var ptr1 = utf8Encode(arg1, realloc3, memory1);
+  var len1 = utf8EncodedLen;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-includes"][Instruction::CallWasm] enter', {
+    funcName: 'keyexpr-includes',
+    paramCount: 4,
+    async: false,
+    postReturn: false,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010KeyexprIncludes');
+  const ret = session010KeyexprIncludes(ptr0, len0, ptr1, len1);
+  endCurrentTask(4);
+  var bool2 = ret;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="keyexpr-includes"][Instruction::Return]', {
+    funcName: 'keyexpr-includes',
+    paramCount: 1,
+    async: false,
+    postReturn: false
+  });
+  return bool2 == 0 ? false : (bool2 == 1 ? true : throwInvalidBool());
+}
 function trampoline39() {
   scopeId++;
 }
@@ -10823,6 +11007,7 @@ const $init = (() => {
     postReturn6 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.new-timestamp'];
     postReturn7 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.info'];
     postReturn8 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
+    postReturn9 = exports6['cabi_post_zenoh:runtime/session@0.1.0#keyexpr-canonize'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
     session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
@@ -10869,6 +11054,10 @@ const $init = (() => {
     session010MethodSessionPump = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.pump']);
     session010MethodSessionUpdateConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.update-config'];
     session010Open = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#open']);
+    session010KeyexprIsValid = exports6['zenoh:runtime/session@0.1.0#keyexpr-is-valid'];
+    session010KeyexprCanonize = exports6['zenoh:runtime/session@0.1.0#keyexpr-canonize'];
+    session010KeyexprIntersects = exports6['zenoh:runtime/session@0.1.0#keyexpr-intersects'];
+    session010KeyexprIncludes = exports6['zenoh:runtime/session@0.1.0#keyexpr-includes'];
   })();
   let promise, resolve, reject;
   function runNext (value) {
@@ -10902,6 +11091,10 @@ const session010 = {
   ReplyStream: ReplyStream,
   Session: Session,
   Subscription: Subscription,
+  keyexprCanonize: keyexprCanonize,
+  keyexprIncludes: keyexprIncludes,
+  keyexprIntersects: keyexprIntersects,
+  keyexprIsValid: keyexprIsValid,
   open: open,
   
 };

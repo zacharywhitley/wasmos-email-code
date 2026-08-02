@@ -1,5 +1,9 @@
 /** @module Interface zenoh:runtime/session@0.1.0 **/
 export function open(configJson5: string): Session;
+export function keyexprIsValid(key: string): boolean;
+export function keyexprCanonize(key: string): string;
+export function keyexprIntersects(a: string, b: string): boolean;
+export function keyexprIncludes(a: string, b: string): boolean;
 export type LinkError = LinkErrorClosed | LinkErrorIo | LinkErrorOther;
 export interface LinkErrorClosed {
   tag: 'closed',

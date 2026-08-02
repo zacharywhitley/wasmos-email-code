@@ -622,6 +622,34 @@ impl SessionGuest for Component {
         open::open_session(&config_json5)
             .map(|s| SessionResourceHandle::new(s))
     }
+
+    // -----------------------------------------------------------------
+    // Milestone 55 — KeyExpr helpers (pure, no session required).
+    // -----------------------------------------------------------------
+
+    fn keyexpr_is_valid(key: String) -> bool {
+        zenoh::key_expr::keyexpr::new(key.as_str()).is_ok()
+    }
+
+    fn keyexpr_canonize(key: String) -> Result<String, SessionError> {
+        let mut owned = key;
+        match zenoh::key_expr::keyexpr::autocanonize(&mut owned) {
+            Ok(_) => Ok(owned),
+            Err(e) => Err(SessionError::InvalidKeyExpr(format!("canonize failed: {e}"))),
+        }
+    }
+
+    fn keyexpr_intersects(a: String, b: String) -> bool {
+        let Ok(ke_a) = zenoh::key_expr::keyexpr::new(a.as_str()) else { return false };
+        let Ok(ke_b) = zenoh::key_expr::keyexpr::new(b.as_str()) else { return false };
+        ke_a.intersects(ke_b)
+    }
+
+    fn keyexpr_includes(a: String, b: String) -> bool {
+        let Ok(ke_a) = zenoh::key_expr::keyexpr::new(a.as_str()) else { return false };
+        let Ok(ke_b) = zenoh::key_expr::keyexpr::new(b.as_str()) else { return false };
+        ke_a.includes(ke_b)
+    }
 }
 
 // ---------------------------------------------------------------------------
