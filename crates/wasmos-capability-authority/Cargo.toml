@@ -25,12 +25,6 @@ wasmos-sql-types = { path = "../wasmos-sql-types" }
 # `wasmos-capability` grows serde derives or is extracted for shared
 # std use, the storage path collapses onto its serde impl unchanged.
 wasmos-capability = { path = "../wasmos-capability" }
-# Grant persistence. Kept behind the authority's own `Connection`
-# (see `src/store.rs`) — deliberately NOT the SqlService's
-# `:memory:` engine, per ADR-0011 §Persistence. `bundled` links a
-# private libsqlite3-sys so authoring doesn't drift with whatever
-# the SqlService substrate picks.
-rusqlite = { version = "0.40", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # `constraints` decoded to `Vec<Constraint>` from a `policy-json`
 # argument; the grant row's principal + granted_by columns store
@@ -48,6 +42,27 @@ thiserror = "2"
 # scheduler crate uses (`log = "0.4"`); the workspace has no shared
 # `log` dep to pull from.
 log = "0.4"
+
+# Grant persistence — native path. Kept behind the authority's own
+# `Connection` (see `src/store_sqlite_native.rs`) — deliberately NOT
+# the SqlService's `:memory:` engine, per ADR-0011 §Persistence.
+# `bundled` links a private libsqlite3-sys so authoring doesn't
+# drift with whatever the SqlService substrate picks. Native only:
+# on `wasm32-wasip2` the bundled C compile needs a WASI sysroot that
+# isn't part of a normal rustup, and blocks Chronos's wasm32 build
+# transitively. The wasm32 replacement in `src/store_sqlite_wit.rs`
+# binds SQLite as a WIT-imported component resource via sqlink —
+# same substrate the Chronos wasm32 store uses (commit c2ce072).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { version = "0.40", features = ["bundled"] }
+
+# WIT-imported SQLite for wasm32-wasip2. Version-pinned to match the
+# Chronos wasm32 store (`sqlink:wasm@0.1.0/high-level`) so both
+# crates' wit-bindgen macros emit against the same runtime shim
+# ABI. Bump both crates together.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = "0.44"
+wit-bindgen-rt = "0.44.0"
 
 [dev-dependencies]
 # Integration test drives `CALL wasmos.capabilities.*` through a
