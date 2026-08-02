@@ -1,0 +1,100 @@
+//! Audit event surface for `wasmos-ui-runtime`.
+//!
+//! Events mirror the enumeration in the runtime architecture design
+//! (§9 — `view-mounted` / `view-detached` / command outcomes / patch
+//! gaps). Payloads are deliberately absent from the events: per design
+//! doc §15.6, command payloads MUST NOT hit the default log path.
+
+use std::sync::Arc;
+
+/// One audit event.
+///
+/// Every arm is `Clone` and cheaply hashable so downstream sinks can
+/// coalesce, buffer, or fan out without owning the runtime's data.
+#[derive(Debug, Clone)]
+pub enum AuditEvent {
+    ViewMounted {
+        view_id: String,
+        component: String,
+        projection: String,
+        grant_id: String,
+    },
+    ViewDetached {
+        view_id: String,
+        reason: DetachReason,
+    },
+    CommandAccepted {
+        view_id: String,
+        name: String,
+        command_id: String,
+    },
+    CommandRejected {
+        view_id: String,
+        name: String,
+        code: String,
+    },
+    CommandConflict {
+        view_id: String,
+        name: String,
+        expected_version: u64,
+        actual_version: u64,
+    },
+    PatchGap {
+        view_id: String,
+        expected_from: u64,
+        observed_from: u64,
+    },
+    ResynchronizeRequested {
+        view_id: String,
+        since: u64,
+    },
+    ResourceReleaseFailed {
+        view_id: String,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum DetachReason {
+    /// Browser called `MountedSession::detach` explicitly.
+    Explicit,
+    /// Sweeper reclaimed a session that stayed detached past
+    /// `retain_after_detach`.
+    SweeperTimeout,
+    /// Runtime shutdown released the session.
+    Shutdown,
+    /// Session actor exited on error.
+    ActorError,
+}
+
+/// A sink that receives audit events.
+///
+/// Implementations MUST be non-blocking (design fork §9). A queue-based
+/// impl that dispatches on a background thread is a fine fit; blocking
+/// on I/O in `record` will back-pressure command dispatch.
+pub trait AuditSink: Send + Sync {
+    fn record(&self, event: AuditEvent);
+}
+
+/// Default sink: drops every event. Used when the builder has no sink
+/// configured.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NullSink;
+
+impl AuditSink for NullSink {
+    fn record(&self, _: AuditEvent) {}
+}
+
+/// Sink that forwards events through `tracing` at `info!` level. Handy
+/// during development; production embeds should point at a real
+/// audit-log service.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TracingSink;
+
+impl AuditSink for TracingSink {
+    fn record(&self, event: AuditEvent) {
+        tracing::info!(target: "wasmos_ui::audit", ?event);
+    }
+}
+
+pub type SharedSink = Arc<dyn AuditSink>;

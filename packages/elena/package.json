@@ -1,0 +1,30 @@
+{
+  "name": "@wasmos/elena",
+  "version": "0.1.0",
+  "description": "Elena adapter for wasmos:ui reactive views. Provides the WasmOSView mixin: `class extends WasmOSView(Elena(HTMLElement))`.",
+  "license": "(MIT OR Apache-2.0)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "src"],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "echo 'no tests yet'",
+    "lint": "echo 'no lint yet'"
+  },
+  "peerDependencies": {
+    "@elenajs/core": "^1.0.1"
+  },
+  "dependencies": {
+    "@wasmos/browser": "workspace:*",
+    "@wasmos/dom-patcher": "workspace:*",
+    "@wasmos/protocol": "workspace:*"
+  }
+}

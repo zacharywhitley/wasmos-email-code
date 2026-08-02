@@ -1,0 +1,73 @@
+# elena-wasm top-level recipes.
+#
+# `just` is optional; each recipe is a thin wrapper you can also invoke
+# directly. Install just from https://github.com/casey/just.
+
+set shell := ["bash", "-cu"]
+
+WIT_JS_BINDGEN := env_var_or_default("WIT_JS_BINDGEN", "../git/wit-js-bindgen/target/release/wit-js-bindgen")
+
+# Default: host-side workspace check.
+default: check
+
+# `cargo check` on host for every workspace member.
+check:
+    cargo check --workspace --all-targets
+
+# `cargo test` on host for every workspace member.
+test:
+    cargo test --workspace
+
+# `cargo fmt` across the workspace.
+fmt:
+    cargo fmt --all
+
+# `cargo clippy` across the workspace with warnings as errors.
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+# Regenerate JS bindings for @wasmos/protocol from wit/browser-ui.wit.
+# Emits consumer + implementer .mjs/.d.ts under packages/protocol/src/generated/,
+# then renames .d.ts → .d.mts so TypeScript's `bundler` resolution pairs the
+# declarations with their .mjs siblings.
+gen-protocol:
+    @test -x {{WIT_JS_BINDGEN}} || { \
+        echo "error: wit-js-bindgen not built. Run 'cargo build --release' in ~/git/wit-js-bindgen." >&2; \
+        exit 1; \
+    }
+    rm -rf packages/protocol/src/generated
+    {{WIT_JS_BINDGEN}} wit --world browser-ui --role consumer,implementer \
+        --out packages/protocol/src/generated
+    for f in packages/protocol/src/generated/*.d.ts; do \
+        mv "$f" "${f%.d.ts}.d.mts"; \
+    done
+
+# Run every JS package's build.
+js-build:
+    pnpm -r build
+
+# Run every JS package's test.
+js-test:
+    pnpm -r test
+
+# Full Phase 1 slice: build everything, then run tests.
+all: check js-build test js-test
+
+# Build the counter guest wasm component. Mirrors wasmos's
+# `build-adapter-wasm-cm` recipe — bare `cargo build` for the
+# wasm32-unknown-unknown target, then `wasm-tools component new`
+# to wrap the core module. No adapter file needed (counter has no
+# WASI imports).
+build-counter:
+    cargo build -p wasmos-ui-test-components --target wasm32-unknown-unknown --release
+    @command -v wasm-tools >/dev/null 2>&1 || { \
+        echo "error: wasm-tools not on PATH; install from https://github.com/bytecodealliance/wasm-tools" >&2; \
+        exit 1; \
+    }
+    wasm-tools component new \
+        target/wasm32-unknown-unknown/release/wasmos_ui_test_components.wasm \
+        -o target/wasm32-unknown-unknown/release/counter.component.wasm
+
+# Build and open a Phase 1 example. Usage: `just example counter`
+example NAME:
+    cd examples/{{NAME}} && pnpm build && pnpm start

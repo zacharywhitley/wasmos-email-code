@@ -1,0 +1,23 @@
+package elena-wasm:worlds@0.1.0;
+
+/// World consumed by `@wasmos/browser` via `wit-js-bindgen`.
+///
+/// The world exports `wasmos:ui/reactive-view-provider`; the browser
+/// adapter uses `wit-js-bindgen`'s `consumer` role to generate
+/// `browser-ui.mjs` + `browser-ui.d.ts` and calls into a
+/// wasmos-ui-runtime component that satisfies this export.
+///
+/// # Package layout
+///
+/// This world lives in the top-level `wit/` package
+/// (`elena-wasm:worlds`) so the interface package `wasmos:ui` under
+/// `wit/deps/wasmos-ui/` stays a pure library — reusable from other
+/// worlds (a Phase 3 remote-view world composing
+/// `wasmos:ui/reactive-view-provider` with `wasmos:host/http-streaming`,
+/// or a native-shell world composing it with a different transport)
+/// without pulling this world's dep graph along. When upstreamed in
+/// Phase 3, `wit/deps/wasmos-ui/` moves verbatim into
+/// `~/git/wasmos/wit/deps/wasmos-ui/`; this world file stays here.
+world browser-ui {
+    export wasmos:ui/reactive-view@0.1.0;
+}

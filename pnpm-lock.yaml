@@ -1,0 +1,85 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.0
+        version: 22.20.1
+      typescript:
+        specifier: ^5.7.0
+        version: 5.9.3
+
+  packages/browser:
+    dependencies:
+      '@tegmentum/wasmos-browser':
+        specifier: link:../../../git/wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../git/wit-js-bindgen/examples/wasmos-browser
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/dom-patcher:
+    dependencies:
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/elena:
+    dependencies:
+      '@elenajs/core':
+        specifier: ^1.0.1
+        version: 1.0.1
+      '@wasmos/browser':
+        specifier: workspace:*
+        version: link:../browser
+      '@wasmos/dom-patcher':
+        specifier: workspace:*
+        version: link:../dom-patcher
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+  packages/protocol: {}
+
+  packages/test-harness:
+    dependencies:
+      '@wasmos/browser':
+        specifier: workspace:*
+        version: link:../browser
+      '@wasmos/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+
+packages:
+
+  '@elenajs/core@1.0.1':
+    resolution: {integrity: sha512-GJhqGUg+yQ8BPVnZ8hx3icgwfS8yNp7Vd2atfE8WjaQVdeXGpm+SSTV9yBEcMdNgPF3Z9WeXNxES0KcEi15mIA==}
+
+  '@types/node@22.20.1':
+    resolution: {integrity: sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q==}
+
+  typescript@5.9.3:
+    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
+    engines: {node: '>=14.17'}
+    hasBin: true
+
+  undici-types@6.21.0:
+    resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
+
+snapshots:
+
+  '@elenajs/core@1.0.1': {}
+
+  '@types/node@22.20.1':
+    dependencies:
+      undici-types: 6.21.0
+
+  typescript@5.9.3: {}
+
+  undici-types@6.21.0: {}

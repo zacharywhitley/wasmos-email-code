@@ -1,0 +1,12 @@
+[package]
+name = "wasmos-ui-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Shared type universe for the wasmos:ui reactive view protocol. WIT-generated bindings plus ergonomic Rust wrappers."
+
+[lib]
+
+[dependencies]

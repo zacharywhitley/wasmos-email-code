@@ -1,0 +1,54 @@
+//! Mount-time capability check.
+//!
+//! Phase 1 exposes only the entry point — an `AllowAll` implementation
+//! ships as the default. Phase 3+ will inspect component identity,
+//! parameter values, and continuation descriptors before granting.
+
+use std::sync::Arc;
+
+use crate::bindings::wasmos::ui::types::MountRequest;
+use crate::error::DenialReason;
+
+/// Opaque grant returned by a successful `check_mount`. Phase 1 only
+/// carries a display id; Phase 3+ will bundle audience, expiry, and any
+/// per-projection scope.
+#[derive(Debug, Clone)]
+pub struct CapabilityGrant {
+    id: Arc<str>,
+}
+
+impl CapabilityGrant {
+    #[must_use]
+    pub fn new(id: impl Into<Arc<str>>) -> Self {
+        Self { id: id.into() }
+    }
+
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+/// Mount-time gate. Called once per `UiRuntime::mount`. Runtime forwards
+/// the returned grant into the session record so subsequent commands
+/// carry it into audit records.
+pub trait CapabilityChecker: Send + Sync {
+    fn check_mount(&self, req: &MountRequest) -> Result<CapabilityGrant, DenialReason>;
+}
+
+/// Default checker: accepts every mount request. Convenient for the
+/// counter example and for tests; NOT appropriate for production use
+/// once Phase 3's policy layer lands.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AllowAll;
+
+impl CapabilityChecker for AllowAll {
+    fn check_mount(&self, req: &MountRequest) -> Result<CapabilityGrant, DenialReason> {
+        Ok(CapabilityGrant::new(format!(
+            "allow-all:{}:{}",
+            req.component, req.projection
+        )))
+    }
+}
+
+pub type SharedChecker = Arc<dyn CapabilityChecker>;
