@@ -269,6 +269,56 @@ Grants stored in `SqliteGrantStore` (per the authority plan) always
 carry the resolved form; audit records log both the caller's raw
 string and the resolved form so the resolution is traceable.
 
+### Cap granularity: per-action vs `/admin`+`/read`
+
+The grammar admits two granularity shapes and the workspace ships both.
+Surfaced by the S7 audit (`docs/design/s7-capability-audit.md`, M-2)
+after all four §17 providers landed:
+
+- **Per-action.** One cap per mutating verb, plus a shared reader:
+  `wasmos:component-manager/{load,unload,instantiate,start,stop}` +
+  `wasmos:component-manager/read`. Precise least-privilege — an operator
+  can grant `load` without also granting `unload`, and a runbook that
+  wants "restart this component" gets exactly `stop` + `start` without
+  a hidden path to `unload`. Downside: N+1 grants per principal per
+  subsystem, and easy to seed six of seven and wonder why one CALL
+  still 403s.
+- **Coarse admin/read.** Two caps per subsystem, mutations collapsed:
+  `wasmos:scheduler/{admin,read}`, `wasmos:chronos/{admin,read}`,
+  `wasmos:capability-authority/{admin,read}`. Two-cap surface is
+  trivial to reason about and trivial to seed. Downside: no way to
+  grant "read plus one specific mutation" — the smallest write-capable
+  grant is the whole mutation blob.
+
+The trade-off is real and neither shape is wrong. What matters for
+operators is that a grant of `wasmos:<subsystem>/admin` behaves
+oppositely across the two: for scheduler/chronos/authority it grants
+every mutation, for component-manager it grants **nothing** (no
+procedure declares `wasmos:component-manager/admin`). This ADR does
+not backport uniformity — churning a shipped provider's cap surface
+would invalidate existing seeded grants for no operator win — but
+does pick a default for what lands next.
+
+**Workspace default: `/admin` + `/read` for new subsystems.**
+Per-action is reserved for subsystems where the verbs are qualitatively
+different privileges, not merely different verbs on the same object.
+`component-manager` earns per-action because `load` (introducing new
+code into the runtime) is a categorically different trust decision
+from `stop` (halting code already trusted enough to have been loaded).
+Most subsystems don't have that split; a scheduler's `pause` and
+`cancel` are the same trust decision applied to different rows.
+
+**Current inconsistency stands, documented:**
+
+- `wasmos:component-manager/*` — per-action (five mutating caps + `read`).
+- `wasmos:scheduler/*`, `wasmos:chronos/*`,
+  `wasmos:capability-authority/*` — admin/read.
+
+Future subsystem authors default to admin/read unless they can name a
+concrete operator scenario where a single write cap in the middle of
+the surface is worth carrying. If the case is real, per-action is
+still fully in-grammar and the authority indexes it identically.
+
 ### Non-consequences (things this ADR does NOT change)
 
 - **`ProcedureDefinition::required_capability` stays `String`.** No
