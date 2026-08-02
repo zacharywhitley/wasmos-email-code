@@ -173,9 +173,15 @@ Spike run post-fix (2026-08-02):
 [spike] mountView OK — viewId=
 [spike] metadata: id= applicationInstance=counter-app- version=0 placement=browser
 [spike] snapshot: version=0 rootId=counter:root nodeCount=5
+[spike] initial counter value: '0'
 ```
 
-Mount + metadata + snapshot all succeed. Ships the sync-lift methods
+Mount + metadata + snapshot all succeed. Snapshot returns a real
+5-node tree with the counter's display text ("0"). Second fix:
+wasm-cm commit `44680cc` changes `ResourceCtx::wire_of` to return
+the REP (guest's internal rep value) instead of the opaque host
+handle — path 1c's diagnosis, empirically confirmed once the JSPI
+Promise wall was cleared. Ships the sync-lift methods
 on `view-session` (metadata, snapshot). Two follow-up walls remain:
 
 1. **`command` (async fn method) traps with
