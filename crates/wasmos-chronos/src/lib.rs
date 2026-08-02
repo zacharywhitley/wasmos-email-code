@@ -115,5 +115,6 @@
 
 pub mod calendar;
 pub mod core;
+pub mod planner;
 pub mod store;
 pub mod types;
