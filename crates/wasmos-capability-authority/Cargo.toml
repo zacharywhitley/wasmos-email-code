@@ -60,6 +60,12 @@ wasmos-runtime = { path = "../.." }
 # tests — persist-across-reopen + missing-parent-dir cases. Matches
 # the workspace pin at the root.
 tempfile = "3"
+# S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
+# strings this crate's `CapabilityAuthority` publishes. See
+# `every_required_capability_matches_adr_0012_grammar` in
+# `src/authority.rs::tests` and the intrinsics-only sibling in
+# `wasmos-runtime` (commit ddd408c).
+regex = "1"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

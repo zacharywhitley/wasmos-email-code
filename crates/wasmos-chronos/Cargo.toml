@@ -90,6 +90,14 @@ chrono-tz = "0.10"
 tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
 # Scratch directories for file-backed SqliteStore tests.
 tempfile = "3"
+# S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
+# strings on every ProcedureDefinition this crate publishes. See
+# `every_required_capability_matches_adr_0012_grammar` in
+# `src/procedures.rs::tests` and the intrinsics-only sibling in
+# `wasmos-runtime` (commit ddd408c). Kept as a direct dev-dep so
+# the test compiles even if a future refactor drops the transitive
+# path.
+regex = "1"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

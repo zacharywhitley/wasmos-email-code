@@ -63,6 +63,17 @@ uuid = { version = "1", features = ["v7"] }
 # component in 10 bytes without pulling a multi-MB `.wasm` fixture
 # into the test binary. Matches the workspace-root pin at Cargo.toml:62.
 wat = "1.0"
+# S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
+# strings this crate's `ComponentManager` publishes. See
+# `every_required_capability_matches_adr_0012_grammar` in
+# `src/provider.rs::tests` and the intrinsics-only sibling in
+# `wasmos-runtime` (commit ddd408c).
+regex = "1"
+# Same test parses each string through `CapabilityId::new` as the
+# authoritative accept/reject boundary. `wasmos-capability` is not
+# a production dep of this crate; scoping it to dev-dependencies
+# keeps the component manager's runtime graph unchanged.
+wasmos-capability = { path = "../wasmos-capability" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

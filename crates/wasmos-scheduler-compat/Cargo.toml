@@ -23,6 +23,17 @@ log = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
+# S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
+# strings this compat adapter publishes on the `wasmos.scheduler.*`
+# surface. See `every_required_capability_matches_adr_0012_grammar`
+# in `src/lib.rs::tests` and the intrinsics-only sibling in
+# `wasmos-runtime` (commit ddd408c).
+regex = "1"
+# Same test parses each string through `CapabilityId::new` as the
+# authoritative accept/reject boundary. `wasmos-capability` is not
+# a production dep of this crate; scoping it to dev-dependencies
+# keeps the compat adapter's runtime graph unchanged.
+wasmos-capability = { path = "../wasmos-capability" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

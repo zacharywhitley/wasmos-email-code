@@ -81,6 +81,17 @@ tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "m
 # drop + reopen a KvStore over the same underlying state. Pulls in
 # the same crate the production path uses (path above).
 wasm-continuity-kv-backend = { path = "../../../wasm-continuity/crates/wasm-continuity-kv-backend" }
+# S7 Rec-3: ADR-0012 grammar guardrail for `required_capability`
+# strings this crate's `SchedulerProcedureProvider` publishes. See
+# `every_required_capability_matches_adr_0012_grammar` in
+# `src/provider.rs::tests` and the intrinsics-only sibling in
+# `wasmos-runtime` (commit ddd408c).
+regex = "1"
+# Same test parses each string through `CapabilityId::new` as the
+# authoritative accept/reject boundary. `wasmos-capability` is not
+# a production dep of this crate; scoping it to dev-dependencies
+# keeps the scheduler's runtime graph unchanged.
+wasmos-capability = { path = "../wasmos-capability" }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -688,6 +688,52 @@ mod tests {
         (inmem, adapter)
     }
 
+    /// S7 audit Recommendation 3 — extends the intrinsics-only
+    /// grammar test in `wasmos-runtime` (commit ddd408c) so drift on
+    /// a compat-owned `required_capability` string is caught at
+    /// authorship in this crate's own test suite, before it ever
+    /// reaches the SqlService central `CapabilityId::new` sink.
+    ///
+    /// Asserts two independent invariants on every
+    /// [`ProcedureDefinition`] this adapter publishes:
+    ///
+    /// 1. `wasmos_capability::CapabilityId::new(&s)` accepts the
+    ///    string (the parser is intentionally loose — rejects only
+    ///    empty / whitespace — so this is the weakest half).
+    /// 2. The string matches the ADR-0012 grammar regex
+    ///    `^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$`
+    ///    — the strong half that would have caught H-1
+    ///    (`wasmos.system.admin`) the moment it was authored.
+    #[test]
+    fn every_required_capability_matches_adr_0012_grammar() {
+        use regex::Regex;
+        use wasmos_capability::CapabilityId;
+
+        let (_, adapter) = make_adapter();
+        let re = Regex::new(
+            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
+        )
+        .expect("grammar regex compiles");
+
+        for def in adapter.procedures() {
+            assert!(
+                CapabilityId::new(&def.required_capability).is_ok(),
+                "{}.{}: required_capability {:?} failed CapabilityId::new parse",
+                def.schema_name,
+                def.procedure_name,
+                def.required_capability,
+            );
+            assert!(
+                re.is_match(&def.required_capability),
+                "{}.{}: required_capability {:?} does not match ADR-0012 \
+                 grammar `<namespace>:<subsystem>/<action>[@<version>]`",
+                def.schema_name,
+                def.procedure_name,
+                def.required_capability,
+            );
+        }
+    }
+
     #[test]
     fn procedures_advertises_eight_wasmos_scheduler_procedures() {
         let (_, adapter) = make_adapter();

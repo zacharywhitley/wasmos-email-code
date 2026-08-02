@@ -4897,6 +4897,7 @@ name = "wasmos-capability-authority"
 version = "0.1.0"
 dependencies = [
  "log",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4916,6 +4917,7 @@ dependencies = [
  "chrono-tz",
  "cron",
  "log",
+ "regex",
  "serde",
  "serde_json",
  "sqlite-component-core",
@@ -4966,11 +4968,13 @@ name = "wasmos-component-manager"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.18",
  "uuid",
+ "wasmos-capability",
  "wasmos-runtime",
  "wasmos-sql-types",
  "wasmtime 47.0.2",
@@ -5163,12 +5167,14 @@ dependencies = [
  "chrono",
  "cron",
  "log",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
  "uuid",
  "wasm-continuity-kv-backend",
+ "wasmos-capability",
  "wasmos-runtime",
  "wasmos-sql-types",
 ]
@@ -5178,11 +5184,13 @@ name = "wasmos-scheduler-compat"
 version = "0.1.0"
 dependencies = [
  "log",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
  "tokio",
  "uuid",
+ "wasmos-capability",
  "wasmos-chronos",
  "wasmos-sql-types",
  "wasmos-time",

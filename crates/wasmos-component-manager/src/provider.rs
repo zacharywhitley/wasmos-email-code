@@ -318,6 +318,59 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
 mod tests {
     use super::*;
 
+    /// S7 audit Recommendation 3 — extends the intrinsics-only
+    /// grammar test in `wasmos-runtime` (commit ddd408c) so drift on
+    /// a component-manager-owned `required_capability` string is
+    /// caught at authorship in this crate's own test suite, before
+    /// it ever reaches the SqlService central `CapabilityId::new`
+    /// sink.
+    ///
+    /// Asserts two independent invariants on every
+    /// [`ProcedureDefinition`] this manager publishes:
+    ///
+    /// 1. `wasmos_capability::CapabilityId::new(&s)` accepts the
+    ///    string (the parser is intentionally loose — rejects only
+    ///    empty / whitespace — so this is the weakest half).
+    /// 2. The string matches the ADR-0012 grammar regex
+    ///    `^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$`
+    ///    — the strong half that would have caught H-1
+    ///    (`wasmos.system.admin`) the moment it was authored.
+    ///
+    /// Complements the existing
+    /// [`required_capabilities_use_adr_0012_grammar`] test, which
+    /// pins each cap by exact string; this one pins the *shape* so
+    /// a future per-action cap added without touching that test
+    /// still gets grammar-checked.
+    #[test]
+    fn every_required_capability_matches_adr_0012_grammar() {
+        use regex::Regex;
+        use wasmos_capability::CapabilityId;
+
+        let cm = ComponentManager::default();
+        let re = Regex::new(
+            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
+        )
+        .expect("grammar regex compiles");
+
+        for def in cm.procedures() {
+            assert!(
+                CapabilityId::new(&def.required_capability).is_ok(),
+                "{}.{}: required_capability {:?} failed CapabilityId::new parse",
+                def.schema_name,
+                def.procedure_name,
+                def.required_capability,
+            );
+            assert!(
+                re.is_match(&def.required_capability),
+                "{}.{}: required_capability {:?} does not match ADR-0012 \
+                 grammar `<namespace>:<subsystem>/<action>[@<version>]`",
+                def.schema_name,
+                def.procedure_name,
+                def.required_capability,
+            );
+        }
+    }
+
     #[test]
     fn declares_seven_procedures_under_wasmos_components() {
         let cm = ComponentManager::default();

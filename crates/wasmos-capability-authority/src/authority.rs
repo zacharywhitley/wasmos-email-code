@@ -852,6 +852,63 @@ mod tests {
         g
     }
 
+    /// S7 audit Recommendation 3 — extends the intrinsics-only
+    /// grammar test in `wasmos-runtime` (commit ddd408c) so drift on
+    /// a `wasmos.capabilities.*` `required_capability` string is
+    /// caught at authorship in this crate's own test suite, before
+    /// it ever reaches the SqlService central `CapabilityId::new`
+    /// sink.
+    ///
+    /// Asserts two independent invariants on every
+    /// [`ProcedureDefinition`] this authority publishes as its
+    /// `ProcedureProvider` surface:
+    ///
+    /// 1. `wasmos_capability::CapabilityId::new(&s)` accepts the
+    ///    string (the parser is intentionally loose — rejects only
+    ///    empty / whitespace — so this is the weakest half).
+    /// 2. The string matches the ADR-0012 grammar regex
+    ///    `^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$`
+    ///    — the strong half that would have caught H-1
+    ///    (`wasmos.system.admin`) the moment it was authored.
+    #[test]
+    fn every_required_capability_matches_adr_0012_grammar() {
+        use regex::Regex;
+        use wasmos_sql_types::procedures::ProcedureProvider;
+
+        let store: Arc<dyn GrantStore> =
+            Arc::new(SqliteGrantStore::open_in_memory().unwrap());
+        let clock: Arc<dyn Clock> = TestClock::at(0);
+        let auth = CapabilityAuthority::open_with_clock(
+            store,
+            GenesisPolicy::Config(vec![]),
+            clock,
+        )
+        .expect("authority opens with empty genesis");
+
+        let re = Regex::new(
+            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
+        )
+        .expect("grammar regex compiles");
+
+        for def in auth.procedures() {
+            assert!(
+                CapabilityId::new(&def.required_capability).is_ok(),
+                "{}.{}: required_capability {:?} failed CapabilityId::new parse",
+                def.schema_name,
+                def.procedure_name,
+                def.required_capability,
+            );
+            assert!(
+                re.is_match(&def.required_capability),
+                "{}.{}: required_capability {:?} does not match ADR-0012 \
+                 grammar `<namespace>:<subsystem>/<action>[@<version>]`",
+                def.schema_name,
+                def.procedure_name,
+                def.required_capability,
+            );
+        }
+    }
+
     #[test]
     fn open_with_empty_policy_bootstraps_clean() {
         let auth = open_empty();
