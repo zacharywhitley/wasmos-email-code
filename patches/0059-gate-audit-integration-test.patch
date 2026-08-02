@@ -1,0 +1,520 @@
+From 0000000000000000000000000000000000000058 Mon Sep 17 00:00:00 2001
+From: m39 <m39@local>
+Date: Sun, 2 Aug 2026 11:00:00 -0400
+Subject: [PATCH] test(m39-gate-audit-integration): correlate router-truth vs
+ wasm-side gate stats
+
+Closes the M38-gate-audit-wit M39-followup called out in
+`docs/milestone-38-gate-audit-wit.md`:
+
+  > Integration test correlating router-side truth vs wasm-side
+  > `Session.dropNoticeGateStats()` load. A small Rust integration
+  > test in `regions/dropnotice.rs` that spawns two faces (one
+  > capable, one not, one with cadence 0) and reads the stats via
+  > the raw Session API would close the loop. ~50 LOC.
+
+M37 (patch 0054) shipped a per-face `FaceState::drop_notice_gate_
+outcome: Arc<AtomicU64>` — a tri-state audit counter encoding the
+outcome of the M35/M36 wire-flush gate at `Gateway::new_transport_
+unicast` registration time (`ON_CAPABLE=0`, `OFF_NON_CAPABLE=1`,
+`OFF_CADENCE_ZERO=2`).
+
+M38 (patch 0056) shipped the wasm-facing `Session::drop_notice_gate_
+stats() -> Vec<(u64, u64)>` accessor that walks the local mini-
+router's `TablesData::faces` map and returns one `(face-id, outcome)`
+pair per live face, sorted by `face_id` for stable diagnostic-diff
+ordering, with an empty-Vec fallback on closed session.
+
+Neither patch shipped an integration test that closes the loop —
+proving that the wasm-side snapshot matches the router-side truth
+face-by-face. Patch 0058 adds three tests to
+`net::tests::regions::dropnotice`:
+
+  * `m39_gate_stats_correlates_router_truth` — build a 3-face
+    topology covering every tri-state bucket (ON_CAPABLE via a
+    capable peer + default cadence; OFF_NON_CAPABLE via a
+    non-capable peer + default cadence; OFF_CADENCE_ZERO via a
+    capable peer + a per-face cadence=0 override from the M38
+    override map). Read each face's atomic directly, construct a
+    real `Session` on the harness's underlying `Runtime`, invoke
+    `Session::drop_notice_gate_stats()`, and assert the returned
+    list contains each face's `(id, outcome)` tuple. Also
+    verifies the sort-by-face-id contract on the snapshot output.
+  * `m39_gate_stats_sorted_by_face_id` — register five faces
+    alternating between two subregions (to defeat any incidental
+    HashMap iteration order that happens to sort correctly),
+    call the accessor, assert the returned list is monotonically
+    non-decreasing by face id, and assert every id appears at
+    most once (the accessor iterates a `HashMap<FaceId, ...>` so
+    this is structurally guaranteed; the assertion locks the
+    invariant in against future refactors).
+  * `m39_gate_stats_returns_empty_on_closed_session` — open a
+    self-contained session via `session::open(Config::default())`,
+    verify the pre-close snapshot is non-empty (the session's own
+    local face is present), close the session via
+    `session.close().await`, verify `session.is_closed()`, then
+    verify the post-close snapshot is `Vec::new()`. Locks in the
+    patch 0056 fallback contract that diagnostic polling loops
+    depend on to survive teardown without a special-case error
+    branch.
+
+Also adds a small helper on the test-only `Harness` struct in
+`regions/mod.rs` — `pub(crate) fn runtime(&self) -> Option<&Runtime>`
+— to expose the harness's underlying `Runtime` so the M39 correlation
+tests can construct a real `Session` on top of the SAME runtime the
+harness's `Gateway` wraps. Without this, the wasm-side accessor
+would be reading a DIFFERENT `TablesData::faces` map than the M35/M36
+gate populated, and the correlation would be meaningless.
+
+Constructing a Session on the harness's runtime registers one extra
+LOCAL face (the session's own primitives face) — local faces never
+traverse `Gateway::new_transport_unicast`, so that face carries the
+`OFF_CADENCE_ZERO` initialiser value and the correlation still holds
+cleanly (the test asserts membership per face, not exact list
+length). The correlation-test's `.subregions([...])` includes
+`Region::Local` to satisfy the `Gateway::new_session` local-face
+registration path (`tables.hats[Region::Local]` must exist).
+
+Full dropnotice suite: 31 tests (5 M33 + 4 M34 + 5 M35 + 3 M36 +
+3+4 M37 + 4 M38 + 3 M39). Full zenoh --lib --features "test unstable"
+suite: 140/140 passing (137 baseline post-M38-combined + 3 new M39).
+
+Backward-compat:
+  * Tests-only change (`#[cfg(test)]` module) — zero production code
+    change, zero wire-protocol change.
+  * `cargo check -p zenoh` native + wasm32-wasip2 both clean.
+  * `Harness::runtime` accessor is `pub(crate)` + `#[allow(dead_code)]`
+    — invisible outside the test module.
+
+See docs/milestone-39-gate-audit-integration.md for the full landing
+story.
+---
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index a4ebb06af..8be76d65a 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -1011,6 +1011,26 @@ impl Harness {
+
+     pub(crate) fn zid(&self) -> ZenohIdProto {
+         self.zid
++    }
++
++    /// Patch 0058 (M39-gate-audit-integration): expose the harness's
++    /// underlying [`Runtime`] so integration tests can build a real
++    /// [`crate::api::session::Session`] on top of the SAME runtime the
++    /// harness's [`Gateway`] wraps. Used by the M39 integration tests
++    /// in `net::tests::regions::dropnotice` to correlate the router-
++    /// side per-face `drop_notice_gate_outcome` atomic load with the
++    /// wasm-facing `Session::drop_notice_gate_stats()` accessor —
++    /// both walk the same `TablesData::faces` map so the two views
++    /// must agree.
++    ///
++    /// Returns `None` for harnesses built with
++    /// [`HarnessBuilder::start_runtime`]`(false)`, which construct a
++    /// [`Gateway`] directly without a backing `Runtime`. Every M35+
++    /// test builds with the default `start_runtime = true`, so the
++    /// M39 tests can `.expect(...)` this unconditionally.
++    #[allow(dead_code)]
++    pub(crate) fn runtime(&self) -> Option<&Runtime> {
++        self._runtime.as_ref()
+     }
+
+     pub(crate) fn new_session(&self) -> MockFace {
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 6d30f7fab..27274b39f 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -2523,5 +2523,393 @@
+          drop_notice_supported=false must NOT spawn a task — observed \
+          {} OAM_DROP_NOTICE frames after a 1_100ms wait (> one 700ms tick)",
+         oams.len(),
++    );
++}
++
++// -------------------------------------------------------------------
++// Patch 0058 (M39-gate-audit-integration) — correlate the wasm-side
++// `Session::drop_notice_gate_stats()` snapshot against the router-
++// side per-face `FaceState::drop_notice_gate_outcome` atomic load.
++//
++// M37 (patch 0054) shipped the per-face tri-state gate-outcome
++// counter on `FaceState`. M38 (patch 0056) shipped the wasm-facing
++// `Session::drop_notice_gate_stats() -> Vec<(u64, u64)>` accessor
++// that walks `TablesData::faces` and returns one `(face-id, outcome)`
++// pair per live face. Both patches shipped clean, but neither
++// includes an integration test correlating the two views — the M38
++// landing doc M39-followup called this out explicitly.
++//
++// The three tests below close that loop:
++//
++//   * `m39_gate_stats_correlates_router_truth` — build a 3-face
++//     tri-state topology (ON_CAPABLE / OFF_NON_CAPABLE /
++//     OFF_CADENCE_ZERO), read each face's atomic directly, then read
++//     the session snapshot, then assert the two views agree tuple-
++//     for-tuple.
++//   * `m39_gate_stats_sorted_by_face_id` — register a handful of
++//     faces and assert the returned list is monotonically sorted by
++//     `face_id` (patch 0056 promises this ordering for stable
++//     diagnostic diffs; the correlation test asserts membership but
++//     not ordering).
++//   * `m39_gate_stats_returns_empty_on_closed_session` — open a
++//     self-contained session, verify the snapshot is non-empty,
++//     close the session, verify the snapshot degrades to `Vec::new()`
++//     (patch 0056 fallback for the "empty snapshot on closed
++//     session" contract — a polling loop must survive teardown
++//     without a special-case error branch).
++//
++// The M39 tests build a real `crate::api::session::Session` on top
++// of the harness's runtime (exposed via patch 0058's
++// `Harness::runtime()` accessor) so the correlation exercises the
++// production `Session::drop_notice_gate_stats` code path, not a
++// duplicated table walk. Constructing a Session on the harness
++// runtime registers one extra LOCAL face (the session's own
++// primitives face) — that face never traverses
++// `Gateway::new_transport_unicast`, so it retains the
++// `OFF_CADENCE_ZERO` initialiser value and the correlation still
++// passes cleanly.
++// -------------------------------------------------------------------
++
++/// M39 — correlate router-side truth against the wasm-facing
++/// `Session::drop_notice_gate_stats()` snapshot on a 3-face topology
++/// that covers every tri-state bucket (`ON_CAPABLE`,
++/// `OFF_NON_CAPABLE`, `OFF_CADENCE_ZERO`).
++///
++/// Uses the M38 per-face cadence override map (patch 0057) to force
++/// `OFF_CADENCE_ZERO` on face C alone while leaving the runtime
++/// default cadence in play for faces A and B — the alternative
++/// (`HarnessBuilder::drop_notice_cadence_ms(Some(0))`) would clamp
++/// EVERY face to `OFF_CADENCE_ZERO` and prevent covering the
++/// `ON_CAPABLE` / `OFF_NON_CAPABLE` arms in the same run.
++#[test]
++fn m39_gate_stats_correlates_router_truth() {
++    use crate::api::session;
++    use crate::net::routing::dispatcher::face::drop_notice_gate_outcome as gate;
++    use zenoh_core::Wait;
++
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++    const S3: Region = Region::South {
++        id: 2,
++        mode: WhatAmI::Peer,
++    };
++
++    // Face C gets a per-face cadence=0 override — the ONLY arm that
++    // resolves to OFF_CADENCE_ZERO without clamping A and B. The
++    // override key matches on `face.state.zid`, which flows from
++    // `FaceDef::zid` through `mock_transport_unicast` into
++    // `Gateway::new_transport_unicast`.
++    let face_c_zid = zenoh_protocol::core::ZenohIdProto::rand();
++    let mut overrides = std::collections::HashMap::new();
++    overrides.insert(zenoh_config::ZenohId::from(face_c_zid), 0u64);
++
++    // NOTE: `Region::Local` is required alongside the three South
++    // subregions so `Gateway::new_session` (called by
++    // `Session::init → runtime.new_primitives` below) can look up
++    // `tables.hats[Region::Local]` when registering the session's
++    // own local face. Omitting it panics on `.unwrap()` at
++    // `gateway.rs`'s `tables.hats[face.state.region].new_local_face`.
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1, S2, S3])
++        .drop_notice_face_cadence_overrides(overrides)
++        .build();
++
++    // Face A: capable peer + default cadence (no override match) →
++    // ON_CAPABLE (both halves of the M35/M36 gate satisfied).
++    let face_a = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    // Face B: non-capable peer + default cadence → OFF_NON_CAPABLE
++    // (M36 half loses; cadence half wins).
++    let face_b = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .drop_notice_supported(false),
++    );
++    // Face C: capable peer + override cadence=0 → OFF_CADENCE_ZERO
++    // (M35 half wins; peer capability is not consulted per the
++    // control-flow precedence rule in patch 0054's field doc).
++    let face_c = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S3)
++            .zid(face_c_zid)
++            .drop_notice_supported(true),
++    );
++
++    // Router-side truth — read each face's atomic directly. These are
++    // the values the wasm-side snapshot MUST reproduce.
++    let a_id = face_a.face.state.id as u64;
++    let b_id = face_b.face.state.id as u64;
++    let c_id = face_c.face.state.id as u64;
++    let a_out = face_a
++        .face
++        .state
++        .drop_notice_gate_outcome
++        .load(Ordering::Relaxed);
++    let b_out = face_b
++        .face
++        .state
++        .drop_notice_gate_outcome
++        .load(Ordering::Relaxed);
++    let c_out = face_c
++        .face
++        .state
++        .drop_notice_gate_outcome
++        .load(Ordering::Relaxed);
++    assert_eq!(
++        a_out,
++        gate::ON_CAPABLE,
++        "M39 precondition broken: face A (capable peer + default \
++         cadence) must resolve to ON_CAPABLE (0); observed {}",
++        a_out,
++    );
++    assert_eq!(
++        b_out,
++        gate::OFF_NON_CAPABLE,
++        "M39 precondition broken: face B (non-capable peer + default \
++         cadence) must resolve to OFF_NON_CAPABLE (1); observed {}",
++        b_out,
++    );
++    assert_eq!(
++        c_out,
++        gate::OFF_CADENCE_ZERO,
++        "M39 precondition broken: face C (capable peer + override \
++         cadence=0) must resolve to OFF_CADENCE_ZERO (2); observed {}",
++        c_out,
++    );
++
++    // Construct a Session on the SAME runtime the harness's gateway
++    // wraps. `Session::init` registers one extra LOCAL face (the
++    // session's own primitives face) — local faces never traverse
++    // `Gateway::new_transport_unicast`, so that face carries the
++    // OFF_CADENCE_ZERO initialiser value and the correlation still
++    // holds. Using `Runtime → GenericRuntime` (via
++    // `From<Runtime> for GenericRuntime`) preserves the
++    // `static_runtime` slot so `session.drop_notice_gate_stats()`
++    // walks the harness's `TablesData::faces` rather than bailing
++    // out via the plugin-runtime fallback.
++    let runtime = g
++        .runtime()
++        .expect("M39 harness must be built with a Runtime")
++        .clone();
++    let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
++
++    // Wasm-side snapshot — the accessor patch 0056 shipped.
++    let stats = sess.drop_notice_gate_stats();
++
++    // Build the expected map by iterating the tables directly — this
++    // mirrors what the accessor does internally, but keyed off the
++    // face identity we captured above so the assertion messages call
++    // out which arm broke.
++    let ids: Vec<u64> = stats.iter().map(|(fid, _)| *fid).collect();
++    let by_id: std::collections::HashMap<u64, u64> =
++        stats.iter().copied().collect();
++
++    // Assertion (1): the snapshot lists every face we care about with
++    // the expected outcome. We do NOT assert on the exact list length
++    // — the session's own local face is in there too, and the harness
++    // may register other transport-adjacent faces we don't need to
++    // enumerate here.
++    for (label, id, expected) in [
++        ("A ON_CAPABLE", a_id, gate::ON_CAPABLE),
++        ("B OFF_NON_CAPABLE", b_id, gate::OFF_NON_CAPABLE),
++        ("C OFF_CADENCE_ZERO", c_id, gate::OFF_CADENCE_ZERO),
++    ] {
++        let got = by_id.get(&id).copied().unwrap_or_else(|| {
++            panic!(
++                "M39 correlation broken: face {label} (id={id}) is \
++                 missing from Session::drop_notice_gate_stats() \
++                 snapshot; snapshot ids={:?}",
++                ids
++            )
++        });
++        assert_eq!(
++            got, expected,
++            "M39 correlation broken: face {label} (id={id}) reported \
++             outcome {got} via Session::drop_notice_gate_stats(), but \
++             direct atomic load on the same face returned {expected}",
++        );
++    }
++
++    // Assertion (2): the snapshot is sorted by face id (patch 0056
++    // promises this so downstream diagnostic diffs stay clean across
++    // consecutive polls).
++    let mut sorted = ids.clone();
++    sorted.sort();
++    assert_eq!(
++        ids, sorted,
++        "M39 correlation broken: Session::drop_notice_gate_stats() \
++         must return face ids in monotonically non-decreasing order \
++         (patch 0056 sort-by-face-id contract); observed {:?}",
++        ids,
+     );
+ }
++
++/// M39 — verify the sort-by-face-id ordering contract patch 0056
++/// promises. Registers several faces in a non-sorted-by-registration-
++/// order pattern (interleaved regions/modes) and asserts the returned
++/// list is monotonically non-decreasing. Face IDs are assigned by a
++/// runtime counter that increments on registration, so any face
++/// created later will have a strictly higher id than any face
++/// created earlier — the returned list's sort key must therefore
++/// preserve registration order.
++#[test]
++fn m39_gate_stats_sorted_by_face_id() {
++    use crate::api::session;
++    use zenoh_core::Wait;
++
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // See the sibling `m39_gate_stats_correlates_router_truth` note
++    // on why `Region::Local` must be in the subregions list.
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1, S2])
++        .build();
++
++    // Register five faces, alternating between the two subregions so
++    // the HashMap iteration order (unsorted) is unlikely to match the
++    // registration order by coincidence. The sort contract must hold
++    // regardless of how HashMap chooses to bucket entries.
++    let mut faces = Vec::new();
++    for i in 0..5u32 {
++        let region = if i % 2 == 0 { S1 } else { S2 };
++        let f = g.new_face(
++            FaceDef::default()
++                .mode(WhatAmI::Peer)
++                .region(region)
++                .drop_notice_supported(true),
++        );
++        faces.push(f);
++    }
++
++    let runtime = g
++        .runtime()
++        .expect("M39 harness must be built with a Runtime")
++        .clone();
++    let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
++
++    let stats = sess.drop_notice_gate_stats();
++    let ids: Vec<u64> = stats.iter().map(|(fid, _)| *fid).collect();
++    let mut sorted = ids.clone();
++    sorted.sort();
++    assert_eq!(
++        ids, sorted,
++        "M39 sort contract broken: Session::drop_notice_gate_stats() \
++         must return face ids in monotonically non-decreasing order \
++         (patch 0056 sort-by-face-id contract); observed {:?}",
++        ids,
++    );
++
++    // Belt-and-braces: every id must appear at most once (the
++    // accessor iterates the `HashMap<FaceId, ...>` so uniqueness
++    // is structurally guaranteed, but locking in this invariant
++    // catches any future refactor that widens the walk to a
++    // multimap or duplicates faces across shards).
++    let mut seen = std::collections::HashSet::new();
++    for id in &ids {
++        assert!(
++            seen.insert(*id),
++            "M39 sort contract broken: face id {} appears more than \
++             once in the snapshot (structurally impossible under the \
++             HashMap<FaceId, ...> walk); full ids={:?}",
++            id,
++            ids,
++        );
++    }
++    assert!(
++        ids.len() >= faces.len(),
++        "M39 sort contract broken: the snapshot must include at \
++         least the {} faces we registered plus the session's own \
++         local face; observed {} entries",
++        faces.len(),
++        ids.len(),
++    );
++}
++
++/// M39 — verify the closed-session fallback contract patch 0056
++/// promises. Opens a self-contained session (via `session::open`, a
++/// full-stack path with its own runtime — no harness plumbing), reads
++/// the snapshot while the session is live, closes the session, then
++/// reads the snapshot again. The post-close read MUST degrade to
++/// `Vec::new()` rather than panic, error, or return stale data —
++/// diagnostic polling loops depend on this fallback to survive
++/// teardown without a special-case branch (see the wasm wrapper's
++/// `putStats()` for the same fallback shape).
++#[test]
++fn m39_gate_stats_returns_empty_on_closed_session() {
++    use crate::api::session;
++    use crate::config::Config;
++
++    try_init_tracing_subscriber();
++
++    // Multi-thread scheduler required — Zenoh's runtime pool rejects
++    // a current-thread parent (see the M33 `session_receiver_end_to_
++    // end` test above for the same requirement).
++    let tokio_rt = tokio::runtime::Builder::new_multi_thread()
++        .worker_threads(1)
++        .enable_all()
++        .build()
++        .unwrap();
++    let sess = tokio_rt
++        .block_on(async { session::open(Config::default()).await.unwrap() });
++
++    // Pre-close: the accessor must return a non-empty snapshot — at
++    // minimum the session's own local face (registered by
++    // `Session::init` via `runtime.new_primitives`) is present.
++    let pre = sess.drop_notice_gate_stats();
++    assert!(
++        !pre.is_empty(),
++        "M39 closed-session contract broken: a LIVE session must \
++         report at least its own local face — observed empty snapshot",
++    );
++
++    // Close the session synchronously — CloseBuilder::wait() handles
++    // the tokio-TLS-missing case internally so we can call it from
++    // outside `tokio_rt.block_on`.
++    tokio_rt.block_on(async {
++        sess.close().await.expect("session close should succeed");
++    });
++    assert!(
++        sess.is_closed(),
++        "M39 closed-session contract broken: session.close().await \
++         should transition the session to the closed state \
++         (state.primitives = None)",
++    );
++
++    // Post-close: the accessor's fallback MUST kick in and return
++    // an empty Vec. Patch 0056's fallback reads `state.primitives`
++    // and short-circuits when the session has been closed, matching
++    // the wasm wrapper's `putStats()` shape.
++    let post = sess.drop_notice_gate_stats();
++    assert!(
++        post.is_empty(),
++        "M39 closed-session contract broken: Session::drop_notice_\
++         gate_stats() on a closed session must return Vec::new() so \
++         polling loops survive teardown without a special-case error \
++         branch; observed {} entries: {:?}",
++        post.len(),
++        post,
++    );
++}

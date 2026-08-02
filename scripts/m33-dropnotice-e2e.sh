@@ -115,6 +115,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0058 canary present"
+    if ! grep -q "m39_gate_stats_correlates_router_truth" upstream/zenoh/zenoh/src/net/tests/regions/dropnotice.rs; then
+        echo "  patch 0059 (M39-gate-audit-integration) not applied (m39_gate_stats_correlates_router_truth canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0059 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -161,12 +166,16 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # peer gate). Patch 0057 (M38-retune-override) contributes 4 more
     # (override applied at face creation, live override retunes existing
     # task, live override removed falls back to default, override
-    # respects the M36 peer gate). Total: 28.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 28 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 28 passing tests; see $A_LOG)"
+    # respects the M36 peer gate). Patch 0059 (M39-gate-audit-
+    # integration) contributes 3 more (correlate router-side truth
+    # against wasm-side Session::drop_notice_gate_stats snapshot,
+    # sort-by-face-id contract, closed-session empty-Vec fallback).
+    # Total: 31.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 31 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 31 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (28/28 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38)"
+    echo "[m33-e2e]   phase A OK (31/31 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3 M39)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----
