@@ -1,0 +1,30 @@
+[package]
+name = "wasmos-scheduler-compat"
+version = "0.1.0"
+edition = "2021"
+description = "Compat adapter that exposes the wasmos.scheduler.* procedure surface on top of a Chronos backend — ADR-0015 §Rollout S4. Lets external principals holding wasmos:scheduler/admin grants continue calling schedule/cancel/pause/resume/trigger-now/list/describe against a Chronos-managed store. Deliberately separate from the wasmos-scheduler crate so that crate's own Slice-S3/S4/S5 rollout continues in parallel — a deployment picks EITHER the direct wasmos-scheduler provider OR this compat adapter over Chronos, not both. Lives in its own crate so wasmos-scheduler doesn't take a heavy wasmos-chronos dep."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# The Chronos backend this adapter forwards to.
+wasmos-chronos = { path = "../wasmos-chronos" }
+# ProcedureProvider trait + Value cell type.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+# Clock the adapter reads for timestamps on forwarded operations.
+wasmos-time = { path = "../wasmos-time" }
+uuid = { version = "1", features = ["v7", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
