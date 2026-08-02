@@ -1938,6 +1938,51 @@ fn decode_imports_frame(ptr: u32, len: u32) -> Result<Vec<ImportRow<'static>>, &
     Ok(out)
 }
 
+// -----------------------------------------------------------------
+// §15.9 diagnostic trace-ring dump.
+// -----------------------------------------------------------------
+
+/// Copy `wasmcm_runtime`'s diagnostic trace ring into caller-provided
+/// memory. Returns the number of bytes written (clamped to
+/// `out_len`). Full-lossless dump is 8196 bytes: 256 entries × 32
+/// bytes + 4-byte monotonic write cursor at the tail.
+///
+/// Entry wire layout (repr(C), 32 bytes):
+///
+/// ```text
+///   u8  op          // 1=set, 2=get, 3=begin_task, 4=end_task
+///   u8  pad[3]
+///   u32 task_id
+///   u32 slot
+///   u32 pad2
+///   u64 value_lo
+///   u64 value_hi
+/// ```
+///
+/// Written entries live at `entries[i % 256]` where `i` runs
+/// `0..cursor`; a cursor > 256 indicates wrap-around. Callers should
+/// walk from `(cursor - 256).max(0) .. cursor` for chronological
+/// order.
+///
+/// # Safety
+///
+/// `out_ptr` must reference a writable guest-memory region of at
+/// least `out_len` bytes. Zero `out_ptr` or `out_len` is a safe no-op.
+#[no_mangle]
+pub extern "C" fn wasmcm_trace_dump(out_ptr: u32, out_len: u32) -> u32 {
+    if out_ptr == 0 || out_len == 0 {
+        return 0;
+    }
+    // SAFETY: caller warrants the buffer per doc; wasm32 is single-
+    // threaded so nothing else is writing here concurrently.
+    let out = unsafe {
+        core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len as usize)
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    let written = wasmcm_runtime::trace_dump(out) as u32;
+    written
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::{decode_wasmcm_value, encode_wasmcm_value};

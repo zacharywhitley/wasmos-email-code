@@ -46,6 +46,7 @@ use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::string::{String, ToString};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::cell::UnsafeCell;
 
 use wasmcm_adapter_gen::{generate_lift_adapter, GenError, TypeResolver};
 use wasmcm_canonical::{
@@ -8357,9 +8358,12 @@ impl<E: HostEngine> Runtime<E> {
         let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                // Diagnostic entry trace — op=7 for context.get entry.
+                trace_record(7, 0, slot, 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
+                    trace_record(8, 0, slot, 0);
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (ref): resource registry contended — outer marshalling holds the lock across a JSPI yield",
@@ -8368,6 +8372,10 @@ impl<E: HostEngine> Runtime<E> {
                 })?;
                 drop(reg);
                 let raw = async_task.lock().get_context(slot);
+                // Post-return trace — op=9 with the value we're about
+                // to hand back. If this differs from op=2 (inside
+                // AsyncTaskTable) something's re-writing it.
+                trace_record(9, 0, slot, raw);
                 let out = match ty {
                     wasmcm_ir::ContextValType::I32 => {
                         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -8421,9 +8429,15 @@ impl<E: HostEngine> Runtime<E> {
                         )));
                     }
                 };
+                // Diagnostic entry trace — fires BEFORE try_lock so we
+                // can distinguish "trampoline was called" from "wall27
+                // rejected the entry". Uses op=5 (distinct from the
+                // in-store SET at op=1). value_hi channel unused here.
+                trace_record(5, 0, slot, raw);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
+                    trace_record(6, 0, slot, raw);
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (mut): resource registry contended — outer marshalling holds the lock across a JSPI yield",
@@ -12159,6 +12173,153 @@ impl core::fmt::Display for AsyncTaskError {
     }
 }
 
+// ---------------------------------------------------------------
+// §15.9 diagnostic trace ring.
+//
+// A fixed-capacity ring of records emitted by `set_context`,
+// `get_context`, `begin_task`, and `end_task`. Exposed to the host
+// (JS or a native tool) via [`trace_dump`] so the browser spike can
+// dump post-panic evidence of exactly what task-id / slot / value
+// each op saw. The ring is a static `UnsafeCell` — safe on wasm32-
+// unknown-unknown (single-threaded) which is where the browser
+// spike runs.
+//
+// The trace is a pure diagnostic surface — dead code for release
+// consumers that never call `trace_dump`. Compiled in unconditionally
+// so runtime-guest can export the dump without a cargo feature bit.
+// ---------------------------------------------------------------
+
+/// One trace-ring entry. `#[repr(C)]` for a stable wire layout the
+/// JS side reads directly from wasm memory. Total 32 bytes.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TraceEntry {
+    /// Op code — 1=set, 2=get, 3=begin_task, 4=end_task.
+    pub op: u8,
+    _pad0: [u8; 3],
+    pub task_id: u32,
+    pub slot: u32,
+    _pad1: u32,
+    pub value_lo: u64,
+    pub value_hi: u64,
+}
+
+impl TraceEntry {
+    const ZERO: Self = Self {
+        op: 0,
+        _pad0: [0; 3],
+        task_id: 0,
+        slot: 0,
+        _pad1: 0,
+        value_lo: 0,
+        value_hi: 0,
+    };
+}
+
+const TRACE_CAP: usize = 256;
+const TRACE_ENTRY_SIZE: usize = core::mem::size_of::<TraceEntry>();
+
+/// Fixed-capacity ring. `cursor` is a MONOTONIC write count (not
+/// modulo TRACE_CAP), so the reader can tell whether the ring
+/// wrapped and where the oldest entry starts.
+pub struct TraceRing {
+    entries: [TraceEntry; TRACE_CAP],
+    cursor: u32,
+}
+
+impl TraceRing {
+    const fn new() -> Self {
+        Self {
+            entries: [TraceEntry::ZERO; TRACE_CAP],
+            cursor: 0,
+        }
+    }
+}
+
+struct TraceGlobal {
+    inner: UnsafeCell<TraceRing>,
+}
+
+// SAFETY: wasm32-unknown-unknown is single-threaded. Native tests
+// that touch the ring do so serially through the same static.
+#[allow(unsafe_code)]
+unsafe impl Sync for TraceGlobal {}
+
+static TRACE: TraceGlobal = TraceGlobal {
+    inner: UnsafeCell::new(TraceRing::new()),
+};
+
+/// Trace op: `context.set(slot, value)` on active task.
+pub const TRACE_OP_SET_CONTEXT: u8 = 1;
+/// Trace op: `context.get(slot)` on active task; `value` field is
+/// what the read returned.
+pub const TRACE_OP_GET_CONTEXT: u8 = 2;
+/// Trace op: `begin_task` — `slot` field carries new depth,
+/// `value_lo` is 1 if this was a nested reuse (existing task),
+/// 0 if a fresh allocation.
+pub const TRACE_OP_BEGIN_TASK: u8 = 3;
+/// Trace op: `end_task` — `slot` field carries new depth after
+/// decrement, `value_lo` is `u64::MAX` if this fired on an
+/// already-zero depth (spurious drop / over-end).
+pub const TRACE_OP_END_TASK: u8 = 4;
+
+/// Record a diagnostic entry. Cheap: one write into the ring, no
+/// allocation. Cursor wraps modulo `TRACE_CAP` for storage but the
+/// exposed count is monotonic.
+#[allow(unsafe_code)]
+pub fn trace_record(op: u8, task_id: u32, slot: u32, value: u64) {
+    // SAFETY: single-threaded target; the static is only touched
+    // through this function and `trace_dump`, and both hold the
+    // reference just long enough for one op.
+    unsafe {
+        let ring = &mut *TRACE.inner.get();
+        let idx = (ring.cursor as usize) % TRACE_CAP;
+        ring.entries[idx] = TraceEntry {
+            op,
+            _pad0: [0; 3],
+            task_id,
+            slot,
+            _pad1: 0,
+            value_lo: value,
+            value_hi: 0,
+        };
+        ring.cursor = ring.cursor.wrapping_add(1);
+    }
+}
+
+/// Copy the ring contents + cursor into `out`. Layout:
+///
+/// ```text
+///   [ TraceEntry × TRACE_CAP | u32 cursor ]
+///   = 256 * 32 + 4 = 8196 bytes
+/// ```
+///
+/// Returns the number of bytes actually written (clamped to
+/// `out.len()`). Truncating loses tail entries or the cursor — the
+/// caller should allocate the full 8196 bytes for a lossless dump.
+#[allow(unsafe_code)]
+pub fn trace_dump(out: &mut [u8]) -> usize {
+    // SAFETY: single-threaded; the read borrow releases before this
+    // function returns.
+    unsafe {
+        let ring = &*TRACE.inner.get();
+        let entries_bytes = TRACE_ENTRY_SIZE * TRACE_CAP;
+        let total = entries_bytes + 4;
+        let n = out.len().min(total);
+        let entries_slice = core::slice::from_raw_parts(
+            (&ring.entries as *const _) as *const u8,
+            entries_bytes,
+        );
+        let copy_entries = entries_bytes.min(n);
+        out[..copy_entries].copy_from_slice(&entries_slice[..copy_entries]);
+        if n >= entries_bytes + 4 {
+            let cursor_bytes = ring.cursor.to_le_bytes();
+            out[entries_bytes..entries_bytes + 4].copy_from_slice(&cursor_bytes);
+        }
+        n
+    }
+}
+
 impl AsyncTaskTable {
     /// Which task should host context read/write. Explicit if
     /// [`Self::begin_task`] is active; falls back to
@@ -12174,11 +12335,14 @@ impl AsyncTaskTable {
     /// Tier-B: routes through the currently-active task's entry.
     pub(crate) fn get_context(&self, slot: u32) -> u64 {
         let id = self.active_task();
-        self.tasks
+        let value = self
+            .tasks
             .get(&id)
             .and_then(|entry| entry.context.get(slot as usize).copied())
             .flatten()
-            .unwrap_or(0)
+            .unwrap_or(0);
+        trace_record(TRACE_OP_GET_CONTEXT, id, slot, value);
+        value
     }
 
     /// Write a context slot.  Grows the active task's context array on
@@ -12187,6 +12351,7 @@ impl AsyncTaskTable {
     /// callback iteration still sees the pointer the lift stashed.
     pub(crate) fn set_context(&mut self, slot: u32, value: u64) {
         let id = self.active_task();
+        trace_record(TRACE_OP_SET_CONTEXT, id, slot, value);
         let entry = self.tasks.entry(id).or_default();
         let idx = slot as usize;
         if idx >= entry.context.len() {
@@ -12214,6 +12379,7 @@ impl AsyncTaskTable {
     pub(crate) fn begin_task(&mut self) -> AsyncTaskId {
         if let Some(existing) = self.current_task {
             self.current_depth = self.current_depth.saturating_add(1);
+            trace_record(TRACE_OP_BEGIN_TASK, existing, self.current_depth, 1);
             return existing;
         }
         let id = self.next_task_id;
@@ -12223,6 +12389,7 @@ impl AsyncTaskTable {
         self.current_depth = 1;
         self.return_value = None;
         self.completed = false;
+        trace_record(TRACE_OP_BEGIN_TASK, id, 1, 0);
         id
     }
 
@@ -12234,10 +12401,13 @@ impl AsyncTaskTable {
     ///
     /// Idempotent when no task is in flight (depth already zero).
     pub(crate) fn end_task(&mut self) {
+        let cur = self.current_task.unwrap_or(0);
         if self.current_depth == 0 {
+            trace_record(TRACE_OP_END_TASK, cur, 0, u64::MAX);
             return;
         }
         self.current_depth -= 1;
+        trace_record(TRACE_OP_END_TASK, cur, self.current_depth, 0);
         if self.current_depth == 0 {
             if let Some(id) = self.current_task.take() {
                 self.tasks.remove(&id);
