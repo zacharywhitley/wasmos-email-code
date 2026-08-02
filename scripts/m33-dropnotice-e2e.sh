@@ -79,6 +79,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0051 canary present"
+    if ! grep -q "drop_notice_cadence_ms" upstream/zenoh/commons/zenoh-config/src/lib.rs; then
+        echo "  patch 0052 (M35-dropnotice-capability) not applied (drop_notice_cadence_ms canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0052 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -110,12 +115,15 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     echo "[m33-e2e]   --- rust-tests tail ---"
     tail -20 "$A_LOG"
     # Patch 0050 (M33) contributes 5 tests; patch 0051 (M34 wire
-    # delivery) contributes 4 more. Total: 9.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 9 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 9 passing tests; see $A_LOG)"
+    # delivery) contributes 4 more; patch 0052 (M35-dropnotice-capability)
+    # contributes 5 more (resolver-table sanity, harness-default,
+    # custom-cadence, disable-cadence end-to-end, live-update via
+    # TablesLock::update_config). Total: 14.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 14 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 14 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (9/9 dropnotice tests passed — 5 M33 + 4 M34)"
+    echo "[m33-e2e]   phase A OK (14/14 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----
