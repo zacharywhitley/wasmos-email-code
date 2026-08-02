@@ -1945,6 +1945,58 @@ pub mod exports {
                             .finish()
                     }
                 }
+                /// Milestone 38-gate-audit-wit — one entry of the tri-state
+                /// wire-flush gate-outcome snapshot returned by
+                /// `session.drop-notice-gate-stats`. Companion to patch 0054's
+                /// per-face `FaceState::drop_notice_gate_outcome` atomic — this
+                /// record surfaces the router-internal state on the WIT
+                /// boundary so wasm callers can plumb the counter into their
+                /// own metrics stacks alongside the M22-family observability
+                /// accessors (put-stats, update-config with
+                /// `observability/**`).
+                ///
+                /// The M37 (patch 0054) counter is populated ONCE per face at
+                /// `Gateway::new_transport_unicast` registration time; this
+                /// snapshot is a lock-free `AtomicU64::load(Relaxed)` per face
+                /// under a short read-lock on the local router's tables. See
+                /// docs/milestone-37-gate-audit.md and
+                /// docs/milestone-38-gate-audit-wit.md for the full story.
+                ///
+                /// `face-id`: the local router's `FaceId` (a `u64` from
+                /// upstream's `FaceId` alias); stable for the lifetime of the
+                /// face. Diagnostic pollers use it to correlate consecutive
+                /// snapshots. Face ids are assigned monotonically per router
+                /// instance; do NOT compare across separate sessions.
+                ///
+                /// `outcome`: the tri-state gate result, encoded per
+                /// `dispatcher::face::drop_notice_gate_outcome`:
+                ///   * `0` — `ON_CAPABLE`: cadence Some AND peer advertised
+                ///     `SupportsDropNotice` → wire-flush task WAS spawned.
+                ///   * `1` — `OFF_NON_CAPABLE`: cadence Some, peer did NOT
+                ///     advertise capability → suppressed.
+                ///   * `2` — `OFF_CADENCE_ZERO`: operator disabled emit
+                ///     (`observability.drop_notice_cadence_ms = 0`) → suppressed.
+                ///     Wins over `OFF_NON_CAPABLE` when both halves are off.
+                /// Any other value is a wrapper-side "unknown" sentinel and
+                /// should be surfaced as-is; the constants are defined by
+                /// upstream patch 0054's `drop_notice_gate_outcome` module.
+                #[repr(C)]
+                #[derive(Clone, Copy)]
+                pub struct DropNoticeGateStat {
+                    pub face_id: u64,
+                    pub outcome: u8,
+                }
+                impl ::core::fmt::Debug for DropNoticeGateStat {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        f.debug_struct("DropNoticeGateStat")
+                            .field("face-id", &self.face_id)
+                            .field("outcome", &self.outcome)
+                            .finish()
+                    }
+                }
                 /// Milestone 30-wit-observability — congestion-control strategy
                 /// applied on the wire for a single `put` call. Mirrors upstream
                 /// `zenoh_protocol::core::CongestionControl`; used by
@@ -4948,6 +5000,37 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_drop_notice_gate_stats_cabi<
+                    T: GuestSession,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::drop_notice_gate_stats(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec2 = (result0).into_boxed_slice();
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    ::core::mem::forget(vec2);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_drop_notice_gate_stats<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let base2 = l0;
+                    let len2 = l1;
+                    _rt::cabi_dealloc(base2, len2 * 16, 8);
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_open_cabi<T: Guest>(
                     arg0: *mut u8,
                     arg1: usize,
@@ -5789,6 +5872,45 @@ pub mod exports {
                         &self,
                         config_json5: _rt::String,
                     ) -> Result<(), SessionError>;
+                    /// Milestone 38-gate-audit-wit — snapshot the tri-state
+                    /// wire-flush gate-outcome counter (patch 0054, M37) for
+                    /// every face registered on this session's local mini-
+                    /// router. Returns one `drop-notice-gate-stat` per face —
+                    /// see that record's doc for the encoding.
+                    ///
+                    /// Conceptually a member of the `observability.*` family
+                    /// alongside `put-stats` and `update-config`: it exposes
+                    /// router-internal state at a cost bounded by "one atomic
+                    /// read per face + one short read-lock on the tables". No
+                    /// mutation, no async work, no `drive(...)`. Safe to call
+                    /// from a Prometheus scraper on a sub-second cadence.
+                    ///
+                    /// # Face count
+                    ///
+                    /// The wasm session's local mini-router owns one face per
+                    /// remote transport it terminates — typically one router
+                    /// connection in client mode, or a small number in peer
+                    /// mode. The returned list length matches that count; it
+                    /// does NOT include the router's own faces beyond this
+                    /// session's transport perimeter (a wasm consumer cannot
+                    /// observe a remote router's per-face gate state without
+                    /// a separate observability channel).
+                    ///
+                    /// # Closed-session behavior
+                    ///
+                    /// Returns an empty list when the session has been closed
+                    /// — the router's `TablesData::faces` map is torn down as
+                    /// part of session drop, so an empty snapshot is honest.
+                    /// Deliberately NOT modelled as `result<_, session-error>`
+                    /// so a diagnostic poller doesn't need a special-case
+                    /// branch to keep reading stats across teardown.
+                    ///
+                    /// # Ordering
+                    ///
+                    /// Entries are sorted by `face-id` so consecutive
+                    /// snapshots produce stable ordering — diff-based probes
+                    /// don't see spurious re-orderings.
+                    fn drop_notice_gate_stats(&self) -> _rt::Vec<DropNoticeGateStat>;
                 }
                 #[doc(hidden)]
                 macro_rules! __export_zenoh_runtime_session_0_1_0_cabi {
@@ -6080,6 +6202,20 @@ pub mod exports {
                         unsafe { $($path_to_types)*::
                         __post_return_method_session_update_config::<<$ty as
                         $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats")]
+                        unsafe extern "C" fn
+                        export_method_session_drop_notice_gate_stats(arg0 : * mut u8,) ->
+                        * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_session_drop_notice_gate_stats_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_drop_notice_gate_stats(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_session_drop_notice_gate_stats::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
                         (export_name = "zenoh:runtime/session@0.1.0#open")] unsafe extern
                         "C" fn export_open(arg0 : * mut u8, arg1 : usize,) -> * mut u8 {
                         unsafe { $($path_to_types)*:: _export_open_cabi::<$ty > (arg0,
@@ -6356,8 +6492,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3153] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc9\x17\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3259] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb3\x18\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -6372,7 +6508,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01Bk\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
+-network@0.1.0\x05\x03\x01Bp\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
 \x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0econnec\
 t-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01s\0\
 \x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -6388,39 +6524,41 @@ countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0d\x0atotal-p
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
 w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
 edw\x0breset-epochw\x17drops-by-subscriber-capw\x0eremote-droppedw\x16remote-dro\
-ps-by-reason\x18\x18remote-drop-notice-countw\x04\0\x09put-stats\x03\0\x1c\x01q\x03\
-\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\
-\x1e\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self!\0\"\x04\0\x20[\
-method]subscription.next-sample\x01#\x01p\x0c\x01@\x02\x04self!\x09max-county\0$\
-\x04\0&[method]subscription.next-sample-batch\x01%\x01@\x01\x04self!\x01\0\x04\0\
-\x1a[method]subscription.close\x01&\x01h\x14\x01@\x01\x04self'\0s\x04\0\x16[meth\
-od]query.key-expr\x01(\x04\0\x18[method]query.parameters\x01(\x01k\x08\x01@\x01\x04\
-self'\0)\x04\0\x15[method]query.payload\x01*\x01ks\x01@\x01\x04self'\0+\x04\0\x16\
-[method]query.encoding\x01,\x01j\0\x01\x05\x01@\x04\x04self'\x08key-exprs\x07pay\
-load\x08\x08encodings\0-\x04\0\x13[method]query.reply\x01.\x01@\x02\x04self'\x07\
-messages\0-\x04\0\x19[method]query.reply-error\x01/\x01@\x01\x04self'\x01\0\x04\0\
-\x14[method]query.finish\x010\x01h\x15\x01i\x14\x01k2\x01@\x01\x04self1\03\x04\0\
-\x1c[method]queryable.next-query\x014\x01@\x01\x04self1\x01\0\x04\0\x17[method]q\
-ueryable.close\x015\x01h\x16\x01k\x13\x01@\x01\x04self6\07\x04\0\x1f[method]repl\
-y-stream.next-reply\x018\x01@\x01\x04self6\x01\0\x04\0\x1a[method]reply-stream.c\
-lose\x019\x01h\x20\x01@\x03\x04self:\x08key-exprs\x07payload\x08\0-\x04\0\x13[me\
-thod]session.put\x01;\x01k\x1f\x01@\x04\x04self:\x08key-exprs\x07payload\x08\x12\
-congestion-control<\0-\x04\0\x20[method]session.put-with-options\x01=\x01@\x01\x04\
-self:\0\x1d\x04\0\x19[method]session.put-stats\x01>\x01@\x01\x04self:\0-\x04\0\x1f\
-[method]session.reset-put-stats\x01?\x01@\x02\x04self:\x05epochw\0-\x04\0([metho\
-d]session.reset-put-stats-at-epoch\x01@\x01i\x0d\x01j\x01\xc1\0\x01\x05\x01@\x02\
-\x04self:\x08key-exprs\0\xc2\0\x04\0\x19[method]session.subscribe\x01C\x01i\x15\x01\
-j\x01\xc4\0\x01\x05\x01@\x02\x04self:\x08key-exprs\0\xc5\0\x04\0![method]session\
-.declare-queryable\x01F\x01i\x16\x01j\x01\xc7\0\x01\x05\x01@\x04\x04self:\x08sel\
-ectors\x07payload)\x0dconsolidation\x0f\0\xc8\0\x04\0\x13[method]session.get\x01\
-I\x04\0\x15[method]session.close\x01?\x01@\x02\x04self:\x0atimeout-msy\0-\x04\0\x1b\
-[method]session.close-async\x01J\x01@\x02\x04self:\x07park-msy\0-\x04\0\x14[meth\
-od]session.pump\x01K\x01@\x02\x04self:\x0cconfig-json5s\0-\x04\0\x1d[method]sess\
-ion.update-config\x01L\x01i\x20\x01j\x01\xcd\0\x01\x05\x01@\x01\x0cconfig-json5s\
-\0\xce\0\x04\0\x04open\x01O\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%z\
-enoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\
-\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
-bindgen-rust\x060.41.0";
+ps-by-reason\x18\x18remote-drop-notice-countw\x04\0\x09put-stats\x03\0\x1c\x01r\x02\
+\x07face-idw\x07outcome}\x04\0\x15drop-notice-gate-stat\x03\0\x1e\x01q\x03\x05bl\
+ock\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\x20\x04\
+\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self#\0$\x04\0\x20[method]su\
+bscription.next-sample\x01%\x01p\x0c\x01@\x02\x04self#\x09max-county\0&\x04\0&[m\
+ethod]subscription.next-sample-batch\x01'\x01@\x01\x04self#\x01\0\x04\0\x1a[meth\
+od]subscription.close\x01(\x01h\x14\x01@\x01\x04self)\0s\x04\0\x16[method]query.\
+key-expr\x01*\x04\0\x18[method]query.parameters\x01*\x01k\x08\x01@\x01\x04self)\0\
++\x04\0\x15[method]query.payload\x01,\x01ks\x01@\x01\x04self)\0-\x04\0\x16[metho\
+d]query.encoding\x01.\x01j\0\x01\x05\x01@\x04\x04self)\x08key-exprs\x07payload\x08\
+\x08encodings\0/\x04\0\x13[method]query.reply\x010\x01@\x02\x04self)\x07messages\
+\0/\x04\0\x19[method]query.reply-error\x011\x01@\x01\x04self)\x01\0\x04\0\x14[me\
+thod]query.finish\x012\x01h\x15\x01i\x14\x01k4\x01@\x01\x04self3\05\x04\0\x1c[me\
+thod]queryable.next-query\x016\x01@\x01\x04self3\x01\0\x04\0\x17[method]queryabl\
+e.close\x017\x01h\x16\x01k\x13\x01@\x01\x04self8\09\x04\0\x1f[method]reply-strea\
+m.next-reply\x01:\x01@\x01\x04self8\x01\0\x04\0\x1a[method]reply-stream.close\x01\
+;\x01h\"\x01@\x03\x04self<\x08key-exprs\x07payload\x08\0/\x04\0\x13[method]sessi\
+on.put\x01=\x01k!\x01@\x04\x04self<\x08key-exprs\x07payload\x08\x12congestion-co\
+ntrol>\0/\x04\0\x20[method]session.put-with-options\x01?\x01@\x01\x04self<\0\x1d\
+\x04\0\x19[method]session.put-stats\x01@\x01@\x01\x04self<\0/\x04\0\x1f[method]s\
+ession.reset-put-stats\x01A\x01@\x02\x04self<\x05epochw\0/\x04\0([method]session\
+.reset-put-stats-at-epoch\x01B\x01i\x0d\x01j\x01\xc3\0\x01\x05\x01@\x02\x04self<\
+\x08key-exprs\0\xc4\0\x04\0\x19[method]session.subscribe\x01E\x01i\x15\x01j\x01\xc6\
+\0\x01\x05\x01@\x02\x04self<\x08key-exprs\0\xc7\0\x04\0![method]session.declare-\
+queryable\x01H\x01i\x16\x01j\x01\xc9\0\x01\x05\x01@\x04\x04self<\x08selectors\x07\
+payload+\x0dconsolidation\x0f\0\xca\0\x04\0\x13[method]session.get\x01K\x04\0\x15\
+[method]session.close\x01A\x01@\x02\x04self<\x0atimeout-msy\0/\x04\0\x1b[method]\
+session.close-async\x01L\x01@\x02\x04self<\x07park-msy\0/\x04\0\x14[method]sessi\
+on.pump\x01M\x01@\x02\x04self<\x0cconfig-json5s\0/\x04\0\x1d[method]session.upda\
+te-config\x01N\x01p\x1f\x01@\x01\x04self<\0\xcf\0\x04\0&[method]session.drop-not\
+ice-gate-stats\x01P\x01i\"\x01j\x01\xd1\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xd2\
+\0\x04\0\x04open\x01S\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:r\
+untime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0\
+G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindge\
+n-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

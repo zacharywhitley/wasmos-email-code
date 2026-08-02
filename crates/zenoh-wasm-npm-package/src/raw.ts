@@ -174,6 +174,26 @@ export interface RawDropsBySubscriberEntry {
     count: bigint;
 }
 
+/** Milestone 38-gate-audit-wit — raw jco-side entry of the
+ * DropNotice wire-flush gate-outcome snapshot returned by
+ * `RawSession.dropNoticeGateStats()`. Shape mirrors the WIT
+ * `drop-notice-gate-stat` record.
+ *
+ * `faceId` is the local mini-router's `FaceId` (upstream u64 alias);
+ * stable for the life of the face. `outcome` is the tri-state
+ * u8 encoded per `dispatcher::face::drop_notice_gate_outcome`
+ * (upstream patch 0054):
+ *   * `0` — ON_CAPABLE
+ *   * `1` — OFF_NON_CAPABLE
+ *   * `2` — OFF_CADENCE_ZERO
+ * The `Session.dropNoticeGateStats()` wrapper maps the u8 to a
+ * string tag for ergonomics; consumers of the raw surface receive
+ * the numeric encoding unchanged. */
+export interface RawDropNoticeGateStat {
+    faceId: bigint;
+    outcome: number;
+}
+
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */
 export interface RawSession {
     put(keyExpr: string, payload: Uint8Array): Promise<void>;
@@ -300,6 +320,19 @@ export interface RawSession {
      * warn-once no-op in `Session.updateConfig`.
      */
     updateConfig?(configJson5: string): void;
+    /**
+     * Milestone 38-gate-audit-wit — snapshot the tri-state wire-
+     * flush gate-outcome counter for every face registered on this
+     * session's local mini-router. Sync at the raw layer — the
+     * upstream accessor grabs one short read-lock on the tables and
+     * does one `AtomicU64::load(Relaxed)` per face; no async work,
+     * no `.await`, no `drive(...)` on the guest.
+     *
+     * Optional at runtime: pre-M38 transpiled artifacts don't
+     * expose it. The wrapper `Session.dropNoticeGateStats()`
+     * feature-detects and returns an empty array with a warn-once.
+     */
+    dropNoticeGateStats?(): RawDropNoticeGateStat[];
 }
 
 /** Raw jco-side subscription. */

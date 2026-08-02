@@ -778,6 +778,44 @@ export type CongestionControl =
     | { blockFirst: number };
 
 /**
+ * Milestone 38-gate-audit-wit — DropNotice wire-flush gate-outcome
+ * for a single face on this session's local mini-router. Returned
+ * as an array by `Session.dropNoticeGateStats()`.
+ *
+ * The `outcome` string is the wrapper's ergonomic projection of the
+ * upstream tri-state `u8` (patch 0054, M37):
+ *
+ *   * `'on-capable'` — wire-flush task WAS spawned (cadence Some AND
+ *     peer advertised the M36 `SupportsDropNotice` bit).
+ *   * `'off-non-capable'` — cadence Some, peer did NOT advertise
+ *     capability. The router silently suppresses OAM emit for this
+ *     face because the peer would drop the unknown OAM id.
+ *   * `'off-cadence-zero'` — the operator set
+ *     `observability.drop_notice_cadence_ms = 0`. Wins over the
+ *     `off-non-capable` arm when both halves are off (control-flow
+ *     precedence — the operator's explicit disable is the higher-
+ *     signal cause).
+ *   * `'unknown'` — a numeric outcome the wrapper does not
+ *     recognize. Emitted for forward-compat with a hypothetical
+ *     future upstream patch that widens the tri-state enum; probes
+ *     that need the raw byte should peek at `outcomeCode`.
+ *
+ * `outcomeCode` is the raw `u8` verbatim — kept alongside the
+ * ergonomic tag so a downstream metrics exporter can label its
+ * time-series with the numeric encoding without re-parsing the
+ * string.
+ *
+ * See docs/milestone-37-gate-audit.md for the router-side counter
+ * story and docs/milestone-38-gate-audit-wit.md for the WIT wrapper
+ * design.
+ */
+export interface DropNoticeGateStat {
+    faceId: bigint;
+    outcome: 'on-capable' | 'off-non-capable' | 'off-cadence-zero' | 'unknown';
+    outcomeCode: number;
+}
+
+/**
  * Milestone 18 — options for `Session.putBackoff`. Delivered-once
  * put with a wrapper-side backoff loop that treats plateauing
  * `totalPuts` OR a rising `putErrors` counter as a backpressure
@@ -1022,6 +1060,15 @@ export class Session implements SessionGate {
      * override is missing).
      */
     private warnedNoPutWithOptions = false;
+    /**
+     * @internal — M38 wrapper — one-shot flag so a
+     * `dropNoticeGateStats()` caller on a pre-M38 raw runtime gets
+     * exactly one warning instead of flooding the console.
+     * Independent of every other warn-once flag — pre-M38 raw
+     * runtimes still have every other M20/M23/M29/M30/M33 method;
+     * only the gate-audit accessor is missing.
+     */
+    private warnedNoDropNoticeGateStats = false;
 
     /** @internal — construct via `Session.open`. */
     private constructor(raw: RawSession, snapshot: OpenSnapshot) {
@@ -2116,6 +2163,91 @@ export class Session implements SessionGate {
             `session.updateConfig`,
             async () => wrapAsync(async () => await Promise.resolve(rawFn(wire))),
         );
+    }
+
+    /**
+     * Milestone 38-gate-audit-wit — snapshot the tri-state
+     * DropNotice wire-flush gate-outcome (patch 0054, M37) for
+     * every face registered on this session's local mini-router.
+     * Companion to `Session.updateConfig({ observability: {
+     * dropNoticeCadenceMs: ... } })`: `updateConfig` sets the
+     * cadence, this accessor lets you observe which faces the
+     * cadence-plus-capability gate ended up enabling.
+     *
+     * ## Typical use
+     *
+     * A Prometheus scraper polls this every 15s (or a browser
+     * probe queries it once during a diagnostic) and labels each
+     * gauge with `{ face_id, outcome }`. A rising count in the
+     * `off-non-capable` bucket flags peers running a pre-M34
+     * upstream that don't advertise the capability bit; a rising
+     * count in `off-cadence-zero` flags either an operator
+     * explicit disable or a bug that clamped the cadence to zero.
+     *
+     * ## Face count
+     *
+     * The wasm session's local mini-router owns one face per
+     * remote transport (typically 1 in client mode, a small
+     * handful in peer mode). The returned array length matches
+     * that count exactly — it does NOT include a peer router's
+     * OWN faces. A wasm consumer has no observability into remote
+     * router faces without a separate channel.
+     *
+     * ## Runtime routing + fallback
+     *
+     * Not routed through the per-Session mutex — the accessor is
+     * a lock-free `AtomicU64::load(Relaxed)` per face on the
+     * guest side, so serializing it behind an in-flight `put`
+     * would give the caller a stale snapshot at the exact moment
+     * they most want a live one. Matches the routing shape of
+     * `putStats()`.
+     *
+     * Falls back to an empty array with a warn-once when the raw
+     * runtime doesn't expose `dropNoticeGateStats` (pre-M38
+     * transpiled artifact) — forward-compatible consumers can
+     * call this in a loop without a runtime exception on older
+     * artifacts.
+     *
+     * ## Closed-session behavior
+     *
+     * Returns an empty array when the session has been closed
+     * (matches the guest's own closed-session branch). A probe
+     * that runs across a session teardown does NOT throw — it
+     * simply sees a list that used to be nonempty go empty.
+     *
+     * @example
+     * ```ts
+     * const stats = await sess.dropNoticeGateStats();
+     * for (const s of stats) {
+     *     console.log(`face ${s.faceId}: ${s.outcome} (code ${s.outcomeCode})`);
+     * }
+     * const suppressed = stats.filter(s => s.outcome !== 'on-capable').length;
+     * if (suppressed > 0) {
+     *     console.warn(`${suppressed} faces have wire-flush suppressed`);
+     * }
+     * ```
+     */
+    async dropNoticeGateStats(): Promise<DropNoticeGateStat[]> {
+        if (typeof this.raw.dropNoticeGateStats !== 'function') {
+            if (!this.warnedNoDropNoticeGateStats) {
+                this.warnedNoDropNoticeGateStats = true;
+                // eslint-disable-next-line no-console
+                console.warn(
+                    '[zenoh-wasm] Session.dropNoticeGateStats: raw runtime is pre-M38; ' +
+                    'returning empty list. Re-run regen-runtime.sh to enable.',
+                );
+            }
+            return [];
+        }
+        // Sync at the raw layer (upstream accessor + one atomic per
+        // face); wrap with Promise.resolve so a future WIT extension
+        // that promotes it to async doesn't break the wrapper.
+        const raw = await Promise.resolve(this.raw.dropNoticeGateStats());
+        return raw.map((entry) => ({
+            faceId: entry.faceId,
+            outcome: outcomeCodeToTag(entry.outcome),
+            outcomeCode: entry.outcome,
+        }));
     }
 
     /**
@@ -3343,6 +3475,27 @@ function congestionToRaw(cc: CongestionControl): RawCongestionControl {
     // fallback so a caller who bypasses TS still gets a sane raw
     // shape rather than an ABI panic.
     return { tag: 'drop' };
+}
+
+/**
+ * Milestone 38-gate-audit-wit — map the upstream tri-state u8 into
+ * the wrapper's ergonomic string tag. See the `DropNoticeGateStat`
+ * type doc for the value story.
+ *
+ * Any unrecognized code (a hypothetical future upstream widening or
+ * a corrupted byte) resolves to `'unknown'` — the numeric byte is
+ * still available on `outcomeCode` for consumers that want to
+ * plumb the raw encoding through unchanged.
+ */
+function outcomeCodeToTag(
+    code: number,
+): 'on-capable' | 'off-non-capable' | 'off-cadence-zero' | 'unknown' {
+    switch (code) {
+        case 0: return 'on-capable';
+        case 1: return 'off-non-capable';
+        case 2: return 'off-cadence-zero';
+        default: return 'unknown';
+    }
 }
 
 async function registerWithHostImpl(url: string, ws: WebSocketLike): Promise<void> {

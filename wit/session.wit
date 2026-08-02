@@ -623,6 +623,46 @@ interface session {
         count: u64,
     }
 
+    /// Milestone 38-gate-audit-wit — one entry of the tri-state
+    /// wire-flush gate-outcome snapshot returned by
+    /// `session.drop-notice-gate-stats`. Companion to patch 0054's
+    /// per-face `FaceState::drop_notice_gate_outcome` atomic — this
+    /// record surfaces the router-internal state on the WIT
+    /// boundary so wasm callers can plumb the counter into their
+    /// own metrics stacks alongside the M22-family observability
+    /// accessors (put-stats, update-config with
+    /// `observability/**`).
+    ///
+    /// The M37 (patch 0054) counter is populated ONCE per face at
+    /// `Gateway::new_transport_unicast` registration time; this
+    /// snapshot is a lock-free `AtomicU64::load(Relaxed)` per face
+    /// under a short read-lock on the local router's tables. See
+    /// docs/milestone-37-gate-audit.md and
+    /// docs/milestone-38-gate-audit-wit.md for the full story.
+    ///
+    /// `face-id`: the local router's `FaceId` (a `u64` from
+    /// upstream's `FaceId` alias); stable for the lifetime of the
+    /// face. Diagnostic pollers use it to correlate consecutive
+    /// snapshots. Face ids are assigned monotonically per router
+    /// instance; do NOT compare across separate sessions.
+    ///
+    /// `outcome`: the tri-state gate result, encoded per
+    /// `dispatcher::face::drop_notice_gate_outcome`:
+    ///   * `0` — `ON_CAPABLE`: cadence Some AND peer advertised
+    ///     `SupportsDropNotice` → wire-flush task WAS spawned.
+    ///   * `1` — `OFF_NON_CAPABLE`: cadence Some, peer did NOT
+    ///     advertise capability → suppressed.
+    ///   * `2` — `OFF_CADENCE_ZERO`: operator disabled emit
+    ///     (`observability.drop_notice_cadence_ms = 0`) → suppressed.
+    ///     Wins over `OFF_NON_CAPABLE` when both halves are off.
+    /// Any other value is a wrapper-side "unknown" sentinel and
+    /// should be surfaced as-is; the constants are defined by
+    /// upstream patch 0054's `drop_notice_gate_outcome` module.
+    record drop-notice-gate-stat {
+        face-id: u64,
+        outcome: u8,
+    }
+
     /// Milestone 30-wit-observability — congestion-control strategy
     /// applied on the wire for a single `put` call. Mirrors upstream
     /// `zenoh_protocol::core::CongestionControl`; used by
@@ -985,6 +1025,46 @@ interface session {
         /// * `other(...)` — upstream `Notifier::insert_json5` rejected
         ///   a leaf (non-allow-listed prefix, malformed value shape).
         update-config: func(config-json5: string) -> result<_, session-error>;
+
+        /// Milestone 38-gate-audit-wit — snapshot the tri-state
+        /// wire-flush gate-outcome counter (patch 0054, M37) for
+        /// every face registered on this session's local mini-
+        /// router. Returns one `drop-notice-gate-stat` per face —
+        /// see that record's doc for the encoding.
+        ///
+        /// Conceptually a member of the `observability.*` family
+        /// alongside `put-stats` and `update-config`: it exposes
+        /// router-internal state at a cost bounded by "one atomic
+        /// read per face + one short read-lock on the tables". No
+        /// mutation, no async work, no `drive(...)`. Safe to call
+        /// from a Prometheus scraper on a sub-second cadence.
+        ///
+        /// # Face count
+        ///
+        /// The wasm session's local mini-router owns one face per
+        /// remote transport it terminates — typically one router
+        /// connection in client mode, or a small number in peer
+        /// mode. The returned list length matches that count; it
+        /// does NOT include the router's own faces beyond this
+        /// session's transport perimeter (a wasm consumer cannot
+        /// observe a remote router's per-face gate state without
+        /// a separate observability channel).
+        ///
+        /// # Closed-session behavior
+        ///
+        /// Returns an empty list when the session has been closed
+        /// — the router's `TablesData::faces` map is torn down as
+        /// part of session drop, so an empty snapshot is honest.
+        /// Deliberately NOT modelled as `result<_, session-error>`
+        /// so a diagnostic poller doesn't need a special-case
+        /// branch to keep reading stats across teardown.
+        ///
+        /// # Ordering
+        ///
+        /// Entries are sorted by `face-id` so consecutive
+        /// snapshots produce stable ordering — diff-based probes
+        /// don't see spurious re-orderings.
+        drop-notice-gate-stats: func() -> list<drop-notice-gate-stat>;
     }
 
     /// Open a Zenoh session against the supplied JSON5 config string.
