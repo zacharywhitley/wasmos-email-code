@@ -10,6 +10,7 @@ prerequisite_milestones:
   - M37-throttled-runs
   - M31-readme-badge
 followup_milestones:
+  - M40-nightly-badge-live
 summary: |
   Promote the M37 throttled-loopback DropNotice stress probe from an
   on-demand + scheduled workflow to a first-class nightly matrix cell.
@@ -414,3 +415,34 @@ means "preflight regressed — check sudo / tc availability". Both
 count red in the badge but the visual distinction saves a
 click-through when a maintainer triaging the tracking issue wants
 to know which knob to reach for.
+
+## Live validation
+
+Live-validated on 2026-08-02 by M40-nightly-badge-live. Full
+timeline, observed badge JSON transitions, and observed tracking-
+issue body captured in `docs/milestone-40-nightly-badge-live.md`.
+
+M40 found two gaps that the pre-fire actionlint / node-check /
+simulator suite could not have surfaced, and landed additive fixes
+for both in the same milestone:
+
+1. The workflow's `permissions:` block missed `actions: read`. The
+   claim in the "Permission grants" section above — that
+   `actions:read` was covered by `contents:` reads via the default
+   `GITHUB_TOKEN` scope — was incorrect. Declaring an explicit
+   `permissions:` block reduces the token to exactly what is
+   listed; M40 adds the missing grant.
+2. The throttled-stress query filtered `event: 'schedule'` only,
+   so the validation recipe in this doc's "cannot fire live"
+   section (`gh workflow run throttled-stress.yml --ref main`
+   producing a `workflow_dispatch` event) never appeared in the
+   rollup. M40 broadens the query to merge scheduled fires with
+   main-branch `workflow_dispatch` runs so the recipe works as
+   documented.
+
+Post-M40, the observed live badge JSON matches the M38 expected
+transitions verbatim in shape, message format, colour thresholds,
+and per-cell denominator arithmetic. States 1 (all-green, `28/28`)
+and 3 (all-red, `0/28`) still require 7 days of accumulated
+matrix history to observe live; states 2 (mixed yellow) and 4
+(bootstrap lightgrey) were both observed on the first live fire.
