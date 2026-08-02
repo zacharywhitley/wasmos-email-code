@@ -7254,6 +7254,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = Arc::clone(resources);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                // Diagnostic entry — op=10 (waitable-set.new).
+                trace_record(10, 0, 0, 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -7264,6 +7266,8 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 let handle = reg.waitable_sets.allocate();
+                // Post-alloc: value_lo carries the returned handle.
+                trace_record(11, 0, 0, u64::from(handle));
                 #[allow(clippy::cast_possible_wrap)]
                 Ok(alloc::vec![Value::I32(handle as i32)])
             },
@@ -7290,6 +7294,9 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (waitable, set) = read_waitable_join_args(args)
                     .map_err(wasmcm_host_api::Error::Invalid)?;
+                // Diagnostic entry — op=12 (waitable.join).
+                // task_id=set, slot=waitable so we can inspect both args.
+                trace_record(12, set, waitable, 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -7336,6 +7343,8 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (set, _addr) = read_waitable_set_mem_args(args)
                     .map_err(wasmcm_host_api::Error::Invalid)?;
+                // Diagnostic entry — op=13 (waitable-set.poll).
+                trace_record(13, set, 0, 0);
                 // Validate the set handle first via the state table.
                 {
                     // Wall 27: try_lock — see canon-lower memfree trampoline for
@@ -7402,6 +7411,8 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let (set, _addr) = read_waitable_set_mem_args(args)
                     .map_err(wasmcm_host_api::Error::Invalid)?;
+                // Diagnostic entry — op=14 (waitable-set.wait).
+                trace_record(14, set, 0, 0);
                 // Validate the set handle exists before consulting
                 // the scheduler — a stale-handle wait surfaces the
                 // same crisp diagnostic as it did in alpha.
@@ -7469,6 +7480,8 @@ impl<E: HostEngine> Runtime<E> {
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_waitable_set_handle_arg(args)
                     .map_err(wasmcm_host_api::Error::Invalid)?;
+                // Diagnostic entry — op=15 (waitable-set.drop).
+                trace_record(15, handle, 0, 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -7669,6 +7682,8 @@ impl<E: HostEngine> Runtime<E> {
         let registry = Arc::clone(resources);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                // Diagnostic entry — op=16 (stream.new).
+                trace_record(16, 0, 0, 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -7679,6 +7694,8 @@ impl<E: HostEngine> Runtime<E> {
                     ))
                 })?;
                 let (read_h, write_h) = reg.streams.allocate(target);
+                // Post-alloc: value_lo=read_h, task_id=write_h.
+                trace_record(17, u32::from(write_h), 0, u64::from(read_h));
                 let packed: u64 = (u64::from(write_h) << 32) | u64::from(read_h);
                 #[allow(clippy::cast_possible_wrap)]
                 Ok(alloc::vec![Value::I64(packed as i64)])

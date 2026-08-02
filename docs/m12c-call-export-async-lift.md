@@ -771,8 +771,16 @@ lifetimes' worth of transient waitables don't leak the map.
 - `m12e_alpha_wake_queue_isolates_distinct_set_handles`
 - `m12e_alpha_wake_queue_drops_set_key_when_last_entry_removed`
 
-**Known open follow-up (browser).** The elena-wasm counter's async
-`mount` still traps under JSPI at
+**Known open follow-up (browser).** Extended trace-ring
+instrumentation across §15.9 continues to falsify hypotheses without
+moving the trap PC. New evidence (this pass, wasm-cm session-5):
+
+- **NO waitable-set.new fires during mount.** Trace-instrumented
+  waitable-set.{new, poll, wait, drop}, waitable.join, and stream.new
+  — none appear in the counter's mount trace. Falsifies the "leftover
+  waitables from wit_stream::new in mount body" hypothesis.
+
+The elena-wasm counter's async `mount` still traps under JSPI at
 `wit_bindgen::rt::async_support::callback`. Trap PC is unchanged
 from pre-tier-B — but the failure IS reached AFTER the counter
 successfully invokes:
@@ -795,12 +803,17 @@ re-invokes `begin_task` (the `debug_assert!(current_task.is_none())`
 elides in release), which allocates a new task-id and leaves the
 Call-2 pointer stranded on the prior task.
 
-Diagnostic-path forward: instrument `set_context`/`get_context`
-with a diagnostic-memory trace buffer runtime-guest exports for JS
-read, so we can pin whether the two calls share a task-id. Once
-diagnosed, either harden `begin_task` to refuse silent re-entry
-(release-mode trap on double-entry) or add explicit multi-in-flight
-support to `AsyncTaskTable`.
+Diagnostic-path forward: **vendor-patch wit-bindgen 0.60** with
+distinguishable panic strings on each assert / unwrap in
+`async_support::callback`, `TaskState::callback`, and `TaskState::poll`.
+The current asserts all go through `core::panicking::panic` with a
+static &str message that doesn't survive the wasm-JSPI trap boundary
+back to JS. If each site has a distinct string, the counter's rodata
+(which we can inspect via wasm-tools) will pin the failing site by
+whichever string got called into. Alternative: modify wit-bindgen's
+guest generator to emit trace-buffer writes at each control-flow
+branch of the async wrapper (like §15.9 did for wasm-cm's canon
+trampolines).
 
 The decode + wake-queue work stands on its own — the browser wall
 is upstream of the decode loop (fires in the inline callback that
