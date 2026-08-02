@@ -306,6 +306,12 @@ export interface RawSession {
     info?(): Promise<RawSessionInfo>;
     /** Milestone 53 — mint a fresh HLC timestamp. */
     newTimestamp?(): Promise<RawTimestamp>;
+    /** Milestone 59 — this session's ZenohId. */
+    zid?(): Promise<string>;
+    /** Milestone 59 — is-closed helper. */
+    isClosed?(): boolean;
+    /** Milestone 59 — pre-warm compiled keyexpr cache. */
+    declareKeyexpr?(keyExpr: string): Promise<string>;
     /**
      * Milestone 49 — extended get with full builder options.
      * Optional at runtime for pre-M49 baselines.

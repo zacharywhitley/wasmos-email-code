@@ -734,6 +734,41 @@ impl GuestSession for SessionResource {
         self.put_impl(key_expr, payload, None, None, None, None, None, None)
     }
 
+    /// Milestone 59 — this session's ZenohId.
+    fn zid(&self) -> Result<String, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        Ok(session.zid().to_string())
+    }
+
+    /// Milestone 59 — is-closed helper.
+    fn is_closed(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        match inner.as_ref() {
+            Some(s) => s.is_closed(),
+            None => true,
+        }
+    }
+
+    /// Milestone 59 — pre-warm the KE cache with a compiled key.
+    fn declare_keyexpr(&self, key_expr: String) -> Result<String, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            session
+                .declare_keyexpr(key_expr.as_str())
+                .await
+                .map(|ke| ke.as_str().to_string())
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-keyexpr failed: {e}")))
+        })
+    }
+
     /// Milestone 53 — mint a fresh HLC timestamp from this session's
     /// Hybrid Logical Clock. Returns Err when timestamping is disabled
     /// on the runtime (upstream falls back to UNIX_EPOCH silently; we

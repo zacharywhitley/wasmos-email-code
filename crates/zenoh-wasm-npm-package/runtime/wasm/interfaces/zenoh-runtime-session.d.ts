@@ -242,6 +242,9 @@ export class Session {
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
   newTimestamp(): Timestamp;
+  zid(): string;
+  isClosed(): boolean;
+  declareKeyexpr(keyExpr: string): string;
   info(): SessionInfo;
   'delete'(keyExpr: string): void;
   putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, reliability: Reliability | undefined, express: boolean | undefined, encoding: string | undefined): void;

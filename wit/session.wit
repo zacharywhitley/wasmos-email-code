@@ -818,6 +818,22 @@ interface session {
         /// was not initialized with `timestamping.enabled=true`.
         new-timestamp: func() -> result<timestamp, session-error>;
 
+        /// Milestone 59 — this session's own ZenohId (hex-encoded).
+        /// Cheaper than `info().zid` when only the id is needed —
+        /// no await for routers/peers enumeration.
+        zid: func() -> result<string, session-error>;
+
+        /// Milestone 59 — is this session closed?
+        is-closed: func() -> bool;
+
+        /// Milestone 59 — declare a compiled key expression on this
+        /// session. Returns the concrete key-expression string that
+        /// upstream will use for subsequent operations on this key.
+        /// Currently a pass-through — upstream's compiled-KE cache is
+        /// used implicitly by publishers/subscribers; explicit
+        /// declaration lets a caller pre-warm it.
+        declare-keyexpr: func(key-expr: string) -> result<string, session-error>;
+
         /// Milestone 48 — snapshot session identity + connected
         /// peers. Awaits upstream's `session.info().zid().await`,
         /// `.routers_zid().await`, and `.peers_zid().await` and

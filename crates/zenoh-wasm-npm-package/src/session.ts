@@ -2257,6 +2257,35 @@ export class Session implements SessionGate {
      * ```
      */
     /**
+     * Milestone 59 — this session's own ZenohId (hex-encoded).
+     * Cheaper than `info().zid` when only the id is needed.
+     */
+    async zid(): Promise<string> {
+        this.guardOpen();
+        if (typeof this.raw.zid !== 'function') {
+            throw new Error('session.zid unavailable — wasm baseline predates M59.');
+        }
+        return this.runGuarded('session.zid', async () =>
+            wrapAsync(async () => await this.raw.zid!()),
+        );
+    }
+
+    /**
+     * Milestone 59 — declare a compiled key expression to pre-warm
+     * the upstream KE cache. Returns the concrete key-expression
+     * string upstream will use for subsequent operations.
+     */
+    async declareKeyexpr(keyExpr: string): Promise<string> {
+        this.guardOpen();
+        if (typeof this.raw.declareKeyexpr !== 'function') {
+            throw new Error('session.declareKeyexpr unavailable — wasm baseline predates M59.');
+        }
+        return this.runGuarded(`session.declareKeyexpr(${keyExpr})`, async () =>
+            wrapAsync(async () => await this.raw.declareKeyexpr!(keyExpr)),
+        );
+    }
+
+    /**
      * Milestone 53 — mint a fresh HLC timestamp from this session's
      * Hybrid Logical Clock. Requires the runtime's `timestamping.enabled`
      * to be true; otherwise the returned timestamp reflects UNIX_EPOCH.
