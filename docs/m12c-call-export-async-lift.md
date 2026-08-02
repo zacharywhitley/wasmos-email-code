@@ -773,20 +773,39 @@ lifetimes' worth of transient waitables don't leak the map.
 
 **Known open follow-up (browser).** The elena-wasm counter's async
 `mount` still traps under JSPI at
-`wit_bindgen::rt::async_support::callback` before the decode-loop
-can even observe a return code. The trap is bit-identical to the
-pre-tier-B trap PC. Instrumenting the synthesized `canon.context.get`
-trampoline with `panic!(...)` did NOT surface the panic message in
-the browser's trap log — implying that the counter's
-`(import "$root" "[context-get-0]" ...)` is NOT actually being
-routed through wasm-cm's synthesized trampoline in the
-runtime-guest.wasm-in-browser path. The counter component declares
-one `(canon context.get i32 0)` at the outer component level and
-re-exports it through a `(core instance $$root)` for the main core
-module's import — a resolution shape wasm-cm may not fully support
-yet in the browser-instantiate path. Investigation deferred; the
-decode + wake-queue work stands on its own since it's covered by
-in-process unit tests + regression clean under all wasmtime paths.
+`wit_bindgen::rt::async_support::callback`. Trap PC is unchanged
+from pre-tier-B — but the failure IS reached AFTER the counter
+successfully invokes:
+
+1. context.get (returns something the guest reads as null → assert
+   `context_get().is_null()` at wit-bindgen-0.60/rt/async_support.rs:560
+   passes),
+2. context.set (stores the fresh TaskState pointer),
+3. context.get (immediately, inline from `callback`).
+
+The assert at line 578 `assert!(!state.is_null())` on the third op
+is the load-bearing panic — the counter set a valid pointer on Call
+2 and reads it back as null on Call 3. Under tier-B that only
+happens if `current_task` differs between the set and the get, or
+if the TaskEntry gets reset between them.
+
+Working hypothesis: JSPI's suspend/resume between Call 2 and Call 3
+causes a nested `call_export_async_core` entry that silently
+re-invokes `begin_task` (the `debug_assert!(current_task.is_none())`
+elides in release), which allocates a new task-id and leaves the
+Call-2 pointer stranded on the prior task.
+
+Diagnostic-path forward: instrument `set_context`/`get_context`
+with a diagnostic-memory trace buffer runtime-guest exports for JS
+read, so we can pin whether the two calls share a task-id. Once
+diagnosed, either harden `begin_task` to refuse silent re-entry
+(release-mode trap on double-entry) or add explicit multi-in-flight
+support to `AsyncTaskTable`.
+
+The decode + wake-queue work stands on its own — the browser wall
+is upstream of the decode loop (fires in the inline callback that
+`[async-lift]#mount` invokes directly, before any packed status
+reaches wasm-cm's loop).
 
 ### 15.8 Tier-B — task-id-keyed context store (landed)
 
