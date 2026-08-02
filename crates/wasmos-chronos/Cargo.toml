@@ -52,11 +52,19 @@ serde_json = "1"
 thiserror = "2"
 log = "0.4"
 # S1: async firing engine + sync-invoke bridge (`mpsc + oneshot +
-# block_in_place` per ADR-0013 §Sync-invoke → async-tokio,
-# reused verbatim per ADR-0015 §Consequences). `rt-multi-thread`
-# required for `block_in_place`; single-thread deployments need a
-# LocalSet bridge (same limitation ADR-0013 flags).
-tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
+# block_in_place` per ADR-0013 §Sync-invoke → async-tokio, reused
+# verbatim per ADR-0015 §Consequences). The cross-target feature
+# set is deliberately trimmed to `time,rt,sync,macros` — the exact
+# subset tokio supports on `wasm32-*` (see the compile_error in
+# tokio's lib.rs). `rt-multi-thread` — needed by
+# `block_in_place`/`spawn_blocking` for the dispatcher's
+# `execution_timeout` enforcement branch — is added below only on
+# native targets. On `wasm32-wasip2` there are no OS threads and
+# `rt-multi-thread` cannot compile; the dispatcher's timeout branch
+# falls through to a direct sync dispatch on that target (see
+# `dispatcher::invoke_target` and
+# `docs/design/chronos-wasm32-status.md`).
+tokio = { version = "1", features = ["time", "rt", "sync", "macros"] }
 # S2: cron parsing + IANA timezone. Pin matches wasmos-scheduler's
 # Slice-S3 pin so both schedulers interpret expressions identically
 # at the compat adapter boundary (ADR-0015 §Consequences).
@@ -77,8 +85,16 @@ chrono-tz = "0.10"
 # compiles bundled C sources via `cc-rs` and requires a WASI-flavoured
 # clang sysroot (`WASI_SDK_PATH` / `WASI_SYSROOT`) that dev hosts do
 # not provision. See `docs/design/chronos-wasm32-status.md`.
+#
+# `tokio` gets the `rt-multi-thread` feature layered on here too:
+# `block_in_place` / `spawn_blocking` (used by
+# `dispatcher::invoke_target`'s execution-timeout enforcement) live
+# behind that feature and require OS threads. Cargo unions this
+# with the cross-target `tokio` above so native builds see
+# `time,rt,sync,macros,rt-multi-thread`.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
 
 # wasm32 persistence: SQLite consumed as a *WIT-imported* component
 # interface (`sqlink:wasm@0.1.0/high-level`), avoiding the C

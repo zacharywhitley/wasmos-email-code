@@ -80,8 +80,9 @@
 //!   effectively zero. Wiring returns once the dispatcher grows a
 //!   separate claim → run pipeline (worker fleet, S3+).
 //! - `execution_timeout` — max wall-clock runtime for a single
-//!   attempt. **Enforced here.** When `Some(d)` and a tokio runtime
-//!   is present, [`Dispatcher::invoke_target`] wraps the sync
+//!   attempt. **Enforced here on native targets.** When `Some(d)`
+//!   and a multi-thread tokio runtime is present,
+//!   [`Dispatcher::invoke_target`] wraps the sync
 //!   `ProcedureDispatcher::dispatch` call in
 //!   [`tokio::task::block_in_place`] + [`tokio::time::timeout`]
 //!   over a [`tokio::task::spawn_blocking`] closure. On elapse the
@@ -91,6 +92,11 @@
 //!   not what "timed out" semantics wants). Sync-only test paths
 //!   without an ambient runtime fall through to a direct call and
 //!   log a warning — the timeout is effectively disabled there.
+//!   On `wasm32-*` targets the fallback is *always* taken: tokio's
+//!   `rt-multi-thread` feature is unavailable there (no OS threads,
+//!   no `block_in_place`, no `spawn_blocking`), and there is no way
+//!   to preempt a synchronous dispatch on a single-threaded guest
+//!   world regardless. See `docs/design/chronos-wasm32-status.md`.
 //! - `cancellation_grace_period` — grace after cancellation before
 //!   forcible stop. **Not enforced directly.** Chronos's synchronous
 //!   invocation cannot forcibly stop an in-flight target; only
@@ -192,6 +198,14 @@ enum DispatchOutcome {
     Failed(ExecutionError),
     /// `execution_timeout` elapsed before the target returned.
     /// Terminal — no retry, occurrence → `Expired`.
+    ///
+    /// Only constructed on native targets — wasm32 cannot enforce
+    /// the timeout (no OS threads to bound a sync dispatch) so the
+    /// variant is unreachable there, and `#[allow(dead_code)]` is
+    /// applied conditionally to silence the resulting dead-code
+    /// warning without hiding it on native where the variant is
+    /// meaningfully live.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     TimedOut(ExecutionError),
 }
 
@@ -1001,71 +1015,97 @@ impl Dispatcher {
 
         let std_timeout = execution_timeout.to_std();
 
-        // Async runtime required to enforce the timeout — we bridge
-        // the sync call through `block_in_place` + `spawn_blocking`
-        // + `tokio::time::timeout`. Sync-only test paths without a
-        // runtime fall back to a direct call (best-effort — the
-        // timeout is not enforced, and we log a warning so any prod
-        // path missing its runtime is visible).
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        // wasm32-wasip2 has no OS threads: `block_in_place` and
+        // `spawn_blocking` are absent (and `rt-multi-thread` cannot
+        // even compile there — see the tokio feature split in this
+        // crate's Cargo.toml). There is no way to bound a synchronous
+        // dispatch on a single-threaded guest world regardless, so
+        // wasm32 always falls through to a direct sync call and logs
+        // that the timeout is observed but unenforced — the same
+        // shape as the native "no runtime present" branch below.
+        // See `docs/design/chronos-wasm32-status.md`.
+        #[cfg(target_arch = "wasm32")]
+        {
             log::warn!(
-                "chronos dispatcher: execution_timeout={std_timeout:?} configured but no \
-                 tokio runtime present; invoking without timeout enforcement",
+                "chronos dispatcher: execution_timeout={std_timeout:?} configured but \
+                 wasm32 has no OS threads to bound a sync dispatch; invoking without \
+                 timeout enforcement",
             );
             return match dispatcher.dispatch(&schema, &procedure, &[], &context) {
                 Ok(r) => DispatchOutcome::Success(r),
                 Err(e) => DispatchOutcome::Failed(procedure_err_to_execution_err(e)),
             };
-        };
+        }
 
-        // Clone what the blocking closure captures — `InvocationContext`
-        // is `Clone`, `Arc<dyn ProcedureDispatcher>` is `Send + Sync`,
-        // strings are owned above.
-        let ctx = context.clone();
-        let schema_for_task = schema.clone();
-        let procedure_for_task = procedure.clone();
-        let dispatcher_for_task = Arc::clone(&dispatcher);
+        // Native path: async runtime required to enforce the timeout
+        // — bridge the sync call through `block_in_place` +
+        // `spawn_blocking` + `tokio::time::timeout`. Sync-only test
+        // paths without a runtime fall back to a direct call
+        // (best-effort — the timeout is not enforced, and we log a
+        // warning so any prod path missing its runtime is visible).
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Ok(handle) = tokio::runtime::Handle::try_current() else {
+                log::warn!(
+                    "chronos dispatcher: execution_timeout={std_timeout:?} configured but no \
+                     tokio runtime present; invoking without timeout enforcement",
+                );
+                return match dispatcher.dispatch(&schema, &procedure, &[], &context) {
+                    Ok(r) => DispatchOutcome::Success(r),
+                    Err(e) => DispatchOutcome::Failed(procedure_err_to_execution_err(e)),
+                };
+            };
 
-        // `block_in_place` lets the multi-thread runtime migrate
-        // other tasks off this worker while we park; `spawn_blocking`
-        // hands the sync `dispatch` call to the blocking pool so the
-        // `tokio::time::timeout` future has something to race against.
-        let result = tokio::task::block_in_place(|| {
-            handle.block_on(async move {
-                tokio::time::timeout(
-                    std_timeout,
-                    tokio::task::spawn_blocking(move || {
-                        dispatcher_for_task.dispatch(
-                            &schema_for_task,
-                            &procedure_for_task,
-                            &[],
-                            &ctx,
-                        )
-                    }),
-                )
-                .await
-            })
-        });
+            // Clone what the blocking closure captures — `InvocationContext`
+            // is `Clone`, `Arc<dyn ProcedureDispatcher>` is `Send + Sync`,
+            // strings are owned above.
+            let ctx = context.clone();
+            let schema_for_task = schema.clone();
+            let procedure_for_task = procedure.clone();
+            let dispatcher_for_task = Arc::clone(&dispatcher);
 
-        match result {
-            Ok(Ok(Ok(r))) => DispatchOutcome::Success(r),
-            Ok(Ok(Err(pe))) => DispatchOutcome::Failed(procedure_err_to_execution_err(pe)),
-            Ok(Err(join_err)) => DispatchOutcome::Failed(ExecutionError {
-                domain: "chronos.dispatch".into(),
-                code: "join-panic".into(),
-                message: format!("dispatch task join error: {join_err}"),
-                retryable: false,
-                retry_after: None,
-                details: vec![],
-            }),
-            Err(_elapsed) => DispatchOutcome::TimedOut(ExecutionError {
-                domain: "chronos.timeout".into(),
-                code: "execution-timeout".into(),
-                message: format!("execution timed out after {std_timeout:?}"),
-                retryable: false,
-                retry_after: None,
-                details: vec![],
-            }),
+            // `block_in_place` lets the multi-thread runtime migrate
+            // other tasks off this worker while we park;
+            // `spawn_blocking` hands the sync `dispatch` call to the
+            // blocking pool so the `tokio::time::timeout` future has
+            // something to race against.
+            let result = tokio::task::block_in_place(|| {
+                handle.block_on(async move {
+                    tokio::time::timeout(
+                        std_timeout,
+                        tokio::task::spawn_blocking(move || {
+                            dispatcher_for_task.dispatch(
+                                &schema_for_task,
+                                &procedure_for_task,
+                                &[],
+                                &ctx,
+                            )
+                        }),
+                    )
+                    .await
+                })
+            });
+
+            match result {
+                Ok(Ok(Ok(r))) => DispatchOutcome::Success(r),
+                Ok(Ok(Err(pe))) => DispatchOutcome::Failed(procedure_err_to_execution_err(pe)),
+                Ok(Err(join_err)) => DispatchOutcome::Failed(ExecutionError {
+                    domain: "chronos.dispatch".into(),
+                    code: "join-panic".into(),
+                    message: format!("dispatch task join error: {join_err}"),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                Err(_elapsed) => DispatchOutcome::TimedOut(ExecutionError {
+                    domain: "chronos.timeout".into(),
+                    code: "execution-timeout".into(),
+                    message: format!("execution timed out after {std_timeout:?}"),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+            }
         }
     }
 

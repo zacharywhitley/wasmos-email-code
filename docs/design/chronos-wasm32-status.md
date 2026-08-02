@@ -87,28 +87,27 @@ Version pin `0.44` matches sqlink's own `wit-bindgen` (see
 resource ABI stays compatible with the same interface the sqlink
 runtime component exports.
 
-## Remaining blockers for a full `cargo check -p wasmos-chronos --target wasm32-wasip2 --lib`
+## `cargo check -p wasmos-chronos --target wasm32-wasip2 --lib`: green
 
-`wasmos-capability-authority`'s `rusqlite (bundled)` blocker has been
-closed — the authority now ships the same two-store split (native
-`rusqlite`, wasm32 WIT-imported via `sqlink:wasm@0.1.0/high-level`)
-and `cargo check -p wasmos-capability-authority --target
-wasm32-wasip2 --lib` succeeds. One blocker remains:
+Every previously-known blocker is closed:
 
-1. **`tokio` feature `rt-multi-thread`.** Chronos enables it (see
-   `crates/wasmos-chronos/Cargo.toml` line 59) because the ADR-0013
-   sync-invoke bridge calls `tokio::task::block_in_place`, which
-   panics on a current-thread runtime. `wasm32-wasip2` has no OS
-   threads and tokio's multi-thread runtime is not supported there.
-   Any wasm32 build needs a `LocalSet` bridge — a known limitation
-   ADR-0013 already flags for the single-threaded case. The failure
-   currently surfaces as `tokio` refusing to compile with anything
-   beyond `sync,macros,io-util,rt,time`. Fixing this is the last
-   step before an end-to-end wasm32 Chronos build succeeds.
-
-`WitSqliteStore` and its capability-authority sibling both type-check
-against the WIT resource ABI today and are ready for consumers that
-swap them in once the tokio bridge lands.
+- `sqlite-component-core` / `libsqlite3-sys` — swapped for the
+  WIT-imported `WitSqliteStore` on wasm32 (this doc's raison d'être).
+- `wasmos-capability-authority`'s `rusqlite (bundled)` — same
+  two-store split now lives there; `cargo check -p
+  wasmos-capability-authority --target wasm32-wasip2 --lib` succeeds.
+- `tokio rt-multi-thread` — trimmed from the cross-target feature
+  set and re-added only under
+  `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`. The
+  dispatcher's `execution_timeout` enforcement path (which needs
+  `block_in_place` + `spawn_blocking`) becomes a no-op on wasm32:
+  the timeout is observed but not enforced, and a `WARN` line
+  records the elided enforcement. This matches the pre-existing
+  "no ambient runtime" fallback shape — a single-threaded guest
+  world has no way to preempt a synchronous dispatch anyway, so a
+  `LocalSet` bridge would not restore the semantic. See
+  `dispatcher::invoke_target` and `src/dispatcher.rs`'s
+  `#[cfg(target_arch = "wasm32")]` block.
 
 The `chrono` `clock` feature and `uuid` v7 (both need a wall-clock /
 entropy source) route through `wasi:clocks` / `wasi:random` on
