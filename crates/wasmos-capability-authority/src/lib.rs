@@ -96,7 +96,17 @@
 
 #![warn(missing_docs)]
 #![warn(clippy::pedantic)]
-#![forbid(unsafe_code)]
+// `unsafe_code` is `forbid` on native (the crate has zero unsafe on
+// that target) and relaxed to `deny` on `wasm32-*` because
+// `store::wit::SqliteGrantStore` asserts `Send + Sync` on the
+// WIT-generated `Connection` resource — safe in a single-threaded
+// wasm-guest world (see the module-level SAFETY note) but requires
+// the `unsafe impl` marker syntax. Mirrors the pattern
+// `wasmos-chronos` uses for its own WIT store. `forbid` cannot be
+// overridden per scope; `deny` can, and every allow is annotated at
+// the impl site.
+#![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
+#![cfg_attr(target_arch = "wasm32", deny(unsafe_code))]
 
 pub mod authority;
 pub mod grant;

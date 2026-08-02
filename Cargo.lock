@@ -4929,6 +4929,8 @@ dependencies = [
  "wasmos-capability",
  "wasmos-runtime",
  "wasmos-sql-types",
+ "wit-bindgen 0.44.0",
+ "wit-bindgen-rt",
 ]
 
 [[package]]
