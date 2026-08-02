@@ -1,12 +1,27 @@
 # zenoh-wasm
 
-[![Nightly](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/tegmentum/zenoh-wasm/main/.github/badges/nightly.json)](https://github.com/tegmentum/zenoh-wasm/issues?q=is%3Aissue+is%3Aopen+label%3Anightly-status)
+<!--
+  Nightly badge — currently disabled pending M41-badge-hosting-fix
+  setup. The workflow at `.github/workflows/nightly-status.yml` now
+  mirrors `.github/badges/nightly.json` to a public gist (so
+  shields.io can fetch anonymously despite this repo being private),
+  but the gist ID and PAT must be provisioned out-of-band before the
+  badge line below can be uncommented. Once the repo secrets
+  NIGHTLY_BADGE_GIST_ID + NIGHTLY_BADGE_GIST_PAT are configured, and
+  the gist has been seeded with a `nightly.json` file, replace
+  <GIST_USER>/<GIST_ID> below with the real values and delete this
+  comment block. See docs/milestone-41-badge-hosting-fix.md for the
+  full setup recipe.
+
+[![Nightly](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/<GIST_USER>/<GIST_ID>/raw/nightly.json)](https://github.com/tegmentum/zenoh-wasm/issues?q=is%3Aissue+is%3Aopen+label%3Anightly-status)
+-->
 
 Rolls the last seven scheduled `cross-browser.yml` runs (chromium × firefox
 × webkit) into an "X/N green" summary; the badge links to the pinned
 `nightly-status` tracking issue that carries the full 7-day per-browser
-table. See `docs/milestone-30-nightly-badge.md` and
-`docs/milestone-31-readme-badge.md`.
+table. See `docs/milestone-30-nightly-badge.md`,
+`docs/milestone-31-readme-badge.md`, and
+`docs/milestone-41-badge-hosting-fix.md`.
 
 A wasm-native build of [Eclipse Zenoh](https://zenoh.io/) 1.9.0. The Zenoh
 protocol engine runs *as WebAssembly* — the same protocol crate binary

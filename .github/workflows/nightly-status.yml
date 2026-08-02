@@ -826,3 +826,55 @@ jobs:
                   git add .github/badges/nightly.json
                   git commit -m "chore(ci): update nightly badge [skip ci]"
                   git push
+
+            # M41-badge-hosting-fix — mirror the badge JSON to a
+            # public gist so shields.io's endpoint URL can fetch it
+            # anonymously. The repo went private after M31 landed,
+            # and `raw.githubusercontent.com` denies anonymous reads
+            # on private repos — the shields.io render started
+            # returning `custom badge: resource not found` (observed
+            # in M40-nightly-badge-live).
+            #
+            # `gh gist edit` overwrites the named file inside the
+            # target gist; the gist stays public and shields.io reads
+            # `https://gist.githubusercontent.com/<user>/<id>/raw/nightly.json`.
+            # No git commit happens on the private repo (the M31
+            # commit-push step above already handled the in-repo
+            # canonical copy) — this step is a pure external mirror.
+            #
+            # Skip cleanly when either secret is unset. This lets a
+            # freshly-cloned fork (or the pre-configuration state on
+            # this repo) keep passing the workflow while the
+            # maintainer sets up the gist + PAT out-of-band. The
+            # secrets check runs inside the shell rather than as an
+            # `if:` on the step because GitHub Actions does not
+            # allow `secrets.*` references in step-level `if:`
+            # conditions.
+            #
+            # Setup steps (one-time, out-of-band):
+            #   1. Create a public gist containing a `nightly.json`
+            #      file (contents seeded from
+            #      `.github/badges/nightly.json`).
+            #   2. Generate a PAT with only the `gist` scope.
+            #   3. Add repo secrets: `NIGHTLY_BADGE_GIST_ID` (the
+            #      gist's 32-char hex id) and
+            #      `NIGHTLY_BADGE_GIST_PAT` (the token).
+            #   4. Update the README badge URL to point at the
+            #      gist's raw URL — see
+            #      `docs/milestone-41-badge-hosting-fix.md`.
+            - name: Mirror badge JSON to public gist
+              env:
+                  GIST_ID: ${{ secrets.NIGHTLY_BADGE_GIST_ID }}
+                  GH_TOKEN: ${{ secrets.NIGHTLY_BADGE_GIST_PAT }}
+              run: |
+                  if [ -z "${GIST_ID}" ] || [ -z "${GH_TOKEN}" ]; then
+                      echo "NIGHTLY_BADGE_GIST_ID or NIGHTLY_BADGE_GIST_PAT not configured — skipping public-gist mirror."
+                      echo "See docs/milestone-41-badge-hosting-fix.md for the one-time setup."
+                      exit 0
+                  fi
+                  if [ ! -f .github/badges/nightly.json ]; then
+                      echo "No .github/badges/nightly.json present — nothing to mirror."
+                      exit 0
+                  fi
+                  gh gist edit "${GIST_ID}" --filename nightly.json .github/badges/nightly.json
+                  echo "Mirrored .github/badges/nightly.json to gist ${GIST_ID}."
