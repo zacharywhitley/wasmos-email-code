@@ -1,0 +1,1374 @@
+//! SQLite-backed [`ChronosStore`] via SQLink's
+//! [`sqlite_component_core`].
+//!
+//! See ADR-0015 §Persistence and design/chronos-addendum §44.3 for
+//! why Chronos persists to SQLite (rather than to `wasmos:host/kv`
+//! like `wasmos-scheduler` Slice-S3 plans). The short answer:
+//! Chronos needs atomic multi-row transactions (occurrence-insert +
+//! cursor-advance), unique constraints, and `ORDER BY LIMIT` range
+//! scans — none of which KV provides naturally.
+//!
+//! # Schema
+//!
+//! [`SCHEMA_V1`] holds the DDL for `chronos_meta`, `chronos_jobs`,
+//! `chronos_job_revisions`, and `chronos_occurrences`. Execution /
+//! attempt / claim tables land in S1b3 alongside the dispatcher. All
+//! Chronos-specific types serialize as JSON blobs (schedule, target,
+//! identity, policies, placement, metadata, created_by, updated_by);
+//! query-relevant fields (namespace, name, state, next_fire_at) are
+//! separate columns with indexes.
+//!
+//! Datetimes are stored as `INTEGER` nanoseconds since Unix epoch —
+//! signed to represent pre-epoch instants. `i64` gives ±292 years
+//! around 1970, plenty for scheduling.
+//!
+//! # Constraint discrimination
+//!
+//! The audit noted the workspace's existing message-substring
+//! matching (`wasmos::sql::map_sqlite_err`) is documented as
+//! "brittle in principle". Chronos does not copy that pattern — it
+//! matches on SQLite's stable `extended_code` (`SQLITE_CONSTRAINT_
+//! UNIQUE = 2067`, etc.).
+//!
+//! # Concurrency
+//!
+//! `Connection` is `Send + !Sync`. We wrap in `Arc<Mutex<Connection>>`;
+//! coarse locking matches [`crate::store::InMemoryStore`] and gives
+//! us the same atomicity contract. Multi-connection reader/writer
+//! splits are a future optimization if planner+dispatcher contention
+//! becomes real.
+
+use std::sync::{Arc, Mutex};
+
+use sqlite_component_core::db::{
+    Connection, Error as SqliteError, OpenFlags, StepResult, Value as SqliteValue,
+};
+use uuid::Uuid;
+
+use crate::store::{
+    ChronosStore, InsertResult, JobPage, JobsFilter, OccurrencePage,
+};
+use crate::types::{
+    Datetime, Job, JobDetail, JobId, JobPolicies, JobRevision, JobSpec, JobState, JobSummary,
+    Occurrence, OccurrenceId, OccurrenceState, OccurrenceSummary, PageInfo, PageRequest,
+    PrincipalRef, SchedulerError,
+};
+
+/// SQLite extended result code for a UNIQUE constraint violation.
+const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
+/// SQLite extended result code for a PRIMARY KEY constraint violation.
+const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
+
+/// Chronos v1 schema. DDL runs at bootstrap via
+/// [`Connection::execute_batch`]. `CREATE TABLE IF NOT EXISTS`
+/// makes re-runs idempotent.
+pub const SCHEMA_V1: &str = r"
+CREATE TABLE IF NOT EXISTS chronos_meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS chronos_jobs (
+    job_id             TEXT PRIMARY KEY,
+    namespace          TEXT NOT NULL,
+    name               TEXT NOT NULL,
+    revision           INTEGER NOT NULL,
+    state              TEXT NOT NULL,
+    schedule_payload   BLOB NOT NULL,
+    target_payload     BLOB NOT NULL,
+    identity_payload   BLOB NOT NULL,
+    policy_payload     BLOB NOT NULL,
+    placement_payload  BLOB NOT NULL,
+    metadata_payload   BLOB NOT NULL,
+    created_at         INTEGER NOT NULL,
+    created_by_payload BLOB NOT NULL,
+    updated_at         INTEGER NOT NULL,
+    updated_by_payload BLOB NOT NULL,
+    next_fire_at       INTEGER,
+    UNIQUE(namespace, name)
+);
+
+CREATE INDEX IF NOT EXISTS chronos_jobs_due_idx
+    ON chronos_jobs(state, next_fire_at);
+
+CREATE TABLE IF NOT EXISTS chronos_job_revisions (
+    job_id            TEXT NOT NULL,
+    revision          INTEGER NOT NULL,
+    schedule_payload  BLOB NOT NULL,
+    target_payload    BLOB NOT NULL,
+    identity_payload  BLOB NOT NULL,
+    policy_payload    BLOB NOT NULL,
+    placement_payload BLOB NOT NULL,
+    effective_at      INTEGER NOT NULL,
+    PRIMARY KEY(job_id, revision)
+);
+
+CREATE TABLE IF NOT EXISTS chronos_occurrences (
+    occurrence_id    TEXT PRIMARY KEY,
+    job_id           TEXT NOT NULL,
+    job_revision     INTEGER NOT NULL,
+    scheduled_at     INTEGER NOT NULL,
+    eligible_at      INTEGER NOT NULL,
+    deadline_at      INTEGER,
+    state            TEXT NOT NULL,
+    coalesced_count  INTEGER NOT NULL DEFAULT 1,
+    created_at       INTEGER NOT NULL,
+    UNIQUE(job_id, job_revision, scheduled_at)
+);
+
+CREATE INDEX IF NOT EXISTS chronos_occurrences_eligible_idx
+    ON chronos_occurrences(state, eligible_at);
+
+CREATE INDEX IF NOT EXISTS chronos_occurrences_job_idx
+    ON chronos_occurrences(job_id, scheduled_at DESC);
+
+INSERT OR IGNORE INTO chronos_meta(key, value) VALUES ('schema_version', '1');
+";
+
+// ---------------------------------------------------------------------
+// SqliteStore
+// ---------------------------------------------------------------------
+
+/// SQLite-backed [`ChronosStore`].
+pub struct SqliteStore {
+    conn: Arc<Mutex<Connection>>,
+}
+
+impl std::fmt::Debug for SqliteStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SqliteStore").finish_non_exhaustive()
+    }
+}
+
+impl SqliteStore {
+    /// Open a file-backed store. Runs the DDL and enables WAL on
+    /// native (skipped on wasm32-wasip2 where `memvfs` lacks WAL).
+    pub fn open(path: &str) -> Result<Self, SchedulerError> {
+        sqlite_component_core::db::init_wasivfs()
+            .map_err(|e| SchedulerError::StorageError(format!("wasivfs init: {e}")))?;
+        let conn = Connection::open(path, OpenFlags::DEFAULT).map_err(convert_err)?;
+        Self::finish_open(conn, /* wal */ true)
+    }
+
+    /// Open an in-memory store (tests + ephemeral use).
+    pub fn open_in_memory() -> Result<Self, SchedulerError> {
+        let conn = Connection::open_in_memory().map_err(convert_err)?;
+        // WAL is meaningless on :memory: — skip.
+        Self::finish_open(conn, /* wal */ false)
+    }
+
+    fn finish_open(conn: Connection, enable_wal: bool) -> Result<Self, SchedulerError> {
+        // 5s busy-retry.
+        let _ = conn.busy_timeout(5_000);
+        if enable_wal {
+            // Best-effort: not all VFSes support WAL (memvfs doesn't).
+            // A failure here just falls back to rollback-journal mode.
+            let _ = conn.execute_batch("PRAGMA journal_mode=WAL;");
+        }
+        conn.execute_batch("PRAGMA foreign_keys=ON;")
+            .map_err(convert_err)?;
+        conn.execute_batch(SCHEMA_V1).map_err(convert_err)?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, SchedulerError> {
+        self.conn
+            .lock()
+            .map_err(|_| SchedulerError::InternalError("sqlite store mutex poisoned".into()))
+    }
+}
+
+// ---------------------------------------------------------------------
+// Transaction RAII guard
+// ---------------------------------------------------------------------
+
+struct Tx<'a> {
+    conn: &'a Connection,
+    committed: bool,
+}
+
+impl<'a> Tx<'a> {
+    fn begin(conn: &'a Connection) -> Result<Self, SchedulerError> {
+        conn.execute_batch("BEGIN;").map_err(convert_err)?;
+        Ok(Self {
+            conn,
+            committed: false,
+        })
+    }
+
+    fn commit(mut self) -> Result<(), SchedulerError> {
+        self.conn.execute_batch("COMMIT;").map_err(convert_err)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            // Best-effort rollback. If the connection is already in a
+            // broken state SQLite will refuse; log-worthy but not
+            // panic-worthy.
+            let _ = self.conn.execute_batch("ROLLBACK;");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Error mapping
+// ---------------------------------------------------------------------
+
+fn convert_err(e: SqliteError) -> SchedulerError {
+    match e.extended_code {
+        SQLITE_CONSTRAINT_UNIQUE | SQLITE_CONSTRAINT_PRIMARYKEY => {
+            SchedulerError::Conflict(e.message)
+        }
+        _ => SchedulerError::StorageError(format!("sqlite: {}", e.message)),
+    }
+}
+
+// ---------------------------------------------------------------------
+// Datetime <-> INTEGER nanoseconds helpers
+// ---------------------------------------------------------------------
+
+fn dt_to_ns(dt: Datetime) -> i64 {
+    dt.seconds
+        .saturating_mul(1_000_000_000)
+        .saturating_add(i64::from(dt.nanoseconds))
+}
+
+fn ns_to_dt(ns: i64) -> Datetime {
+    let seconds = ns.div_euclid(1_000_000_000);
+    let nanos = ns.rem_euclid(1_000_000_000);
+    Datetime {
+        seconds,
+        nanoseconds: u32::try_from(nanos).unwrap_or(0),
+    }
+}
+
+fn opt_dt_to_ns(dt: Option<Datetime>) -> Option<i64> {
+    dt.map(dt_to_ns)
+}
+
+// ---------------------------------------------------------------------
+// Serde helpers for JSON-blob columns
+// ---------------------------------------------------------------------
+
+fn to_blob<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, SchedulerError> {
+    serde_json::to_vec(value)
+        .map_err(|e| SchedulerError::InternalError(format!("serialize: {e}")))
+}
+
+fn from_blob<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, SchedulerError> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| SchedulerError::InternalError(format!("deserialize: {e}")))
+}
+
+// ---------------------------------------------------------------------
+// Column read helpers
+// ---------------------------------------------------------------------
+
+fn read_text(v: SqliteValue) -> Result<String, SchedulerError> {
+    match v {
+        SqliteValue::Text(s) => Ok(s),
+        other => Err(SchedulerError::InternalError(format!(
+            "expected TEXT column, got {other:?}"
+        ))),
+    }
+}
+
+fn read_i64(v: SqliteValue) -> Result<i64, SchedulerError> {
+    match v {
+        SqliteValue::Integer(i) => Ok(i),
+        other => Err(SchedulerError::InternalError(format!(
+            "expected INTEGER column, got {other:?}"
+        ))),
+    }
+}
+
+fn read_i64_opt(v: SqliteValue) -> Result<Option<i64>, SchedulerError> {
+    match v {
+        SqliteValue::Null => Ok(None),
+        SqliteValue::Integer(i) => Ok(Some(i)),
+        other => Err(SchedulerError::InternalError(format!(
+            "expected nullable INTEGER, got {other:?}"
+        ))),
+    }
+}
+
+fn read_blob(v: SqliteValue) -> Result<Vec<u8>, SchedulerError> {
+    match v {
+        SqliteValue::Blob(b) => Ok(b),
+        other => Err(SchedulerError::InternalError(format!(
+            "expected BLOB column, got {other:?}"
+        ))),
+    }
+}
+
+fn parse_job_state(s: &str) -> Result<JobState, SchedulerError> {
+    match s {
+        "enabled" => Ok(JobState::Enabled),
+        "paused" => Ok(JobState::Paused),
+        "blocked" => Ok(JobState::Blocked),
+        "exhausted" => Ok(JobState::Exhausted),
+        "completed" => Ok(JobState::Completed),
+        "failed" => Ok(JobState::Failed),
+        "deleted" => Ok(JobState::Deleted),
+        _ => Err(SchedulerError::InternalError(format!(
+            "unknown job state '{s}'"
+        ))),
+    }
+}
+
+fn parse_occurrence_state(s: &str) -> Result<OccurrenceState, SchedulerError> {
+    match s {
+        "pending" => Ok(OccurrenceState::Pending),
+        "eligible" => Ok(OccurrenceState::Eligible),
+        "claimed" => Ok(OccurrenceState::Claimed),
+        "running" => Ok(OccurrenceState::Running),
+        "retry-wait" => Ok(OccurrenceState::RetryWait),
+        "succeeded" => Ok(OccurrenceState::Succeeded),
+        "failed" => Ok(OccurrenceState::Failed),
+        "skipped" => Ok(OccurrenceState::Skipped),
+        "cancelled" => Ok(OccurrenceState::Cancelled),
+        "expired" => Ok(OccurrenceState::Expired),
+        "blocked" => Ok(OccurrenceState::Blocked),
+        _ => Err(SchedulerError::InternalError(format!(
+            "unknown occurrence state '{s}'"
+        ))),
+    }
+}
+
+fn occurrence_state_str(s: OccurrenceState) -> &'static str {
+    match s {
+        OccurrenceState::Pending => "pending",
+        OccurrenceState::Eligible => "eligible",
+        OccurrenceState::Claimed => "claimed",
+        OccurrenceState::Running => "running",
+        OccurrenceState::RetryWait => "retry-wait",
+        OccurrenceState::Succeeded => "succeeded",
+        OccurrenceState::Failed => "failed",
+        OccurrenceState::Skipped => "skipped",
+        OccurrenceState::Cancelled => "cancelled",
+        OccurrenceState::Expired => "expired",
+        OccurrenceState::Blocked => "blocked",
+    }
+}
+
+// ---------------------------------------------------------------------
+// Insert / build helpers
+// ---------------------------------------------------------------------
+
+fn insert_job(conn: &Connection, job: &Job) -> Result<(), SchedulerError> {
+    let mut stmt = conn
+        .prepare(
+            "INSERT INTO chronos_jobs
+              (job_id, namespace, name, revision, state,
+               schedule_payload, target_payload, identity_payload,
+               policy_payload, placement_payload, metadata_payload,
+               created_at, created_by_payload,
+               updated_at, updated_by_payload,
+               next_fire_at)
+             VALUES (?1, ?2, ?3, ?4, ?5,
+                     ?6, ?7, ?8, ?9, ?10, ?11,
+                     ?12, ?13, ?14, ?15, ?16)",
+        )
+        .map_err(convert_err)?;
+    let id_str = job.id.to_string();
+    let state_str = job.state.to_string();
+    let schedule = to_blob(&job.schedule)?;
+    let target = to_blob(&job.target)?;
+    let identity = to_blob(&job.identity)?;
+    let policy = to_blob(&job.policies)?;
+    let placement = to_blob(&job.placement)?;
+    let metadata = to_blob(&job.metadata)?;
+    let created_by = to_blob(&job.created_by)?;
+    let updated_by = to_blob(&job.updated_by)?;
+    stmt.bind_text_ref(1, &id_str).map_err(convert_err)?;
+    stmt.bind_text_ref(2, &job.namespace).map_err(convert_err)?;
+    stmt.bind_text_ref(3, &job.name).map_err(convert_err)?;
+    stmt.bind(4, &SqliteValue::Integer(job.revision as i64))
+        .map_err(convert_err)?;
+    stmt.bind_text_ref(5, &state_str).map_err(convert_err)?;
+    stmt.bind_blob_ref(6, &schedule).map_err(convert_err)?;
+    stmt.bind_blob_ref(7, &target).map_err(convert_err)?;
+    stmt.bind_blob_ref(8, &identity).map_err(convert_err)?;
+    stmt.bind_blob_ref(9, &policy).map_err(convert_err)?;
+    stmt.bind_blob_ref(10, &placement).map_err(convert_err)?;
+    stmt.bind_blob_ref(11, &metadata).map_err(convert_err)?;
+    stmt.bind(12, &SqliteValue::Integer(dt_to_ns(job.created_at)))
+        .map_err(convert_err)?;
+    stmt.bind_blob_ref(13, &created_by).map_err(convert_err)?;
+    stmt.bind(14, &SqliteValue::Integer(dt_to_ns(job.updated_at)))
+        .map_err(convert_err)?;
+    stmt.bind_blob_ref(15, &updated_by).map_err(convert_err)?;
+    match job.next_fire_at {
+        Some(dt) => stmt
+            .bind(16, &SqliteValue::Integer(dt_to_ns(dt)))
+            .map_err(convert_err)?,
+        None => stmt.bind(16, &SqliteValue::Null).map_err(convert_err)?,
+    }
+    match stmt.step().map_err(convert_err)? {
+        StepResult::Done => Ok(()),
+        StepResult::Row => Err(SchedulerError::InternalError(
+            "INSERT unexpectedly returned Row".into(),
+        )),
+    }
+}
+
+fn insert_revision(conn: &Connection, job: &Job) -> Result<(), SchedulerError> {
+    let mut stmt = conn
+        .prepare(
+            "INSERT INTO chronos_job_revisions
+              (job_id, revision, schedule_payload, target_payload,
+               identity_payload, policy_payload, placement_payload,
+               effective_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        )
+        .map_err(convert_err)?;
+    let id_str = job.id.to_string();
+    let schedule = to_blob(&job.schedule)?;
+    let target = to_blob(&job.target)?;
+    let identity = to_blob(&job.identity)?;
+    let policy = to_blob(&job.policies)?;
+    let placement = to_blob(&job.placement)?;
+    stmt.bind_text_ref(1, &id_str).map_err(convert_err)?;
+    stmt.bind(2, &SqliteValue::Integer(job.revision as i64))
+        .map_err(convert_err)?;
+    stmt.bind_blob_ref(3, &schedule).map_err(convert_err)?;
+    stmt.bind_blob_ref(4, &target).map_err(convert_err)?;
+    stmt.bind_blob_ref(5, &identity).map_err(convert_err)?;
+    stmt.bind_blob_ref(6, &policy).map_err(convert_err)?;
+    stmt.bind_blob_ref(7, &placement).map_err(convert_err)?;
+    stmt.bind(8, &SqliteValue::Integer(dt_to_ns(job.updated_at)))
+        .map_err(convert_err)?;
+    match stmt.step().map_err(convert_err)? {
+        StepResult::Done => Ok(()),
+        StepResult::Row => Err(SchedulerError::InternalError(
+            "revision INSERT returned Row".into(),
+        )),
+    }
+}
+
+fn read_job(conn: &Connection, id: JobId) -> Result<Option<Job>, SchedulerError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT namespace, name, revision, state,
+                    schedule_payload, target_payload, identity_payload,
+                    policy_payload, placement_payload, metadata_payload,
+                    created_at, created_by_payload,
+                    updated_at, updated_by_payload,
+                    next_fire_at
+             FROM chronos_jobs WHERE job_id = ?1",
+        )
+        .map_err(convert_err)?;
+    let id_str = id.to_string();
+    stmt.bind_text_ref(1, &id_str).map_err(convert_err)?;
+    match stmt.step().map_err(convert_err)? {
+        StepResult::Done => Ok(None),
+        StepResult::Row => {
+            let namespace = read_text(stmt.column_value(0))?;
+            let name = read_text(stmt.column_value(1))?;
+            let revision = read_i64(stmt.column_value(2))? as u64;
+            let state_str = read_text(stmt.column_value(3))?;
+            let state = parse_job_state(&state_str)?;
+            let schedule = from_blob(&read_blob(stmt.column_value(4))?)?;
+            let target = from_blob(&read_blob(stmt.column_value(5))?)?;
+            let identity = from_blob(&read_blob(stmt.column_value(6))?)?;
+            let policies: JobPolicies = from_blob(&read_blob(stmt.column_value(7))?)?;
+            let placement = from_blob(&read_blob(stmt.column_value(8))?)?;
+            let metadata = from_blob(&read_blob(stmt.column_value(9))?)?;
+            let created_at = ns_to_dt(read_i64(stmt.column_value(10))?);
+            let created_by = from_blob(&read_blob(stmt.column_value(11))?)?;
+            let updated_at = ns_to_dt(read_i64(stmt.column_value(12))?);
+            let updated_by = from_blob(&read_blob(stmt.column_value(13))?)?;
+            let next_fire_at = read_i64_opt(stmt.column_value(14))?.map(ns_to_dt);
+            Ok(Some(Job {
+                id,
+                namespace,
+                name,
+                revision,
+                state,
+                schedule,
+                target,
+                identity,
+                policies,
+                placement,
+                metadata,
+                created_at,
+                created_by,
+                updated_at,
+                updated_by,
+                next_fire_at,
+            }))
+        }
+    }
+}
+
+fn build_summary(job: &Job) -> JobSummary {
+    JobSummary {
+        id: job.id,
+        namespace: job.namespace.clone(),
+        name: job.name.clone(),
+        revision: job.revision,
+        state: job.state,
+        next_fire_at: job.next_fire_at,
+        created_at: job.created_at,
+        updated_at: job.updated_at,
+    }
+}
+
+fn build_spec(job: &Job) -> JobSpec {
+    JobSpec {
+        namespace: job.namespace.clone(),
+        name: job.name.clone(),
+        schedule: job.schedule.clone(),
+        target: job.target.clone(),
+        identity: job.identity.clone(),
+        policies: job.policies.clone(),
+        placement: job.placement.clone(),
+        metadata: job.metadata.clone(),
+        enabled: matches!(job.state, JobState::Enabled),
+    }
+}
+
+// ---------------------------------------------------------------------
+// ChronosStore impl
+// ---------------------------------------------------------------------
+
+impl ChronosStore for SqliteStore {
+    fn create_job(
+        &self,
+        spec: JobSpec,
+        created_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        let id = Uuid::now_v7();
+        let job_state = if spec.enabled {
+            JobState::Enabled
+        } else {
+            JobState::Paused
+        };
+        let job = Job {
+            id,
+            namespace: spec.namespace,
+            name: spec.name,
+            revision: 1,
+            state: job_state,
+            schedule: spec.schedule,
+            target: spec.target,
+            identity: spec.identity,
+            policies: spec.policies,
+            placement: spec.placement,
+            metadata: spec.metadata,
+            created_at: now,
+            created_by: created_by.clone(),
+            updated_at: now,
+            updated_by: created_by,
+            next_fire_at: None,
+        };
+        insert_job(&conn, &job)?;
+        insert_revision(&conn, &job)?;
+        tx.commit()?;
+        Ok(job)
+    }
+
+    fn update_job(
+        &self,
+        id: JobId,
+        expected_revision: u64,
+        spec: JobSpec,
+        updated_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        let existing = read_job(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        if matches!(
+            existing.state,
+            JobState::Completed | JobState::Failed | JobState::Deleted
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} is in terminal state {} and cannot be updated",
+                id, existing.state
+            )));
+        }
+        let new_state = if spec.enabled {
+            JobState::Enabled
+        } else {
+            JobState::Paused
+        };
+        let new_revision = existing.revision + 1;
+        let new_job = Job {
+            id,
+            namespace: spec.namespace,
+            name: spec.name,
+            revision: new_revision,
+            state: new_state,
+            schedule: spec.schedule,
+            target: spec.target,
+            identity: spec.identity,
+            policies: spec.policies,
+            placement: spec.placement,
+            metadata: spec.metadata,
+            created_at: existing.created_at,
+            created_by: existing.created_by,
+            updated_at: now,
+            updated_by,
+            next_fire_at: existing.next_fire_at,
+        };
+        // DELETE + INSERT is simpler than the full UPDATE with 16
+        // SET clauses; SQLite handles it just as fast on a small
+        // table and the (namespace, name) UNIQUE constraint check
+        // happens on the INSERT side.
+        let mut del = conn
+            .prepare("DELETE FROM chronos_jobs WHERE job_id = ?1")
+            .map_err(convert_err)?;
+        del.bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = del.step().map_err(convert_err)?;
+        insert_job(&conn, &new_job)?;
+        insert_revision(&conn, &new_job)?;
+        tx.commit()?;
+        Ok(new_job)
+    }
+
+    fn get_job(&self, id: JobId) -> Result<Option<Job>, SchedulerError> {
+        let conn = self.lock()?;
+        read_job(&conn, id)
+    }
+
+    fn get_job_detail(&self, id: JobId) -> Result<Option<JobDetail>, SchedulerError> {
+        let conn = self.lock()?;
+        let Some(job) = read_job(&conn, id)? else {
+            return Ok(None);
+        };
+        Ok(Some(JobDetail {
+            summary: build_summary(&job),
+            spec: build_spec(&job),
+            blocked_reason: None,
+        }))
+    }
+
+    fn set_job_state(
+        &self,
+        id: JobId,
+        expected_revision: u64,
+        new_state: JobState,
+        updated_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        let existing = read_job(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        let updated = Job {
+            state: new_state,
+            revision: existing.revision + 1,
+            updated_at: now,
+            updated_by,
+            ..existing
+        };
+        let mut stmt = conn
+            .prepare(
+                "UPDATE chronos_jobs
+                 SET state = ?1, revision = ?2,
+                     updated_at = ?3, updated_by_payload = ?4
+                 WHERE job_id = ?5",
+            )
+            .map_err(convert_err)?;
+        let state_str = new_state.to_string();
+        let updated_by_blob = to_blob(&updated.updated_by)?;
+        let id_str = id.to_string();
+        stmt.bind_text_ref(1, &state_str).map_err(convert_err)?;
+        stmt.bind(2, &SqliteValue::Integer(updated.revision as i64))
+            .map_err(convert_err)?;
+        stmt.bind(3, &SqliteValue::Integer(dt_to_ns(now)))
+            .map_err(convert_err)?;
+        stmt.bind_blob_ref(4, &updated_by_blob).map_err(convert_err)?;
+        stmt.bind_text_ref(5, &id_str).map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        insert_revision(&conn, &updated)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    fn delete_job(&self, id: JobId, expected_revision: u64) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        let existing = read_job(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        let mut stmt = conn
+            .prepare("DELETE FROM chronos_jobs WHERE job_id = ?1")
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        // Revisions + occurrences intentionally retained — retention
+        // policy compactor governs their eventual deletion.
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn list_jobs(&self, filter: JobsFilter) -> Result<JobPage, SchedulerError> {
+        let conn = self.lock()?;
+        // Simple: pull the whole set matching filter, then page in
+        // Rust. Acceptable for S1b2; large-namespace pagination lives
+        // in a future optimization when we know the caller shapes.
+        let mut sql = String::from(
+            "SELECT job_id, namespace, name, revision, state,
+                    created_at, updated_at, next_fire_at
+             FROM chronos_jobs WHERE 1=1",
+        );
+        if filter.namespace.is_some() {
+            sql.push_str(" AND namespace = ?1");
+        }
+        if filter.state.is_some() {
+            sql.push_str(if filter.namespace.is_some() {
+                " AND state = ?2"
+            } else {
+                " AND state = ?1"
+            });
+        }
+        sql.push_str(" ORDER BY namespace, name");
+        let mut stmt = conn.prepare(&sql).map_err(convert_err)?;
+        let mut idx = 1;
+        if let Some(ns) = &filter.namespace {
+            stmt.bind_text_ref(idx, ns).map_err(convert_err)?;
+            idx += 1;
+        }
+        if let Some(state) = filter.state {
+            let s = state.to_string();
+            stmt.bind_text_ref(idx, &s).map_err(convert_err)?;
+        }
+        let mut all: Vec<JobSummary> = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => {
+                    let id_str = read_text(stmt.column_value(0))?;
+                    let id = Uuid::parse_str(&id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+                    let namespace = read_text(stmt.column_value(1))?;
+                    let name = read_text(stmt.column_value(2))?;
+                    let revision = read_i64(stmt.column_value(3))? as u64;
+                    let state = parse_job_state(&read_text(stmt.column_value(4))?)?;
+                    let created_at = ns_to_dt(read_i64(stmt.column_value(5))?);
+                    let updated_at = ns_to_dt(read_i64(stmt.column_value(6))?);
+                    let next_fire_at = read_i64_opt(stmt.column_value(7))?.map(ns_to_dt);
+                    all.push(JobSummary {
+                        id,
+                        namespace,
+                        name,
+                        revision,
+                        state,
+                        next_fire_at,
+                        created_at,
+                        updated_at,
+                    });
+                }
+                StepResult::Done => break,
+            }
+        }
+        let page = filter.page.unwrap_or(PageRequest {
+            cursor: None,
+            limit: 50,
+        });
+        let start = page
+            .cursor
+            .as_ref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(all.len());
+        let slice = &all[start.min(all.len())..end];
+        let next_cursor = if end < all.len() {
+            Some(end.to_string())
+        } else {
+            None
+        };
+        Ok(JobPage {
+            jobs: slice.to_vec(),
+            page: PageInfo { next_cursor },
+        })
+    }
+
+    fn scan_due_jobs(&self, before: Datetime, limit: u32) -> Result<Vec<Job>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT job_id
+                 FROM chronos_jobs
+                 WHERE state = 'enabled' AND next_fire_at IS NOT NULL
+                       AND next_fire_at <= ?1
+                 ORDER BY next_fire_at ASC LIMIT ?2",
+            )
+            .map_err(convert_err)?;
+        stmt.bind(1, &SqliteValue::Integer(dt_to_ns(before)))
+            .map_err(convert_err)?;
+        stmt.bind(2, &SqliteValue::Integer(i64::from(limit)))
+            .map_err(convert_err)?;
+        let mut ids: Vec<JobId> = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => {
+                    let id_str = read_text(stmt.column_value(0))?;
+                    let id = Uuid::parse_str(&id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+                    ids.push(id);
+                }
+                StepResult::Done => break,
+            }
+        }
+        drop(stmt);
+        let mut jobs = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(job) = read_job(&conn, id)? {
+                jobs.push(job);
+            }
+        }
+        Ok(jobs)
+    }
+
+    fn get_revision(
+        &self,
+        job_id: JobId,
+        revision: u64,
+    ) -> Result<Option<JobRevision>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT schedule_payload, target_payload, identity_payload,
+                        policy_payload, placement_payload, effective_at
+                 FROM chronos_job_revisions
+                 WHERE job_id = ?1 AND revision = ?2",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &job_id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind(2, &SqliteValue::Integer(revision as i64))
+            .map_err(convert_err)?;
+        match stmt.step().map_err(convert_err)? {
+            StepResult::Done => Ok(None),
+            StepResult::Row => Ok(Some(JobRevision {
+                job_id,
+                revision,
+                schedule: from_blob(&read_blob(stmt.column_value(0))?)?,
+                target: from_blob(&read_blob(stmt.column_value(1))?)?,
+                identity: from_blob(&read_blob(stmt.column_value(2))?)?,
+                policies: from_blob(&read_blob(stmt.column_value(3))?)?,
+                placement: from_blob(&read_blob(stmt.column_value(4))?)?,
+                effective_at: ns_to_dt(read_i64(stmt.column_value(5))?),
+            })),
+        }
+    }
+
+    fn materialize_occurrences(
+        &self,
+        job_id: JobId,
+        expected_revision: u64,
+        occurrences: Vec<Occurrence>,
+        new_next_fire: Option<Datetime>,
+    ) -> Result<Vec<InsertResult>, SchedulerError> {
+        let conn = self.lock()?;
+        let tx = Tx::begin(&conn)?;
+        let existing = read_job(&conn, job_id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {job_id}")))?;
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {} (planner cursor stale)",
+                job_id, existing.revision, expected_revision
+            )));
+        }
+        let mut results = Vec::with_capacity(occurrences.len());
+        for occ in &occurrences {
+            let mut stmt = conn
+                .prepare(
+                    "INSERT OR IGNORE INTO chronos_occurrences
+                      (occurrence_id, job_id, job_revision,
+                       scheduled_at, eligible_at, deadline_at,
+                       state, coalesced_count, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                )
+                .map_err(convert_err)?;
+            let occ_id = occ.id.to_string();
+            let job_id_str = occ.job_id.to_string();
+            let state_str = occurrence_state_str(occ.state);
+            stmt.bind_text_ref(1, &occ_id).map_err(convert_err)?;
+            stmt.bind_text_ref(2, &job_id_str).map_err(convert_err)?;
+            stmt.bind(3, &SqliteValue::Integer(occ.job_revision as i64))
+                .map_err(convert_err)?;
+            stmt.bind(4, &SqliteValue::Integer(dt_to_ns(occ.scheduled_at)))
+                .map_err(convert_err)?;
+            stmt.bind(5, &SqliteValue::Integer(dt_to_ns(occ.eligible_at)))
+                .map_err(convert_err)?;
+            match occ.deadline_at {
+                Some(dt) => stmt
+                    .bind(6, &SqliteValue::Integer(dt_to_ns(dt)))
+                    .map_err(convert_err)?,
+                None => stmt.bind(6, &SqliteValue::Null).map_err(convert_err)?,
+            }
+            stmt.bind_text_ref(7, state_str).map_err(convert_err)?;
+            stmt.bind(8, &SqliteValue::Integer(occ.coalesced_count as i64))
+                .map_err(convert_err)?;
+            stmt.bind(9, &SqliteValue::Integer(dt_to_ns(occ.created_at)))
+                .map_err(convert_err)?;
+            let _ = stmt.step().map_err(convert_err)?;
+            let inserted = conn.changes() == 1;
+            results.push(if inserted {
+                InsertResult::Inserted
+            } else {
+                InsertResult::AlreadyExists
+            });
+        }
+        // Advance the cursor. Do NOT bump revision — same as
+        // InMemoryStore semantics.
+        let mut stmt = conn
+            .prepare("UPDATE chronos_jobs SET next_fire_at = ?1 WHERE job_id = ?2")
+            .map_err(convert_err)?;
+        match opt_dt_to_ns(new_next_fire) {
+            Some(v) => stmt.bind(1, &SqliteValue::Integer(v)).map_err(convert_err)?,
+            None => stmt.bind(1, &SqliteValue::Null).map_err(convert_err)?,
+        }
+        stmt.bind_text_ref(2, &job_id.to_string())
+            .map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        tx.commit()?;
+        Ok(results)
+    }
+
+    fn get_occurrence(&self, id: OccurrenceId) -> Result<Option<Occurrence>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT job_id, job_revision, scheduled_at, eligible_at,
+                        deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences WHERE occurrence_id = ?1",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
+        match stmt.step().map_err(convert_err)? {
+            StepResult::Done => Ok(None),
+            StepResult::Row => {
+                let job_id_str = read_text(stmt.column_value(0))?;
+                let job_id = Uuid::parse_str(&job_id_str)
+                    .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+                let job_revision = read_i64(stmt.column_value(1))? as u64;
+                let scheduled_at = ns_to_dt(read_i64(stmt.column_value(2))?);
+                let eligible_at = ns_to_dt(read_i64(stmt.column_value(3))?);
+                let deadline_at = read_i64_opt(stmt.column_value(4))?.map(ns_to_dt);
+                let state = parse_occurrence_state(&read_text(stmt.column_value(5))?)?;
+                let coalesced_count = read_i64(stmt.column_value(6))? as u64;
+                let created_at = ns_to_dt(read_i64(stmt.column_value(7))?);
+                Ok(Some(Occurrence {
+                    id,
+                    job_id,
+                    job_revision,
+                    scheduled_at,
+                    eligible_at,
+                    deadline_at,
+                    state,
+                    coalesced_count,
+                    created_at,
+                }))
+            }
+        }
+    }
+
+    fn list_occurrences(
+        &self,
+        job_id: JobId,
+        page: PageRequest,
+    ) -> Result<OccurrencePage, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT occurrence_id, job_revision, scheduled_at, eligible_at,
+                        state, coalesced_count
+                 FROM chronos_occurrences
+                 WHERE job_id = ?1
+                 ORDER BY scheduled_at DESC",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &job_id.to_string())
+            .map_err(convert_err)?;
+        let mut all: Vec<OccurrenceSummary> = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => {
+                    let id_str = read_text(stmt.column_value(0))?;
+                    let id = Uuid::parse_str(&id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+                    let job_revision = read_i64(stmt.column_value(1))? as u64;
+                    let scheduled_at = ns_to_dt(read_i64(stmt.column_value(2))?);
+                    let eligible_at = ns_to_dt(read_i64(stmt.column_value(3))?);
+                    let state = parse_occurrence_state(&read_text(stmt.column_value(4))?)?;
+                    let coalesced_count = read_i64(stmt.column_value(5))? as u64;
+                    all.push(OccurrenceSummary {
+                        id,
+                        job_id,
+                        job_revision,
+                        scheduled_at,
+                        eligible_at,
+                        state,
+                        coalesced_count,
+                    });
+                }
+                StepResult::Done => break,
+            }
+        }
+        let start = page
+            .cursor
+            .as_ref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(all.len());
+        let slice = &all[start.min(all.len())..end];
+        let next_cursor = if end < all.len() {
+            Some(end.to_string())
+        } else {
+            None
+        };
+        Ok(OccurrencePage {
+            occurrences: slice.to_vec(),
+            page: PageInfo { next_cursor },
+        })
+    }
+
+    fn set_occurrence_state(
+        &self,
+        id: OccurrenceId,
+        state: OccurrenceState,
+    ) -> Result<(), SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("UPDATE chronos_occurrences SET state = ?1 WHERE occurrence_id = ?2")
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, occurrence_state_str(state))
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(2, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        if conn.changes() == 0 {
+            return Err(SchedulerError::NotFound(format!("occurrence {id}")));
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{
+        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
+        Duration, ExecutionIdentity, ExponentialBackoff, InvocationTarget, JitterPolicy,
+        LocalityPolicy, MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy,
+        PrincipalKind, RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    };
+
+    fn now() -> Datetime {
+        Datetime::from_unix_secs(1_800_000_000)
+    }
+
+    fn creator() -> PrincipalRef {
+        PrincipalRef {
+            kind: PrincipalKind::User,
+            id: "operator".into(),
+        }
+    }
+
+    fn spec(namespace: &str, name: &str) -> JobSpec {
+        JobSpec {
+            namespace: namespace.into(),
+            name: name.into(),
+            schedule: Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_800_000_060),
+            }),
+            target: InvocationTarget::Service(ServiceTarget {
+                service: "wasmos.components".into(),
+                operation: "start".into(),
+                request: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            }),
+            identity: ExecutionIdentity {
+                principal: PrincipalRef {
+                    kind: PrincipalKind::Service,
+                    id: "wasmos-chronos".into(),
+                },
+                grants: vec![],
+                interface_hash: None,
+            },
+            policies: JobPolicies {
+                misfire_grace_period: Duration::from_secs(60),
+                misfire: MisfirePolicy::FireOnce,
+                concurrency: ConcurrencyPolicy::ForbidOverlap,
+                retry: RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Exponential(ExponentialBackoff {
+                        initial_delay: Duration::from_secs(1),
+                        multiplier: 2.0,
+                        maximum_delay: Duration::from_secs(300),
+                        jitter: JitterPolicy::Full,
+                    }),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                },
+                timeout: TimeoutPolicy {
+                    start_timeout: Some(Duration::from_secs(30)),
+                    execution_timeout: Some(Duration::from_secs(600)),
+                    cancellation_grace_period: Duration::from_secs(30),
+                },
+                delivery: DeliveryPolicy::AtLeastOnce,
+                retention: RetentionPolicy {
+                    successful_executions: Duration::from_secs(604_800),
+                    failed_executions: Duration::from_secs(2_592_000),
+                    maximum_executions: None,
+                },
+            },
+            placement: PlacementPolicy {
+                required_features: vec![],
+                preferred_features: vec![],
+                required_labels: vec![],
+                preferred_labels: vec![],
+                locality: LocalityPolicy::PreferLocal,
+                fallback: PlacementFallback::Wait,
+            },
+            metadata: vec![],
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn create_then_get_roundtrips_through_sqlite() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        assert_eq!(job.revision, 1);
+        let fetched = store.get_job(job.id).unwrap().unwrap();
+        assert_eq!(fetched, job);
+    }
+
+    #[test]
+    fn duplicate_name_returns_conflict_via_extended_code() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let err = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap_err();
+        assert!(matches!(err, SchedulerError::Conflict(_)));
+    }
+
+    #[test]
+    fn update_bumps_revision_and_writes_snapshot() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let mut new = spec("prod", "nightly");
+        new.enabled = false;
+        let updated = store
+            .update_job(job.id, 1, new, creator(), now())
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.state, JobState::Paused);
+        assert!(store.get_revision(job.id, 1).unwrap().is_some());
+        assert!(store.get_revision(job.id, 2).unwrap().is_some());
+    }
+
+    #[test]
+    fn update_conflicts_on_stale_revision_via_expected_check() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let err = store
+            .update_job(job.id, 42, spec("prod", "nightly"), creator(), now())
+            .unwrap_err();
+        assert!(matches!(err, SchedulerError::Conflict(_)));
+    }
+
+    #[test]
+    fn scan_due_returns_only_enabled_with_next_fire_le_horizon() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let a = store
+            .create_job(spec("prod", "a"), creator(), now())
+            .unwrap();
+        let _b = store
+            .create_job(spec("prod", "b"), creator(), now())
+            .unwrap();
+        store
+            .materialize_occurrences(a.id, 1, vec![], Some(Datetime::from_unix_secs(1_800_000_030)))
+            .unwrap();
+        let due = store
+            .scan_due_jobs(Datetime::from_unix_secs(1_800_000_060), 10)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, a.id);
+    }
+
+    #[test]
+    fn materialize_dedups_via_insert_or_ignore() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_800_000_100);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        let r1 = store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], Some(sched))
+            .unwrap();
+        assert_eq!(r1, vec![InsertResult::Inserted]);
+        let r2 = store
+            .materialize_occurrences(job.id, 1, vec![occ], Some(sched))
+            .unwrap();
+        assert_eq!(r2, vec![InsertResult::AlreadyExists]);
+    }
+
+    #[test]
+    fn get_occurrence_and_list_occurrences_read_back_via_index() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let occs: Vec<Occurrence> = (0..3)
+            .map(|i| {
+                let sched = Datetime::from_unix_secs(1_800_000_100 + i * 60);
+                Occurrence {
+                    id: occurrence_id(job.id, 1, sched),
+                    job_id: job.id,
+                    job_revision: 1,
+                    scheduled_at: sched,
+                    eligible_at: sched,
+                    deadline_at: None,
+                    state: OccurrenceState::Succeeded,
+                    created_at: now(),
+                    coalesced_count: 1,
+                }
+            })
+            .collect();
+        store
+            .materialize_occurrences(job.id, 1, occs.clone(), None)
+            .unwrap();
+        let fetched = store.get_occurrence(occs[0].id).unwrap().unwrap();
+        assert_eq!(fetched, occs[0]);
+        let page = store
+            .list_occurrences(
+                job.id,
+                PageRequest {
+                    cursor: None,
+                    limit: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(page.occurrences.len(), 2);
+        // Descending scheduled_at.
+        assert!(
+            page.occurrences[0].scheduled_at > page.occurrences[1].scheduled_at
+        );
+        assert_eq!(page.page.next_cursor, Some("2".into()));
+    }
+
+    #[test]
+    fn set_occurrence_state_persists() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_800_000_100);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        store
+            .set_occurrence_state(occ.id, OccurrenceState::Succeeded)
+            .unwrap();
+        let fetched = store.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Succeeded);
+    }
+
+    #[test]
+    fn delete_conflicts_on_stale_revision_then_succeeds() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        assert!(matches!(
+            store.delete_job(job.id, 999),
+            Err(SchedulerError::Conflict(_))
+        ));
+        store.delete_job(job.id, 1).unwrap();
+        assert!(store.get_job(job.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn file_backed_store_survives_reopen() {
+        // Verifies the S1 exit criterion "schedules survive restart".
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("chronos.db");
+        let path_str = path.to_str().unwrap();
+        let job_id;
+        {
+            let store = SqliteStore::open(path_str).unwrap();
+            let job = store
+                .create_job(spec("prod", "restart-me"), creator(), now())
+                .unwrap();
+            job_id = job.id;
+        }
+        // New process would go here — we just re-open.
+        let reopened = SqliteStore::open(path_str).unwrap();
+        let job = reopened.get_job(job_id).unwrap().unwrap();
+        assert_eq!(job.namespace, "prod");
+        assert_eq!(job.name, "restart-me");
+    }
+}
