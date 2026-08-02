@@ -312,6 +312,17 @@ export interface RawSession {
     isClosed?(): boolean;
     /** Milestone 59 — pre-warm compiled keyexpr cache. */
     declareKeyexpr?(keyExpr: string): Promise<string>;
+    /** Milestone 60 — declare querier with builder defaults. */
+    declareQuerier?(
+        keyExpr: string,
+        target: RawQueryTarget | undefined,
+        consolidation: RawQueryConsolidation | undefined,
+        timeoutMs: bigint | undefined,
+        congestionControl: RawCongestionControl | undefined,
+        priority: RawPriority | undefined,
+        express: boolean | undefined,
+        allowedDestination: RawLocality | undefined,
+    ): Promise<RawQuerier>;
     /**
      * Milestone 49 — extended get with full builder options.
      * Optional at runtime for pre-M49 baselines.
@@ -492,6 +503,13 @@ export interface RawQueryable {
  * express, reliability, encoding, allowed-destination) are followup
  * milestones.
  */
+/** Milestone 60 — raw jco-side querier. */
+export interface RawQuerier {
+    get(payload: Uint8Array | undefined): Promise<RawReplyStream>;
+    matchingStatus(): Promise<boolean>;
+    undeclare(): Promise<void>;
+}
+
 export interface RawPublisher {
     put(payload: Uint8Array): Promise<void>;
     /** Milestone 54 — matching status snapshot. */

@@ -116,8 +116,9 @@ use bindings::exports::zenoh::runtime::session::{
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestPublisher,
     GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
     LivelinessToken as LivelinessTokenResourceHandle, GuestLivelinessToken,
-    Locality as WitLocality,
+    GuestQuerier, Locality as WitLocality,
     Priority as WitPriority, Publisher as PublisherResourceHandle, PutStats as WitPutStats,
+    Querier as QuerierResourceHandle,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
     QueryTarget as WitQueryTarget,
     Queryable as QueryableResourceHandle, Reliability as WitReliability,
@@ -132,7 +133,7 @@ use zenoh::liveliness::LivelinessToken as ZenohLivelinessToken;
 use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
 use zenoh::sample::Locality;
 use zenoh::qos::{CongestionControl, Priority, Reliability};
-use zenoh::query::{ConsolidationMode, Query as ZenohQuery, QueryTarget, Queryable as ZenohQueryable, Reply as ZenohReply};
+use zenoh::query::{ConsolidationMode, Querier as ZenohQuerier, Query as ZenohQuery, QueryTarget, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
 use zenoh::Session as ZenohSession;
 use zenoh_runtime::{ZRuntime, ZRUNTIME_POOL};
@@ -662,6 +663,13 @@ pub struct PublisherResource {
     inner: Mutex<Option<ZenohPublisher<'static>>>,
 }
 
+/// Milestone 60 — Rust type wrapped by the WIT `resource querier`.
+/// Owns the upstream `zenoh::query::Querier`. `get` returns a fresh
+/// `ReplyStreamResourceHandle` per call; `undeclare` drops the inner.
+pub struct QuerierResource {
+    inner: Mutex<Option<ZenohQuerier<'static>>>,
+}
+
 /// Milestone 50 — Rust type wrapped by the WIT `resource liveliness-token`.
 /// Owns the upstream `zenoh::liveliness::LivelinessToken`. `undeclare`
 /// takes the inner token out and drops it; upstream's Drop impl
@@ -688,6 +696,7 @@ impl SessionGuest for Component {
     type ReplyStream = ReplyStreamResource;
     type Publisher = PublisherResource;
     type LivelinessToken = LivelinessTokenResource;
+    type Querier = QuerierResource;
 
     /// Top-level static function on `interface session`. Delegated to
     /// `open::open_session` for readability.
@@ -1155,6 +1164,61 @@ impl GuestSession for SessionResource {
         allowed_origin: Option<WitLocality>,
     ) -> Result<QueryableResourceHandle, SessionError> {
         self.declare_queryable_impl(key_expr, complete, allowed_origin)
+    }
+
+    /// Milestone 60 — declare a querier with builder defaults.
+    fn declare_querier(
+        &self,
+        key_expr: String,
+        target: Option<WitQueryTarget>,
+        consolidation: Option<WitQueryConsolidation>,
+        timeout_ms: Option<u64>,
+        cc: Option<WitCongestionControl>,
+        priority: Option<WitPriority>,
+        express: Option<bool>,
+        allowed_destination: Option<WitLocality>,
+    ) -> Result<QuerierResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let querier = drive(async {
+            let mut builder = session.declare_querier(key_expr);
+            if let Some(t) = target {
+                builder = builder.target(wit_query_target_to_upstream(t));
+            }
+            if let Some(c) = consolidation {
+                let mode = match c.mode.to_ascii_lowercase().as_str() {
+                    "none" => ConsolidationMode::None,
+                    "monotonic" => ConsolidationMode::Monotonic,
+                    "latest" => ConsolidationMode::Latest,
+                    _ => ConsolidationMode::Auto,
+                };
+                builder = builder.consolidation(mode);
+            }
+            if let Some(ms) = timeout_ms {
+                builder = builder.timeout(std::time::Duration::from_millis(ms));
+            }
+            if let Some(c) = cc {
+                builder = builder.congestion_control(wit_congestion_to_upstream(c));
+            }
+            if let Some(p) = priority {
+                builder = builder.priority(wit_priority_to_upstream(p));
+            }
+            if let Some(x) = express {
+                builder = builder.express(x);
+            }
+            if let Some(d) = allowed_destination {
+                builder = builder.allowed_destination(wit_locality_to_upstream(d));
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-querier failed: {e}")))
+        })?;
+        Ok(QuerierResourceHandle::new(QuerierResource {
+            inner: Mutex::new(Some(querier)),
+        }))
     }
 
     /// Milestone 50 — declare a liveliness token. Forwards to
@@ -1874,6 +1938,53 @@ impl GuestPublisher for PublisherResource {
 }
 
 // ---------------------------------------------------------------------------
+// Guest impl for the `querier` resource (Milestone 60).
+// ---------------------------------------------------------------------------
+
+impl GuestQuerier for QuerierResource {
+    fn get(&self, payload: Option<Vec<u8>>) -> Result<ReplyStreamResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let querier = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let replies = drive(async {
+            let mut builder = querier.get();
+            if let Some(p) = payload {
+                builder = builder.payload(p);
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::Other(format!("querier.get failed: {e}")))
+        })?;
+        Ok(ReplyStreamResourceHandle::new(ReplyStreamResource {
+            inner: Mutex::new(Some(replies)),
+        }))
+    }
+
+    fn matching_status(&self) -> Result<bool, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let querier = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            querier
+                .matching_status()
+                .await
+                .map(|s| s.matching())
+                .map_err(|e| SessionError::Other(format!("querier.matching_status failed: {e}")))
+        })
+    }
+
+    fn undeclare(&self) {
+        if let Some(q) = self.inner.lock().unwrap().take() {
+            drop(q);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Guest impl for the `liveliness-token` resource (Milestone 50).
 // ---------------------------------------------------------------------------
 
@@ -1908,6 +2019,7 @@ fn _static_assertions() {
     _assert_send_sync::<QueryResource>();
     _assert_send_sync::<PublisherResource>();
     _assert_send_sync::<LivelinessTokenResource>();
+    _assert_send_sync::<QuerierResource>();
     _assert_send_sync::<Arc<SessionResource>>();
 }
 

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
+//
+// Milestone 60 — Querier: Publisher's read-side analog. A querier
+// caches the resolved key + query defaults (target, consolidation,
+// timeout) so repeat gets on the same key skip per-call resolve.
+
+import type { RawQuerier } from './raw.js';
+import type { SessionGate } from './session.js';
+import { ReplyStream } from './reply-stream.js';
+import { wrapAsync, wrapSessionError } from './errors.js';
+
+const NOOP_GATE: SessionGate = {
+    async runGuarded<T>(_label: string, fn: () => Promise<T>): Promise<T> {
+        return fn();
+    },
+};
+
+/**
+ * A live Zenoh querier. `get(payload?)` issues a query with the
+ * configured defaults. Undeclare via `undeclare()` or drop.
+ */
+export class Querier {
+    private raw: RawQuerier;
+    private gate: SessionGate;
+    private undeclared = false;
+
+    constructor(raw: RawQuerier, gate: SessionGate = NOOP_GATE) {
+        this.raw = raw;
+        this.gate = gate;
+    }
+
+    async get(payload?: Uint8Array | string): Promise<ReplyStream> {
+        if (this.undeclared) {
+            throw wrapSessionError(new Error('Querier already undeclared'));
+        }
+        const bytes = payload === undefined
+            ? undefined
+            : typeof payload === 'string'
+                ? new TextEncoder().encode(payload)
+                : payload;
+        const rawStream = await this.gate.runGuarded('querier.get', async () =>
+            wrapAsync(async () => await this.raw.get(bytes)),
+        );
+        return new ReplyStream(rawStream);
+    }
+
+    async matchingStatus(): Promise<boolean> {
+        if (this.undeclared) {
+            throw wrapSessionError(new Error('Querier already undeclared'));
+        }
+        return this.gate.runGuarded('querier.matchingStatus', async () =>
+            wrapAsync(async () => await this.raw.matchingStatus()),
+        );
+    }
+
+    async undeclare(): Promise<void> {
+        if (this.undeclared) return;
+        this.undeclared = true;
+        return wrapAsync(async () => await this.raw.undeclare());
+    }
+}

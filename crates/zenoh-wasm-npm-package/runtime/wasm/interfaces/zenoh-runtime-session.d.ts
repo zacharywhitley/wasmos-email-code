@@ -200,6 +200,16 @@ export class Publisher {
   undeclare(): void;
 }
 
+export class Querier {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  get(payload: Uint8Array | undefined): ReplyStream;
+  matchingStatus(): boolean;
+  undeclare(): void;
+}
+
 export class Query {
   /**
    * This type does not have a public constructor.
@@ -255,6 +265,7 @@ export class Session {
   subscribeWithOptions(keyExpr: string, allowedOrigin: Locality | undefined): Subscription;
   declareQueryable(keyExpr: string): Queryable;
   declareQueryableWithOptions(keyExpr: string, complete: boolean | undefined, allowedOrigin: Locality | undefined): Queryable;
+  declareQuerier(keyExpr: string, target: QueryTarget | undefined, consolidation: QueryConsolidation | undefined, timeoutMs: bigint | undefined, congestionControl: CongestionControl | undefined, priority: Priority | undefined, express: boolean | undefined, allowedDestination: Locality | undefined): Querier;
   livelinessDeclareToken(keyExpr: string): LivelinessToken;
   livelinessDeclareSubscriber(keyExpr: string): Subscription;
   livelinessGet(keyExpr: string, timeoutMs: bigint | undefined): ReplyStream;

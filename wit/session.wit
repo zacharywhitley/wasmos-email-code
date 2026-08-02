@@ -364,6 +364,23 @@ interface session {
         close: func();
     }
 
+    /// Milestone 60 — a live querier for repeat `get` on a fixed key
+    /// expression. Publisher's read-side analog: caches the resolved
+    /// key + query defaults (target, consolidation, timeout, etc.)
+    /// so repeat gets on the same key skip the per-call resolve.
+    resource querier {
+        /// Issue a query on this querier's key with the configured
+        /// defaults. Optional per-call payload attaches to the query.
+        get: func(payload: option<list<u8>>) -> result<reply-stream, session-error>;
+
+        /// Snapshot matching-status — true when at least one queryable
+        /// matches this querier's key.
+        matching-status: func() -> result<bool, session-error>;
+
+        /// Explicit undeclare. Idempotent.
+        undeclare: func();
+    }
+
     /// Milestone 50 — a live liveliness token whose lifetime signals
     /// the session's aliveness on the key expression. Wraps upstream
     /// `zenoh::liveliness::LivelinessToken`. Liveliness subscribers
@@ -1075,6 +1092,22 @@ interface session {
             complete: option<bool>,
             allowed-origin: option<locality>,
         ) -> result<queryable, session-error>;
+
+        /// Milestone 60 — declare a querier on `key-expr`. Cheaper
+        /// than repeated `get(...)` on the same key. All builder
+        /// options (target, consolidation, timeout, cc, priority,
+        /// express, allowed-destination) as defaults for this
+        /// querier's issued gets.
+        declare-querier: func(
+            key-expr: string,
+            target: option<query-target>,
+            consolidation: option<query-consolidation>,
+            timeout-ms: option<u64>,
+            congestion-control: option<congestion-control>,
+            priority: option<priority>,
+            express: option<bool>,
+            allowed-destination: option<locality>,
+        ) -> result<querier, session-error>;
 
         /// Milestone 50 — declare a liveliness token on `key-expr`.
         /// The token is alive as long as the returned resource is alive;

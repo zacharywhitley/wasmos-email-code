@@ -30,6 +30,7 @@ export { Query } from './query.js';
 export { Queryable, type QueryableOptions } from './queryable.js';
 export { Publisher } from './publisher.js';
 export { LivelinessToken } from './liveliness.js';
+export { Querier } from './querier.js';
 export {
     keyexprIsValid,
     keyexprCanonize,

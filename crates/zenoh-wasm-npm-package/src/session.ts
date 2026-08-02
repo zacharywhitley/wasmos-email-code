@@ -41,6 +41,7 @@ export type Timestamp = RawTimestamp;
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Publisher } from './publisher.js';
 import { LivelinessToken } from './liveliness.js';
+import { Querier } from './querier.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
 import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
 import { wrapAsync, wrapSessionError, ZenohSessionError } from './errors.js';
@@ -2115,6 +2116,43 @@ export class Session implements SessionGate {
             )
         );
         return new Queryable(rawQ, opts, this);
+    }
+
+    /**
+     * Milestone 60 — declare a querier on `keyExpr`. Publisher's
+     * read-side analog: caches key + query defaults for cheaper
+     * repeat gets on the same key.
+     */
+    async declareQuerier(
+        keyExpr: string,
+        options?: {
+            target?: import('./raw.js').RawQueryTarget;
+            consolidation?: QueryConsolidation;
+            timeoutMs?: bigint;
+            congestionControl?: CongestionControl;
+            priority?: import('./raw.js').RawPriority;
+            express?: boolean;
+            allowedDestination?: import('./raw.js').RawLocality;
+        },
+    ): Promise<Querier> {
+        this.guardOpen();
+        if (typeof this.raw.declareQuerier !== 'function') {
+            throw new Error('session.declareQuerier unavailable — wasm baseline predates M60.');
+        }
+        const rawCons = options?.consolidation !== undefined
+            ? { mode: options.consolidation }
+            : undefined;
+        const rawCc = options?.congestionControl !== undefined
+            ? congestionToRaw(options.congestionControl)
+            : undefined;
+        const rawQ = await this.runGuarded(
+            `session.declareQuerier(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.declareQuerier!(
+                keyExpr, options?.target, rawCons, options?.timeoutMs,
+                rawCc, options?.priority, options?.express, options?.allowedDestination,
+            )),
+        );
+        return new Querier(rawQ, this);
     }
 
     /**
