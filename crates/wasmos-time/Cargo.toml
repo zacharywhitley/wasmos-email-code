@@ -1,0 +1,20 @@
+[package]
+name = "wasmos-time"
+version = "0.1.0"
+edition = "2021"
+description = "Shared time primitives for WasmOS — hoists the `Clock` trait so multiple services (schedulers, capability TTL enforcement, retention compactor, audit rotation) share one time abstraction and one virtual clock for tests. S0 of ADR-0015: the Chronos crate's substrate for wall-clock + monotonic-clock reads. Deliberately holds no async-runtime coupling — tokio-shaped extensions (`instant_at`, `sleep_until`) live in the crates that own the async coupling."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[dev-dependencies]
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose uses WasmOS / Chronos as brand nouns rather than
+# rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"

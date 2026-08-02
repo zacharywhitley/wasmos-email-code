@@ -1,0 +1,80 @@
+[package]
+name = "wasmos-chronos"
+version = "0.1.0"
+edition = "2021"
+description = "Chronos scheduler for WasmOS — ADR-0015. Durable, capability-scoped scheduling of component operations across native, distributed, browser, edge, and embedded environments. S0 ships the crate skeleton, WIT surface (`wasmos:chronos@0.1.0`), and module layout. Six-type data model (Job, JobRevision, Occurrence, Execution, Attempt, Claim) plus seven policy sub-records; ten procedures under `wasmos.chronos.*`. Supersedes ADR-0013 §Rollout S6 (the wasm-component variant of the scheduler); coexists with `wasmos-scheduler` which becomes a compat adapter proxying `wasmos.scheduler.*` onto `wasmos.chronos.*`. Deliberately does not depend on `wasmos-runtime` so the future runtime → chronos boot arrow closes without a workspace cycle."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+# Shared ProcedureProvider + Value surface (Phase 0 of the unified
+# ProcedureProvider roadmap). Same shape wasmos-scheduler and
+# wasmos-capability-authority use — keeps chronos cycle-free with
+# wasmos-runtime, which will eventually import this crate for boot
+# wiring.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+# Clock trait, hoisted from wasmos-scheduler per ADR-0015 §Crate
+# layout D3. All wasmos services needing time (schedulers, TTL,
+# retention, audit rotation) share this abstraction and its
+# VirtualClock for deterministic tests.
+wasmos-time = { path = "../wasmos-time" }
+# Capability grammar per ADR-0012. wasmos:chronos/admin +
+# wasmos:chronos/read + wasmos:chronos/dispatch@target=... follow
+# the same shape wasmos-capability-authority uses.
+wasmos-capability = { path = "../wasmos-capability" }
+# UUIDv7 for job-id, occurrence-id, execution-id, attempt-id,
+# claim-id. Serde feature for round-tripping through the SQLite
+# store per ADR-0015 §Persistence.
+uuid = { version = "1", features = ["v7", "serde"] }
+serde = { version = "1", features = ["derive"] }
+# Serialization of policy payloads (misfire, concurrency, retry,
+# timeout, delivery, failure, retention, placement) as JSON blobs
+# on the SQLite tables per ADR-0015 §Persistence.
+serde_json = "1"
+thiserror = "2"
+log = "0.4"
+# S1: async firing engine + sync-invoke bridge (`mpsc + oneshot +
+# block_in_place` per ADR-0013 §Sync-invoke → async-tokio,
+# reused verbatim per ADR-0015 §Consequences). `rt-multi-thread`
+# required for `block_in_place`; single-thread deployments need a
+# LocalSet bridge (same limitation ADR-0013 flags).
+tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
+# S1: SQLite persistence via SQLink per ADR-0015 §Persistence.
+# Same `sqlite-component-core` the SqlService already uses — no
+# second SQLite substrate in the workspace. Note: `rusqlite`
+# usage in wasmos-capability-authority is a documented self-flagged
+# deviation, not a template.
+sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
+# S2: cron parsing + IANA timezone. Pin matches wasmos-scheduler's
+# Slice-S3 pin so both schedulers interpret expressions identically
+# at the compat adapter boundary (ADR-0015 §Consequences).
+# `chrono-tz` for IANA lookups — Chronos wraps `cron::Schedule::after`
+# and post-processes with chrono-tz's `LocalResult::{None, Single,
+# Ambiguous}` to implement the DST policy matrix from the spec §8.6
+# (nonexistent-time skip/shift, repeated-time first/second/both).
+# No cron crate exposes that matrix directly; Chronos owns the
+# wrapper.
+cron = "0.15"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
+
+[dev-dependencies]
+# End-to-end tests drive `CALL wasmos.chronos.*` through a real
+# `SqlService::execute` pipeline — same pattern wasmos-scheduler
+# and wasmos-capability-authority use. Dev-dep only to keep the
+# crate cycle-free with wasmos-runtime.
+wasmos-runtime = { path = "../.." }
+# Async runtime shape for driver-task tests. `test-util` unlocks
+# `tokio::time::pause` for deterministic timer advance.
+tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }
+# Scratch directories for file-backed SqliteStore tests.
+tempfile = "3"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Doc-comment prose uses WasmOS / Chronos / ADR-0015 as brand nouns
+# rather than rustdoc-linkable items.
+module_name_repetitions = "allow"
+doc_markdown = "allow"
