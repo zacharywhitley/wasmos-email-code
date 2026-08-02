@@ -103,17 +103,31 @@ jobs:
                   submodules: recursive
 
             - name: Apply zenoh patches 0001..
-              # Same idempotent loop the other workflows use. The regen
-              # script's preflight checks that patch 0019 landed, so a
-              # skipped apply here would surface there as a hard fail
-              # rather than a silent stale regen.
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows. The regen script's preflight checks
+              # that patch 0019 landed, so a skipped apply here would
+              # surface there as a hard fail rather than a silent stale
+              # regen — but the M42 fix moves the assertion up-stream so
+              # a real unclean-apply fails at THIS step with the git
+              # native `error: patch failed` diagnostic.
               run: |
+                  set -e
                   for p in patches/00*.patch; do
-                      if git -C upstream/zenoh apply --check "$p" 2>/dev/null; then
-                          echo "applying $p"
-                          git -C upstream/zenoh apply "$p"
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
                       else
-                          echo "skipping $p (already applied or does not apply)"
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
                       fi
                   done
 
@@ -278,13 +292,26 @@ jobs:
                   submodules: recursive
 
             - name: Apply zenoh patches 0001..
+              # M42-workflow-canary-sweep: 4-way state check per patch.
+              # See docs/milestone-41-throttle-canary-fix.md for the
+              # `-C upstream/zenoh` path-resolution bug + silent-skip
+              # rationale this replaces, and docs/milestone-42-workflow-
+              # canary-sweep.md for the mechanical sweep across the
+              # remaining workflows.
               run: |
+                  set -e
                   for p in patches/00*.patch; do
-                      if git -C upstream/zenoh apply --check "$p" 2>/dev/null; then
-                          echo "applying $p"
-                          git -C upstream/zenoh apply "$p"
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
                       else
-                          echo "skipping $p (already applied or does not apply)"
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
                       fi
                   done
 
