@@ -105,25 +105,35 @@ runs. Between those in the source is only `assert!(!state.is_null())`
 
 Working hypothesis: the panic is INSIDE `(*state).callback(event0,
 event1, event2)` — which is inlined into wit-bindgen's callback in
-the backtrace. Likely `FutureState::poll` hitting one of its asserts
-on the Ready(None) path (`!remaining_work()` at line 196, or
-`me.tasks.is_empty()` at 197) — fires when the async wrapper
-completes with waitables still registered from `wit_stream::new`
-inside the mount body.
+the backtrace. Extended trace instrumentation on
+waitable-set.{new, poll, wait, drop}, waitable.join, and stream.new
+(wasm-cm commit `82ca873`) confirms: **none of these ops fire during
+mount**. That falsifies the "leftover waitables from wit_stream::new
+in mount body" sub-hypothesis. The panic is not from `!remaining_work`
+in the poll loop because `waitables.is_empty()` is trivially true.
 
 **Diagnostic path for next session:**
 
-1. Add tramp-level instrumentation on `waitable-set.new`,
-   `waitable.join`, `waitable-set.poll/drop`, `stream.new` to see if
-   any register waitables during mount setup.
-2. If yes, path 1a's approach (defer wit_stream::new to
-   subscribe_patches) becomes viable again — but 1a's earlier
-   attempt was reported FAILED with the SAME trap PC, so verify
-   whether stream.new fires from OUTSIDE the mount body in some
-   generated preamble.
-3. Vendor-patch wit-bindgen-rt 0.44 to add distinguishable
-   panic messages on each assert (so the trap message tells us
-   which assert fired instead of eating it).
+Step 1 landed and falsified: no waitable/stream ops fire in mount.
+Step 2 is now the concrete path forward:
+
+1. **Vendor-patch wit-bindgen 0.60** with distinguishable panic
+   strings at each assert/unwrap in `async_support::callback`,
+   `TaskState::callback`, and `TaskState::poll`. The current asserts
+   all pass `"assertion failed: !state.is_null()"`-style static
+   strings that don't survive the wasm-JSPI trap boundary back to JS.
+   Distinct strings make the failing site pinpointable by inspecting
+   the counter's rodata for whichever string was referenced by the
+   trap PC.
+2. Alternative: modify wit-bindgen's guest generator (or the
+   vendored copy) to emit trace-buffer writes at each control-flow
+   branch inside the async wrapper, mirroring §15.9's canon-op
+   trace pattern in guest space.
+3. Alternative: dump the counter's async-lift `[async-lift]#mount`
+   function via `wasm-tools objdump` at the PC 0x10989 in
+   wit_bindgen_rt::async_support::callback (offset 0x5780 in
+   wasm-function[104]) to identify the exact instruction sequence
+   between the trampoline return and the panic entry.
 
 Historical (pre-trace) hypotheses retracted. All mitigations are
 known-correct in the in-process wasmtime test path (all wasmcm-runtime
