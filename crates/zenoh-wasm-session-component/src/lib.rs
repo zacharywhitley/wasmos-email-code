@@ -111,9 +111,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bindings::exports::zenoh::runtime::session::{
-    CadenceHistoryEntry as WitCadenceHistoryEntry,
     CongestionControl as WitCongestionControl,
-    DropNoticeGateStat as WitDropNoticeGateStat, DropsByReason as WitDropsByReason,
+    DropsByReason as WitDropsByReason,
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestQuery,
     GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription, PutStats as WitPutStats,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
@@ -513,9 +512,6 @@ impl GuestSession for SessionResource {
             drops_by_subscriber_evicted,
             reset_epoch,
             drops_by_subscriber_cap,
-            remote_dropped,
-            remote_drops_by_reason_arr,
-            remote_drop_notice_count,
         ) = match self.inner.lock().unwrap().as_ref() {
             Some(session) => (
                 session.push_drop_count().unwrap_or(0),
@@ -532,21 +528,8 @@ impl GuestSession for SessionResource {
                 // or the container returns 0 (defensive; the trait
                 // default returns 0 on non-Face primitives).
                 session.push_drops_by_subscriber_cap().unwrap_or(0),
-                // M33-dropnotice — REMOTE-router drop counters
-                // sourced from DropNotice frames applied to the
-                // Session via `drop_notice_receiver`. These are
-                // Session-side atomics (not primitive-forwarded), so
-                // no `ZResult` unwrap — the accessors return the
-                // atomic value directly. Zero when either no
-                // notices have been received or the M34 wire
-                // integration hasn't landed yet (see the WIT
-                // record's `remote-dropped` doc for the full "zero
-                // means" story).
-                session.remote_drop_count(),
-                session.remote_drops_by_reason(),
-                session.remote_drop_notice_count(),
             ),
-            None => (0, 0, [0u64; 5], Vec::new(), 0, 0, 0, 0, [0u64; 5], 0),
+            None => (0, 0, [0u64; 5], Vec::new(), 0, 0, 0),
         };
         // Map upstream `[u64; DropReason::COUNT]` -> WIT record slot
         // by array position. The DropReason discriminant order in
@@ -560,17 +543,6 @@ impl GuestSession for SessionResource {
             unknown_subscriber: drops_by_reason_arr[2],
             timeout: drops_by_reason_arr[3],
             other: drops_by_reason_arr[4],
-        };
-        // M33-dropnotice — mirror the local per-reason mapping. Same
-        // DropReason discriminant order upstream, same slot order in
-        // the WIT record, so the array→record mapping is 1:1 with
-        // `drops_by_reason` above.
-        let remote_drops_by_reason = WitDropsByReason {
-            queue_full: remote_drops_by_reason_arr[0],
-            face_closed: remote_drops_by_reason_arr[1],
-            unknown_subscriber: remote_drops_by_reason_arr[2],
-            timeout: remote_drops_by_reason_arr[3],
-            other: remote_drops_by_reason_arr[4],
         };
         // Map upstream `Vec<(ZenohIdProto, u64)>` -> WIT list of
         // entries. `ZenohIdProto`'s Display impl produces the
@@ -597,9 +569,6 @@ impl GuestSession for SessionResource {
             drops_by_subscriber_evicted,
             reset_epoch,
             drops_by_subscriber_cap,
-            remote_dropped,
-            remote_drops_by_reason,
-            remote_drop_notice_count,
         }
     }
 
@@ -710,97 +679,6 @@ impl GuestSession for SessionResource {
     /// * Empty payload (`{}`) is a no-op that returns `Ok(())`, matching
     ///   what upstream would do — no leaves means no `insert_json5`
     ///   calls, no errors.
-    /// Milestone 38-gate-audit-wit — snapshot the tri-state wire-flush
-    /// gate-outcome counter (patch 0054, M37) for every face
-    /// registered on this session's local mini-router. Companion to
-    /// the upstream `Session::drop_notice_gate_stats()` accessor added
-    /// in patch 0056 that walks
-    /// `runtime().static_runtime()?.router().tables.tables.read().data.faces`
-    /// and reads each face's atomic slot.
-    ///
-    /// Cheap: one `RwLock::read` on the router tables + one relaxed
-    /// atomic load per face + one Vec allocation for the snapshot.
-    /// Bounded by the number of faces this session's mini-router has
-    /// (typically 1 for client mode, a handful for peer mode). Not
-    /// routed through `drive()` because the accessor does no async
-    /// work and does not touch upstream Zenoh's tokio runtime — a
-    /// pure synchronous read of router-internal state.
-    ///
-    /// Closed-session behavior: upstream's accessor returns an empty
-    /// `Vec` after `Session::close`, which we surface as an empty
-    /// list here. See wit/session.wit `drop-notice-gate-stats` for
-    /// the "empty instead of error" rationale.
-    fn drop_notice_gate_stats(&self) -> Vec<WitDropNoticeGateStat> {
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            // Closed session — return an empty snapshot. Upstream
-            // would do the same (its accessor's own closed-session
-            // branch); short-circuiting here saves the ZResult unwrap.
-            None => return Vec::new(),
-        };
-        session
-            .drop_notice_gate_stats()
-            .into_iter()
-            .map(|(face_id, outcome, cadence_ms)| WitDropNoticeGateStat {
-                face_id,
-                // Encoding constants are u64 upstream but the four-way
-                // set fits in a u8; narrow at the WIT boundary so the
-                // ABI record uses one byte per outcome instead of eight.
-                // Values above u8::MAX are impossible (the constants
-                // are 0..=3 after patch 0060) but clamp defensively for
-                // forward-compat with a potential future upstream
-                // widening.
-                outcome: outcome.min(u8::MAX as u64) as u8,
-                // Patch 0061 (M40-cadence-stats-surface): pass through
-                // the live-mutable per-face cadence atomic upstream
-                // provides in the 3-tuple. `0` is the M37 "no task
-                // running" sentinel — surfaced verbatim across the WIT
-                // boundary so wrapper consumers can correlate outcome
-                // and cadence as documented on the WIT record.
-                cadence_ms,
-            })
-            .collect()
-    }
-
-    /// Milestone 42-face-cadence-history — snapshot the bounded
-    /// per-face cadence-transition history ring for `face_id` on
-    /// this session's local mini-router. Companion to
-    /// `drop_notice_gate_stats` above: that accessor surfaces the
-    /// CURRENT cadence; this one surfaces the HISTORY of past
-    /// transitions (last 16 by default) so operators can observe
-    /// cadence flap between two `drop_notice_gate_stats` snapshots.
-    ///
-    /// Delegates to `Session::drop_notice_cadence_history(face_id)`
-    /// (patch 0062) which returns a `Vec<(u64, u64)>` in
-    /// oldest-first order. The projection here converts each
-    /// tuple into a `WitCadenceHistoryEntry { timestamp_ms,
-    /// cadence_ms }` — same wall-clock ms-since-Unix-epoch anchor
-    /// upstream stamps at write time.
-    ///
-    /// Closed-session behavior: upstream's accessor returns an
-    /// empty `Vec` on closed / plugin-runtime / poisoned-lock /
-    /// unknown-face branches; the guest surfaces empty verbatim,
-    /// matching the "empty instead of error" pattern the M38
-    /// gate-stats accessor established.
-    fn drop_notice_cadence_history(&self, face_id: u64) -> Vec<WitCadenceHistoryEntry> {
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            // Closed session — empty snapshot mirrors upstream's
-            // own closed-session fallback.
-            None => return Vec::new(),
-        };
-        session
-            .drop_notice_cadence_history(face_id)
-            .into_iter()
-            .map(|(timestamp_ms, cadence_ms)| WitCadenceHistoryEntry {
-                timestamp_ms,
-                cadence_ms,
-            })
-            .collect()
-    }
-
     fn update_config(&self, config_json5: String) -> Result<(), SessionError> {
         // Parse JSON5 payload up-front so a bad document errors out
         // before we touch the session state.

@@ -115,27 +115,6 @@ export interface RawPutStats {
      * detects and coerces `undefined` to `0n` at the boundary so
      * downstream consumers see a stable `bigint` shape. */
     dropsBySubscriberCap?: bigint;
-    /** Milestone 33-dropnotice — REMOTE-router aggregate of
-     * downstream drops observed for THIS publisher's face on the
-     * router it connects to, delivered via `DropNotice` frames
-     * (upstream patch 0050). Distinct from `dropped` (which is
-     * this session's LOCAL router drops). See wit/session.wit
-     * `put-stats.remote-dropped` and
-     * `docs/milestone-33-dropnotice.md` for the full story on
-     * when this field is zero vs. genuinely reporting drops.
-     * `undefined` when running against a pre-M33 runtime whose
-     * WIT record has no `remote-dropped` field. */
-    remoteDropped?: bigint;
-    /** M33-dropnotice — per-reason breakdown of `remoteDropped`.
-     * Same shape as `dropsByReason` (M20 DropReason slot order).
-     * Stack side-by-side with `dropsByReason` to visualize local
-     * vs. remote drop attribution. `undefined` on pre-M33
-     * runtimes. */
-    remoteDropsByReason?: RawDropsByReason;
-    /** M33-dropnotice — count of DropNotice frames the session
-     * has successfully applied since session open. Diagnostic-
-     * only. `undefined` on pre-M33 runtimes. */
-    remoteDropNoticeCount?: bigint;
 }
 
 /** Milestone 30-wit-observability — raw jco-side congestion-control
@@ -172,73 +151,6 @@ export interface RawDropsByReason {
 export interface RawDropsBySubscriberEntry {
     zid: string;
     count: bigint;
-}
-
-/** Milestone 38-gate-audit-wit + M40-cadence-stats-surface (patch
- * 0061) — raw jco-side entry of the DropNotice wire-flush
- * gate-outcome + per-face cadence snapshot returned by
- * `RawSession.dropNoticeGateStats()`. Shape mirrors the WIT
- * `drop-notice-gate-stat` record.
- *
- * `faceId` is the local mini-router's `FaceId` (upstream u64 alias);
- * stable for the life of the face. `outcome` is the four-way
- * u8 encoded per `dispatcher::face::drop_notice_gate_outcome`
- * (patches 0054 M37-gate-audit + 0058 M39-gate-outcome-widen):
- *   * `0` — ON_CAPABLE
- *   * `1` — OFF_NON_CAPABLE            (highest precedence off-cause)
- *   * `2` — OFF_CADENCE_ZERO           (global default off)
- *   * `3` — OFF_PER_FACE_OVERRIDE_ZERO (per-face override to 0; M39)
- * The `Session.dropNoticeGateStats()` wrapper maps the u8 to a
- * string tag for ergonomics; consumers of the raw surface receive
- * the numeric encoding unchanged.
- *
- * `cadenceMs` (patch 0061, M40) — the CURRENT wire-flush cadence
- * for this face in milliseconds, read from the live-mutable atomic
- * upstream patch 0055 established. `0n` is the "no wire-flush task
- * is running on this face" sentinel (M37); any positive value is
- * the current tick cadence. Correlates with `outcome`: ON_CAPABLE
- * pairs with cadenceMs > 0n; every OFF variant pairs with
- * cadenceMs == 0n.
- *
- * ABI note (M40): adding a required `cadenceMs` field is a
- * non-backward-compatible widening of the record shape. Pre-M40
- * transpiled artifacts don't populate it; the paired wasm baseline
- * is regenerated alongside patch 0061 so the guest and host stay
- * in sync. See the WIT record's ABI-note block for the full
- * story. */
-export interface RawDropNoticeGateStat {
-    faceId: bigint;
-    outcome: number;
-    cadenceMs: bigint;
-}
-
-/** Milestone 42-face-cadence-history (patch 0062) — raw jco-side
- * entry of the per-face cadence-transition history ring returned by
- * `RawSession.dropNoticeCadenceHistory(faceId)`. Shape mirrors the
- * WIT `cadence-history-entry` record.
- *
- * `timestampMs` — milliseconds since the Unix epoch at the moment
- * the transition was recorded on the router. Same wall-clock anchor
- * `RawPutStats.lastPutTimestampNs` uses one layer up, so operators
- * can cross-reference cadence transitions against `putStats`
- * snapshots on the same time axis. A pathological pre-1970 clock
- * reads as `0n` verbatim.
- *
- * `cadenceMs` — the cadence value written into the router's
- * per-face atomic at this transition. `0n` mirrors the M37 "no
- * wire-flush task running" sentinel; any positive value is the ms
- * tick cadence the running task uses at this transition. Adjacent
- * equal-cadence entries are legitimate — a `0 → 0` `updateConfig`
- * walk still records the operator's intent.
- *
- * Entries in `RawSession.dropNoticeCadenceHistory` are ordered
- * oldest-first (front of the router-side VecDeque first, most
- * recent last). The ring's capacity is a router implementation
- * detail (16 at time of writing); older entries drop off the
- * oldest end. */
-export interface RawCadenceHistoryEntry {
-    timestampMs: bigint;
-    cadenceMs: bigint;
 }
 
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */
@@ -367,38 +279,6 @@ export interface RawSession {
      * warn-once no-op in `Session.updateConfig`.
      */
     updateConfig?(configJson5: string): void;
-    /**
-     * Milestone 38-gate-audit-wit — snapshot the tri-state wire-
-     * flush gate-outcome counter for every face registered on this
-     * session's local mini-router. Sync at the raw layer — the
-     * upstream accessor grabs one short read-lock on the tables and
-     * does one `AtomicU64::load(Relaxed)` per face; no async work,
-     * no `.await`, no `drive(...)` on the guest.
-     *
-     * Optional at runtime: pre-M38 transpiled artifacts don't
-     * expose it. The wrapper `Session.dropNoticeGateStats()`
-     * feature-detects and returns an empty array with a warn-once.
-     */
-    dropNoticeGateStats?(): RawDropNoticeGateStat[];
-    /**
-     * Milestone 42-face-cadence-history (patch 0062) — snapshot the
-     * bounded per-face cadence-transition history ring for `faceId`
-     * on this session's local mini-router. Companion to
-     * `dropNoticeGateStats` above: that accessor surfaces the
-     * CURRENT per-face cadence; this one surfaces the HISTORY of
-     * past transitions, so operators can observe cadence flap
-     * between two `dropNoticeGateStats` snapshots.
-     *
-     * Sync at the raw layer — the upstream accessor takes a brief
-     * tables read-lock to look up the face, then a brief per-face
-     * Mutex to clone the ring into a Vec; no async work, no
-     * `.await`, no `drive(...)` on the guest.
-     *
-     * Optional at runtime: pre-M42 transpiled artifacts don't
-     * expose it. The wrapper `Session.dropNoticeCadenceHistory()`
-     * feature-detects and returns an empty array with a warn-once.
-     */
-    dropNoticeCadenceHistory?(faceId: bigint): RawCadenceHistoryEntry[];
 }
 
 /** Raw jco-side subscription. */

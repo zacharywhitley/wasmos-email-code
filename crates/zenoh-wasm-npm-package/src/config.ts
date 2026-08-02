@@ -81,40 +81,6 @@ export interface ObservabilityConfig {
      * at session-open time; existing faces are unaffected.
      */
     dropsBySubscriberCap?: number;
-
-    /**
-     * M35-dropnotice-capability — flush cadence for the per-face
-     * `OAM(OAM_DROP_NOTICE)` remote-router drop visibility path landed
-     * in M34-dropnotice-wire. The router-side background task ticks at
-     * this cadence, snapshots the M33 aggregator, and schedules an
-     * `OAM(OAM_DROP_NOTICE)` frame on every remote face whose peer
-     * (typically a wasm publisher) reads `putStats.remoteDropped`.
-     *
-     * Semantics:
-     *   * omitted / `undefined` — use the built-in 250 ms default
-     *     (M34's always-on cadence).
-     *   * `> 0` — cadence in milliseconds. A larger value trades
-     *     `putStats.remoteDropped` freshness for lower wire overhead
-     *     on a high-fanout router; a smaller value shrinks the
-     *     publisher-side observability lag.
-     *   * `0` — disable the automatic flush task entirely. The
-     *     aggregator continues to accumulate but no
-     *     `OAM(OAM_DROP_NOTICE)` frames leave the router; wasm
-     *     publishers see `putStats.remoteDropped === 0n` even under
-     *     sustained congestion. Use this when the operator has taken
-     *     the M17-bc baseline stance (no remote-router visibility
-     *     required on this deployment) and wants an explicit off
-     *     switch.
-     *
-     * Serialized as `observability: { drop_notice_cadence_ms: N }`
-     * on the wire (upstream snake_case convention). Live-mutable via
-     * `Session.updateConfig({ observability: { dropNoticeCadenceMs: N }})`
-     * per M28-live-config-hook — the retune applies to remote faces
-     * created AFTER the update lands; already-spawned per-face tasks
-     * keep their spawn-time cadence (documented M36-followup for a
-     * per-task retune channel).
-     */
-    dropNoticeCadenceMs?: number;
 }
 
 /**
@@ -178,13 +144,6 @@ export function serializeConfig(config: SessionConfig): string {
         if (typeof observability.dropsBySubscriberCap === 'number') {
             wire.drops_by_subscriber_cap = observability.dropsBySubscriberCap;
         }
-        // M35-dropnotice-capability — re-key the drop-notice cadence
-        // field to the upstream snake_case form. Zero is a legal
-        // value (operator-disabled emit) — we must not filter it
-        // out with a `typeof …=== 'number' && value > 0` guard.
-        if (typeof observability.dropNoticeCadenceMs === 'number') {
-            wire.drop_notice_cadence_ms = observability.dropNoticeCadenceMs;
-        }
         return JSON.stringify({ ...rest, observability: wire });
     }
     return JSON.stringify(config);
@@ -214,11 +173,6 @@ export interface SessionConfigUpdate {
      *   * `dropsBySubscriberCap` — M25-shard-cap-config; retunes the
      *     per-source-face LRU cap on ALL live faces
      *     (M27-live-config).
-     *   * `dropNoticeCadenceMs` — M35-dropnotice-capability;
-     *     retunes the `TablesData` cadence slot. Applies to remote
-     *     faces created AFTER the update; already-spawned per-face
-     *     flush tasks keep their spawn-time cadence
-     *     (M36-followup).
      *
      * The wrapper re-keys to snake_case in the wire payload,
      * matching upstream's convention (see `serializeConfig` for the
@@ -253,12 +207,6 @@ export function serializeConfigUpdate(update: SessionConfigUpdate): string {
         const wire: Record<string, unknown> = {};
         if (typeof update.observability.dropsBySubscriberCap === 'number') {
             wire.drops_by_subscriber_cap = update.observability.dropsBySubscriberCap;
-        }
-        // M35-dropnotice-capability — same re-key discipline as
-        // `serializeConfig`. 0 is a legal live-update value
-        // (operator disabling emit on a running router); accept it.
-        if (typeof update.observability.dropNoticeCadenceMs === 'number') {
-            wire.drop_notice_cadence_ms = update.observability.dropNoticeCadenceMs;
         }
         if (Object.keys(wire).length > 0) {
             out.observability = wire;

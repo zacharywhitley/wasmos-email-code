@@ -84,18 +84,6 @@ export interface PutStats {
   dropsBySubscriberEvicted: bigint,
   resetEpoch: bigint,
   dropsBySubscriberCap: bigint,
-  remoteDropped: bigint,
-  remoteDropsByReason: DropsByReason,
-  remoteDropNoticeCount: bigint,
-}
-export interface DropNoticeGateStat {
-  faceId: bigint,
-  outcome: number,
-  cadenceMs: bigint,
-}
-export interface CadenceHistoryEntry {
-  timestampMs: bigint,
-  cadenceMs: bigint,
 }
 export type CongestionControl = CongestionControlBlock | CongestionControlDrop | CongestionControlBlockFirst;
 export interface CongestionControlBlock {
@@ -165,8 +153,6 @@ export class Session {
   closeAsync(timeoutMs: number): void;
   pump(parkMs: number): void;
   updateConfig(configJson5: string): void;
-  dropNoticeGateStats(): Array<DropNoticeGateStat>;
-  dropNoticeCadenceHistory(faceId: bigint): Array<CadenceHistoryEntry>;
 }
 
 export class Subscription {

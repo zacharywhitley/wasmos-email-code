@@ -1853,63 +1853,6 @@ pub mod exports {
                     /// distinguish "cap not exposed" from "cap explicitly 0"
                     /// via version detection at the wrapper layer.
                     pub drops_by_subscriber_cap: u64,
-                    /// Milestone 33-dropnotice — REMOTE-router aggregate of
-                    /// downstream drops observed for THIS publisher's face on
-                    /// the router it connects to, sourced from DropNotice
-                    /// frames the router flushes to this session via
-                    /// `Session::drop_notice_receiver` (patch 0050 /
-                    /// `zenoh_protocol::network::DropNotice`).
-                    ///
-                    /// Distinct from `dropped` (M18 — this session's LOCAL
-                    /// mini-router drops) — `remote-dropped` closes the gap
-                    /// documented since M17-bc: drops on the REMOTE zenohd that
-                    /// the publisher connects to were previously invisible; the
-                    /// M33 DropNotice frame ships them back to the publisher's
-                    /// session. See docs/milestone-33-dropnotice.md and the
-                    /// M32 design doc §"Option B — DropNotice frame" for the
-                    /// wire mechanism.
-                    ///
-                    /// Zero when:
-                    ///   * the session is talking to a pre-M33 router (no
-                    ///     DropNotice frames ever arrive), OR
-                    ///   * the remote router has not seen any drops on this
-                    ///     publisher's face since session open, OR
-                    ///   * the M34 wire-integration is not yet landed and no
-                    ///     handler is installed on the router-side face (the
-                    ///     M33 MVP wires the aggregator + callback + Session
-                    ///     counters end-to-end but does NOT ship the actual
-                    ///     on-wire OAM frame — that lands in the M34 followup;
-                    ///     the WIT surface is stable across the M33→M34
-                    ///     transition because the frame delivery path
-                    ///     doesn't change the Session accessor shape).
-                    ///
-                    /// Reset by `reset-put-stats` and
-                    /// `reset-put-stats-at-epoch` alongside the M18/M20
-                    /// counters — keeps the "clear every drop counter" semantic
-                    /// consistent between local and remote attribution.
-                    pub remote_dropped: u64,
-                    /// Milestone 33-dropnotice — per-reason breakdown of the
-                    /// running `remote-dropped` total. Same slot order and
-                    /// semantics as `drops-by-reason` above (M20 /
-                    /// `net::primitives::DropReason` discriminant order:
-                    /// queue-full, face-closed, unknown-subscriber, timeout,
-                    /// other). A consumer can stack the local and remote
-                    /// breakdowns side-by-side without a discriminant-remap
-                    /// step. Zero on every slot when the underlying M33
-                    /// receiver has not accumulated any deltas (see the
-                    /// `remote-dropped` doc above for the "zero means" story).
-                    pub remote_drops_by_reason: DropsByReason,
-                    /// Milestone 33-dropnotice — number of DropNotice frames
-                    /// this session has successfully applied to the counters
-                    /// above since session open (or since the most recent
-                    /// `reset-put-stats`). Diagnostic-only field: a probe uses
-                    /// it to confirm the notice-delivery pipeline is alive
-                    /// even when `remote-dropped` happens to be zero. The
-                    /// router-side aggregator elides zero-delta notices, so a
-                    /// nonzero `remote-drop-notice-count` implies at least one
-                    /// drop was carried across the wire (once the M34 wire
-                    /// integration lands).
-                    pub remote_drop_notice_count: u64,
                 }
                 impl ::core::fmt::Debug for PutStats {
                     fn fmt(
@@ -1933,176 +1876,6 @@ pub mod exports {
                                 "drops-by-subscriber-cap",
                                 &self.drops_by_subscriber_cap,
                             )
-                            .field("remote-dropped", &self.remote_dropped)
-                            .field(
-                                "remote-drops-by-reason",
-                                &self.remote_drops_by_reason,
-                            )
-                            .field(
-                                "remote-drop-notice-count",
-                                &self.remote_drop_notice_count,
-                            )
-                            .finish()
-                    }
-                }
-                /// Milestone 38-gate-audit-wit — one entry of the tri-state
-                /// wire-flush gate-outcome snapshot returned by
-                /// `session.drop-notice-gate-stats`. Companion to patch 0054's
-                /// per-face `FaceState::drop_notice_gate_outcome` atomic — this
-                /// record surfaces the router-internal state on the WIT
-                /// boundary so wasm callers can plumb the counter into their
-                /// own metrics stacks alongside the M22-family observability
-                /// accessors (put-stats, update-config with
-                /// `observability/**`).
-                ///
-                /// The M37 (patch 0054) counter is populated ONCE per face at
-                /// `Gateway::new_transport_unicast` registration time; this
-                /// snapshot is a lock-free `AtomicU64::load(Relaxed)` per face
-                /// under a short read-lock on the local router's tables. See
-                /// docs/milestone-37-gate-audit.md and
-                /// docs/milestone-38-gate-audit-wit.md for the full story.
-                ///
-                /// `face-id`: the local router's `FaceId` (a `u64` from
-                /// upstream's `FaceId` alias); stable for the lifetime of the
-                /// face. Diagnostic pollers use it to correlate consecutive
-                /// snapshots. Face ids are assigned monotonically per router
-                /// instance; do NOT compare across separate sessions.
-                ///
-                /// `outcome`: the four-way gate result, encoded per
-                /// `dispatcher::face::drop_notice_gate_outcome` (widened from
-                /// tri-state to four-way by patch 0058, M39-gate-outcome-widen —
-                /// ABI unchanged; u8 already carries the new value):
-                ///   * `0` — `ON_CAPABLE`: resolved cadence Some AND peer
-                ///     advertised `SupportsDropNotice` → wire-flush task WAS
-                ///     spawned.
-                ///   * `1` — `OFF_NON_CAPABLE`: peer did NOT advertise the M36
-                ///     capability bit → suppressed. HIGHEST precedence — a
-                ///     non-capable peer literally cannot receive the OAM, so
-                ///     cadence knobs (global or per-face) are academic.
-                ///   * `2` — `OFF_CADENCE_ZERO`: operator disabled emit
-                ///     globally via `observability.drop_notice_cadence_ms = 0`
-                ///     AND no per-face override applies to this face. Ambient
-                ///     default off.
-                ///   * `3` — `OFF_PER_FACE_OVERRIDE_ZERO` (patch 0058, M39):
-                ///     a per-face override in
-                ///     `observability.drop_notice_face_cadence_overrides`
-                ///     explicitly set THIS face's cadence to 0. Distinguishes
-                ///     an operator's targeted per-face silence from the
-                ///     `OFF_CADENCE_ZERO` blanket disable — metrics dashboards
-                ///     get to surface the difference. Wins over
-                ///     `OFF_CADENCE_ZERO` (more specific > general); loses to
-                ///     `OFF_NON_CAPABLE` (peer incapability trumps operator
-                ///     intent).
-                /// Any other value is a wrapper-side "unknown" sentinel and
-                /// should be surfaced as-is; the constants are defined by
-                /// upstream patches 0054 (M37-gate-audit) + 0058 (M39-gate-
-                /// outcome-widen) in `drop_notice_gate_outcome`.
-                ///
-                /// `cadence-ms` (patch 0061, M40-cadence-stats-surface):
-                /// the CURRENT wire-flush cadence for this face in
-                /// milliseconds, read from `FaceState::drop_notice_wire_flush_
-                /// cadence_ms` — the live-mutable atomic patch 0055 established.
-                /// `0` is the "no wire-flush task is running on this face"
-                /// sentinel (M37 semantics): either the M35 config disabled
-                /// emit globally, or the M36 peer-gate is off, or an M38
-                /// per-face override clamped this face to zero. Any non-zero
-                /// value is the tick cadence the running task uses, reloaded
-                /// on every iteration — a live `update_config` retune between
-                /// two consecutive snapshots shows up on this field within
-                /// one tick. Consumers can correlate `outcome` and `cadence-ms`
-                /// as a sanity check: `outcome == 0` (ON_CAPABLE) must always
-                /// pair with `cadence-ms > 0`, and any of the OFF variants
-                /// must pair with `cadence-ms == 0`.
-                ///
-                /// # ABI note (patch 0061)
-                ///
-                /// Adding `cadence-ms: u64` as a REQUIRED field is a
-                /// non-backward-compatible change to the record shape at the
-                /// WIT ABI boundary. Pre-M40 transpiled artifacts that
-                /// serialized `drop-notice-gate-stat` without this field will
-                /// mis-decode against an M40-or-later record; the paired
-                /// wasm baseline (`crates/zenoh-wasm-npm-package/runtime/wasm/
-                /// session.core3.wasm` + `.baseline-hash`) is regenerated
-                /// alongside this patch so the guest and host stay in sync.
-                /// Downstream metrics consumers that hand-crafted the record
-                /// (rare) must be updated in lockstep — the wrapper enforces
-                /// the new field with a required `cadenceMs: bigint` on
-                /// `RawDropNoticeGateStat` / `DropNoticeGateStat` so a
-                /// pre-M40 wrapper against an M40 guest surfaces a TypeScript
-                /// compile error rather than a silent runtime skew.
-                #[repr(C)]
-                #[derive(Clone, Copy)]
-                pub struct DropNoticeGateStat {
-                    pub face_id: u64,
-                    pub outcome: u8,
-                    pub cadence_ms: u64,
-                }
-                impl ::core::fmt::Debug for DropNoticeGateStat {
-                    fn fmt(
-                        &self,
-                        f: &mut ::core::fmt::Formatter<'_>,
-                    ) -> ::core::fmt::Result {
-                        f.debug_struct("DropNoticeGateStat")
-                            .field("face-id", &self.face_id)
-                            .field("outcome", &self.outcome)
-                            .field("cadence-ms", &self.cadence_ms)
-                            .finish()
-                    }
-                }
-                /// Milestone 42-face-cadence-history — one entry of the bounded
-                /// per-face cadence-transition history ring, surfaced through
-                /// `session.drop-notice-cadence-history(face-id)`. Companion to
-                /// `drop-notice-gate-stat.cadence-ms` (M40): that field carries
-                /// the CURRENT per-face cadence; this record represents ONE of
-                /// the last N (default 16) transitions THAT face's cadence went
-                /// through, so operators debugging a mis-tuned face can see
-                /// whether the cadence flapped between values inside a debug
-                /// window even if no scraper was polling at the flap instant.
-                ///
-                /// Rationale for the split: the wire-flush cadence for any face
-                /// is retunable (`update_config` walks in the M37 patch chain);
-                /// polling only the current value between two retunes loses the
-                /// intermediate. The router keeps a small bounded ring so
-                /// post-hoc analysis reconstructs the transition sequence.
-                ///
-                /// `timestamp-ms` — milliseconds since the Unix epoch at the
-                /// moment the transition was recorded on the router. Same
-                /// wall-clock anchor `put-stats.last-put-timestamp-ns` uses one
-                /// layer up, so operators can cross-reference cadence
-                /// transitions against zenohd logs / put-stats snapshots on the
-                /// same time axis. A pathological pre-1970 clock reads as `0`
-                /// (write-site uses `SystemTime::duration_since(UNIX_EPOCH).
-                /// unwrap_or_default()`) — surfaced verbatim rather than
-                /// erroring out.
-                ///
-                /// `cadence-ms` — the cadence value written into the per-face
-                /// atomic at this transition. Sentinel `0` mirrors the M37 "no
-                /// wire-flush task running" semantics; any positive value is
-                /// the ms tick cadence the running task uses. Adjacent
-                /// equal-cadence entries are legitimate — a `0 → 0`
-                /// `update_config` walk that landed on an already-off face
-                /// still records the operator's intent.
-                ///
-                /// The ring's capacity (16 at time of writing) is a router
-                /// implementation detail — the wrapper reports whatever entries
-                /// the accessor returns without asserting on the exact bound.
-                /// Older entries drop off the front (FIFO), so a probe polling
-                /// this accessor at a rate below the retune rate will observe
-                /// transitions silently disappear off the oldest end.
-                #[repr(C)]
-                #[derive(Clone, Copy)]
-                pub struct CadenceHistoryEntry {
-                    pub timestamp_ms: u64,
-                    pub cadence_ms: u64,
-                }
-                impl ::core::fmt::Debug for CadenceHistoryEntry {
-                    fn fmt(
-                        &self,
-                        f: &mut ::core::fmt::Formatter<'_>,
-                    ) -> ::core::fmt::Result {
-                        f.debug_struct("CadenceHistoryEntry")
-                            .field("timestamp-ms", &self.timestamp_ms)
-                            .field("cadence-ms", &self.cadence_ms)
                             .finish()
                     }
                 }
@@ -3652,9 +3425,6 @@ pub mod exports {
                         drops_by_subscriber_evicted: drops_by_subscriber_evicted2,
                         reset_epoch: reset_epoch2,
                         drops_by_subscriber_cap: drops_by_subscriber_cap2,
-                        remote_dropped: remote_dropped2,
-                        remote_drops_by_reason: remote_drops_by_reason2,
-                        remote_drop_notice_count: remote_drop_notice_count2,
                     } = result0;
                     *ptr1.add(0).cast::<i64>() = _rt::as_i64(total_puts2);
                     *ptr1.add(8).cast::<i64>() = _rt::as_i64(put_errors2);
@@ -3727,34 +3497,6 @@ pub mod exports {
                     *ptr1
                         .add(104 + 2 * ::core::mem::size_of::<*const u8>())
                         .cast::<i64>() = _rt::as_i64(drops_by_subscriber_cap2);
-                    *ptr1
-                        .add(112 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(remote_dropped2);
-                    let DropsByReason {
-                        queue_full: queue_full7,
-                        face_closed: face_closed7,
-                        unknown_subscriber: unknown_subscriber7,
-                        timeout: timeout7,
-                        other: other7,
-                    } = remote_drops_by_reason2;
-                    *ptr1
-                        .add(120 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(queue_full7);
-                    *ptr1
-                        .add(128 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(face_closed7);
-                    *ptr1
-                        .add(136 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(unknown_subscriber7);
-                    *ptr1
-                        .add(144 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(timeout7);
-                    *ptr1
-                        .add(152 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(other7);
-                    *ptr1
-                        .add(160 + 2 * ::core::mem::size_of::<*const u8>())
-                        .cast::<i64>() = _rt::as_i64(remote_drop_notice_count2);
                     ptr1
                 }
                 #[doc(hidden)]
@@ -5109,69 +4851,6 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
-                pub unsafe fn _export_method_session_drop_notice_gate_stats_cabi<
-                    T: GuestSession,
-                >(arg0: *mut u8) -> *mut u8 {
-                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let result0 = T::drop_notice_gate_stats(
-                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
-                    );
-                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    let vec2 = (result0).into_boxed_slice();
-                    let ptr2 = vec2.as_ptr().cast::<u8>();
-                    let len2 = vec2.len();
-                    ::core::mem::forget(vec2);
-                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
-                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
-                    ptr1
-                }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
-                pub unsafe fn __post_return_method_session_drop_notice_gate_stats<
-                    T: GuestSession,
-                >(arg0: *mut u8) {
-                    let l0 = *arg0.add(0).cast::<*mut u8>();
-                    let l1 = *arg0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base2 = l0;
-                    let len2 = l1;
-                    _rt::cabi_dealloc(base2, len2 * 24, 8);
-                }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
-                pub unsafe fn _export_method_session_drop_notice_cadence_history_cabi<
-                    T: GuestSession,
-                >(arg0: *mut u8, arg1: i64) -> *mut u8 {
-                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let result0 = T::drop_notice_cadence_history(
-                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
-                        arg1 as u64,
-                    );
-                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    let vec2 = (result0).into_boxed_slice();
-                    let ptr2 = vec2.as_ptr().cast::<u8>();
-                    let len2 = vec2.len();
-                    ::core::mem::forget(vec2);
-                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
-                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
-                    ptr1
-                }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
-                pub unsafe fn __post_return_method_session_drop_notice_cadence_history<
-                    T: GuestSession,
-                >(arg0: *mut u8) {
-                    let l0 = *arg0.add(0).cast::<*mut u8>();
-                    let l1 = *arg0
-                        .add(::core::mem::size_of::<*const u8>())
-                        .cast::<usize>();
-                    let base2 = l0;
-                    let len2 = l1;
-                    _rt::cabi_dealloc(base2, len2 * 16, 8);
-                }
-                #[doc(hidden)]
-                #[allow(non_snake_case)]
                 pub unsafe fn _export_open_cabi<T: Guest>(
                     arg0: *mut u8,
                     arg1: usize,
@@ -6013,102 +5692,6 @@ pub mod exports {
                         &self,
                         config_json5: _rt::String,
                     ) -> Result<(), SessionError>;
-                    /// Milestone 38-gate-audit-wit — snapshot the tri-state
-                    /// wire-flush gate-outcome counter (patch 0054, M37) for
-                    /// every face registered on this session's local mini-
-                    /// router. Returns one `drop-notice-gate-stat` per face —
-                    /// see that record's doc for the encoding.
-                    ///
-                    /// Conceptually a member of the `observability.*` family
-                    /// alongside `put-stats` and `update-config`: it exposes
-                    /// router-internal state at a cost bounded by "one atomic
-                    /// read per face + one short read-lock on the tables". No
-                    /// mutation, no async work, no `drive(...)`. Safe to call
-                    /// from a Prometheus scraper on a sub-second cadence.
-                    ///
-                    /// # Face count
-                    ///
-                    /// The wasm session's local mini-router owns one face per
-                    /// remote transport it terminates — typically one router
-                    /// connection in client mode, or a small number in peer
-                    /// mode. The returned list length matches that count; it
-                    /// does NOT include the router's own faces beyond this
-                    /// session's transport perimeter (a wasm consumer cannot
-                    /// observe a remote router's per-face gate state without
-                    /// a separate observability channel).
-                    ///
-                    /// # Closed-session behavior
-                    ///
-                    /// Returns an empty list when the session has been closed
-                    /// — the router's `TablesData::faces` map is torn down as
-                    /// part of session drop, so an empty snapshot is honest.
-                    /// Deliberately NOT modelled as `result<_, session-error>`
-                    /// so a diagnostic poller doesn't need a special-case
-                    /// branch to keep reading stats across teardown.
-                    ///
-                    /// # Ordering
-                    ///
-                    /// Entries are sorted by `face-id` so consecutive
-                    /// snapshots produce stable ordering — diff-based probes
-                    /// don't see spurious re-orderings.
-                    fn drop_notice_gate_stats(&self) -> _rt::Vec<DropNoticeGateStat>;
-                    /// Milestone 42-face-cadence-history — snapshot the bounded
-                    /// per-face cadence-transition history ring for a single
-                    /// face on this session's local mini-router. Companion to
-                    /// `drop-notice-gate-stats` above: that accessor surfaces
-                    /// the CURRENT per-face `outcome` + `cadence-ms`; this one
-                    /// surfaces the HISTORY (last N transitions, oldest first)
-                    /// so operators can observe cadence flap even between two
-                    /// consecutive `drop-notice-gate-stats` snapshots.
-                    ///
-                    /// Rationale: `drop-notice-gate-stats.cadence-ms` alone is
-                    /// insufficient for post-hoc diagnosis — a face whose
-                    /// cadence went `250 → 500 → 250` inside the polling gap
-                    /// looks identical to a face that never moved. The history
-                    /// ring reconstructs the transition sequence.
-                    ///
-                    /// Returns a `list<cadence-history-entry>` in oldest-first
-                    /// order (front of the ring first, most recent last). See
-                    /// the `cadence-history-entry` record for the per-tuple
-                    /// timestamp + cadence semantics.
-                    ///
-                    /// # Empty list means one of
-                    ///
-                    ///   * `face-id` doesn't identify a live face on this
-                    ///     session's mini-router (unknown id, or stale id
-                    ///     from a torn-down face).
-                    ///   * The session has been closed — same closed-session
-                    ///     fallback the sibling `drop-notice-gate-stats`
-                    ///     uses.
-                    ///   * The face exists but has never seen a cadence write
-                    ///     — always-off faces (`off-non-capable`,
-                    ///     `off-cadence-zero`, `off-per-face-override-zero` at
-                    ///     creation) start with an empty ring and stay empty
-                    ///     until an `update_config` walk changes their target
-                    ///     cadence. An empty list is honest — "no transitions
-                    ///     ever happened" is the truth for an always-off face.
-                    ///
-                    /// # Cost
-                    ///
-                    /// One brief read-lock on the router tables to look up the
-                    /// face by id, then one brief per-face `Mutex` on the ring
-                    /// to clone the `VecDeque` into a `list`. Both are
-                    /// short-hold locks; safe to call from a sub-second
-                    /// polling loop for a small number of faces (bounded by
-                    /// the ring cap, 16 entries per call).
-                    ///
-                    /// # Not error-returning
-                    ///
-                    /// Deliberately NOT `result<_, session-error>` — a
-                    /// diagnostic poller iterating faces from
-                    /// `drop-notice-gate-stats` shouldn't need a special-case
-                    /// branch to keep reading history across a face teardown
-                    /// or session close. Empty list is the "nothing to see
-                    /// here" sentinel.
-                    fn drop_notice_cadence_history(
-                        &self,
-                        face_id: u64,
-                    ) -> _rt::Vec<CadenceHistoryEntry>;
                 }
                 #[doc(hidden)]
                 macro_rules! __export_zenoh_runtime_session_0_1_0_cabi {
@@ -6400,34 +5983,6 @@ pub mod exports {
                         unsafe { $($path_to_types)*::
                         __post_return_method_session_update_config::<<$ty as
                         $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
-                        (export_name =
-                        "zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats")]
-                        unsafe extern "C" fn
-                        export_method_session_drop_notice_gate_stats(arg0 : * mut u8,) ->
-                        * mut u8 { unsafe { $($path_to_types)*::
-                        _export_method_session_drop_notice_gate_stats_cabi::<<$ty as
-                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
-                        (export_name =
-                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats")]
-                        unsafe extern "C" fn
-                        _post_return_method_session_drop_notice_gate_stats(arg0 : * mut
-                        u8,) { unsafe { $($path_to_types)*::
-                        __post_return_method_session_drop_notice_gate_stats::<<$ty as
-                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
-                        (export_name =
-                        "zenoh:runtime/session@0.1.0#[method]session.drop-notice-cadence-history")]
-                        unsafe extern "C" fn
-                        export_method_session_drop_notice_cadence_history(arg0 : * mut
-                        u8, arg1 : i64,) -> * mut u8 { unsafe { $($path_to_types)*::
-                        _export_method_session_drop_notice_cadence_history_cabi::<<$ty as
-                        $($path_to_types)*:: Guest >::Session > (arg0, arg1) } } #[unsafe
-                        (export_name =
-                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.drop-notice-cadence-history")]
-                        unsafe extern "C" fn
-                        _post_return_method_session_drop_notice_cadence_history(arg0 : *
-                        mut u8,) { unsafe { $($path_to_types)*::
-                        __post_return_method_session_drop_notice_cadence_history::<<$ty
-                        as $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
                         (export_name = "zenoh:runtime/session@0.1.0#open")] unsafe extern
                         "C" fn export_open(arg0 : * mut u8, arg1 : usize,) -> * mut u8 {
                         unsafe { $($path_to_types)*:: _export_open_cabi::<$ty > (arg0,
@@ -6468,10 +6023,10 @@ pub mod exports {
                 struct _RetArea(
                     [::core::mem::MaybeUninit<
                         u8,
-                    >; 168 + 2 * ::core::mem::size_of::<*const u8>()],
+                    >; 112 + 2 * ::core::mem::size_of::<*const u8>()],
                 );
                 static mut _RET_AREA: _RetArea = _RetArea(
-                    [::core::mem::MaybeUninit::uninit(); 168
+                    [::core::mem::MaybeUninit::uninit(); 112
                         + 2 * ::core::mem::size_of::<*const u8>()],
                 );
             }
@@ -6704,8 +6259,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3400] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xc0\x19\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3087] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x87\x17\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -6720,7 +6275,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01Bu\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
+-network@0.1.0\x05\x03\x01Bk\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\x03\x02\
 \x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0econnec\
 t-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01s\0\
 \x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -6732,47 +6287,42 @@ encodings\x0ctimestamp-ns\x09\x0bsource-info\x0a\x04\0\x06sample\x03\0\x0b\x04\0
 reply-result\x03\0\x12\x04\0\x05query\x03\x01\x04\0\x09queryable\x03\x01\x04\0\x0c\
 reply-stream\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unknown-subscrib\
 erw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x17\x01r\x02\x03zids\x05\
-countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0d\x0atotal-p\
+countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0a\x0atotal-p\
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
 w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
-edw\x0breset-epochw\x17drops-by-subscriber-capw\x0eremote-droppedw\x16remote-dro\
-ps-by-reason\x18\x18remote-drop-notice-countw\x04\0\x09put-stats\x03\0\x1c\x01r\x03\
-\x07face-idw\x07outcome}\x0acadence-msw\x04\0\x15drop-notice-gate-stat\x03\0\x1e\
-\x01r\x02\x0ctimestamp-msw\x0acadence-msw\x04\0\x15cadence-history-entry\x03\0\x20\
-\x01q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-con\
-trol\x03\0\"\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self%\0&\x04\
-\0\x20[method]subscription.next-sample\x01'\x01p\x0c\x01@\x02\x04self%\x09max-co\
-unty\0(\x04\0&[method]subscription.next-sample-batch\x01)\x01@\x01\x04self%\x01\0\
-\x04\0\x1a[method]subscription.close\x01*\x01h\x14\x01@\x01\x04self+\0s\x04\0\x16\
-[method]query.key-expr\x01,\x04\0\x18[method]query.parameters\x01,\x01k\x08\x01@\
-\x01\x04self+\0-\x04\0\x15[method]query.payload\x01.\x01ks\x01@\x01\x04self+\0/\x04\
-\0\x16[method]query.encoding\x010\x01j\0\x01\x05\x01@\x04\x04self+\x08key-exprs\x07\
-payload\x08\x08encodings\01\x04\0\x13[method]query.reply\x012\x01@\x02\x04self+\x07\
-messages\01\x04\0\x19[method]query.reply-error\x013\x01@\x01\x04self+\x01\0\x04\0\
-\x14[method]query.finish\x014\x01h\x15\x01i\x14\x01k6\x01@\x01\x04self5\07\x04\0\
-\x1c[method]queryable.next-query\x018\x01@\x01\x04self5\x01\0\x04\0\x17[method]q\
-ueryable.close\x019\x01h\x16\x01k\x13\x01@\x01\x04self:\0;\x04\0\x1f[method]repl\
-y-stream.next-reply\x01<\x01@\x01\x04self:\x01\0\x04\0\x1a[method]reply-stream.c\
-lose\x01=\x01h$\x01@\x03\x04self>\x08key-exprs\x07payload\x08\01\x04\0\x13[metho\
-d]session.put\x01?\x01k#\x01@\x04\x04self>\x08key-exprs\x07payload\x08\x12conges\
-tion-control\xc0\0\01\x04\0\x20[method]session.put-with-options\x01A\x01@\x01\x04\
-self>\0\x1d\x04\0\x19[method]session.put-stats\x01B\x01@\x01\x04self>\01\x04\0\x1f\
-[method]session.reset-put-stats\x01C\x01@\x02\x04self>\x05epochw\01\x04\0([metho\
-d]session.reset-put-stats-at-epoch\x01D\x01i\x0d\x01j\x01\xc5\0\x01\x05\x01@\x02\
-\x04self>\x08key-exprs\0\xc6\0\x04\0\x19[method]session.subscribe\x01G\x01i\x15\x01\
-j\x01\xc8\0\x01\x05\x01@\x02\x04self>\x08key-exprs\0\xc9\0\x04\0![method]session\
-.declare-queryable\x01J\x01i\x16\x01j\x01\xcb\0\x01\x05\x01@\x04\x04self>\x08sel\
-ectors\x07payload-\x0dconsolidation\x0f\0\xcc\0\x04\0\x13[method]session.get\x01\
-M\x04\0\x15[method]session.close\x01C\x01@\x02\x04self>\x0atimeout-msy\01\x04\0\x1b\
-[method]session.close-async\x01N\x01@\x02\x04self>\x07park-msy\01\x04\0\x14[meth\
-od]session.pump\x01O\x01@\x02\x04self>\x0cconfig-json5s\01\x04\0\x1d[method]sess\
-ion.update-config\x01P\x01p\x1f\x01@\x01\x04self>\0\xd1\0\x04\0&[method]session.\
-drop-notice-gate-stats\x01R\x01p!\x01@\x02\x04self>\x07face-idw\0\xd3\0\x04\0+[m\
-ethod]session.drop-notice-cadence-history\x01T\x01i$\x01j\x01\xd5\0\x01\x05\x01@\
-\x01\x0cconfig-json5s\0\xd6\0\x04\0\x04open\x01W\x04\0\x1bzenoh:runtime/session@\
-0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11\
-session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-compone\
-nt\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+edw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09put-stats\x03\0\x1c\x01\
+q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\
+\x03\0\x1e\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self!\0\"\x04\0\
+\x20[method]subscription.next-sample\x01#\x01p\x0c\x01@\x02\x04self!\x09max-coun\
+ty\0$\x04\0&[method]subscription.next-sample-batch\x01%\x01@\x01\x04self!\x01\0\x04\
+\0\x1a[method]subscription.close\x01&\x01h\x14\x01@\x01\x04self'\0s\x04\0\x16[me\
+thod]query.key-expr\x01(\x04\0\x18[method]query.parameters\x01(\x01k\x08\x01@\x01\
+\x04self'\0)\x04\0\x15[method]query.payload\x01*\x01ks\x01@\x01\x04self'\0+\x04\0\
+\x16[method]query.encoding\x01,\x01j\0\x01\x05\x01@\x04\x04self'\x08key-exprs\x07\
+payload\x08\x08encodings\0-\x04\0\x13[method]query.reply\x01.\x01@\x02\x04self'\x07\
+messages\0-\x04\0\x19[method]query.reply-error\x01/\x01@\x01\x04self'\x01\0\x04\0\
+\x14[method]query.finish\x010\x01h\x15\x01i\x14\x01k2\x01@\x01\x04self1\03\x04\0\
+\x1c[method]queryable.next-query\x014\x01@\x01\x04self1\x01\0\x04\0\x17[method]q\
+ueryable.close\x015\x01h\x16\x01k\x13\x01@\x01\x04self6\07\x04\0\x1f[method]repl\
+y-stream.next-reply\x018\x01@\x01\x04self6\x01\0\x04\0\x1a[method]reply-stream.c\
+lose\x019\x01h\x20\x01@\x03\x04self:\x08key-exprs\x07payload\x08\0-\x04\0\x13[me\
+thod]session.put\x01;\x01k\x1f\x01@\x04\x04self:\x08key-exprs\x07payload\x08\x12\
+congestion-control<\0-\x04\0\x20[method]session.put-with-options\x01=\x01@\x01\x04\
+self:\0\x1d\x04\0\x19[method]session.put-stats\x01>\x01@\x01\x04self:\0-\x04\0\x1f\
+[method]session.reset-put-stats\x01?\x01@\x02\x04self:\x05epochw\0-\x04\0([metho\
+d]session.reset-put-stats-at-epoch\x01@\x01i\x0d\x01j\x01\xc1\0\x01\x05\x01@\x02\
+\x04self:\x08key-exprs\0\xc2\0\x04\0\x19[method]session.subscribe\x01C\x01i\x15\x01\
+j\x01\xc4\0\x01\x05\x01@\x02\x04self:\x08key-exprs\0\xc5\0\x04\0![method]session\
+.declare-queryable\x01F\x01i\x16\x01j\x01\xc7\0\x01\x05\x01@\x04\x04self:\x08sel\
+ectors\x07payload)\x0dconsolidation\x0f\0\xc8\0\x04\0\x13[method]session.get\x01\
+I\x04\0\x15[method]session.close\x01?\x01@\x02\x04self:\x0atimeout-msy\0-\x04\0\x1b\
+[method]session.close-async\x01J\x01@\x02\x04self:\x07park-msy\0-\x04\0\x14[meth\
+od]session.pump\x01K\x01@\x02\x04self:\x0cconfig-json5s\0-\x04\0\x1d[method]sess\
+ion.update-config\x01L\x01i\x20\x01j\x01\xcd\0\x01\x05\x01@\x01\x0cconfig-json5s\
+\0\xce\0\x04\0\x04open\x01O\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%z\
+enoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\
+\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
+bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
