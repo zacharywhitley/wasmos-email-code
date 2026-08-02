@@ -187,7 +187,8 @@ const SHARD_ID = process.env.SIG_SHARD_ID || `sig-${INSTANCE_ID}`;
 // Heartbeat cadence: 30 s. Every heartbeat re-runs SET with a
 // 90 s TTL (3× heartbeat) so a sig-server that crashes stops
 // refreshing and its entry expires cleanly on the driver side.
-// Drivers enumerate the run with `KEYS manifest:<key>:*` then
+// Drivers enumerate the run with `SCAN cursor MATCH
+// manifest:<key>:*` (M35-redis-scan; was `KEYS` at M34) then
 // GET/MGET the individual entries. See `readManifestFromRedis`
 // in `multi-machine-orchestrator.mjs` for the read side.
 const MANIFEST_REDIS_KEY = process.env.SIG_MANIFEST_REDIS_KEY || '';
@@ -517,6 +518,45 @@ class RedisRespClient {
     keys(pattern) {
         if (!this._pubConn._connected) return Promise.resolve([]);
         return this._pubConn._sendRaw(['KEYS', pattern]);
+    }
+    // M35-redis-scan — non-blocking pattern enumeration via a
+    // bounded `SCAN cursor MATCH pattern COUNT count` loop. Prefer
+    // this over `keys(pattern)` in any code path that might point
+    // at a shared multi-tenant Redis instance; `KEYS` blocks the
+    // server on the full pattern scan. See
+    // `redis-manifest.mjs::MiniRespConn.scanKeys` for the driver-
+    // side twin. The sig-server currently has no internal caller
+    // that walks a pattern (M34 only writes/refreshes a single
+    // per-shard key), so this method is kept here for API
+    // symmetry and for future manifest-adjacent read paths.
+    async scanKeys(pattern, { count = 100, maxIter = 10 } = {}) {
+        if (!this._pubConn._connected) return [];
+        const seen = new Set();
+        let cursor = '0';
+        let iter = 0;
+        do {
+            const reply = await this._pubConn._sendRaw([
+                'SCAN', cursor, 'MATCH', pattern, 'COUNT', String(count),
+            ]);
+            if (!Array.isArray(reply) || reply.length !== 2) {
+                throw new Error(`scanKeys: malformed SCAN reply for pattern=${pattern}`);
+            }
+            const [nextCursor, batch] = reply;
+            if (Array.isArray(batch)) {
+                for (const k of batch) {
+                    if (typeof k === 'string') seen.add(k);
+                }
+            }
+            cursor = String(nextCursor);
+            iter++;
+            if (iter > maxIter && cursor !== '0') {
+                throw new Error(
+                    `scanKeys exceeded maxIter=${maxIter} for pattern=${pattern} `
+                    + `(cursor=${cursor}, accumulated=${seen.size})`,
+                );
+            }
+        } while (cursor !== '0');
+        return [...seen];
     }
     mget(keys) {
         if (!this._pubConn._connected || !keys.length) return Promise.resolve([]);
@@ -1198,8 +1238,9 @@ function removeFromManifestSync() {
 //
 // Cross-machine driver discovery is the driving use case: any
 // Redis-connected driver can enumerate the run's sig-servers via
-// `KEYS manifest:<key>:*` without needing filesystem access to the
-// per-sig-server SOCK_DIR. See `readManifestFromRedis` in
+// `SCAN cursor MATCH manifest:<key>:*` (M35-redis-scan; was `KEYS`
+// at M34) without needing filesystem access to the per-sig-server
+// SOCK_DIR. See `readManifestFromRedis` in
 // `multi-machine-orchestrator.mjs`.
 //
 // Backward-compat: when SIG_MANIFEST_REDIS_KEY is unset the entire
