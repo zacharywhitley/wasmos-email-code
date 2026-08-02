@@ -364,10 +364,16 @@ fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
             }
             wasmcm_host_api::Error::Compile(s) => (h::HOST_ERR_COMPILE, s.clone(), 0),
             wasmcm_host_api::Error::Trap(code) => {
+                // Diagnostic uplift: prefix every trap message with the
+                // Rust Debug of the TrapCode variant, so a browser-side
+                // consumer that only sees a garbled/empty message still
+                // learns which arm fired. Cheap to add; regression-safe.
+                let variant_tag = alloc::format!("[TrapCode::{code:?}] ");
                 let (sub, msg) = match code {
-                    wasmcm_host_api::TrapCode::Unreachable => {
-                        (h::HOST_TRAP_UNREACHABLE, String::new())
-                    }
+                    wasmcm_host_api::TrapCode::Unreachable => (
+                        h::HOST_TRAP_UNREACHABLE,
+                        "guest wasm hit an unreachable instruction (no site info)".to_string(),
+                    ),
                     wasmcm_host_api::TrapCode::MemoryOutOfBounds => {
                         (h::HOST_TRAP_MEMORY_OUT_OF_BOUNDS, String::new())
                     }
@@ -400,7 +406,7 @@ fn err_of_runtime(e: &RuntimeError) -> (u32, String, u32) {
                     }
                     wasmcm_host_api::TrapCode::Other(s) => (h::HOST_TRAP_OTHER, s.clone()),
                 };
-                (h::HOST_ERR_TRAP, msg, sub)
+                (h::HOST_ERR_TRAP, alloc::format!("{variant_tag}{msg}"), sub)
             }
             wasmcm_host_api::Error::UnsupportedFeature(s) => {
                 (h::HOST_ERR_UNSUPPORTED, s.clone(), 0)
@@ -636,7 +642,15 @@ pub extern "C" fn wasmcm_call_export_v2(
             Ok(r) => r,
             Err(e) => {
                 let (tag, msg, sub) = err_of_runtime(&e);
-                write_err(out_err_ptr, tag, &msg, sub);
+                // Diagnostic uplift: prepend the export name so a
+                // browser-side spike hitting a bare "unreachable" trap
+                // still learns which call it was routing through.
+                let prefixed = if msg.is_empty() {
+                    alloc::format!("in call_export('{name}')")
+                } else {
+                    alloc::format!("in call_export('{name}'): {msg}")
+                };
+                write_err(out_err_ptr, tag, &prefixed, sub);
                 return 0;
             }
         }

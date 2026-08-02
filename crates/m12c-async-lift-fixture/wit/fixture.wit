@@ -1,0 +1,127 @@
+// M12c call-export async-lift fixture.
+//
+// Minimum surface that exercises wit-bindgen 0.60's async-lift emit
+// path end-to-end. Two functions cover the two shape classes:
+//
+//   * `foo` — scalar-in / scalar-out. Pins the three-word async-lift
+//     return convention against a lift that has NO memory-mode
+//     marshalling.
+//
+//   * `bar` — record-in / variant-out. Pins the aggregate case,
+//     specifically that `task.return` correctly stashes an aggregate
+//     value the runtime's canon-lift walker then marshals through
+//     the result type.
+//
+// Bisection extensions (task #5 follow-up) — added to isolate the
+// specific shape that trips the counter guest's mount:
+//
+//   * `foo_result_scalar` — Result<u32, string> return. Pure result
+//     marshalling on the known-working scalar path.
+//   * `foo_stream_only`   — creates a `stream<u8>` in the lift body
+//     then task.returns a scalar. Isolates stream creation.
+//   * `foo_return_resource` — returns `own<resource-x>`.  Isolates
+//     resource-in-task.return.
+//   * `foo_result_resource` — returns Result<own<resource-x>, string>.
+//     Counter's mount shape.
+//   * `foo_full`          — returns Result<own<resource-with-stream>,
+//     string> where the resource itself was constructed from a
+//     stream created in the lift body. Closest to the counter.
+package wasm-cm-test:m12c-call-export@0.1.0;
+
+interface fixture {
+    /// Scalar-in / scalar-out. Guest returns `input + 1`.
+    foo: async func(input: u32) -> u32;
+
+    /// Record-in / variant-out. Guest returns `ok(a * b_len)` where
+    /// `b_len` is the number of code units in `b`, or `err(b)` if
+    /// `a == 0` (to give the variant an err arm the test can hit).
+    bar: async func(input: bar-input) -> bar-output;
+
+    record bar-input {
+        a: u32,
+        b: string,
+    }
+
+    variant bar-output {
+        ok(u32),
+        err(string),
+    }
+
+    // -----------------------------------------------------------------
+    // Bisection surface — see file header for the ordering rationale.
+    // -----------------------------------------------------------------
+
+    /// Fixture 18. `Result<u32, string>` on the known-working scalar
+    /// path. `input == 0` → err("zero"); else ok(input+1).
+    foo-result-scalar: async func(input: u32) -> result<u32, string>;
+
+    /// Fixture 19. Creates a `stream<u8>` writer/reader pair in the
+    /// lift body (drops both immediately), then task-returns a
+    /// scalar. Isolates stream-creation from stream-use.
+    foo-stream-only: async func() -> u32;
+
+    /// Fixture 20. Returns an owned handle to a guest-defined
+    /// resource.
+    foo-return-resource: async func() -> own<resource-x>;
+
+    /// Fixture 21. Counter's mount shape: `Result<own<T>, string>`.
+    foo-result-resource: async func() -> result<own<resource-x>, string>;
+
+    /// Fixture 22. Closest to the counter: a `Result<own<T>, string>`
+    /// where `T` is a resource that was constructed from a
+    /// `stream<u8>` created in the lift body.
+    foo-full: async func() -> result<own<resource-with-stream>, string>;
+
+    /// Fixture 23 (mirrors counter shape). Stream payload is a
+    /// nontrivial RECORD (not `u8`); writer + reader are moved into
+    /// the returned resource's fields instead of dropped in the lift
+    /// body — matching the counter's `stream<patch-set>` + `RefCell<
+    /// Option<StreamWriter<PatchSet>>>` pattern verbatim.
+    foo-counter-shape: async func() -> result<own<counter-shape-res>, string>;
+
+    /// Fixture 24 (task #15). Async lift that actually YIELDS
+    /// mid-body: `spawn_local`s a writer, `.await`s a reader on an
+    /// empty stream so wit-bindgen's async_support must suspend the
+    /// current task and drive the spawned one. Exercises the
+    /// `context_set → yield → callback → context_get` cycle inside
+    /// wit-bindgen-rt 0.44's async_support that no prior fixture
+    /// (all sync-completing) reaches.
+    foo-yielding: async func() -> u32;
+
+    /// A rich record used as a stream payload, mirroring the shape
+    /// of `wasmos:ui/reactive-view.patch-set`.
+    record message-envelope {
+        subject:  string,
+        seq:      u64,
+        priority: u32,
+    }
+
+    /// Counter-shape resource: holds a stream of records.
+    resource counter-shape-res {
+        constructor(seed: u32);
+        value: func() -> u32;
+        subscribe: func() -> stream<message-envelope>;
+    }
+
+    /// Bisection resource. Constructor + one method — the minimum
+    /// wit-bindgen 0.60 will emit as a proper handle-tabled resource.
+    resource resource-x {
+        constructor(seed: u32);
+        tick: func() -> u32;
+    }
+
+    /// Bisection resource with a stream method. `subscribe` is the
+    /// method that pins `stream<u8>` into the WIT surface so
+    /// wit-bindgen emits the guest-side `wit_stream::new::<u8>()`
+    /// helper `foo_stream_only` and `foo_full` reach for. `value` is
+    /// a scalar accessor for test assertions.
+    resource resource-with-stream {
+        constructor();
+        value: func() -> u32;
+        subscribe: func() -> stream<u8>;
+    }
+}
+
+world async-lift-fixture {
+    export fixture;
+}

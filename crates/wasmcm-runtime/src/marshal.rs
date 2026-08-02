@@ -5698,7 +5698,6 @@ mod wall_12_layout_tests {
                 futures: crate::FutureTable::default(),
                 waitable_sets: crate::WaitableSetTable::default(),
                 streams: crate::StreamTable::default(),
-                async_task: crate::AsyncTaskTable::default(),
             }));
         let ctx = ResourceCtx {
             registry: &registry,

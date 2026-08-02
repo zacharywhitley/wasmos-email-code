@@ -190,6 +190,188 @@ fn caller_memory(caller: &mut Caller<'_, HostState>) -> Option<Memory> {
     caller.get_export("memory").and_then(|e| e.into_memory())
 }
 
+/// Task #10: real body for the callback stub minted by
+/// `host-create-host-func`. Routes back into runtime-guest via its
+/// exported `wasmcm_dispatch_host_func(cb_id, args_ptr, args_len,
+/// out_result_ptr_slot, out_result_len_slot, out_err_ptr) -> i32`.
+///
+/// Wire — args-frame (matches `wit_host_call`'s decode):
+///     [u32 count | { u32 tag, u32 pad, u64 lo, u64 hi } × count]
+///
+/// Wire — err slot (matches runtime-guest's `write_err` in
+/// `exports.rs`): `[u32 tag, u32 payload_len, u32 payload_ptr, u32 trap_subtag]`.
+///
+/// Signals the callback panicked / errored via `wasmtime::Error`,
+/// which wasmtime will convert into a Trap the calling wasm body
+/// (the async-lift) observes. That matches the pre-task-#10 stub's
+/// error-propagation shape.
+#[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss)]
+fn dispatch_m12c_callback(
+    caller: &mut Caller<'_, HostState>,
+    cb_id: u64,
+    args: &[Val],
+    results: &mut [Val],
+) -> Result<(), wasmtime::Error> {
+    let rt_guest = caller
+        .data()
+        .runtime_guest
+        .ok_or_else(|| wasmtime::Error::msg(
+            "m12c-callback: HostState.runtime_guest is None — attach the runtime-guest instance before invoking a host-created callback",
+        ))?;
+    let dispatch = rt_guest
+        .get_typed_func::<(u64, u32, u32, u32, u32, u32), u32>(
+            caller.as_context_mut(),
+            "wasmcm_dispatch_host_func",
+        )
+        .map_err(|e| wasmtime::Error::msg(format!(
+            "m12c-callback: runtime-guest missing wasmcm_dispatch_host_func: {e}"
+        )))?;
+    let alloc = rt_guest
+        .get_typed_func::<(u32, u32), u32>(caller.as_context_mut(), "wasmcm_alloc")
+        .map_err(|e| wasmtime::Error::msg(format!(
+            "m12c-callback: runtime-guest missing wasmcm_alloc: {e}"
+        )))?;
+    let mem = rt_guest
+        .get_memory(caller.as_context_mut(), "memory")
+        .ok_or_else(|| wasmtime::Error::msg(
+            "m12c-callback: runtime-guest has no exported memory named 'memory'",
+        ))?;
+
+    // Encode value-frame from args.
+    let count = args.len();
+    let frame_len = 4 + count * 24;
+    let mut buf: Vec<u8> = Vec::with_capacity(frame_len);
+    buf.extend_from_slice(&(count as u32).to_le_bytes());
+    for val in args {
+        let (tag, lo) = match val {
+            Val::I32(v) => (HOST_VT_I32, u64::from(*v as u32)),
+            Val::I64(v) => (HOST_VT_I64, *v as u64),
+            Val::F32(bits) => (HOST_VT_F32, u64::from(*bits)),
+            Val::F64(bits) => (HOST_VT_F64, *bits),
+            _ => (HOST_VT_I32, 0u64),
+        };
+        buf.extend_from_slice(&tag.to_le_bytes());
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&lo.to_le_bytes());
+        buf.extend_from_slice(&0u64.to_le_bytes());
+    }
+
+    // Allocate args frame in guest memory.
+    let args_ptr = alloc
+        .call(caller.as_context_mut(), (frame_len as u32, 8))?;
+    if args_ptr == 0 {
+        return Err(wasmtime::Error::msg(
+            "m12c-callback: wasmcm_alloc returned null for args frame",
+        ));
+    }
+    mem.write(caller.as_context_mut(), args_ptr as usize, &buf)?;
+
+    // Allocate output slots: out_result_ptr (u32), out_result_len (u32), out_err (16 bytes) = 24 bytes.
+    let out_slots_len: u32 = 24;
+    let out_slots_ptr = alloc
+        .call(caller.as_context_mut(), (out_slots_len, 4))?;
+    if out_slots_ptr == 0 {
+        return Err(wasmtime::Error::msg(
+            "m12c-callback: wasmcm_alloc returned null for output slots",
+        ));
+    }
+    // Zero-init the slot region.
+    mem.write(
+        caller.as_context_mut(),
+        out_slots_ptr as usize,
+        &[0u8; 24],
+    )?;
+    let out_result_ptr_slot = out_slots_ptr;
+    let out_result_len_slot = out_slots_ptr + 4;
+    let out_err_ptr = out_slots_ptr + 8;
+
+    // Call dispatch. Return value is unused per the JS docs; err slot signals success/failure.
+    let _ret = dispatch.call(
+        caller.as_context_mut(),
+        (
+            cb_id,
+            args_ptr,
+            frame_len as u32,
+            out_result_ptr_slot,
+            out_result_len_slot,
+            out_err_ptr,
+        ),
+    )?;
+
+    // Read err slot (runtime-guest's format: tag | len | ptr | trap_subtag).
+    let mut err_buf = [0u8; 16];
+    mem.read(caller.as_context_mut(), out_err_ptr as usize, &mut err_buf)?;
+    let err_tag = u32::from_le_bytes(err_buf[0..4].try_into().unwrap());
+    if err_tag != 0 {
+        let payload_len = u32::from_le_bytes(err_buf[4..8].try_into().unwrap()) as usize;
+        let payload_ptr = u32::from_le_bytes(err_buf[8..12].try_into().unwrap());
+        let trap_subtag = u32::from_le_bytes(err_buf[12..16].try_into().unwrap());
+        let mut msg_buf = vec![0u8; payload_len];
+        if payload_ptr != 0 && payload_len > 0 {
+            let _ = mem.read(caller.as_context_mut(), payload_ptr as usize, &mut msg_buf);
+        }
+        let msg = String::from_utf8_lossy(&msg_buf);
+        return Err(wasmtime::Error::msg(format!(
+            "m12c-callback dispatch (cb={cb_id}): tag={err_tag} sub={trap_subtag} msg='{msg}'"
+        )));
+    }
+
+    // Read out_result_ptr + out_result_len.
+    let mut ptr_bytes = [0u8; 4];
+    mem.read(caller.as_context_mut(), out_result_ptr_slot as usize, &mut ptr_bytes)?;
+    let mut len_bytes = [0u8; 4];
+    mem.read(caller.as_context_mut(), out_result_len_slot as usize, &mut len_bytes)?;
+    let result_ptr = u32::from_le_bytes(ptr_bytes);
+    let result_len = u32::from_le_bytes(len_bytes) as usize;
+
+    if result_len == 0 {
+        if !results.is_empty() {
+            return Err(wasmtime::Error::msg(format!(
+                "m12c-callback (cb={cb_id}): dispatch returned empty frame but stub declares {} result(s)",
+                results.len()
+            )));
+        }
+        return Ok(());
+    }
+
+    let mut rbuf = vec![0u8; result_len];
+    mem.read(caller.as_context_mut(), result_ptr as usize, &mut rbuf)?;
+    if rbuf.len() < 4 {
+        return Err(wasmtime::Error::msg(format!(
+            "m12c-callback (cb={cb_id}): result frame too short ({} bytes)",
+            rbuf.len()
+        )));
+    }
+    let rcount = u32::from_le_bytes(rbuf[0..4].try_into().unwrap()) as usize;
+    if rcount != results.len() {
+        return Err(wasmtime::Error::msg(format!(
+            "m12c-callback (cb={cb_id}): expected {} result(s), got {rcount}",
+            results.len()
+        )));
+    }
+    for i in 0..rcount {
+        let base = 4 + i * 24;
+        if base + 24 > rbuf.len() {
+            return Err(wasmtime::Error::msg(format!(
+                "m12c-callback (cb={cb_id}): result frame truncated at row {i}"
+            )));
+        }
+        let tag = u32::from_le_bytes(rbuf[base..base + 4].try_into().unwrap());
+        let lo = u64::from_le_bytes(rbuf[base + 8..base + 16].try_into().unwrap());
+        results[i] = match tag {
+            HOST_VT_I32 => Val::I32(lo as u32 as i32),
+            HOST_VT_I64 => Val::I64(lo as i64),
+            HOST_VT_F32 => Val::F32((lo & 0xffff_ffff) as u32),
+            HOST_VT_F64 => Val::F64(lo),
+            other => return Err(wasmtime::Error::msg(format!(
+                "m12c-callback (cb={cb_id}): unsupported result tag {other} at row {i}"
+            ))),
+        };
+    }
+
+    Ok(())
+}
+
 /// Write the error slot in caller memory.
 ///
 /// Layout: `u32 tag | u32 sub | u32 msg_ptr | u32 msg_len` (16 bytes).
@@ -822,19 +1004,128 @@ fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime::Result<()>
         "host-instantiate-with-imports",
         |mut caller: Caller<'_, HostState>,
          mh: u64,
-         _frame_ptr: i32,
+         frame_ptr: i32,
          frame_len: i32,
          ret_ptr: i32| {
             let Some(mem) = caller_memory(&mut caller) else { return; };
             let ret_ptr = ret_ptr as u32;
-            if frame_len != 0 {
-                write_wit_err_result(
-                    &mut caller, mem, ret_ptr, 8,
-                    HOST_ERR_UNSUPPORTED,
-                    "host-instantiate-with-imports: non-empty imports frame not yet wired on rust host",
-                    0,
-                );
-                return;
+            // Decode the imports frame per the runtime-guest wire (see
+            // wasmcm-runtime-guest::host_engine::HostEngineWasm::instantiate):
+            //   4-byte count header
+            //   each row is 32 bytes: (mod_ptr, mod_len, name_ptr, name_len,
+            //                          kind: EBK_CORE_FUNC/MEMORY/TABLE/GLOBAL,
+            //                          pad u32, handle: u64)
+            //   tail: UTF-8 module/name strings pointed at by row ptrs
+            const ROW_LEN: usize = 32;
+            let mut imports: Vec<wasmtime::Extern> = Vec::new();
+            // Snapshot the target module's import FuncTypes so callback
+            // stubs can mint a Func with the correct signature (kind=1
+            // rows with inst_h=0 are m12c-callback stubs).
+            let module_import_types: Vec<Option<wasmtime::FuncType>> = {
+                let Some(rec) = caller.data().modules.get(mh) else {
+                    write_wit_invalid_handle(&mut caller, mem, ret_ptr, 8, "host-instantiate-with-imports");
+                    return;
+                };
+                rec.module
+                    .imports()
+                    .map(|i| match i.ty() {
+                        wasmtime::ExternType::Func(ft) => Some(ft),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            if frame_len > 0 {
+                let mut hdr = [0u8; 4];
+                if mem.read(caller.as_context_mut(), frame_ptr as usize, &mut hdr).is_err() {
+                    write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_IO, "host-instantiate-with-imports: header read failed", 0);
+                    return;
+                }
+                let count = u32::from_le_bytes(hdr) as usize;
+                for i in 0..count {
+                    let row_off = 4 + i * ROW_LEN;
+                    let mut row = [0u8; ROW_LEN];
+                    if mem.read(caller.as_context_mut(), frame_ptr as usize + row_off, &mut row).is_err() {
+                        write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_IO, "host-instantiate-with-imports: row read failed", 0);
+                        return;
+                    }
+                    let _mod_ptr = u32::from_le_bytes(row[0..4].try_into().unwrap());
+                    let _mod_len = u32::from_le_bytes(row[4..8].try_into().unwrap());
+                    let _name_ptr = u32::from_le_bytes(row[8..12].try_into().unwrap());
+                    let _name_len = u32::from_le_bytes(row[12..16].try_into().unwrap());
+                    let kind = u32::from_le_bytes(row[16..20].try_into().unwrap());
+                    let handle = u64::from_le_bytes(row[24..32].try_into().unwrap());
+                    let extern_ = match kind {
+                        1 => {
+                            let Some(rec) = caller.data().funcs.get(handle) else {
+                                write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID_HANDLE, &format!("host-instantiate-with-imports: unknown func handle {handle}"), 0);
+                                return;
+                            };
+                            let inst_h = rec.instance_handle;
+                            let name = rec.name.clone();
+                            if inst_h == 0 {
+                                // Callback stub (m12c task #8) — mint a
+                                // Func matching the module's declared
+                                // import signature so linking succeeds.
+                                // Task #10 (this) routes the body through
+                                // `dispatch_m12c_callback`, which calls
+                                // runtime-guest's exported
+                                // `wasmcm_dispatch_host_func(cb_id, ...)`
+                                // with a canonical value-frame — same
+                                // wire the JS host uses.
+                                let Some(Some(ft)) = module_import_types.get(i) else {
+                                    write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID, &format!("host-instantiate-with-imports: callback row {i} lacks a module func-import type"), 0);
+                                    return;
+                                };
+                                let ft = ft.clone();
+                                // Extract callback ID from name "m12c-callback:{cb}".
+                                let cb_id: u64 = name
+                                    .strip_prefix("m12c-callback:")
+                                    .and_then(|s| s.parse().ok())
+                                    .unwrap_or_default();
+                                let f = wasmtime::Func::new(&mut caller, ft, move |mut caller, args, results| {
+                                    dispatch_m12c_callback(&mut caller, cb_id, args, results)
+                                });
+                                wasmtime::Extern::Func(f)
+                            } else {
+                                let Some(inst) = caller.data().instances.get(inst_h) else {
+                                    write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID_HANDLE, "host-instantiate-with-imports: func's instance vanished", 0);
+                                    return;
+                                };
+                                let Some(f) = inst.get_func(caller.as_context_mut(), &name) else {
+                                    write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID_HANDLE, &format!("host-instantiate-with-imports: func '{name}' not on instance"), 0);
+                                    return;
+                                };
+                                wasmtime::Extern::Func(f)
+                            }
+                        }
+                        2 => {
+                            let Some(m) = caller.data().memories.get(handle) else {
+                                write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID_HANDLE, &format!("host-instantiate-with-imports: unknown memory handle {handle}"), 0);
+                                return;
+                            };
+                            wasmtime::Extern::Memory(m)
+                        }
+                        3 => {
+                            let Some(t) = caller.data().tables.get(handle) else {
+                                write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID_HANDLE, &format!("host-instantiate-with-imports: unknown table handle {handle}"), 0);
+                                return;
+                            };
+                            wasmtime::Extern::Table(t)
+                        }
+                        4 => {
+                            let Some(g) = caller.data().globals.get(handle) else {
+                                write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID_HANDLE, &format!("host-instantiate-with-imports: unknown global handle {handle}"), 0);
+                                return;
+                            };
+                            wasmtime::Extern::Global(g)
+                        }
+                        other => {
+                            write_wit_err_result(&mut caller, mem, ret_ptr, 8, HOST_ERR_INVALID, &format!("host-instantiate-with-imports: unknown extern kind {other}"), 0);
+                            return;
+                        }
+                    };
+                    imports.push(extern_);
+                }
             }
             let Some(rec) = caller.data().modules.get(mh) else {
                 write_wit_invalid_handle(
@@ -842,7 +1133,7 @@ fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime::Result<()>
                 );
                 return;
             };
-            match Instance::new(caller.as_context_mut(), &rec.module, &[]) {
+            match Instance::new(caller.as_context_mut(), &rec.module, &imports) {
                 Ok(inst) => {
                     let handle = caller.data_mut().instances.insert(inst);
                     write_wit_ok_disc(mem, &mut caller, ret_ptr);
@@ -1007,25 +1298,205 @@ fn install_wit_transport(linker: &mut Linker<HostState>) -> wasmtime::Result<()>
     // host-create-host-func: func(cb: u64, ty: list<u8>) -> result<func-handle, error>
     // wire: (i64 cb, i32 ty_ptr, i32 ty_len, i32 ret_ptr); ret area 24B; body@8
     //
-    // Legacy raw-extern surfaced HOST_ERR_UNSUPPORTED (no callback
-    // dispatcher wired). Match that here.
+    // M12c call-export follow-up (task #8): the JS host wires this so
+    // runtime-guest's async-lift path can mint callback funcs for the
+    // dispatch loop. This is a MINIMAL reproducer dispatcher — mints a
+    // fresh func handle via the existing funcs table (reuse gives us
+    // monotonic IDs without adding infrastructure) and stashes the
+    // callback_id in the FuncRec's `name` slot for later retrieval by
+    // any dispatch site that needs it. Actually invoking these
+    // callbacks isn't wired here; the goal is to unblock instantiation
+    // so mount() can be called and the trap we're chasing fires.
+    // ADR-011 says this path doesn't survive wasmtime #13976 in
+    // production; a repro-only implementation is enough.
     linker.func_wrap(
         WIT_TRANSPORT_MODULE,
         "host-create-host-func",
         |mut caller: Caller<'_, HostState>,
-         _cb: u64,
+         cb: u64,
          _ty_ptr: i32,
          _ty_len: i32,
          ret_ptr: i32| {
             let Some(mem) = caller_memory(&mut caller) else { return; };
-            write_wit_err_result(
-                &mut caller, mem, ret_ptr as u32, 8,
-                HOST_ERR_UNSUPPORTED,
-                "host-create-host-func: no callback dispatcher wired on rust host",
-                0,
+            let handle = caller.data_mut().funcs.insert(FuncRec {
+                instance_handle: 0,
+                name: format!("m12c-callback:{cb}"),
+                param_tags: Vec::new(),
+                result_tags: Vec::new(),
+            });
+            // disc=0 (ok) at ret_ptr; u64 payload at ret_ptr+8
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(
+                caller.as_context_mut(),
+                (ret_ptr as u32 + 8) as usize,
+                &handle.to_le_bytes(),
             );
         },
     )?;
+
+    // ==================================================================
+    // M12c call-export follow-up (task #8) — stub the runtime-guest
+    // transport imports that JS wires but Rust doesn't. These exist so
+    // the counter's mount call reaches wasmcm_call_export_v2 and the
+    // async-lift dispatch trap fires (task #7). Real implementations
+    // are the JS host's job today; ADR-011 says this Rust path doesn't
+    // survive wasmtime #13976 in production, so repro-quality is fine.
+    // Each stub returns a benign default or writes an err_result the
+    // runtime-guest surfaces as a diagnostic.
+    // ==================================================================
+
+    // host-func-type-size: func(fh: u64) -> u32
+    // Returns 0 — no type descriptor bytes. Runtime-guest may not
+    // introspect the type for async-lift callbacks that we minted with
+    // empty param/result tags.
+    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-func-type-size", |_: Caller<'_, HostState>, _fh: u64| -> u32 { 0 })?;
+
+    // host-func-type-of: func(fh: u64) -> result<list<u8>, error>
+    // Returns ok([]). See host-func-type-size rationale.
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-func-type-of",
+        |mut caller: Caller<'_, HostState>, _fh: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &0u32.to_le_bytes());
+            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+        },
+    )?;
+
+    // host-engine-capabilities: func() -> u32
+    // Return 0 — no advertised extended capabilities. Runtime-guest's
+    // capability-based branches should fall through to sync-safe paths.
+    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-engine-capabilities", |_: Caller<'_, HostState>| -> u64 { 0 })?;
+
+    // host-module-exports-count: func(mh: u64) -> u32
+    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-module-exports-count", |_: Caller<'_, HostState>, _mh: u64| -> u32 { 0 })?;
+
+    // host-module-export-at: func(mh, index) -> result<...>. Stub as
+    // err(invalid-handle) since we advertise zero exports above.
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-module-export-at",
+        |mut caller: Caller<'_, HostState>, _mh: u64, _index: u32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_invalid_handle(&mut caller, mem, ret_ptr as u32, 4, "host-module-export-at");
+        },
+    )?;
+
+    // host-instance-export-global: parallel to -func / -memory / -table.
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-instance-export-global",
+        |mut caller: Caller<'_, HostState>, _ih: u64, _nptr: i32, _nlen: i32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_invalid_handle(&mut caller, mem, ret_ptr as u32, 8, "host-instance-export-global");
+        },
+    )?;
+
+    // host-memory-type-of: func(mh: u64) -> result<list<u8>, error>
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-memory-type-of",
+        |mut caller: Caller<'_, HostState>, _mh: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &0u32.to_le_bytes());
+            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+        },
+    )?;
+
+    // host-memory-size-pages: func(mh: u64) -> u64
+    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-memory-size-pages", |_: Caller<'_, HostState>, _mh: u64| -> u64 { 0 })?;
+
+    // host-memory-grow: func(mh, delta_pages: u64) -> result<u64, error>
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-memory-grow",
+        |mut caller: Caller<'_, HostState>, _mh: u64, _delta: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 8, HOST_ERR_UNSUPPORTED, "host-memory-grow: not wired on rust host (m12c-repro stub)", 0);
+        },
+    )?;
+
+    // host-table-type-of / host-table-size / host-table-grow / host-table-get / host-table-set
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-table-type-of",
+        |mut caller: Caller<'_, HostState>, _th: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            let ret_ptr = ret_ptr as u32;
+            let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 4) as usize, &0u32.to_le_bytes());
+            let _ = mem.write(caller.as_context_mut(), (ret_ptr + 8) as usize, &0u32.to_le_bytes());
+        },
+    )?;
+    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-table-size", |_: Caller<'_, HostState>, _th: u64| -> u32 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-table-grow",
+        |mut caller: Caller<'_, HostState>, _th: u64, _delta: u32, _init_tag: u32, _init_lo: u64, _init_hi: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-table-grow: not wired (m12c-repro)", 0);
+        },
+    )?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-table-get",
+        |mut caller: Caller<'_, HostState>, _th: u64, _index: u32, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-table-get: not wired (m12c-repro)", 0);
+        },
+    )?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-table-set",
+        |mut caller: Caller<'_, HostState>, _th: u64, _index: u32, _val_tag: u32, _val_lo: u64, _val_hi: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-table-set: not wired (m12c-repro)", 0);
+        },
+    )?;
+
+    // host-global-type-of / -get / -set
+    linker.func_wrap(WIT_TRANSPORT_MODULE, "host-global-type-of", |_: Caller<'_, HostState>, _gh: u64| -> u64 { 0 })?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-global-get",
+        |mut caller: Caller<'_, HostState>, _gh: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-global-get: not wired (m12c-repro)", 0);
+        },
+    )?;
+    linker.func_wrap(
+        WIT_TRANSPORT_MODULE,
+        "host-global-set",
+        |mut caller: Caller<'_, HostState>, _gh: u64, _val_tag: u32, _val_lo: u64, _val_hi: u64, ret_ptr: i32| {
+            let Some(mem) = caller_memory(&mut caller) else { return; };
+            write_wit_err_result(&mut caller, mem, ret_ptr as u32, 4, HOST_ERR_UNSUPPORTED, "host-global-set: not wired (m12c-repro)", 0);
+        },
+    )?;
+
+    // host-release-*: unit results (writeResultUnit-shape). Stub as
+    // successful no-ops — runtime-guest expects release to succeed.
+    for name in [
+        "host-release-module",
+        "host-release-instance",
+        "host-release-func",
+        "host-release-memory",
+        "host-release-table",
+        "host-release-global",
+    ] {
+        linker.func_wrap(
+            WIT_TRANSPORT_MODULE,
+            name,
+            |mut caller: Caller<'_, HostState>, _h: u64, ret_ptr: i32| {
+                let Some(mem) = caller_memory(&mut caller) else { return; };
+                // result<_, error> unit: disc=0 at ret_ptr, no body.
+                let _ = mem.write(caller.as_context_mut(), ret_ptr as usize, &0u32.to_le_bytes());
+            },
+        )?;
+    }
 
     // host-memory-read: func(mh, offset: u64, length: u64) -> result<list<u8>, error>
     // wire: (i64 mh, i64 offset, i64 length, i32 ret_ptr); ret area 20B; body@4

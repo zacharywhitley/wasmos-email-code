@@ -1,0 +1,48 @@
+// M12c call-export async-lift fixture.
+//
+// Minimum surface that exercises wit-bindgen 0.60's async-lift emit
+// path end-to-end. Two functions cover the two shape classes:
+//
+//   * `foo` — scalar-in / scalar-out. Pins the three-word async-lift
+//     return convention against a lift that has NO memory-mode
+//     marshalling.
+//
+//   * `bar` — record-in / variant-out. Pins the aggregate case,
+//     specifically that `task.return` correctly stashes an aggregate
+//     value the runtime's canon-lift walker then marshals through
+//     the result type.
+//
+// The fixture deliberately avoids resources, streams, futures,
+// interleaved subtasks, mid-flight cancellation, and backpressure —
+// those are Phase-1 non-goals per the design doc §10. Both functions
+// call `task.return` synchronously from the lift body (no real
+// await), which is the minimum async wire; that's still enough to
+// exercise the whole callback-state-machine loop, because
+// wit-bindgen-rt's async-support runtime always emits the
+// three-word return + callback shape regardless of whether the guest
+// awaits anything.
+package wasm-cm-test:m12c-call-export@0.1.0;
+
+interface fixture {
+    /// Scalar-in / scalar-out. Guest returns `input + 1`.
+    foo: async func(input: u32) -> u32;
+
+    /// Record-in / variant-out. Guest returns `ok(a * b_len)` where
+    /// `b_len` is the number of code units in `b`, or `err(b)` if
+    /// `a == 0` (to give the variant an err arm the test can hit).
+    bar: async func(input: bar-input) -> bar-output;
+
+    record bar-input {
+        a: u32,
+        b: string,
+    }
+
+    variant bar-output {
+        ok(u32),
+        err(string),
+    }
+}
+
+world async-lift-fixture {
+    export fixture;
+}

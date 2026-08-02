@@ -19,6 +19,7 @@ members = [
     "crates/wasmcm-tools-core",
     "crates/wasmcm-transpile",
     "crates/wasmcm-wamr-proxy",
+    "crates/m12c-async-lift-fixture",
     "hosts/rust",
     "hosts/rust-cm",
     "hosts/wamr-cm",

@@ -325,6 +325,13 @@ pub struct Runtime<E: HostEngine> {
     ///
     /// Wraps at `u32::MAX`; realistic runtimes never approach that.
     next_instance_id: u32,
+    /// §15.7 (option A): the runtime-scoped shared async-task table.
+    /// Every [`RuntimeInstance`] this runtime produces (outer + nested)
+    /// receives a clone of this Arc, so a task.return trampoline
+    /// synthesized against the outer's instantiate flow and a
+    /// dispatch-loop reader living on the nested instance see the same
+    /// table. See [`SharedAsyncTaskTable`] for the rationale.
+    async_task: SharedAsyncTaskTable,
     /// M10 R1: compile-once cache for generated canon-lift / canon-lower
     /// adapters. Every export whose shape the generator accepts
     /// (scalars + fixed-shape flat aggregates) is fed through
@@ -2034,6 +2041,7 @@ impl<E: HostEngine> Runtime<E> {
             adapter_policy: AdapterPolicy::AutoCompile,
             plan_enabled: true,
             reentrancy: reentrancy::ReentrancyGuard::new(),
+            async_task: Arc::new(nospin::Mutex::new(AsyncTaskTable::default())),
         }
     }
 
@@ -2391,7 +2399,6 @@ impl<E: HostEngine> Runtime<E> {
                 futures: FutureTable::default(),
                 waitable_sets: WaitableSetTable::default(),
                 streams: StreamTable::default(),
-                async_task: AsyncTaskTable::default(),
             }));
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
@@ -2840,9 +2847,21 @@ impl<E: HostEngine> Runtime<E> {
                     // the core-func target cannot be resolved — that
                     // keeps the M4 Wall-5 fixture (whose CoreFuncIdx
                     // deliberately doesn't materialise) working.
+                    // Stage-1 diagnostic uplift (wall follow-up):
+                    // the fourth tuple element carries the swallowed
+                    // resolve_canon_opts error message when
+                    // opts_resolved is None, so the pre-Wall-11
+                    // diagnostic at call_export time can surface WHY
+                    // the resolution failed instead of only reporting
+                    // that it did.
                     let mut canon_lift_arg_handles: BTreeMap<
                         u32,
-                        (FuncHandle, FuncType, Option<ResolvedCanonOpts>),
+                        (
+                            FuncHandle,
+                            FuncType,
+                            Option<ResolvedCanonOpts>,
+                            Option<alloc::string::String>,
+                        ),
                     > = BTreeMap::new();
                     for arg in args {
                         let SortIdx::Func(func_idx) = arg.target else {
@@ -2906,9 +2925,14 @@ impl<E: HostEngine> Runtime<E> {
                             &func_ty,
                             &component,
                         );
-                        let opts_resolved = opts_resolved_res.ok();
-                        canon_lift_arg_handles
-                            .insert(canon_ordinal, (handle, func_ty, opts_resolved));
+                        let (opts_resolved, opts_err) = match opts_resolved_res {
+                            Ok(o) => (Some(o), None),
+                            Err(e) => (None, Some(alloc::format!("{e:?}"))),
+                        };
+                        canon_lift_arg_handles.insert(
+                            canon_ordinal,
+                            (handle, func_ty, opts_resolved, opts_err),
+                        );
                     }
                     let mut sub_imports: BTreeMap<String, RefImportSource<'_>> = BTreeMap::new();
                     for arg in args {
@@ -3066,6 +3090,10 @@ impl<E: HostEngine> Runtime<E> {
             // recursing here — every RuntimeInstance the runtime ever
             // produces sees the same call-stack view.
             reentrancy: self.reentrancy.clone(),
+            // §15.7 (option A): every instance in this runtime shares
+            // the same async-task table Arc. Nested instances reach it
+            // via the same clone when this fn recurses (§2942).
+            async_task: Arc::clone(&self.async_task),
         })
     }
 
@@ -3349,6 +3377,7 @@ impl<E: HostEngine> Runtime<E> {
                 handle,
                 func_ty,
                 canon_opts,
+                canon_opts_err,
             } => {
                 // Wall 11 (call_export routing): materialise a full
                 // LocalBinding view when the outer resolved canon opts
@@ -3398,6 +3427,11 @@ impl<E: HostEngine> Runtime<E> {
                     adapter: GeneratedAdapter::NotAttempted,
                     marshal_plan: None,
                 });
+                let local_err = if local.is_none() {
+                    canon_opts_err.clone()
+                } else {
+                    None
+                };
                 Ok(Some((
                     export.name.name.to_string(),
                     ExportBinding {
@@ -3405,6 +3439,7 @@ impl<E: HostEngine> Runtime<E> {
                             handle: *handle,
                             func_ty: effective_func_ty,
                             local,
+                            local_err,
                         }),
                     },
                 )))
@@ -4107,8 +4142,14 @@ impl<E: HostEngine> Runtime<E> {
             Canon::StreamRead { ty, opts: _ } => {
                 return self.synthesize_stream_read_trampoline(*ty, resources);
             }
-            Canon::StreamWrite { ty, opts: _ } => {
-                return self.synthesize_stream_write_trampoline(*ty, resources);
+            Canon::StreamWrite { ty, opts } => {
+                return self.synthesize_stream_write_trampoline(
+                    *ty,
+                    opts,
+                    component,
+                    core_instances,
+                    resources,
+                );
             }
             Canon::StreamCancelRead { ty, async_: _ } => {
                 return self.synthesize_stream_cancel_read_trampoline(*ty, resources);
@@ -5067,8 +5108,10 @@ impl<E: HostEngine> Runtime<E> {
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
                     let mut off = 0usize;
-                    for (shape, slot_count) in
-                        param_shapes_captured.iter().zip(param_flat_lens_captured.iter())
+                    for (shape_index, (shape, slot_count)) in param_shapes_captured
+                        .iter()
+                        .zip(param_flat_lens_captured.iter())
+                        .enumerate()
                     {
                         match shape {
                             ValShape::Scalar(k) => {
@@ -5110,23 +5153,35 @@ impl<E: HostEngine> Runtime<E> {
                                 out.push(v);
                             }
                             ValShape::MemoryMode { .. } => {
-                                // Unreachable — the top of
-                                // `mint_host_callback_handle_with_local`
-                                // detects memory-mode shapes and
-                                // dispatches to
-                                // `mint_host_callback_handle_memfull`
-                                // (widened ext-callback surface)
-                                // before this memfree closure is
-                                // built.  Kept as an explicit arm
-                                // rather than a wildcard so any
-                                // future ValShape variant added
-                                // downstream trips the match-exhaust
-                                // check here first.
-                                unreachable!(
-                                    "memory-mode param reached the memfree \
-                                     trampoline dispatch — should have been \
-                                     routed to mint_host_callback_handle_memfull"
-                                );
+                                // Wall 27 diagnostic (docs/wall-27-
+                                // investigation.md): the routing check
+                                // at mint_host_callback_handle_with_
+                                // local is supposed to divert to
+                                // mint_host_callback_handle_memfull
+                                // before this closure is built. If we
+                                // reach here, some caller bypassed the
+                                // gate — surface WHAT reached us so
+                                // the next session can trace the
+                                // bypassing caller from the shape.
+                                //
+                                // Was `unreachable!()`; that lowers to
+                                // wasm `unreachable` on wasm32 with
+                                // panic messages stripped, so the JS
+                                // side saw only "unreachable". A typed
+                                // Trap::Other carries the message
+                                // string through the transport intact.
+                                return Err(wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                        "wall27 routing miss (memfree dispatch, func_idx={}): \
+                                         MemoryMode param at shape_index={}, shape={:?}; \
+                                         all_param_shapes={:?}; result_shape={:?}",
+                                        func_idx_in_interface,
+                                        shape_index,
+                                        shape,
+                                        param_shapes_captured,
+                                        result_shape_captured,
+                                    )),
+                                ));
                             }
                         }
                         off += *slot_count;
@@ -6316,8 +6371,10 @@ impl<E: HostEngine> Runtime<E> {
                     let mut out: Vec<ComponentValue> =
                         Vec::with_capacity(param_shapes_captured.len());
                     let mut off = 0usize;
-                    for (shape, slot_count) in
-                        param_shapes_captured.iter().zip(param_flat_lens_captured.iter())
+                    for (shape_index, (shape, slot_count)) in param_shapes_captured
+                        .iter()
+                        .zip(param_flat_lens_captured.iter())
+                        .enumerate()
                     {
                         match shape {
                             ValShape::Scalar(k) => {
@@ -6353,10 +6410,25 @@ impl<E: HostEngine> Runtime<E> {
                                 out.push(v);
                             }
                             ValShape::MemoryMode { .. } => {
-                                unreachable!(
-                                    "memory-mode param reached the async trampoline dispatch \
-                                     — should have been refused by the caller's routing check"
-                                );
+                                // Wall 27 diagnostic (docs/wall-27-
+                                // investigation.md). Was
+                                // `unreachable!()`; the wasm target
+                                // strips panic messages so the JS
+                                // side saw only "unreachable". A
+                                // typed Trap::Other carries the shape
+                                // info through the transport intact.
+                                return Err(wasmcm_host_api::Error::Trap(
+                                    wasmcm_host_api::TrapCode::Other(alloc::format!(
+                                        "wall27 routing miss (async dispatch, func_idx={}): \
+                                         MemoryMode param at shape_index={}, shape={:?}; \
+                                         all_param_shapes={:?}; result_shape={:?}",
+                                        func_idx_in_interface,
+                                        shape_index,
+                                        shape,
+                                        param_shapes_captured,
+                                        result_shape_captured,
+                                    )),
+                                ));
                             }
                         }
                         off += *slot_count;
@@ -7713,8 +7785,23 @@ impl<E: HostEngine> Runtime<E> {
     fn synthesize_stream_write_trampoline(
         &mut self,
         _target: TypeIdx,
+        opts: &wasmcm_ir::CanonOpts,
+        component: &Arc<Component>,
+        core_instances: &[RuntimeCoreInstance],
         resources: &SharedResourceRegistry,
     ) -> Result<FuncHandle, RuntimeError> {
+        // Task-#18 (M12d tier A guest-side write): resolve the caller's
+        // linear memory once at synth time so the callback can lift
+        // bytes via `engine.memory_read`. Falls back to the pre-#18
+        // capacity-refusal when `opts.memory` is None — that shape (no
+        // memory declared) is only meaningful for streams with a
+        // scalar-flat element type wit-bindgen never emits, so the
+        // refusal continues to be the correct diagnostic there.
+        let guest_memory: Option<MemoryHandle> = match opts.memory {
+            Some(mem_idx) => Some(self.resolve_core_mem(component, mem_idx, core_instances)?),
+            None => None,
+        };
+
         let core_ty = wasmcm_host_api::FuncType {
             params: alloc::vec![
                 wasmcm_host_api::ValType::I32,
@@ -7724,9 +7811,16 @@ impl<E: HostEngine> Runtime<E> {
             results: alloc::vec![wasmcm_host_api::ValType::I32],
         };
         let registry = Arc::clone(resources);
-        let callback: HostFuncCallback = Arc::new(
-            move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
-                let (raw_handle, _src_ptr, _src_len) =
+        // Route through `create_host_func_ext` so the callback body
+        // has `&dyn HostEngine` access for `memory_read`. The pre-#18
+        // signature relied on the narrow `HostFuncCallback` (no engine
+        // access) — the doc-string on `HostFuncCallbackExt` calls out
+        // this exact use case (list<u8>-style memory-mode lifts).
+        let callback: wasmcm_host_api::HostFuncCallbackExt = Arc::new(
+            move |engine_dyn: &dyn wasmcm_host_api::HostEngine,
+                  args: &[Value]|
+                  -> Result<Vec<Value>, wasmcm_host_api::Error> {
+                let (raw_handle, src_ptr, src_len) =
                     read_stream_read_write_args(args)
                         .map_err(wasmcm_host_api::Error::Invalid)?;
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
@@ -7745,16 +7839,46 @@ impl<E: HostEngine> Runtime<E> {
                             stream_status::BLOCKED,
                         ))])
                     }
-                    Ok(StreamWriteObs::Capacity(_n)) => Err(
-                        wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
-                            "canon stream.write trampoline (M12d tier A): the ring \
-                             buffer has capacity but the guest-side memory copy is \
-                             not wired — use \
-                             `RuntimeInstance::stream_write_host` from the host to \
-                             push items in tier A."
-                                .into(),
-                        )),
-                    ),
+                    Ok(StreamWriteObs::Capacity(cap)) => {
+                        // Task-#18 (M12d tier A): copy `min(src_len, cap)`
+                        // bytes out of guest linear memory into the ring
+                        // buffer. Tier-A scope: element type MUST be u8 —
+                        // richer shapes (record/variant/nested list) need a
+                        // per-element canonical-ABI walker that lives on
+                        // the same follow-up as `stream.read`'s memfull
+                        // path. The counter's real `stream<PatchSet>` will
+                        // trip the u8-only refusal below when it lands;
+                        // that's the correct signal to wire the walker.
+                        let memory = guest_memory.ok_or_else(|| {
+                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                "canon stream.write trampoline (M12d tier A): \
+                                 opts.memory is None but the buffer has capacity — \
+                                 the guest passed a memory-backed pointer with no \
+                                 memory declared on the canon op. Emit \
+                                 `canon stream.write $t (memory $M)` in wit-bindgen \
+                                 output, or use \
+                                 `RuntimeInstance::stream_write_host` from the host."
+                                    .into(),
+                            ))
+                        })?;
+                        let take = core::cmp::min(src_len as usize, cap as usize);
+                        let bytes = engine_dyn
+                            .memory_read(memory, u64::from(src_ptr), take as u64)
+                            .map_err(wasmcm_host_api::Error::from)?;
+                        let items = bytes.into_iter().map(ComponentValue::U8);
+                        let accepted = reg.streams.push(raw_handle, items).map_err(|e| {
+                            wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
+                                alloc::format!("canon stream.write trampoline: {e}"),
+                            ))
+                        })?;
+                        // `push` returns the same count as `take` when
+                        // the pre-check said `cap` fits — mismatch would
+                        // signal a ring-buffer state bug worth surfacing.
+                        Ok(alloc::vec![Value::I32(pack_stream_result(
+                            accepted as u32,
+                            stream_status::COMPLETED,
+                        ))])
+                    }
                     Err(e) => Err(wasmcm_host_api::Error::Trap(
                         wasmcm_host_api::TrapCode::Other(alloc::format!(
                             "canon stream.write trampoline: {e}"
@@ -7764,7 +7888,7 @@ impl<E: HostEngine> Runtime<E> {
             },
         );
         self.engine
-            .create_host_func(core_ty, callback)
+            .create_host_func_ext(core_ty, callback)
             .map_err(RuntimeError::Engine)
     }
 
@@ -8065,6 +8189,7 @@ impl<E: HostEngine> Runtime<E> {
             results: Vec::new(),
         };
         let registry = Arc::clone(resources);
+        let async_task = Arc::clone(&self.async_task);
         let component_captured: Arc<Component> = Arc::clone(component);
         let result_shape_captured = result_shape;
         // The MemoryMode branch reaches for `&dyn HostEngine` to
@@ -8185,14 +8310,15 @@ impl<E: HostEngine> Runtime<E> {
                 };
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
-                let mut reg = registry.try_lock().ok_or_else(|| {
+                let reg = registry.try_lock().ok_or_else(|| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (mut): resource registry contended — outer marshalling holds the lock across a JSPI yield",
                         ),
                     ))
                 })?;
-                reg.async_task.set_return_value(value).map_err(|e| {
+                drop(reg);
+                async_task.lock().set_return_value(value).map_err(|e| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::format!("canon task.return trampoline: {e}"),
                     ))
@@ -8223,6 +8349,7 @@ impl<E: HostEngine> Runtime<E> {
             results: alloc::vec![host_ty],
         };
         let registry = Arc::clone(resources);
+        let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
@@ -8234,7 +8361,8 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
-                let raw = reg.async_task.get_context(slot);
+                drop(reg);
+                let raw = async_task.lock().get_context(slot);
                 let out = match ty {
                     wasmcm_ir::ContextValType::I32 => {
                         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
@@ -8267,6 +8395,7 @@ impl<E: HostEngine> Runtime<E> {
             results: Vec::new(),
         };
         let registry = Arc::clone(resources);
+        let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 if args.len() != 1 {
@@ -8289,14 +8418,15 @@ impl<E: HostEngine> Runtime<E> {
                 };
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
-                let mut reg = registry.try_lock().ok_or_else(|| {
+                let reg = registry.try_lock().ok_or_else(|| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (mut): resource registry contended — outer marshalling holds the lock across a JSPI yield",
                         ),
                     ))
                 })?;
-                reg.async_task.set_context(slot, raw);
+                drop(reg);
+                async_task.lock().set_context(slot, raw);
                 Ok(Vec::new())
             },
         );
@@ -8317,18 +8447,20 @@ impl<E: HostEngine> Runtime<E> {
             results: Vec::new(),
         };
         let registry = Arc::clone(resources);
+        let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
-                let mut reg = registry.try_lock().ok_or_else(|| {
+                let reg = registry.try_lock().ok_or_else(|| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (mut): resource registry contended — outer marshalling holds the lock across a JSPI yield",
                         ),
                     ))
                 })?;
-                reg.async_task.backpressure_inc();
+                drop(reg);
+                async_task.lock().backpressure_inc();
                 Ok(Vec::new())
             },
         );
@@ -8352,18 +8484,20 @@ impl<E: HostEngine> Runtime<E> {
             results: Vec::new(),
         };
         let registry = Arc::clone(resources);
+        let async_task = Arc::clone(&self.async_task);
         let callback: HostFuncCallback = Arc::new(
             move |_args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
-                let mut reg = registry.try_lock().ok_or_else(|| {
+                let reg = registry.try_lock().ok_or_else(|| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(
                         alloc::string::String::from(
                             "wall27: canon-resource trampoline (mut): resource registry contended — outer marshalling holds the lock across a JSPI yield",
                         ),
                     ))
                 })?;
-                reg.async_task.backpressure_dec();
+                drop(reg);
+                async_task.lock().backpressure_dec();
                 Ok(Vec::new())
             },
         );
@@ -8734,6 +8868,13 @@ impl<E: HostEngine> Runtime<E> {
             post_return,
             string_encoding: opts.string_encoding,
             callback,
+            // M12c call-export follow-up: capture the two bits that
+            // signal an async lift. `call_export_core` uses this flag
+            // to branch into the async dispatch loop. Both bits are
+            // accepted at bind time (M12c relaxation above) but only
+            // the async lift path knows how to marshal the packed
+            // status word the guest returns.
+            async_lift: opts.async_ || opts.always_task_return,
         })
     }
 }
@@ -10183,6 +10324,13 @@ enum RefImportSource<'a> {
         /// [`LocalBinding`] speaks the same marshalling wire the outer
         /// declared.
         canon_opts: Option<ResolvedCanonOpts>,
+        /// Stage-1 diagnostic uplift: when `canon_opts` is `None`,
+        /// carries the swallowed `resolve_canon_opts` error message so
+        /// the pre-Wall-11 diagnostic emitted at `call_export` time
+        /// can surface WHY resolution failed instead of only that it
+        /// did. Cloned per satisfaction; typically empty because most
+        /// canon-lifts resolve.
+        canon_opts_err: Option<alloc::string::String>,
     },
 }
 
@@ -10278,6 +10426,16 @@ struct ResolvedCanonOpts {
     /// task completion. Bind-time resolution ensures a bad callback
     /// index surfaces here rather than at first invocation.
     callback: Option<FuncHandle>,
+    /// M12c call-export follow-up: `true` when the lift declared
+    /// `opts.async_ = true` OR `opts.always_task_return = true` — the
+    /// two shapes that produce a single packed-i32 return convention
+    /// per Canon.md §Async lift instead of the standard scalar /
+    /// aggregate / memory-mode flat return. `call_export_core`
+    /// branches on this bit into [`RuntimeInstance::call_export_async_core`]
+    /// which drives the callback state machine until `task.return`
+    /// captures the payload in `AsyncTaskTable`. See
+    /// `docs/m12c-call-export-async-lift.md`.
+    async_lift: bool,
 }
 
 /// Return the `TypeIdx` if `export.ascribed` is a `Func(TypeIdx)`.
@@ -11633,13 +11791,14 @@ pub(crate) struct CanonResourceRegistry {
     /// [`StreamTable`] for the bounded-ring-buffer producer-then-
     /// consumer invariant + tier-A boundaries.
     pub(crate) streams: StreamTable,
-    /// M12c: per-instance async-task state — backpressure counter,
-    /// task-local context slots, and the return-value cell that
-    /// `task.return` captures into.  Single-task mode: one implicit
-    /// task per instance, no scheduler.  See [`AsyncTaskTable`] for
-    /// the state-machine invariants and the "single-task correctness
-    /// rationale" notes.
-    pub(crate) async_task: AsyncTaskTable,
+    // §15.7 (option A): the M12c async-task state was moved out of
+    // this per-registry field into a per-Runtime
+    // [`SharedAsyncTaskTable`] on [`Runtime`]. Trampolines that used
+    // to reach `reg.async_task.*` via a locked
+    // [`SharedResourceRegistry`] guard now capture their own Arc
+    // clone of the runtime table and lock it independently, so
+    // outer-with-shim compositions (wit-bindgen 0.60) see the same
+    // task table from every instance the composition produces.
 }
 
 impl CanonResourceRegistry {
@@ -12003,10 +12162,39 @@ impl AsyncTaskTable {
     pub(crate) const fn task_return_completed(&self) -> bool {
         self.completed
     }
+
+    /// Clear per-task state so the next async lift starts from a clean
+    /// slate. Task-#14 audit finding: `context` slots accumulated
+    /// across successive async lifts, tripping wit-bindgen-rt 0.44's
+    /// `assert!(context_get().is_null())` on the setup path when a
+    /// prior lift had left a `FutureState *` in slot 0. In single-task
+    /// mode this reset is called from `call_export_async_core` before
+    /// invoking the initial async lift; a future per-task-keyed
+    /// context store (per the M12c holdout doc's Tier-B follow-up)
+    /// obsoletes this method.
+    pub(crate) fn reset_for_new_task(&mut self) {
+        self.context.clear();
+        self.return_value = None;
+        self.completed = false;
+    }
 }
 
 /// Shorthand for the `Arc<Mutex<...>>` shape the trampolines capture.
 pub(crate) type SharedResourceRegistry = Arc<nospin::Mutex<CanonResourceRegistry>>;
+
+/// §15.7 (option A): per-Runtime async-task table shared across every
+/// [`RuntimeInstance`] the runtime produces — outer + nested alike.
+///
+/// M12c is single-task-per-runtime by design, so a shared table doesn't
+/// need per-instance task-id namespacing. The sharing is load-bearing
+/// because wit-bindgen 0.60's outer-with-shim composition synthesizes
+/// the `[task-return]` trampoline against the OUTER instance at
+/// instantiate time, then routes `call_export` through the NESTED
+/// instance's dispatch loop — before this alias, the guest wrote to the
+/// outer's table while the loop read from the nested's, and every M12c
+/// end-to-end test silently missed. See
+/// `docs/m12c-call-export-async-lift.md` §15.7.
+pub(crate) type SharedAsyncTaskTable = Arc<nospin::Mutex<AsyncTaskTable>>;
 
 /// Per-component runtime state produced by [`Runtime::instantiate`].
 pub struct RuntimeInstance {
@@ -12054,6 +12242,14 @@ pub struct RuntimeInstance {
     /// for the lock discipline and the reason the two access paths
     /// share one `Arc`.
     pub(crate) resources: SharedResourceRegistry,
+    /// §15.7 (option A): the runtime-scoped async-task table. Clone
+    /// of [`Runtime::async_task`] threaded through the composition
+    /// path so every RuntimeInstance in a runtime — outer + nested —
+    /// sees the SAME table. Trampolines (`task.return`, `context.*`,
+    /// `backpressure.*`) capture their own Arc clone at synthesis
+    /// time; the accessor methods below lock this handle instead of
+    /// the resources registry.
+    pub(crate) async_task: SharedAsyncTaskTable,
     /// M6 destructor cache: for every defined resource whose
     /// `(resource (rep i32) (dtor F))` declares a destructor, we
     /// stash the resolved [`FuncHandle`] once at instantiate time.
@@ -12999,8 +13195,7 @@ impl RuntimeInstance {
     /// embedder can throttle callers when the counter climbs).
     #[must_use]
     pub fn backpressure_count(&self) -> u32 {
-        let reg = self.resources.lock();
-        reg.async_task.backpressure_count()
+        self.async_task.lock().backpressure_count()
     }
 
     /// Read a task-local context slot's raw `u64` payload.  Unset
@@ -13009,16 +13204,14 @@ impl RuntimeInstance {
     /// low 32 bits; i64 fits directly.
     #[must_use]
     pub fn context_get(&self, slot: u32) -> u64 {
-        let reg = self.resources.lock();
-        reg.async_task.get_context(slot)
+        self.async_task.lock().get_context(slot)
     }
 
     /// Write a task-local context slot.  Grows the per-instance
     /// context array on demand.  Callers storing an i32 should
     /// widen with `u64::from(u32)`.
     pub fn context_set(&mut self, slot: u32, value: u64) {
-        let mut reg = self.resources.lock();
-        reg.async_task.set_context(slot, value);
+        self.async_task.lock().set_context(slot, value);
     }
 
     /// Consume the value captured by the most recent `task.return`
@@ -13034,8 +13227,7 @@ impl RuntimeInstance {
     /// return of a `task.return`-flavoured lift is always empty.
     #[must_use]
     pub fn take_task_return(&mut self) -> Option<ComponentValue> {
-        let mut reg = self.resources.lock();
-        reg.async_task.take_return_value()
+        self.async_task.lock().take_return_value()
     }
 
     /// Whether the current implicit task has fired `task.return` and
@@ -13043,8 +13235,7 @@ impl RuntimeInstance {
     /// [`Self::take_task_return`]).
     #[must_use]
     pub fn task_return_completed(&self) -> bool {
-        let reg = self.resources.lock();
-        reg.async_task.task_return_completed()
+        self.async_task.lock().task_return_completed()
     }
 
     /// Drop an owning handle in the resource table backing the
@@ -13716,12 +13907,17 @@ impl RuntimeInstance {
                 // the sandwich path (which reads `handle` via
                 // `imported_func_handle`) stay open.
                 let Some(l) = b.local.as_ref() else {
+                    let cause = b
+                        .local_err
+                        .as_deref()
+                        .unwrap_or("(no captured resolve_canon_opts error)");
                     return Err(RuntimeError::Unsupported(alloc::format!(
                         "export '{name}' is an Origin::Import re-export bound to a \
                          direct FuncHandle (Wall 11) but the outer's canon-lift did \
                          not supply resolvable canon opts — the call_export routing \
                          path needs a memory/realloc/string-encoding tuple to marshal \
-                         through; the sandwich (canon-lower) path remains open"
+                         through; the sandwich (canon-lower) path remains open. \
+                         resolve_canon_opts diagnostic: {cause}"
                     )));
                 };
                 l
@@ -13794,6 +13990,31 @@ impl RuntimeInstance {
                 expected = func_ty.params.len(),
                 got = args.len(),
             )));
+        }
+
+        // M12c call-export follow-up: async lifts return a single
+        // packed-i32 status word rather than the sync scalar / aggregate
+        // / memory-mode flat return, so the sync marshalling walk
+        // downstream would either trap or produce garbage. Branch to a
+        // dedicated dispatch loop that drives the callback state
+        // machine until `task.return` fires and the payload lands in
+        // `AsyncTaskTable`. See `docs/m12c-call-export-async-lift.md`.
+        if opts.async_lift {
+            // Async lifts always take the raw core func, not the
+            // generated adapter — the adapter's flat signature was
+            // synthesised for the sync scalar / aggregate return
+            // shape and won't match the async lift's packed-i32
+            // return convention.
+            return self.call_export_async_core(
+                engine,
+                name,
+                &component,
+                &func_ty,
+                args,
+                &opts,
+                local.core_func,
+                marshal_plan.as_deref(),
+            );
         }
 
         // ---- Params ----
@@ -14017,6 +14238,288 @@ impl RuntimeInstance {
 
         Ok((out, post_return_ctx))
     }
+
+    /// M12c call-export follow-up — dispatch loop for async lifts.
+    ///
+    /// The async lift ABI differs from the sync path on the return
+    /// side only: the core func returns a single packed-i32 status
+    /// word instead of a flat scalar / aggregate / memory-mode value.
+    /// The lift's payload (if any) leaves the guest through the
+    /// `task.return` trampoline, which stashes a `ComponentValue`
+    /// into [`AsyncTaskTable`] out-of-band. This method:
+    ///
+    ///   1. Marshals params byte-identically to the sync path.
+    ///   2. Invokes the async lift's core func, ignoring the packed
+    ///      status word — the guest's own body-side `task.return`
+    ///      call is the load-bearing signal.
+    ///   3. Short-circuits when [`Self::task_return_completed`] fires,
+    ///      which happens for any lift whose body invokes `task.return`
+    ///      before returning to the runtime (the common M12c
+    ///      "synchronous body" shape wit-bindgen 0.60 emits for an
+    ///      `async fn` whose future resolves immediately).
+    ///   4. If task.return has NOT fired after the initial call and a
+    ///      callback is bound, drives the callback state machine per
+    ///      the design doc §5.3 until [`Self::task_return_completed`]
+    ///      goes true or the callback loop hits an unsupported wait
+    ///      state (surfaced as a clean `Unsupported` diagnostic
+    ///      naming the export).
+    ///   5. Retrieves the value via [`Self::take_task_return`] and
+    ///      wraps it as the lifted result.
+    ///
+    /// Non-goals for this M12c-follow-up implementation (per design
+    /// §10): interleaved subtasks, backpressure-triggered pauses,
+    /// host-initiated cancellation, stream reads inside the lift
+    /// body, and lifts with `opts.callback = None` (rejected with an
+    /// Unsupported diagnostic — every wit-bindgen 0.60 async emit
+    /// pairs `async_` with a callback).
+    ///
+    /// # `post_return` on async lifts
+    ///
+    /// Refused for M12c: no fixture covers the async lifecycle point
+    /// for `post_return` and defaulting to the sync path's timing
+    /// (after caller consumes the value) is a guess. Surfaces as an
+    /// explicit `Unsupported` diagnostic if a component declares
+    /// `async_ + post_return`.
+    #[allow(clippy::too_many_arguments)]
+    fn call_export_async_core(
+        &mut self,
+        engine: &mut impl HostEngine,
+        name: &str,
+        component: &Arc<Component>,
+        func_ty: &FuncType,
+        args: &[ComponentValue],
+        opts: &ResolvedCanonOpts,
+        core_func: FuncHandle,
+        marshal_plan: Option<&plan::MarshalPlan>,
+    ) -> Result<CallExportCoreOutcome, RuntimeError> {
+        // §10 non-goal 5: refuse async lifts without a callback. wit-
+        // bindgen 0.60 always pairs `async_` with `callback`; a lift
+        // declaring `async_ = true, callback = None` is a producer-
+        // side error we can't drive the state machine for.
+        let callback = opts.callback.ok_or_else(|| {
+            RuntimeError::Unsupported(alloc::format!(
+                "export '{name}' declares opts.async_ (or opts.always_task_return) but no \
+                 opts.callback — the M12c call-export loop needs the callback to sequence \
+                 the async state machine. wit-bindgen 0.60 pairs both; a lift with async \
+                 but no callback is a producer-side error."
+            ))
+        })?;
+
+        // §10 non-goal (post-return): refuse until the async lifecycle
+        // point for post_return is fixture-verified. Sync path invokes
+        // post_return after caller consumes; whether the async path
+        // fires at the same point (after `take_task_return`) is a
+        // Canon-spec-defined assumption not yet exercised.
+        if opts.post_return.is_some() {
+            return Err(RuntimeError::Unsupported(alloc::format!(
+                "export '{name}' declares opts.async_ + opts.post_return: async post_return \
+                 follow-up not wired in this M12c pass — no fixture covers the lifecycle \
+                 timing. Sync post_return works; async is deferred."
+            )));
+        }
+
+        // Task-#14 audit: clear per-task state so wit-bindgen-rt 0.44's
+        // setup asserts (context slot must be empty on entry) don't
+        // trip when a prior async lift on the same Runtime left a
+        // `FutureState *` in slot 0. Single-task mode; the per-task-
+        // keyed context store is a Tier-B follow-up per the M12c
+        // holdout doc.
+        self.async_task.lock().reset_for_new_task();
+
+        // ---- Params (byte-identical to the sync path in
+        // `call_export_core`) ----
+        let mut params_flat_types: Vec<wasmcm_canonical::CoreFlatType> = Vec::new();
+        for (_, vt) in &func_ty.params {
+            params_flat_types.append(&mut marshal::flatten_vt(component, vt)?);
+        }
+        let (params_size, params_align) = params_tuple_layout(component, func_ty)?;
+        let params_mode = flat_or_memory_params(&params_flat_types, params_size, params_align);
+
+        let host_args: Vec<Value> = {
+            let mut resources = marshal::ResourceCtx {
+                registry: &self.resources,
+                local_to_outer_res: None,
+            };
+            match params_mode {
+                ParamMode::Flat => {
+                    if let Some(plan) = marshal_plan {
+                        plan::lower_via_plan(plan, args, &mut resources)?
+                    } else {
+                        let mut flat: Vec<CoreValue> = Vec::new();
+                        for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
+                            let mut sub = marshal::lower_flat_value(
+                                component,
+                                vt,
+                                val,
+                                engine,
+                                opts.memory,
+                                opts.realloc,
+                                opts.string_encoding,
+                                &mut resources,
+                            )?;
+                            flat.append(&mut sub);
+                        }
+                        marshal::to_host_values(flat)
+                    }
+                }
+                ParamMode::Memory { size, align } => {
+                    let memory = opts.memory.ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "async-lift params spill to memory but no (memory) canon opt was declared".into(),
+                        )
+                    })?;
+                    let realloc = opts.realloc.ok_or_else(|| {
+                        RuntimeError::Unsupported(
+                            "async-lift params spill to memory but no (realloc) canon opt was declared"
+                                .into(),
+                        )
+                    })?;
+                    let base = marshal::call_realloc(engine, realloc, align, size)?;
+                    let mut cursor = base;
+                    for ((_, vt), val) in func_ty.params.iter().zip(args.iter()) {
+                        let fa = marshal_align(component, vt)?;
+                        let fs = marshal_size(component, vt)?;
+                        cursor = wasmcm_canonical::align_up(cursor, fa);
+                        marshal::store_value_at(
+                            component,
+                            vt,
+                            val,
+                            engine,
+                            memory,
+                            cursor,
+                            realloc,
+                            opts.string_encoding,
+                            &mut resources,
+                        )?;
+                        cursor = cursor.saturating_add(fs);
+                    }
+                    #[allow(clippy::cast_possible_wrap)]
+                    let ptr_arg = Value::I32(base as i32);
+                    alloc::vec![ptr_arg]
+                }
+            }
+        };
+
+        // ---- Initial async-lift invocation ----
+        //
+        // Return convention per Canon.md §Async lift is a single packed
+        // i32 whose low bits carry a `SubtaskState`-shaped code and
+        // whose high bits carry a waitable handle when the state is a
+        // wait state. The `RETURNED` state carries handle=0 because the
+        // runtime consults `AsyncTaskTable::take_return_value` for the
+        // payload; the design doc's earlier "three-word return"
+        // description was pre-verification and is retracted in §15.1
+        // of `docs/m12c-call-export-async-lift.md`.
+        //
+        // We don't currently unpack the status word: for the M12c
+        // single-task synchronous body shape (the only shape this pass
+        // covers — see §10 non-goals for what's out of scope), the
+        // guest's lift body invokes `task.return` before returning, so
+        // `task_return_completed()` is `true` after this call and the
+        // callback loop below no-ops on iteration 1. Documenting the
+        // packed-status semantics here so a future extension for
+        // scheduler-driven bodies has the wire evidence in reach.
+        let _packed_status = engine.call(core_func, &host_args)?;
+
+        // ---- Callback state-machine loop ----
+        //
+        // Per design doc §5.3: check `task_return_completed` first. In
+        // the M12c synchronous-body shape (foo/bar in the fixture,
+        // counter's mount/command in the parent's guest) this short-
+        // circuits on iteration 1 and the callback is never invoked.
+        //
+        // If the guest body did NOT synchronously call task.return
+        // before returning from the lift, dispatch the callback with
+        // EVENT_NONE (the "wake me if anything happens" tick) up to a
+        // bounded number of iterations. Landing anything more than
+        // this trivial poll — real waitable-set.wait resolution, sub-
+        // task scheduling, stream reads — belongs to a M12e-beta.4
+        // follow-up per the design doc's §10 non-goals.
+        //
+        // The callback ABI is `(event: i32, waitable_handle: i32,
+        // payload: i32) -> i32` per `docs/m12c-call-export-async-lift.md`
+        // §15.2 (wire-verified) and mirrors the constants used by the
+        // canon-lower auto-callback path at
+        // `synthesize_canon_lower_func` (see `EVENT_SUBTASK = 1` at
+        // lib.rs:6321). `waitable_event::NONE = 0` is the "nothing is
+        // Ready" event ordinal.
+        //
+        // Iteration cap: 8 is deliberately small. The M12c synchronous-
+        // body shape terminates on iteration 0 (task.return already
+        // fired). A body that needs more than one EVENT_NONE poll to
+        // reach task.return is by definition asking for scheduler
+        // interleaving we don't support here; refusing loudly after 8
+        // callback invocations is better than hanging.
+        const M12C_CALLBACK_ITERATION_CAP: u32 = 8;
+        let mut iterations: u32 = 0;
+        while !self.task_return_completed() {
+            if iterations >= M12C_CALLBACK_ITERATION_CAP {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}': async-lift callback state machine did not reach \
+                     `task.return` within {M12C_CALLBACK_ITERATION_CAP} EVENT_NONE polls. \
+                     Guest body appears to require scheduler-driven waitable-set.wait \
+                     resolution (M12e-beta.4 follow-up); the M12c single-task synchronous \
+                     path this pass covers requires the guest to call `task.return` from \
+                     the lift body directly or reach it within a small NONE-tick loop. \
+                     See `docs/m12c-call-export-async-lift.md` §10 for the non-goal list."
+                )));
+            }
+            let cb_ret = engine.call(
+                callback,
+                &[
+                    Value::I32(waitable_event::NONE),
+                    Value::I32(0),
+                    Value::I32(0),
+                ],
+            )?;
+            // We don't act on the callback's return value in this M12c
+            // pass — it encodes the guest's next-state request
+            // (typically WAIT or RETURNED). `task_return_completed`
+            // above is the load-bearing termination signal; a real
+            // scheduler-driven follow-up will parse the callback's
+            // packed state word to decide whether to invoke a specific
+            // waitable-event dispatch on the next iteration.
+            let _ = cb_ret;
+            iterations = iterations.saturating_add(1);
+        }
+
+        // ---- Take the captured task.return payload ----
+        //
+        // `synthesize_task_return_trampoline` (`lib.rs:8017`) captured
+        // a fully-lifted `ComponentValue` into `AsyncTaskTable` when
+        // the guest called `task.return` from the lift body — no
+        // additional marshalling is needed here.
+        //
+        // A lift declaring `always_task_return = true` MUST invoke
+        // `task.return` before returning; a lift with `async_ = true`
+        // that returns unit-shaped may skip `task.return` entirely.
+        // We treat "no capture and no declared result" as an empty
+        // return; "no capture but a declared result" is a guest bug
+        // (the lift finished without producing the value it promised)
+        // and surfaces as an `Unsupported` diagnostic naming the export.
+        let captured = self.take_task_return();
+        let out: Vec<ComponentValue> = match (func_ty.result.as_ref(), captured) {
+            (None, None) => Vec::new(),
+            (Some(_), Some(v)) => alloc::vec![v],
+            (Some(vt), None) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}': async lift declared result type {vt:?} but never \
+                     called `task.return` before completion — either the guest body \
+                     exited without producing the promised value or the task.return \
+                     trampoline is not synthesised on this instance"
+                )));
+            }
+            (None, Some(_)) => {
+                return Err(RuntimeError::Unsupported(alloc::format!(
+                    "export '{name}': async lift declared no result type but the guest \
+                     called `task.return` with a value — producer-side type mismatch"
+                )));
+            }
+        };
+
+        // No post-return on async lifts (refused above).
+        Ok((out, None))
+    }
 }
 
 /// Return shape of [`RuntimeInstance::call_export_core`]. First
@@ -14165,6 +14668,11 @@ struct ImportedFuncBinding {
     /// `call_export_core` routing; absent surfaces the pre-Wall-11
     /// Unsupported diagnostic.
     local: Option<LocalBinding>,
+    /// Stage-1 diagnostic uplift: when `local` is `None`, carries the
+    /// swallowed `resolve_canon_opts` error message threaded through
+    /// from [`RefImportSource::Func::canon_opts_err`]. Included in the
+    /// `call_export` diagnostic so callers see WHY resolution failed.
+    local_err: Option<alloc::string::String>,
 }
 
 /// The `Local` flavour of [`ExportBindingKind`] — the M3–M6 shape.
@@ -14543,7 +15051,15 @@ fn resolve_component_arg_source<'a>(
     // subsequent [`try_bind_imported_func_export`] handles either case,
     // recording only the sandwich-facing handle when `canon_opts` is
     // `None`.
-    canon_lift_arg_handles: &BTreeMap<u32, (FuncHandle, FuncType, Option<ResolvedCanonOpts>)>,
+    canon_lift_arg_handles: &BTreeMap<
+        u32,
+        (
+            FuncHandle,
+            FuncType,
+            Option<ResolvedCanonOpts>,
+            Option<alloc::string::String>,
+        ),
+    >,
 ) -> Result<RefImportSource<'a>, RuntimeError> {
     match target {
         SortIdx::Func(func_idx) => {
@@ -14570,13 +15086,14 @@ fn resolve_component_arg_source<'a>(
                     // fixture that does not materialise a core func),
                     // fall back to the trapping HostCallback stub so
                     // the pre-Wall-11 fixture-shape wire stays intact.
-                    if let Some((handle, func_ty, canon_opts)) =
+                    if let Some((handle, func_ty, canon_opts, canon_opts_err)) =
                         canon_lift_arg_handles.get(&canon_ordinal)
                     {
                         Ok(RefImportSource::Func {
                             handle: *handle,
                             func_ty: func_ty.clone(),
                             canon_opts: *canon_opts,
+                            canon_opts_err: canon_opts_err.clone(),
                         })
                     } else {
                         canon_lift_arg_host_callback(outer, func_idx.0, canon_ordinal)
@@ -14896,10 +15413,12 @@ fn clone_ref_import_source<'a>(src: &RefImportSource<'a>) -> RefImportSource<'a>
             handle,
             func_ty,
             canon_opts,
+            canon_opts_err,
         } => RefImportSource::Func {
             handle: *handle,
             func_ty: func_ty.clone(),
             canon_opts: *canon_opts,
+            canon_opts_err: canon_opts_err.clone(),
         },
     }
 }

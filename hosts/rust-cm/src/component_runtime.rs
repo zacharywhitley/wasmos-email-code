@@ -112,6 +112,76 @@ impl RuntimeGuest {
         Ok(handle)
     }
 
+    /// Call `wasmcm_instantiate_with_imports_v2(component_handle, imports_ptr, imports_len)`.
+    /// Passes the pre-encoded imports frame verbatim; empty frame = zero imports
+    /// (permitted by the runtime-guest's `decode_imports_frame`). Unlike v1's
+    /// `instantiate_component`, this path exercises the runtime code branch a
+    /// component with async-lift / stream / resource opts flows through — the
+    /// browser fork's spike calls this variant.
+    ///
+    /// # Errors
+    /// Returns any wasmtime error surfaced during runtime-guest
+    /// invocation, or a synthesized error if the runtime-guest sets
+    /// a non-zero err_tag.
+    pub fn instantiate_component_with_imports(
+        &self,
+        component_handle: u32,
+        imports_frame: &[u8],
+    ) -> wasmtime::Result<u32> {
+        let mut hl = self.hosted.lock().map_err(|e| msg(format!("hosted lock poisoned: {e}")))?;
+        let hl = &mut *hl;
+        let inst = hl.store.data().runtime_guest.ok_or_else(|| msg("runtime-guest not instantiated"))?;
+        let alloc = inst.get_typed_func::<(u32, u32), u32>(&mut hl.store, "wasmcm_alloc")?;
+        let inst_fn = inst.get_typed_func::<(u32, u32, u32, u32), u32>(
+            &mut hl.store,
+            "wasmcm_instantiate_with_imports_v2",
+        )?;
+        let free = inst.get_typed_func::<(u32, u32), ()>(&mut hl.store, "wasmcm_free")?;
+        let memory = inst.get_memory(&mut hl.store, "memory").ok_or_else(|| msg("runtime-guest exports no 'memory'"))?;
+
+        let (imports_ptr, imports_len) = if imports_frame.is_empty() {
+            (0u32, 0u32)
+        } else {
+            let len = u32::try_from(imports_frame.len()).unwrap_or(u32::MAX);
+            let ptr = alloc.call(&mut hl.store, (len, 4))?;
+            memory.write(&mut hl.store, ptr as usize, imports_frame)?;
+            (ptr, len)
+        };
+
+        let err_ptr = alloc.call(&mut hl.store, (16, 4))?;
+        let handle = inst_fn.call(&mut hl.store, (component_handle, imports_ptr, imports_len, err_ptr))?;
+
+        if imports_len != 0 {
+            let _ = free.call(&mut hl.store, (imports_ptr, imports_len));
+        }
+        if handle == 0 {
+            // Read the full 16-byte err struct so diagnostic uplifts
+            // in the runtime-guest are actually visible: tag (u32),
+            // payload_len (u32), payload_ptr (u32), trap_subtag (u32).
+            let mut err_buf = [0u8; 16];
+            memory.read(&hl.store, err_ptr as usize, &mut err_buf)?;
+            let tag = u32::from_le_bytes(err_buf[0..4].try_into().unwrap());
+            let payload_len = u32::from_le_bytes(err_buf[4..8].try_into().unwrap());
+            let payload_ptr = u32::from_le_bytes(err_buf[8..12].try_into().unwrap());
+            let trap_subtag = u32::from_le_bytes(err_buf[12..16].try_into().unwrap());
+            let payload = if payload_len > 0 && payload_ptr > 0 {
+                let mut buf = vec![0u8; payload_len as usize];
+                memory.read(&hl.store, payload_ptr as usize, &mut buf).ok();
+                let _ = free.call(&mut hl.store, (payload_ptr, payload_len));
+                String::from_utf8_lossy(&buf).into_owned()
+            } else {
+                String::new()
+            };
+            let _ = free.call(&mut hl.store, (err_ptr, 16));
+            return Err(msg(format!(
+                "wasmcm_instantiate_with_imports_v2 failed: tag={tag} \
+                 trap_subtag={trap_subtag} msg={payload:?}"
+            )));
+        }
+        let _ = free.call(&mut hl.store, (err_ptr, 16));
+        Ok(handle)
+    }
+
     /// Call `wasmcm_call_export_v2` with empty args, returning the raw
     /// result-frame bytes (or None if the export returned no results).
     ///
@@ -182,13 +252,30 @@ impl RuntimeGuest {
             let _ = free.call(&mut hl.store, (args_ptr, args_len));
         }
 
-        let mut tag_buf = [0u8; 4];
-        memory.read(&hl.store, err_ptr as usize, &mut tag_buf)?;
-        let err_tag = u32::from_le_bytes(tag_buf);
+        // Read the full 16-byte err struct so diagnostic uplifts in
+        // the runtime-guest surface here — was previously only reading
+        // the 4-byte tag and discarding the message/subtag.
+        let mut err_buf = [0u8; 16];
+        memory.read(&hl.store, err_ptr as usize, &mut err_buf)?;
+        let err_tag = u32::from_le_bytes(err_buf[0..4].try_into().unwrap());
+        let payload_len = u32::from_le_bytes(err_buf[4..8].try_into().unwrap());
+        let payload_ptr = u32::from_le_bytes(err_buf[8..12].try_into().unwrap());
+        let trap_subtag = u32::from_le_bytes(err_buf[12..16].try_into().unwrap());
+        let err_msg = if err_tag != 0 && payload_len > 0 && payload_ptr > 0 {
+            let mut buf = vec![0u8; payload_len as usize];
+            memory.read(&hl.store, payload_ptr as usize, &mut buf).ok();
+            let _ = free.call(&mut hl.store, (payload_ptr, payload_len));
+            Some(String::from_utf8_lossy(&buf).into_owned())
+        } else {
+            None
+        };
         let _ = free.call(&mut hl.store, (err_ptr, 16));
 
         if result_ptr == 0 && err_tag != 0 {
-            return Err(msg(format!("wasmcm_call_export_v2 failed with err_tag={err_tag}")));
+            return Err(msg(format!(
+                "wasmcm_call_export_v2 failed: tag={err_tag} \
+                 trap_subtag={trap_subtag} msg={err_msg:?}"
+            )));
         }
         if result_ptr == 0 {
             return Ok(None);
