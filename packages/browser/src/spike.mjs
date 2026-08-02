@@ -82,6 +82,10 @@ async function main() {
         "RES-rep ",     //20: resource.rep entry (task=type_idx, slot=handle)
         "RES-repr",     //21: resource.rep return (task=type_idx, slot=handle, value=rep returned)
         "RES-drop",     //22: resource.drop entry (task=type_idx, slot=handle)
+        "WIRE-of ",     //23: wire_of returning (task=type_idx, slot=handle_in, value=rep_out)
+        "WIRE-byid",    //24: wire_of_by_id returning (task=id.slot, slot=handle_in, value=rep_out)
+        "WIRE-imp ",    //25: wire_of_by_id imported pass-through (value=0xFFFFFFFE)
+        "WIRE-esc ",    //26: wire_of_by_id "no local table" pass-through (value=0xFFFFFFFF)
       ];
       for (let i = start; i < cursor; i++) {
         const base = (i % 256) * 32;

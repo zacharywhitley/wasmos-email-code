@@ -265,6 +265,37 @@ on `view-session` (metadata, snapshot). Two follow-up walls remain:
    - The traced rep 0x1101c0 isn't what the guest dereferences
      when methods are called (some downstream pointer recomputation)
 
+**Session-9 result: hypothesis 3 CONFIRMED.**
+
+Modified counter's `metadata()` to return `SELF={self as *const _}`
+in view_id and `VID_ADDR / VID_LEN / VID_PTR` in
+application_instance. Spike output:
+
+```
+metadata: id=SELF=0x1 applicationInstance=VID_ADDR=0x31 VID_LEN=0 VID_PTR=0x0
+```
+
+The guest sees `self` at address **`0x1`** — the raw host handle,
+NOT the traced `RES-new rep=0x1101c0`. Some lowering path passes
+the raw handle=1 straight from JS host frame to guest arg
+without going through wire_of.
+
+Traced additional wire_of/wire_of_by_id paths (wasm-cm `42105f2`,
+ops 23-26). **None fire during metadata's call.** Ruled-out paths:
+`lower_flat_value`, `plan::lower_via_plan`, and
+`wire_of_by_id`'s WALL-17 escape.
+
+The bypass site is unpinned — some other lowering in
+`call_export_core` handles method args (borrow arg specifically)
+without translating rep vs handle. Whichever path it is, fixing
+it (call wire_of, pass rep instead of handle) should close both
+remaining walls at once — view_id would show "counter-1", and
+command's `call_indirect` would dispatch via valid vtable pointers.
+
+Counter's `metadata()` still returns SELF={addr} as its view_id
+(the diagnostic surface). Revert to `self.view_id.clone()` after
+the underlying bypass is fixed.
+
 **Fix paths (session 9+):**
 
 1. **Sync-WIT downgrade** (path 1c from session-3 fanout) —
