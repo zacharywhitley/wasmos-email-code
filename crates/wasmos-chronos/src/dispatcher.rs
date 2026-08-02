@@ -274,6 +274,14 @@ impl Dispatcher {
         now: Datetime,
         report: &mut DispatcherReport,
     ) -> Result<(), SchedulerError> {
+        // Re-fetch the execution — it may have been cancelled between
+        // scan and dispatch. cancel-execution transitions state
+        // synchronously, so seeing anything but Pending here means
+        // the pickup is stale and we skip.
+        let current = self.store.get_execution(exec.id)?;
+        if !matches!(current, Some(ref e) if e.state == ExecutionState::Pending) {
+            return Ok(());
+        }
         let Some(job) = self.store.get_job(exec.job_id)? else {
             self.store
                 .complete_execution(
@@ -386,6 +394,19 @@ impl Dispatcher {
             now,
         )?;
         if !err.retryable {
+            self.store
+                .set_occurrence_state(occ.id, OccurrenceState::Failed)?;
+            report.executions_failed += 1;
+            return Ok(());
+        }
+        // At-most-once delivery does not retry — the failure may
+        // have committed the target's side effect ambiguously, and
+        // AtMostOnce callers preferred losing execution to
+        // duplicating side effects (spec §16.1).
+        if matches!(
+            job.policies.delivery,
+            crate::types::DeliveryPolicy::AtMostOnce
+        ) {
             self.store
                 .set_occurrence_state(occ.id, OccurrenceState::Failed)?;
             report.executions_failed += 1;
@@ -996,6 +1017,90 @@ mod tests {
             argument_encoding: ArgumentEncoding::Json,
         });
         assert!(derive_dispatch_capability(&a).contains("actor:"));
+    }
+
+    #[test]
+    fn tick_does_not_retry_when_delivery_is_at_most_once() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        // Retryable failure — with at-least-once this would create a
+        // retry; at-most-once it should terminate.
+        let mock = MockDispatcher::with_script(vec![Err(ProcedureError::Internal(
+            "transient".into(),
+        ))]);
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let now = Datetime::from_unix_secs(1_000);
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(1)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "no-retry".into();
+        spec.policies.delivery = DeliveryPolicy::AtMostOnce;
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_started, 1);
+        assert_eq!(report.retries_scheduled, 0);
+        assert_eq!(report.executions_failed, 1);
+        let occ_final = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(occ_final.state, OccurrenceState::Failed);
+        // Only one execution exists — no retry created.
+        let execs = inmem.list_executions_for_occurrence(occ.id).unwrap();
+        assert_eq!(execs.len(), 1);
+    }
+
+    #[test]
+    fn tick_skips_execution_that_was_cancelled_between_scan_and_dispatch() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let job_id = uuid::Uuid::now_v7();
+        let occ_id = uuid::Uuid::now_v7();
+        let exec = inmem
+            .create_execution(occ_id, job_id, 1, None, Datetime::from_unix_secs(1_050))
+            .unwrap();
+        // Cancel the execution before the dispatcher runs.
+        inmem
+            .complete_execution(
+                exec.id,
+                ExecutionState::Cancelled,
+                ExecutionResult::Failure(ExecutionError {
+                    domain: "chronos.cancel".into(),
+                    code: "cancelled".into(),
+                    message: "cancelled".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                Datetime::from_unix_secs(1_090),
+            )
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_started, 0);
+        assert_eq!(mock.call_count(), 0);
     }
 
     #[test]

@@ -410,10 +410,53 @@ impl ChronosProcedureProvider {
         Ok(ProcedureResult::Rows(rows?))
     }
 
-    fn invoke_cancel_execution(&self, _args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
-        // S2: cooperative cancellation via a signal on the execution
-        // context. S1 returns Ok(Void) without side effect so callers
-        // can wire up their code paths.
+    fn invoke_cancel_execution(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        let exec_id = expect_uuid(args, 0, "execution-id")?;
+        let exec = self
+            .store
+            .get_execution(exec_id)
+            .map_err(scheduler_err_to_procedure_err)?
+            .ok_or(ProcedureError::NotFound)?;
+        // Terminal executions cannot be cancelled — return Conflict
+        // so callers can distinguish "already done" from "cancelled
+        // on request".
+        if matches!(
+            exec.state,
+            crate::types::ExecutionState::Succeeded
+                | crate::types::ExecutionState::Failed
+                | crate::types::ExecutionState::Cancelled
+                | crate::types::ExecutionState::Expired
+        ) {
+            return Err(ProcedureError::Conflict(format!(
+                "execution {} is already terminal ({:?})",
+                exec_id, exec.state
+            )));
+        }
+        // Pending is fully cancellable — the dispatcher will notice
+        // the state on its next scan and skip. Running is
+        // best-effort: the sync invocation currently in-flight
+        // completes anyway (real interruption requires async
+        // runtime + tokio::time::timeout, deferred). Both cases
+        // stamp the execution as Cancelled + transition the owning
+        // occurrence.
+        self.store
+            .complete_execution(
+                exec_id,
+                crate::types::ExecutionState::Cancelled,
+                crate::types::ExecutionResult::Failure(crate::types::ExecutionError {
+                    domain: "chronos.cancel".into(),
+                    code: "cancelled-by-request".into(),
+                    message: "cancelled via wasmos.chronos.cancel-execution".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                self.now(),
+            )
+            .map_err(scheduler_err_to_procedure_err)?;
+        self.store
+            .set_occurrence_state(exec.occurrence_id, OccurrenceState::Cancelled)
+            .map_err(scheduler_err_to_procedure_err)?;
         Ok(ProcedureResult::Void)
     }
 }
@@ -558,6 +601,13 @@ mod tests {
             capabilities: vec![ADMIN_CAP.into(), READ_CAP.into()],
             correlation_id: "corr-1".into(),
             operation_id: None,
+        }
+    }
+
+    fn creator() -> PrincipalRef {
+        PrincipalRef {
+            kind: PrincipalKind::User,
+            id: "operator".into(),
         }
     }
 
@@ -780,6 +830,76 @@ mod tests {
         let (_, _, provider) = make_provider();
         let err = provider.invoke("does-not-exist", &[], &ctx()).unwrap_err();
         assert!(matches!(err, ProcedureError::NotFound));
+    }
+
+    #[test]
+    fn cancel_execution_transitions_pending_to_cancelled() {
+        let (inmem, _, provider) = make_provider();
+        let job_id = uuid::Uuid::now_v7();
+        let occ_id = uuid::Uuid::now_v7();
+        let exec = inmem
+            .create_execution(occ_id, job_id, 1, None, Datetime::from_unix_secs(1_000))
+            .unwrap();
+        // Materialize the owning occurrence so set_occurrence_state
+        // can find it (cancel-execution transitions both).
+        let (job, _) = {
+            let job = inmem
+                .create_job(valid_spec(), creator(), Datetime::from_unix_secs(1_000))
+                .unwrap();
+            let occ = crate::types::Occurrence {
+                id: occ_id,
+                job_id,
+                job_revision: 1,
+                scheduled_at: Datetime::from_unix_secs(1_050),
+                eligible_at: Datetime::from_unix_secs(1_050),
+                deadline_at: None,
+                state: crate::types::OccurrenceState::Pending,
+                created_at: Datetime::from_unix_secs(1_000),
+                coalesced_count: 1,
+            };
+            inmem
+                .materialize_occurrences(job.id, job.revision, vec![occ.clone()], None)
+                .unwrap();
+            (job, occ)
+        };
+        let _ = job;
+
+        let result = provider
+            .invoke(
+                "cancel-execution",
+                &[Value::String(exec.id.to_string())],
+                &ctx(),
+            )
+            .unwrap();
+        assert!(matches!(result, ProcedureResult::Void));
+        let after = inmem.get_execution(exec.id).unwrap().unwrap();
+        assert_eq!(after.state, crate::types::ExecutionState::Cancelled);
+    }
+
+    #[test]
+    fn cancel_execution_returns_conflict_when_already_terminal() {
+        let (inmem, _, provider) = make_provider();
+        let job_id = uuid::Uuid::now_v7();
+        let occ_id = uuid::Uuid::now_v7();
+        let exec = inmem
+            .create_execution(occ_id, job_id, 1, None, Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .complete_execution(
+                exec.id,
+                crate::types::ExecutionState::Succeeded,
+                crate::types::ExecutionResult::Success(vec![]),
+                Datetime::from_unix_secs(1_050),
+            )
+            .unwrap();
+        let err = provider
+            .invoke(
+                "cancel-execution",
+                &[Value::String(exec.id.to_string())],
+                &ctx(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, ProcedureError::Conflict(_)));
     }
 
     #[test]
