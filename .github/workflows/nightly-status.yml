@@ -278,27 +278,7 @@ jobs:
                           }
                       }
 
-                      // Hidden HTML-comment footer carrying the badge
-                      // summary as JSON. Invisible in GitHub's
-                      // rendered markdown; visible in the raw body.
-                      // Schema mirrors `.github/badges/nightly.json`
-                      // (schemaVersion / color / message) plus
-                      // greens / total / lastRun / workflowRunId for
-                      // consumers that want the underlying counts and
-                      // a cross-reference to this update run without
-                      // re-parsing the markdown table above.
-                      const footerPayload = {
-                          schemaVersion: 1,
-                          greens: greenRuns,
-                          total: totalRuns,
-                          color: badgeColor,
-                          message: badgeMessage,
-                          lastRun: nowIso,
-                          workflowRunId: runId,
-                      };
-                      const footer = `<!-- M32-footer: ${JSON.stringify(footerPayload)} -->`;
-
-                      // ---- M33-throttle-ci ----
+                      // ---- M33-throttle-ci / M34-throttle-inline ----
                       //
                       // Roll up the latest scheduled `throttle-probe.yml`
                       // run into its own section on the tracking issue.
@@ -310,20 +290,35 @@ jobs:
                       // does. If a maintainer wants trend, they can
                       // click through to the run URL.
                       //
-                      // Deliberately does NOT try to download the
-                      // run's `throttle-probe-result.json` artifact:
-                      // cross-workflow artifact download requires a
-                      // second REST call + zip extract + JSON parse,
-                      // and the `path=<canonical|fanout|none>`
-                      // classification is already rendered in the
-                      // run's step summary at click-through. Keeping
-                      // the roll-up to conclusion + link matches the
-                      // "one place to glance" goal (M30 landing) at
-                      // the lowest possible complexity for this
-                      // milestone; a future consumer that needs the
-                      // classification inline can extend this block
-                      // (see docs/milestone-33-throttle-ci.md
-                      // §"M34-followup").
+                      // M33 shipped conclusion + click-through only.
+                      // M34 folds the `path=<canonical|fanout|none>`
+                      // classification into the section body directly
+                      // by downloading the `throttle-probe-result`
+                      // artifact from the latest scheduled run,
+                      // extracting the single JSON entry, and inlining
+                      // its `path` / `ratio` / `envThrottled` fields.
+                      // Any failure at any step (missing artifact on a
+                      // red pre-upload run, corrupt zip, permission
+                      // error, transient 5xx) falls back to the M33
+                      // click-through-only rendering — the section is
+                      // still useful without the inline detail.
+                      const meaningByPath = {
+                          canonical:
+                              'M22 -> M32 canonical trigger chain closed on wasm (kernel-level backpressure reaches TX pipeline)',
+                          fanout:
+                              'publisher-local pipeline saturation still dominates under 100 Kbit/s + 50 ms throttle',
+                          none:
+                              'no transport-side deadline path fired; probe re-tuning needed',
+                          unknown:
+                              'probe crashed before its OK line; see uploaded logs artifact',
+                      };
+                      // Populated from a successful artifact download
+                      // below; used both to inject the `Classification`
+                      // line into the throttleSection markdown AND to
+                      // populate the M32-footer `throttle` sub-object
+                      // so the two consumers read the same source of
+                      // truth in the same update-run.
+                      let throttleResult = null;
                       let throttleSection = '';
                       try {
                           const {data: throttlePage} = await github.rest.actions.listWorkflowRuns({
@@ -338,25 +333,137 @@ jobs:
                           if (latest) {
                               const date = (latest.run_started_at || latest.created_at || '').slice(0, 10);
                               const sym = symbol(latest.conclusion);
+
+                              // M34 artifact download. Isolated in its
+                              // own try/catch so any failure degrades
+                              // to the M33 click-through rendering
+                              // rather than blanking the whole section.
+                              try {
+                                  const {data: artifactsPage} = await github.rest.actions.listWorkflowRunArtifacts({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      run_id: latest.id,
+                                      per_page: 50,
+                                  });
+                                  const resultArtifact = (artifactsPage.artifacts || []).find(
+                                      a => a.name === 'throttle-probe-result',
+                                  );
+                                  if (!resultArtifact) {
+                                      throw new Error('artifact `throttle-probe-result` not present on latest scheduled run');
+                                  }
+                                  if (resultArtifact.expired) {
+                                      throw new Error('artifact `throttle-probe-result` has expired');
+                                  }
+                                  const dl = await github.rest.actions.downloadArtifact({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      artifact_id: resultArtifact.id,
+                                      archive_format: 'zip',
+                                  });
+                                  // `dl.data` is an ArrayBuffer with
+                                  // the zip content — Buffer.from
+                                  // handles both ArrayBuffer and
+                                  // Buffer inputs so it's robust to
+                                  // any future octokit shape tweak.
+                                  const fsDl = require('fs');
+                                  const osDl = require('os');
+                                  const pathDl = require('path');
+                                  const {execFileSync} = require('child_process');
+                                  const tmpZip = pathDl.join(osDl.tmpdir(), `throttle-probe-result-${resultArtifact.id}.zip`);
+                                  fsDl.writeFileSync(tmpZip, Buffer.from(dl.data));
+                                  try {
+                                      // `unzip -p` prints the named
+                                      // entry to stdout — no scratch
+                                      // extract dir needed. `unzip` is
+                                      // preinstalled on ubuntu-latest.
+                                      const jsonBuf = execFileSync('unzip', ['-p', tmpZip, 'throttle-probe-result.json']);
+                                      throttleResult = JSON.parse(jsonBuf.toString('utf8'));
+                                  } finally {
+                                      try { fsDl.unlinkSync(tmpZip); } catch (_) { /* best effort */ }
+                                  }
+                              } catch (dlErr) {
+                                  console.log(`throttle-probe artifact download failed (falling back to click-through only): ${dlErr.message}`);
+                              }
+
+                              let inlineDetail = '';
+                              let intro;
+                              if (throttleResult) {
+                                  const pathClass = throttleResult.path || 'unknown';
+                                  const meaning = meaningByPath[pathClass] || 'unrecognised classification';
+                                  intro =
+                                      `Latest scheduled \`throttle-probe.yml\` run with the M34-inlined ` +
+                                      `\`path=<canonical|fanout|none>\` classification.`;
+                                  inlineDetail =
+                                      `\nClassification: **path=${pathClass}** — ${meaning}. ` +
+                                      `ratio=\`${throttleResult.ratio || '-'}\`, ` +
+                                      `envThrottled=\`${throttleResult.envThrottled || '-'}\`.\n`;
+                              } else {
+                                  intro =
+                                      `Latest scheduled \`throttle-probe.yml\` run. Click through for the ` +
+                                      `\`path=<canonical|fanout|none>\` classification in the run's step summary ` +
+                                      `(M34 artifact download failed; see \`nightly-status.yml\` run log).`;
+                              }
                               throttleSection =
-                                  `## Throttle probe (M33)\n\n` +
-                                  `Latest scheduled \`throttle-probe.yml\` run. Click through for the ` +
-                                  `\`path=<canonical|fanout|none>\` classification in the run's step summary.\n\n` +
+                                  `## Throttle probe (M33 / M34)\n\n` +
+                                  `${intro}\n\n` +
                                   `| Date       | Result | Run |\n` +
                                   `|------------|--------|-----|\n` +
-                                  `| ${date} | ${sym.padEnd(6)} | [log](${latest.html_url}) |\n\n`;
+                                  `| ${date} | ${sym.padEnd(6)} | [log](${latest.html_url}) |\n` +
+                                  `${inlineDetail}\n`;
                           } else {
                               throttleSection =
-                                  `## Throttle probe (M33)\n\n` +
+                                  `## Throttle probe (M33 / M34)\n\n` +
                                   `_No completed scheduled runs of \`throttle-probe.yml\` yet._\n\n`;
                           }
                       } catch (err) {
                           console.log(`throttle-probe query failed: ${err.message}`);
                           throttleSection =
-                              `## Throttle probe (M33)\n\n` +
+                              `## Throttle probe (M33 / M34)\n\n` +
                               `_Query for latest \`throttle-probe.yml\` run failed; see ` +
                               `\`nightly-status.yml\` run log._\n\n`;
                       }
+
+                      // Hidden HTML-comment footer carrying the badge
+                      // summary as JSON. Invisible in GitHub's
+                      // rendered markdown; visible in the raw body.
+                      // Schema mirrors `.github/badges/nightly.json`
+                      // (schemaVersion / color / message) plus
+                      // greens / total / lastRun / workflowRunId for
+                      // consumers that want the underlying counts and
+                      // a cross-reference to this update run without
+                      // re-parsing the markdown table above.
+                      //
+                      // M34-throttle-inline extends the payload with
+                      // an optional `throttle` sub-object populated
+                      // from the same artifact the throttleSection
+                      // rendered above. Additive change — existing
+                      // consumers that only read schemaVersion/greens/
+                      // total/color/message keep working unchanged, so
+                      // schemaVersion stays at 1 per the M32 landing
+                      // doc's "bump only on non-additive change" rule.
+                      // Sub-object is null (not omitted) when the
+                      // artifact download failed, so a consumer can
+                      // distinguish "no throttle data this run" from
+                      // "field not present in this schema version".
+                      const footerPayload = {
+                          schemaVersion: 1,
+                          greens: greenRuns,
+                          total: totalRuns,
+                          color: badgeColor,
+                          message: badgeMessage,
+                          lastRun: nowIso,
+                          workflowRunId: runId,
+                          throttle: throttleResult
+                              ? {
+                                    path: throttleResult.path || 'unknown',
+                                    ratio: throttleResult.ratio || '',
+                                    envThrottled: throttleResult.envThrottled || '',
+                                    runUrl: throttleResult.runUrl || '',
+                                    lastRun: throttleResult.lastRun || '',
+                                }
+                              : null,
+                      };
+                      const footer = `<!-- M32-footer: ${JSON.stringify(footerPayload)} -->`;
 
                       const body =
                           `Nightly \`cross-browser.yml\` matrix status — last ${historyLimit} scheduled runs.\n\n` +
