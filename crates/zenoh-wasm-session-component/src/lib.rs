@@ -113,8 +113,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bindings::exports::zenoh::runtime::session::{
     CongestionControl as WitCongestionControl,
     DropsByReason as WitDropsByReason,
-    DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestQuery,
-    GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription, PutStats as WitPutStats,
+    DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestPublisher,
+    GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
+    Publisher as PublisherResourceHandle, PutStats as WitPutStats,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
     Queryable as QueryableResourceHandle, ReplyResult as WitReplyResult,
     ReplyStream as ReplyStreamResourceHandle, Sample as WitSample, Session as SessionResourceHandle,
@@ -122,7 +123,7 @@ use bindings::exports::zenoh::runtime::session::{
 };
 
 use zenoh::handlers::FifoChannelHandler;
-use zenoh::pubsub::Subscriber;
+use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
 use zenoh::qos::CongestionControl;
 use zenoh::query::{ConsolidationMode, Query as ZenohQuery, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
@@ -407,6 +408,21 @@ pub struct QueryResource {
     inner: Mutex<Option<ZenohQuery>>,
 }
 
+/// Milestone 44 — Rust type wrapped by the WIT `resource publisher`.
+/// Owns the upstream `zenoh::pubsub::Publisher`. `put` / `delete`
+/// forward to the upstream builder + `.await`. `undeclare` and Drop
+/// both drop the inner Publisher, which upstream's `Publisher::Drop`
+/// treats as an implicit undeclare (matches QueryableResource's
+/// `close` shape).
+///
+/// Publisher-scoped builder options (congestion-control, priority,
+/// express, reliability, encoding, allowed-destination) are followup
+/// milestones — this MVP forwards raw put/delete and inherits
+/// upstream Zenoh defaults for everything else.
+pub struct PublisherResource {
+    inner: Mutex<Option<ZenohPublisher<'static>>>,
+}
+
 // ---------------------------------------------------------------------------
 // Guest impl for the `session` interface.
 // ---------------------------------------------------------------------------
@@ -423,6 +439,7 @@ impl SessionGuest for Component {
     type Queryable = QueryableResource;
     type Query = QueryResource;
     type ReplyStream = ReplyStreamResource;
+    type Publisher = PublisherResource;
 
     /// Top-level static function on `interface session`. Delegated to
     /// `open::open_session` for readability.
@@ -756,6 +773,31 @@ impl GuestSession for SessionResource {
         })?;
         Ok(QueryableResourceHandle::new(QueryableResource {
             inner: Mutex::new(Some(queryable)),
+        }))
+    }
+
+    /// Milestone 44 — declare a publisher on `key_expr`. Forwards to
+    /// upstream `Session::declare_publisher(key).await`. The returned
+    /// `Publisher<'static>` (owns its key-expr) is wrapped in a
+    /// `PublisherResource` whose `put` / `delete` methods drive
+    /// upstream builder awaits.
+    fn declare_publisher(
+        &self,
+        key_expr: String,
+    ) -> Result<PublisherResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let publisher = drive(async {
+            session
+                .declare_publisher(key_expr)
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-publisher failed: {e}")))
+        })?;
+        Ok(PublisherResourceHandle::new(PublisherResource {
+            inner: Mutex::new(Some(publisher)),
         }))
     }
 
@@ -1176,6 +1218,49 @@ impl GuestQuery for QueryResource {
 }
 
 // ---------------------------------------------------------------------------
+// Guest impl for the `publisher` resource (Milestone 44).
+// ---------------------------------------------------------------------------
+
+impl GuestPublisher for PublisherResource {
+    fn put(&self, payload: Vec<u8>) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let publisher = match inner.as_ref() {
+            Some(p) => p,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            publisher
+                .put(payload)
+                .await
+                .map_err(|e| SessionError::Other(format!("publisher.put failed: {e}")))
+        })
+    }
+
+    fn delete(&self) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let publisher = match inner.as_ref() {
+            Some(p) => p,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            publisher
+                .delete()
+                .await
+                .map_err(|e| SessionError::Other(format!("publisher.delete failed: {e}")))
+        })
+    }
+
+    fn undeclare(&self) {
+        // Same shape as QueryableResource::close. Take the Publisher
+        // out; dropping it triggers upstream's `Publisher::Drop` which
+        // implicitly undeclares. Idempotent — second call is a no-op.
+        if let Some(p) = self.inner.lock().unwrap().take() {
+            drop(p);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Send/Sync assertion.
 //
 // Both resource types need Send + Sync so wit-bindgen can store them in
@@ -1193,6 +1278,7 @@ fn _static_assertions() {
     _assert_send_sync::<QueryableResource>();
     _assert_send_sync::<ReplyStreamResource>();
     _assert_send_sync::<QueryResource>();
+    _assert_send_sync::<PublisherResource>();
     _assert_send_sync::<Arc<SessionResource>>();
 }
 

@@ -28,6 +28,7 @@ export {
 export { Subscription, type SubscriptionOptions } from './subscription.js';
 export { Query } from './query.js';
 export { Queryable, type QueryableOptions } from './queryable.js';
+export { Publisher } from './publisher.js';
 export {
     ReplyStream,
     type Reply,

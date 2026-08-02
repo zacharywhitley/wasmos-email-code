@@ -216,6 +216,14 @@ export interface RawSession {
     resetPutStatsAtEpoch?(epoch: bigint): void;
     subscribe(keyExpr: string): Promise<RawSubscription>;
     declareQueryable(keyExpr: string): Promise<RawQueryable>;
+    /**
+     * Milestone 44 — declare a publisher on `keyExpr`. Returns a
+     * `RawPublisher` for repeat put/delete on that key. Optional at
+     * runtime: pre-M44 transpiled artifacts don't expose it; wrapper
+     * `Session.declarePublisher` feature-detects and warns-once when
+     * the raw side is missing.
+     */
+    declarePublisher?(keyExpr: string): Promise<RawPublisher>;
     get(
         selector: string,
         payload: Uint8Array | undefined,
@@ -337,6 +345,19 @@ export interface RawQuery {
 export interface RawQueryable {
     nextQuery(): Promise<RawQuery | undefined>;
     close(): Promise<void>;
+}
+
+/**
+ * Milestone 44 — raw jco-side publisher. Mirrors the WIT `resource
+ * publisher` shape: `put(payload)` / `delete()` / `undeclare()`.
+ * Publisher-scoped builder options (congestion-control, priority,
+ * express, reliability, encoding, allowed-destination) are followup
+ * milestones.
+ */
+export interface RawPublisher {
+    put(payload: Uint8Array): Promise<void>;
+    delete(): Promise<void>;
+    undeclare(): Promise<void>;
 }
 
 /** Raw jco-side reply stream. */

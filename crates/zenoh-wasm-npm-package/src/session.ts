@@ -27,6 +27,7 @@
 import { isRawConfig, serializeConfig, serializeConfigUpdate, type SessionConfig, type SessionConfigUpdate, type RawConfig, type QueryConsolidation } from './config.js';
 import { loadRaw, type RawSession, type RawCongestionControl } from './raw.js';
 import { Subscription, type SubscriptionOptions } from './subscription.js';
+import { Publisher } from './publisher.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
 import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
 import { wrapAsync, wrapSessionError, ZenohSessionError } from './errors.js';
@@ -2036,6 +2037,38 @@ export class Session implements SessionGate {
             async () => wrapAsync(async () => await this.raw.declareQueryable(keyExpr)),
         );
         return new Queryable(rawQ, opts, this);
+    }
+
+    /**
+     * Milestone 44 — declare a publisher on `keyExpr`. Returns a
+     * `Publisher` for repeat `put` / `delete` on that key. Cheaper
+     * than repeated `session.put(keyExpr, ...)` because upstream
+     * caches the resolved WireExpr on the Publisher.
+     *
+     * Feature-detects: pre-M44 transpiled artifacts don't expose
+     * `declarePublisher` on the raw layer; this method throws a
+     * clear error in that case rather than silently failing.
+     *
+     * @example
+     * ```ts
+     * const pub = await sess.declarePublisher('demo/telemetry');
+     * await pub.put(new TextEncoder().encode('hello'));
+     * await pub.undeclare();
+     * ```
+     */
+    async declarePublisher(keyExpr: string): Promise<Publisher> {
+        this.guardOpen();
+        if (typeof this.raw.declarePublisher !== 'function') {
+            throw new Error(
+                'declarePublisher unavailable — the loaded wasm baseline predates M44. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        const rawP = await this.runGuarded(
+            `session.declarePublisher(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.declarePublisher!(keyExpr)),
+        );
+        return new Publisher(rawP, this);
     }
 
     /**

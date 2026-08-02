@@ -104,6 +104,16 @@ export class Link {
   private constructor();
 }
 
+export class Publisher {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  put(payload: Uint8Array): void;
+  'delete'(): void;
+  undeclare(): void;
+}
+
 export class Query {
   /**
    * This type does not have a public constructor.
@@ -148,6 +158,7 @@ export class Session {
   resetPutStatsAtEpoch(epoch: bigint): void;
   subscribe(keyExpr: string): Subscription;
   declareQueryable(keyExpr: string): Queryable;
+  declarePublisher(keyExpr: string): Publisher;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
   close(): void;
   closeAsync(timeoutMs: number): void;

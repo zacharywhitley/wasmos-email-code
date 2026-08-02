@@ -300,6 +300,35 @@ interface session {
         close: func();
     }
 
+    /// Milestone 44 — a live publisher for repeat put/delete on a fixed
+    /// key expression. Wraps upstream `zenoh::pubsub::Publisher`, which
+    /// caches the resolved key-expression WireExpr so subsequent
+    /// publish calls skip the per-call key-expr resolve that
+    /// `session.put(...)` would repeat.
+    ///
+    /// Publisher-scoped builder options (congestion-control, priority,
+    /// express, reliability, encoding, allowed-destination) are
+    /// followup milestones — this MVP resource ships put + delete +
+    /// undeclare only, and inherits upstream Zenoh defaults for
+    /// everything else.
+    resource publisher {
+        /// Publish a payload sample on this publisher's key. Awaits
+        /// upstream `Publisher::put(payload).await`. Fire-and-forget
+        /// from the caller's view; upstream returns once the sample
+        /// is queued for wire delivery.
+        put: func(payload: list<u8>) -> result<_, session-error>;
+
+        /// Publish a Delete sample on this publisher's key. Subscribers
+        /// receive a `sample` with `kind` `SampleKind::Delete` (upstream
+        /// semantics). No payload — the delete IS the signal.
+        delete: func() -> result<_, session-error>;
+
+        /// Explicit undeclare. Idempotent. Dropping the resource without
+        /// calling `undeclare` also undeclares (via upstream's
+        /// `Publisher::Drop`).
+        undeclare: func();
+    }
+
     /// Milestone 17-bc — publisher-side congestion observability.
     ///
     /// A snapshot of what THIS session's `put` calls have done since
@@ -802,6 +831,15 @@ interface session {
         /// resource whose `next-query` yields incoming queries.
         /// Milestone 7 — Get/Queryable functional completeness.
         declare-queryable: func(key-expr: string) -> result<queryable, session-error>;
+
+        /// Milestone 44 — declare a publisher on `key-expr`. Returns a
+        /// `publisher` resource whose `put` / `delete` publish to that
+        /// key. Cheaper than repeated `session.put(...)` on the same
+        /// key because upstream caches the resolved WireExpr on the
+        /// Publisher. Publisher-scoped builder options
+        /// (congestion-control, priority, express, reliability,
+        /// encoding, allowed-destination) are followup milestones.
+        declare-publisher: func(key-expr: string) -> result<publisher, session-error>;
 
         /// Issue a query against `selector` (key-expression + optional
         /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +
