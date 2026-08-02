@@ -471,6 +471,12 @@ fn parse_trigger(json: &str, now: Datetime) -> Result<Schedule, ProcedureError> 
                 expression: expr.to_string(),
                 dialect: wasmos_chronos::types::CronDialect::StandardFiveField,
                 timezone: "UTC".into(),
+                // Compat adapter uses default DST policy (Skip
+                // nonexistent, First repeated) — ADR-0013 callers
+                // didn't specify DST behavior. Explicit
+                // configuration lands with the Chronos-native
+                // WIT surface.
+                dst_policy: wasmos_chronos::types::DstPolicy::default(),
             }))
         }
         "once-on-boot" => Ok(Schedule::Once(OnceSchedule { at: now })),
