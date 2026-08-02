@@ -370,6 +370,60 @@ Session-11 leaves the diagnostic ops (27-33) in place. Local
 counter diag also stays (SELF=... in view_id) as a fast signal
 for whether the fix worked in future sessions.
 
+**Session-12 result: architectural scoping of the fix.**
+
+Read the §15.7 Arc-sharing pattern for AsyncTaskTable and traced
+the parallel for `SharedResourceRegistry`:
+
+- `SharedResourceRegistry` is created **fresh per RuntimeInstance**
+  at `lib.rs:2394` — inside `instantiate_with_ref_imports`. Each
+  nested (shim) instance gets its own registry with its own
+  `type_idx_to_id`, `tables`, `owner`, etc.
+- `async_task` is shared via `Arc::clone(&self.async_task)` at
+  `lib.rs:3102` — that's the §15.7 fix pattern.
+
+Naïve "Arc-clone the outer's resources into nested" doesn't fix
+the wall: the `type_idx_to_id` map is per-instance, so even with
+shared tables, TypeIdx 172 (host-facing method self-arg) still
+resolves to imported-scope in the host-facing instance's map, and
+the imported-scope early-return still fires.
+
+**Real fix requires one of:**
+
+1. **Parser-level type-resolution fix**: When wasmcm-parser
+   builds `type_idx_to_id`, method self-arg TypeIdx (172) should
+   resolve to the same id as the guest-side resource declaration
+   TypeIdx (45), not to imported-scope u32::MAX. This is a
+   wasmcm-parser change — the `type_idx_to_id` for method self-
+   args on guest-EXPORTED resources should point at the real
+   guest-scope id.
+
+2. **Runtime cross-registry lookup**: Thread a
+   `parent_resources: Weak<Mutex<SharedResourceRegistry>>` into
+   nested RuntimeInstances. On the imported-scope early-return
+   in wire_of, walk the parent chain looking for a matching
+   type-id in any parent's `type_idx_to_id` and then use that
+   parent's table.
+
+3. **Adopt-time promotion**: When `adopt_wire_handle_by_ty` hits
+   an imported-scope id but the wire value is a valid rep from
+   a nested instance, promote the entry into the outer instance's
+   registry under a real host-scope id. Requires the outer to
+   know which nested instance owns the resource.
+
+All three are substantial architectural work (days, per the
+original session-3 estimate for M12e-tier-A). Session-11 traced
+enough to make any of them concretely designable in a future
+sitting.
+
+**Cumulative diagnostic infrastructure landed** across sessions
+8-12 (wasm-cm commits `dfb0144`, `44680cc`, `32c8f47`, `42105f2`,
+`00a0855`, `d66b0bb`): trace ops 18-33 covering resource.{new,
+rep, drop}, wire_of {enter, returning, imported/no-table
+escapes, per-table live scan, n_tables}, call_export_core arg
+kind. Anyone taking up the fix in a future session has enough
+observability to verify progress at each step.
+
 **Fix paths (session 9+):**
 
 1. **Sync-WIT downgrade** (path 1c from session-3 fanout) —
