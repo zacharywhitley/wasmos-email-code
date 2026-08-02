@@ -78,9 +78,10 @@ use wasmos_chronos::procedures::ChronosProcedureProvider;
 use wasmos_chronos::store::ChronosStore;
 use wasmos_chronos::types::{
     ArgumentEncoding, ConcurrencyPolicy, Datetime, DeliveryPolicy, Duration as ChronosDuration,
-    ExecutionIdentity, InvocationTarget, JobPolicies, JobSpec, JobState, KeyValue, LocalityPolicy,
-    MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef,
-    RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    Execution, ExecutionIdentity, ExecutionState, InvocationTarget, JobPolicies, JobSpec, JobState,
+    KeyValue, LocalityPolicy, MisfirePolicy, OnceSchedule, PageRequest, PlacementFallback,
+    PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule,
+    ServiceTarget, TimeoutPolicy,
 };
 use wasmos_sql_types::procedures::{
     ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
@@ -355,12 +356,55 @@ impl ChronosSchedulerCompat {
         args: &[Value],
         context: &InvocationContext,
     ) -> Result<ProcedureResult, ProcedureError> {
-        // Chronos's get-job returns a single job-detail row.
-        // ADR-0013's describe returns 1 job row + N firing rows.
-        // For S4, return just the job-detail row — firings history
-        // via chronos.list-occurrences requires an extra call that
-        // callers can make separately.
-        self.chronos.invoke("get-job", args, context)
+        // ADR-0013 `describe` shape: 1 job-detail row + N firing rows.
+        //
+        // Step 1: forward to Chronos `get-job` to get the job-detail
+        //   row (also gives us NotFound for free when the job is
+        //   unknown, before we walk the occurrence graph).
+        // Step 2: enumerate the job's occurrences via
+        //   `list_occurrences` — each Chronos Occurrence groups the
+        //   retries of one logical firing.
+        // Step 3: for each occurrence, walk `list_executions_for_occurrence`
+        //   — each Chronos Execution ≈ one wasmos-scheduler Firing
+        //   (the retry-level object the ADR-0013 surface exposes).
+        // Step 4: emit one row per Execution matching
+        //   `wasmos-scheduler::jobs::Firing`'s JSON shape.
+        let job_row = self.chronos.invoke("get-job", args, context)?;
+        let mut rows = match job_row {
+            ProcedureResult::Rows(r) => r,
+            other => {
+                return Err(ProcedureError::Internal(format!(
+                    "get-job returned unexpected shape: {other:?}"
+                )))
+            }
+        };
+
+        let job_id = expect_uuid(args, 0, "job-id")?;
+        let page = self
+            .store
+            .list_occurrences(
+                job_id,
+                PageRequest {
+                    cursor: None,
+                    limit: 100,
+                },
+            )
+            .map_err(|e| ProcedureError::Internal(format!("list_occurrences: {e}")))?;
+
+        for occ in &page.occurrences {
+            let execs = self
+                .store
+                .list_executions_for_occurrence(occ.id)
+                .map_err(|e| {
+                    ProcedureError::Internal(format!("list_executions_for_occurrence: {e}"))
+                })?;
+            for exec in &execs {
+                let firing_json = execution_to_firing_json(exec)?;
+                rows.push(Value::String(firing_json));
+            }
+        }
+
+        Ok(ProcedureResult::Rows(rows))
     }
 
     fn invoke_purge_history(&self) -> Result<ProcedureResult, ProcedureError> {
@@ -483,6 +527,54 @@ fn default_placement() -> PlacementPolicy {
     }
 }
 
+/// Extract seconds since Unix epoch from a Chronos [`Datetime`],
+/// dropping the nanosecond component. The compat surface expresses
+/// firing timestamps as unix seconds only, matching
+/// `wasmos-scheduler::jobs::Firing`'s serialized shape.
+fn dt_to_unix_seconds(dt: Datetime) -> i64 {
+    dt.seconds
+}
+
+/// Map an [`ExecutionState`] to the `result_summary` string that
+/// `wasmos-scheduler::jobs::Firing` uses. `Claimed` is projected onto
+/// `"running"` because the ADR-0013 surface has no equivalent for the
+/// Chronos-only claim-not-yet-started state.
+fn result_summary_for_state(state: ExecutionState) -> &'static str {
+    match state {
+        ExecutionState::Succeeded => "succeeded",
+        ExecutionState::Failed => "failed",
+        ExecutionState::Cancelled => "cancelled",
+        ExecutionState::Expired => "expired",
+        ExecutionState::Pending => "pending",
+        ExecutionState::Running | ExecutionState::Claimed => "running",
+    }
+}
+
+/// Render one [`Execution`] as a Firing JSON row per the shape declared
+/// in the module docs above. `workflow_id` is `chronos:{execution_id}`
+/// so callers can correlate back to the Chronos execution.
+fn execution_to_firing_json(exec: &Execution) -> Result<String, ProcedureError> {
+    let firing = serde_json::json!({
+        "job_id": exec.job_id.to_string(),
+        "workflow_id": format!("chronos:{}", exec.id),
+        "started_at": exec.started_at.map(dt_to_unix_seconds),
+        "completed_at": exec.completed_at.map(dt_to_unix_seconds),
+        "result_summary": result_summary_for_state(exec.state),
+    });
+    serde_json::to_string(&firing)
+        .map_err(|e| ProcedureError::Internal(format!("serialize firing: {e}")))
+}
+
+fn expect_uuid(
+    args: &[Value],
+    idx: usize,
+    name: &str,
+) -> Result<uuid::Uuid, ProcedureError> {
+    let s = expect_text(args, idx, name)?;
+    uuid::Uuid::parse_str(s)
+        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
+}
+
 fn expect_text<'a>(args: &'a [Value], idx: usize, name: &str) -> Result<&'a str, ProcedureError> {
     match args.get(idx) {
         Some(Value::String(s)) => Ok(s.as_str()),
@@ -543,6 +635,9 @@ mod tests {
     use std::sync::Arc;
 
     use wasmos_chronos::store::InMemoryStore;
+    use wasmos_chronos::types::{
+        occurrence_id, ExecutionResult, Occurrence, OccurrenceState,
+    };
     use wasmos_time::VirtualClock;
 
     fn ctx() -> InvocationContext {
@@ -760,5 +855,140 @@ mod tests {
             Schedule::Once(_)
         ));
         assert!(parse_trigger(r#"{"kind":"unknown"}"#, now).is_err());
+    }
+
+    /// Helper: schedule a job via the adapter and return its UUID.
+    fn schedule_via_adapter(adapter: &ChronosSchedulerCompat, name: &str) -> uuid::Uuid {
+        let scheduled = adapter
+            .invoke(
+                "schedule",
+                &[
+                    Value::String(name.into()),
+                    Value::String("wasmos.components.start".into()),
+                    Value::String("[]".into()),
+                    Value::String(r#"{"kind":"at","value":1800000060}"#.into()),
+                    Value::String(String::new()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        match scheduled {
+            ProcedureResult::Rows(mut rows) => match rows.remove(0) {
+                Value::String(s) => uuid::Uuid::parse_str(&s).unwrap(),
+                other => panic!("expected UUID string, got {other:?}"),
+            },
+            other => panic!("expected Rows, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn describe_returns_job_row_first_then_firing_rows() {
+        let (inmem, adapter) = make_adapter();
+        let job_id = schedule_via_adapter(&adapter, "describe-me");
+
+        // Materialize one occurrence + drive one execution to Succeeded
+        // so describe has a firing to render.
+        let scheduled_at = Datetime::from_unix_secs(1_800_000_060);
+        let occ = Occurrence {
+            id: occurrence_id(job_id, 1, scheduled_at),
+            job_id,
+            job_revision: 1,
+            scheduled_at,
+            eligible_at: scheduled_at,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: Datetime::from_unix_secs(1_800_000_000),
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job_id, 1, vec![occ.clone()], Some(scheduled_at))
+            .unwrap();
+        let exec = inmem
+            .create_execution(occ.id, job_id, 1, None, Datetime::from_unix_secs(1_800_000_060))
+            .unwrap();
+        let started_at = Datetime::from_unix_secs(1_800_000_070);
+        inmem.mark_execution_running(exec.id, started_at).unwrap();
+        let completed_at = Datetime::from_unix_secs(1_800_000_080);
+        inmem
+            .complete_execution(
+                exec.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(b"ok".to_vec()),
+                completed_at,
+            )
+            .unwrap();
+
+        let result = adapter
+            .invoke("describe", &[Value::String(job_id.to_string())], &ctx())
+            .unwrap();
+        let rows = match result {
+            ProcedureResult::Rows(r) => r,
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        assert!(rows.len() >= 2, "expected job row + at least one firing row");
+
+        // Row 0 is the job-detail JSON (parses; has a "summary" key
+        // per JobDetail's shape).
+        let job_json = match &rows[0] {
+            Value::String(s) => s,
+            other => panic!("expected String, got {other:?}"),
+        };
+        let job_val: serde_json::Value = serde_json::from_str(job_json).unwrap();
+        assert!(job_val.get("summary").is_some());
+
+        // Row 1 is a firing JSON with the compat shape.
+        let firing_json = match &rows[1] {
+            Value::String(s) => s,
+            other => panic!("expected String, got {other:?}"),
+        };
+        let firing_val: serde_json::Value = serde_json::from_str(firing_json).unwrap();
+        let workflow_id = firing_val
+            .get("workflow_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap();
+        assert!(workflow_id.starts_with("chronos:"), "workflow_id: {workflow_id}");
+        assert_eq!(
+            firing_val
+                .get("result_summary")
+                .and_then(serde_json::Value::as_str),
+            Some("succeeded"),
+        );
+        assert_eq!(
+            firing_val.get("job_id").and_then(serde_json::Value::as_str),
+            Some(job_id.to_string().as_str()),
+        );
+        assert_eq!(
+            firing_val.get("started_at").and_then(serde_json::Value::as_i64),
+            Some(started_at.seconds),
+        );
+        assert_eq!(
+            firing_val
+                .get("completed_at")
+                .and_then(serde_json::Value::as_i64),
+            Some(completed_at.seconds),
+        );
+    }
+
+    #[test]
+    fn describe_returns_only_job_row_when_no_firings() {
+        let (_, adapter) = make_adapter();
+        let job_id = schedule_via_adapter(&adapter, "no-firings");
+        let result = adapter
+            .invoke("describe", &[Value::String(job_id.to_string())], &ctx())
+            .unwrap();
+        match result {
+            ProcedureResult::Rows(rows) => assert_eq!(rows.len(), 1),
+            other => panic!("expected Rows, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn describe_returns_not_found_for_unknown_job() {
+        let (_, adapter) = make_adapter();
+        let missing = uuid::Uuid::now_v7();
+        let err = adapter
+            .invoke("describe", &[Value::String(missing.to_string())], &ctx())
+            .unwrap_err();
+        assert_eq!(err, ProcedureError::NotFound);
     }
 }
