@@ -12054,15 +12054,45 @@ impl ErrorContextTable {
 ///   the host-facing `RuntimeInstance::backpressure_count` observes
 ///   them for a smart embedder.  A tier-B scheduler will consult
 ///   the same counter before scheduling new work.
+/// Task identifier space. Monotonic per-runtime `u32` allocated on
+/// [`AsyncTaskTable::begin_task`]. Tier-B: distinct in-flight tasks
+/// carry distinct context arrays, so a JSPI-suspended lift's
+/// `context.set(0, ptr)` survives across an unwind/resume that re-
+/// enters `call_export_async_core` for the callback iteration.
+pub(crate) type AsyncTaskId = u32;
+
+/// Reserved id for the implicit task that receives context reads and
+/// writes when no explicit task lifecycle is active (i.e. host tests
+/// that touch `RuntimeInstance::context_get`/`context_set` directly).
+/// Callers that go through [`AsyncTaskTable::begin_task`] get ids
+/// starting at 1.
+pub(crate) const IMPLICIT_TASK_ID: AsyncTaskId = 0;
+
+/// Per-task storage. Extend this struct as tier-B grows (e.g. add
+/// `waitables: Vec<WaitableEntry>` for M12e). Kept small on purpose:
+/// creating a fresh entry per lift is the hot path.
 #[derive(Debug, Default)]
+struct TaskEntry {
+    /// Context slots for this task. Grow-on-write; `None` reads back
+    /// as zero to match the CM spec's zero-init contract.
+    context: Vec<Option<u64>>,
+}
+
+#[derive(Debug)]
 pub(crate) struct AsyncTaskTable {
     /// Backpressure counter.  Unsigned; `dec` saturates at zero.
     backpressure: u32,
-    /// Per-task context slots.  Grow-on-write; index equals the slot
-    /// ordinal from the canon-op.  `None` reads back as zero (matches
-    /// the CM spec's "context slots start zero-initialised" contract).
-    /// M12c single-task mode: one array per instance.
-    context: Vec<Option<u64>>,
+    /// Tier-B per-task storage. Always contains an entry for
+    /// [`IMPLICIT_TASK_ID`]; explicit tasks live under monotonic ids
+    /// allocated by [`Self::begin_task`].
+    tasks: BTreeMap<AsyncTaskId, TaskEntry>,
+    /// The currently-in-flight explicit task, or `None` for the
+    /// implicit-task fallback. `context.get`/`context.set` route
+    /// through this task's [`TaskEntry`].
+    current_task: Option<AsyncTaskId>,
+    /// Next id to hand out on [`Self::begin_task`]. Starts at 1 (id 0
+    /// is [`IMPLICIT_TASK_ID`]).
+    next_task_id: AsyncTaskId,
     /// The value captured by the current task's `task.return`.  `None`
     /// if no `task.return` has fired since the last
     /// `Self::clear_return_value` (which the outer host caller invokes
@@ -12072,6 +12102,21 @@ pub(crate) struct AsyncTaskTable {
     /// `task.return`.  Guest-observable through
     /// `RuntimeInstance::task_return_completed`.
     completed: bool,
+}
+
+impl Default for AsyncTaskTable {
+    fn default() -> Self {
+        let mut tasks = BTreeMap::new();
+        tasks.insert(IMPLICIT_TASK_ID, TaskEntry::default());
+        Self {
+            backpressure: 0,
+            tasks,
+            current_task: None,
+            next_task_id: IMPLICIT_TASK_ID + 1,
+            return_value: None,
+            completed: false,
+        }
+    }
 }
 
 /// M12c: dedicated error family for the async-task table, symmetric
@@ -12098,23 +12143,91 @@ impl core::fmt::Display for AsyncTaskError {
 }
 
 impl AsyncTaskTable {
+    /// Which task should host context read/write. Explicit if
+    /// [`Self::begin_task`] is active; falls back to
+    /// [`IMPLICIT_TASK_ID`] otherwise so direct host tests that
+    /// touch context without a lifecycle still round-trip.
+    fn active_task(&self) -> AsyncTaskId {
+        self.current_task.unwrap_or(IMPLICIT_TASK_ID)
+    }
+
     /// Read a context slot's raw `u64` payload.  Unset slots read
     /// back as zero to match the CM spec's zero-init contract; the
     /// caller narrows to i32 or i64 per the canon op's declared type.
+    /// Tier-B: routes through the currently-active task's entry.
     pub(crate) fn get_context(&self, slot: u32) -> u64 {
-        self.context
-            .get(slot as usize)
-            .and_then(|s| *s)
+        let id = self.active_task();
+        self.tasks
+            .get(&id)
+            .and_then(|entry| entry.context.get(slot as usize).copied())
+            .flatten()
             .unwrap_or(0)
     }
 
-    /// Write a context slot.  Grows `context` on demand.
+    /// Write a context slot.  Grows the active task's context array on
+    /// demand. Tier-B: keyed by the currently-active task so a JSPI
+    /// suspend/resume that re-enters `call_export_async_core` for the
+    /// callback iteration still sees the pointer the lift stashed.
     pub(crate) fn set_context(&mut self, slot: u32, value: u64) {
+        let id = self.active_task();
+        let entry = self.tasks.entry(id).or_default();
         let idx = slot as usize;
-        if idx >= self.context.len() {
-            self.context.resize(idx + 1, None);
+        if idx >= entry.context.len() {
+            entry.context.resize(idx + 1, None);
         }
-        self.context[idx] = Some(value);
+        entry.context[idx] = Some(value);
+    }
+
+    /// Tier-B: allocate a fresh task id and mark it current. Called
+    /// from [`RuntimeInstance::call_export_async_core`] at the start
+    /// of each async lift. Every context.get/context.set from that
+    /// lift (and its callback iterations) key against the returned
+    /// id, so the callback re-entry after a JSPI suspend sees the
+    /// same slots the lift wrote.
+    ///
+    /// M12c is single-task-per-runtime — nesting `begin_task` while a
+    /// prior task is still in flight would be a scheduler feature we
+    /// don't support here. Detected via debug-assert; in release we
+    /// let the outer task's context live on under its own id and the
+    /// new task gets a fresh id (the outer's slots are recoverable
+    /// once `end_task` cycles through).
+    pub(crate) fn begin_task(&mut self) -> AsyncTaskId {
+        debug_assert!(
+            self.current_task.is_none(),
+            "AsyncTaskTable::begin_task called while task {:?} is still in flight — \
+             M12c is single-task-per-runtime; a scheduler-driven follow-up needs a \
+             per-task waitable set before nested begin_task is meaningful",
+            self.current_task,
+        );
+        let id = self.next_task_id;
+        self.next_task_id = self.next_task_id.saturating_add(1);
+        self.tasks.insert(id, TaskEntry::default());
+        self.current_task = Some(id);
+        self.return_value = None;
+        self.completed = false;
+        id
+    }
+
+    /// Tier-B: drop the currently-in-flight task's per-task storage
+    /// and clear `current_task`. Called from
+    /// [`RuntimeInstance::call_export_async_core`] once the callback
+    /// loop settles (task.return fired) so a subsequent lift on the
+    /// same instance starts from a clean slate. Idempotent when no
+    /// task is in flight; drops the entry unconditionally to keep
+    /// `tasks` from growing without bound across many lifts.
+    pub(crate) fn end_task(&mut self) {
+        if let Some(id) = self.current_task.take() {
+            self.tasks.remove(&id);
+        }
+    }
+
+    /// Diagnostic accessor — the id of the currently-active task, or
+    /// `None` when running against the implicit fallback. Used by
+    /// tier-B regression tests to observe that `begin_task`/`end_task`
+    /// bracket the lift.
+    #[cfg(test)]
+    pub(crate) fn current_task(&self) -> Option<AsyncTaskId> {
+        self.current_task
     }
 
     /// Bump the backpressure counter.  Saturating on `u32::MAX`.
@@ -12163,17 +12276,19 @@ impl AsyncTaskTable {
         self.completed
     }
 
-    /// Clear per-task state so the next async lift starts from a clean
-    /// slate. Task-#14 audit finding: `context` slots accumulated
-    /// across successive async lifts, tripping wit-bindgen-rt 0.44's
-    /// `assert!(context_get().is_null())` on the setup path when a
-    /// prior lift had left a `FutureState *` in slot 0. In single-task
-    /// mode this reset is called from `call_export_async_core` before
-    /// invoking the initial async lift; a future per-task-keyed
-    /// context store (per the M12c holdout doc's Tier-B follow-up)
-    /// obsoletes this method.
+    /// Legacy tier-A entrypoint retained for direct-host tests that
+    /// wrote against the pre-tier-B API. Tier-B replaced the shared
+    /// per-instance context array with per-task entries, so "reset"
+    /// now means "drop any in-flight task and clear the implicit
+    /// fallback's slots". Prefer [`Self::begin_task`] /
+    /// [`Self::end_task`] in new code — those bracket the lifetime
+    /// wit-bindgen-rt's async_support actually cares about.
+    #[allow(dead_code)] // tier-B subsumes this; kept for the reset-still-works regression test
     pub(crate) fn reset_for_new_task(&mut self) {
-        self.context.clear();
+        self.end_task();
+        if let Some(entry) = self.tasks.get_mut(&IMPLICIT_TASK_ID) {
+            entry.context.clear();
+        }
         self.return_value = None;
         self.completed = false;
     }
@@ -12195,6 +12310,21 @@ pub(crate) type SharedResourceRegistry = Arc<nospin::Mutex<CanonResourceRegistry
 /// end-to-end test silently missed. See
 /// `docs/m12c-call-export-async-lift.md` §15.7.
 pub(crate) type SharedAsyncTaskTable = Arc<nospin::Mutex<AsyncTaskTable>>;
+
+/// RAII guard that ends the in-flight task on scope exit. Held by
+/// [`RuntimeInstance::call_export_async_core`] so every `?` error
+/// path and the callback-cap timeout still cycles the task id, which
+/// keeps the next lift's `begin_task` from tripping its single-task
+/// debug_assert and prevents `tasks` from leaking entries.
+struct AsyncTaskGuard {
+    table: SharedAsyncTaskTable,
+}
+
+impl Drop for AsyncTaskGuard {
+    fn drop(&mut self) {
+        self.table.lock().end_task();
+    }
+}
 
 /// Per-component runtime state produced by [`Runtime::instantiate`].
 pub struct RuntimeInstance {
@@ -14318,13 +14448,22 @@ impl RuntimeInstance {
             )));
         }
 
-        // Task-#14 audit: clear per-task state so wit-bindgen-rt 0.44's
-        // setup asserts (context slot must be empty on entry) don't
-        // trip when a prior async lift on the same Runtime left a
-        // `FutureState *` in slot 0. Single-task mode; the per-task-
-        // keyed context store is a Tier-B follow-up per the M12c
-        // holdout doc.
-        self.async_task.lock().reset_for_new_task();
+        // Tier-B: allocate a fresh task id and mark it current for the
+        // whole lift + callback loop. Every `context.set`/`context.get`
+        // from the guest keys against this id via the trampolines
+        // synthesized in `synthesize_context_{get,set}_trampoline`, so
+        // a JSPI-driven callback re-entry that unwinds the wasm-cm
+        // host stack still reads the pointer the lift stashed. Task-#14
+        // audit's per-lift reset is subsumed by this begin/end pair.
+        //
+        // Scope guard ends the task on any exit path (success, `?`
+        // error, or the callback-cap timeout) — leaving a task
+        // in-flight would cause the next call_export_async_core to
+        // trip `begin_task`'s single-task-per-runtime debug_assert.
+        let _task_id = self.async_task.lock().begin_task();
+        let _task_guard = AsyncTaskGuard {
+            table: Arc::clone(&self.async_task),
+        };
 
         // ---- Params (byte-identical to the sync path in
         // `call_export_core`) ----
@@ -16250,6 +16389,125 @@ mod tests {
         assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-1)));
         t.set_return_value(ComponentValue::S64(-2)).expect("post-take capture ok");
         assert!(matches!(t.take_return_value().unwrap(), ComponentValue::S64(-2)));
+    }
+
+    // -----------------------------------------------------------------
+    // Tier-B — task-id-keyed context store.
+    //
+    // These pin the behaviour the counter's mount body needs under JSPI:
+    // context slots survive the whole task lifecycle, and are isolated
+    // between successive tasks. wit-bindgen-rt 0.44's async_support
+    // pattern is `context.set(0, FutureState*)` in the lift body, then
+    // `context.get(0)` in a callback iteration; between those two
+    // operations the browser JS host may unwind the wasm-cm dispatch
+    // stack (JSPI-suspend) and later re-enter for the callback tick.
+    // As long as `begin_task`/`end_task` bracket the whole cycle, the
+    // pointer round-trips through the same task entry.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn tier_b_begin_task_allocates_monotonic_ids_starting_at_one() {
+        let mut t = AsyncTaskTable::default();
+        assert!(t.current_task().is_none(), "no task at rest");
+        let id1 = t.begin_task();
+        assert_eq!(id1, 1, "id 0 is reserved for the implicit fallback");
+        assert_eq!(t.current_task(), Some(1));
+        t.end_task();
+        assert!(t.current_task().is_none());
+        let id2 = t.begin_task();
+        assert_eq!(id2, 2, "next task id is monotonic across end_task");
+        t.end_task();
+    }
+
+    #[test]
+    fn tier_b_context_slots_are_isolated_across_task_lifecycles() {
+        let mut t = AsyncTaskTable::default();
+        // Task 1 writes slot 0.
+        let id1 = t.begin_task();
+        assert_eq!(id1, 1);
+        t.set_context(0, 0xDEAD_BEEF_u64);
+        assert_eq!(t.get_context(0), 0xDEAD_BEEF_u64);
+        t.end_task();
+        // Task 2 reads slot 0 back as zero — the pointer stashed
+        // during task 1 must NOT leak into task 2, otherwise
+        // wit-bindgen-rt's `assert!(context_get().is_null())` on the
+        // setup path (async_support.rs:372) trips.
+        let id2 = t.begin_task();
+        assert_eq!(id2, 2);
+        assert_eq!(
+            t.get_context(0),
+            0,
+            "task 2's slot 0 must not observe task 1's pointer"
+        );
+        t.end_task();
+    }
+
+    #[test]
+    fn tier_b_context_survives_within_a_single_task_lifetime() {
+        // The load-bearing invariant for wit-bindgen-rt's async_support:
+        // the pointer written by the lift body must round-trip to the
+        // callback iteration under the same task. Simulates the setup
+        // -> yield -> callback shape without spinning up a real
+        // wasmtime instance.
+        let mut t = AsyncTaskTable::default();
+        t.begin_task();
+        t.set_context(0, 0xC0FFEE_u64); // lift body stashes FutureState*
+        // ...between here and the callback read, the JS host may
+        // unwind the wasm-cm dispatch stack under JSPI; the guard
+        // is that we don't touch context on this table until the
+        // callback fires.
+        assert_eq!(
+            t.get_context(0),
+            0xC0FFEE_u64,
+            "callback iteration must read back the pointer the lift set"
+        );
+        t.end_task();
+    }
+
+    #[test]
+    fn tier_b_implicit_fallback_survives_when_no_begin_task_active() {
+        // Backwards compat: direct-host tests that touched context
+        // without a task lifecycle land on the implicit task-0 entry
+        // and round-trip identically.
+        let mut t = AsyncTaskTable::default();
+        assert!(t.current_task().is_none());
+        t.set_context(5, 0x1234);
+        assert_eq!(t.get_context(5), 0x1234);
+    }
+
+    #[test]
+    fn tier_b_end_task_frees_the_entry_so_tasks_does_not_leak() {
+        // Cycle many begin/end pairs; `tasks` should stay bounded
+        // (implicit-0 + at most one in-flight).
+        let mut t = AsyncTaskTable::default();
+        for _ in 0..64 {
+            t.begin_task();
+            t.set_context(0, 42);
+            t.end_task();
+        }
+        assert_eq!(
+            t.tasks.len(),
+            1,
+            "only the implicit-task entry should remain after cycling"
+        );
+    }
+
+    #[test]
+    fn tier_b_reset_for_new_task_ends_in_flight_and_clears_implicit() {
+        // Legacy tier-A entrypoint must still work — tier-A callers
+        // used it to guarantee an empty slot before a fresh lift.
+        let mut t = AsyncTaskTable::default();
+        // Touch implicit slots.
+        t.set_context(0, 111);
+        // Also start (and forget to end) an explicit task.
+        t.begin_task();
+        t.set_context(0, 222);
+        // Reset should end the in-flight task AND clear implicit.
+        t.reset_for_new_task();
+        assert!(t.current_task().is_none());
+        assert_eq!(t.get_context(0), 0);
+        assert!(!t.task_return_completed());
+        assert!(t.take_return_value().is_none());
     }
 
     // -----------------------------------------------------------------

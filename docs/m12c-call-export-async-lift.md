@@ -726,6 +726,73 @@ async-lift dispatch" as a fresh entry, cross-referenced from
 `docs/holdout-1-async-cm-scoping.md` §M12c "Deferred follow-ups."
 Non-blocking.
 
+### 15.8 Tier-B — task-id-keyed context store (landed)
+
+**Motivation.** Downstream browser demo (elena-wasm counter) tripped
+`assert!(!state.is_null())` at `wit-bindgen-rt-0.44/src/async_support.rs:389`
+under JSPI: the lift body did `context.set(0, FutureState*)` before an
+`.await`, then the callback iteration observed `context.get(0) == null`.
+Under wasmtime the mount body task-returned synchronously so the callback
+never fired — the wall was only reachable under JSPI-driven yield.
+
+Root cause: the tier-A `AsyncTaskTable` stored context as a shared
+per-instance `Vec<Option<u64>>`. Any code path that reset that array
+mid-lifecycle (or, hypothetically, entered `call_export_async_core`
+fresh under JSPI unwind/resume) clobbered the pointer.
+
+**Shape landed.**
+
+```rust
+struct TaskEntry { context: Vec<Option<u64>> }
+
+pub(crate) struct AsyncTaskTable {
+    backpressure: u32,
+    tasks: BTreeMap<AsyncTaskId, TaskEntry>,   // implicit-0 + per-lift
+    current_task: Option<AsyncTaskId>,
+    next_task_id: AsyncTaskId,
+    return_value: Option<ComponentValue>,
+    completed: bool,
+}
+```
+
+Routing: `set_context`/`get_context` key against
+`current_task.unwrap_or(IMPLICIT_TASK_ID)`. Direct-host callers that
+never bracket a task (existing unit tests) land on the implicit-0
+entry and round-trip unchanged.
+
+Lifecycle: `call_export_async_core` opens with `begin_task()` (fresh
+monotonic id) and holds an `AsyncTaskGuard` whose `Drop` calls
+`end_task()` — every `?` error path and the callback-cap timeout end
+the task cleanly, so `begin_task`'s single-task debug-assert doesn't
+trip on the next lift and `tasks` doesn't leak.
+
+**Why this closes the JSPI wall.** Even if the browser dispatch enters
+`wasmcm_call_export_v2` afresh for a callback iteration (unwinding the
+wasm-cm host stack), the persistent `AsyncTaskTable` inside
+runtime-guest.wasm keeps `current_task = Some(id)` with the pointer
+still in `tasks[id].context[0]`, so `context.get(0)` returns the
+FutureState* the lift stashed.
+
+**What tier-B does NOT do.**
+
+- Doesn't add scheduler primitives (M12e).
+- Doesn't add multi-task-in-flight; `begin_task` debug-asserts on
+  re-entry with a live task.
+- Doesn't touch backpressure semantics.
+
+**Regression coverage.** `tests` module in `wasmcm-runtime`:
+`tier_b_begin_task_allocates_monotonic_ids_starting_at_one`,
+`tier_b_context_slots_are_isolated_across_task_lifecycles`,
+`tier_b_context_survives_within_a_single_task_lifetime`,
+`tier_b_implicit_fallback_survives_when_no_begin_task_active`,
+`tier_b_end_task_frees_the_entry_so_tasks_does_not_leak`,
+`tier_b_reset_for_new_task_ends_in_flight_and_clears_implicit`.
+
+End-to-end regression under JSPI still needs browser execution — the
+existing `foo_yielding_lift_roundtrip` fixture stays ignored because
+wasmtime runs `spawn_local` synchronously; a JSPI-alike scheduler shim
+is a follow-up.
+
 ---
 
 ## 16. Author's note on assumption verification
