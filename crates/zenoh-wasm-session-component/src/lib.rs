@@ -115,6 +115,7 @@ use bindings::exports::zenoh::runtime::session::{
     DropsByReason as WitDropsByReason,
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestPublisher,
     GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
+    LivelinessToken as LivelinessTokenResourceHandle, GuestLivelinessToken,
     Priority as WitPriority, Publisher as PublisherResourceHandle, PutStats as WitPutStats,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
     QueryTarget as WitQueryTarget,
@@ -125,6 +126,7 @@ use bindings::exports::zenoh::runtime::session::{
 };
 
 use zenoh::handlers::FifoChannelHandler;
+use zenoh::liveliness::LivelinessToken as ZenohLivelinessToken;
 use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
 use zenoh::qos::{CongestionControl, Priority, Reliability};
 use zenoh::query::{ConsolidationMode, Query as ZenohQuery, QueryTarget, Queryable as ZenohQueryable, Reply as ZenohReply};
@@ -543,6 +545,14 @@ pub struct PublisherResource {
     inner: Mutex<Option<ZenohPublisher<'static>>>,
 }
 
+/// Milestone 50 — Rust type wrapped by the WIT `resource liveliness-token`.
+/// Owns the upstream `zenoh::liveliness::LivelinessToken`. `undeclare`
+/// takes the inner token out and drops it; upstream's Drop impl
+/// publishes the terminating Delete sample to liveliness subscribers.
+pub struct LivelinessTokenResource {
+    inner: Mutex<Option<ZenohLivelinessToken>>,
+}
+
 // ---------------------------------------------------------------------------
 // Guest impl for the `session` interface.
 // ---------------------------------------------------------------------------
@@ -560,6 +570,7 @@ impl SessionGuest for Component {
     type Query = QueryResource;
     type ReplyStream = ReplyStreamResource;
     type Publisher = PublisherResource;
+    type LivelinessToken = LivelinessTokenResource;
 
     /// Top-level static function on `interface session`. Delegated to
     /// `open::open_session` for readability.
@@ -953,6 +964,80 @@ impl GuestSession for SessionResource {
         })?;
         Ok(QueryableResourceHandle::new(QueryableResource {
             inner: Mutex::new(Some(queryable)),
+        }))
+    }
+
+    /// Milestone 50 — declare a liveliness token. Forwards to
+    /// `session.liveliness().declare_token(key).await`.
+    fn liveliness_declare_token(
+        &self,
+        key_expr: String,
+    ) -> Result<LivelinessTokenResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let token = drive(async {
+            session
+                .liveliness()
+                .declare_token(key_expr.as_str())
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("liveliness-declare-token failed: {e}")))
+        })?;
+        Ok(LivelinessTokenResourceHandle::new(LivelinessTokenResource {
+            inner: Mutex::new(Some(token)),
+        }))
+    }
+
+    /// Milestone 50 — declare a liveliness subscriber. Returns the
+    /// same `subscription` resource shape as `subscribe`; consumers
+    /// distinguish alive/dead-token events via the sample's `kind`.
+    fn liveliness_declare_subscriber(
+        &self,
+        key_expr: String,
+    ) -> Result<SubscriptionResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let sub = drive(async {
+            session
+                .liveliness()
+                .declare_subscriber(key_expr.as_str())
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("liveliness-declare-subscriber failed: {e}")))
+        })?;
+        Ok(SubscriptionResourceHandle::new(SubscriptionResource {
+            inner: Mutex::new(Some(sub)),
+        }))
+    }
+
+    /// Milestone 50 — enumerate currently-alive liveliness tokens
+    /// matching `key_expr`. Returns a `reply-stream` that completes
+    /// once every reachable token has been reported.
+    fn liveliness_get(
+        &self,
+        key_expr: String,
+        timeout_ms: Option<u64>,
+    ) -> Result<ReplyStreamResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let replies = drive(async {
+            let mut builder = session.liveliness().get(key_expr.as_str());
+            if let Some(ms) = timeout_ms {
+                builder = builder.timeout(std::time::Duration::from_millis(ms));
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("liveliness-get failed: {e}")))
+        })?;
+        Ok(ReplyStreamResourceHandle::new(ReplyStreamResource {
+            inner: Mutex::new(Some(replies)),
         }))
     }
 
@@ -1431,6 +1516,21 @@ impl GuestPublisher for PublisherResource {
 }
 
 // ---------------------------------------------------------------------------
+// Guest impl for the `liveliness-token` resource (Milestone 50).
+// ---------------------------------------------------------------------------
+
+impl GuestLivelinessToken for LivelinessTokenResource {
+    fn undeclare(&self) {
+        // Take the token out; dropping it triggers upstream's
+        // LivelinessToken::Drop which publishes the terminating
+        // Delete sample. Idempotent.
+        if let Some(t) = self.inner.lock().unwrap().take() {
+            drop(t);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Send/Sync assertion.
 //
 // Both resource types need Send + Sync so wit-bindgen can store them in
@@ -1449,6 +1549,7 @@ fn _static_assertions() {
     _assert_send_sync::<ReplyStreamResource>();
     _assert_send_sync::<QueryResource>();
     _assert_send_sync::<PublisherResource>();
+    _assert_send_sync::<LivelinessTokenResource>();
     _assert_send_sync::<Arc<SessionResource>>();
 }
 

@@ -156,6 +156,14 @@ export class Link {
   private constructor();
 }
 
+export class LivelinessToken {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  undeclare(): void;
+}
+
 export class Publisher {
   /**
    * This type does not have a public constructor.
@@ -212,6 +220,9 @@ export class Session {
   resetPutStatsAtEpoch(epoch: bigint): void;
   subscribe(keyExpr: string): Subscription;
   declareQueryable(keyExpr: string): Queryable;
+  livelinessDeclareToken(keyExpr: string): LivelinessToken;
+  livelinessDeclareSubscriber(keyExpr: string): Subscription;
+  livelinessGet(keyExpr: string, timeoutMs: bigint | undefined): ReplyStream;
   declarePublisher(keyExpr: string): Publisher;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
   getWithOptions(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation, target: QueryTarget | undefined, timeoutMs: bigint | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, encoding: string | undefined): ReplyStream;

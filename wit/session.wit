@@ -321,6 +321,19 @@ interface session {
         close: func();
     }
 
+    /// Milestone 50 — a live liveliness token whose lifetime signals
+    /// the session's aliveness on the key expression. Wraps upstream
+    /// `zenoh::liveliness::LivelinessToken`. Liveliness subscribers
+    /// on matching keys observe a Put sample when a token is declared
+    /// and a Delete sample when it's undeclared (or when the owning
+    /// session terminates without an explicit undeclare).
+    resource liveliness-token {
+        /// Explicit undeclare. Idempotent. Dropping the resource
+        /// without calling `undeclare` also undeclares (via upstream's
+        /// LivelinessToken::Drop).
+        undeclare: func();
+    }
+
     /// Milestone 44 — a live publisher for repeat put/delete on a fixed
     /// key expression. Wraps upstream `zenoh::pubsub::Publisher`, which
     /// caches the resolved key-expression WireExpr so subsequent
@@ -931,6 +944,27 @@ interface session {
         /// resource whose `next-query` yields incoming queries.
         /// Milestone 7 — Get/Queryable functional completeness.
         declare-queryable: func(key-expr: string) -> result<queryable, session-error>;
+
+        /// Milestone 50 — declare a liveliness token on `key-expr`.
+        /// The token is alive as long as the returned resource is alive;
+        /// dropping it (or calling `undeclare`) publishes a Delete
+        /// sample to liveliness subscribers matching the key.
+        liveliness-declare-token: func(key-expr: string) -> result<liveliness-token, session-error>;
+
+        /// Milestone 50 — declare a liveliness subscriber on `key-expr`.
+        /// Yields Put samples when tokens matching the key are
+        /// declared, Delete samples when they're undeclared or when
+        /// the owning session terminates without explicit undeclare.
+        /// Returns a plain `subscription` (same poll shape as
+        /// `subscribe`); use the sample's `kind` field to distinguish
+        /// alive-token vs dead-token events.
+        liveliness-declare-subscriber: func(key-expr: string) -> result<subscription, session-error>;
+
+        /// Milestone 50 — query the current set of matching liveliness
+        /// tokens. Returns a `reply-stream` where each reply's key-expr
+        /// identifies a currently-alive token; the stream completes
+        /// once every reachable token has been enumerated.
+        liveliness-get: func(key-expr: string, timeout-ms: option<u64>) -> result<reply-stream, session-error>;
 
         /// Milestone 44 — declare a publisher on `key-expr`. Returns a
         /// `publisher` resource whose `put` / `delete` publish to that

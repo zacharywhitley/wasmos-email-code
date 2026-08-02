@@ -1618,6 +1618,137 @@ pub mod exports {
                         }
                     }
                 }
+                /// Milestone 50 — a live liveliness token whose lifetime signals
+                /// the session's aliveness on the key expression. Wraps upstream
+                /// `zenoh::liveliness::LivelinessToken`. Liveliness subscribers
+                /// on matching keys observe a Put sample when a token is declared
+                /// and a Delete sample when it's undeclared (or when the owning
+                /// session terminates without an explicit undeclare).
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct LivelinessToken {
+                    handle: _rt::Resource<LivelinessToken>,
+                }
+                type _LivelinessTokenRep<T> = Option<T>;
+                impl LivelinessToken {
+                    /// Creates a new resource from the specified representation.
+                    ///
+                    /// This function will create a new resource handle by moving `val` onto
+                    /// the heap and then passing that heap pointer to the component model to
+                    /// create a handle. The owned handle is then returned as `LivelinessToken`.
+                    pub fn new<T: GuestLivelinessToken>(val: T) -> Self {
+                        Self::type_guard::<T>();
+                        let val: _LivelinessTokenRep<T> = Some(val);
+                        let ptr: *mut _LivelinessTokenRep<T> = _rt::Box::into_raw(
+                            _rt::Box::new(val),
+                        );
+                        unsafe { Self::from_handle(T::_resource_new(ptr.cast())) }
+                    }
+                    /// Gets access to the underlying `T` which represents this resource.
+                    pub fn get<T: GuestLivelinessToken>(&self) -> &T {
+                        let ptr = unsafe { &*self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    /// Gets mutable access to the underlying `T` which represents this
+                    /// resource.
+                    pub fn get_mut<T: GuestLivelinessToken>(&mut self) -> &mut T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_mut().unwrap()
+                    }
+                    /// Consumes this resource and returns the underlying `T`.
+                    pub fn into_inner<T: GuestLivelinessToken>(self) -> T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.take().unwrap()
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn from_handle(handle: u32) -> Self {
+                        Self {
+                            handle: unsafe { _rt::Resource::from_handle(handle) },
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub fn take_handle(&self) -> u32 {
+                        _rt::Resource::take_handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    pub fn handle(&self) -> u32 {
+                        _rt::Resource::handle(&self.handle)
+                    }
+                    #[doc(hidden)]
+                    fn type_guard<T: 'static>() {
+                        use core::any::TypeId;
+                        static mut LAST_TYPE: Option<TypeId> = None;
+                        unsafe {
+                            assert!(! cfg!(target_feature = "atomics"));
+                            let id = TypeId::of::<T>();
+                            match LAST_TYPE {
+                                Some(ty) => {
+                                    assert!(
+                                        ty == id, "cannot use two types with this resource type"
+                                    )
+                                }
+                                None => LAST_TYPE = Some(id),
+                            }
+                        }
+                    }
+                    #[doc(hidden)]
+                    pub unsafe fn dtor<T: 'static>(handle: *mut u8) {
+                        Self::type_guard::<T>();
+                        let _ = unsafe {
+                            _rt::Box::from_raw(handle as *mut _LivelinessTokenRep<T>)
+                        };
+                    }
+                    fn as_ptr<T: GuestLivelinessToken>(
+                        &self,
+                    ) -> *mut _LivelinessTokenRep<T> {
+                        LivelinessToken::type_guard::<T>();
+                        T::_resource_rep(self.handle()).cast()
+                    }
+                }
+                /// A borrowed version of [`LivelinessToken`] which represents a borrowed value
+                /// with the lifetime `'a`.
+                #[derive(Debug)]
+                #[repr(transparent)]
+                pub struct LivelinessTokenBorrow<'a> {
+                    rep: *mut u8,
+                    _marker: core::marker::PhantomData<&'a LivelinessToken>,
+                }
+                impl<'a> LivelinessTokenBorrow<'a> {
+                    #[doc(hidden)]
+                    pub unsafe fn lift(rep: usize) -> Self {
+                        Self {
+                            rep: rep as *mut u8,
+                            _marker: core::marker::PhantomData,
+                        }
+                    }
+                    /// Gets access to the underlying `T` in this resource.
+                    pub fn get<T: GuestLivelinessToken>(&self) -> &T {
+                        let ptr = unsafe { &mut *self.as_ptr::<T>() };
+                        ptr.as_ref().unwrap()
+                    }
+                    fn as_ptr<T: 'static>(&self) -> *mut _LivelinessTokenRep<T> {
+                        LivelinessToken::type_guard::<T>();
+                        self.rep.cast()
+                    }
+                }
+                unsafe impl _rt::WasmResource for LivelinessToken {
+                    #[inline]
+                    unsafe fn drop(_handle: u32) {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        unreachable!();
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-drop]liveliness-token"]
+                                fn drop(_: u32);
+                            }
+                            unsafe { drop(_handle) };
+                        }
+                    }
+                }
                 /// Milestone 44 — a live publisher for repeat put/delete on a fixed
                 /// key expression. Wraps upstream `zenoh::pubsub::Publisher`, which
                 /// caches the resolved key-expression WireExpr so subsequent
@@ -3573,6 +3704,17 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_liveliness_token_undeclare_cabi<
+                    T: GuestLivelinessToken,
+                >(arg0: *mut u8) {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    T::undeclare(
+                        unsafe { LivelinessTokenBorrow::lift(arg0 as u32 as usize) }
+                            .get(),
+                    );
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_publisher_put_cabi<T: GuestPublisher>(
                     arg0: *mut u8,
                     arg1: *mut u8,
@@ -5454,6 +5596,461 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_liveliness_declare_token_cabi<
+                    T: GuestSession,
+                >(arg0: *mut u8, arg1: *mut u8, arg2: usize) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let result1 = T::liveliness_declare_token(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(e) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr2
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_liveliness_declare_token<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_liveliness_declare_subscriber_cabi<
+                    T: GuestSession,
+                >(arg0: *mut u8, arg1: *mut u8, arg2: usize) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let result1 = T::liveliness_declare_subscriber(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(e) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr2
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_liveliness_declare_subscriber<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_liveliness_get_cabi<
+                    T: GuestSession,
+                >(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                    arg3: i32,
+                    arg4: i64,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let result1 = T::liveliness_get(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                        match arg3 {
+                            0 => None,
+                            1 => {
+                                let e = arg4 as u64;
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(e) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr2
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_liveliness_get<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_session_declare_publisher_cabi<
                     T: GuestSession,
                 >(arg0: *mut u8, arg1: *mut u8, arg2: usize) -> *mut u8 {
@@ -6839,6 +7436,7 @@ pub mod exports {
                     type Query: GuestQuery;
                     type Queryable: GuestQueryable;
                     type ReplyStream: GuestReplyStream;
+                    type LivelinessToken: GuestLivelinessToken;
                     type Publisher: GuestPublisher;
                     type Session: GuestSession;
                     /// Open a Zenoh session against the supplied JSON5 config string.
@@ -7154,6 +7752,56 @@ pub mod exports {
                     /// Explicit close of the reply stream. Idempotent. Dropping the
                     /// resource without calling `close` also closes.
                     fn close(&self) -> ();
+                }
+                pub trait GuestLivelinessToken: 'static {
+                    #[doc(hidden)]
+                    unsafe fn _resource_new(val: *mut u8) -> u32
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = val;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-new]liveliness-token"]
+                                fn new(_: *mut u8) -> u32;
+                            }
+                            unsafe { new(val) }
+                        }
+                    }
+                    #[doc(hidden)]
+                    fn _resource_rep(handle: u32) -> *mut u8
+                    where
+                        Self: Sized,
+                    {
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            let _ = handle;
+                            unreachable!();
+                        }
+                        #[cfg(target_arch = "wasm32")]
+                        {
+                            #[link(
+                                wasm_import_module = "[export]zenoh:runtime/session@0.1.0"
+                            )]
+                            unsafe extern "C" {
+                                #[link_name = "[resource-rep]liveliness-token"]
+                                fn rep(_: u32) -> *mut u8;
+                            }
+                            unsafe { rep(handle) }
+                        }
+                    }
+                    /// Explicit undeclare. Idempotent. Dropping the resource
+                    /// without calling `undeclare` also undeclares (via upstream's
+                    /// LivelinessToken::Drop).
+                    fn undeclare(&self) -> ();
                 }
                 pub trait GuestPublisher: 'static {
                     #[doc(hidden)]
@@ -7484,6 +8132,34 @@ pub mod exports {
                         &self,
                         key_expr: _rt::String,
                     ) -> Result<Queryable, SessionError>;
+                    /// Milestone 50 — declare a liveliness token on `key-expr`.
+                    /// The token is alive as long as the returned resource is alive;
+                    /// dropping it (or calling `undeclare`) publishes a Delete
+                    /// sample to liveliness subscribers matching the key.
+                    fn liveliness_declare_token(
+                        &self,
+                        key_expr: _rt::String,
+                    ) -> Result<LivelinessToken, SessionError>;
+                    /// Milestone 50 — declare a liveliness subscriber on `key-expr`.
+                    /// Yields Put samples when tokens matching the key are
+                    /// declared, Delete samples when they're undeclared or when
+                    /// the owning session terminates without explicit undeclare.
+                    /// Returns a plain `subscription` (same poll shape as
+                    /// `subscribe`); use the sample's `kind` field to distinguish
+                    /// alive-token vs dead-token events.
+                    fn liveliness_declare_subscriber(
+                        &self,
+                        key_expr: _rt::String,
+                    ) -> Result<Subscription, SessionError>;
+                    /// Milestone 50 — query the current set of matching liveliness
+                    /// tokens. Returns a `reply-stream` where each reply's key-expr
+                    /// identifies a currently-alive token; the stream completes
+                    /// once every reachable token has been enumerated.
+                    fn liveliness_get(
+                        &self,
+                        key_expr: _rt::String,
+                        timeout_ms: Option<u64>,
+                    ) -> Result<ReplyStream, SessionError>;
                     /// Milestone 44 — declare a publisher on `key-expr`. Returns a
                     /// `publisher` resource whose `put` / `delete` publish to that
                     /// key. Cheaper than repeated `session.put(...)` on the same
@@ -7781,6 +8457,13 @@ pub mod exports {
                         _export_method_reply_stream_close_cabi::<<$ty as
                         $($path_to_types)*:: Guest >::ReplyStream > (arg0) } } #[unsafe
                         (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]liveliness-token.undeclare")]
+                        unsafe extern "C" fn
+                        export_method_liveliness_token_undeclare(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        _export_method_liveliness_token_undeclare_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::LivelinessToken > (arg0) } }
+                        #[unsafe (export_name =
                         "zenoh:runtime/session@0.1.0#[method]publisher.put")] unsafe
                         extern "C" fn export_method_publisher_put(arg0 : * mut u8, arg1 :
                         * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
@@ -7922,6 +8605,50 @@ pub mod exports {
                         __post_return_method_session_declare_queryable::<<$ty as
                         $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
                         (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.liveliness-declare-token")]
+                        unsafe extern "C" fn
+                        export_method_session_liveliness_declare_token(arg0 : * mut u8,
+                        arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_session_liveliness_declare_token_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2) } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.liveliness-declare-token")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_liveliness_declare_token(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_session_liveliness_declare_token::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.liveliness-declare-subscriber")]
+                        unsafe extern "C" fn
+                        export_method_session_liveliness_declare_subscriber(arg0 : * mut
+                        u8, arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_session_liveliness_declare_subscriber_cabi::<<$ty
+                        as $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2) } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.liveliness-declare-subscriber")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_liveliness_declare_subscriber(arg0 :
+                        * mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_session_liveliness_declare_subscriber::<<$ty
+                        as $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.liveliness-get")]
+                        unsafe extern "C" fn export_method_session_liveliness_get(arg0 :
+                        * mut u8, arg1 : * mut u8, arg2 : usize, arg3 : i32, arg4 : i64,)
+                        -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_session_liveliness_get_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2, arg3,
+                        arg4) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.liveliness-get")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_liveliness_get(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_session_liveliness_get::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.declare-publisher")]
                         unsafe extern "C" fn export_method_session_declare_publisher(arg0
                         : * mut u8, arg1 : * mut u8, arg2 : usize,) -> * mut u8 { unsafe
@@ -8034,6 +8761,11 @@ pub mod exports {
                         u8) { unsafe { $($path_to_types)*:: ReplyStream::dtor::< <$ty as
                         $($path_to_types)*:: Guest >::ReplyStream > (rep) } } }; const _
                         : () = { #[doc(hidden)] #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[dtor]liveliness-token")]
+                        #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
+                        u8) { unsafe { $($path_to_types)*:: LivelinessToken::dtor::< <$ty
+                        as $($path_to_types)*:: Guest >::LivelinessToken > (rep) } } };
+                        const _ : () = { #[doc(hidden)] #[unsafe (export_name =
                         "zenoh:runtime/session@0.1.0#[dtor]publisher")]
                         #[allow(non_snake_case)] unsafe extern "C" fn dtor(rep : * mut
                         u8) { unsafe { $($path_to_types)*:: Publisher::dtor::< <$ty as
@@ -8298,8 +9030,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3948] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe4\x1d\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4222] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf6\x1f\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -8314,7 +9046,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\x8d\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\x98\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -8325,60 +9057,66 @@ e\x03\0\x0e\x04\0\x0csubscription\x03\x01\x01r\x01\x04modes\x04\0\x13query-conso
 lidation\x03\0\x11\x01r\x06\x08key-exprs\x07payload\x0a\x08encodings\x0ctimestam\
 p-ns\x0b\x0bsource-info\x0c\x0aattachment\x0d\x04\0\x05reply\x03\0\x13\x01q\x02\x02\
 ok\x01\x14\0\x03err\x01s\0\x04\0\x0creply-result\x03\0\x15\x04\0\x05query\x03\x01\
-\x04\0\x09queryable\x03\x01\x04\0\x0creply-stream\x03\x01\x04\0\x09publisher\x03\
-\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12unknown-subscriberw\x07timeoutw\x05\
-otherw\x04\0\x0fdrops-by-reason\x03\0\x1b\x01r\x02\x03zids\x05countw\x04\0\x19dr\
-ops-by-subscriber-entry\x03\0\x1d\x01p\x1e\x01r\x0a\x0atotal-putsw\x0aput-errors\
-w\x15last-put-timestamp-ns\x0b\x07droppedw\x10subscriber-dropsw\x0fdrops-by-reas\
-on\x1c\x13drops-by-subscriber\x1f\x1bdrops-by-subscriber-evictedw\x0breset-epoch\
-w\x17drops-by-subscriber-capw\x04\0\x09put-stats\x03\0\x20\x01q\x03\x05block\0\0\
-\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\"\x01m\x03\x0d\
-best-matching\x03all\x0call-complete\x04\0\x0cquery-target\x03\0$\x01ps\x01r\x03\
-\x03zids\x07routers&\x05peers&\x04\0\x0csession-info\x03\0'\x01m\x07\x09real-tim\
-e\x10interactive-high\x0finteractive-low\x09data-high\x04data\x08data-low\x0abac\
-kground\x04\0\x08priority\x03\0)\x01m\x02\x0bbest-effort\x08reliable\x04\0\x0bre\
-liability\x03\0+\x04\0\x07session\x03\x01\x01h\x10\x01k\x0f\x01@\x01\x04self.\0/\
-\x04\0\x20[method]subscription.next-sample\x010\x01p\x0f\x01@\x02\x04self.\x09ma\
-x-county\01\x04\0&[method]subscription.next-sample-batch\x012\x01@\x01\x04self.\x01\
-\0\x04\0\x1a[method]subscription.close\x013\x01h\x17\x01@\x01\x04self4\0s\x04\0\x16\
-[method]query.key-expr\x015\x04\0\x18[method]query.parameters\x015\x01@\x01\x04s\
-elf4\0\x0d\x04\0\x15[method]query.payload\x016\x01ks\x01@\x01\x04self4\07\x04\0\x16\
-[method]query.encoding\x018\x01j\0\x01\x05\x01@\x04\x04self4\x08key-exprs\x07pay\
-load\x0a\x08encodings\09\x04\0\x13[method]query.reply\x01:\x01@\x02\x04self4\x07\
-messages\09\x04\0\x19[method]query.reply-error\x01;\x01@\x01\x04self4\x01\0\x04\0\
-\x14[method]query.finish\x01<\x01h\x18\x01i\x17\x01k>\x01@\x01\x04self=\0?\x04\0\
-\x1c[method]queryable.next-query\x01@\x01@\x01\x04self=\x01\0\x04\0\x17[method]q\
-ueryable.close\x01A\x01h\x19\x01k\x16\x01@\x01\x04self\xc2\0\0\xc3\0\x04\0\x1f[m\
-ethod]reply-stream.next-reply\x01D\x01@\x01\x04self\xc2\0\x01\0\x04\0\x1a[method\
-]reply-stream.close\x01E\x01h\x1a\x01@\x02\x04self\xc6\0\x07payload\x0a\09\x04\0\
-\x15[method]publisher.put\x01G\x01@\x01\x04self\xc6\0\09\x04\0\x18[method]publis\
-her.delete\x01H\x01@\x01\x04self\xc6\0\x01\0\x04\0\x1b[method]publisher.undeclar\
-e\x01I\x01h-\x01@\x03\x04self\xca\0\x08key-exprs\x07payload\x0a\09\x04\0\x13[met\
-hod]session.put\x01K\x01j\x01(\x01\x05\x01@\x01\x04self\xca\0\0\xcc\0\x04\0\x14[\
-method]session.info\x01M\x01@\x02\x04self\xca\0\x08key-exprs\09\x04\0\x16[method\
-]session.delete\x01N\x01k#\x01k*\x01k,\x01k\x7f\x01@\x09\x04self\xca\0\x08key-ex\
-prs\x07payload\x0a\x12congestion-control\xcf\0\x0aattachment\x0d\x08priority\xd0\
-\0\x0breliability\xd1\0\x07express\xd2\0\x08encoding7\09\x04\0\x20[method]sessio\
-n.put-with-options\x01S\x01@\x01\x04self\xca\0\0!\x04\0\x19[method]session.put-s\
-tats\x01T\x01@\x01\x04self\xca\0\09\x04\0\x1f[method]session.reset-put-stats\x01\
-U\x01@\x02\x04self\xca\0\x05epochw\09\x04\0([method]session.reset-put-stats-at-e\
-poch\x01V\x01i\x10\x01j\x01\xd7\0\x01\x05\x01@\x02\x04self\xca\0\x08key-exprs\0\xd8\
-\0\x04\0\x19[method]session.subscribe\x01Y\x01i\x18\x01j\x01\xda\0\x01\x05\x01@\x02\
-\x04self\xca\0\x08key-exprs\0\xdb\0\x04\0![method]session.declare-queryable\x01\\\
-\x01i\x1a\x01j\x01\xdd\0\x01\x05\x01@\x02\x04self\xca\0\x08key-exprs\0\xde\0\x04\
-\0![method]session.declare-publisher\x01_\x01i\x19\x01j\x01\xe0\0\x01\x05\x01@\x04\
-\x04self\xca\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\0\xe1\0\x04\0\x13\
-[method]session.get\x01b\x01k%\x01@\x0b\x04self\xca\0\x08selectors\x07payload\x0d\
-\x0dconsolidation\x12\x06target\xe3\0\x0atimeout-ms\x0b\x0aattachment\x0d\x08pri\
-ority\xd0\0\x12congestion-control\xcf\0\x07express\xd2\0\x08encoding7\0\xe1\0\x04\
-\0\x20[method]session.get-with-options\x01d\x04\0\x15[method]session.close\x01U\x01\
-@\x02\x04self\xca\0\x0atimeout-msy\09\x04\0\x1b[method]session.close-async\x01e\x01\
-@\x02\x04self\xca\0\x07park-msy\09\x04\0\x14[method]session.pump\x01f\x01@\x02\x04\
-self\xca\0\x0cconfig-json5s\09\x04\0\x1d[method]session.update-config\x01g\x01i-\
-\x01j\x01\xe8\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xe9\0\x04\0\x04open\x01j\x04\
-\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@\
-0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cpr\
-ocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\x04\0\x09queryable\x03\x01\x04\0\x0creply-stream\x03\x01\x04\0\x10liveliness-to\
+ken\x03\x01\x04\0\x09publisher\x03\x01\x01r\x05\x0aqueue-fullw\x0bface-closedw\x12\
+unknown-subscriberw\x07timeoutw\x05otherw\x04\0\x0fdrops-by-reason\x03\0\x1c\x01\
+r\x02\x03zids\x05countw\x04\0\x19drops-by-subscriber-entry\x03\0\x1e\x01p\x1f\x01\
+r\x0a\x0atotal-putsw\x0aput-errorsw\x15last-put-timestamp-ns\x0b\x07droppedw\x10\
+subscriber-dropsw\x0fdrops-by-reason\x1d\x13drops-by-subscriber\x20\x1bdrops-by-\
+subscriber-evictedw\x0breset-epochw\x17drops-by-subscriber-capw\x04\0\x09put-sta\
+ts\x03\0!\x01q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12conge\
+stion-control\x03\0#\x01m\x03\x0dbest-matching\x03all\x0call-complete\x04\0\x0cq\
+uery-target\x03\0%\x01ps\x01r\x03\x03zids\x07routers'\x05peers'\x04\0\x0csession\
+-info\x03\0(\x01m\x07\x09real-time\x10interactive-high\x0finteractive-low\x09dat\
+a-high\x04data\x08data-low\x0abackground\x04\0\x08priority\x03\0*\x01m\x02\x0bbe\
+st-effort\x08reliable\x04\0\x0breliability\x03\0,\x04\0\x07session\x03\x01\x01h\x10\
+\x01k\x0f\x01@\x01\x04self/\00\x04\0\x20[method]subscription.next-sample\x011\x01\
+p\x0f\x01@\x02\x04self/\x09max-county\02\x04\0&[method]subscription.next-sample-\
+batch\x013\x01@\x01\x04self/\x01\0\x04\0\x1a[method]subscription.close\x014\x01h\
+\x17\x01@\x01\x04self5\0s\x04\0\x16[method]query.key-expr\x016\x04\0\x18[method]\
+query.parameters\x016\x01@\x01\x04self5\0\x0d\x04\0\x15[method]query.payload\x01\
+7\x01ks\x01@\x01\x04self5\08\x04\0\x16[method]query.encoding\x019\x01j\0\x01\x05\
+\x01@\x04\x04self5\x08key-exprs\x07payload\x0a\x08encodings\0:\x04\0\x13[method]\
+query.reply\x01;\x01@\x02\x04self5\x07messages\0:\x04\0\x19[method]query.reply-e\
+rror\x01<\x01@\x01\x04self5\x01\0\x04\0\x14[method]query.finish\x01=\x01h\x18\x01\
+i\x17\x01k?\x01@\x01\x04self>\0\xc0\0\x04\0\x1c[method]queryable.next-query\x01A\
+\x01@\x01\x04self>\x01\0\x04\0\x17[method]queryable.close\x01B\x01h\x19\x01k\x16\
+\x01@\x01\x04self\xc3\0\0\xc4\0\x04\0\x1f[method]reply-stream.next-reply\x01E\x01\
+@\x01\x04self\xc3\0\x01\0\x04\0\x1a[method]reply-stream.close\x01F\x01h\x1a\x01@\
+\x01\x04self\xc7\0\x01\0\x04\0\"[method]liveliness-token.undeclare\x01H\x01h\x1b\
+\x01@\x02\x04self\xc9\0\x07payload\x0a\0:\x04\0\x15[method]publisher.put\x01J\x01\
+@\x01\x04self\xc9\0\0:\x04\0\x18[method]publisher.delete\x01K\x01@\x01\x04self\xc9\
+\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01L\x01h.\x01@\x03\x04self\xcd\0\x08\
+key-exprs\x07payload\x0a\0:\x04\0\x13[method]session.put\x01N\x01j\x01)\x01\x05\x01\
+@\x01\x04self\xcd\0\0\xcf\0\x04\0\x14[method]session.info\x01P\x01@\x02\x04self\xcd\
+\0\x08key-exprs\0:\x04\0\x16[method]session.delete\x01Q\x01k$\x01k+\x01k-\x01k\x7f\
+\x01@\x09\x04self\xcd\0\x08key-exprs\x07payload\x0a\x12congestion-control\xd2\0\x0a\
+attachment\x0d\x08priority\xd3\0\x0breliability\xd4\0\x07express\xd5\0\x08encodi\
+ng8\0:\x04\0\x20[method]session.put-with-options\x01V\x01@\x01\x04self\xcd\0\0\"\
+\x04\0\x19[method]session.put-stats\x01W\x01@\x01\x04self\xcd\0\0:\x04\0\x1f[met\
+hod]session.reset-put-stats\x01X\x01@\x02\x04self\xcd\0\x05epochw\0:\x04\0([meth\
+od]session.reset-put-stats-at-epoch\x01Y\x01i\x10\x01j\x01\xda\0\x01\x05\x01@\x02\
+\x04self\xcd\0\x08key-exprs\0\xdb\0\x04\0\x19[method]session.subscribe\x01\\\x01\
+i\x18\x01j\x01\xdd\0\x01\x05\x01@\x02\x04self\xcd\0\x08key-exprs\0\xde\0\x04\0![\
+method]session.declare-queryable\x01_\x01i\x1a\x01j\x01\xe0\0\x01\x05\x01@\x02\x04\
+self\xcd\0\x08key-exprs\0\xe1\0\x04\0([method]session.liveliness-declare-token\x01\
+b\x04\0-[method]session.liveliness-declare-subscriber\x01\\\x01i\x19\x01j\x01\xe3\
+\0\x01\x05\x01@\x03\x04self\xcd\0\x08key-exprs\x0atimeout-ms\x0b\0\xe4\0\x04\0\x1e\
+[method]session.liveliness-get\x01e\x01i\x1b\x01j\x01\xe6\0\x01\x05\x01@\x02\x04\
+self\xcd\0\x08key-exprs\0\xe7\0\x04\0![method]session.declare-publisher\x01h\x01\
+@\x04\x04self\xcd\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\0\xe4\0\x04\
+\0\x13[method]session.get\x01i\x01k&\x01@\x0b\x04self\xcd\0\x08selectors\x07payl\
+oad\x0d\x0dconsolidation\x12\x06target\xea\0\x0atimeout-ms\x0b\x0aattachment\x0d\
+\x08priority\xd3\0\x12congestion-control\xd2\0\x07express\xd5\0\x08encoding8\0\xe4\
+\0\x04\0\x20[method]session.get-with-options\x01k\x04\0\x15[method]session.close\
+\x01X\x01@\x02\x04self\xcd\0\x0atimeout-msy\0:\x04\0\x1b[method]session.close-as\
+ync\x01l\x01@\x02\x04self\xcd\0\x07park-msy\0:\x04\0\x14[method]session.pump\x01\
+m\x01@\x02\x04self\xcd\0\x0cconfig-json5s\0:\x04\0\x1d[method]session.update-con\
+fig\x01n\x01i.\x01j\x01\xef\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xf0\0\x04\0\x04\
+open\x01q\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/sessi\
+on-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09produc\
+ers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060\
+.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

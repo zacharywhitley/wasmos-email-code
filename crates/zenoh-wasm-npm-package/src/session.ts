@@ -34,6 +34,7 @@ import { loadRaw, type RawSession, type RawCongestionControl, type RawSessionInf
 export type SessionInfo = RawSessionInfo;
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Publisher } from './publisher.js';
+import { LivelinessToken } from './liveliness.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
 import { ReplyStream, type ReplyStreamOptions } from './reply-stream.js';
 import { wrapAsync, wrapSessionError, ZenohSessionError } from './errors.js';
@@ -2062,6 +2063,68 @@ export class Session implements SessionGate {
             async () => wrapAsync(async () => await this.raw.declareQueryable(keyExpr)),
         );
         return new Queryable(rawQ, opts, this);
+    }
+
+    /**
+     * Milestone 50 — declare a liveliness token on `keyExpr`. Token
+     * lifetime signals this session's aliveness on the key; dropping
+     * the returned token (or calling `undeclare()`) publishes a
+     * Delete sample to liveliness subscribers.
+     */
+    async livelinessDeclareToken(keyExpr: string): Promise<LivelinessToken> {
+        this.guardOpen();
+        if (typeof this.raw.livelinessDeclareToken !== 'function') {
+            throw new Error(
+                'liveliness unavailable — the loaded wasm baseline predates M50. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        const rawT = await this.runGuarded(
+            `session.livelinessDeclareToken(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.livelinessDeclareToken!(keyExpr)),
+        );
+        return new LivelinessToken(rawT);
+    }
+
+    /**
+     * Milestone 50 — declare a liveliness subscriber on `keyExpr`.
+     * Returns a `Subscription` yielding `Sample` events; use
+     * `sample.kind` (`'put'` = token alive, `'delete'` = token dead)
+     * to distinguish.
+     */
+    async livelinessDeclareSubscriber(keyExpr: string): Promise<Subscription> {
+        this.guardOpen();
+        if (typeof this.raw.livelinessDeclareSubscriber !== 'function') {
+            throw new Error(
+                'liveliness unavailable — the loaded wasm baseline predates M50. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        const rawSub = await this.runGuarded(
+            `session.livelinessDeclareSubscriber(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.livelinessDeclareSubscriber!(keyExpr)),
+        );
+        return new Subscription(rawSub, undefined, this);
+    }
+
+    /**
+     * Milestone 50 — query currently-alive liveliness tokens matching
+     * `keyExpr`. Returns a `ReplyStream` where each reply's key-expr
+     * identifies an alive token.
+     */
+    async livelinessGet(keyExpr: string, timeoutMs?: bigint): Promise<ReplyStream> {
+        this.guardOpen();
+        if (typeof this.raw.livelinessGet !== 'function') {
+            throw new Error(
+                'liveliness unavailable — the loaded wasm baseline predates M50. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        const rawStream = await this.runGuarded(
+            `session.livelinessGet(${keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.livelinessGet!(keyExpr, timeoutMs)),
+        );
+        return new ReplyStream(rawStream, undefined, this);
     }
 
     /**

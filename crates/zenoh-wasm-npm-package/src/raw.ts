@@ -154,6 +154,11 @@ export interface RawSessionInfo {
 /** Milestone 49 — QueryTarget for get. */
 export type RawQueryTarget = 'best-matching' | 'all' | 'all-complete';
 
+/** Milestone 50 — raw liveliness token. */
+export interface RawLivelinessToken {
+    undeclare(): Promise<void>;
+}
+
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
  * Shape mirrors the WIT `drops-by-reason` record; slot order matches
  * upstream `DropReason` enum discriminants (0=QueueFull, 1=FaceClosed,
@@ -284,6 +289,13 @@ export interface RawSession {
         express: boolean | undefined,
         encoding: string | undefined,
     ): Promise<RawReplyStream>;
+    /**
+     * Milestone 50 — liveliness token / subscriber / get.
+     * Optional at runtime for pre-M50 baselines.
+     */
+    livelinessDeclareToken?(keyExpr: string): Promise<RawLivelinessToken>;
+    livelinessDeclareSubscriber?(keyExpr: string): Promise<RawSubscription>;
+    livelinessGet?(keyExpr: string, timeoutMs: bigint | undefined): Promise<RawReplyStream>;
     get(
         selector: string,
         payload: Uint8Array | undefined,
