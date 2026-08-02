@@ -124,7 +124,7 @@ diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/reg
 index 6d30f7fab..27274b39f 100644
 --- a/zenoh/src/net/tests/regions/dropnotice.rs
 +++ b/zenoh/src/net/tests/regions/dropnotice.rs
-@@ -2523,5 +2523,393 @@
+@@ -2523,5 +2523,395 @@
           drop_notice_supported=false must NOT spawn a task — observed \
           {} OAM_DROP_NOTICE frames after a 1_100ms wait (> one 700ms tick)",
          oams.len(),

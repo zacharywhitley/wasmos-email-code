@@ -329,8 +329,8 @@ diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/reg
 index 6d30f7fab..fcd9520a7 100644
 --- a/zenoh/src/net/tests/regions/dropnotice.rs
 +++ b/zenoh/src/net/tests/regions/dropnotice.rs
-@@ -2525,3 +2525,207 @@ fn m38_override_respects_m36_peer_gate() {
-         oams.len(),
+@@ -2915,3 +2915,207 @@ fn m39_gate_stats_returns_empty_on_closed_session() {
+         post,
      );
  }
 +
