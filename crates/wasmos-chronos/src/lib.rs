@@ -118,6 +118,7 @@ pub mod core;
 pub mod dispatcher;
 pub mod planner;
 pub mod procedures;
+pub mod projections;
 pub mod store;
 pub mod store_sqlite;
 pub mod types;
