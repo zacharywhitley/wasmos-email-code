@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000054 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000055 Mon Sep 17 00:00:00 2001
 From: m37 <m37@local>
 Date: Sun, 2 Aug 2026 00:00:00 -0400
 Subject: [PATCH] feat(m37-retune-face): per-task retune of DropNotice
@@ -44,6 +44,18 @@ that `Gateway::new_transport_unicast` was already taking).
 cadence to `0` when the peer bit is `false` — a face whose peer
 never advertised the M36 capability stays silent even when the
 operator flips the M35 cadence live.
+
+M38 rebase note: the original 0055 drafted against post-0053 state
+conflicted with patch 0054 (M37-gate-audit) at the FaceState struct
+tail (both added fields immediately after `drop_notice_delivery`)
+and at the M37 tests region tail (both appended a "// -----" test
+section after the M36 tests). This rebased 0055 places its two new
+FaceState fields AFTER 0054's `drop_notice_gate_outcome` slot so
+the M37 fields cluster (gate_outcome + wire_flush_cadence_ms +
+peer_supports_drop_notice) and appends its 4 M37-retune-face tests
+AFTER 0054's 3 M37-gate-audit tests so the combined suite runs
+17 baseline + 3 gate-audit + 4 retune-face = 24 tests. Zero code
+semantics changed — only ordering + line-number offsets.
 
 Wired:
   * `zenoh/src/net/routing/dispatcher/face.rs`:
@@ -109,9 +121,11 @@ Backward-compat notes:
     walk retunes existing faces too.
   * M36 gate is preserved — a face whose peer never advertised
     `SupportsDropNotice` stays silent through a live retune.
-  * All 126 pre-existing `zenoh --lib --features test unstable`
-    tests pass unchanged; the new 4 M37 tests are additive
-    (130/130 passing).
+  * Composed with patch 0054 (M37-gate-audit): the full M37
+    dropnotice suite is 24 tests (17 baseline + 3 gate-audit + 4
+    retune-face) and the full zenoh --lib --features "test
+    unstable" suite is 133/133 passing (126 baseline + 3 gate-
+    audit + 4 retune-face).
   * `cargo check -p zenoh` native + wasm32-wasip2 clean.
   * `Face::emit_drop_notice` public API preserved as a delegate
     to `FaceState::emit_drop_notice` — no test-caller
@@ -126,18 +140,20 @@ ones.
 
 See docs/milestone-37-retune-face.md for the design record,
 sentinel choice rationale, and the M38-followup (cadence per
-face on top of the runtime-scoped default).
+face on top of the runtime-scoped default). See
+docs/milestone-38-combined-stack-verify.md for the composition
+verification transcript and the rebase details.
 
 ---
 diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
-index 2e91f830a..c247a9405 100644
+index 1870010..e88dc84 100644
 --- a/zenoh/src/net/routing/dispatcher/face.rs
 +++ b/zenoh/src/net/routing/dispatcher/face.rs
-@@ -769,6 +769,53 @@ pub struct FaceState {
-     /// unrecognized-OAM behaviour of pre-M34 receivers).
-     pub(crate) drop_notice_delivery:
-         Arc<Mutex<Option<std::sync::Weak<dyn Fn(DropNotice) + Send + Sync>>>>,
-+    /// Patch 0054 (M37-retune-face): live-retunable cadence slot for
+@@ -810,6 +810,53 @@ pub struct FaceState {
+     /// out for background pollers and metrics scrapers (symmetric
+     /// with the `push_drops` field's ownership shape).
+     pub(crate) drop_notice_gate_outcome: Arc<AtomicU64>,
++    /// Patch 0055 (M37-retune-face): live-retunable cadence slot for
 +    /// the per-face DropNotice OAM flush task. Value semantics:
 +    ///
 +    ///   * `0` — sentinel: no task should run (either the operator
@@ -168,7 +184,7 @@ index 2e91f830a..c247a9405 100644
 +    /// Arc it captured. Cost bound: +1 relaxed load per tick, so
 +    /// ~4 loads/sec at the default 250ms cadence — negligible.
 +    pub(crate) drop_notice_wire_flush_cadence_ms: Arc<AtomicU64>,
-+    /// Patch 0054 (M37-retune-face): cached at face-creation time
++    /// Patch 0055 (M37-retune-face): cached at face-creation time
 +    /// from `TransportUnicast::is_drop_notice_supported()` (patch
 +    /// 0053, M36-initsyn-bit). Preserves the M36 router-side gate
 +    /// across `TablesLock::update_config` retunes: a face whose
@@ -186,12 +202,12 @@ index 2e91f830a..c247a9405 100644
 +    pub(crate) peer_supports_drop_notice: bool,
  }
  
- pub(crate) struct FaceStateBuilder(FaceState);
-@@ -835,6 +882,22 @@ impl FaceStateBuilder {
-             // slot, same shape as `drop_notice_handler`. See the field
-             // doc for the install / clear / deliver lifecycle.
-             drop_notice_delivery: Arc::new(Mutex::new(None)),
-+            // Patch 0054 (M37-retune-face): cadence slot starts at 0
+ /// Patch 0054 (M37-gate-audit) — labelled encoding for the values
+@@ -919,6 +966,22 @@ impl FaceStateBuilder {
+             drop_notice_gate_outcome: Arc::new(AtomicU64::new(
+                 drop_notice_gate_outcome::OFF_CADENCE_ZERO,
+             )),
++            // Patch 0055 (M37-retune-face): cadence slot starts at 0
 +            // (no task running). Populated post-build by
 +            // `Gateway::new_transport_unicast` via
 +            // `FaceState::retune_drop_notice_wire_flush_cadence_ms` once
@@ -199,7 +215,7 @@ index 2e91f830a..c247a9405 100644
 +            // have both been resolved — that call is what actually
 +            // spawns the initial flush task.
 +            drop_notice_wire_flush_cadence_ms: Arc::new(AtomicU64::new(0)),
-+            // Patch 0054 (M37-retune-face): defaults to `false`. Set
++            // Patch 0055 (M37-retune-face): defaults to `false`. Set
 +            // via `FaceStateBuilder::peer_supports_drop_notice(true)`
 +            // in `Gateway::new_transport_unicast` when the M36
 +            // capability bit was mutually advertised. Local /
@@ -210,11 +226,11 @@ index 2e91f830a..c247a9405 100644
          })
      }
  
-@@ -892,6 +955,23 @@ impl FaceStateBuilder {
+@@ -976,6 +1039,23 @@ impl FaceStateBuilder {
          self
      }
  
-+    /// Patch 0054 (M37-retune-face): cache the peer-negotiated
++    /// Patch 0055 (M37-retune-face): cache the peer-negotiated
 +    /// `SupportsDropNotice` capability bit on the face at build time.
 +    /// Read by `TablesLock::update_config` when it walks live faces
 +    /// deciding whether a cadence retune should enable the wire flush
@@ -234,11 +250,11 @@ index 2e91f830a..c247a9405 100644
      pub(crate) fn build(self) -> FaceState {
          self.0
      }
-@@ -1131,6 +1211,170 @@ impl FaceState {
+@@ -1215,6 +1295,170 @@ impl FaceState {
      /// straddling the pair). Slots are visited in DropReason
      /// discriminant order so the emitted `drops_by_reason` array
      /// indexes 1:1 with `DropReason::as_index()`.
-+    /// Patch 0054 (M37-retune-face): publish a new wire-flush cadence
++    /// Patch 0055 (M37-retune-face): publish a new wire-flush cadence
 +    /// on this face and, if no task is currently running (previous
 +    /// stored value was 0), spawn a task on `ZRuntime::Net` that ticks
 +    /// at the *current* value of the atomic each iteration. A running
@@ -333,7 +349,7 @@ index 2e91f830a..c247a9405 100644
 +        );
 +    }
 +
-+    /// Patch 0054 (M37-retune-face): FaceState-scoped mirror of
++    /// Patch 0055 (M37-retune-face): FaceState-scoped mirror of
 +    /// `Face::emit_drop_notice`. The M37 flush task uses
 +    /// `Weak<FaceState>` (not `WeakFace`) so the task can be spawned
 +    /// from `TablesLock::update_config` where only `Arc<FaceState>`
@@ -374,7 +390,7 @@ index 2e91f830a..c247a9405 100644
 +        Some(notice)
 +    }
 +
-+    /// Patch 0054 (M37-retune-face): FaceState-scoped mirror of the
++    /// Patch 0055 (M37-retune-face): FaceState-scoped mirror of the
 +    /// M34 private helper on `Face`. See `FaceState::emit_drop_notice`
 +    /// for the rationale. Body is byte-for-byte the same as the Face
 +    /// version; only the `self.state.primitives` path collapses to
@@ -405,7 +421,7 @@ index 2e91f830a..c247a9405 100644
      pub(crate) fn snapshot_and_reset_drop_notice_aggregator(&self) -> Option<DropNotice> {
          let dropped_delta = self
              .drop_notice_dropped_since_flush
-@@ -1277,73 +1521,12 @@ impl Face {
+@@ -1361,73 +1605,12 @@ impl Face {
      /// (encode + hand to the transport's schedule) — a heavy
      /// handler blocks the flush loop.
      pub fn emit_drop_notice(&self) -> Option<DropNotice> {
@@ -476,7 +492,7 @@ index 2e91f830a..c247a9405 100644
 -                e,
 -            );
 -        }
-+        // Patch 0054 (M37-retune-face): delegate to the FaceState
++        // Patch 0055 (M37-retune-face): delegate to the FaceState
 +        // mirror so both the Face API (test callers) and the M37
 +        // background task (which holds only `Weak<FaceState>`) share
 +        // one implementation. Behaviour unchanged from M34: snapshot
@@ -485,7 +501,7 @@ index 2e91f830a..c247a9405 100644
      }
  
      /// Patch 0051 (M34-dropnotice-wire) — install a receive-side
-@@ -1422,34 +1605,30 @@ impl Face {
+@@ -1506,34 +1689,30 @@ impl Face {
      ///
      /// # Idempotency
      ///
@@ -495,7 +511,7 @@ index 2e91f830a..c247a9405 100644
 -    /// bookkeeping fits the same shape as the M33 `install_drop_
 -    /// notice_handler` "replaces previous" semantics but is left
 -    /// unenforced here to keep the LOC budget tight).
-+    /// Patch 0054 (M37-retune-face): reworked from the M34 shape.
++    /// Patch 0055 (M37-retune-face): reworked from the M34 shape.
 +    /// The method now publishes `cadence` into the FaceState's
 +    /// `drop_notice_wire_flush_cadence_ms` atomic and (if no task is
 +    /// currently running) spawns one. A second call to this method
@@ -544,7 +560,7 @@ index 2e91f830a..c247a9405 100644
  
      /// Resolves `expr` to a [`Resource`] (creating it if needed), acquires the [`Tables`] write
 diff --git a/zenoh/src/net/routing/dispatcher/tables.rs b/zenoh/src/net/routing/dispatcher/tables.rs
-index 876b0ce28..012742ab3 100644
+index 876b0ce..22cfbca 100644
 --- a/zenoh/src/net/routing/dispatcher/tables.rs
 +++ b/zenoh/src/net/routing/dispatcher/tables.rs
 @@ -661,15 +661,12 @@ impl TablesLock {
@@ -560,7 +576,7 @@ index 876b0ce28..012742ab3 100644
 -        // the cadence is consumed only inside
 -        // `Gateway::new_transport_unicast` and does not exist on
 -        // any face-local slot.
-+        // cadence. Patch 0054 (M37-retune-face) closes the M35→M36
++        // cadence. Patch 0055 (M37-retune-face) closes the M35→M36
 +        // followup — the per-face walk BELOW retunes existing tasks
 +        // in place via `FaceState::retune_drop_notice_wire_flush_cadence_ms`.
 +        // Faces constructed AFTER this call still pick up the new
@@ -583,7 +599,7 @@ index 876b0ce28..012742ab3 100644
                  "M27-live-config: resized drops_by_subscriber cap on live faces",
              );
          }
-+        // Patch 0054 (M37-retune-face): walk every live face and
++        // Patch 0055 (M37-retune-face): walk every live face and
 +        // retune its DropNotice wire-flush task cadence in place.
 +        //
 +        // The M35 patch (0052) plumbed the cadence into `TablesData`
@@ -664,14 +680,14 @@ index 876b0ce28..012742ab3 100644
      }
  }
 diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
-index e92bee4f1..949f38ebf 100644
+index 1f4a58e..412f045 100644
 --- a/zenoh/src/net/routing/gateway.rs
 +++ b/zenoh/src/net/routing/gateway.rs
 @@ -305,6 +305,23 @@ impl Gateway {
          let ingress = Arc::new(ArcSwapOption::new(InterceptorsChain::empty().into()));
          let mux = Arc::new(Mux::new(transport.clone(), InterceptorsChain::empty()));
  
-+        // Patch 0054 (M37-retune-face): hoist the M36 capability-bit
++        // Patch 0055 (M37-retune-face): hoist the M36 capability-bit
 +        // snapshot ABOVE the `FaceStateBuilder::new(...)` chain so we
 +        // can seed `FaceState::peer_supports_drop_notice` at build
 +        // time. `TablesLock::update_config` reads that field on live
@@ -697,7 +713,7 @@ index e92bee4f1..949f38ebf 100644
                  .ingress_interceptors(ingress.clone())
 -                .drops_by_subscriber_cap(drops_cap);
 +                .drops_by_subscriber_cap(drops_cap)
-+                // Patch 0054 (M37-retune-face): cache the M36
++                // Patch 0055 (M37-retune-face): cache the M36
 +                // capability bit on the face for later retune
 +                // decisions. See the hoist comment above.
 +                .peer_supports_drop_notice(peer_supports_drop_notice_snapshot);
@@ -715,7 +731,7 @@ index e92bee4f1..949f38ebf 100644
 -        let peer_supports_drop_notice = transport
 -            .is_drop_notice_supported()
 -            .unwrap_or(false);
-+        // Patch 0053 (M36-initsyn-supports-drop-notice) + patch 0054
++        // Patch 0053 (M36-initsyn-supports-drop-notice) + patch 0055
 +        // (M37-retune-face): reuse the hoisted snapshot from above.
 +        // The value is identical (same transport, same negotiated
 +        // config), so a second `is_drop_notice_supported()` call
@@ -725,16 +741,16 @@ index e92bee4f1..949f38ebf 100644
          drop(wtables);
          drop(ctrl_lock);
 diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
-index 720272b63..877cac5c3 100644
+index 69560dc..8405ccc 100644
 --- a/zenoh/src/net/tests/regions/dropnotice.rs
 +++ b/zenoh/src/net/tests/regions/dropnotice.rs
-@@ -1465,3 +1465,482 @@ fn m36_capable_peer_with_zero_cadence_still_no_spawn() {
-          only silences the wire flush, not the M18 accounting",
+@@ -1630,3 +1630,482 @@ fn m37_gate_audit_off_cadence_zero() {
+         outcome,
      );
  }
 +
 +// -------------------------------------------------------------------
-+// Patch 0054 (M37-retune-face) — per-task live retune tests.
++// Patch 0055 (M37-retune-face) — per-task live retune tests.
 +//
 +// The M35 patch (0052) added `TablesLock::update_config` handling for
 +// `observability.drop_notice_cadence_ms` — but only retuned the
