@@ -113,5 +113,6 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::module_name_repetitions)]
 
+pub mod calendar;
 pub mod store;
 pub mod types;
