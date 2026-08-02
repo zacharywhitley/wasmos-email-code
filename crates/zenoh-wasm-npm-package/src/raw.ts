@@ -262,6 +262,15 @@ export interface RawSession {
      * the raw side is missing.
      */
     declarePublisher?(keyExpr: string): Promise<RawPublisher>;
+    /** Milestone 51 — declare publisher with full builder defaults. */
+    declarePublisherWithOptions?(
+        keyExpr: string,
+        congestionControl: RawCongestionControl | undefined,
+        priority: RawPriority | undefined,
+        reliability: RawReliability | undefined,
+        express: boolean | undefined,
+        encoding: string | undefined,
+    ): Promise<RawPublisher>;
     /**
      * Milestone 45 — publish a Delete sample on `keyExpr`. Optional
      * at runtime: pre-M45 transpiled artifacts don't expose it;
@@ -438,7 +447,15 @@ export interface RawQueryable {
  */
 export interface RawPublisher {
     put(payload: Uint8Array): Promise<void>;
+    /** Milestone 51 — per-call attachment + encoding overrides. */
+    putWithOptions?(
+        payload: Uint8Array,
+        attachment: Uint8Array | undefined,
+        encoding: string | undefined,
+    ): Promise<void>;
     delete(): Promise<void>;
+    /** Milestone 51 — per-call attachment on delete. */
+    deleteWithOptions?(attachment: Uint8Array | undefined): Promise<void>;
     undeclare(): Promise<void>;
 }
 

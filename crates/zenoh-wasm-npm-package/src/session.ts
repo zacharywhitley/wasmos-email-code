@@ -2255,8 +2255,41 @@ export class Session implements SessionGate {
      * await pub.undeclare();
      * ```
      */
-    async declarePublisher(keyExpr: string): Promise<Publisher> {
+    async declarePublisher(
+        keyExpr: string,
+        options?: {
+            congestionControl?: CongestionControl;
+            priority?: import('./raw.js').RawPriority;
+            reliability?: import('./raw.js').RawReliability;
+            express?: boolean;
+            encoding?: string;
+        },
+    ): Promise<Publisher> {
         this.guardOpen();
+        // Route through the M51 with-options variant when any option
+        // is set, otherwise fall back to plain M44 declare-publisher.
+        if (options && (options.congestionControl !== undefined
+            || options.priority !== undefined
+            || options.reliability !== undefined
+            || options.express !== undefined
+            || options.encoding !== undefined)) {
+            if (typeof this.raw.declarePublisherWithOptions !== 'function') {
+                throw new Error(
+                    'declarePublisher(options) unavailable — wasm baseline predates M51.',
+                );
+            }
+            const rawCc = options.congestionControl !== undefined
+                ? congestionToRaw(options.congestionControl)
+                : undefined;
+            const rawP = await this.runGuarded(
+                `session.declarePublisher(${keyExpr}) [with-options]`,
+                async () => wrapAsync(async () => await this.raw.declarePublisherWithOptions!(
+                    keyExpr, rawCc, options.priority, options.reliability,
+                    options.express, options.encoding,
+                )),
+            );
+            return new Publisher(rawP, this);
+        }
         if (typeof this.raw.declarePublisher !== 'function') {
             throw new Error(
                 'declarePublisher unavailable — the loaded wasm baseline predates M44. ' +

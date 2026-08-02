@@ -61,10 +61,30 @@ export class Publisher {
      * Publish a Put sample on this publisher's key. Awaits upstream
      * `Publisher::put(payload).await`. Rejects with a `SessionError`
      * on transport failure (session closed, key-expr rejected, etc.).
+     *
+     * Milestone 51 — optional per-call `attachment` + `encoding`
+     * overrides. Publisher-scoped defaults (set at declare time)
+     * still apply for priority / congestion-control / reliability /
+     * express.
      */
-    async put(payload: Uint8Array): Promise<void> {
+    async put(
+        payload: Uint8Array,
+        options?: { attachment?: Uint8Array; encoding?: string },
+    ): Promise<void> {
         if (this.undeclared) {
             throw wrapSessionError(new Error('Publisher already undeclared'));
+        }
+        if (options && (options.attachment !== undefined || options.encoding !== undefined)) {
+            if (typeof this.raw.putWithOptions !== 'function') {
+                throw new Error(
+                    'publisher.put(payload, options) unavailable — wasm baseline predates M51.',
+                );
+            }
+            return this.gate.runGuarded('publisher.put', async () =>
+                wrapAsync(async () => await this.raw.putWithOptions!(
+                    payload, options.attachment, options.encoding,
+                )),
+            );
         }
         return this.gate.runGuarded('publisher.put', async () =>
             wrapAsync(async () => await this.raw.put(payload)),
@@ -74,10 +94,22 @@ export class Publisher {
     /**
      * Publish a Delete sample on this publisher's key. Subscribers
      * receive a `Sample` with `kind: 'delete'` (upstream semantics).
+     *
+     * Milestone 51 — optional per-call `attachment`.
      */
-    async delete(): Promise<void> {
+    async delete(options?: { attachment?: Uint8Array }): Promise<void> {
         if (this.undeclared) {
             throw wrapSessionError(new Error('Publisher already undeclared'));
+        }
+        if (options?.attachment !== undefined) {
+            if (typeof this.raw.deleteWithOptions !== 'function') {
+                throw new Error(
+                    'publisher.delete(options) unavailable — wasm baseline predates M51.',
+                );
+            }
+            return this.gate.runGuarded('publisher.delete', async () =>
+                wrapAsync(async () => await this.raw.deleteWithOptions!(options.attachment)),
+            );
         }
         return this.gate.runGuarded('publisher.delete', async () =>
             wrapAsync(async () => await this.raw.delete()),

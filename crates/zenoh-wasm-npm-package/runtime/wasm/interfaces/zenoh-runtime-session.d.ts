@@ -170,7 +170,9 @@ export class Publisher {
    */
   private constructor();
   put(payload: Uint8Array): void;
+  putWithOptions(payload: Uint8Array, attachment: Uint8Array | undefined, encoding: string | undefined): void;
   'delete'(): void;
+  deleteWithOptions(attachment: Uint8Array | undefined): void;
   undeclare(): void;
 }
 
@@ -224,6 +226,7 @@ export class Session {
   livelinessDeclareSubscriber(keyExpr: string): Subscription;
   livelinessGet(keyExpr: string, timeoutMs: bigint | undefined): ReplyStream;
   declarePublisher(keyExpr: string): Publisher;
+  declarePublisherWithOptions(keyExpr: string, congestionControl: CongestionControl | undefined, priority: Priority | undefined, reliability: Reliability | undefined, express: boolean | undefined, encoding: string | undefined): Publisher;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
   getWithOptions(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation, target: QueryTarget | undefined, timeoutMs: bigint | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, encoding: string | undefined): ReplyStream;
   close(): void;

@@ -3860,6 +3860,186 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_publisher_put_with_options_cabi<
+                    T: GuestPublisher,
+                >(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                    arg3: i32,
+                    arg4: *mut u8,
+                    arg5: usize,
+                    arg6: i32,
+                    arg7: *mut u8,
+                    arg8: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let result3 = T::put_with_options(
+                        unsafe { PublisherBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::Vec::from_raw_parts(arg1.cast(), len0, len0),
+                        match arg3 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let len1 = arg5;
+                                    _rt::Vec::from_raw_parts(arg4.cast(), len1, len1)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match arg6 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let len2 = arg8;
+                                    let bytes2 = _rt::Vec::from_raw_parts(
+                                        arg7.cast(),
+                                        len2,
+                                        len2,
+                                    );
+                                    _rt::string_lift(bytes2)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result3 {
+                        Ok(_) => {
+                            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr4
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_publisher_put_with_options<
+                    T: GuestPublisher,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_publisher_delete_cabi<T: GuestPublisher>(
                     arg0: *mut u8,
                 ) -> *mut u8 {
@@ -3950,6 +4130,158 @@ pub mod exports {
                 pub unsafe fn __post_return_method_publisher_delete<T: GuestPublisher>(
                     arg0: *mut u8,
                 ) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_method_publisher_delete_with_options_cabi<
+                    T: GuestPublisher,
+                >(arg0: *mut u8, arg1: i32, arg2: *mut u8, arg3: usize) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result1 = T::delete_with_options(
+                        unsafe { PublisherBorrow::lift(arg0 as u32 as usize) }.get(),
+                        match arg1 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let len0 = arg3;
+                                    _rt::Vec::from_raw_parts(arg2.cast(), len0, len0)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    let ptr2 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result1 {
+                        Ok(_) => {
+                            *ptr2.add(0).cast::<u8>() = (0i32) as u8;
+                        }
+                        Err(e) => {
+                            *ptr2.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr2
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr2
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr2
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr2
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_publisher_delete_with_options<
+                    T: GuestPublisher,
+                >(arg0: *mut u8) {
                     let l0 = i32::from(*arg0.add(0).cast::<u8>());
                     match l0 {
                         0 => {}
@@ -6198,6 +6530,228 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_declare_publisher_with_options_cabi<
+                    T: GuestSession,
+                >(
+                    arg0: *mut u8,
+                    arg1: *mut u8,
+                    arg2: usize,
+                    arg3: i32,
+                    arg4: i32,
+                    arg5: i32,
+                    arg6: i32,
+                    arg7: i32,
+                    arg8: i32,
+                    arg9: i32,
+                    arg10: i32,
+                    arg11: i32,
+                    arg12: i32,
+                    arg13: *mut u8,
+                    arg14: usize,
+                ) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let len0 = arg2;
+                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
+                    let result3 = T::declare_publisher_with_options(
+                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes0),
+                        match arg3 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let v1 = match arg4 {
+                                        0 => CongestionControl::Block,
+                                        1 => CongestionControl::Drop,
+                                        n => {
+                                            debug_assert_eq!(n, 2, "invalid enum discriminant");
+                                            let e1 = arg5 as u32;
+                                            CongestionControl::BlockFirst(e1)
+                                        }
+                                    };
+                                    v1
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match arg6 {
+                            0 => None,
+                            1 => {
+                                let e = Priority::_lift(arg7 as u8);
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match arg8 {
+                            0 => None,
+                            1 => {
+                                let e = Reliability::_lift(arg9 as u8);
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match arg10 {
+                            0 => None,
+                            1 => {
+                                let e = _rt::bool_lift(arg11 as u8);
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match arg12 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let len2 = arg14;
+                                    let bytes2 = _rt::Vec::from_raw_parts(
+                                        arg13.cast(),
+                                        len2,
+                                        len2,
+                                    );
+                                    _rt::string_lift(bytes2)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result3 {
+                        Ok(e) => {
+                            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr4
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec6 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr6 = vec6.as_ptr().cast::<u8>();
+                                    let len6 = vec6.len();
+                                    ::core::mem::forget(vec6);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len6;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec7 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr7 = vec7.as_ptr().cast::<u8>();
+                                    let len7 = vec7.len();
+                                    ::core::mem::forget(vec7);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len7;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr4
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec8 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr8 = vec8.as_ptr().cast::<u8>();
+                                    let len8 = vec8.len();
+                                    ::core::mem::forget(vec8);
+                                    *ptr4
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len8;
+                                    *ptr4
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr4
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_declare_publisher_with_options<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_session_get_cabi<T: GuestSession>(
                     arg0: *mut u8,
                     arg1: *mut u8,
@@ -7853,10 +8407,26 @@ pub mod exports {
                     /// from the caller's view; upstream returns once the sample
                     /// is queued for wire delivery.
                     fn put(&self, payload: _rt::Vec<u8>) -> Result<(), SessionError>;
+                    /// Milestone 51 — publish with per-call attachment + encoding.
+                    /// Publisher-scoped defaults (set at `declare-publisher-with-options`
+                    /// time) still apply for priority / congestion-control /
+                    /// reliability / express; the caller can override attachment
+                    /// and encoding per publish.
+                    fn put_with_options(
+                        &self,
+                        payload: _rt::Vec<u8>,
+                        attachment: Option<_rt::Vec<u8>>,
+                        encoding: Option<_rt::String>,
+                    ) -> Result<(), SessionError>;
                     /// Publish a Delete sample on this publisher's key. Subscribers
                     /// receive a `sample` with `kind` `SampleKind::Delete` (upstream
                     /// semantics). No payload — the delete IS the signal.
                     fn delete(&self) -> Result<(), SessionError>;
+                    /// Milestone 51 — publish a Delete with per-call attachment.
+                    fn delete_with_options(
+                        &self,
+                        attachment: Option<_rt::Vec<u8>>,
+                    ) -> Result<(), SessionError>;
                     /// Explicit undeclare. Idempotent. Dropping the resource without
                     /// calling `undeclare` also undeclares (via upstream's
                     /// `Publisher::Drop`).
@@ -8164,12 +8734,23 @@ pub mod exports {
                     /// `publisher` resource whose `put` / `delete` publish to that
                     /// key. Cheaper than repeated `session.put(...)` on the same
                     /// key because upstream caches the resolved WireExpr on the
-                    /// Publisher. Publisher-scoped builder options
-                    /// (congestion-control, priority, express, reliability,
-                    /// encoding, allowed-destination) are followup milestones.
+                    /// Publisher.
                     fn declare_publisher(
                         &self,
                         key_expr: _rt::String,
+                    ) -> Result<Publisher, SessionError>;
+                    /// Milestone 51 — declare a publisher with full builder
+                    /// defaults. Every publish through the returned resource
+                    /// applies these defaults; per-call overrides are on the
+                    /// `publisher.put-with-options` variant.
+                    fn declare_publisher_with_options(
+                        &self,
+                        key_expr: _rt::String,
+                        congestion_control: Option<CongestionControl>,
+                        priority: Option<Priority>,
+                        reliability: Option<Reliability>,
+                        express: Option<bool>,
+                        encoding: Option<_rt::String>,
                     ) -> Result<Publisher, SessionError>;
                     /// Issue a query against `selector` (key-expression + optional
                     /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +
@@ -8475,6 +9056,22 @@ pub mod exports {
                         mut u8,) { unsafe { $($path_to_types)*::
                         __post_return_method_publisher_put::<<$ty as $($path_to_types)*::
                         Guest >::Publisher > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]publisher.put-with-options")]
+                        unsafe extern "C" fn
+                        export_method_publisher_put_with_options(arg0 : * mut u8, arg1 :
+                        * mut u8, arg2 : usize, arg3 : i32, arg4 : * mut u8, arg5 :
+                        usize, arg6 : i32, arg7 : * mut u8, arg8 : usize,) -> * mut u8 {
+                        unsafe { $($path_to_types)*::
+                        _export_method_publisher_put_with_options_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Publisher > (arg0, arg1, arg2,
+                        arg3, arg4, arg5, arg6, arg7, arg8) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]publisher.put-with-options")]
+                        unsafe extern "C" fn
+                        _post_return_method_publisher_put_with_options(arg0 : * mut u8,)
+                        { unsafe { $($path_to_types)*::
+                        __post_return_method_publisher_put_with_options::<<$ty as
+                        $($path_to_types)*:: Guest >::Publisher > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]publisher.delete")] unsafe
                         extern "C" fn export_method_publisher_delete(arg0 : * mut u8,) ->
                         * mut u8 { unsafe { $($path_to_types)*::
@@ -8485,6 +9082,21 @@ pub mod exports {
                         unsafe extern "C" fn _post_return_method_publisher_delete(arg0 :
                         * mut u8,) { unsafe { $($path_to_types)*::
                         __post_return_method_publisher_delete::<<$ty as
+                        $($path_to_types)*:: Guest >::Publisher > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]publisher.delete-with-options")]
+                        unsafe extern "C" fn
+                        export_method_publisher_delete_with_options(arg0 : * mut u8, arg1
+                        : i32, arg2 : * mut u8, arg3 : usize,) -> * mut u8 { unsafe {
+                        $($path_to_types)*::
+                        _export_method_publisher_delete_with_options_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Publisher > (arg0, arg1, arg2,
+                        arg3) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]publisher.delete-with-options")]
+                        unsafe extern "C" fn
+                        _post_return_method_publisher_delete_with_options(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_publisher_delete_with_options::<<$ty as
                         $($path_to_types)*:: Guest >::Publisher > (arg0) } } #[unsafe
                         (export_name =
                         "zenoh:runtime/session@0.1.0#[method]publisher.undeclare")]
@@ -8662,6 +9274,24 @@ pub mod exports {
                         unsafe { $($path_to_types)*::
                         __post_return_method_session_declare_publisher::<<$ty as
                         $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.declare-publisher-with-options")]
+                        unsafe extern "C" fn
+                        export_method_session_declare_publisher_with_options(arg0 : * mut
+                        u8, arg1 : * mut u8, arg2 : usize, arg3 : i32, arg4 : i32, arg5 :
+                        i32, arg6 : i32, arg7 : i32, arg8 : i32, arg9 : i32, arg10 : i32,
+                        arg11 : i32, arg12 : i32, arg13 : * mut u8, arg14 : usize,) -> *
+                        mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_session_declare_publisher_with_options_cabi::<<$ty
+                        as $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2,
+                        arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12,
+                        arg13, arg14) } } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.declare-publisher-with-options")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_declare_publisher_with_options(arg0 :
+                        * mut u8,) { unsafe { $($path_to_types)*::
+                        __post_return_method_session_declare_publisher_with_options::<<$ty
+                        as $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
                         (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.get")] unsafe extern
                         "C" fn export_method_session_get(arg0 : * mut u8, arg1 : * mut
@@ -9030,23 +9660,23 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4222] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xf6\x1f\x01A\x02\x01\
-A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
--error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
-\x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
-\x01h\x06\x01@\x01\x04self\x07\0{\x04\0\x10[method]link.mtu\x01\x08\x01@\x01\x04\
-self\x07\0s\x04\0\x1a[method]link.local-address\x01\x09\x04\0\x1b[method]link.re\
-mote-address\x01\x09\x01@\x01\x04self\x07\0\x03\x04\0\x18[method]link.reliabilit\
-y\x01\x0a\x01@\x01\x04self\x07\0\x05\x04\0\x14[method]link.framing\x01\x0b\x01p}\
-\x01j\x01y\x01\x01\x01@\x02\x04self\x07\x07payload\x0c\0\x0d\x04\0\x12[method]li\
-nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x04\
-\0\x11[method]link.read\x01\x10\x01j\0\x01\x01\x01@\x01\x04self\x07\0\x11\x04\0\x12\
-[method]link.close\x01\x12\x03\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04\
-link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4510] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x96\"\x01A\x02\x01A\x08\
+\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-erro\
+r\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
+m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
+h\x06\x01@\x01\x04self\x07\0{\x04\0\x10[method]link.mtu\x01\x08\x01@\x01\x04self\
+\x07\0s\x04\0\x1a[method]link.local-address\x01\x09\x04\0\x1b[method]link.remote\
+-address\x01\x09\x01@\x01\x04self\x07\0\x03\x04\0\x18[method]link.reliability\x01\
+\x0a\x01@\x01\x04self\x07\0\x05\x04\0\x14[method]link.framing\x01\x0b\x01p}\x01j\
+\x01y\x01\x01\x01@\x02\x04self\x07\x07payload\x0c\0\x0d\x04\0\x12[method]link.wr\
+ite\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x04\0\x11\
+[method]link.read\x01\x10\x01j\0\x01\x01\x01@\x01\x04self\x07\0\x11\x04\0\x12[me\
+thod]link.close\x01\x12\x03\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04l\
+ink\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\x98\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\x9e\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -9085,38 +9715,43 @@ i\x17\x01k?\x01@\x01\x04self>\0\xc0\0\x04\0\x1c[method]queryable.next-query\x01A
 @\x01\x04self\xc3\0\x01\0\x04\0\x1a[method]reply-stream.close\x01F\x01h\x1a\x01@\
 \x01\x04self\xc7\0\x01\0\x04\0\"[method]liveliness-token.undeclare\x01H\x01h\x1b\
 \x01@\x02\x04self\xc9\0\x07payload\x0a\0:\x04\0\x15[method]publisher.put\x01J\x01\
-@\x01\x04self\xc9\0\0:\x04\0\x18[method]publisher.delete\x01K\x01@\x01\x04self\xc9\
-\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01L\x01h.\x01@\x03\x04self\xcd\0\x08\
-key-exprs\x07payload\x0a\0:\x04\0\x13[method]session.put\x01N\x01j\x01)\x01\x05\x01\
-@\x01\x04self\xcd\0\0\xcf\0\x04\0\x14[method]session.info\x01P\x01@\x02\x04self\xcd\
-\0\x08key-exprs\0:\x04\0\x16[method]session.delete\x01Q\x01k$\x01k+\x01k-\x01k\x7f\
-\x01@\x09\x04self\xcd\0\x08key-exprs\x07payload\x0a\x12congestion-control\xd2\0\x0a\
-attachment\x0d\x08priority\xd3\0\x0breliability\xd4\0\x07express\xd5\0\x08encodi\
-ng8\0:\x04\0\x20[method]session.put-with-options\x01V\x01@\x01\x04self\xcd\0\0\"\
-\x04\0\x19[method]session.put-stats\x01W\x01@\x01\x04self\xcd\0\0:\x04\0\x1f[met\
-hod]session.reset-put-stats\x01X\x01@\x02\x04self\xcd\0\x05epochw\0:\x04\0([meth\
-od]session.reset-put-stats-at-epoch\x01Y\x01i\x10\x01j\x01\xda\0\x01\x05\x01@\x02\
-\x04self\xcd\0\x08key-exprs\0\xdb\0\x04\0\x19[method]session.subscribe\x01\\\x01\
-i\x18\x01j\x01\xdd\0\x01\x05\x01@\x02\x04self\xcd\0\x08key-exprs\0\xde\0\x04\0![\
-method]session.declare-queryable\x01_\x01i\x1a\x01j\x01\xe0\0\x01\x05\x01@\x02\x04\
-self\xcd\0\x08key-exprs\0\xe1\0\x04\0([method]session.liveliness-declare-token\x01\
-b\x04\0-[method]session.liveliness-declare-subscriber\x01\\\x01i\x19\x01j\x01\xe3\
-\0\x01\x05\x01@\x03\x04self\xcd\0\x08key-exprs\x0atimeout-ms\x0b\0\xe4\0\x04\0\x1e\
-[method]session.liveliness-get\x01e\x01i\x1b\x01j\x01\xe6\0\x01\x05\x01@\x02\x04\
-self\xcd\0\x08key-exprs\0\xe7\0\x04\0![method]session.declare-publisher\x01h\x01\
-@\x04\x04self\xcd\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\0\xe4\0\x04\
-\0\x13[method]session.get\x01i\x01k&\x01@\x0b\x04self\xcd\0\x08selectors\x07payl\
-oad\x0d\x0dconsolidation\x12\x06target\xea\0\x0atimeout-ms\x0b\x0aattachment\x0d\
-\x08priority\xd3\0\x12congestion-control\xd2\0\x07express\xd5\0\x08encoding8\0\xe4\
-\0\x04\0\x20[method]session.get-with-options\x01k\x04\0\x15[method]session.close\
-\x01X\x01@\x02\x04self\xcd\0\x0atimeout-msy\0:\x04\0\x1b[method]session.close-as\
-ync\x01l\x01@\x02\x04self\xcd\0\x07park-msy\0:\x04\0\x14[method]session.pump\x01\
-m\x01@\x02\x04self\xcd\0\x0cconfig-json5s\0:\x04\0\x1d[method]session.update-con\
-fig\x01n\x01i.\x01j\x01\xef\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xf0\0\x04\0\x04\
-open\x01q\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/sessi\
-on-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09produc\
-ers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060\
-.41.0";
+@\x04\x04self\xc9\0\x07payload\x0a\x0aattachment\x0d\x08encoding8\0:\x04\0\"[met\
+hod]publisher.put-with-options\x01K\x01@\x01\x04self\xc9\0\0:\x04\0\x18[method]p\
+ublisher.delete\x01L\x01@\x02\x04self\xc9\0\x0aattachment\x0d\0:\x04\0%[method]p\
+ublisher.delete-with-options\x01M\x01@\x01\x04self\xc9\0\x01\0\x04\0\x1b[method]\
+publisher.undeclare\x01N\x01h.\x01@\x03\x04self\xcf\0\x08key-exprs\x07payload\x0a\
+\0:\x04\0\x13[method]session.put\x01P\x01j\x01)\x01\x05\x01@\x01\x04self\xcf\0\0\
+\xd1\0\x04\0\x14[method]session.info\x01R\x01@\x02\x04self\xcf\0\x08key-exprs\0:\
+\x04\0\x16[method]session.delete\x01S\x01k$\x01k+\x01k-\x01k\x7f\x01@\x09\x04sel\
+f\xcf\0\x08key-exprs\x07payload\x0a\x12congestion-control\xd4\0\x0aattachment\x0d\
+\x08priority\xd5\0\x0breliability\xd6\0\x07express\xd7\0\x08encoding8\0:\x04\0\x20\
+[method]session.put-with-options\x01X\x01@\x01\x04self\xcf\0\0\"\x04\0\x19[metho\
+d]session.put-stats\x01Y\x01@\x01\x04self\xcf\0\0:\x04\0\x1f[method]session.rese\
+t-put-stats\x01Z\x01@\x02\x04self\xcf\0\x05epochw\0:\x04\0([method]session.reset\
+-put-stats-at-epoch\x01[\x01i\x10\x01j\x01\xdc\0\x01\x05\x01@\x02\x04self\xcf\0\x08\
+key-exprs\0\xdd\0\x04\0\x19[method]session.subscribe\x01^\x01i\x18\x01j\x01\xdf\0\
+\x01\x05\x01@\x02\x04self\xcf\0\x08key-exprs\0\xe0\0\x04\0![method]session.decla\
+re-queryable\x01a\x01i\x1a\x01j\x01\xe2\0\x01\x05\x01@\x02\x04self\xcf\0\x08key-\
+exprs\0\xe3\0\x04\0([method]session.liveliness-declare-token\x01d\x04\0-[method]\
+session.liveliness-declare-subscriber\x01^\x01i\x19\x01j\x01\xe5\0\x01\x05\x01@\x03\
+\x04self\xcf\0\x08key-exprs\x0atimeout-ms\x0b\0\xe6\0\x04\0\x1e[method]session.l\
+iveliness-get\x01g\x01i\x1b\x01j\x01\xe8\0\x01\x05\x01@\x02\x04self\xcf\0\x08key\
+-exprs\0\xe9\0\x04\0![method]session.declare-publisher\x01j\x01@\x07\x04self\xcf\
+\0\x08key-exprs\x12congestion-control\xd4\0\x08priority\xd5\0\x0breliability\xd6\
+\0\x07express\xd7\0\x08encoding8\0\xe9\0\x04\0.[method]session.declare-publisher\
+-with-options\x01k\x01@\x04\x04self\xcf\0\x08selectors\x07payload\x0d\x0dconsoli\
+dation\x12\0\xe6\0\x04\0\x13[method]session.get\x01l\x01k&\x01@\x0b\x04self\xcf\0\
+\x08selectors\x07payload\x0d\x0dconsolidation\x12\x06target\xed\0\x0atimeout-ms\x0b\
+\x0aattachment\x0d\x08priority\xd5\0\x12congestion-control\xd4\0\x07express\xd7\0\
+\x08encoding8\0\xe6\0\x04\0\x20[method]session.get-with-options\x01n\x04\0\x15[m\
+ethod]session.close\x01Z\x01@\x02\x04self\xcf\0\x0atimeout-msy\0:\x04\0\x1b[meth\
+od]session.close-async\x01o\x01@\x02\x04self\xcf\0\x07park-msy\0:\x04\0\x14[meth\
+od]session.pump\x01p\x01@\x02\x04self\xcf\0\x0cconfig-json5s\0:\x04\0\x1d[method\
+]session.update-config\x01q\x01i.\x01j\x01\xf2\0\x01\x05\x01@\x01\x0cconfig-json\
+5s\0\xf3\0\x04\0\x04open\x01t\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0\
+%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\
+\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
+bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

@@ -352,10 +352,26 @@ interface session {
         /// is queued for wire delivery.
         put: func(payload: list<u8>) -> result<_, session-error>;
 
+        /// Milestone 51 — publish with per-call attachment + encoding.
+        /// Publisher-scoped defaults (set at `declare-publisher-with-options`
+        /// time) still apply for priority / congestion-control /
+        /// reliability / express; the caller can override attachment
+        /// and encoding per publish.
+        put-with-options: func(
+            payload: list<u8>,
+            attachment: option<list<u8>>,
+            encoding: option<string>,
+        ) -> result<_, session-error>;
+
         /// Publish a Delete sample on this publisher's key. Subscribers
         /// receive a `sample` with `kind` `SampleKind::Delete` (upstream
         /// semantics). No payload — the delete IS the signal.
         delete: func() -> result<_, session-error>;
+
+        /// Milestone 51 — publish a Delete with per-call attachment.
+        delete-with-options: func(
+            attachment: option<list<u8>>,
+        ) -> result<_, session-error>;
 
         /// Explicit undeclare. Idempotent. Dropping the resource without
         /// calling `undeclare` also undeclares (via upstream's
@@ -970,10 +986,21 @@ interface session {
         /// `publisher` resource whose `put` / `delete` publish to that
         /// key. Cheaper than repeated `session.put(...)` on the same
         /// key because upstream caches the resolved WireExpr on the
-        /// Publisher. Publisher-scoped builder options
-        /// (congestion-control, priority, express, reliability,
-        /// encoding, allowed-destination) are followup milestones.
+        /// Publisher.
         declare-publisher: func(key-expr: string) -> result<publisher, session-error>;
+
+        /// Milestone 51 — declare a publisher with full builder
+        /// defaults. Every publish through the returned resource
+        /// applies these defaults; per-call overrides are on the
+        /// `publisher.put-with-options` variant.
+        declare-publisher-with-options: func(
+            key-expr: string,
+            congestion-control: option<congestion-control>,
+            priority: option<priority>,
+            reliability: option<reliability>,
+            express: option<bool>,
+            encoding: option<string>,
+        ) -> result<publisher, session-error>;
 
         /// Issue a query against `selector` (key-expression + optional
         /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +

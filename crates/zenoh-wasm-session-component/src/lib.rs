@@ -352,6 +352,49 @@ impl SessionResource {
         result
     }
 
+    /// Milestone 51 — shared body for declare-publisher variants.
+    fn declare_publisher_impl(
+        &self,
+        key_expr: String,
+        cc: Option<WitCongestionControl>,
+        priority: Option<WitPriority>,
+        reliability: Option<WitReliability>,
+        express: Option<bool>,
+        encoding: Option<String>,
+    ) -> Result<PublisherResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let publisher = drive(async {
+            let mut builder = session.declare_publisher(key_expr);
+            if let Some(c) = cc {
+                builder = builder.congestion_control(wit_congestion_to_upstream(c));
+            }
+            if let Some(p) = priority {
+                builder = builder.priority(wit_priority_to_upstream(p));
+            }
+            if let Some(r) = reliability {
+                builder = builder.reliability(wit_reliability_to_upstream(r));
+            }
+            if let Some(x) = express {
+                builder = builder.express(x);
+            }
+            if let Some(enc) = encoding {
+                if !enc.is_empty() {
+                    builder = builder.encoding(enc.as_str());
+                }
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-publisher failed: {e}")))
+        })?;
+        Ok(PublisherResourceHandle::new(PublisherResource {
+            inner: Mutex::new(Some(publisher)),
+        }))
+    }
+
     /// Milestone 49 — shared body for `get` and `get_with_options`.
     /// All extended params optional; `None` keeps upstream defaults.
     fn get_impl(
@@ -1042,28 +1085,32 @@ impl GuestSession for SessionResource {
     }
 
     /// Milestone 44 — declare a publisher on `key_expr`. Forwards to
-    /// upstream `Session::declare_publisher(key).await`. The returned
-    /// `Publisher<'static>` (owns its key-expr) is wrapped in a
-    /// `PublisherResource` whose `put` / `delete` methods drive
-    /// upstream builder awaits.
+    /// upstream `Session::declare_publisher(key).await`.
     fn declare_publisher(
         &self,
         key_expr: String,
     ) -> Result<PublisherResourceHandle, SessionError> {
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            None => return Err(SessionError::AlreadyClosed),
-        };
-        let publisher = drive(async {
-            session
-                .declare_publisher(key_expr)
-                .await
-                .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-publisher failed: {e}")))
-        })?;
-        Ok(PublisherResourceHandle::new(PublisherResource {
-            inner: Mutex::new(Some(publisher)),
-        }))
+        self.declare_publisher_impl(key_expr, None, None, None, None, None)
+    }
+
+    /// Milestone 51 — declare a publisher with full builder defaults.
+    fn declare_publisher_with_options(
+        &self,
+        key_expr: String,
+        congestion_control: Option<WitCongestionControl>,
+        priority: Option<WitPriority>,
+        reliability: Option<WitReliability>,
+        express: Option<bool>,
+        encoding: Option<String>,
+    ) -> Result<PublisherResourceHandle, SessionError> {
+        self.declare_publisher_impl(
+            key_expr,
+            congestion_control,
+            priority,
+            reliability,
+            express,
+            encoding,
+        )
     }
 
     fn get(
@@ -1491,6 +1538,34 @@ impl GuestPublisher for PublisherResource {
         })
     }
 
+    /// Milestone 51 — publisher.put with per-call attachment + encoding.
+    fn put_with_options(
+        &self,
+        payload: Vec<u8>,
+        attachment: Option<Vec<u8>>,
+        encoding: Option<String>,
+    ) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let publisher = match inner.as_ref() {
+            Some(p) => p,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            let mut builder = publisher.put(payload);
+            if let Some(att) = attachment {
+                builder = builder.attachment(att);
+            }
+            if let Some(enc) = encoding {
+                if !enc.is_empty() {
+                    builder = builder.encoding(enc.as_str());
+                }
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::Other(format!("publisher.put failed: {e}")))
+        })
+    }
+
     fn delete(&self) -> Result<(), SessionError> {
         let inner = self.inner.lock().unwrap();
         let publisher = match inner.as_ref() {
@@ -1500,6 +1575,27 @@ impl GuestPublisher for PublisherResource {
         drive(async {
             publisher
                 .delete()
+                .await
+                .map_err(|e| SessionError::Other(format!("publisher.delete failed: {e}")))
+        })
+    }
+
+    /// Milestone 51 — publisher.delete with per-call attachment.
+    fn delete_with_options(
+        &self,
+        attachment: Option<Vec<u8>>,
+    ) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let publisher = match inner.as_ref() {
+            Some(p) => p,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            let mut builder = publisher.delete();
+            if let Some(att) = attachment {
+                builder = builder.attachment(att);
+            }
+            builder
                 .await
                 .map_err(|e| SessionError::Other(format!("publisher.delete failed: {e}")))
         })
