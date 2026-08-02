@@ -41,6 +41,7 @@ export type { SessionInfo, Timestamp } from './session.js';
 export {
     ReplyStream,
     type Reply,
+    type ReplyErr,
     type ReplyStreamOptions,
 } from './reply-stream.js';
 export {

@@ -6605,14 +6605,14 @@ ReplyStream.prototype.nextReply = async function nextReply() {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodReplyStreamNextReply');
   const ret = await session010MethodReplyStreamNextReply(handle0);
   endCurrentTask(4);
-  let variant12;
+  let variant14;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant12 = undefined;
+      variant14 = undefined;
       break;
     }
     case 1: {
-      let variant11;
+      let variant13;
       switch (dataView(memory1).getUint8(ret + 8, true)) {
         case 0: {
           var ptr2 = dataView(memory1).getUint32(ret + 16, true);
@@ -6675,7 +6675,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
               throw new TypeError('invalid variant discriminant for option');
             }
           }
-          variant11= {
+          variant13= {
             tag: 'ok',
             val: {
               keyExpr: result2,
@@ -6691,10 +6691,20 @@ ReplyStream.prototype.nextReply = async function nextReply() {
         case 1: {
           var ptr10 = dataView(memory1).getUint32(ret + 16, true);
           var len10 = dataView(memory1).getUint32(ret + 20, true);
-          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
-          variant11= {
+          var result10 = new Uint8Array(memory1.buffer.slice(ptr10, ptr10 + len10 * 1));
+          var ptr11 = dataView(memory1).getUint32(ret + 24, true);
+          var len11 = dataView(memory1).getUint32(ret + 28, true);
+          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
+          var ptr12 = dataView(memory1).getUint32(ret + 32, true);
+          var len12 = dataView(memory1).getUint32(ret + 36, true);
+          var result12 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr12, len12));
+          variant13= {
             tag: 'err',
-            val: result10
+            val: {
+              payload: result10,
+              encoding: result11,
+              message: result12,
+            }
           };
           break;
         }
@@ -6702,7 +6712,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
           throw new TypeError('invalid variant discriminant for ReplyResult');
         }
       }
-      variant12 = variant11;
+      variant14 = variant13;
       break;
     }
     default: {
@@ -6715,7 +6725,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
     async: false,
     postReturn: true
   });
-  const retCopy = variant12;
+  const retCopy = variant14;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;

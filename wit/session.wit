@@ -237,15 +237,29 @@ interface session {
         attachment: option<list<u8>>,
     }
 
+    /// Milestone 58 — full reply-error surface. Carries the raw
+    /// error payload + advertised encoding. UTF-8-decoded string
+    /// form is exposed via the `message` field convenience.
+    record reply-err {
+        /// Raw error payload bytes as sent by the queryable.
+        payload: list<u8>,
+        /// Advertised encoding of the payload (e.g.
+        /// `"text/plain"`, `"application/json"`).
+        encoding: string,
+        /// Convenience — UTF-8 decode of `payload`, or
+        /// `"<N bytes, non-utf8 payload>"` sentinel if the payload
+        /// wasn't valid UTF-8.
+        message: string,
+    }
+
     /// Envelope around one entry in the reply stream. Mirrors upstream
     /// `zenoh::query::Reply::into_result()` returning
-    /// `Result<Sample, ReplyError>` — the `err` variant carries the
-    /// UTF-8-decoded reply-error payload as a string (encoding + raw
-    /// payload are not surfaced in Phase 3; a follow-up @0.2.0 could
-    /// promote to a record if a real consumer needs it).
+    /// `Result<Sample, ReplyError>`. Milestone 58 widened `err` from
+    /// a bare `string` to a full `reply-err` record carrying payload +
+    /// encoding + UTF-8-decoded message convenience.
     variant reply-result {
         ok(reply),
-        err(string),
+        err(reply-err),
     }
 
     /// One inbound query, delivered to a queryable. The resource owns

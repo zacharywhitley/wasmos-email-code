@@ -513,10 +513,18 @@ export interface RawQueryConsolidation {
     mode: string;
 }
 
-/** Raw jco-side reply-result variant. Exactly one of the two tags. */
+/** Milestone 58 — raw jco-side reply-error record. */
+export interface RawReplyErr {
+    payload: Uint8Array;
+    encoding: string;
+    message: string;
+}
+
+/** Raw jco-side reply-result variant. Exactly one of the two tags.
+ * Milestone 58 — `err` widened from bare `string` to `RawReplyErr`. */
 export type RawReplyResult =
     | { tag: 'ok'; val: RawSample }
-    | { tag: 'err'; val: string };
+    | { tag: 'err'; val: RawReplyErr };
 
 /** Raw jco-side session namespace (from `session.js`). */
 export interface RawSessionNamespace {

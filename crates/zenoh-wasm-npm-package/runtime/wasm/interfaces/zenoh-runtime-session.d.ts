@@ -68,6 +68,11 @@ export interface Reply {
   sourceInfo?: SourceInfo,
   attachment?: Uint8Array,
 }
+export interface ReplyErr {
+  payload: Uint8Array,
+  encoding: string,
+  message: string,
+}
 export type ReplyResult = ReplyResultOk | ReplyResultErr;
 export interface ReplyResultOk {
   tag: 'ok',
@@ -75,7 +80,7 @@ export interface ReplyResultOk {
 }
 export interface ReplyResultErr {
   tag: 'err',
-  val: string,
+  val: ReplyErr,
 }
 export interface DropsByReason {
   queueFull: bigint,

@@ -11,7 +11,7 @@ use zenoh::query::Reply as ZenohReply;
 use zenoh::sample::{Sample as ZenohSample, SampleKind as ZenohSampleKind, SourceInfo as ZenohSourceInfo};
 
 use crate::bindings::exports::zenoh::runtime::session::{
-    Reply as WitReply, ReplyResult as WitReplyResult, Sample as WitSample,
+    Reply as WitReply, ReplyErr as WitReplyErr, ReplyResult as WitReplyResult, Sample as WitSample,
     SampleKind as WitSampleKind, SourceInfo as WitSourceInfo,
 };
 
@@ -118,11 +118,17 @@ pub fn reply_to_wit(reply: &ZenohReply) -> WitReplyResult {
         Ok(sample) => WitReplyResult::Ok(sample_to_wit_reply(sample)),
         Err(err) => {
             let bytes = err.payload().to_bytes();
-            let msg = match std::str::from_utf8(&bytes) {
+            let message = match std::str::from_utf8(&bytes) {
                 Ok(s) => s.to_string(),
                 Err(_) => format!("<{} bytes, non-utf8 payload>", bytes.len()),
             };
-            WitReplyResult::Err(msg)
+            // Milestone 58 — expose raw payload + encoding alongside
+            // the convenience UTF-8 decode.
+            WitReplyResult::Err(WitReplyErr {
+                payload: bytes.into_owned(),
+                encoding: err.encoding().to_string(),
+                message,
+            })
         }
     }
 }

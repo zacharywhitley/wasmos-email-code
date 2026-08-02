@@ -10,14 +10,18 @@
 //     if (reply.ok) {
 //         console.log(`reply on ${reply.ok.keyExpr}: ${payloadAsString(reply.ok)}`);
 //     } else if (reply.err) {
-//         console.warn(`reply error: ${reply.err}`);
+//         console.warn(`reply error: ${reply.err.message}`);
 //     }
 // }
 // ```
 //
-// Each entry is a `Reply` — a `{ ok?: Sample, err?: string }` envelope
+// Each entry is a `Reply` — a `{ ok?: Sample, err?: ReplyErr }` envelope
 // mirroring the WIT `reply-result` variant. Exactly one of `ok`/`err`
 // is set on each entry (never both, never neither).
+//
+// Milestone 58 — `err` is a full `ReplyErr` record carrying payload +
+// encoding + UTF-8-decoded `message`. Previous versions exposed only
+// the message string.
 
 import type { RawReplyResult, RawReplyStream } from './raw.js';
 import type { Sample } from './sample.js';
@@ -51,6 +55,18 @@ const DEFAULT_POLL_INTERVAL_MS = 5;
  * }
  * ```
  */
+/**
+ * Milestone 58 — full reply-error record. UTF-8-decoded `message` is
+ * always populated (with a `<N bytes, non-utf8 payload>` sentinel for
+ * non-UTF-8 payloads); `payload` + `encoding` are the raw form as
+ * sent by the queryable, useful for JSON / protobuf / etc.
+ */
+export interface ReplyErr {
+    payload: Uint8Array;
+    encoding: string;
+    message: string;
+}
+
 export interface Reply {
     /**
      * The successful reply. Field shape mirrors `Sample` exactly —
@@ -59,12 +75,10 @@ export interface Reply {
      */
     ok?: Sample;
     /**
-     * The reply-error message, when the queryable called
-     * `query.replyError(msg)`. UTF-8-decoded from the reply-error
-     * payload; falls back to a `<N bytes, non-utf8 payload>` sentinel
-     * for non-UTF-8 payloads (never throws).
+     * Milestone 58 — full reply-error record. Populated when the
+     * queryable called `query.replyError(msg)`.
      */
-    err?: string;
+    err?: ReplyErr;
 }
 
 /** Options for a reply stream's iteration loop. */
