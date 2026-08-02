@@ -68,6 +68,19 @@
 #     — GitHub does not fire follow-on workflows off `GITHUB_TOKEN`
 #     pushes (see docs/milestone-31-readme-badge.md §"commit-push
 #     loop"), so the marker is belt-and-braces.
+#   * `actions: read` — required for
+#     `github.rest.actions.listWorkflowRuns`,
+#     `listWorkflowRunArtifacts`, and `downloadArtifact` calls
+#     against `cross-browser.yml`, `throttled-stress.yml`, and
+#     `throttle-probe.yml`. NOT included by default when the
+#     workflow declares an explicit `permissions:` block: setting
+#     any permission reduces the GITHUB_TOKEN scope to exactly what
+#     is listed. The M38-throttle-nightly landing doc's claim that
+#     `actions:read` was covered by `contents:` reads was
+#     incorrect — added here in M40-nightly-badge-live after the
+#     first scheduled fire returned
+#     `HttpError: Resource not accessible by integration
+#      x-accepted-github-permissions: actions=read`.
 #   * Least-privilege — `cross-browser.yml` deliberately does NOT
 #     get the `issues: write` or `contents: write` grants this
 #     workflow needs. Scoping the writes here keeps the blast
@@ -102,6 +115,7 @@ concurrency:
 permissions:
     contents: write
     issues: write
+    actions: read
 
 jobs:
     nightly-status:
@@ -282,15 +296,49 @@ jobs:
                       // download.
                       const throttleStressRows = [];
                       try {
-                          const {data: tsPage} = await github.rest.actions.listWorkflowRuns({
-                              owner: context.repo.owner,
-                              repo: context.repo.repo,
-                              workflow_id: 'throttled-stress.yml',
-                              event: 'schedule',
-                              status: 'completed',
-                              per_page: historyLimit,
+                          // Query BOTH scheduled fires AND main-branch
+                          // manual dispatches, then merge + sort desc by
+                          // start time. M40-nightly-badge-live additive
+                          // fix — the M38 landing doc's own validation
+                          // recipe (`gh workflow run throttled-stress.yml
+                          // --ref main` to seed a first cell) produces a
+                          // `workflow_dispatch` event that the pre-M40
+                          // `event: 'schedule'` filter excluded entirely,
+                          // so the maintainer's seeding dispatch never
+                          // appeared in the rollup. Constraining the
+                          // manual-dispatch half to `branch: 'main'`
+                          // keeps a hypothetical PR-branch dispatch (e.g.
+                          // a maintainer testing a workflow tweak on a
+                          // feature branch) from polluting the table.
+                          const [tsSched, tsDispatch] = await Promise.all([
+                              github.rest.actions.listWorkflowRuns({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  workflow_id: 'throttled-stress.yml',
+                                  event: 'schedule',
+                                  status: 'completed',
+                                  per_page: historyLimit,
+                              }),
+                              github.rest.actions.listWorkflowRuns({
+                                  owner: context.repo.owner,
+                                  repo: context.repo.repo,
+                                  workflow_id: 'throttled-stress.yml',
+                                  event: 'workflow_dispatch',
+                                  status: 'completed',
+                                  branch: 'main',
+                                  per_page: historyLimit,
+                              }),
+                          ]);
+                          const tsCombined = [
+                              ...(tsSched.data.workflow_runs || []),
+                              ...(tsDispatch.data.workflow_runs || []),
+                          ];
+                          tsCombined.sort((a, b) => {
+                              const ta = new Date(a.run_started_at || a.created_at).getTime();
+                              const tb = new Date(b.run_started_at || b.created_at).getTime();
+                              return tb - ta;
                           });
-                          const tsRuns = tsPage.workflow_runs.slice(0, historyLimit);
+                          const tsRuns = tsCombined.slice(0, historyLimit);
                           for (const run of tsRuns) {
                               const date = (run.run_started_at || run.created_at || '').slice(0, 10);
                               let tsResult = null;
