@@ -275,6 +275,9 @@ console.log(`[multi-machine/${ORCH_ID}] token: ${SHARED_TOKEN}`);
 console.log(`[multi-machine/${ORCH_ID}] sig-url: ${SIG_URL_RAW}`);
 console.log(`[multi-machine/${ORCH_ID}] CDP ports: ${CDP_PORT_BASE}..${CDP_PORT_MAX}`);
 console.log(`[multi-machine/${ORCH_ID}] topology=${MESH_TOPOLOGY} zenoh-mode=${MESH_ZENOH_MODE} settle=${M19_SETTLE_MS}ms hold-after-done=${M19_HOLD_AFTER_DONE_MS}ms`);
+if (process.env.M19_PAIR_OPEN_TIMEOUT_MS || process.env.M19_MESH_SETUP_TIMEOUT_MS) {
+    console.log(`[multi-machine/${ORCH_ID}] pair-open-timeout=${process.env.M19_PAIR_OPEN_TIMEOUT_MS || 'default'}ms mesh-setup-timeout=${process.env.M19_MESH_SETUP_TIMEOUT_MS || 'default'}ms (M36 tuning)`);
+}
 
 // ---------------------------------------------------------------------
 // (1) Static HTTP server + /report collector — MY shard only.
@@ -599,7 +602,19 @@ const allPeersQ = `&allPeers=${encodeURIComponent(ALL_PEER_IDS.join(','))}`;
 const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
 const settleQ = `&settlems=${M19_SETTLE_MS}`;
 const holdQ = `&holdAfterDoneMs=${M19_HOLD_AFTER_DONE_MS}`;
-const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}`;
+// M36-chord-verify — thread pair-open + mesh-setup timeouts through
+// as URL params so scale runs can raise the driver-side deadlines
+// past the M22 60s / M35 180s defaults. At N=100 post-M35 the
+// session.open across ~14 links takes 100+ s under 100-Chrome
+// concurrent boot burst on the same-machine harness; the 60s pair-
+// open default fails 76/100 peers. See M36 doc for the tuning.
+const pairOpenTimeoutQ = process.env.M19_PAIR_OPEN_TIMEOUT_MS
+    ? `&pairOpenTimeoutMs=${parseInt(process.env.M19_PAIR_OPEN_TIMEOUT_MS, 10)}`
+    : '';
+const meshSetupTimeoutQ = process.env.M19_MESH_SETUP_TIMEOUT_MS
+    ? `&meshSetupTimeoutMs=${parseInt(process.env.M19_MESH_SETUP_TIMEOUT_MS, 10)}`
+    : '';
+const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${pairOpenTimeoutQ}${meshSetupTimeoutQ}`;
 console.log(`[multi-machine/${ORCH_ID}] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate my shard's peers.
