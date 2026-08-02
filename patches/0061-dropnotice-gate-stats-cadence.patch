@@ -1,0 +1,489 @@
+From 64f91acdfb26a9f8463a0bd3c6ef0d95e40f7b3c Mon Sep 17 00:00:00 2001
+From: m40 <m40@local>
+Date: Sun, 2 Aug 2026 13:47:27 -0400
+Subject: [PATCH] feat(m40-cadence-stats-surface): expose per-face cadence in
+ dropNoticeGateStats
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Widens Session::drop_notice_gate_stats() from Vec<(u64, u64)> to
+Vec<(u64, u64, u64)> — the third element is the current per-face
+wire-flush cadence in milliseconds, read from the M37 atomic
+FaceState::drop_notice_wire_flush_cadence_ms (patch 0055).
+
+Semantics of the new field:
+  * 0 — no wire-flush task running on this face. Reasons vary:
+    the M35 config disabled emit, the M36 peer-gate is off, or
+    an M38 per-face override clamped this face to zero. Consistent
+    with the M37 sentinel.
+  * n > 0 — the current tick cadence in milliseconds. Reloaded on
+    every task iteration, so a live TablesLock::update_config
+    retune shows up here within one tick.
+
+Preserves every existing fallback:
+  * closed session (state.primitives is None) → empty Vec
+  * non-static-runtime (plugin path) → empty Vec
+  * poisoned tables RwLock → empty Vec
+
+Wired sites:
+  * zenoh/src/api/session.rs — signature widened; walk emits the
+    3-tuple with a relaxed atomic load per face on the new slot.
+  * zenoh/src/net/tests/regions/dropnotice.rs — existing M39
+    correlation + sort tests updated to destructure the 3-tuple
+    (no semantic change); two new M40 tests appended.
+
+Two new integration tests:
+  * m40_cadence_stats_shows_default_cadence_for_on_capable — capable
+    face + default 250ms cadence → stats surfaces cadence_ms=250.
+  * m40_cadence_stats_shows_zero_for_off_variants — non-capable
+    face AND cadence-zero-config face both surface cadence_ms=0.
+
+Wrapper surface (WIT / wasm):
+  * wit/session.wit — record 'drop-notice-gate-stat' gains a
+    required 'cadence-ms: u64' field. This is an ABI break on the
+    record shape (adding a required field); the paired wasm
+    baseline (crates/zenoh-wasm-npm-package/runtime/wasm/
+    session.core3.wasm + .baseline-hash) is regenerated in the
+    same commit so guest and host stay in sync.
+  * crates/zenoh-wasm-session-component/src/lib.rs — the
+    GuestSession projection passes the new field through
+    verbatim.
+  * crates/zenoh-wasm-npm-package/src/raw.ts,
+    crates/zenoh-wasm-npm-package/src/session.ts — 'cadenceMs:
+    bigint' on both RawDropNoticeGateStat and DropNoticeGateStat;
+    the wrapper's projection includes it.
+
+Backward-compat:
+  * Zero on-wire protocol change (router-internal state only).
+  * ABI is broken by a required WIT field addition — captured in
+    the WIT record doc as an explicit note; wasm baseline
+    regenerated in the same commit.
+  * cargo test -p zenoh --features 'test unstable' --lib 144/144
+    passing (142 baseline + 2 new M40).
+  * cargo check -p zenoh native + wasm32-wasip2 --no-default-features
+    --features link-memory: both clean.
+
+See docs/milestone-40-cadence-stats-surface.md for the landing
+story.
+---
+ zenoh/src/api/session.rs                  |  70 ++++--
+ zenoh/src/net/tests/regions/dropnotice.rs | 271 +++++++++++++++++++++-
+ 2 files changed, 314 insertions(+), 27 deletions(-)
+
+diff --git a/zenoh/src/api/session.rs b/zenoh/src/api/session.rs
+index f8d3e6324..92365db93 100644
+--- a/zenoh/src/api/session.rs
++++ b/zenoh/src/api/session.rs
+@@ -1404,30 +1404,46 @@ impl Session {
+         self.0.remote_drop_notice_seen.store(0, Ordering::Relaxed);
+     }
+ 
+-    /// Patch 0056 (M38-gate-audit-wit) — snapshot the tri-state
+-    /// wire-flush gate outcome for every face registered on this
+-    /// session's local mini-router. Companion to patch 0054's
+-    /// per-face `FaceState::drop_notice_gate_outcome` slot — the
+-    /// wasm session component walks this list to surface the
+-    /// per-face gate outcome to browser / Node / Deno consumers
+-    /// via `Session::dropNoticeGateStats()` (WIT method
++    /// Patch 0056 (M38-gate-audit-wit) + patch 0061
++    /// (M40-cadence-stats-surface) — snapshot the four-way wire-
++    /// flush gate outcome AND the current per-face cadence for
++    /// every face registered on this session's local mini-router.
++    /// Companion to patch 0054's per-face
++    /// `FaceState::drop_notice_gate_outcome` slot and patch 0055's
++    /// `FaceState::drop_notice_wire_flush_cadence_ms` atomic — the
++    /// wasm session component walks this list to surface both the
++    /// per-face gate outcome AND the currently-effective flush
++    /// cadence to browser / Node / Deno consumers via
++    /// `Session::dropNoticeGateStats()` (WIT method
+     /// `session.drop-notice-gate-stats`).
+     ///
+-    /// Returns one `(face-id, outcome)` pair per live face on
+-    /// this session's `TablesData::faces` map. `outcome` is the
+-    /// tri-state u64 encoded per
+-    /// `net::routing::dispatcher::face::drop_notice_gate_outcome`
+-    /// (`ON_CAPABLE=0`, `OFF_NON_CAPABLE=1`, `OFF_CADENCE_ZERO=2`).
++    /// Returns one `(face-id, outcome, cadence-ms)` tuple per
++    /// live face on this session's `TablesData::faces` map:
++    ///   * `outcome` — the four-way u64 encoded per
++    ///     `net::routing::dispatcher::face::drop_notice_gate_outcome`
++    ///     (`ON_CAPABLE=0`, `OFF_NON_CAPABLE=1`,
++    ///     `OFF_CADENCE_ZERO=2`, `OFF_PER_FACE_OVERRIDE_ZERO=3`).
++    ///   * `cadence-ms` — the live-mutable per-face flush cadence
++    ///     as `AtomicU64::load(Relaxed)` on the slot patch 0055
++    ///     established. Sentinel `0` mirrors the M37 semantics:
++    ///     "no wire-flush task is running on this face" (either
++    ///     the M35 config disabled emit, or the M36 peer-gate is
++    ///     off, or an M38 per-face override clamped this face to
++    ///     zero). Any non-zero value is the milliseconds cadence
++    ///     the running task ticks at, reloaded on every iteration
++    ///     — so a `TablesLock::update_config` retune between two
++    ///     consecutive snapshots surfaces as a delta on this field
++    ///     within one tick.
+     ///
+     /// # Ownership + lock cost
+     ///
+     /// Grabs the router's `TablesLock::tables` read lock, clones
+-    /// out the `(face-id, atomic-load)` pairs, then releases the
+-    /// lock. The atomic load is `Relaxed` per patch 0054's
+-    /// convention — the counter is written ONCE at
+-    /// `Gateway::new_transport_unicast` time and never mutated
+-    /// after, so there is no ordering constraint to protect. The
+-    /// read lock is held only long enough to iterate the
++    /// out the `(face-id, atomic-load, atomic-load)` tuples, then
++    /// releases the lock. Both atomic loads are `Relaxed` — the
++    /// outcome counter is write-once per face (patch 0054), and
++    /// the cadence slot is mutated only by `update_config` walks
++    /// (patch 0055/0057) which use `Relaxed` too. The read lock
++    /// is held only long enough to iterate the
+     /// `HashMap<FaceId, Arc<FaceState>>`; write-side contention
+     /// (new transport arriving) is exceedingly rare.
+     ///
+@@ -1449,8 +1465,11 @@ impl Session {
+     /// M35/M36 gate decision made at THIS local router's
+     /// `Gateway::new_transport_unicast` call — NOT the remote
+     /// router's own gate for its OWN faces (a wasm consumer
+-    /// has no observability into that remote state).
+-    pub fn drop_notice_gate_stats(&self) -> Vec<(u64, u64)> {
++    /// has no observability into that remote state). The
++    /// `cadence_ms` reflects the CURRENT flush cadence on this
++    /// face after any live `update_config` retune, not the
++    /// spawn-time cadence.
++    pub fn drop_notice_gate_stats(&self) -> Vec<(u64, u64, u64)> {
+         use std::sync::atomic::Ordering as AtomicOrdering;
+         // Bail out early on closed session — the caller's own
+         // primitives handle has been torn down but the runtime + its
+@@ -1483,7 +1502,7 @@ impl Session {
+             Ok(g) => g,
+             Err(_) => return Vec::new(),
+         };
+-        let mut out: Vec<(u64, u64)> = tables_guard
++        let mut out: Vec<(u64, u64, u64)> = tables_guard
+             .data
+             .faces
+             .iter()
+@@ -1491,13 +1510,20 @@ impl Session {
+                 (
+                     *fid as u64,
+                     face.drop_notice_gate_outcome.load(AtomicOrdering::Relaxed),
++                    // Patch 0061 (M40-cadence-stats-surface): read
++                    // the live-mutable per-face cadence slot
++                    // patch 0055 established. `0` means "no task
++                    // running" (M37 sentinel); any non-zero value
++                    // is the current tick cadence in milliseconds.
++                    face.drop_notice_wire_flush_cadence_ms
++                        .load(AtomicOrdering::Relaxed),
+                 )
+             })
+             .collect();
+         // Sort by face id for stable ordering across consecutive
+         // snapshots — diagnostic diffs / probes rely on stable
+         // ordering to avoid noisy re-ordering deltas.
+-        out.sort_by_key(|(fid, _)| *fid);
++        out.sort_by_key(|(fid, _, _)| *fid);
+         out
+     }
+ 
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 565d253f5..347bcc8be 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -2709,16 +2709,21 @@ fn m39_gate_stats_correlates_router_truth() {
+         .clone();
+     let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
+ 
+-    // Wasm-side snapshot — the accessor patch 0056 shipped.
++    // Wasm-side snapshot — the accessor patch 0056 shipped, widened
++    // to a 3-tuple by patch 0061 (M40-cadence-stats-surface). Only the
++    // outcome slot participates in the M39 correlation contract; the
++    // cadence slot is exercised by patch 0061's dedicated tests.
+     let stats = sess.drop_notice_gate_stats();
+ 
+     // Build the expected map by iterating the tables directly — this
+     // mirrors what the accessor does internally, but keyed off the
+     // face identity we captured above so the assertion messages call
+     // out which arm broke.
+-    let ids: Vec<u64> = stats.iter().map(|(fid, _)| *fid).collect();
+-    let by_id: std::collections::HashMap<u64, u64> =
+-        stats.iter().copied().collect();
++    let ids: Vec<u64> = stats.iter().map(|(fid, _, _)| *fid).collect();
++    let by_id: std::collections::HashMap<u64, u64> = stats
++        .iter()
++        .map(|(fid, outcome, _cadence)| (*fid, *outcome))
++        .collect();
+ 
+     // Assertion (1): the snapshot lists every face we care about with
+     // the expected outcome. We do NOT assert on the exact list length
+@@ -2813,7 +2818,9 @@ fn m39_gate_stats_sorted_by_face_id() {
+     let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
+ 
+     let stats = sess.drop_notice_gate_stats();
+-    let ids: Vec<u64> = stats.iter().map(|(fid, _)| *fid).collect();
++    // Patch 0061 (M40-cadence-stats-surface) widened the tuple to
++    // 3 slots; only face-id participates in the sort contract.
++    let ids: Vec<u64> = stats.iter().map(|(fid, _, _)| *fid).collect();
+     let mut sorted = ids.clone();
+     sorted.sort();
+     assert_eq!(
+@@ -3119,3 +3126,257 @@ fn m39_non_capable_still_wins_over_per_face_override_zero() {
+         outcome,
+     );
+ }
++
++// -------------------------------------------------------------------
++// Patch 0061 (M40-cadence-stats-surface) — per-face cadence surfaced
++// through `Session::drop_notice_gate_stats()`.
++//
++// M38 (patch 0056) shipped a 2-tuple `(face_id, outcome)` accessor;
++// M40 widens it to a 3-tuple `(face_id, outcome, cadence_ms)`. The
++// new slot reads `FaceState::drop_notice_wire_flush_cadence_ms` (the
++// live-mutable atomic patch 0055 established) so operators can
++// observe the CURRENTLY-effective cadence per face — including any
++// M35 default retune (patch 0052) or M38 per-face override
++// (patch 0057) that has landed since face creation.
++//
++// Semantics of the new field:
++//   * `0` — no wire-flush task is running on this face. Reasons vary:
++//     the M35 config disabled emit, the M36 peer-gate is off, or an
++//     M38 per-face override clamped this face to zero.
++//   * `n > 0` — the current tick cadence in milliseconds. Reloaded
++//     on every task iteration, so a live `update_config` retune
++//     shows up on this slot within one tick.
++//
++// The two tests below lock in the "surface faithfully echoes the
++// atomic" contract:
++//
++//   * `m40_cadence_stats_shows_default_cadence_for_on_capable` —
++//     capable peer + M34 default cadence (250ms) → the accessor
++//     surfaces 250 as the cadence for the ON_CAPABLE face.
++//   * `m40_cadence_stats_shows_zero_for_off_variants` — non-capable
++//     face AND cadence-zero-config face both surface 0 (the "no
++//     task running" sentinel).
++// -------------------------------------------------------------------
++
++/// M40 — the widened accessor surfaces the M34 default cadence
++/// (250ms) for an ON_CAPABLE face.
++///
++/// Harness cfg: default (no cadence override, no per-face override).
++/// Face A: capable peer + default cadence → ON_CAPABLE + cadence=250.
++/// The atomic on `FaceState::drop_notice_wire_flush_cadence_ms` is
++/// populated at face-creation time by
++/// `FaceState::retune_drop_notice_wire_flush_cadence_ms` from
++/// `TablesData::drop_notice_wire_flush_cadence` (see patch 0055's
++/// gateway.rs edit); the M40 accessor mirrors that load through the
++/// Session boundary.
++///
++/// The atomic is written synchronously during
++/// `Gateway::new_transport_unicast`, so no sleep / wait is needed to
++/// observe the value after `HarnessBuilder::new_face`.
++#[test]
++fn m40_cadence_stats_shows_default_cadence_for_on_capable() {
++    use crate::api::session;
++    use crate::net::routing::dispatcher::face::drop_notice_gate_outcome as gate;
++    use zenoh_core::Wait;
++
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++
++    // Region::Local is required so Gateway::new_session can register
++    // this session's own local face (see the M39 correlation test's
++    // same-shape comment).
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1])
++        .build();
++
++    // Face A: capable peer + default M34 cadence (250ms).
++    let face_a = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++
++    // Router-side truth: the per-face atomic must read the default
++    // cadence right after `new_face` returns. This is the value the
++    // M40-widened accessor MUST reproduce.
++    let a_id = face_a.face.state.id as u64;
++    let a_cadence_atomic = face_a
++        .face
++        .state
++        .drop_notice_wire_flush_cadence_ms
++        .load(Ordering::Relaxed);
++    assert_eq!(
++        a_cadence_atomic, 250,
++        "M40 precondition broken: face A (capable peer + default \
++         cadence) should have the M34 default cadence 250 on \
++         `drop_notice_wire_flush_cadence_ms` right after face \
++         creation; observed {}",
++        a_cadence_atomic,
++    );
++
++    // Construct a real Session on the harness's runtime so the
++    // widened accessor runs. Same pattern as M39's correlation test.
++    let runtime = g
++        .runtime()
++        .expect("M40 harness must be built with a Runtime")
++        .clone();
++    let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
++
++    let stats = sess.drop_notice_gate_stats();
++
++    // Locate face A in the snapshot and assert both the outcome
++    // (ON_CAPABLE) and the new cadence field (250).
++    let entry = stats
++        .iter()
++        .find(|(fid, _, _)| *fid == a_id)
++        .unwrap_or_else(|| {
++            panic!(
++                "M40 broken: face A (id={a_id}) missing from \
++                 Session::drop_notice_gate_stats() snapshot; \
++                 snapshot={:?}",
++                stats,
++            )
++        });
++    let (_fid, outcome, cadence_ms) = *entry;
++    assert_eq!(
++        outcome,
++        gate::ON_CAPABLE,
++        "M40 sanity: face A precondition — must be ON_CAPABLE (0) \
++         for the cadence-surface assertion to be meaningful; got {}",
++        outcome,
++    );
++    assert_eq!(
++        cadence_ms, 250,
++        "M40 broken: Session::drop_notice_gate_stats() must surface \
++         the current per-face cadence (250ms M34 default) via the \
++         new cadence_ms tuple slot patch 0061 added; observed {}. \
++         Router-side atomic reads {}; if the atomic is 250 but the \
++         accessor reports differently the patch 0061 accessor is \
++         reading the wrong slot.",
++        cadence_ms, a_cadence_atomic,
++    );
++}
++
++/// M40 — cadence surfaces as `0` for both off variants: a non-capable
++/// peer (M36 gate off) AND a face whose resolved cadence is zero
++/// (M35 config disable).
++///
++/// Face B: non-capable peer + default cadence → OFF_NON_CAPABLE.
++///   The M36 gate clamps `drop_notice_wire_flush_cadence_ms` to 0
++///   at face creation (see patch 0055's gateway.rs edit: the M36 bit
++///   is AND-composed with the resolved cadence via the builder-cached
++///   `peer_supports_drop_notice`).
++/// Face C: capable peer + global cadence-zero config → OFF_CADENCE_ZERO.
++///   The M35 resolver turns `Some(0)` into `None`; the gateway feeds
++///   0 into the per-face atomic on this branch too (no task spawned).
++///
++/// Both must surface `cadence_ms = 0` through the widened accessor —
++/// the "no task running" M37 sentinel is honestly reflected on the
++/// wire.
++#[test]
++fn m40_cadence_stats_shows_zero_for_off_variants() {
++    use crate::api::session;
++    use crate::net::routing::dispatcher::face::drop_notice_gate_outcome as gate;
++    use zenoh_core::Wait;
++
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Cadence 0 at the runtime level → face C (capable) resolves to
++    // OFF_CADENCE_ZERO. Face B is non-capable regardless of cadence.
++    let g = HarnessBuilder::new()
++        .subregions([Region::Local, S1, S2])
++        .drop_notice_cadence_ms(Some(0))
++        .build();
++
++    // Face B: non-capable peer. Cadence-zero config also applies but
++    // the M39 precedence rule makes the OUTCOME OFF_NON_CAPABLE (peer
++    // incapability wins). Either way the cadence atomic is 0.
++    let face_b = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(false),
++    );
++    // Face C: capable peer + global cadence-zero → OFF_CADENCE_ZERO.
++    let face_c = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .drop_notice_supported(true),
++    );
++
++    let b_id = face_b.face.state.id as u64;
++    let c_id = face_c.face.state.id as u64;
++
++    // Router-side truth: both atomics must be 0.
++    for (label, fs) in [("B non-capable", &face_b), ("C cadence-zero", &face_c)] {
++        let a = fs
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed);
++        assert_eq!(
++            a, 0,
++            "M40 precondition broken: face {label} must have \
++             cadence atomic == 0 (no task spawned); observed {}",
++            a,
++        );
++    }
++
++    let runtime = g
++        .runtime()
++        .expect("M40 harness must be built with a Runtime")
++        .clone();
++    let sess = session::Session::init(runtime.into(), Vec::new(), Vec::new()).wait();
++    let stats = sess.drop_notice_gate_stats();
++
++    // Assert both faces appear with cadence_ms=0 and the expected
++    // outcome. The outcome side is a belt-and-braces cross-check
++    // against the M39 correlation contract — if the outcome slot
++    // ever regresses we want the M40 test to say so too.
++    for (label, id, expected_outcome) in [
++        ("B OFF_NON_CAPABLE", b_id, gate::OFF_NON_CAPABLE),
++        ("C OFF_CADENCE_ZERO", c_id, gate::OFF_CADENCE_ZERO),
++    ] {
++        let entry = stats
++            .iter()
++            .find(|(fid, _, _)| *fid == id)
++            .unwrap_or_else(|| {
++                panic!(
++                    "M40 broken: face {label} (id={id}) missing \
++                     from Session::drop_notice_gate_stats() snapshot; \
++                     snapshot={:?}",
++                    stats,
++                )
++            });
++        let (_fid, outcome, cadence_ms) = *entry;
++        assert_eq!(
++            outcome, expected_outcome,
++            "M40 sanity: face {label} outcome slot regressed — \
++             expected {}; got {}",
++            expected_outcome, outcome,
++        );
++        assert_eq!(
++            cadence_ms, 0,
++            "M40 broken: face {label} must surface cadence_ms=0 \
++             (no wire-flush task running — M37 sentinel); observed \
++             {}. If this reads non-zero the accessor is reading a \
++             stale slot or ignoring the M35/M36 gates.",
++            cadence_ms,
++        );
++    }
++}
+-- 
+2.55.0
+

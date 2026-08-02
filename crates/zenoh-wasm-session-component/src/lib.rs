@@ -741,15 +741,23 @@ impl GuestSession for SessionResource {
         session
             .drop_notice_gate_stats()
             .into_iter()
-            .map(|(face_id, outcome)| WitDropNoticeGateStat {
+            .map(|(face_id, outcome, cadence_ms)| WitDropNoticeGateStat {
                 face_id,
-                // Encoding constants are u64 upstream but the tri-state
+                // Encoding constants are u64 upstream but the four-way
                 // set fits in a u8; narrow at the WIT boundary so the
                 // ABI record uses one byte per outcome instead of eight.
                 // Values above u8::MAX are impossible (the constants
-                // are 0, 1, 2) but clamp defensively for forward-compat
-                // with a potential future upstream widening.
+                // are 0..=3 after patch 0060) but clamp defensively for
+                // forward-compat with a potential future upstream
+                // widening.
                 outcome: outcome.min(u8::MAX as u64) as u8,
+                // Patch 0061 (M40-cadence-stats-surface): pass through
+                // the live-mutable per-face cadence atomic upstream
+                // provides in the 3-tuple. `0` is the M37 "no task
+                // running" sentinel — surfaced verbatim across the WIT
+                // boundary so wrapper consumers can correlate outcome
+                // and cadence as documented on the WIT record.
+                cadence_ms,
             })
             .collect()
     }

@@ -174,8 +174,9 @@ export interface RawDropsBySubscriberEntry {
     count: bigint;
 }
 
-/** Milestone 38-gate-audit-wit — raw jco-side entry of the
- * DropNotice wire-flush gate-outcome snapshot returned by
+/** Milestone 38-gate-audit-wit + M40-cadence-stats-surface (patch
+ * 0061) — raw jco-side entry of the DropNotice wire-flush
+ * gate-outcome + per-face cadence snapshot returned by
  * `RawSession.dropNoticeGateStats()`. Shape mirrors the WIT
  * `drop-notice-gate-stat` record.
  *
@@ -189,10 +190,26 @@ export interface RawDropsBySubscriberEntry {
  *   * `3` — OFF_PER_FACE_OVERRIDE_ZERO (per-face override to 0; M39)
  * The `Session.dropNoticeGateStats()` wrapper maps the u8 to a
  * string tag for ergonomics; consumers of the raw surface receive
- * the numeric encoding unchanged. */
+ * the numeric encoding unchanged.
+ *
+ * `cadenceMs` (patch 0061, M40) — the CURRENT wire-flush cadence
+ * for this face in milliseconds, read from the live-mutable atomic
+ * upstream patch 0055 established. `0n` is the "no wire-flush task
+ * is running on this face" sentinel (M37); any positive value is
+ * the current tick cadence. Correlates with `outcome`: ON_CAPABLE
+ * pairs with cadenceMs > 0n; every OFF variant pairs with
+ * cadenceMs == 0n.
+ *
+ * ABI note (M40): adding a required `cadenceMs` field is a
+ * non-backward-compatible widening of the record shape. Pre-M40
+ * transpiled artifacts don't populate it; the paired wasm baseline
+ * is regenerated alongside patch 0061 so the guest and host stay
+ * in sync. See the WIT record's ABI-note block for the full
+ * story. */
 export interface RawDropNoticeGateStat {
     faceId: bigint;
     outcome: number;
+    cadenceMs: bigint;
 }
 
 /** Raw jco-side session (opaque; wraps a WIT resource handle). */

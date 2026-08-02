@@ -88,6 +88,11 @@ export interface PutStats {
   remoteDropsByReason: DropsByReason,
   remoteDropNoticeCount: bigint,
 }
+export interface DropNoticeGateStat {
+  faceId: bigint,
+  outcome: number,
+  cadenceMs: bigint,
+}
 export type CongestionControl = CongestionControlBlock | CongestionControlDrop | CongestionControlBlockFirst;
 export interface CongestionControlBlock {
   tag: 'block',
@@ -156,6 +161,7 @@ export class Session {
   closeAsync(timeoutMs: number): void;
   pump(parkMs: number): void;
   updateConfig(configJson5: string): void;
+  dropNoticeGateStats(): Array<DropNoticeGateStat>;
 }
 
 export class Subscription {

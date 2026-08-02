@@ -125,6 +125,18 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0060 canary present"
+    # Patch 0061 (M40-cadence-stats-surface) widens
+    # Session::drop_notice_gate_stats() from a 2-tuple to a 3-tuple
+    # (adds cadence_ms). The canary greps the accessor's new
+    # signature comment in session.rs where the M40 doc block
+    # references the M37 wire-flush-cadence atomic — that reference
+    # is unique to patch 0061 and stable across future minor edits
+    # to the doc text.
+    if ! grep -q "drop_notice_wire_flush_cadence_ms" upstream/zenoh/zenoh/src/api/session.rs; then
+        echo "  patch 0061 (M40-cadence-stats-surface) not applied (drop_notice_wire_flush_cadence_ms reference missing from session.rs)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0061 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -179,12 +191,16 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # (per-face override zero reports the new OFF_PER_FACE_OVERRIDE_ZERO=3
     # arm of the widened four-way encoding; non-capable peer still wins
     # over per-face override zero — the M39 precedence rule sanity).
-    # Total: 33.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 33 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 33 passing tests; see $A_LOG)"
+    # Patch 0061 (M40-cadence-stats-surface) contributes 2 more
+    # (the widened `Session::drop_notice_gate_stats()` accessor surfaces
+    # cadence_ms=250 on a capable face with default cadence; cadence_ms=0
+    # on both off variants — non-capable and cadence-zero-config).
+    # Total: 35.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 35 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 35 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (33/33 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3+2 M39)"
+    echo "[m33-e2e]   phase A OK (35/35 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3+2 M39 + 2 M40)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----

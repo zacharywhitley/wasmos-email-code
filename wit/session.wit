@@ -675,9 +675,43 @@ interface session {
     /// should be surfaced as-is; the constants are defined by
     /// upstream patches 0054 (M37-gate-audit) + 0058 (M39-gate-
     /// outcome-widen) in `drop_notice_gate_outcome`.
+    ///
+    /// `cadence-ms` (patch 0061, M40-cadence-stats-surface):
+    /// the CURRENT wire-flush cadence for this face in
+    /// milliseconds, read from `FaceState::drop_notice_wire_flush_
+    /// cadence_ms` — the live-mutable atomic patch 0055 established.
+    /// `0` is the "no wire-flush task is running on this face"
+    /// sentinel (M37 semantics): either the M35 config disabled
+    /// emit globally, or the M36 peer-gate is off, or an M38
+    /// per-face override clamped this face to zero. Any non-zero
+    /// value is the tick cadence the running task uses, reloaded
+    /// on every iteration — a live `update_config` retune between
+    /// two consecutive snapshots shows up on this field within
+    /// one tick. Consumers can correlate `outcome` and `cadence-ms`
+    /// as a sanity check: `outcome == 0` (ON_CAPABLE) must always
+    /// pair with `cadence-ms > 0`, and any of the OFF variants
+    /// must pair with `cadence-ms == 0`.
+    ///
+    /// # ABI note (patch 0061)
+    ///
+    /// Adding `cadence-ms: u64` as a REQUIRED field is a
+    /// non-backward-compatible change to the record shape at the
+    /// WIT ABI boundary. Pre-M40 transpiled artifacts that
+    /// serialized `drop-notice-gate-stat` without this field will
+    /// mis-decode against an M40-or-later record; the paired
+    /// wasm baseline (`crates/zenoh-wasm-npm-package/runtime/wasm/
+    /// session.core3.wasm` + `.baseline-hash`) is regenerated
+    /// alongside this patch so the guest and host stay in sync.
+    /// Downstream metrics consumers that hand-crafted the record
+    /// (rare) must be updated in lockstep — the wrapper enforces
+    /// the new field with a required `cadenceMs: bigint` on
+    /// `RawDropNoticeGateStat` / `DropNoticeGateStat` so a
+    /// pre-M40 wrapper against an M40 guest surfaces a TypeScript
+    /// compile error rather than a silent runtime skew.
     record drop-notice-gate-stat {
         face-id: u64,
         outcome: u8,
+        cadence-ms: u64,
     }
 
     /// Milestone 30-wit-observability — congestion-control strategy

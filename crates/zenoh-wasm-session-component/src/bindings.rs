@@ -1968,23 +1968,74 @@ pub mod exports {
                 /// snapshots. Face ids are assigned monotonically per router
                 /// instance; do NOT compare across separate sessions.
                 ///
-                /// `outcome`: the tri-state gate result, encoded per
-                /// `dispatcher::face::drop_notice_gate_outcome`:
-                ///   * `0` — `ON_CAPABLE`: cadence Some AND peer advertised
-                ///     `SupportsDropNotice` → wire-flush task WAS spawned.
-                ///   * `1` — `OFF_NON_CAPABLE`: cadence Some, peer did NOT
-                ///     advertise capability → suppressed.
+                /// `outcome`: the four-way gate result, encoded per
+                /// `dispatcher::face::drop_notice_gate_outcome` (widened from
+                /// tri-state to four-way by patch 0058, M39-gate-outcome-widen —
+                /// ABI unchanged; u8 already carries the new value):
+                ///   * `0` — `ON_CAPABLE`: resolved cadence Some AND peer
+                ///     advertised `SupportsDropNotice` → wire-flush task WAS
+                ///     spawned.
+                ///   * `1` — `OFF_NON_CAPABLE`: peer did NOT advertise the M36
+                ///     capability bit → suppressed. HIGHEST precedence — a
+                ///     non-capable peer literally cannot receive the OAM, so
+                ///     cadence knobs (global or per-face) are academic.
                 ///   * `2` — `OFF_CADENCE_ZERO`: operator disabled emit
-                ///     (`observability.drop_notice_cadence_ms = 0`) → suppressed.
-                ///     Wins over `OFF_NON_CAPABLE` when both halves are off.
+                ///     globally via `observability.drop_notice_cadence_ms = 0`
+                ///     AND no per-face override applies to this face. Ambient
+                ///     default off.
+                ///   * `3` — `OFF_PER_FACE_OVERRIDE_ZERO` (patch 0058, M39):
+                ///     a per-face override in
+                ///     `observability.drop_notice_face_cadence_overrides`
+                ///     explicitly set THIS face's cadence to 0. Distinguishes
+                ///     an operator's targeted per-face silence from the
+                ///     `OFF_CADENCE_ZERO` blanket disable — metrics dashboards
+                ///     get to surface the difference. Wins over
+                ///     `OFF_CADENCE_ZERO` (more specific > general); loses to
+                ///     `OFF_NON_CAPABLE` (peer incapability trumps operator
+                ///     intent).
                 /// Any other value is a wrapper-side "unknown" sentinel and
                 /// should be surfaced as-is; the constants are defined by
-                /// upstream patch 0054's `drop_notice_gate_outcome` module.
+                /// upstream patches 0054 (M37-gate-audit) + 0058 (M39-gate-
+                /// outcome-widen) in `drop_notice_gate_outcome`.
+                ///
+                /// `cadence-ms` (patch 0061, M40-cadence-stats-surface):
+                /// the CURRENT wire-flush cadence for this face in
+                /// milliseconds, read from `FaceState::drop_notice_wire_flush_
+                /// cadence_ms` — the live-mutable atomic patch 0055 established.
+                /// `0` is the "no wire-flush task is running on this face"
+                /// sentinel (M37 semantics): either the M35 config disabled
+                /// emit globally, or the M36 peer-gate is off, or an M38
+                /// per-face override clamped this face to zero. Any non-zero
+                /// value is the tick cadence the running task uses, reloaded
+                /// on every iteration — a live `update_config` retune between
+                /// two consecutive snapshots shows up on this field within
+                /// one tick. Consumers can correlate `outcome` and `cadence-ms`
+                /// as a sanity check: `outcome == 0` (ON_CAPABLE) must always
+                /// pair with `cadence-ms > 0`, and any of the OFF variants
+                /// must pair with `cadence-ms == 0`.
+                ///
+                /// # ABI note (patch 0061)
+                ///
+                /// Adding `cadence-ms: u64` as a REQUIRED field is a
+                /// non-backward-compatible change to the record shape at the
+                /// WIT ABI boundary. Pre-M40 transpiled artifacts that
+                /// serialized `drop-notice-gate-stat` without this field will
+                /// mis-decode against an M40-or-later record; the paired
+                /// wasm baseline (`crates/zenoh-wasm-npm-package/runtime/wasm/
+                /// session.core3.wasm` + `.baseline-hash`) is regenerated
+                /// alongside this patch so the guest and host stay in sync.
+                /// Downstream metrics consumers that hand-crafted the record
+                /// (rare) must be updated in lockstep — the wrapper enforces
+                /// the new field with a required `cadenceMs: bigint` on
+                /// `RawDropNoticeGateStat` / `DropNoticeGateStat` so a
+                /// pre-M40 wrapper against an M40 guest surfaces a TypeScript
+                /// compile error rather than a silent runtime skew.
                 #[repr(C)]
                 #[derive(Clone, Copy)]
                 pub struct DropNoticeGateStat {
                     pub face_id: u64,
                     pub outcome: u8,
+                    pub cadence_ms: u64,
                 }
                 impl ::core::fmt::Debug for DropNoticeGateStat {
                     fn fmt(
@@ -1994,6 +2045,7 @@ pub mod exports {
                         f.debug_struct("DropNoticeGateStat")
                             .field("face-id", &self.face_id)
                             .field("outcome", &self.outcome)
+                            .field("cadence-ms", &self.cadence_ms)
                             .finish()
                     }
                 }
@@ -5027,7 +5079,7 @@ pub mod exports {
                         .cast::<usize>();
                     let base2 = l0;
                     let len2 = l1;
-                    _rt::cabi_dealloc(base2, len2 * 16, 8);
+                    _rt::cabi_dealloc(base2, len2 * 24, 8);
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
@@ -6492,8 +6544,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3259] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb3\x18\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3271] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xbf\x18\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -6524,41 +6576,41 @@ countw\x04\0\x19drops-by-subscriber-entry\x03\0\x19\x01p\x1a\x01r\x0d\x0atotal-p
 utsw\x0aput-errorsw\x15last-put-timestamp-ns\x09\x07droppedw\x10subscriber-drops\
 w\x0fdrops-by-reason\x18\x13drops-by-subscriber\x1b\x1bdrops-by-subscriber-evict\
 edw\x0breset-epochw\x17drops-by-subscriber-capw\x0eremote-droppedw\x16remote-dro\
-ps-by-reason\x18\x18remote-drop-notice-countw\x04\0\x09put-stats\x03\0\x1c\x01r\x02\
-\x07face-idw\x07outcome}\x04\0\x15drop-notice-gate-stat\x03\0\x1e\x01q\x03\x05bl\
-ock\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\x20\x04\
-\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self#\0$\x04\0\x20[method]su\
-bscription.next-sample\x01%\x01p\x0c\x01@\x02\x04self#\x09max-county\0&\x04\0&[m\
-ethod]subscription.next-sample-batch\x01'\x01@\x01\x04self#\x01\0\x04\0\x1a[meth\
-od]subscription.close\x01(\x01h\x14\x01@\x01\x04self)\0s\x04\0\x16[method]query.\
-key-expr\x01*\x04\0\x18[method]query.parameters\x01*\x01k\x08\x01@\x01\x04self)\0\
-+\x04\0\x15[method]query.payload\x01,\x01ks\x01@\x01\x04self)\0-\x04\0\x16[metho\
-d]query.encoding\x01.\x01j\0\x01\x05\x01@\x04\x04self)\x08key-exprs\x07payload\x08\
-\x08encodings\0/\x04\0\x13[method]query.reply\x010\x01@\x02\x04self)\x07messages\
-\0/\x04\0\x19[method]query.reply-error\x011\x01@\x01\x04self)\x01\0\x04\0\x14[me\
-thod]query.finish\x012\x01h\x15\x01i\x14\x01k4\x01@\x01\x04self3\05\x04\0\x1c[me\
-thod]queryable.next-query\x016\x01@\x01\x04self3\x01\0\x04\0\x17[method]queryabl\
-e.close\x017\x01h\x16\x01k\x13\x01@\x01\x04self8\09\x04\0\x1f[method]reply-strea\
-m.next-reply\x01:\x01@\x01\x04self8\x01\0\x04\0\x1a[method]reply-stream.close\x01\
-;\x01h\"\x01@\x03\x04self<\x08key-exprs\x07payload\x08\0/\x04\0\x13[method]sessi\
-on.put\x01=\x01k!\x01@\x04\x04self<\x08key-exprs\x07payload\x08\x12congestion-co\
-ntrol>\0/\x04\0\x20[method]session.put-with-options\x01?\x01@\x01\x04self<\0\x1d\
-\x04\0\x19[method]session.put-stats\x01@\x01@\x01\x04self<\0/\x04\0\x1f[method]s\
-ession.reset-put-stats\x01A\x01@\x02\x04self<\x05epochw\0/\x04\0([method]session\
-.reset-put-stats-at-epoch\x01B\x01i\x0d\x01j\x01\xc3\0\x01\x05\x01@\x02\x04self<\
-\x08key-exprs\0\xc4\0\x04\0\x19[method]session.subscribe\x01E\x01i\x15\x01j\x01\xc6\
-\0\x01\x05\x01@\x02\x04self<\x08key-exprs\0\xc7\0\x04\0![method]session.declare-\
-queryable\x01H\x01i\x16\x01j\x01\xc9\0\x01\x05\x01@\x04\x04self<\x08selectors\x07\
-payload+\x0dconsolidation\x0f\0\xca\0\x04\0\x13[method]session.get\x01K\x04\0\x15\
-[method]session.close\x01A\x01@\x02\x04self<\x0atimeout-msy\0/\x04\0\x1b[method]\
-session.close-async\x01L\x01@\x02\x04self<\x07park-msy\0/\x04\0\x14[method]sessi\
-on.pump\x01M\x01@\x02\x04self<\x0cconfig-json5s\0/\x04\0\x1d[method]session.upda\
-te-config\x01N\x01p\x1f\x01@\x01\x04self<\0\xcf\0\x04\0&[method]session.drop-not\
-ice-gate-stats\x01P\x01i\"\x01j\x01\xd1\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xd2\
-\0\x04\0\x04open\x01S\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:r\
-untime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0\
-G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindge\
-n-rust\x060.41.0";
+ps-by-reason\x18\x18remote-drop-notice-countw\x04\0\x09put-stats\x03\0\x1c\x01r\x03\
+\x07face-idw\x07outcome}\x0acadence-msw\x04\0\x15drop-notice-gate-stat\x03\0\x1e\
+\x01q\x03\x05block\0\0\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-con\
+trol\x03\0\x20\x04\0\x07session\x03\x01\x01h\x0d\x01k\x0c\x01@\x01\x04self#\0$\x04\
+\0\x20[method]subscription.next-sample\x01%\x01p\x0c\x01@\x02\x04self#\x09max-co\
+unty\0&\x04\0&[method]subscription.next-sample-batch\x01'\x01@\x01\x04self#\x01\0\
+\x04\0\x1a[method]subscription.close\x01(\x01h\x14\x01@\x01\x04self)\0s\x04\0\x16\
+[method]query.key-expr\x01*\x04\0\x18[method]query.parameters\x01*\x01k\x08\x01@\
+\x01\x04self)\0+\x04\0\x15[method]query.payload\x01,\x01ks\x01@\x01\x04self)\0-\x04\
+\0\x16[method]query.encoding\x01.\x01j\0\x01\x05\x01@\x04\x04self)\x08key-exprs\x07\
+payload\x08\x08encodings\0/\x04\0\x13[method]query.reply\x010\x01@\x02\x04self)\x07\
+messages\0/\x04\0\x19[method]query.reply-error\x011\x01@\x01\x04self)\x01\0\x04\0\
+\x14[method]query.finish\x012\x01h\x15\x01i\x14\x01k4\x01@\x01\x04self3\05\x04\0\
+\x1c[method]queryable.next-query\x016\x01@\x01\x04self3\x01\0\x04\0\x17[method]q\
+ueryable.close\x017\x01h\x16\x01k\x13\x01@\x01\x04self8\09\x04\0\x1f[method]repl\
+y-stream.next-reply\x01:\x01@\x01\x04self8\x01\0\x04\0\x1a[method]reply-stream.c\
+lose\x01;\x01h\"\x01@\x03\x04self<\x08key-exprs\x07payload\x08\0/\x04\0\x13[meth\
+od]session.put\x01=\x01k!\x01@\x04\x04self<\x08key-exprs\x07payload\x08\x12conge\
+stion-control>\0/\x04\0\x20[method]session.put-with-options\x01?\x01@\x01\x04sel\
+f<\0\x1d\x04\0\x19[method]session.put-stats\x01@\x01@\x01\x04self<\0/\x04\0\x1f[\
+method]session.reset-put-stats\x01A\x01@\x02\x04self<\x05epochw\0/\x04\0([method\
+]session.reset-put-stats-at-epoch\x01B\x01i\x0d\x01j\x01\xc3\0\x01\x05\x01@\x02\x04\
+self<\x08key-exprs\0\xc4\0\x04\0\x19[method]session.subscribe\x01E\x01i\x15\x01j\
+\x01\xc6\0\x01\x05\x01@\x02\x04self<\x08key-exprs\0\xc7\0\x04\0![method]session.\
+declare-queryable\x01H\x01i\x16\x01j\x01\xc9\0\x01\x05\x01@\x04\x04self<\x08sele\
+ctors\x07payload+\x0dconsolidation\x0f\0\xca\0\x04\0\x13[method]session.get\x01K\
+\x04\0\x15[method]session.close\x01A\x01@\x02\x04self<\x0atimeout-msy\0/\x04\0\x1b\
+[method]session.close-async\x01L\x01@\x02\x04self<\x07park-msy\0/\x04\0\x14[meth\
+od]session.pump\x01M\x01@\x02\x04self<\x0cconfig-json5s\0/\x04\0\x1d[method]sess\
+ion.update-config\x01N\x01p\x1f\x01@\x01\x04self<\0\xcf\0\x04\0&[method]session.\
+drop-notice-gate-stats\x01P\x01i\"\x01j\x01\xd1\0\x01\x05\x01@\x01\x0cconfig-jso\
+n5s\0\xd2\0\x04\0\x04open\x01S\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0\
+%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\
+\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-\
+bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

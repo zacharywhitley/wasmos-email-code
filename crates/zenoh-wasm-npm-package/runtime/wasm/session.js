@@ -755,6 +755,11 @@ const _typeCheckValidI32 = (n) => typeof n === 'number' && n >= I32_MIN && n <= 
 
 const base64Compile = str => WebAssembly.compile(typeof Buffer !== 'undefined' ? Buffer.from(str, 'base64') : Uint8Array.from(atob(str), b => b.charCodeAt(0)));
 
+function clampGuest(i, min, max) {
+  if (i < min || i > max) throw new TypeError(`must be between ${min} and ${max}`);
+  return i;
+}
+
 const isNode = typeof process !== 'undefined' && process.versions && process.versions.node;
 let _fs;
 async function fetchCompile (url) {
@@ -5024,6 +5029,7 @@ let realloc3;
 let postReturn4;
 let postReturn5;
 let postReturn6;
+let postReturn7;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -7546,6 +7552,49 @@ Session.prototype.updateConfig = function updateConfig(arg1) {
   return retCopy.val;
   
 };
+let session010MethodSessionDropNoticeGateStats;
+
+Session.prototype.dropNoticeGateStats = function dropNoticeGateStats() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable20[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable20[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.drop-notice-gate-stats"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.drop-notice-gate-stats',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionDropNoticeGateStats');
+  const ret = session010MethodSessionDropNoticeGateStats(handle0);
+  endCurrentTask(4);
+  var len2 = dataView(memory1).getUint32(ret + 4, true);
+  var base2 = dataView(memory1).getUint32(ret + 0, true);
+  var result2 = [];
+  for (let i = 0; i < len2; i++) {
+    const base = base2 + i * 24;
+    result2.push({
+      faceId: BigInt.asUintN(64, dataView(memory1).getBigInt64(base + 0, true)),
+      outcome: clampGuest(dataView(memory1).getUint8(base + 8, true), 0, 255),
+      cadenceMs: BigInt.asUintN(64, dataView(memory1).getBigInt64(base + 16, true)),
+    });
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.drop-notice-gate-stats"][Instruction::Return]', {
+    funcName: '[method]session.drop-notice-gate-stats',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result2;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn7(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+};
 let session010Open;
 
 async function open(arg0) {
@@ -8002,6 +8051,7 @@ const $init = (() => {
     postReturn4 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]query.reply'];
     postReturn5 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply'];
     postReturn6 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
+    postReturn7 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
     session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
@@ -8028,6 +8078,7 @@ const $init = (() => {
     session010MethodSessionCloseAsync = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.close-async']);
     session010MethodSessionPump = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.pump']);
     session010MethodSessionUpdateConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.update-config'];
+    session010MethodSessionDropNoticeGateStats = exports6['zenoh:runtime/session@0.1.0#[method]session.drop-notice-gate-stats'];
     session010Open = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#open']);
   })();
   let promise, resolve, reject;

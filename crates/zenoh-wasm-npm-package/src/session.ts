@@ -778,7 +778,8 @@ export type CongestionControl =
     | { blockFirst: number };
 
 /**
- * Milestone 38-gate-audit-wit — DropNotice wire-flush gate-outcome
+ * Milestone 38-gate-audit-wit + M40-cadence-stats-surface (patch
+ * 0061) — DropNotice wire-flush gate-outcome AND per-face cadence
  * for a single face on this session's local mini-router. Returned
  * as an array by `Session.dropNoticeGateStats()`.
  *
@@ -814,9 +815,21 @@ export type CongestionControl =
  * time-series with the numeric encoding without re-parsing the
  * string.
  *
+ * `cadenceMs` (M40-cadence-stats-surface, patch 0061) — the CURRENT
+ * wire-flush cadence for this face in milliseconds. `0n` is the
+ * "no wire-flush task is running" M37 sentinel — surfaced verbatim
+ * for every off-variant AND for the pre-M35 case where cadence was
+ * never populated. Positive values are the tick cadence the running
+ * task uses; a live `updateConfig` retune between two consecutive
+ * snapshots shows up here within one tick. Correlates with
+ * `outcome`: an `on-capable` face MUST have `cadenceMs > 0n`; every
+ * off-variant MUST have `cadenceMs === 0n`. Dashboards can plot
+ * cadence-over-time per face without a second WIT call.
+ *
  * See docs/milestone-37-gate-audit.md for the router-side counter
- * story and docs/milestone-38-gate-audit-wit.md for the WIT wrapper
- * design.
+ * story, docs/milestone-38-gate-audit-wit.md for the WIT wrapper
+ * design, and docs/milestone-40-cadence-stats-surface.md for the
+ * cadence-widening rationale + ABI-break note.
  */
 export interface DropNoticeGateStat {
     faceId: bigint;
@@ -827,6 +840,7 @@ export interface DropNoticeGateStat {
         | 'off-per-face-override-zero'
         | 'unknown';
     outcomeCode: number;
+    cadenceMs: bigint;
 }
 
 /**
@@ -2267,6 +2281,12 @@ export class Session implements SessionGate {
             faceId: entry.faceId,
             outcome: outcomeCodeToTag(entry.outcome),
             outcomeCode: entry.outcome,
+            // Patch 0061 (M40-cadence-stats-surface): surface the
+            // per-face cadence atomic the guest reads from the M37
+            // slot. `0n` means "no wire-flush task running" for this
+            // face — see the DropNoticeGateStat type doc for the
+            // correlation contract with `outcome`.
+            cadenceMs: entry.cadenceMs,
         }));
     }
 
