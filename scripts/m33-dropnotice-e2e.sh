@@ -84,6 +84,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0052 canary present"
+    if ! grep -q "SupportsDropNotice" upstream/zenoh/commons/zenoh-protocol/src/transport/init.rs; then
+        echo "  patch 0053 (M36-initsyn-supports-drop-notice) not applied (SupportsDropNotice canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0053 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -118,12 +123,15 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # delivery) contributes 4 more; patch 0052 (M35-dropnotice-capability)
     # contributes 5 more (resolver-table sanity, harness-default,
     # custom-cadence, disable-cadence end-to-end, live-update via
-    # TablesLock::update_config). Total: 14.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 14 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 14 passing tests; see $A_LOG)"
+    # TablesLock::update_config). Patch 0053 (M36-initsyn-supports-drop-
+    # notice) contributes 3 more (capable-peer positive path, non-
+    # capable-peer suppresses spawn, capable + cadence=0 still no
+    # spawn — AND composition sanity). Total: 17.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 17 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 17 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (14/14 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35)"
+    echo "[m33-e2e]   phase A OK (17/17 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----

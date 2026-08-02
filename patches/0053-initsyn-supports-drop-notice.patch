@@ -1,15 +1,170 @@
 From 0000000000000000000000000000000000000053 Mon Sep 17 00:00:00 2001
 From: m36 <m36@local>
 Date: Sun, 2 Aug 2026 08:00:00 -0400
-Subject: [PATCH] feat(m36-initsyn-supports-drop-notice): InitSyn
- SupportsDropNotice extension bit for capability-driven flush gate
+Subject: [PATCH] feat(m36-initsyn-supports-drop-notice): capability-bit
+ negotiation for the DropNotice OAM wire path
 
-Work-in-progress (steps 1-4/5): extension type + codec sites +
-handshake FSM ext + open/accept/cookie plumbing + state carrier
-threaded end-to-end (TransportConfigUnicast +
-transport_unicast_inner trait + outer TransportUnicast accessor +
-Mock impl). Router-side gate + tests + wasm regen + doc to
-follow in the final commit.
+Closes the M35-dropnotice-capability M36-followup by wiring the
+InitSyn `SupportsDropNotice` extension bit (ext id 0x9) end-to-end
+through the transport establishment FSM, and adding a router-side
+gate at `Gateway::new_transport_unicast` that composes the M36
+peer-capability bit with the M35 `observability.drop_notice_
+cadence_ms` config field:
+
+    spawn ⇔ flush_cadence.is_some() && peer_supports_drop_notice
+
+Either half being off suppresses the per-face wire-flush spawn.
+Pre-M34 peers (which do not advertise the M36 bit) therefore see
+zero wasted OAM_DROP_NOTICE wire bytes even when the operator has
+set a cadence — the peer would silently discard the unknown OAM id
+per upstream's ext-skip policy, so emitting is 100% wasted.
+
+Design:
+  * `commons/zenoh-protocol/src/transport/init.rs`:
+    - `ext::SupportsDropNotice = zextunit!(0x9, false)` — modeled on
+      `LowLatency` (ext id 0x5), both being boolean-shaped
+      capability bits.
+    - `InitSyn::ext_supports_drop_notice: Option<ext::SupportsDropNotice>`.
+    - `InitAck::ext_supports_drop_notice: Option<ext::SupportsDropNotice>`.
+    - `rand()` on both structs randomizes presence/absence for
+      round-trip codec coverage.
+
+  * `commons/zenoh-codec/src/transport/init.rs`: 4 sites (InitSyn
+    read + write, InitAck read + write). New extension appended
+    last per the milestone doc's "minimise diff footprint" note
+    — order relative to other extensions is irrelevant on the
+    wire since extensions are self-tagged.
+
+  * `io/zenoh-transport/src/unicast/establishment/ext/drop_notice.rs`
+    — new file (~230 LOC), mirrors `ext::lowlatency` bit-for-bit:
+    - `DropNoticeFsm<'a>` — zero-sized FSM handle.
+    - `StateOpen { is_drop_notice_supported: bool }` + accessor.
+    - `StateAccept` — same shape + `#[cfg(test)] rand()`.
+    - `OpenFsm` impl: `send_init_syn` emits ext when local
+      `is_drop_notice_supported`; `recv_init_ack` narrows via
+      `&= other_ext.is_some()`. `send/recv_open_*` no-ops
+      (capability fully settled by InitSyn/InitAck; same shape
+      as lowlatency).
+    - `AcceptFsm` impl: symmetric.
+    - Codec impl (`WCodec<&StateAccept>` + `RCodec<StateAccept>`)
+      persists the bit as a single byte through the encrypted
+      InitAck cookie boundary.
+
+  * `io/zenoh-transport/src/unicast/establishment/ext/mod.rs`:
+    `pub(crate) mod drop_notice;`.
+
+  * `io/zenoh-transport/src/unicast/establishment/open.rs`:
+    `StateTransport::ext_drop_notice` slot, `OpenLink::ext_drop_notice`
+    FSM slot, initialiser (`StateOpen::new(true)` — every M34+
+    peer speaks the OAM_DROP_NOTICE decode path), `send_init_syn`
+    + `recv_init_ack` plumbing, InitSyn struct literal, and the
+    final `TransportConfigUnicast::is_drop_notice_supported`
+    population.
+
+  * `io/zenoh-transport/src/unicast/establishment/accept.rs`:
+    symmetric — `recv_init_syn`, `send_init_ack` (InitAck struct
+    literal), the cookie persistence at `send_init_ack` time, the
+    cookie restore in `recv_open_syn`, and the final config
+    population.
+
+  * `io/zenoh-transport/src/unicast/establishment/cookie.rs`:
+    `Cookie::ext_drop_notice: ext::drop_notice::StateAccept`,
+    encoded/decoded last per the milestone doc's ordering note,
+    randomised in `rand()` for the codec round-trip test.
+
+  * `io/zenoh-transport/src/unicast/mod.rs`:
+    - `TransportConfigUnicast::is_drop_notice_supported: bool` —
+      the negotiated value stored on the transport.
+    - `TransportUnicast::is_drop_notice_supported() -> ZResult<bool>`
+      — public accessor on the outer type.
+
+  * `io/zenoh-transport/src/unicast/transport_unicast_inner.rs`:
+    `TransportUnicastTrait::is_drop_notice_supported(&self) -> bool`
+    with a default impl that reads `self.get_config().
+    is_drop_notice_supported`. The two production impls
+    (`TransportUnicastUniversal`, `TransportUnicastLowlatency`)
+    both back their state on `TransportConfigUnicast`, so
+    neither needs an override — the default is sufficient.
+
+  * `io/zenoh-transport/src/unicast/test_helpers.rs`:
+    `MockTransportUnicastInner::is_drop_notice_supported:
+    AtomicBool` with a `set_drop_notice_supported(bool)` setter
+    (interior mutability so post-construction flips work
+    on the `Arc`). Overrides the trait default because the
+    Mock's `get_config()` panics with `unimplemented!()`. Every
+    constructor variant seeds the field to `true` (production
+    parity for post-M34 peers).
+
+  * `zenoh/src/net/routing/gateway.rs`:
+    `new_transport_unicast` now snapshots the peer bit alongside
+    the M35 cadence, then gates the spawn on the AND
+    composition. On the "peer did NOT advertise" branch a
+    `debug` log is emitted (target `zenoh::dropnotice`) so the
+    router-log analyser can distinguish the two suppression
+    causes at post-mortem.
+
+  * `zenoh/src/net/tests/regions/mod.rs`:
+    `FaceDef::drop_notice_supported: bool` (default `true` via
+    a manual `impl Default`) + `.drop_notice_supported(v)`
+    builder method. `Harness::new_face` calls
+    `mock_inner.set_drop_notice_supported(cfg.drop_notice_supported)`
+    BEFORE `Gateway::new_transport_unicast` runs (which reads
+    the value once at registration time).
+
+  * `zenoh/src/net/tests/regions/dropnotice.rs`: 3 new tests:
+    - `m36_capable_peer_spawns_flush_task` — positive path
+      (both halves on → OAM lands on recorder). Pins the M36
+      gate against a regression that would silently suppress
+      wire delivery for a fully-capable peer.
+    - `m36_non_capable_peer_suppresses_spawn` — M36 half off
+      (default cadence, pub_face peer non-capable) → NO OAM.
+      Locks in the "peer opt-in" story the M35 doc identified.
+    - `m36_capable_peer_with_zero_cadence_still_no_spawn` —
+      AND composition (M36 half on, M35 half off) → NO OAM.
+      Proves M35's `cadence=0` disable path still wins after
+      M36 added a second suppression on the same call site.
+
+  Total dropnotice suite: 17 tests (5 M33 + 4 M34 + 5 M35 + 3
+  M36). Full zenoh --lib --features "test unstable" suite:
+  126/126 passing (123 baseline + 3 new M36).
+
+Backward-compat:
+  * M34/M35 wire protocol semantics preserved. Peers that speak
+    the M34-M35 stack but were built pre-M36 do not send
+    `SupportsDropNotice`; on the M36 side, `recv_init_syn`
+    / `recv_init_ack` narrow the state to `false`, and the
+    router-side gate skips the spawn. Zero wasted wire bytes
+    on those connections — the pre-M36 peer wouldn't have
+    understood the OAM_DROP_NOTICE id anyway.
+  * A pair of M36+ peers both advertise the bit → gate
+    unblocks → wire behaviour matches the M35 cadence config
+    exactly. Pre-M36 behaviour was "always spawn if cadence
+    is set" — the M35 5-test suite passes UNCHANGED because
+    the mock's `set_drop_notice_supported(true)` default
+    preserves the "capable peer" assumption every M35 test
+    implicitly made.
+  * The `zextunit!(0x9)` extension id is fresh (RegionName at
+    0x8 is the current tail); no id collision. Pre-M36
+    peers that receive an unknown ext id 0x9 skip it via the
+    codec's `_ => extension::skip(...)` arm — same treatment
+    as any other extension they don't recognise.
+  * `cargo check -p zenoh` native + wasm32-wasip2 (--no-default-
+    features --features link-memory) both clean.
+  * `cargo test --lib --features "test unstable"` on
+    `commons/zenoh-codec`: 53/53 passing (includes
+    `codec_init_syn` + `codec_init_ack` round-trip coverage
+    for the new field).
+
+Wrapper surface:
+  * `runtime/wasm/*` — regenerated (session.core3.wasm delta
+    documented in the M36 landing doc). Bit is negotiated
+    below the WIT boundary; no session.wit change needed.
+  * No wrapper JS/TS surface change: the wire capability is
+    invisible to consumers; the M35 config knob remains the
+    operator-visible surface.
+
+See docs/milestone-36-initsyn-bit.md for the full design
+record, per-file LOC breakdown, and the M37-followup story.
 ---
 diff --git a/commons/zenoh-codec/src/transport/init.rs b/commons/zenoh-codec/src/transport/init.rs
 index b6ce085f6..36d0ca462 100644
@@ -429,6 +584,265 @@ index ffd9ee74d..942969fbd 100644
          }
      }
  }
+diff --git a/io/zenoh-transport/src/unicast/establishment/ext/drop_notice.rs b/io/zenoh-transport/src/unicast/establishment/ext/drop_notice.rs
+new file mode 100644
+index 000000000..995021bec
+--- /dev/null
++++ b/io/zenoh-transport/src/unicast/establishment/ext/drop_notice.rs
+@@ -0,0 +1,253 @@
++//
++// Copyright (c) 2026 ZettaScale Technology
++//
++// This program and the accompanying materials are made available under the
++// terms of the Eclipse Public License 2.0 which is available at
++// http://www.eclipse.org/legal/epl-2.0, or the Apache License, Version 2.0
++// which is available at https://www.apache.org/licenses/LICENSE-2.0.
++//
++// SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
++//
++// Contributors:
++//   ZettaScale Zenoh Team, <zenoh@zettascale.tech>
++//
++
++//! Patch 0053 (M36-initsyn-supports-drop-notice) — handshake FSM
++//! for the [`SupportsDropNotice`] InitSyn/InitAck extension bit.
++//!
++//! Modeled bit-for-bit on `ext::lowlatency` (ext id 0x5). The
++//! shape mirrors the existing extension pattern so the FSM
++//! plumbing in `open.rs` / `accept.rs` / `cookie.rs` follows an
++//! established template.
++//!
++//! ## Negotiation semantics
++//!
++//! Both sides start with `is_drop_notice_supported = true` — every
++//! peer compiled with the M34-dropnotice-wire path knows how to
++//! decode `OAM(OAM_DROP_NOTICE)` frames, so the local side always
++//! advertises support. The `recv_init_ack` / `recv_init_syn` steps
++//! `&=` the received `Option<ext>` presence into the state:
++//!
++//! * peer sent extension → local state stays `true`
++//! * peer omitted extension (pre-M34 peer) → local state becomes `false`
++//!
++//! The final `is_drop_notice_supported()` value is stored on
++//! `TransportConfigUnicast` and consulted by
++//! `Gateway::new_transport_unicast` to decide whether to spawn the
++//! per-face wire-flush task. Composition with the M35 config
++//! field (`observability.drop_notice_cadence_ms`) happens at that
++//! call site: spawn ⇔ negotiated-supported AND cadence Some(_).
++//!
++//! The `open_syn` / `open_ack` steps are intentionally no-ops (the
++//! capability is fully settled by the init exchange), matching
++//! `ext::lowlatency`.
++
++use core::marker::PhantomData;
++
++use async_trait::async_trait;
++use zenoh_buffers::{
++    reader::{DidntRead, Reader},
++    writer::{DidntWrite, Writer},
++};
++use zenoh_codec::{RCodec, WCodec, Zenoh080};
++use zenoh_protocol::transport::{init, open};
++use zenoh_result::Error as ZError;
++
++use crate::unicast::establishment::{AcceptFsm, OpenFsm};
++
++/// Extension FSM handle. Zero-sized — the extension has no
++/// per-instance state beyond the `StateOpen` / `StateAccept`
++/// carriers below.
++pub(crate) struct DropNoticeFsm<'a> {
++    _a: PhantomData<&'a ()>,
++}
++
++impl DropNoticeFsm<'_> {
++    pub(crate) const fn new() -> Self {
++        Self { _a: PhantomData }
++    }
++}
++
++/*************************************/
++/*              OPEN                 */
++/*************************************/
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct StateOpen {
++    is_drop_notice_supported: bool,
++}
++
++impl StateOpen {
++    pub(crate) const fn new(is_drop_notice_supported: bool) -> Self {
++        Self {
++            is_drop_notice_supported,
++        }
++    }
++
++    pub(crate) const fn is_drop_notice_supported(&self) -> bool {
++        self.is_drop_notice_supported
++    }
++}
++
++#[async_trait]
++impl<'a> OpenFsm for &'a DropNoticeFsm<'a> {
++    type Error = ZError;
++
++    type SendInitSynIn = &'a StateOpen;
++    type SendInitSynOut = Option<init::ext::SupportsDropNotice>;
++    async fn send_init_syn(
++        self,
++        state: Self::SendInitSynIn,
++    ) -> Result<Self::SendInitSynOut, Self::Error> {
++        // Advertise the bit whenever the local side supports the
++        // OAM_DROP_NOTICE receive path. Mirrors lowlatency's
++        // `state.is_lowlatency.then_some(init::ext::LowLatency::new())`.
++        let output = state
++            .is_drop_notice_supported
++            .then_some(init::ext::SupportsDropNotice::new());
++        Ok(output)
++    }
++
++    type RecvInitAckIn = (&'a mut StateOpen, Option<init::ext::SupportsDropNotice>);
++    type RecvInitAckOut = ();
++    async fn recv_init_ack(
++        self,
++        input: Self::RecvInitAckIn,
++    ) -> Result<Self::RecvInitAckOut, Self::Error> {
++        let (state, other_ext) = input;
++        // Bit is negotiated `AND` — both sides must advertise
++        // support for the capability to be considered active.
++        // Silently drop through to `false` if the peer omitted
++        // the extension (pre-M34 peer).
++        state.is_drop_notice_supported &= other_ext.is_some();
++        Ok(())
++    }
++
++    type SendOpenSynIn = &'a StateOpen;
++    type SendOpenSynOut = Option<open::ext::LowLatency>;
++    async fn send_open_syn(
++        self,
++        _state: Self::SendOpenSynIn,
++    ) -> Result<Self::SendOpenSynOut, Self::Error> {
++        // No OpenSyn/OpenAck payload for this extension — the
++        // capability is fully settled by the InitSyn/InitAck
++        // exchange. Return type reuses `open::ext::LowLatency`
++        // solely because `open::ext` has no separate drop-notice
++        // type and the associated-type must be *something*; the
++        // returned `None` short-circuits before any codec touches
++        // the value. Symmetric with `ext::lowlatency` which also
++        // uses `open::ext::LowLatency` on both types.
++        Ok(None)
++    }
++
++    type RecvOpenAckIn = (&'a mut StateOpen, Option<open::ext::LowLatency>);
++    type RecvOpenAckOut = ();
++    async fn recv_open_ack(
++        self,
++        _state: Self::RecvOpenAckIn,
++    ) -> Result<Self::RecvOpenAckOut, Self::Error> {
++        Ok(())
++    }
++}
++
++/*************************************/
++/*            ACCEPT                 */
++/*************************************/
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(crate) struct StateAccept {
++    is_drop_notice_supported: bool,
++}
++
++impl StateAccept {
++    pub(crate) const fn new(is_drop_notice_supported: bool) -> Self {
++        Self {
++            is_drop_notice_supported,
++        }
++    }
++
++    pub(crate) const fn is_drop_notice_supported(&self) -> bool {
++        self.is_drop_notice_supported
++    }
++
++    #[cfg(test)]
++    pub(crate) fn rand() -> Self {
++        use rand::Rng;
++        let mut rng = rand::thread_rng();
++        Self::new(rng.gen_bool(0.5))
++    }
++}
++
++// Codec — persist the negotiated state through the InitAck cookie
++// boundary (see `cookie.rs`). One byte, `0 == false` / `1 == true`.
++impl<W> WCodec<&StateAccept, &mut W> for Zenoh080
++where
++    W: Writer,
++{
++    type Output = Result<(), DidntWrite>;
++
++    fn write(self, writer: &mut W, x: &StateAccept) -> Self::Output {
++        let is_drop_notice_supported = u8::from(x.is_drop_notice_supported);
++        self.write(&mut *writer, is_drop_notice_supported)?;
++        Ok(())
++    }
++}
++
++impl<R> RCodec<StateAccept, &mut R> for Zenoh080
++where
++    R: Reader,
++{
++    type Error = DidntRead;
++
++    fn read(self, reader: &mut R) -> Result<StateAccept, Self::Error> {
++        let is_drop_notice_supported: u8 = self.read(&mut *reader)?;
++        let is_drop_notice_supported = is_drop_notice_supported == 1;
++        Ok(StateAccept {
++            is_drop_notice_supported,
++        })
++    }
++}
++
++#[async_trait]
++impl<'a> AcceptFsm for &'a DropNoticeFsm<'a> {
++    type Error = ZError;
++
++    type RecvInitSynIn = (&'a mut StateAccept, Option<init::ext::SupportsDropNotice>);
++    type RecvInitSynOut = ();
++    async fn recv_init_syn(
++        self,
++        input: Self::RecvInitSynIn,
++    ) -> Result<Self::RecvInitSynOut, Self::Error> {
++        let (state, other_ext) = input;
++        state.is_drop_notice_supported &= other_ext.is_some();
++        Ok(())
++    }
++
++    type SendInitAckIn = &'a StateAccept;
++    type SendInitAckOut = Option<init::ext::SupportsDropNotice>;
++    async fn send_init_ack(
++        self,
++        state: Self::SendInitAckIn,
++    ) -> Result<Self::SendInitAckOut, Self::Error> {
++        let output = state
++            .is_drop_notice_supported
++            .then_some(init::ext::SupportsDropNotice::new());
++        Ok(output)
++    }
++
++    type RecvOpenSynIn = (&'a mut StateAccept, Option<open::ext::LowLatency>);
++    type RecvOpenSynOut = ();
++    async fn recv_open_syn(
++        self,
++        _state: Self::RecvOpenSynIn,
++    ) -> Result<Self::RecvOpenSynOut, Self::Error> {
++        Ok(())
++    }
++
++    type SendOpenAckIn = &'a StateAccept;
++    type SendOpenAckOut = Option<open::ext::LowLatency>;
++    async fn send_open_ack(
++        self,
++        _state: Self::SendOpenAckIn,
++    ) -> Result<Self::SendOpenAckOut, Self::Error> {
++        Ok(None)
++    }
++}
 diff --git a/io/zenoh-transport/src/unicast/establishment/ext/mod.rs b/io/zenoh-transport/src/unicast/establishment/ext/mod.rs
 index 94373f97c..bb68e24b5 100644
 --- a/io/zenoh-transport/src/unicast/establishment/ext/mod.rs
@@ -704,3 +1118,447 @@ index c30766cec..ff604f410 100644
      #[cfg(feature = "stats")]
      fn stats(&self) -> zenoh_stats::TransportStats;
  
+diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
+index 9952a28f3..e92bee4f1 100644
+--- a/zenoh/src/net/routing/gateway.rs
++++ b/zenoh/src/net/routing/gateway.rs
+@@ -373,6 +373,13 @@ impl Gateway {
+             .unwrap()
+             .clone();
+         let flush_cadence = tables.data.drop_notice_wire_flush_cadence;
++        // Patch 0053 (M36-initsyn-supports-drop-notice): snapshot
++        // the peer-negotiated capability bit. `Ok(false)` from a
++        // closed transport (unlikely at this exact call site since
++        // we JUST got its zid/whatami) also suppresses the spawn.
++        let peer_supports_drop_notice = transport
++            .is_drop_notice_supported()
++            .unwrap_or(false);
+ 
+         drop(wtables);
+         drop(ctrl_lock);
+@@ -420,8 +427,40 @@ impl Gateway {
+         if let Some(hook) = delivery_hook {
+             face.install_drop_notice_delivery(hook);
+         }
++        // Patch 0053 (M36-initsyn-supports-drop-notice): compose
++        // the router-side gate. Spawn only when BOTH:
++        //   (i)  the operator has not disabled emit via
++        //        `observability.drop_notice_cadence_ms = 0`
++        //        (patch 0052 — `flush_cadence.is_some()`), AND
++        //   (ii) the peer advertised `SupportsDropNotice` during
++        //        the InitSyn/InitAck exchange (this patch —
++        //        `peer_supports_drop_notice`).
++        //
++        // Either half missing → no wire task, no wasted bytes.
++        // Pre-M34 peers (which do not advertise the bit)
++        // suppress the spawn even when the operator's cadence
++        // is set — the OAM_DROP_NOTICE id would be silently
++        // discarded on the peer side per upstream's
++        // unknown-OAM policy, so emitting it wastes wire.
++        //
++        // The receive-side install above is UNCONDITIONAL — a
++        // peer that itself CAN send drop notices (and did opt
++        // in) will still be decoded even if the local router's
++        // send-side gate is off. Symmetric with the M35 note on
++        // gateway.rs L392-399.
+         if let Some(cadence) = flush_cadence {
+-            face.spawn_drop_notice_wire_flush(cadence);
++            if peer_supports_drop_notice {
++                face.spawn_drop_notice_wire_flush(cadence);
++            } else {
++                tracing::debug!(
++                    target: "zenoh::dropnotice",
++                    fid = ?fid,
++                    zid = %zid,
++                    "M36-initsyn-bit: peer did NOT advertise SupportsDropNotice — \
++                     skipping wire-flush spawn (would be wasted; peer would silently \
++                     drop unknown OAM id)",
++                );
++            }
+         }
+ 
+         Ok(Arc::new(DeMux::new(
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 93051798c..720272b63 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -1182,3 +1182,286 @@ fn tables_lock_update_config_retunes_drop_notice_cadence() {
+         );
+     }
+ }
++
++// -------------------------------------------------------------------
++// Patch 0053 (M36-initsyn-supports-drop-notice) — router-side gate
++// composition tests.
++//
++// M36 completes the M34-dropnotice-wire → M35-dropnotice-capability
++// chain by adding a THIRD half to the wire-flush spawn decision:
++// the peer must have advertised `SupportsDropNotice` in its
++// InitSyn/InitAck. `Gateway::new_transport_unicast` now composes:
++//
++//   spawn ⇔ flush_cadence.is_some() && peer_supports_drop_notice
++//
++// Two knobs, three interesting cases:
++//
++//   1. Capable peer + cadence Some → spawn (round-trip via OAM on
++//      the recorder within the flush window).
++//   2. Non-capable peer + cadence Some → NO spawn (M36 gate
++//      alone; the operator's cadence would otherwise trigger a
++//      spawn, but the negotiated capability suppresses it).
++//   3. Capable peer + cadence Some(0) → NO spawn (M35 gate
++//      alone; symmetric with the capable/disabled composition —
++//      either half being off is enough to suppress the spawn).
++//
++// The two non-composition cases (M34 capable+cadence=default; M35
++// cadence=0 alone) are already covered by earlier tests in this
++// file; the new M36 tests focus on the peer-capability axis and
++// the AND composition.
++// -------------------------------------------------------------------
++
++/// M36 — capable peer (advertised `SupportsDropNotice`) + default
++/// cadence → the router spawns the per-face wire-flush task and
++/// OAM_DROP_NOTICE frames land on the recorder within the flush
++/// window. Locks in the "positive path" of the M36 gate: no
++/// regression may silently suppress wire delivery for a fully-
++/// capable peer.
++///
++/// This is the negative of M35's `config_zero_cadence_disables_
++/// automatic_wire_flush` test: same topology (Broken sub_face
++/// forces drops → aggregator on pub_face → OAM emitted by
++/// pub_face's wire-flush task through pub_face's Mux), but every
++/// M35/M36 knob is at its permissive default so the frames MUST
++/// arrive on pub_face's recorder.
++///
++/// The M36 gate is per-face: it asks "does the peer at the OTHER
++/// end of THIS face understand OAM_DROP_NOTICE?" — so we mark
++/// pub_face's peer as capable. sub_face's capability is irrelevant
++/// here because sub_face has no drops to report (it is the target,
++/// not the source, of the M20 attribution).
++#[test]
++fn m36_capable_peer_spawns_flush_task() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Default cadence (Some(250ms)) + default drop_notice_supported
++    // (true — see FaceDef default). Both halves of the M36 gate
++    // are satisfied so pub_face's flush task MUST be spawned.
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    let ke = "m36/capable/wire";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++
++    for i in 0..8u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    // Wait a generous multiple of the M34 default cadence — the
++    // task should have flushed at least once by now.
++    std::thread::sleep(StdDuration::from_millis(600));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        !oams.is_empty(),
++        "M36 positive path broken: capable peer + default cadence must \
++         spawn the wire-flush task and produce OAM_DROP_NOTICE frames on \
++         the recorder within the default 250ms cadence window — observed 0",
++    );
++
++    let m18_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    assert_eq!(
++        m18_drops, 8,
++        "sanity: all 8 puts should have hit the Broken sub_face and been \
++         counted in the M18 aggregator",
++    );
++}
++
++/// M36 — non-capable peer (did NOT advertise `SupportsDropNotice`)
++/// + default cadence → the router does NOT spawn the flush task,
++/// even though the operator's cadence is set. Locks in the
++/// M36 gate's peer-capability half: an M35 config that says "emit
++/// at 250ms" is silently overridden when the peer at the OTHER
++/// end of pub_face would just discard the OAM_DROP_NOTICE id.
++///
++/// The gate is per-face: pub_face is where drops accumulate and
++/// where the wire-flush task would fire (drops attribute to the
++/// SOURCE face via M20). So we mark PUB_FACE's peer as non-capable
++/// to exercise the "router skips spawn on this face" branch.
++/// sub_face's capability defaults to true — but sub_face has no
++/// drops to report, so its own spawn is moot here.
++///
++/// Mirrors the M35 disable test's shape but flips the M36 knob
++/// instead of the M35 knob — proving the two gates are truly
++/// independent halves of a single AND composition.
++#[test]
++fn m36_non_capable_peer_suppresses_spawn() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Default cadence (Some(250ms)) — the operator has NOT
++    // disabled emit. But pub_face's peer is marked as pre-M34
++    // (does not advertise SupportsDropNotice). The M36 gate must
++    // suppress the spawn on pub_face regardless.
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(false), // pre-M34 peer at OTHER end of pub_face
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    let ke = "m36/non_capable/wire";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++
++    for i in 0..8u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    // Wait past the M34 default cadence. If the M36 gate were
++    // broken (spawn happened despite peer not advertising), an
++    // OAM_DROP_NOTICE would land on pub_face's recorder within
++    // this window — the M35 disable path is the analogous
++    // negative check for the OTHER half of the AND.
++    std::thread::sleep(StdDuration::from_millis(600));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        oams.is_empty(),
++        "M36 gate broken: non-capable peer (pub_face.drop_notice_supported=false) \
++         must NOT trigger the wire-flush spawn even when the operator's \
++         cadence is set — observed {} OAM_DROP_NOTICE frames on pub_face's \
++         recorder (peer would have silently discarded them)",
++        oams.len(),
++    );
++
++    // Sanity: the M18 counter DID bump. The gate suppresses the
++    // wire emit, not the local accounting — same discipline as
++    // the M35 disable test.
++    let m18_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    assert_eq!(
++        m18_drops, 8,
++        "the underlying drops DID occur — the M36 non-capable-peer gate \
++         only silences the wire flush, not the M18 accounting",
++    );
++}
++
++/// M36 — composition test. Capable peer + cadence 0 → no spawn.
++/// Proves the M36 gate composes correctly with M35's gate: the
++/// spawn is skipped when EITHER half is off. This is the OR-of-
++/// off-signals face of the AND-of-on-signals composition rule.
++///
++/// The M35 `config_zero_cadence_disables_automatic_wire_flush`
++/// test locked in the "cadence=0 wins" path when the peer
++/// capability defaulted true — but that test PRE-DATED the M36
++/// gate. Re-asserting the same behaviour under the M36 patch
++/// verifies the composition did not regress: the M35 half still
++/// wins as expected even after M36 added its own suppression
++/// path on the SAME call site.
++#[test]
++fn m36_capable_peer_with_zero_cadence_still_no_spawn() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Cadence 0 (M35 disable) + capable peer (M36 default). Even
++    // though pub_face's peer WOULD understand the OAM, the
++    // operator has asked for no emit — the M35 half of the AND
++    // wins.
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_cadence_ms(Some(0))
++        .build();
++
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true), // capable, but silenced by M35 cadence=0
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    let ke = "m36/composed/wire";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++
++    for i in 0..8u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    std::thread::sleep(StdDuration::from_millis(600));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        oams.is_empty(),
++        "M35/M36 AND composition broken: cadence=0 must suppress the \
++         wire-flush spawn even when the peer would understand the OAM \
++         (drop_notice_supported=true). Observed {} OAM_DROP_NOTICE frames.",
++        oams.len(),
++    );
++
++    let m18_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    assert_eq!(
++        m18_drops, 8,
++        "sanity: the underlying drops DID occur — the composed gate \
++         only silences the wire flush, not the M18 accounting",
++    );
++}
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index 0cf5b58c7..68e7fef95 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -1270,6 +1270,15 @@ impl Harness {
+             }
+         };
+ 
++        // Patch 0053 (M36-initsyn-supports-drop-notice): apply
++        // the FaceDef's mocked capability bit BEFORE
++        // `gateway.new_transport_unicast` runs — the gateway
++        // reads the value inline while deciding whether to spawn
++        // the M34 wire-flush task, and the read happens ONCE
++        // during registration. Every mock variant funnels through
++        // the same accessor, so this setter covers all of them.
++        mock_inner.set_drop_notice_supported(cfg.drop_notice_supported);
++
+         let demux = self
+             .gateway
+             .new_transport_unicast(mock_transport, cfg.region, cfg.remote_bound)
+@@ -1391,7 +1400,15 @@ pub(crate) enum MockScheduleMode {
+ /// M27-invariant-queue) selects a specific `MockScheduleMode` — see
+ /// that enum's variants and [`Harness::new_face`] for the underlying
+ /// mechanism.
+-#[derive(Default, Clone, Copy)]
++///
++/// Patch 0053 (M36-initsyn-supports-drop-notice): `Default` is
++/// implemented manually so `drop_notice_supported` can default to
++/// `true` — matching production semantics for post-M34 peers.
++/// `#[derive(Default)]` would produce `false` (bool's own default),
++/// silently suppressing the M34-wire flush task for every existing
++/// M34 dropnotice test. Every field except `drop_notice_supported`
++/// uses its own type default.
++#[derive(Clone, Copy)]
+ pub(crate) struct FaceDef {
+     pub(crate) region: Region,
+     pub(crate) mode: WhatAmI,
+@@ -1402,6 +1419,18 @@ pub(crate) struct FaceDef {
+     /// Default `Healthy` — a face with the default mode behaves
+     /// exactly as it did pre-M26.
+     pub(crate) mock_mode: MockScheduleMode,
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): mocked value
++    /// for the M36 `SupportsDropNotice` capability bit — the value
++    /// `Gateway::new_transport_unicast` reads via
++    /// `TransportUnicast::is_drop_notice_supported()` when deciding
++    /// whether to spawn the per-face wire-flush task. Default
++    /// `true` matches the production semantics for post-M34 peers
++    /// (all builds compiled with the M34-dropnotice-wire path
++    /// advertise support). Tests wanting to simulate a pre-M34
++    /// peer to exercise the router-side gate's "peer does NOT
++    /// advertise" branch flip this to `false` via
++    /// [`FaceDef::drop_notice_supported`].
++    pub(crate) drop_notice_supported: bool,
+ }
+ 
+ impl FaceDef {
+@@ -1433,6 +1462,36 @@ impl FaceDef {
+         self.mock_mode = mock_mode;
+         self
+     }
++
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): set the
++    /// mock value returned by
++    /// `TransportUnicast::is_drop_notice_supported()` for this
++    /// face. `true` (the default) advertises the M36 capability
++    /// bit; `false` simulates a pre-M34 peer that would silently
++    /// discard `OAM_DROP_NOTICE` frames. See the M36 tests in
++    /// `net::tests::regions::dropnotice` for coverage of the
++    /// router-side gate composition.
++    #[allow(dead_code)]
++    pub(crate) fn drop_notice_supported(mut self, v: bool) -> Self {
++        self.drop_notice_supported = v;
++        self
++    }
++}
++
++impl Default for FaceDef {
++    fn default() -> Self {
++        Self {
++            region: Region::default(),
++            mode: WhatAmI::default(),
++            remote_bound: Bound::default(),
++            zid: ZenohIdProto::default(),
++            mock_mode: MockScheduleMode::default(),
++            // Patch 0053 (M36-initsyn-supports-drop-notice): see
++            // struct-level comment — `true` matches production
++            // parity for M34+ peers.
++            drop_notice_supported: true,
++        }
++    }
+ }
+ 
+ /// Connects two gateways together at the primitives level.
