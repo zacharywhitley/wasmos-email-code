@@ -332,6 +332,17 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         &self,
         limit: u32,
     ) -> Result<Vec<Execution>, SchedulerError>;
+
+    /// Scan up to `limit` job-revisions across all jobs, most-recent
+    /// first (ordered by `effective_at DESC`). Used by the
+    /// `wasmos.chronos.job_revisions` projection relation. All
+    /// historical revisions are returned — the projection exposes the
+    /// full revision timeline so operators can audit `update_job`
+    /// history.
+    fn scan_all_job_revisions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<JobRevision>, SchedulerError>;
 }
 
 // ---------------------------------------------------------------------
@@ -1001,6 +1012,24 @@ impl ChronosStore for InMemoryStore {
         all.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         Ok(all)
     }
+
+    fn scan_all_job_revisions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<JobRevision>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut all: Vec<JobRevision> = state.revisions.values().cloned().collect();
+        // Descending effective_at; tiebreak on (job_id, revision) DESC
+        // for stable ordering when two revisions share a timestamp.
+        all.sort_by(|a, b| {
+            b.effective_at
+                .cmp(&a.effective_at)
+                .then_with(|| b.job_id.cmp(&a.job_id))
+                .then_with(|| b.revision.cmp(&a.revision))
+        });
+        all.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(all)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1595,6 +1624,57 @@ mod tests {
         // Newest two.
         assert_eq!(limited[0].scheduled_at.seconds, 1_240);
         assert_eq!(limited[1].scheduled_at.seconds, 1_180);
+    }
+
+    #[test]
+    fn scan_all_job_revisions_returns_all_ordered_by_effective_at_desc() {
+        let store = InMemoryStore::new();
+        // Two jobs, one bumped to two revisions.
+        let job_a = store
+            .create_job(sample_spec("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        store
+            .set_job_state(
+                job_a.id,
+                job_a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        let _job_b = store
+            .create_job(sample_spec("prod", "b"), creator(), Datetime::from_unix_secs(1_050))
+            .unwrap();
+        let all = store.scan_all_job_revisions(100).unwrap();
+        assert_eq!(all.len(), 3);
+        // Descending effective_at across all revisions.
+        let secs: Vec<i64> = all.iter().map(|r| r.effective_at.seconds).collect();
+        assert_eq!(secs, vec![1_100, 1_050, 1_000]);
+    }
+
+    #[test]
+    fn scan_all_job_revisions_respects_limit() {
+        let store = InMemoryStore::new();
+        let job_a = store
+            .create_job(sample_spec("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        store
+            .set_job_state(
+                job_a.id,
+                job_a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        store
+            .create_job(sample_spec("prod", "b"), creator(), Datetime::from_unix_secs(1_050))
+            .unwrap();
+        let limited = store.scan_all_job_revisions(2).unwrap();
+        assert_eq!(limited.len(), 2);
+        // Newest two.
+        assert_eq!(limited[0].effective_at.seconds, 1_100);
+        assert_eq!(limited[1].effective_at.seconds, 1_050);
     }
 
     #[test]

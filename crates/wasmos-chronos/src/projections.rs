@@ -4,12 +4,14 @@
 //! S2g shipped one relation — `wasmos.chronos.jobs` — enough to
 //! answer the operator-facing "what's scheduled and when's it firing
 //! next?" query through the same SQL pipeline the CALL surface uses.
-//! This module extends that surface with `wasmos.chronos.occurrences`
-//! and `wasmos.chronos.executions` so operators can also ask "what's
-//! materialized right now?" and "what's actually running / just ran?"
-//! without a bespoke API. Both new relations lean on the store's
-//! cross-job scan methods ([`ChronosStore::scan_all_occurrences`] and
-//! [`ChronosStore::scan_all_executions`]).
+//! This module extends that surface with `wasmos.chronos.occurrences`,
+//! `wasmos.chronos.executions`, and `wasmos.chronos.job_revisions` so
+//! operators can also ask "what's materialized right now?", "what's
+//! actually running / just ran?", and "what was this job's history?"
+//! without a bespoke API. The new relations lean on the store's
+//! cross-job scan methods ([`ChronosStore::scan_all_occurrences`],
+//! [`ChronosStore::scan_all_executions`], and
+//! [`ChronosStore::scan_all_job_revisions`]).
 //!
 //! # Columns (`wasmos.chronos.jobs`)
 //!
@@ -52,6 +54,20 @@
 //! | `next_attempt_at_ns` | S64 | yes | |
 //! | `result_kind` | String | yes | `"success"` \| `"failure"` \| null |
 //!
+//! # Columns (`wasmos.chronos.job_revisions`)
+//!
+//! Metadata-only surface — the schedule/target/identity/policy/
+//! placement payloads live in the store as JSON blobs and are not
+//! exposed as SELECT-visible columns. Callers that need those details
+//! should join with `wasmos.chronos.jobs` for the current revision or
+//! use the CALL surface's `get-revision` for a historical snapshot.
+//!
+//! | Column | Type | Nullable | Semantics |
+//! |---|---|---|---|
+//! | `job_id` | String | no | UUID |
+//! | `revision` | S64 | no | 1-based revision number |
+//! | `effective_at_ns` | S64 | no | Nanoseconds since Unix epoch |
+//!
 //! # Row-level authorization (deferred)
 //!
 //! Every row is exposed to every caller — matches wasmos-scheduler +
@@ -64,16 +80,16 @@
 //!
 //! `scan()` parses a small subset of `request.filter` — single- and
 //! two-clause `key = 'value' [AND key = 'value']` WHERE fragments with
-//! quoted string values — and forwards it to the store. For
-//! `wasmos.chronos.jobs` the parsed filter reaches
-//! [`ChronosStore::list_jobs`] via [`JobsFilter`], so predicates on
-//! `namespace` and `state` are truly pushed down. For
-//! `wasmos.chronos.occurrences` and `wasmos.chronos.executions` the
-//! store's cross-job scan methods don't yet take a filter, so `state`
-//! and `job_id` clauses are applied in-Rust after the scan. Unknown
-//! filter keys or unparseable filters return
-//! [`ProjectionError::UnsupportedFilter`]; anything else the SQL layer
-//! filters atop as before.
+//! quoted string values (or bare non-negative integer literals) — and
+//! forwards it to the store. For `wasmos.chronos.jobs` the parsed
+//! filter reaches [`ChronosStore::list_jobs`] via [`JobsFilter`], so
+//! predicates on `namespace` and `state` are truly pushed down. For
+//! `wasmos.chronos.occurrences`, `wasmos.chronos.executions`, and
+//! `wasmos.chronos.job_revisions` the store's cross-job scan methods
+//! don't yet take a filter, so `state`, `job_id`, and `revision`
+//! clauses are applied in-Rust after the scan. Unknown filter keys or
+//! unparseable filters return [`ProjectionError::UnsupportedFilter`];
+//! anything else the SQL layer filters atop as before.
 
 use std::sync::Arc;
 
@@ -97,6 +113,8 @@ pub const RELATION_JOBS: &str = "jobs";
 pub const RELATION_OCCURRENCES: &str = "occurrences";
 /// Relation exposing executions.
 pub const RELATION_EXECUTIONS: &str = "executions";
+/// Relation exposing the job-revision timeline.
+pub const RELATION_JOB_REVISIONS: &str = "job_revisions";
 
 /// [`ProjectionProvider`] impl for Chronos.
 pub struct ChronosProjectionProvider {
@@ -165,6 +183,15 @@ impl ProjectionProvider for ChronosProjectionProvider {
                     ],
                     kind: RelationKind::Snapshot,
                 },
+                RelationDefinition {
+                    relation_name: RELATION_JOB_REVISIONS.into(),
+                    columns: vec![
+                        ColumnDefinition::required("job_id", ColumnType::String),
+                        ColumnDefinition::required("revision", ColumnType::S64),
+                        ColumnDefinition::required("effective_at_ns", ColumnType::S64),
+                    ],
+                    kind: RelationKind::Snapshot,
+                },
             ],
         }]
     }
@@ -182,6 +209,7 @@ impl ProjectionProvider for ChronosProjectionProvider {
             RELATION_JOBS => scan_jobs(self.store.as_ref(), limit, filter),
             RELATION_OCCURRENCES => scan_occurrences(self.store.as_ref(), limit, filter),
             RELATION_EXECUTIONS => scan_executions(self.store.as_ref(), limit, filter),
+            RELATION_JOB_REVISIONS => scan_job_revisions(self.store.as_ref(), limit, filter),
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
@@ -366,14 +394,73 @@ fn scan_executions(
     Ok(RowStream { rows })
 }
 
+fn scan_job_revisions(
+    store: &dyn ChronosStore,
+    limit: u32,
+    filter: Option<&str>,
+) -> Result<RowStream, ProjectionError> {
+    let mut job_id: Option<Uuid> = None;
+    let mut revision: Option<u64> = None;
+    if let Some(raw) = filter {
+        for (key, value) in parse_filter_clauses(raw)? {
+            match key.as_str() {
+                "job_id" => {
+                    if job_id.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'job_id' clause".into(),
+                        ));
+                    }
+                    job_id = Some(parse_uuid(&value)?);
+                }
+                "revision" => {
+                    if revision.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'revision' clause".into(),
+                        ));
+                    }
+                    revision = Some(value.parse::<u64>().map_err(|e| {
+                        ProjectionError::UnsupportedFilter(format!(
+                            "invalid revision '{value}': {e}"
+                        ))
+                    })?);
+                }
+                other => {
+                    return Err(ProjectionError::UnsupportedFilter(format!(
+                        "unknown filter key '{other}' for wasmos.chronos.job_revisions"
+                    )));
+                }
+            }
+        }
+    }
+    let revisions = store
+        .scan_all_job_revisions(limit)
+        .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    let rows = revisions
+        .into_iter()
+        .filter(|r| job_id.is_none_or(|j| j == r.job_id))
+        .filter(|r| revision.is_none_or(|v| v == r.revision))
+        .map(|r| Row {
+            columns: vec![
+                Value::String(r.job_id.to_string()),
+                Value::S64(r.revision as i64),
+                dt_to_int_value(r.effective_at),
+            ],
+        })
+        .collect();
+    Ok(RowStream { rows })
+}
+
 /// Parse the supported subset of SQL WHERE clauses:
 ///
 /// - `key = 'value'`
 /// - `key='value'`
+/// - `key = <integer>` (unquoted non-negative decimal literal)
 /// - `key = 'x' AND key = 'y'` (chain of `AND`)
 ///
 /// Case-insensitive on the `AND` keyword; values are single-quoted
-/// strings. Returns owned `(key, value)` pairs in source order.
+/// strings, or bare non-negative decimal integer literals. In both
+/// cases the value is returned as an owned `String` — callers that
+/// need a typed value (e.g. `u64` for `revision`) parse it themselves.
 /// Malformed input yields [`ProjectionError::UnsupportedFilter`].
 fn parse_filter_clauses(filter: &str) -> Result<Vec<(String, String)>, ProjectionError> {
     let bytes = filter.as_bytes();
@@ -414,24 +501,32 @@ fn parse_filter_clauses(filter: &str) -> Result<Vec<(String, String)>, Projectio
         pos += 1;
         pos = skip_ws(bytes, pos);
 
-        // Quoted value
-        if pos >= bytes.len() || bytes[pos] != b'\'' {
-            return Err(ProjectionError::UnsupportedFilter(format!(
-                "expected quoted string value for '{key}'"
-            )));
-        }
-        pos += 1;
-        let value_start = pos;
-        while pos < bytes.len() && bytes[pos] != b'\'' {
+        // Value: quoted string or bare non-negative integer literal.
+        let value = if pos < bytes.len() && bytes[pos] == b'\'' {
             pos += 1;
-        }
-        if pos >= bytes.len() {
+            let value_start = pos;
+            while pos < bytes.len() && bytes[pos] != b'\'' {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                return Err(ProjectionError::UnsupportedFilter(format!(
+                    "unterminated quoted string for '{key}'"
+                )));
+            }
+            let v = filter[value_start..pos].to_string();
+            pos += 1; // consume closing quote
+            v
+        } else if pos < bytes.len() && bytes[pos].is_ascii_digit() {
+            let value_start = pos;
+            while pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                pos += 1;
+            }
+            filter[value_start..pos].to_string()
+        } else {
             return Err(ProjectionError::UnsupportedFilter(format!(
-                "unterminated quoted string for '{key}'"
+                "expected quoted string or integer literal for '{key}'"
             )));
-        }
-        let value = filter[value_start..pos].to_string();
-        pos += 1; // consume closing quote
+        };
 
         clauses.push((key, value));
 
@@ -702,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn schemas_advertises_three_relations() {
+    fn schemas_advertises_four_relations() {
         let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
         let projections = ChronosProjectionProvider::new(store);
         let schemas = projections.schemas();
@@ -712,7 +807,10 @@ mod tests {
             .iter()
             .map(|r| r.relation_name.as_str())
             .collect();
-        assert_eq!(names, vec!["jobs", "occurrences", "executions"]);
+        assert_eq!(
+            names,
+            vec!["jobs", "occurrences", "executions", "job_revisions"]
+        );
         for rel in &schemas[0].relations {
             assert_eq!(rel.kind, RelationKind::Snapshot);
         }
@@ -768,6 +866,16 @@ mod tests {
             .find(|c| c.column_name == "result_kind")
             .unwrap();
         assert!(result_col.nullable);
+        let revisions = &schemas[0].relations[3];
+        let rev_cols: Vec<&str> = revisions
+            .columns
+            .iter()
+            .map(|c| c.column_name.as_str())
+            .collect();
+        assert_eq!(rev_cols, vec!["job_id", "revision", "effective_at_ns"]);
+        for col in &revisions.columns {
+            assert!(!col.nullable, "{} should be required", col.column_name);
+        }
     }
 
     #[test]
@@ -1167,6 +1275,142 @@ mod tests {
             .unwrap();
         assert_eq!(rows.rows.len(), 1);
         assert_eq!(rows.rows[0].columns[3], Value::String("succeeded".into()));
+    }
+
+    #[test]
+    fn scan_job_revisions_returns_a_row_per_revision() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        // First job with two revisions (create + update).
+        let job_a = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .set_job_state(
+                job_a.id,
+                job_a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        // Second job with one revision.
+        inmem
+            .create_job(sample_spec("b"), creator(), Datetime::from_unix_secs(1_200))
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "job_revisions"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 3);
+        // Columns are (job_id, revision, effective_at_ns).
+        for row in &rows.rows {
+            assert_eq!(row.columns.len(), 3);
+            match &row.columns[0] {
+                Value::String(s) => assert!(uuid::Uuid::parse_str(s).is_ok()),
+                other => panic!("expected UUID string, got {other:?}"),
+            }
+            match &row.columns[1] {
+                Value::S64(_) => {}
+                other => panic!("expected S64 revision, got {other:?}"),
+            }
+        }
+        // Ordered by effective_at DESC — first row is the newest
+        // (job_b create @ 1_200s).
+        assert_eq!(
+            rows.rows[0].columns[2],
+            Value::S64(1_200i64 * 1_000_000_000)
+        );
+        // Last row is the oldest (job_a revision 1 @ 1_000s).
+        assert_eq!(
+            rows.rows[2].columns[2],
+            Value::S64(1_000i64 * 1_000_000_000)
+        );
+    }
+
+    #[test]
+    fn scan_job_revisions_with_job_id_filter_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job_a = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .set_job_state(
+                job_a.id,
+                job_a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        let _job_b = inmem
+            .create_job(sample_spec("b"), creator(), Datetime::from_unix_secs(1_200))
+            .unwrap();
+        let filter = format!("job_id = '{}'", job_a.id);
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "job_revisions",
+                &filter,
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        for row in &rows.rows {
+            match &row.columns[0] {
+                Value::String(s) => assert_eq!(s, &job_a.id.to_string()),
+                other => panic!("expected job_id string, got {other:?}"),
+            }
+        }
+        // Revisions 1 and 2 (order: effective_at DESC → rev 2 first).
+        assert_eq!(rows.rows[0].columns[1], Value::S64(2));
+        assert_eq!(rows.rows[1].columns[1], Value::S64(1));
+    }
+
+    #[test]
+    fn scan_job_revisions_with_revision_integer_filter_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job_a = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .set_job_state(
+                job_a.id,
+                job_a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        let job_b = inmem
+            .create_job(sample_spec("b"), creator(), Datetime::from_unix_secs(1_200))
+            .unwrap();
+        // revision = 1 (integer literal, unquoted) matches both job_a
+        // rev 1 and job_b rev 1.
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "job_revisions",
+                "revision = 1",
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        let seen: std::collections::HashSet<String> = rows
+            .rows
+            .iter()
+            .map(|r| match &r.columns[0] {
+                Value::String(s) => s.clone(),
+                other => panic!("expected job_id string, got {other:?}"),
+            })
+            .collect();
+        assert!(seen.contains(&job_a.id.to_string()));
+        assert!(seen.contains(&job_b.id.to_string()));
+        for row in &rows.rows {
+            assert_eq!(row.columns[1], Value::S64(1));
+        }
     }
 
     #[test]
