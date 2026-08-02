@@ -5,15 +5,24 @@
 //! answer the operator-facing "what's scheduled and when's it firing
 //! next?" query through the same SQL pipeline the CALL surface uses.
 //! This module extends that surface with `wasmos.chronos.occurrences`,
-//! `wasmos.chronos.executions`, `wasmos.chronos.job_revisions`, and
-//! `wasmos.chronos.attempts` so operators can also ask "what's
-//! materialized right now?", "what's actually running / just ran?",
-//! "what was this job's history?", and "which per-attempt worker/heartbeat
-//! trail do we have?" without a bespoke API. The occurrence/execution/
-//! revision relations lean on the store's cross-job scan methods
-//! ([`ChronosStore::scan_all_occurrences`],
+//! `wasmos.chronos.executions`, `wasmos.chronos.job_revisions`,
+//! `wasmos.chronos.attempts`, and `wasmos.chronos.failures` so
+//! operators can also ask "what's materialized right now?", "what's
+//! actually running / just ran?", "what was this job's history?",
+//! "which per-attempt worker/heartbeat trail do we have?", and "what
+//! failed recently?" without a bespoke API. The
+//! occurrence/execution/revision relations lean on the store's
+//! cross-job scan methods ([`ChronosStore::scan_all_occurrences`],
 //! [`ChronosStore::scan_all_executions`], and
 //! [`ChronosStore::scan_all_job_revisions`]).
+//!
+//! Six relations total: `jobs`, `occurrences`, `executions`,
+//! `job_revisions`, `attempts`, and `failures`. The `failures` relation
+//! is a projected filter over the same rows as `executions` — it
+//! reuses [`ChronosStore::scan_all_executions`] and drops every row
+//! that isn't in [`ExecutionState::Failed`]. Callers who want just
+//! failures do not have to add a `WHERE state = 'failed'` clause
+//! themselves.
 //!
 //! # Attempts persistence — pending
 //!
@@ -104,6 +113,27 @@
 //! | `completed_at_ns` | S64 | yes | Populated once the attempt is terminal |
 //! | `outcome` | String | yes | kebab-case [`crate::types::AttemptOutcome`] or null |
 //!
+//! # Columns (`wasmos.chronos.failures`)
+//!
+//! Projected filter over `wasmos.chronos.executions` restricted to
+//! rows in [`ExecutionState::Failed`]. Same column shape as
+//! `executions`; the filter is what makes it "failures". A caller
+//! that passes `state = 'succeeded'` on this relation gets zero rows
+//! (Failed AND Succeeded is empty) — the pre-filter runs first and
+//! the parsed `state` filter is applied on top.
+//!
+//! | Column | Type | Nullable | Semantics |
+//! |---|---|---|---|
+//! | `execution_id` | String | no | UUID |
+//! | `occurrence_id` | String | no | UUID |
+//! | `job_id` | String | no | UUID |
+//! | `state` | String | no | kebab-case [`ExecutionState`] — always `"failed"` |
+//! | `attempt_count` | S64 | no | 1-based attempt number |
+//! | `started_at_ns` | S64 | yes | Nanoseconds since Unix epoch |
+//! | `completed_at_ns` | S64 | yes | |
+//! | `next_attempt_at_ns` | S64 | yes | |
+//! | `result_kind` | String | yes | `"success"` \| `"failure"` \| null |
+//!
 //! # Row-level authorization
 //!
 //! When constructed via [`ChronosProjectionProvider::new`] alone the
@@ -127,11 +157,15 @@
 //! forwards it to the store. For `wasmos.chronos.jobs` the parsed
 //! filter reaches [`ChronosStore::list_jobs`] via [`JobsFilter`], so
 //! predicates on `namespace` and `state` are truly pushed down. For
-//! `wasmos.chronos.occurrences`, `wasmos.chronos.executions`, and
-//! `wasmos.chronos.job_revisions` the store's cross-job scan methods
-//! don't yet take a filter, so `state`, `job_id`, and `revision`
-//! clauses are applied in-Rust after the scan. Unknown filter keys or
-//! unparseable filters return [`ProjectionError::UnsupportedFilter`];
+//! `wasmos.chronos.occurrences`, `wasmos.chronos.executions`,
+//! `wasmos.chronos.job_revisions`, and `wasmos.chronos.failures` the
+//! store's cross-job scan methods don't yet take a filter, so `state`,
+//! `job_id`, `execution_id`, `occurrence_id`, and `revision` clauses
+//! are applied in-Rust after the scan. For `wasmos.chronos.failures`
+//! the intrinsic `state = Failed` pre-filter is applied first, then
+//! any caller-supplied `state = '...'` clause is applied on top (so
+//! e.g. `state = 'succeeded'` yields zero rows). Unknown filter keys
+//! or unparseable filters return [`ProjectionError::UnsupportedFilter`];
 //! anything else the SQL layer filters atop as before.
 
 use std::collections::HashMap;
@@ -176,6 +210,10 @@ pub const RELATION_JOB_REVISIONS: &str = "job_revisions";
 /// Relation exposing per-execution attempts. Schema-only for now —
 /// see the module docs' "Attempts persistence — pending" note.
 pub const RELATION_ATTEMPTS: &str = "attempts";
+/// Relation exposing the failure-summary view — a projected filter
+/// over [`RELATION_EXECUTIONS`] restricted to
+/// [`ExecutionState::Failed`]. Same column shape as `executions`.
+pub const RELATION_FAILURES: &str = "failures";
 
 /// [`ProjectionProvider`] impl for Chronos.
 pub struct ChronosProjectionProvider {
@@ -304,6 +342,21 @@ impl ProjectionProvider for ChronosProjectionProvider {
                     ],
                     kind: RelationKind::Snapshot,
                 },
+                RelationDefinition {
+                    relation_name: RELATION_FAILURES.into(),
+                    columns: vec![
+                        ColumnDefinition::required("execution_id", ColumnType::String),
+                        ColumnDefinition::required("occurrence_id", ColumnType::String),
+                        ColumnDefinition::required("job_id", ColumnType::String),
+                        ColumnDefinition::required("state", ColumnType::String),
+                        ColumnDefinition::required("attempt_count", ColumnType::S64),
+                        ColumnDefinition::nullable("started_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("completed_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("next_attempt_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("result_kind", ColumnType::String),
+                    ],
+                    kind: RelationKind::Snapshot,
+                },
             ],
         }]
     }
@@ -335,6 +388,9 @@ impl ProjectionProvider for ChronosProjectionProvider {
                 scan_job_revisions(self.store.as_ref(), limit, filter, auth.as_ref())
             }
             RELATION_ATTEMPTS => scan_attempts(filter),
+            RELATION_FAILURES => {
+                scan_failures(self.store.as_ref(), limit, filter, auth.as_ref())
+            }
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
@@ -611,6 +667,126 @@ fn scan_executions(
         .into_iter()
         .filter(|e| state.is_none_or(|s| s == e.state))
         .filter(|e| job_id.is_none_or(|j| j == e.job_id))
+        .filter(|e| {
+            auth.is_none_or(|(authority, principal)| {
+                resolve_namespace(store, &mut ns_cache, e.job_id)
+                    .as_deref()
+                    .is_some_and(|ns| is_namespace_visible(authority, principal, ns))
+            })
+        })
+        .map(|e| Row {
+            columns: vec![
+                Value::String(e.id.to_string()),
+                Value::String(e.occurrence_id.to_string()),
+                Value::String(e.job_id.to_string()),
+                Value::String(execution_state_str(e.state).into()),
+                Value::S64(i64::from(e.attempt_count)),
+                e.started_at.map_or(Value::Null, dt_to_int_value),
+                e.completed_at.map_or(Value::Null, dt_to_int_value),
+                e.next_attempt_at.map_or(Value::Null, dt_to_int_value),
+                result_kind_value(e.result.as_ref()),
+            ],
+        })
+        .collect();
+    Ok(RowStream { rows })
+}
+
+/// Scan `wasmos.chronos.failures`.
+///
+/// Projected filter over [`ChronosStore::scan_all_executions`]
+/// restricted to executions whose [`ExecutionState`] is
+/// [`ExecutionState::Failed`]. Same column shape as
+/// [`scan_executions`]; the intrinsic `state = Failed` pre-filter is
+/// what makes this the "failures" view.
+///
+/// # Filter pushdown
+///
+/// Accepts the same shape of clauses as `executions` plus two
+/// additional row-identifier predicates:
+///
+/// - `state = '...'` — layered on top of the intrinsic `Failed`
+///   pre-filter. Passing `state = 'succeeded'` therefore yields zero
+///   rows (`Failed AND Succeeded` is the empty set) rather than
+///   silently overriding the intrinsic filter.
+/// - `execution_id = '<uuid>'`
+/// - `job_id = '<uuid>'`
+/// - `occurrence_id = '<uuid>'`
+///
+/// Unknown keys / malformed UUIDs return
+/// [`ProjectionError::UnsupportedFilter`], matching the sibling scan
+/// functions. Row-level authorization uses the same
+/// `HashMap<JobId, String>` namespace cache that
+/// [`scan_executions`] uses — same rationale.
+fn scan_failures(
+    store: &dyn ChronosStore,
+    limit: u32,
+    filter: Option<&str>,
+    auth: Option<&(Arc<CapabilityAuthority>, Principal)>,
+) -> Result<RowStream, ProjectionError> {
+    let mut state: Option<ExecutionState> = None;
+    let mut execution_id: Option<Uuid> = None;
+    let mut job_id: Option<Uuid> = None;
+    let mut occurrence_id: Option<Uuid> = None;
+    if let Some(raw) = filter {
+        for (key, value) in parse_filter_clauses(raw)? {
+            match key.as_str() {
+                "state" => {
+                    if state.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'state' clause".into(),
+                        ));
+                    }
+                    state = Some(parse_execution_state(&value)?);
+                }
+                "execution_id" => {
+                    if execution_id.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'execution_id' clause".into(),
+                        ));
+                    }
+                    execution_id = Some(parse_uuid(&value)?);
+                }
+                "job_id" => {
+                    if job_id.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'job_id' clause".into(),
+                        ));
+                    }
+                    job_id = Some(parse_uuid(&value)?);
+                }
+                "occurrence_id" => {
+                    if occurrence_id.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'occurrence_id' clause".into(),
+                        ));
+                    }
+                    occurrence_id = Some(parse_uuid(&value)?);
+                }
+                other => {
+                    return Err(ProjectionError::UnsupportedFilter(format!(
+                        "unknown filter key '{other}' for wasmos.chronos.failures"
+                    )));
+                }
+            }
+        }
+    }
+    let executions = store
+        .scan_all_executions(limit)
+        .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    // Per-scan namespace cache; see `scan_occurrences` for rationale.
+    let mut ns_cache: HashMap<JobId, Option<String>> = HashMap::new();
+    let rows = executions
+        .into_iter()
+        // Intrinsic pre-filter — this is what makes the relation
+        // "failures" rather than "executions".
+        .filter(|e| e.state == ExecutionState::Failed)
+        // Caller-supplied `state = '...'` is applied on top: if it
+        // conflicts with the intrinsic pre-filter (e.g. 'succeeded'),
+        // the intersection is empty and the caller sees zero rows.
+        .filter(|e| state.is_none_or(|s| s == e.state))
+        .filter(|e| execution_id.is_none_or(|id| id == e.id))
+        .filter(|e| job_id.is_none_or(|j| j == e.job_id))
+        .filter(|e| occurrence_id.is_none_or(|o| o == e.occurrence_id))
         .filter(|e| {
             auth.is_none_or(|(authority, principal)| {
                 resolve_namespace(store, &mut ns_cache, e.job_id)
@@ -1103,7 +1279,7 @@ mod tests {
     }
 
     #[test]
-    fn schemas_advertises_five_relations() {
+    fn schemas_advertises_six_relations() {
         let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
         let projections = ChronosProjectionProvider::new(store);
         let schemas = projections.schemas();
@@ -1121,6 +1297,7 @@ mod tests {
                 "executions",
                 "job_revisions",
                 "attempts",
+                "failures",
             ]
         );
         for rel in &schemas[0].relations {
@@ -1216,6 +1393,25 @@ mod tests {
                 col.nullable, expect_nullable,
                 "column {} nullable mismatch",
                 col.column_name
+            );
+        }
+        // Sixth relation — the failure-summary view. Same column
+        // shape as executions; the intrinsic `state = Failed`
+        // pre-filter lives in `scan_failures`, not in the schema.
+        let failures = &schemas[0].relations[5];
+        assert_eq!(failures.relation_name, "failures");
+        let failure_cols: Vec<&str> = failures
+            .columns
+            .iter()
+            .map(|c| c.column_name.as_str())
+            .collect();
+        assert_eq!(failure_cols, exec_cols);
+        // Nullability matches executions column-for-column.
+        for (fc, ec) in failures.columns.iter().zip(executions.columns.iter()) {
+            assert_eq!(
+                fc.nullable, ec.nullable,
+                "failures column {} nullable must match executions",
+                fc.column_name
             );
         }
     }
@@ -1814,6 +2010,184 @@ mod tests {
             ProjectionError::UnsupportedFilter(_) => {}
             other => panic!("expected UnsupportedFilter, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn scan_failures_returns_only_failed_executions() {
+        // Seed three executions in distinct lifecycle states — Failed,
+        // Succeeded, Running — and assert `wasmos.chronos.failures`
+        // exposes exactly the Failed one. This pins the intrinsic
+        // `state = Failed` pre-filter that makes the relation a
+        // failure-summary view rather than the full executions view.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+
+        // 1) Failed execution — this is the row that must survive.
+        let occ_failed = uuid::Uuid::now_v7();
+        let failed = inmem
+            .create_execution(occ_failed, job.id, 1, None, Datetime::from_unix_secs(2_000))
+            .unwrap();
+        inmem
+            .mark_execution_running(failed.id, Datetime::from_unix_secs(2_100))
+            .unwrap();
+        inmem
+            .complete_execution(
+                failed.id,
+                ExecutionState::Failed,
+                ExecutionResult::Failure(crate::types::ExecutionError {
+                    domain: "target".into(),
+                    code: "boom".into(),
+                    message: "kaboom".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                Datetime::from_unix_secs(2_200),
+            )
+            .unwrap();
+
+        // 2) Succeeded execution — must be filtered out.
+        let occ_success = uuid::Uuid::now_v7();
+        let succeeded = inmem
+            .create_execution(
+                occ_success,
+                job.id,
+                1,
+                None,
+                Datetime::from_unix_secs(2_300),
+            )
+            .unwrap();
+        inmem
+            .mark_execution_running(succeeded.id, Datetime::from_unix_secs(2_350))
+            .unwrap();
+        inmem
+            .complete_execution(
+                succeeded.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(b"ok".to_vec()),
+                Datetime::from_unix_secs(2_400),
+            )
+            .unwrap();
+
+        // 3) Running (non-terminal) execution — must be filtered out.
+        let occ_running = uuid::Uuid::now_v7();
+        let running = inmem
+            .create_execution(
+                occ_running,
+                job.id,
+                1,
+                None,
+                Datetime::from_unix_secs(2_500),
+            )
+            .unwrap();
+        inmem
+            .mark_execution_running(running.id, Datetime::from_unix_secs(2_550))
+            .unwrap();
+
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "failures"))
+            .unwrap();
+        assert_eq!(
+            rows.rows.len(),
+            1,
+            "failures view must expose only the Failed execution"
+        );
+        let row = &rows.rows[0];
+        // execution_id (col 0) matches the Failed row's UUID.
+        assert_eq!(row.columns[0], Value::String(failed.id.to_string()));
+        // state column is the kebab-case 'failed' — the intrinsic
+        // pre-filter guarantees this.
+        assert_eq!(row.columns[3], Value::String("failed".into()));
+        // result_kind reflects Failure.
+        assert_eq!(row.columns[8], Value::String("failure".into()));
+
+        // Sanity-check the "state = 'succeeded' → empty" contract:
+        // the caller-supplied filter is applied on top of the intrinsic
+        // pre-filter, so `Failed AND Succeeded` is the empty set.
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "failures",
+                "state = 'succeeded'",
+            ))
+            .unwrap();
+        assert!(
+            rows.rows.is_empty(),
+            "state='succeeded' on failures must yield zero rows (Failed AND Succeeded = empty)"
+        );
+    }
+
+    #[test]
+    fn scan_failures_respects_limit() {
+        // Seed three Failed executions with strictly-increasing
+        // started_at values and assert `limit = 2` returns 2 rows
+        // rather than 3 — verifying the `limit` param propagates from
+        // the ScanRequest all the way to `scan_all_executions(limit)`.
+        // Uses only Failed executions so the pre-filter can't shrink
+        // the result independently of the limit under test.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        for (idx, start_secs) in [(1u32, 2_000i64), (2, 2_100), (3, 2_200)] {
+            let occ = uuid::Uuid::now_v7();
+            let exec = inmem
+                .create_execution(
+                    occ,
+                    job.id,
+                    idx,
+                    None,
+                    Datetime::from_unix_secs(start_secs),
+                )
+                .unwrap();
+            inmem
+                .mark_execution_running(exec.id, Datetime::from_unix_secs(start_secs + 10))
+                .unwrap();
+            inmem
+                .complete_execution(
+                    exec.id,
+                    ExecutionState::Failed,
+                    ExecutionResult::Failure(crate::types::ExecutionError {
+                        domain: "target".into(),
+                        code: "boom".into(),
+                        message: "kaboom".into(),
+                        retryable: false,
+                        retry_after: None,
+                        details: vec![],
+                    }),
+                    Datetime::from_unix_secs(start_secs + 20),
+                )
+                .unwrap();
+        }
+
+        // Baseline: no limit → all three Failed rows.
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "failures"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 3);
+
+        // limit = 2 must cap the row count. Every row is Failed, so
+        // the pre-filter cannot mask a limit bug.
+        let request = ScanRequest {
+            schema_name: "wasmos.chronos".into(),
+            relation_name: "failures".into(),
+            filter: None,
+            limit: Some(2),
+            principal: "operator".into(),
+            capabilities: vec!["wasmos:chronos/read".into()],
+        };
+        let rows = projections.scan(&request).unwrap();
+        assert_eq!(
+            rows.rows.len(),
+            2,
+            "limit=2 must propagate to scan_all_executions and cap the result"
+        );
     }
 
     #[test]
