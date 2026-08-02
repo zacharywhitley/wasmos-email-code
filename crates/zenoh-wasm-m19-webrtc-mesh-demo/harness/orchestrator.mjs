@@ -149,6 +149,16 @@ if (!['peer', 'router'].includes(MESH_ZENOH_MODE)) {
     console.error(`[orchestrator] MESH_ZENOH_MODE must be 'peer' or 'router' (got '${MESH_ZENOH_MODE}')`);
     process.exit(2);
 }
+// M40-nat-impl-phase3 — ICE candidate trickling toggle. Threaded
+// through as `?iceTrickleDisabled=` on the browser URL. Default
+// (unset) enables trickling: the driver sends the SDP offer/answer
+// immediately and streams per-candidate `ice-candidate` frames as
+// gathering progresses, so the DC opens on the first viable candidate
+// pair without waiting for the full gathering round to finish (~200-
+// 500 ms savings on cross-NAT). Set `M19_ICE_TRICKLE_DISABLED=1` to
+// flip to the pre-trickle A/B baseline (wait for gathering-complete
+// before sending SDP; no `ice-candidate` frames).
+const M19_ICE_TRICKLE_DISABLED = process.env.M19_ICE_TRICKLE_DISABLED === '1';
 // M39-nat-impl-phase2 — surface the resolved iceServers shape once at
 // boot so operators can eyeball STUN/TURN presence. TURN credentials
 // are redacted; only entry counts + url shapes are printed.
@@ -602,7 +612,11 @@ const allPeersQ = `&allPeers=${encodeURIComponent(PEER_IDS.join(','))}`;
 const modeQ = `&mode=${encodeURIComponent(MESH_ZENOH_MODE)}`;
 const settleQ = `&settlems=${M19_SETTLE_MS}`;
 const holdQ = `&holdAfterDoneMs=${M19_HOLD_AFTER_DONE_MS}`;
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}`;
+// M40-nat-impl-phase3 — thread the trickle-disabled kill-switch into
+// each browser URL. Absent when trickling is enabled (default) so
+// pre-M40 driver builds ignore the parameter silently.
+const iceTrickleQ = M19_ICE_TRICKLE_DISABLED ? `&iceTrickleDisabled=1` : '';
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}${iceTrickleQ}`;
 console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait

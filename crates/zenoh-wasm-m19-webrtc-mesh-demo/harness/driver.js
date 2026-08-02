@@ -193,6 +193,28 @@ const PUBLIC_ADDRESS = (PUBLIC_HOST && PUBLIC_PORT)
     ? { host: PUBLIC_HOST, port: PUBLIC_PORT }
     : null;
 
+// M40-nat-impl-phase3 — ICE candidate trickling toggle. Default is
+// trickle-ON (the WebRTC textbook flow: send the SDP offer/answer
+// immediately after `setLocalDescription`, then stream each candidate
+// as `pc.onicecandidate` fires it via a dedicated `ice-candidate`
+// signalling frame — plus a single `ice-candidate-done` marker when
+// gathering completes). Setting `?iceTrickleDisabled=1` on the URL
+// (threaded from `M19_ICE_TRICKLE_DISABLED=1` on the orchestrator
+// env) flips the driver to the pre-trickle path: the peer waits for
+// `iceGatheringState === "complete"` — meaning every host + srflx +
+// (if TURN configured) relay candidate has been gathered — before
+// sending the SDP; no `ice-candidate` frames go out at all because
+// every candidate is embedded in the SDP `a=candidate` lines already.
+//
+// Purpose: A/B comparison of connection-establishment latency. Trickle
+// wins by 200-500 ms in cross-NAT topologies because the offer/answer
+// hits the remote peer before STUN reflex + (if TURN) TURN allocation
+// complete; the DC can open on the first candidate pair while more
+// candidates keep flowing. Non-trickle is the classic "wait for
+// gathering-complete first" flow that older WebRTC stacks defaulted
+// to before RFC 8838 (Trickle ICE) shipped.
+const ICE_TRICKLE_DISABLED = (params.get('iceTrickleDisabled') || '') === '1';
+
 const logEl = document.getElementById('log');
 const logLines = [];
 function log(msg) {
@@ -318,7 +340,15 @@ function makePairConn(sig, remotePeerId, mode) {
     pc.addEventListener('connectionstatechange', () =>
         log(`pc[${remotePeerId}]: connectionState=${pc.connectionState}`));
 
-    // Buffer remote ICE candidates until setRemoteDescription completes.
+    // M40-nat-impl-phase3 — buffer remote ICE candidates that arrive
+    // BEFORE setRemoteDescription completes and flush them on resolve.
+    // Race: with trickle-ICE, a remote peer can emit its first
+    // `ice-candidate` frame before its offer/answer round-trip lands
+    // here — `pc.addIceCandidate()` throws
+    // `InvalidStateError: The remote description was null` in that
+    // window. The buffer-and-flush guard was already present pre-M40
+    // for the legacy `ice` frame; M40 keeps the same shape and reuses
+    // it for the new `ice-candidate` frame path.
     let remoteSet = false;
     const pendingIce = [];
     async function addRemoteIce(cand) {
@@ -327,13 +357,74 @@ function makePairConn(sig, remotePeerId, mode) {
         catch (e) { log(`pc[${remotePeerId}]: ice add err ${e.message}`); }
     }
 
+    // M40-nat-impl-phase3 — per-pair trickle-frame counters. Surfaced
+    // at pair open + on peer-left so operators can eyeball how many
+    // candidates each side generated / observed. In steady-state a
+    // typical residential-NAT peer emits ~3-5 candidates (host, srflx,
+    // possibly relay) per pair; the `ice-candidate-done` marker fires
+    // exactly once per side.
+    const trickleStats = {
+        sent: 0,
+        sentDone: 0,
+        recv: 0,
+        recvDone: 0,
+        recvBuffered: 0,
+    };
+
+    // M40-nat-impl-phase3 — trickle emission. Fires whenever the
+    // WebRTC ICE agent gathers a new candidate. `evt.candidate === null`
+    // is the "no more candidates" marker (equivalent to
+    // `iceGatheringState === "complete"`); we translate it to a
+    // dedicated `ice-candidate-done` frame so the receiver can log a
+    // clean end-of-stream instead of having to sentinel-check on
+    // `candidate === null` inside the `ice-candidate` handler.
+    //
+    // When `ICE_TRICKLE_DISABLED === true` we suppress all trickle
+    // sends: every gathered candidate is already embedded in the SDP
+    // `a=candidate` lines that go out with the offer/answer once
+    // `iceGatheringState === "complete"` (see `waitForGatheringComplete`
+    // below). Skipping the trickle frames in that mode keeps the
+    // signalling channel identical to the pre-trickle WebRTC flow so
+    // A/B comparisons are apples-to-apples.
     pc.addEventListener('icecandidate', (evt) => {
-        sig.send({
-            type: 'ice',
-            to: remotePeerId,
-            candidate: evt.candidate ? evt.candidate.toJSON() : null,
-        });
+        if (ICE_TRICKLE_DISABLED) return;
+        if (evt.candidate) {
+            const cand = evt.candidate.toJSON();
+            sig.send({
+                type: 'ice-candidate',
+                to: remotePeerId,
+                candidate: {
+                    candidate: cand.candidate,
+                    sdpMid: cand.sdpMid,
+                    sdpMLineIndex: cand.sdpMLineIndex,
+                    usernameFragment: cand.usernameFragment,
+                },
+            });
+            trickleStats.sent++;
+        } else {
+            sig.send({ type: 'ice-candidate-done', to: remotePeerId });
+            trickleStats.sentDone++;
+            log(`pc[${remotePeerId}]: gathering complete (sent ${trickleStats.sent} trickle candidate(s) + done marker)`);
+        }
     });
+
+    // M40-nat-impl-phase3 — non-trickle path helper. Returns a Promise
+    // that resolves when `pc.iceGatheringState === "complete"`. Only
+    // consumed by initiateOffer / handleOffer when trickling is
+    // disabled; the SDP handed to the remote peer at that point
+    // carries every gathered candidate in its `a=candidate` lines.
+    function waitForGatheringComplete() {
+        if (pc.iceGatheringState === 'complete') return Promise.resolve();
+        return new Promise((resolve) => {
+            const check = () => {
+                if (pc.iceGatheringState === 'complete') {
+                    pc.removeEventListener('icegatheringstatechange', check);
+                    resolve();
+                }
+            };
+            pc.addEventListener('icegatheringstatechange', check);
+        });
+    }
 
     // These handlers are registered PER PC — but the signalling
     // client's `on` is a single handler per type. So we return a
@@ -343,27 +434,89 @@ function makePairConn(sig, remotePeerId, mode) {
         await pc.setRemoteDescription(sdp);
         log(`pc[${remotePeerId}]: setRemoteDescription (answer)`);
         remoteSet = true;
+        // Flush any candidates buffered against the trickle race.
+        if (pendingIce.length > 0) {
+            log(`pc[${remotePeerId}]: flushing ${pendingIce.length} buffered candidate(s) after setRemoteDescription (answer)`);
+        }
         for (const cand of pendingIce) await addRemoteIce(cand);
+        pendingIce.length = 0;
     }
     async function handleOffer(sdp) {
         await pc.setRemoteDescription(sdp);
         log(`pc[${remotePeerId}]: setRemoteDescription (offer)`);
         remoteSet = true;
+        // Flush any candidates buffered against the trickle race.
+        if (pendingIce.length > 0) {
+            log(`pc[${remotePeerId}]: flushing ${pendingIce.length} buffered candidate(s) after setRemoteDescription (offer)`);
+        }
         for (const cand of pendingIce) await addRemoteIce(cand);
+        pendingIce.length = 0;
         const answer = await pc.createAnswer();
         await pc.setLocalDescription(answer);
-        log(`pc[${remotePeerId}]: setLocalDescription (answer)`);
+        // M40-nat-impl-phase3 — in trickle mode (default) send the
+        // answer immediately; the answerer's own candidates ride out
+        // as trickle frames as they're gathered. In non-trickle mode
+        // block until gathering is complete so `pc.localDescription`
+        // contains every candidate before we serialize it.
+        if (ICE_TRICKLE_DISABLED) {
+            log(`pc[${remotePeerId}]: setLocalDescription (answer) — waiting for gathering-complete (trickle disabled)`);
+            await waitForGatheringComplete();
+        } else {
+            log(`pc[${remotePeerId}]: setLocalDescription (answer) — sending immediately (trickle enabled)`);
+        }
         sig.send({ type: 'answer', to: remotePeerId, sdp: pc.localDescription });
     }
+    // Legacy `ice` frame — retained for wire-compat with pre-M40
+    // peers that haven't been rebuilt. Same buffer-and-flush guard
+    // as the new `ice-candidate` handler, so mixed-generation meshes
+    // still trickle correctly through the older frame type.
     async function handleIce(cand) {
-        if (!remoteSet) pendingIce.push(cand);
-        else await addRemoteIce(cand);
+        if (!remoteSet) {
+            pendingIce.push(cand);
+            trickleStats.recvBuffered++;
+            return;
+        }
+        await addRemoteIce(cand);
+    }
+    // M40-nat-impl-phase3 — new frame type: per-candidate trickle
+    // frame. Applies the same buffer-and-flush guard as the legacy
+    // `ice` handler; the `candidate` payload matches
+    // `RTCIceCandidateInit` (candidate / sdpMid / sdpMLineIndex /
+    // usernameFragment) so `pc.addIceCandidate` accepts it verbatim.
+    async function handleIceCandidate(cand) {
+        trickleStats.recv++;
+        if (!remoteSet) {
+            pendingIce.push(cand);
+            trickleStats.recvBuffered++;
+            return;
+        }
+        await addRemoteIce(cand);
+    }
+    // M40-nat-impl-phase3 — end-of-candidates marker for the trickle
+    // frame family. Diagnostic only: the RTCPeerConnection instance
+    // does not need an explicit "add null candidate" call on the
+    // receiver side — WebRTC's ICE agent already knows when its own
+    // gathering completes, and remote-gathering-complete is inferred
+    // from the peer's ICE trickle stream stopping. We log it purely so
+    // operators can grep for the count of expected-end markers.
+    async function handleIceCandidateDone() {
+        trickleStats.recvDone++;
+        log(`pc[${remotePeerId}]: remote gathering complete (received ${trickleStats.recv} trickle candidate(s) + done marker)`);
     }
 
     async function initiateOffer() {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
-        log(`pc[${remotePeerId}]: setLocalDescription (offer)`);
+        // M40-nat-impl-phase3 — in trickle mode send the offer
+        // immediately so the responder can begin its own gathering in
+        // parallel. In non-trickle mode block until gathering
+        // completes so the SDP embeds every candidate.
+        if (ICE_TRICKLE_DISABLED) {
+            log(`pc[${remotePeerId}]: setLocalDescription (offer) — waiting for gathering-complete (trickle disabled)`);
+            await waitForGatheringComplete();
+        } else {
+            log(`pc[${remotePeerId}]: setLocalDescription (offer) — sending immediately (trickle enabled)`);
+        }
         sig.send({ type: 'offer', to: remotePeerId, sdp: pc.localDescription });
     }
 
@@ -385,7 +538,25 @@ function makePairConn(sig, remotePeerId, mode) {
         try { if (pc && pc.connectionState !== 'closed') pc.close(); } catch (_) {}
     }
 
-    return { open, close, handleAnswer, handleOffer, handleIce, mode, pairToken, remoteId: remotePeerId, state };
+    return {
+        open,
+        close,
+        handleAnswer,
+        handleOffer,
+        handleIce,
+        // M40-nat-impl-phase3 — new trickle frame handlers +
+        // observability counters. The old `handleIce` name is
+        // preserved for the legacy `ice` frame (pre-M40 wire
+        // compat); the new `ice-candidate` / `ice-candidate-done`
+        // frame types route through the dedicated handlers below.
+        handleIceCandidate,
+        handleIceCandidateDone,
+        trickleStats,
+        mode,
+        pairToken,
+        remoteId: remotePeerId,
+        state,
+    };
 }
 
 // ---------------------------------------------------------------------
@@ -420,6 +591,13 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
     let onPeerLeftCb = null;
 
     // Multiplex signalling frames by `msg.from`.
+    //
+    // M40-nat-impl-phase3 — added `ice-candidate` + `ice-candidate-done`
+    // dispatch entries alongside the legacy `ice` (which is now the
+    // pre-M40 wire-compat fallback). The signalling server routes any
+    // typed frame with a `to` field, so the new frame types reach the
+    // right peer with no server-side dispatch change — only the
+    // driver's per-type handler wiring needs to know about them.
     function dispatchByFrom(msg) {
         const from = msg.from;
         if (!from) { log(`sig: no 'from' on ${msg.type} — ignoring`); return; }
@@ -428,10 +606,14 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
         if (msg.type === 'offer') pair.handleOffer(msg.sdp).catch((e) => log(`handleOffer err from ${from}: ${e.message}`));
         else if (msg.type === 'answer') pair.handleAnswer(msg.sdp).catch((e) => log(`handleAnswer err from ${from}: ${e.message}`));
         else if (msg.type === 'ice') pair.handleIce(msg.candidate).catch((e) => log(`handleIce err from ${from}: ${e.message}`));
+        else if (msg.type === 'ice-candidate') pair.handleIceCandidate(msg.candidate).catch((e) => log(`handleIceCandidate err from ${from}: ${e.message}`));
+        else if (msg.type === 'ice-candidate-done') pair.handleIceCandidateDone().catch((e) => log(`handleIceCandidateDone err from ${from}: ${e.message}`));
     }
     sig.on('offer', dispatchByFrom);
     sig.on('answer', dispatchByFrom);
     sig.on('ice', dispatchByFrom);
+    sig.on('ice-candidate', dispatchByFrom);
+    sig.on('ice-candidate-done', dispatchByFrom);
 
     // When a `peers-list` arrives, this browser is the joiner. It
     // becomes the OFFERER to every listed existing peer.
@@ -450,7 +632,15 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
             log(`pair[${remoteId}]: created (mode=${mode})`);
             pair.open().then((handle) => {
                 openedPairs.add(remoteId);
-                log(`pair[${remoteId}]: open complete (${openedPairs.size}/${targetPairs})`);
+                // M40-nat-impl-phase3 — surface per-pair trickle
+                // counts at open time. A well-formed trickle session
+                // has sent > 0 (unless ICE_TRICKLE_DISABLED), sentDone
+                // == 1, recv > 0, recvDone == 1. Buffered > 0 means
+                // the race guard actually caught candidates arriving
+                // before setRemoteDescription — good evidence the
+                // flush path is exercised in the wild.
+                const t = pair.trickleStats;
+                log(`pair[${remoteId}]: open complete (${openedPairs.size}/${targetPairs}) trickle=${ICE_TRICKLE_DISABLED ? 'disabled' : 'enabled'} sent=${t.sent}+${t.sentDone}done recv=${t.recv}+${t.recvDone}done buffered=${t.recvBuffered}`);
                 maybeResolve();
             }).catch((e) => {
                 log(`pair[${remoteId}]: open failed: ${e.message}`);
@@ -1275,6 +1465,11 @@ async function runMeshSessionPerPair(mesh) {
         } else {
             log('m38: publicAddress=none (STUN disabled/unreachable, LAN-only mode)');
         }
+        // M40-nat-impl-phase3 — log the trickle-mode toggle. Ground
+        // truth for assertion scripts + operators eyeballing whether
+        // the run under investigation is trickled or the non-trickle
+        // A/B baseline.
+        log(`m40: ice-trickle=${ICE_TRICKLE_DISABLED ? 'disabled (wait for gathering-complete before sending SDP)' : 'enabled (send SDP immediately + trickle candidates)'}`);
 
         // Connect signalling. URL shape is
         //   /mesh/<token>?peerId=<id>[&publicHost=<h>&publicPort=<p>].

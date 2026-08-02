@@ -259,6 +259,11 @@ if (MESH_TOPOLOGY === 'chord' && !MESH_MULTI_LINK) {
     console.error('[multi-machine] MESH_TOPOLOGY=chord requires MESH_MULTI_LINK=1');
     process.exit(2);
 }
+// M40-nat-impl-phase3 — ICE candidate trickling toggle (see
+// harness/orchestrator.mjs for the full contract). Threaded to
+// driver.js as `?iceTrickleDisabled=1` when env is `1`; absent
+// otherwise so pre-M40 driver builds ignore the parameter silently.
+const M19_ICE_TRICKLE_DISABLED = process.env.M19_ICE_TRICKLE_DISABLED === '1';
 const MESH_ZENOH_MODE = (process.env.MESH_ZENOH_MODE || 'router').toLowerCase();
 if (!['peer', 'router'].includes(MESH_ZENOH_MODE)) {
     console.error(`[multi-machine] MESH_ZENOH_MODE must be 'peer' or 'router' (got '${MESH_ZENOH_MODE}')`);
@@ -664,7 +669,9 @@ const meshSetupTimeoutQ = process.env.M19_MESH_SETUP_TIMEOUT_MS
 const publicAddressQ = publicAddress
     ? `&publicHost=${encodeURIComponent(publicAddress.host)}&publicPort=${publicAddress.port}`
     : '';
-const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${pairOpenTimeoutQ}${meshSetupTimeoutQ}${publicAddressQ}`;
+// M40-nat-impl-phase3 — thread the trickle-disabled kill-switch.
+const iceTrickleQ = M19_ICE_TRICKLE_DISABLED ? `&iceTrickleDisabled=1` : '';
+const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${pairOpenTimeoutQ}${meshSetupTimeoutQ}${publicAddressQ}${iceTrickleQ}`;
 console.log(`[multi-machine/${ORCH_ID}] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate my shard's peers.

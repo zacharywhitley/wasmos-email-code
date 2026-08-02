@@ -92,6 +92,26 @@
 //   inline via a minimal RESP client over a plain TCP socket
 //   (zero-dep, ~150 LOC). Falls back to single-instance when
 //   REDIS_URL is unset.
+//
+// # M40-nat-impl-phase3 — ICE candidate trickle frames
+//
+// Pre-M40 the driver sent a single `ice` frame per candidate (with a
+// null-candidate marker for end-of-gathering). M40-nat-impl-phase3
+// splits the schema into two explicit frame types:
+//
+//   { type: "ice-candidate", to, from,
+//       candidate: { candidate, sdpMid, sdpMLineIndex, usernameFragment } }
+//   { type: "ice-candidate-done", to, from }
+//
+// The server relays them exactly the same way it relays every other
+// `msg.to`-routed frame: direct WS send when the destination peer is
+// local to this sig-server instance, Redis PUBLISH (`sig:mesh:route:*`
+// channel) when the destination lives on a peer sig-server instance.
+// No caching — trickle candidates are ephemeral and late joiners
+// don't need historical ones (they'll receive fresh candidates once
+// their own RTCPeerConnection begins gathering against the new pair).
+// The legacy `ice` frame is preserved for wire-compat with pre-M40
+// drivers.
 
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -606,6 +626,21 @@ class RedisRespClient {
 // Cross-instance peers are stored per-token in `remoteRoster` and
 // are sent frames via Redis rather than direct socket writes.
 const groups = new Map();
+
+// M40-nat-impl-phase3 — process-wide trickle-frame counters exposed
+// on `/status.iceTrickleStats`. `relayed` counts frames delivered
+// locally (same-instance destination); `redis` counts frames that
+// went out over the Redis pub/sub fan-out (cross-instance
+// destination); `dropped` counts frames whose destination peer was
+// unknown to this instance (typical during peer teardown).
+const iceTrickleStats = {
+    candidateRelayed: 0,
+    candidateRedis: 0,
+    candidateDropped: 0,
+    doneRelayed: 0,
+    doneRedis: 0,
+    doneDropped: 0,
+};
 // token → Map<peerId, srcInstanceId>. Populated by Redis roster
 // events; used when a local peer joins to include cross-instance
 // peers in the `peers-list` snapshot.
@@ -899,6 +934,11 @@ const httpServer = makeHttpServer((req, res) => {
             jwt: !!JWT_SECRET,
             redis: !!redis,
             roster,
+            // M40-nat-impl-phase3 — process-wide ICE-trickle
+            // observability. Non-zero counts are proof that
+            // ice-candidate / ice-candidate-done frames actually
+            // reached this instance and got routed.
+            iceTrickleStats: { ...iceTrickleStats },
         };
         res.writeHead(200, { 'content-type': 'application/json' })
             .end(JSON.stringify(body));
@@ -1111,6 +1151,10 @@ httpServer.on('upgrade', (req, socket, _head) => {
                 if (dst) {
                     dst.send(msg);
                     vlog(`route ${token} ${peerId} -> ${toId} type=${msg.type}`);
+                    // M40-nat-impl-phase3 — count trickle frames for
+                    // /status observability.
+                    if (msg.type === 'ice-candidate') iceTrickleStats.candidateRelayed++;
+                    else if (msg.type === 'ice-candidate-done') iceTrickleStats.doneRelayed++;
                     continue;
                 }
                 // Not local — check remote roster; if present, publish
@@ -1126,8 +1170,17 @@ httpServer.on('upgrade', (req, socket, _head) => {
                         ? entry.srcInstance
                         : entry;
                     vlog(`redis-route ${token} ${peerId} -> ${toId}@${srcInstance} type=${msg.type}`);
+                    // M40-nat-impl-phase3 — count trickle frames that
+                    // rode the Redis pub/sub cross-instance path.
+                    if (msg.type === 'ice-candidate') iceTrickleStats.candidateRedis++;
+                    else if (msg.type === 'ice-candidate-done') iceTrickleStats.doneRedis++;
                 } else {
                     vlog(`route miss ${token}:${peerId} -> ${toId} type=${msg.type}`);
+                    // M40-nat-impl-phase3 — count trickle frames the
+                    // sig-server couldn't deliver (typical during
+                    // peer teardown or peer roster churn).
+                    if (msg.type === 'ice-candidate') iceTrickleStats.candidateDropped++;
+                    else if (msg.type === 'ice-candidate-done') iceTrickleStats.doneDropped++;
                 }
             } else if (frame.opcode === 0x8) {
                 socket.end(encodeFrame(frame.payload, 0x8));
