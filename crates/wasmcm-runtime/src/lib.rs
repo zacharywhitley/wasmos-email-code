@@ -6588,6 +6588,9 @@ impl<E: HostEngine> Runtime<E> {
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let rep_u64 = read_rep_arg(args, rep_ty).map_err(wasmcm_host_api::Error::Invalid)?;
+                // §15.9 trace op 18: resource.new entry (task=target,
+                // slot=0, value=rep_u64 as guest sees it).
+                trace_record(18, target.0, 0, rep_u64);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
@@ -6597,11 +6600,14 @@ impl<E: HostEngine> Runtime<E> {
                         ),
                     ))
                 })?;
-                let _handle = reg.new_own(target, rep_u64).map_err(|e| {
+                let handle = reg.new_own(target, rep_u64).map_err(|e| {
                     wasmcm_host_api::Error::Trap(wasmcm_host_api::TrapCode::Other(alloc::format!(
                         "canon resource.new trampoline: {e}"
                     )))
                 })?;
+                // §15.9 trace op 19: resource.new result (task=target,
+                // slot=minted_handle, value=rep_u64 stored).
+                trace_record(19, target.0, handle.as_u32(), rep_u64);
                 #[allow(clippy::cast_possible_wrap, clippy::cast_possible_truncation)]
                 Ok(alloc::vec![Value::I32(rep_u64 as u32 as i32)])
             },
@@ -6724,6 +6730,8 @@ impl<E: HostEngine> Runtime<E> {
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
+                // §15.9 trace op 20: resource.rep entry.
+                trace_record(20, target.0, handle.as_u32(), 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let reg = registry.try_lock().ok_or_else(|| {
@@ -6738,6 +6746,9 @@ impl<E: HostEngine> Runtime<E> {
                         "canon resource.rep trampoline: {e}"
                     )))
                 })?;
+                // §15.9 trace op 21: resource.rep result — the rep the
+                // guest gets back for its handle.
+                trace_record(21, target.0, handle.as_u32(), rep);
                 Ok(alloc::vec![rep_value_to_core(rep, rep_ty)])
             },
         );
