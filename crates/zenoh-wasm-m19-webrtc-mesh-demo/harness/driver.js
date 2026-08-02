@@ -59,6 +59,13 @@
 
 import { registerPreconnected } from '../host-impl/webrtc.js';
 import { computeChordTopology } from './topology.mjs';
+// M40-nat-impl-phase4 — SDP negotiation extensions (session-level
+// trickle-ICE annotation + m=application max-message-size + bandwidth
+// hint). Pure post-process on the string returned by createOffer /
+// createAnswer; idempotent and forgiving of pre-existing lines. See
+// docs/milestone-40-nat-impl-phase4.md for the full attribute list
+// and the kill-switch story.
+import { mungeSessionDescription } from './sdp-munge.mjs';
 
 const params = new URLSearchParams(location.search);
 const peerId = params.get('peerId') || `p-${Date.now().toString(36)}`;
@@ -214,6 +221,15 @@ const PUBLIC_ADDRESS = (PUBLIC_HOST && PUBLIC_PORT)
 // gathering-complete first" flow that older WebRTC stacks defaulted
 // to before RFC 8838 (Trickle ICE) shipped.
 const ICE_TRICKLE_DISABLED = (params.get('iceTrickleDisabled') || '') === '1';
+// M40-nat-impl-phase4 — SDP negotiation extensions kill-switch. The
+// orchestrator reads env `M19_SDP_EXTENSIONS_DISABLED=1` and threads
+// it through as `?sdpExtensionsDisabled=1`. When true, every SDP
+// produced by createOffer/createAnswer is handed to
+// `setLocalDescription` VERBATIM — no session-level a=ice-options:
+// trickle, no m=application max-message-size, no bandwidth hint.
+// Enables A/B comparison against browser-native SDP for regression
+// isolation.
+const SDP_EXTENSIONS_DISABLED = params.get('sdpExtensionsDisabled') === '1';
 
 const logEl = document.getElementById('log');
 const logLines = [];
@@ -430,6 +446,25 @@ function makePairConn(sig, remotePeerId, mode) {
     // client's `on` is a single handler per type. So we return a
     // per-pair message handler and let the caller multiplex by
     // `msg.from` at the top level.
+    // M40-nat-impl-phase4 — SDP munge helper called between
+    // createOffer/createAnswer and setLocalDescription. Kept as a
+    // one-liner delegator so:
+    //   * both offer and answer paths compose cleanly with the shared
+    //     `mungeSessionDescription` function (bytewise-identical
+    //     treatment for either direction);
+    //   * the M40-nat-impl-phase3 (ICE trickling) worktree can graft
+    //     its own concerns into the same call site without a merge
+    //     conflict — Phase 3 hooks around setLocal/setRemote and
+    //     addIceCandidate; Phase 4 hooks between createOffer/Answer
+    //     and setLocalDescription. Different windows on the same PC.
+    function applySdpMunge(desc, kind) {
+        return mungeSessionDescription(
+            desc,
+            { kind, disabled: SDP_EXTENSIONS_DISABLED },
+            (msg) => log(`pc[${remotePeerId}]: ${msg}`),
+        );
+    }
+
     async function handleAnswer(sdp) {
         await pc.setRemoteDescription(sdp);
         log(`pc[${remotePeerId}]: setRemoteDescription (answer)`);
@@ -451,7 +486,8 @@ function makePairConn(sig, remotePeerId, mode) {
         }
         for (const cand of pendingIce) await addRemoteIce(cand);
         pendingIce.length = 0;
-        const answer = await pc.createAnswer();
+        const rawAnswer = await pc.createAnswer();
+        const answer = applySdpMunge(rawAnswer, 'answer');
         await pc.setLocalDescription(answer);
         // M40-nat-impl-phase3 — in trickle mode (default) send the
         // answer immediately; the answerer's own candidates ride out
@@ -505,7 +541,8 @@ function makePairConn(sig, remotePeerId, mode) {
     }
 
     async function initiateOffer() {
-        const offer = await pc.createOffer();
+        const rawOffer = await pc.createOffer();
+        const offer = applySdpMunge(rawOffer, 'offer');
         await pc.setLocalDescription(offer);
         // M40-nat-impl-phase3 — in trickle mode send the offer
         // immediately so the responder can begin its own gathering in
@@ -1470,6 +1507,18 @@ async function runMeshSessionPerPair(mesh) {
         // the run under investigation is trickled or the non-trickle
         // A/B baseline.
         log(`m40: ice-trickle=${ICE_TRICKLE_DISABLED ? 'disabled (wait for gathering-complete before sending SDP)' : 'enabled (send SDP immediately + trickle candidates)'}`);
+        // M40-nat-impl-phase4 — log the SDP munging state. When
+        // disabled, every createOffer/createAnswer flows through to
+        // setLocalDescription verbatim (browser-native SDP). When
+        // enabled (default), the sdp-munge module injects the
+        // session-level trickle-ICE hint and the m=application max-
+        // message-size / bandwidth attributes documented in
+        // docs/milestone-40-nat-impl-phase4.md.
+        if (SDP_EXTENSIONS_DISABLED) {
+            log('m40: sdp-extensions=disabled (browser-native SDP, no munging)');
+        } else {
+            log('m40: sdp-extensions=enabled (session +trickle,extmap-allow-mixed; m=application +max-message-size,b=AS)');
+        }
 
         // Connect signalling. URL shape is
         //   /mesh/<token>?peerId=<id>[&publicHost=<h>&publicPort=<p>].

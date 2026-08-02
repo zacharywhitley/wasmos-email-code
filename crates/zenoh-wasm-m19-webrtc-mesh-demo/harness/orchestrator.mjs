@@ -163,6 +163,15 @@ const M19_ICE_TRICKLE_DISABLED = process.env.M19_ICE_TRICKLE_DISABLED === '1';
 // boot so operators can eyeball STUN/TURN presence. TURN credentials
 // are redacted; only entry counts + url shapes are printed.
 console.log(`[orchestrator] iceServers=${stringifyRedacted(ICE_SERVERS)} (${ICE_SERVERS.length} entries)`);
+// M40-nat-impl-phase4 — kill-switch pass-through. When operator sets
+// `M19_SDP_EXTENSIONS_DISABLED=1`, every browser peer receives
+// `?sdpExtensionsDisabled=1` and skips ALL SDP munging (session-level
+// trickle-ICE hint, m=application max-message-size, bandwidth hint).
+// Useful for A/B comparison against browser-native SDP.
+const SDP_EXTENSIONS_DISABLED = process.env.M19_SDP_EXTENSIONS_DISABLED === '1';
+console.log(
+    `[orchestrator] m40: sdp-extensions=${SDP_EXTENSIONS_DISABLED ? 'disabled (M19_SDP_EXTENSIONS_DISABLED=1)' : 'enabled'}`,
+);
 const TOKEN = `m19-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 const CHROME =
     process.env.CHROME_BINARY ||
@@ -616,7 +625,12 @@ const holdQ = `&holdAfterDoneMs=${M19_HOLD_AFTER_DONE_MS}`;
 // each browser URL. Absent when trickling is enabled (default) so
 // pre-M40 driver builds ignore the parameter silently.
 const iceTrickleQ = M19_ICE_TRICKLE_DISABLED ? `&iceTrickleDisabled=1` : '';
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}${iceTrickleQ}`;
+// M40-nat-impl-phase4 — kill-switch URL param. Absent (or 0) means
+// the driver runs the SDP munger; `1` means every SDP passes through
+// verbatim (browser-native). Absence is byte-identical to pre-M40
+// URL shape — pre-M40 drivers ignore the unknown param silently.
+const sdpExtensionsQ = SDP_EXTENSIONS_DISABLED ? '&sdpExtensionsDisabled=1' : '';
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}${iceTrickleQ}${sdpExtensionsQ}`;
 console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait
