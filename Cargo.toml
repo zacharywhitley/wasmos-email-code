@@ -116,3 +116,27 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+# ---------------------------------------------------------------------------
+# Local patch: wit-bindgen-rt 0.44 with the JSPI callback re-entry fix
+# (backport of the same fix landed on wit-bindgen main).
+#
+# `async_support::callback` in stock 0.44 nulls its context-local `FutureState`
+# pointer for the duration of the callback body. Under `WebAssembly.Suspending`
+# / `WebAssembly.promising` (JSPI), the body can suspend and the same callback
+# can be re-entered by a fresh JS activation delivering another progress
+# event for the same task — that re-entry then reads context = null and
+# trips `assert!(!state.is_null())`. The patched branch keeps `FutureState`
+# visible during the body, so re-entry reads a live pointer.
+#
+# Root cause + full chain: see the wall-27 investigation notes in the
+# sibling cognition repo (`docs/wall-27-investigation.md`), the
+# `hosts/rust-cm/tests/counter_browser_repro.rs` reproducer, and the
+# upstream backport branch pushed to `zacharywhitley/wit-bindgen`.
+#
+# Local-path form for offline dev; swap for a git dep once the branch is
+# merged upstream (or before opening a shared PR):
+#   [patch.crates-io]
+#   wit-bindgen-rt = { git = "https://github.com/zacharywhitley/wit-bindgen", branch = "jspi-callback-reentry-0.44" }
+[patch.crates-io]
+wit-bindgen-rt = { path = "../wit-bindgen-rt-0.44-jspi/crates/guest-rust/rt" }
