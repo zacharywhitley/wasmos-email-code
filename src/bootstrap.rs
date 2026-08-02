@@ -76,6 +76,7 @@ use wasmos_chronos::{
 };
 use wasmos_chronos::store::InMemoryStore as ChronosInMemoryStore;
 use wasmos_chronos::store::ChronosStore as ChronosStoreTrait;
+use wasmos_chronos::store_sqlite::SqliteStore as ChronosSqliteStore;
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{
     InvocationContext as ProcInvocationContext, ProcedureDefinition, ProcedureError,
@@ -87,6 +88,7 @@ use crate::analytics::AnalyticsProjections;
 use crate::capability_authority_boot::{
     genesis_grant_count, load_enforce_flag, load_genesis_policy, open_authority,
 };
+use crate::chronos_boot::load_chronos_storage_path;
 use crate::configuration::{
     resolve_configuration_from_component_bytes, BootContext, ConfigurationError,
     ProvenanceRecord, SystemConfiguration,
@@ -279,6 +281,16 @@ impl System {
     /// off `system`, this bridges to it.
     pub fn sql(&self) -> &SqlService {
         &self.sql
+    }
+
+    /// Mutable access to the SqlService, primarily for test paths
+    /// that need to vary the caller principal (via
+    /// [`SqlService::set_principal`](crate::sql::SqlService::set_principal))
+    /// or register additional providers beyond what bootstrap wires.
+    /// Production code should not need this — bootstrap handles the
+    /// full provider set.
+    pub fn sql_mut(&mut self) -> &mut SqlService {
+        &mut self.sql
     }
 
     /// Full record of the configuration-provider discovery walk —
@@ -815,6 +827,52 @@ pub async fn init() -> Result<System, InitError> {
         "store=in-memory driver=spawned dispatcher=stub".to_string(),
     ));
 
+    // ADR-0015 — construct Chronos and let it start its async
+    // driver BEFORE build_service_graph so it goes into the graph
+    // in one pass. Store selection: `chronos.storage_path` on the
+    // configuration-provider body picks a file-backed
+    // [`ChronosSqliteStore`]; absent OR SqliteStore::open failing
+    // falls back to the in-memory store with a warning log. Matches
+    // the "degrade rather than fail hard" posture the authority
+    // takes when its own genesis/enforce parse fails. Projection
+    // authority: the same Arc the SqlService's central check uses,
+    // so row-level filter on `wasmos.chronos.jobs` etc. works the
+    // moment the enforce flag flips. Dispatcher: BootStubDispatcher
+    // — swapped below after `build_service_graph` produces the
+    // SqlService.
+    let (chronos_store, chronos_store_kind): (Arc<dyn ChronosStoreTrait>, String) =
+        match load_chronos_storage_path(&cfg) {
+            Some(path) => match ChronosSqliteStore::open(&path) {
+                Ok(store) => (Arc::new(store), format!("sqlite:{path}")),
+                Err(e) => {
+                    log::warn!(
+                        "chronos: SqliteStore::open({path}) failed: {e}; \
+                         falling back to in-memory store"
+                    );
+                    (Arc::new(ChronosInMemoryStore::new()), "in-memory".to_string())
+                }
+            },
+            None => (Arc::new(ChronosInMemoryStore::new()), "in-memory".to_string()),
+        };
+    let chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
+    let chronos = install_all_late_dispatcher(
+        chronos_store,
+        chronos_clock,
+        InstallOptions {
+            projection_authority: Some(Arc::clone(&authority)),
+            ..InstallOptions::default()
+        },
+    );
+    events.push(make_boot_event(
+        &mut seq,
+        "phase-6e",
+        "info",
+        "system.chronos.wired",
+        format!(
+            "store={chronos_store_kind} driver=spawned dispatcher=stub"
+        ),
+    ));
+
     // Phase 6-7: build the initial service graph. Slice 6 still has
     // one service (SqlService fronting SystemProjections); the
     // configuration id/version/digest come from whichever candidate
@@ -833,25 +891,6 @@ pub async fn init() -> Result<System, InitError> {
         "boot.record.published",
         format!("state=ready degraded=false attempts={}", discovery.attempts.len()),
     ));
-
-    // ADR-0015 — construct Chronos and let it start its async
-    // driver BEFORE build_service_graph so it goes into the graph
-    // in one pass. Store: in-memory (SqliteStore + config-driven
-    // storage path is a follow-up). Projection authority: the same
-    // Arc the SqlService's central check uses, so row-level filter
-    // on `wasmos.chronos.jobs` etc. works the moment the enforce
-    // flag flips. Dispatcher: BootStubDispatcher — swapped below
-    // after `build_service_graph` produces the SqlService.
-    let chronos_store: Arc<dyn ChronosStoreTrait> = Arc::new(ChronosInMemoryStore::new());
-    let chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
-    let chronos = install_all_late_dispatcher(
-        chronos_store,
-        chronos_clock,
-        InstallOptions {
-            projection_authority: Some(Arc::clone(&authority)),
-            ..InstallOptions::default()
-        },
-    );
 
     let (mut sql, mut providers) = build_service_graph(
         &system_id,

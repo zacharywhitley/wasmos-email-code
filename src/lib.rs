@@ -132,6 +132,14 @@ pub mod sql_extensions;
 /// deferrals.
 pub mod capability_authority_boot;
 
+/// Bootstrap-side helpers for Chronos store selection —
+/// [`chronos_boot::load_chronos_storage_path`] parses the
+/// `chronos.storage_path` key out of the configuration-provider
+/// body so the boot flow can choose between a file-backed
+/// [`wasmos_chronos::store_sqlite::SqliteStore`] and the default
+/// in-memory store.
+pub mod chronos_boot;
+
 /// Zero-argument WasmOS bootstrap — slice 5 of the arc. Public
 /// `init()` entry point returns a [`bootstrap::System`] handle
 /// carrying the boot record + a live SqlService with the catalog

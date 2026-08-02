@@ -64,7 +64,7 @@ async fn init_with_enforce_flag_flips_svc() {
         "enforce=true must emit exactly one enforce_flipped event"
     );
 
-    // Boot-event total is exactly one more than the happy path (7 → 8).
+    // Boot-event total is exactly one more than the happy path (8 → 9).
     let out = system
         .sql()
         .execute(
@@ -72,8 +72,8 @@ async fn init_with_enforce_flag_flips_svc() {
         )
         .expect("count boot events");
     assert!(
-        matches!(&out.rows[0][0], Value::S64(8)),
-        "enforce=true must bump boot-event count to 8, got {:?}",
+        matches!(&out.rows[0][0], Value::S64(9)),
+        "enforce=true must bump boot-event count to 9, got {:?}",
         out.rows[0][0]
     );
 }
