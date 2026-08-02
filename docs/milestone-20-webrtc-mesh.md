@@ -1,3 +1,28 @@
+---
+milestone: M20-webrtc-mesh
+date: 2026-07-31
+topic: mesh
+status: partial
+patches:
+  - patches/0028-zenoh-wasm-multi-link-scale.patch
+scripts:
+examples:
+  - crates/zenoh-wasm-m19-webrtc-mesh-demo
+prerequisite_milestones:
+  - M19-webrtc-scale
+followup_milestones:
+  - M21-verify
+  - M22-webrtc-fix
+  - M23-mesh
+summary: |
+  Mesh scale groundwork — patch 0028 removes both upstream constraints
+  (multi-link connect + parallel accept) that blocked the natural
+  one-session-per-peer-with-N-1-links topology under wasm-cfg gates,
+  plus a `topology.mjs` partial-mesh utility and end-to-end signalling
+  hardening (JWT, wss, Redis pub/sub). `driver.js` migration to
+  single-session-multi-link and live N=5 verification are DEFERRED to
+  M21-verify.
+---
 # Milestone 20-webrtc — mesh scale: patch 0028 + topology utility + signalling hardening
 
 Status: **partially shipped**. Upstream + WIT-adjacent code is complete;

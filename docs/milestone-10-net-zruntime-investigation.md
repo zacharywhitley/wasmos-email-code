@@ -1,3 +1,28 @@
+---
+milestone: M10-net-zruntime-investigation
+date: 2026-07-31
+topic: foundation
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M9-demo-app
+  - M9-close-ack
+  - M9-patch-0021-peer-mode-wasm
+followup_milestones:
+  - M10-interim-concurrency-guard
+  - M10-interim-handover
+  - M11-net-zruntime-fix
+summary: |
+  Net ZRuntime drive investigation — design-only characterization of
+  the "cross-session pub/sub silently drops samples on wasm" bug M9
+  surfaced. Nails the failure mode to per-link TX/RX loops enqueued
+  onto never-driven `ZRuntime::TX` / `RX` current-thread runtimes,
+  tables all five candidate fixes, and recommends Option A (collapse
+  variants via `handover` + drive Application from WIT exports) with
+  the M11 implementation plan sketch.
+---
 # Milestone 10 — Net ZRuntime drive investigation
 
 Design-only characterization of the "cross-session pub/sub silently

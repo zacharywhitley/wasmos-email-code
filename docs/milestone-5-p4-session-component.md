@@ -1,3 +1,27 @@
+---
+milestone: M5-p4-session-component
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+  - patches/0019-zenoh-per-session-external-registry.patch
+scripts:
+  - scripts/m5p4-session-e2e.sh
+examples:
+prerequisite_milestones:
+  - M5-p3-session-component-design
+followup_milestones:
+  - M5-p5-browser-session
+  - M6-node-session
+summary: |
+  Session component landing record — a `wasm32-wasip2` guest exporting
+  `zenoh:runtime/session` composes with the wasi-tcp link component via
+  `wac plug` and completes the full Zenoh 1.9.0 Init/Open FSM against an
+  unmodified native `zenohd`. Ships FULL `sample` fields (encoding,
+  timestamp, source-info), the internal `link-network::connect` path,
+  and patch 0019 threading a per-session `ExternalLinkRegistry` through
+  upstream to unlock multi-session hosts.
+---
 # Milestone 5 Phase 4 — Session component landing record
 
 Status: **shipped**. Landing record for the session-component work

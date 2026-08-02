@@ -1,3 +1,25 @@
+---
+milestone: M21-verify
+date: 2026-07-31
+topic: wrapper
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M20-upstream-per-subscriber-drops
+  - M20-webrtc-mesh
+followup_milestones:
+  - M22-observability
+summary: |
+  Verification pass over M19 + M20 partial ships — no source
+  modifications. Catalogs what actually works on `main` (HEAD 33a5a47,
+  patches 0001-0029) so M22 can plan follow-ups from a truthful
+  baseline. All prior baselines pass except `m19-webrtc-mesh-e2e.sh`
+  which regressed; upstream patches 0028/0029 apply cleanly but only
+  0029's counters are consumed by wrapper code; multiple M20 items
+  were merged as commit-message-claim-only.
+---
 # Milestone 21 — verification pass over M19 + M20 partial ships
 
 Status: **verify-only**. No source modifications. This document catalogs

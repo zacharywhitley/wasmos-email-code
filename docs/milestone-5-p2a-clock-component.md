@@ -1,3 +1,22 @@
+---
+milestone: M5-p2a-clock-component
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-p1-link-wit-round-trip
+followup_milestones:
+  - M5-p2b-wit-split
+summary: |
+  WASI-passthrough `zenoh:runtime/clock` component — a `wasm32-wasip2`
+  guest exports `monotonic-now` and `sleep(nanos)` that delegate to
+  `wasi:clocks/monotonic-clock` via the crates.io `wasi` crate. Settles
+  the multi-file same-package WIT convention (doc-comment placement)
+  and confirms the passthrough pattern reused by the random component.
+---
 # Milestone 5 Phase 2a — WASI-passthrough `zenoh:runtime/clock`
 
 Status: landed. Follows `docs/milestone-5-plan.md` §6 Phase 2 (the

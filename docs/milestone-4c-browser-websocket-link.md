@@ -1,3 +1,29 @@
+---
+milestone: M4c-browser-websocket-link
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+  - crates/zenoh-wasm-link-ws-browser
+prerequisite_milestones:
+  - M4b-wasip2-tcp-interop
+  - M3-outer-reverse-adapter
+followup_milestones:
+  - M4c-browser-websocket-run
+summary: |
+  Browser WebSocket link crate — `crates/zenoh-wasm-link-ws-browser`
+  implements the M2a `Link` trait over `web_sys::WebSocket` for
+  `wasm32-unknown-unknown`, bridging callback-driven
+  `onopen`/`onmessage`/`onclose`/`onerror` events to `async fn` via
+  `oneshot` and `async_channel`, with a `spawn_local` worker task that
+  hides `!Send` JS handles behind a channel wall so the outer
+  `BrowserWsLink` stays `Send + Sync` under the default `send` feature.
+  First non-memory `Link` implementation on the browser target and the
+  third overall; `is_streamed = false` preserves WebSocket message
+  boundaries via leftover buffering, matching upstream `LinkUnicastWs`.
+---
 # Milestone 4c — Browser WebSocket Link implementation
 
 Status: prototype landed as `crates/zenoh-wasm-link-ws-browser`. Second

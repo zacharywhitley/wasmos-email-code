@@ -1,3 +1,24 @@
+---
+milestone: M7-deno-session
+date: 2026-07-30
+topic: host
+status: shipped
+patches:
+scripts:
+  - scripts/m7-deno-session-e2e.sh
+examples:
+  - crates/zenoh-wasm-m7-deno-session-demo/driver/main.mjs
+prerequisite_milestones:
+  - M6-node-session
+followup_milestones:
+  - M8-cleanup-close-reconnect
+summary: |
+  Deno host swap — reuses M6's composed session component, ws-browser link,
+  host-impl symlink, and driver symlink verbatim, adding only a `deno.json`
+  import map and a 220-line reproducer. Zero new patches, zero new
+  components, zero new JavaScript; proves the guest is host-portable across
+  Node, Deno, and the browser.
+---
 # Milestone 7 — Deno host session round-trip
 
 Status: **shipped**. Milestone 7 swaps the M6 Node.js host for Deno.

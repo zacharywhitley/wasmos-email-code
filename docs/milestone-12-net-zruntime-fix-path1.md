@@ -1,3 +1,28 @@
+---
+milestone: M12-net-zruntime-fix-path1
+date: 2026-07-31
+topic: foundation
+status: partial
+patches:
+  - patches/0023-zenoh-runtime-wasm-block-on.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M11-net-zruntime-fix
+followup_milestones:
+  - M13-stall-investigation
+  - M13-path2-attempt
+summary: |
+  Net ZRuntime drive fix, Path 1 (partial success) — patch 0023 adds
+  the missing `ZRuntimePool::block_on` accessor plus a reentry-safe
+  `ZRuntime::block_in_place`, and the session component gains a
+  two-phase `drive()` helper that primes the pipeline then pumps
+  Application via a bounded `yield_now` loop. Cross-session e2e goes
+  from 0/25 (M11 dead-end) to 1/25 — proving the wire→route→sub path
+  is now functional — but a new sustained-throughput stall blocks the
+  remaining 24 samples, so the toggle is left off by default pending
+  M13.
+---
 # Milestone 12 — Net ZRuntime drive fix, Path 1 (partial success)
 
 Status: **partial — cross-session pub/sub proven functional, sustained

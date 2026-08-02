@@ -1,3 +1,25 @@
+---
+milestone: M2b-runtime-abstraction
+date: 2026-07-29
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M2-link-abstraction
+followup_milestones:
+  - M4b-nested-block-on-audit
+summary: |
+  Runtime, Clock, and Random abstractions — extracts three portable
+  traits from Zenoh's runtime primitives into
+  `crates/zenoh-wasm-runtime` so `wasm32-unknown-unknown` builds can
+  plug in browser-shaped `spawn_local`/`performance.now`/
+  `crypto.getRandomValues` shims while native and wasip2 share a
+  single tokio-backed `TokioRuntime`. Keeps the three concerns as
+  separate swappable traits because the WASI/browser capability
+  grants for them are independent.
+---
 # Milestone 2b — Runtime, Clock, and Random abstractions
 
 Status: prototype landed as `crates/zenoh-wasm-runtime`.

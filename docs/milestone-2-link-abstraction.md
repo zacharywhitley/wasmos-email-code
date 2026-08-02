@@ -1,3 +1,28 @@
+---
+milestone: M2-link-abstraction
+date: 2026-07-29
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M1c-zenoh-util-restructuring
+followup_milestones:
+  - M2b-runtime-abstraction
+  - M2c-native-link-adapter
+  - M2d-wasi-tcp-link
+  - M3-plan
+summary: |
+  Portable link abstraction — introduces the `crates/zenoh-wasm-link`
+  trait (byte-pipe `write`/`read`/`close` with `mtu`, `local_addr`,
+  `remote_addr`, `is_reliable`, `is_streamed`) and
+  `crates/zenoh-wasm-link-memory` reference impl so wasm builds can
+  substitute link implementations for the native `zenoh-link-commons`
+  socket-shaped stack that patches 0001-0006 could not cover. Trait
+  is deliberately stripped of upstream `Priority`/`Locator` types
+  so a per-target adapter layer can absorb the vocabulary gap.
+---
 # Milestone 2a — Portable link abstraction
 
 Status: prototype landed as `crates/zenoh-wasm-link` (trait) and

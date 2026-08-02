@@ -1,3 +1,30 @@
+---
+milestone: M4b-wasip2-tcp-interop
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+  - patches/0012-zenoh-session-drop-wasm-fix.patch
+  - patches/0014-zenoh-orchestrator-scouting-bail-refinement.patch
+scripts:
+examples:
+  - crates/zenoh-wasm-m4b-demo
+prerequisite_milestones:
+  - M4b-spawn-blocking-audit
+  - M2d-wasi-tcp-link
+followup_milestones:
+  - M4c-browser-websocket-link
+summary: |
+  Wasip2-native TCP interop prototype — `crates/zenoh-wasm-m4b-demo`
+  opens a `wasi:sockets/tcp` connection via M2d's `WasiTcpLink`, wraps
+  it through M3's `PortableLink` reverse adapter, registers with
+  `ExternalLinkRegistry`, and drives `zenoh::open` through the External
+  path to close the M2c+M3+M2d loop from the wasip2 side. Design record
+  for the first end-to-end wasip2 consumer of upstream Zenoh; also
+  landed patch 0012 (`Session::drop` nested-`block_on` fix) and patch
+  0014 (scouting-bail refinement so client-mode with explicit
+  `connect.endpoints` no longer trips the multicast-scouting stub).
+---
 # Milestone 4b — wasip2-native TCP interop
 
 Status: prototype landed as `crates/zenoh-wasm-m4b-demo/`. Wasip2-target

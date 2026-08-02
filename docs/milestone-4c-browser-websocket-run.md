@@ -1,3 +1,29 @@
+---
+milestone: M4c-browser-websocket-run
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+scripts:
+  - scripts/m4c-e2e.sh
+examples:
+  - crates/zenoh-wasm-m4c-demo
+prerequisite_milestones:
+  - M4c-browser-websocket-link
+followup_milestones:
+  - M4c-browser-run-follow-up
+summary: |
+  End-to-end live-run witness for M4c — reproducer script and result
+  log for the `wasm32-unknown-unknown` guest opening a Zenoh 1.9.0
+  session against a native `zenohd` WebSocket router under
+  `wasm-bindgen-test-runner` + geckodriver + Firefox. Records the
+  pre-0018 PARTIAL SUCCESS (panic at `std::time::Instant::now()` inside
+  `ZRuntime::init`), catalogues the wasm-unknown time-hostility class,
+  and — after patch 0018 landed — the FULL SUCCESS through
+  subscriber/put/echo/assert with exit 0, matching M4a (native) and M4b
+  (wasip2) end-to-end parity. Delivered `scripts/m4c-e2e.sh` as the
+  one-shot reproducer.
+---
 # Milestone 4c — end-to-end run against real `zenohd`
 
 Companion to `docs/milestone-4c-browser-websocket-link.md` (design

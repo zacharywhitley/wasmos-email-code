@@ -1,3 +1,25 @@
+---
+milestone: M5-p2b-wit-split
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-p2a-clock-component
+  - M5-p2a-random-component
+  - M5-p2a-wasi-tcp-component
+followup_milestones:
+  - M5-p3-session-component-design
+summary: |
+  WIT split into three interfaces + two worlds — factors the merged
+  `link-component` into shared `interface link` plus per-transport-family
+  factories `link-network` (address-dial) and `link-memory` (in-process
+  pair). Eliminates the Phase 2a `create-pair` trap and the memory-side
+  `connect` stub by letting each concrete component export only the
+  world it can honestly implement, enforced by the compiler.
+---
 # Milestone 5 Phase 2b — split `zenoh:runtime/link` into three interfaces + two worlds
 
 Status: landed. Executes

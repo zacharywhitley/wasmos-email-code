@@ -1,3 +1,29 @@
+---
+milestone: M4b-end-to-end-run
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+scripts:
+  - scripts/m4b-e2e.sh
+examples:
+  - crates/zenoh-wasm-m4b-demo
+prerequisite_milestones:
+  - M4a-native-zenohd-interop
+  - M2d-wasi-tcp-link
+followup_milestones:
+  - M4b-nested-block-on-audit
+  - M4b-wasip2-tcp-interop
+summary: |
+  End-to-end live-run witness for M4b — reproducer script and result
+  log for the `wasm32-wasip2` guest opening a Zenoh 1.9.0 session
+  against a native `zenohd` under `wasmtime -S inherit-network -S tcp`,
+  declaring a subscriber, publishing, and receiving its own echo
+  through the router. Records the initial partial-success failure
+  inside `RuntimeTransportEventHandler::new_unicast` and, after patches
+  0016 and 0017 landed, the SUCCESS/exit-0 close on the 17-patch chain.
+  Delivered `scripts/m4b-e2e.sh` as the one-shot reproducer.
+---
 # Milestone 4b — end-to-end run against real `zenohd`
 
 Companion to `docs/milestone-4b-wasip2-tcp-interop.md` (design record).

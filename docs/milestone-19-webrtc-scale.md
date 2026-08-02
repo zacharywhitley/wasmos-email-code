@@ -1,3 +1,27 @@
+---
+milestone: M19-webrtc-scale
+date: 2026-07-31
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m19-webrtc-mesh-e2e.sh
+examples:
+  - crates/zenoh-wasm-m19-webrtc-mesh-demo
+prerequisite_milestones:
+  - M16b-webrtc-session-in-browser
+  - M17a-m16b-repro-investigation
+followup_milestones:
+  - M20-webrtc-mesh
+summary: |
+  WebRTC scale — two extensions to the M16-b browser session-level
+  WebRTC path: an `ICE_SERVERS_JSON` orchestrator env var that threads
+  STUN/TURN config through to the browser driver (default `[]` preserves
+  M8 / M16-b loopback), and a new N-browser mesh demo crate with
+  group-per-token signalling, `Map<peerId, RTCPeerConnection>` driver,
+  and a CDP orchestrator. Loopback-only for N-browser; cross-machine
+  STUN/TURN plumbing is wired but not exercised.
+---
 # Milestone 19 — WebRTC scale: STUN/TURN + N-browser mesh
 
 Status: **shipped** (loopback-only for N-browser; STUN/TURN config

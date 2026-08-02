@@ -1,3 +1,24 @@
+---
+milestone: M16d-preview3-migration
+date: 2026-07-31
+topic: foundation
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M15-net-zruntime-distributed-pubsub
+followup_milestones:
+summary: |
+  WASI Preview 3 migration plan (design only) — characterizes what a
+  migration from the current Preview-2-plus-JSPI stack to Preview 3
+  native async would look like, piece-by-piece against the M11-M15
+  chain. Estimates ~250 LOC of workaround becomes deletable (patch
+  0025's `yield_now`, host-impl wake injection, `PortableLink` retry
+  loop, the `session.pump` WIT export). Blocker is Rust-side
+  `cargo-component` + `wit-bindgen` maturity for the async recv path;
+  realistic production window is Q1-Q2 2027.
+---
 # Milestone 16-d (part B) — WASI Preview 3 migration plan
 
 Status: **design only**. This document characterizes what a migration

@@ -1,3 +1,22 @@
+---
+milestone: M5-p3-open-questions
+date: 2026-07-30
+topic: session
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-p2b-wit-split
+followup_milestones:
+  - M5-p3-session-component-design
+summary: |
+  Phase 3 open questions needing human input — a prioritised (P0/P1/P2)
+  companion to the session-component design record. Records the P1
+  resolutions taken 2026-07-30 (full `sample` fields, session invokes
+  `link-network::connect` internally, ship patch 0019 per-session
+  registry with Phase 3) that feed directly into the Phase 4 landing.
+---
 # Milestone 5 Phase 3 — open questions needing human input
 
 Companion to `docs/milestone-5-p3-session-component-design.md`.

@@ -1,3 +1,24 @@
+---
+milestone: M19-upstream-rebroadcast-drop
+date: 2026-07-31
+topic: observability
+status: shipped
+patches:
+  - patches/0027-zenoh-primitives-rebroadcast-drop-counter.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M18-upstream-router-drop
+followup_milestones:
+  - M20-upstream-per-subscriber-drops
+summary: |
+  Router-side re-broadcast drop counter — splits M18's flat `push_drops`
+  atomic into two per-face counters so publishers can distinguish drops
+  on their own outbound wire from drops that happened while fanning out
+  to congested subscribers. Exposed as the additive
+  `putStats().subscriberDrops` field, a strict subset of `dropped`;
+  `clientOutboundDrops = dropped - subscriberDrops` falls out for free.
+---
 # Milestone 19-upstream — router-side re-broadcast drop counter via patch 0027
 
 Extends M18-upstream. M18-upstream (patch 0026) shipped a real

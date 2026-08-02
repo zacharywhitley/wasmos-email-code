@@ -1,3 +1,26 @@
+---
+milestone: M16a-distributed-demo
+date: 2026-07-31
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/m16a-distributed-demo-e2e.sh
+examples:
+prerequisite_milestones:
+  - M15-net-zruntime-distributed-pubsub
+followup_milestones:
+  - M16c-auto-pump
+summary: |
+  Distributed consumer app friction record — second-round "first real
+  consumer" retro exercising the flows M15 unblocked: N Node publisher
+  processes, a browser subscriber, sustained 5-25 Hz throughput, mid-run
+  zenohd churn, and JSPI concurrency observability. Extends the demo
+  consumer app with a distributed page + orchestrator + probe subscriber
+  and a turnkey e2e reproducer; value of the milestone is the ranked
+  friction list that seeded M16c (auto-pump default) and M17bc
+  (publisher stats + batch drain).
+---
 # Milestone 16-a — distributed consumer app friction record
 
 Second-round "first real consumer" feedback loop, this time exercising

@@ -1,3 +1,29 @@
+---
+milestone: M4b-nested-block-on-audit
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+  - patches/0016-zenoh-nested-block-on-audit-fixes.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M4b-end-to-end-run
+followup_milestones:
+  - M4b-spawn-blocking-audit
+summary: |
+  Nested `block_on` audit and fix (patch 0016) — systematic sweep of
+  every `ZRuntime::block_in_place` / `Handle::block_on` /
+  `tokio::task::block_in_place` callsite under
+  `zenoh/src/net/runtime/` and `io/zenoh-transport/src/`, cfg-splitting
+  the six wasm-reachable sync accessors onto the `_blocking()` sibling
+  APIs (whose implementations themselves cfg-split from
+  `blocking_lock()` to `try_lock()` on wasm). Closes the "Cannot start
+  a runtime from within a runtime" panic that halted M4b's post-handshake
+  `new_unicast` step; documents the remaining latent hazards
+  (adminspace, lowlatency, opt-in close/cancellation) as deferred
+  follow-ups.
+---
 # Milestone 4b — nested `block_on` audit (patch 0016)
 
 Systematic audit-and-fix pass on upstream Zenoh's sync-in-async

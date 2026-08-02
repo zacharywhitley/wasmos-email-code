@@ -1,3 +1,25 @@
+---
+milestone: M5-p2b-ws-browser-component
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+  - scripts/m5p2b-ws-e2e.sh
+examples:
+prerequisite_milestones:
+  - M5-p2b-wit-split
+  - M5-p2a-wasi-tcp-component
+followup_milestones:
+  - M5-p5-browser-session
+summary: |
+  Browser WebSocket link component — third concrete link impl, targeting
+  a new `link-network-ws-browser-component` world that adds a bespoke
+  `zenoh:host/websocket` import satisfied by a JS reference impl via
+  jco's `--map` at transpile time. Proves the shared `zenoh:runtime/link`
+  ABI runs identically in Firefox headless (jco ES modules) as in
+  wasmtime, and unblocks Phase 5's full browser session round-trip.
+---
 # Milestone 5 Phase 2b-ws — browser WebSocket link component
 
 Status: landed. Third and final concrete link impl before Phase 3

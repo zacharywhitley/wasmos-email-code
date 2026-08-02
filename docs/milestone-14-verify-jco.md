@@ -1,3 +1,24 @@
+---
+milestone: M14-verify-jco
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M13-stall-investigation
+followup_milestones:
+  - M14-net-zruntime-pump
+summary: |
+  Targeted reproducer for the jco/JSPI hypothesis (H7) — five host-stack
+  variants (wasmtime, jco run, Node + default transpile, three JSPI
+  configurations including the exact M11 shape) all land the marker at
+  ~530 ms and the outer at ~3030 ms. Bare tokio's park/wake cycle
+  works identically under jco + Node and under wasmtime, refuting H7
+  and pushing attention onto H8 (JSPI-suspending WebSocket recv ×
+  tokio driver) as the remaining load-bearing hypothesis.
+---
 # Milestone 14-verify-jco — targeted reproducer for the jco/JSPI hypothesis (H7)
 
 Status: **verification complete; H7 REFUTED**. Bare tokio's park/wake

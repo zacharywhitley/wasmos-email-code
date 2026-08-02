@@ -1,3 +1,25 @@
+---
+milestone: M7-webrtc-transport
+date: 2026-07-30
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m7-webrtc-session-e2e.sh
+examples:
+  - crates/zenoh-wasm-m7-webrtc-demo/harness/index.html
+prerequisite_milestones:
+  - M5-p5-browser-session
+followup_milestones:
+  - M8-webrtc-two-browser
+summary: |
+  Browser WebRTC link transport — introduces a bespoke `zenoh:host/webrtc`
+  host capability for RTCDataChannel, a `link-network`-shaped guest
+  component, and a Firefox-headless demo that pairs two in-window
+  RTCPeerConnections through the transpiled guest. Link-level round-trip
+  is live; no new upstream patches. Sets the stage for two-browser and
+  browser-to-browser session work.
+---
 # Milestone 7 — Browser WebRTC link transport
 
 Status: **shipped** (link-level, one-browser). Third concrete browser

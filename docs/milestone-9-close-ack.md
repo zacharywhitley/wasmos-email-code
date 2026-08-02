@@ -1,3 +1,25 @@
+---
+milestone: M9-close-ack
+date: 2026-07-30
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/m9-close-ack-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/close-ack-example.mjs
+prerequisite_milestones:
+  - M8-cleanup-close-reconnect
+followup_milestones:
+  - M10-net-zruntime-investigation
+summary: |
+  Application-layer close-ack goodbye — adds
+  `Session.closeWithAck({ peerKey, timeoutMs, payload, closeTimeoutMs })`
+  as a two-party query/reply handshake that gives the closing side a
+  "peer definitively observed my shutdown intent" guarantee before the
+  local session tears down. Wrapper-only, no new WIT and no new
+  upstream patches; sits on top of M8's `close-async`.
+---
 # Milestone 9 — application-layer close-ack goodbye protocol
 
 Status: **shipped**. Adds `Session.closeWithAck({ peerKey, timeoutMs,

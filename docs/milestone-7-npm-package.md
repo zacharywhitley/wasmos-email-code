@@ -1,3 +1,28 @@
+---
+milestone: M7-npm-package
+date: 2026-07-30
+topic: host
+status: shipped
+patches:
+scripts:
+  - scripts/m7-npm-package-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/node-hello.mjs
+  - crates/zenoh-wasm-npm-package/examples/browser-hello.html
+prerequisite_milestones:
+  - M6-node-session
+  - M7-deno-session
+followup_milestones:
+  - M8-publish-checklist
+  - M9-github-packages
+summary: |
+  Consumer-friendly `@tegmentum/zenoh-wasm` npm package — wraps the M5 P4
+  session component, M5 P2b-ws link, and jco output behind a TypeScript
+  surface (`Session.open`, `sess.subscribe`, `sess.put`, async-iterable
+  subscriptions). Ships publish-ready with Node + Firefox-headless
+  round-trips gated by `scripts/m7-npm-package-e2e.sh`; no new upstream
+  patches.
+---
 # Milestone 7 — @tegmentum/zenoh-wasm npm package
 
 Status: **shipped** (publish-ready, not yet published). Milestone 7

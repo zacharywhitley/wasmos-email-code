@@ -1,3 +1,24 @@
+---
+milestone: M5-p2a-wasi-tcp-component
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-p1-link-wit-round-trip
+followup_milestones:
+  - M5-p2b-wit-split
+  - M5-p2b-ws-browser-component
+summary: |
+  `zenoh:runtime/link` over `WasiTcpLink` — the second concrete link
+  component, exporting a byte-identical `link` resource backed by a
+  real `wasi:sockets/tcp` transport instead of Phase 1's `MemoryLink`.
+  Demonstrates interchangeability of two components under one WIT
+  surface (~95% code reuse from the memory template) and surfaces the
+  `create-pair` trap that motivates the Phase 2b WIT split.
+---
 # Milestone 5 Phase 2a — `zenoh:runtime/link` over `WasiTcpLink`
 
 Status: landed. Follows `docs/milestone-5-plan.md` §6 Phase 2 and

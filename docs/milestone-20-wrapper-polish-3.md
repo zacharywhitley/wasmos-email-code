@@ -1,3 +1,30 @@
+---
+milestone: M20-wrapper-polish-3
+date: 2026-07-31
+topic: storage
+status: partial
+patches:
+scripts:
+  - scripts/m20-wrapper-polish-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/indexeddb-storage-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/sqlite-storage-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/replay-storage-variants-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/indexeddb-example.html
+prerequisite_milestones:
+  - M19-wrapper-polish-2
+followup_milestones:
+  - M21-wrapper-polish
+  - M23-browser-smoke
+summary: |
+  Persistent ReplayStorage backends — `SqliteReplayStorage` (Node/Deno,
+  auto-detects `node:sqlite` or `better-sqlite3`) and
+  `IndexedDBReplayStorage` (JSPI-capable browsers) ship as peer-optional
+  plug-ins under `storage/sqlite` and `storage/indexeddb` subpath
+  exports, validating the M19 `ReplayStorage` contract unchanged. Four
+  follow-on wrapper items (PerKey backend, TTL, `totalTimeoutMs`,
+  `onCollision`/`currentBackoffMs`) are DEFERRED to M21-wrapper-polish.
+---
 # Milestone 20-wrapper-polish-3 — persistent ReplayStorage backends
 
 Status: **partially shipped**. Two storage backends (SqliteReplayStorage

@@ -1,3 +1,31 @@
+---
+milestone: M18-wrapper-polish
+date: 2026-07-31
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/m18-wrapper-polish-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/backoff-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/put-with-ack-pub.mjs
+  - crates/zenoh-wasm-npm-package/examples/put-with-ack-sub.mjs
+  - crates/zenoh-wasm-npm-package/examples/replay-on-reconnect-pub.mjs
+  - crates/zenoh-wasm-npm-package/examples/replay-on-reconnect-sub.mjs
+prerequisite_milestones:
+  - M16c-wake-polish
+  - M17bc-backpressure-batch
+followup_milestones:
+  - M19-wrapper-polish-2
+  - M22-harness-fold
+summary: |
+  Operational polish for real distributed workloads — four wrapper-only
+  items in one milestone: pump-priority + adaptive iterator backoff to
+  fix the M17-bc 100 Hz starvation, a `putBackoff` helper that wraps the
+  put+backoff loop against ABI errors, an app-layer `putWithAck` publish
+  confirmation, and a first-class "backfill via cooperating queryable on
+  reconnect" recipe. No WIT or session-component changes.
+---
 # Milestone 18 — wrapper polish (pump priority + putBackoff + put_with_ack + replay-on-reconnect)
 
 Operational polish for real distributed workloads. Four items,

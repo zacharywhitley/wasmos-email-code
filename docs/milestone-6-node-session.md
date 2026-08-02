@@ -1,3 +1,25 @@
+---
+milestone: M6-node-session
+date: 2026-07-30
+topic: host
+status: shipped
+patches:
+scripts:
+  - scripts/m6-node-session-e2e.sh
+examples:
+  - crates/zenoh-wasm-m6-node-session-demo/driver/main.mjs
+prerequisite_milestones:
+  - M5-p4-session-component
+followup_milestones:
+  - M7-deno-session
+  - M7-npm-package
+summary: |
+  Node.js host swap — replaces the M5 Phase 5 Firefox-headless host with a
+  plain Node.js driver that loads the same JSPI-transpiled session +
+  ws-browser components and drives a full pub/sub round-trip against a live
+  `zenohd` over the `ws/` locator. No new upstream patches; the entire
+  delta is toolchain flags plus ~100 lines of Node ESM.
+---
 # Milestone 6 — Node.js host session round-trip
 
 Status: **shipped**. Milestone 6 swaps the M5 Phase 5 Firefox-headless

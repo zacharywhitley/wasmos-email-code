@@ -1,3 +1,23 @@
+---
+milestone: M9-github-packages
+date: 2026-07-30
+topic: host
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M8-publish-checklist
+followup_milestones:
+summary: |
+  GitHub Packages publish path — scope-reduces M8 by swapping the publish
+  target from npmjs.com to `npm.pkg.github.com`, so the first release can
+  ship without waiting on external name-reservation. Everything else in
+  the M8 checklist (tag-triggered workflow, CI gate, tarball whitelist,
+  publish environment guardrail) carries over verbatim; delta is ~10
+  YAML lines plus a `.npmrc` note in the README. Migration back to
+  npmjs.com is documented in the M8 checklist.
+---
 # Milestone 9 — GitHub Packages publish path
 
 Status: **shipped** (publish workflow ready to fire against GitHub

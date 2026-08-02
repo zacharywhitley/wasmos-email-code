@@ -1,3 +1,25 @@
+---
+milestone: M10-interim-concurrency-guard
+date: 2026-07-31
+topic: foundation
+status: shipped
+patches:
+scripts:
+  - scripts/m10i-concurrent-safe-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/concurrent-safe.mjs
+prerequisite_milestones:
+  - M10-net-zruntime-investigation
+followup_milestones:
+  - M11-net-zruntime-fix
+summary: |
+  JSPI concurrency guard in the TS wrapper — per-`Session` async mutex
+  (`AsyncMutex`) that serializes wasm-crossing calls to work around
+  jco's `--async-mode jspi` starvation of concurrent suspending calls
+  on the same wasm instance. Wrapper-only, no upstream patch; adds a
+  `strictConcurrency` fail-fast opt-in and a `debugConcurrency` log
+  mode alongside the default serialize-by-default behaviour.
+---
 # Milestone 10-interim — JSPI concurrency guard in the TS wrapper
 
 Status: **shipped** (wrapper-only). Records the design of the

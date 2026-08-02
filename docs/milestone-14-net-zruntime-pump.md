@@ -1,3 +1,29 @@
+---
+milestone: M14-net-zruntime-pump
+date: 2026-07-31
+topic: foundation
+status: partial
+patches:
+  - patches/0023-zenoh-runtime-wasm-block-on.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M13-stall-investigation
+  - M14-verify-jco
+  - M14-verify-unpark
+followup_milestones:
+  - M15-net-zruntime-distributed-pubsub
+summary: |
+  JS-driven pump architecture (partial ship) — activates patch 0023,
+  adds a `session.pump(park-ms)` WIT export that runs a bounded
+  `yield_now` loop under `Runtime::block_on(&Application, ...)`, and
+  wires a JS-side `setInterval` (200 ms park / 500 ms interval,
+  skip-if-held) that ticks the pump for the session's lifetime.
+  Session.open drops to ~55 ms (H9 orphan-Sleep eliminated) but
+  cross-session e2e still delivers 0/25 samples — the first pump tick
+  stalls ~10 s from the JSPI-suspending WebSocket recv (H8) and the
+  router closes the transports before puts can propagate.
+---
 # Milestone 14 — JS-driven pump architecture (partial ship)
 
 Status: **partial — architecture landed as designed; empirically hits the

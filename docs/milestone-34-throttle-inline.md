@@ -1,3 +1,24 @@
+---
+milestone: M34-throttle-inline
+date: 2026-08-01
+topic: ci
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M33-throttle-ci
+  - M32-issue-footer
+followup_milestones:
+summary: |
+  Inline throttle-probe `path=<X>` classification on the nightly-status
+  issue body — CI-only extension of the M33 `throttleSection` block that
+  downloads the latest scheduled `throttle-probe.yml` run's
+  `throttle-probe-result` artifact and stamps `path` / `ratio` fields
+  directly into the tracking-issue body, plus a `throttle` sub-object
+  in the M32 footer JSON so future consumers can read the same
+  committed source of truth.
+---
 # Milestone 34 — inline the throttle-probe `path=<X>` classification on the nightly-status issue
 
 **Status:** Shipped. CI-only change; no source, WIT, generated

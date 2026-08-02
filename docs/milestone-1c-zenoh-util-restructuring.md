@@ -1,3 +1,25 @@
+---
+milestone: M1c-zenoh-util-restructuring
+date: 2026-07-29
+topic: foundation
+status: shipped
+patches:
+  - patches/0002-zenoh-util-wasm.patch
+scripts:
+examples:
+prerequisite_milestones:
+followup_milestones:
+  - M2-link-abstraction
+summary: |
+  `zenoh-util` wasm restructuring — cfg-gates `home`/`libloading`/
+  `shellexpand` and `tokio::net`/`spawn_blocking` sites in
+  `commons/zenoh-util/` so client-mode consumers (orchestrator,
+  timer, `LibLoader`, `zenoh_home`) compile against `wasm32-*`
+  while the native surface is preserved. Lands as
+  `patches/0002-zenoh-util-wasm.patch` after two earlier split-file
+  attempts were merged into one, and clears the last runtime-primitive
+  wasm hostility before the M2 link abstraction.
+---
 # Milestone 1c — `zenoh-util` wasm restructuring
 
 Status: prototype landed as `patches/0002-zenoh-util-wasm.patch`.

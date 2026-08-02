@@ -1,3 +1,32 @@
+---
+milestone: M19-wrapper-polish-2
+date: 2026-07-31
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/m19-wrapper-polish-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/put-with-ack-backoff-pub.mjs
+  - crates/zenoh-wasm-npm-package/examples/put-with-ack-backoff-sub.mjs
+  - crates/zenoh-wasm-npm-package/examples/replay-queryable-pub.mjs
+  - crates/zenoh-wasm-npm-package/examples/replay-queryable-sub.mjs
+  - crates/zenoh-wasm-npm-package/examples/strict-consumer-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/adaptive-tuning-example.mjs
+prerequisite_milestones:
+  - M18-wrapper-polish
+followup_milestones:
+  - M20-wrapper-polish-3
+  - M22-harness-fold
+summary: |
+  Second wrapper polish pass — five follow-ups deferred from M18 land
+  together: `putWithAckBackoff` composition, a `BoundedReplayQueryable`
+  drop-in for the replay-on-reconnect recipe, a refined 3-state
+  `strictConcurrency` enum (`'consumer' | 'all'`), an
+  `adaptiveBackoffMaxMs` tuning knob, and the pluggable `ReplayStorage`
+  interface with an `InMemoryReplayStorage` reference implementation.
+  All wrapper-only on top of M18-wrapper's foundation.
+---
 # Milestone 19 — wrapper polish 2 (five follow-ups on top of M18)
 
 Second polish pass on the wrapper. Five items — all deferred out of

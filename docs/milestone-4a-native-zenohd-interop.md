@@ -1,3 +1,31 @@
+---
+milestone: M4a-native-zenohd-interop
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+  - patches/0013-zenoh-link-external-canonical-key.patch
+scripts:
+examples:
+  - crates/zenoh-wasm-m4a-demo
+prerequisite_milestones:
+  - M3-plan
+  - M3-outer-reverse-adapter
+  - M2c-native-link-adapter
+followup_milestones:
+  - M4b-end-to-end-run
+summary: |
+  Native `zenohd` interop via `transport_external` — first M3-loop
+  consumer, a native binary that opens an upstream
+  `LinkManagerUnicastTcp` link, wraps and registers it in
+  `ExternalLinkRegistry`, and drives `zenoh::open` through the External
+  dispatch path to talk to a real `zenohd`. Proves patch 0007's
+  injection surgery is fidelity-preserving for arbitrary
+  `LinkUnicastTrait` implementers and unblocks the portable
+  wasip2/browser consumers. Landed as `crates/zenoh-wasm-m4a-demo/`;
+  patch 0013 added `register_endpoint`/`canonical_key` ergonomics to
+  close a lookup-key gap discovered during landing.
+---
 # Milestone 4a — Native `zenohd` interop through `transport_external`
 
 Status: landed as `crates/zenoh-wasm-m4a-demo/`.

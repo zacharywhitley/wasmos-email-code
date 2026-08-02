@@ -1,3 +1,25 @@
+---
+milestone: M5-p3-session-component-design
+date: 2026-07-30
+topic: session
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-p2b-wit-split
+  - M5-p3-open-questions
+followup_milestones:
+  - M5-p4-session-component
+summary: |
+  Session component design record — five key decisions covering the
+  minimal pub/sub WIT surface (`session`/`subscriber` resources), the
+  M3 injection-point reuse for wiring, sync WASI-0.2 ABI with a
+  poll-based subscriber, tokio bundled inside the guest, and a bespoke
+  `WitLinkAdapter` extracted into its own helper crate. Blueprint the
+  Phase 4 implementation record executes against, alongside the P1
+  open-questions resolutions.
+---
 # Milestone 5 Phase 3 — Session component design
 
 Status: design record (no code). Written after Phase 1 (link WIT round-trip),

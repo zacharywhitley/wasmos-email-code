@@ -1,3 +1,28 @@
+---
+milestone: M21-wrapper-polish
+date: 2026-07-31
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/m21-wrapper-polish-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/observability-example.mjs
+  - crates/zenoh-wasm-npm-package/examples/perkey-ttl-example.mjs
+prerequisite_milestones:
+  - M20-wrapper-polish-3
+  - M20-upstream-per-subscriber-drops
+followup_milestones:
+  - M22-observability
+summary: |
+  Post-M20 wrapper recovery + drop-observability surface — re-implements
+  the four M20-wrapper items lost when the M20 worktree was force-removed
+  (`PerKeyInMemoryReplayStorage`, TTL eviction on in-memory backends,
+  `putWithAckBackoff.totalTimeoutMs`, and the `onConcurrencyCollision`
+  observability trio) and exposes M20-upstream's per-subscriber and
+  per-reason drop breakdowns plus `Session.resetPutStats()` on the
+  ergonomic `PutStats` surface. Wrapper-only; no new patches or WIT edits.
+---
 # Milestone 21 — Wrapper polish (post-M20 recovery + drop-observability)
 
 **Status:** Shipped (2026-07-31). Wrapper-only; no new upstream patches

@@ -1,3 +1,30 @@
+---
+milestone: M18-bundlers
+date: 2026-07-31
+topic: host
+status: shipped
+patches:
+scripts:
+  - scripts/m18-bundlers-e2e.sh
+  - scripts/m18-browser-driver.mjs
+  - scripts/m18-static-server.mjs
+examples:
+  - crates/zenoh-wasm-npm-package/examples/bundlers/vite
+  - crates/zenoh-wasm-npm-package/examples/bundlers/webpack
+  - crates/zenoh-wasm-npm-package/examples/bundlers/esbuild
+  - crates/zenoh-wasm-npm-package/examples/importmap-hello.html
+  - crates/zenoh-wasm-npm-package/pkg/importmap.snippet.html
+prerequisite_milestones:
+  - M7-npm-package
+followup_milestones:
+  - M18-deno-distributed
+summary: |
+  Bundler worked examples — three sibling demos (Vite, Webpack, esbuild)
+  consuming `@tegmentum/zenoh-wasm` via a `file:` dep plus a copy-paste
+  importmap snippet for bundler-free consumers. Each example builds cleanly
+  and passes a Firefox-headless session.open + put + subscribe round-trip
+  driven by `scripts/m18-bundlers-e2e.sh`.
+---
 # Milestone 18 — bundler examples (Vite / Webpack / esbuild) + importmap snippet
 
 Resolves two friction items carried since M9 and M16-a:

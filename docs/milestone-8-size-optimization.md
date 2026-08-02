@@ -1,3 +1,23 @@
+---
+milestone: M8-size-optimization
+date: 2026-07-30
+topic: host
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M7-npm-package
+followup_milestones:
+  - M9-github-packages
+summary: |
+  Session-component wasm size reduction — Cargo profile flags plus a
+  `wasm-strip` / `wasm-opt -Oz` pass in `regen-runtime.sh` shrink the
+  baked-in runtime from 6.57 MiB uncompressed / 1.56 MiB gzip (1.7 MB
+  tarball) down to 2.22 MiB / 828 KiB (877 kB tarball). Byte-for-byte
+  functionally equivalent to M7; no upstream patches, no WIT, no
+  session-component Rust source touched.
+---
 # Milestone 8 — session component size optimization
 
 Status: **shipped**. Landing record for the session-component wasm

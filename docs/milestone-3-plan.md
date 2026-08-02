@@ -1,3 +1,26 @@
+---
+milestone: M3-plan
+date: 2026-07-29
+topic: foundation
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M2-link-abstraction
+followup_milestones:
+  - M3-outer-reverse-adapter
+  - M4a-native-zenohd-interop
+summary: |
+  Session-open plumbing plan — design record for teaching upstream's
+  `zenoh::open` path to accept a portable `Link` impl produced by
+  the M2 crates, keyed off pinned submodule commit `81c6c93` (tag
+  1.9.0). Traces the current call graph through `RuntimeBuilder`,
+  `TransportManager`, and `open_transport_unicast`, and recommends
+  strategy (a): a new `LinkKind::External` variant plus an
+  `ExternalLinkRegistry` in a new `zenoh-link-external` crate,
+  later realised by M3-outer and patch 0007.
+---
 # Milestone 3 — Session-open plumbing for a portable `Link`
 
 Status: design plan (no code). Written after M2a–M2d landed. Directly

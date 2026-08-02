@@ -1,3 +1,23 @@
+---
+milestone: M8-publish-checklist
+date: 2026-07-30
+topic: host
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M7-npm-package
+followup_milestones:
+  - M9-github-packages
+summary: |
+  Publish infrastructure — CI regression gate, tag-triggered publish
+  workflow, CHANGELOG, and the maintained release checklist that make
+  every future release a `git tag && git push`. Originally targeted
+  npmjs.com; M9 pivoted the publish target to GitHub Packages so the
+  first release does not block on external name-reservation. Delta from
+  M7 is workflow YAML and docs only.
+---
 # Milestone 8 — publish infrastructure
 
 > **M9 update (2026-07-30)**: Publish target changed from npmjs.com to

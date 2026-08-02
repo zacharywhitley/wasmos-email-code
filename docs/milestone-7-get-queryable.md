@@ -1,3 +1,22 @@
+---
+milestone: M7-get-queryable
+date: 2026-07-30
+topic: wrapper
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M6-node-session
+followup_milestones:
+  - M8-wrapper-catch-up
+summary: |
+  Get/Queryable/Reply completeness — extends the session component's WIT
+  surface with the deferred query/reply resources and lands the
+  wasmtime-driver round-trip alongside the existing pub/sub demo (both OK
+  lines print from a single `scripts/m5p4-session-e2e.sh` run). No new
+  upstream patches; closes P2.3 from the M5 P3 open-questions log.
+---
 # Milestone 7 — Get/Queryable functional completeness
 
 Status: **shipped**. Landing record for the session component's Get /

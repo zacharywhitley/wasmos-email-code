@@ -1,3 +1,27 @@
+---
+milestone: M13-path2-attempt
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M12-net-zruntime-fix-path1
+followup_milestones:
+  - M13-stall-investigation
+  - M14-net-zruntime-pump
+summary: |
+  Net ZRuntime drive fix, Path 2 (attempted, did NOT ship) — patch
+  0024 cfg-splits the five stranded spawn sites in
+  `io/zenoh-transport` so per-link TX/RX loops target
+  `ZRuntime::Application` directly, bypassing patch 0022's handover
+  mechanism on the sample-delivery hot path. Empirically delivers 1/25
+  samples — byte-for-byte the same as M12 Path 1 — proving patch
+  0022's handover was already covering the hot path and the
+  sustained-throughput stall lives in a deeper primitive. Kept as
+  `0024-*.patch.designed` per the M13 ship-decision matrix.
+---
 # Milestone 13 — Net ZRuntime drive fix, Path 2 (attempted, did NOT ship)
 
 Status: **attempted — same 1/25 sample-delivery outcome as M12 Path 1;

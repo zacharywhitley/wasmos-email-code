@@ -1,3 +1,26 @@
+---
+milestone: M16c-wake-polish
+date: 2026-07-31
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M16c-auto-pump
+followup_milestones:
+  - M17bc-backpressure-batch
+  - M18-wrapper-polish
+summary: |
+  Wake polish superset on top of M15's fix — landed three wrapper
+  improvements: the auto-pump default flip for `client` / `peer` modes,
+  an adaptive wake-interval that backs off toward 2000 ms after
+  consecutive would-blocks and shrinks toward 200 ms after real traffic,
+  and a shared module-level wake dispatcher that reduces per-socket
+  `setInterval` load from O(N) to O(1). All nine M4-M10i round-trip
+  scripts stay green; measured first-sample latency improves from ~1.5 s
+  to ~692 ms.
+---
 # Milestone 16-c — wake polish (auto-pump + adaptive tuning + shared dispatcher)
 
 Three wrapper improvements on top of M15's fix. Merged from a

@@ -1,3 +1,31 @@
+---
+milestone: M17bc-backpressure-batch
+date: 2026-07-31
+topic: observability
+status: shipped
+patches:
+scripts:
+  - scripts/m17bc-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m17bc-batch-pub.mjs
+  - crates/zenoh-wasm-npm-package/examples/m17bc-batch-sub.mjs
+prerequisite_milestones:
+  - M16c-wake-polish
+followup_milestones:
+  - M18-upstream-router-drop
+  - M18-wrapper-polish
+  - M22-observability
+summary: |
+  Publisher-side observability + batch subscription API — two additive
+  WIT extensions that resolve M16-a's top-2 friction items:
+  `Session.putStats()` returns a poll-based `totalPuts` / `putErrors` /
+  `lastPutTimestampNs` snapshot via three atomic reads, and
+  `Subscription.nextSampleBatch(N)` drains up to N buffered samples in a
+  single WIT call. The default async iterator now batches internally
+  (size 64), lifting per-subscription throughput ~10x with no consumer
+  code change; both surfaces feature-detect for graceful pre-M17bc
+  fallback.
+---
 # Milestone 17-bc — publisher-side observability + batch subscription API
 
 Two additive WIT extensions that address the top-2 remaining

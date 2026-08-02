@@ -1,3 +1,30 @@
+---
+milestone: M4b-spawn-blocking-audit
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+  - patches/0017-zenoh-spawn-blocking-wasm-fix.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M4b-nested-block-on-audit
+followup_milestones:
+  - M4b-wasip2-tcp-interop
+  - M4c-browser-websocket-link
+summary: |
+  `tokio::task::spawn_blocking` audit and fix (patch 0017) — sweep of
+  every `spawn_blocking` callsite reachable from the wasm client demo,
+  inlining the two hot-path sites
+  (`TransportManager::notify_new_link_unicast` and
+  `TransportUnicastUniversal::del_link`) on wasm because tokio's
+  `rt-multi-thread` blocking pool cannot allocate OS worker threads on
+  wasip2 (`os error 58`). Landing this patch flipped M4b to SUCCESS with
+  exit 0 and a full echo round-trip against a native `zenohd`;
+  feature-gated `spawn_blocking` callsites (`unstable`,
+  `shared-memory`, `transport_unixpipe`) documented as latent hazards
+  under their current cfg gates.
+---
 # Milestone 4b — `spawn_blocking` audit (patch 0017)
 
 Systematic audit-and-fix pass on upstream Zenoh's

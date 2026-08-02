@@ -1,3 +1,27 @@
+---
+milestone: M13-stall-investigation
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M12-net-zruntime-fix-path1
+followup_milestones:
+  - M14-verify-jco
+  - M14-verify-unpark
+  - M14-net-zruntime-pump
+summary: |
+  Sustained-throughput stall investigation — pinpoints the root cause
+  of M12's 1/25 delivery number to the router closing both wasm
+  sessions at exactly 10 s after connection because the wasm-side
+  `keep_alive_tracker`'s `tokio::time::sleep_until` timer never fires
+  its `has_timed_out` flag. Recommends the M14 fix: a JS-driven
+  persistent pump via a new `session.pump(park-ms)` WIT export plus
+  a `setInterval` on the JS side to give Application repeated park
+  windows shorter than the KeepAlive interval.
+---
 # Milestone 13 — Sustained-throughput stall investigation
 
 Status: **investigation complete; recommendation ready for M14 implementation**.

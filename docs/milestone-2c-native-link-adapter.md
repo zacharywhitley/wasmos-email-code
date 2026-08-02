@@ -1,3 +1,25 @@
+---
+milestone: M2c-native-link-adapter
+date: 2026-07-29
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M2-link-abstraction
+followup_milestones:
+  - M3-outer-reverse-adapter
+summary: |
+  Native `LinkUnicastTrait` to portable `Link` adapter — ships
+  `crates/zenoh-native-link-adapter` with an `UpstreamLink` wrapper
+  that consumes `Arc<dyn LinkUnicastTrait>` from upstream Zenoh and
+  exposes it as `zenoh_wasm_link::Link`, caching stringified locators
+  and mapping upstream io-error chains onto `LinkError::Closed`/`Io`.
+  Wrapper (not blanket impl) so `local_addr(&self) -> &str` can
+  borrow from cached storage the trait would otherwise re-allocate
+  on every call.
+---
 # Milestone 2c — Native `LinkUnicastTrait` → portable `Link` adapter
 
 Status: prototype landed as `crates/zenoh-native-link-adapter`.

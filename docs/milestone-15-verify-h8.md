@@ -1,3 +1,26 @@
+---
+milestone: M15-verify-h8
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M14-net-zruntime-pump
+followup_milestones:
+  - M15-net-zruntime-distributed-pubsub
+  - M15-verify-wake
+summary: |
+  Targeted reproducer for the JSPI-suspending host-import × tokio
+  scheduler hypothesis (H8) — a minimal WIT world with one
+  `blocking-io.recv` import, held for 5 s inside `Runtime::block_on`
+  on wasip2 no-threads under jco + Node. A 500 ms marker registered
+  before the suspending call fires only when the recv resolves
+  (~5083 ms), confirming H8 in isolation: the timer wheel advances
+  against `Instant::now()` correctly but is never polled while the
+  wasm stack is JSPI-suspended.
+---
 # Milestone 15-verify-h8 — targeted reproducer for the JSPI-suspending host-import × tokio scheduler hypothesis
 
 Status: **verification complete; H8 CONFIRMED in isolation**. A single

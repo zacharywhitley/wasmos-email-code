@@ -1,3 +1,25 @@
+---
+milestone: M18-upstream-router-drop
+date: 2026-07-31
+topic: observability
+status: shipped
+patches:
+  - patches/0026-zenoh-primitives-push-drop-counter.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M17bc-backpressure-batch
+followup_milestones:
+  - M19-upstream-rebroadcast-drop
+  - M20-upstream-per-subscriber-drops
+summary: |
+  Real client-side outbound drop counter — replaces the wrapper-side
+  approximation of `putStats().dropped` with a truthful value sourced
+  from upstream Zenoh's new `Face::push_drops` atomic (patch 0026).
+  The counter bumps whenever the downstream face's outbound TX pipeline
+  refuses a Push message; router-side re-broadcast drops remain out of
+  scope and are picked up by M19-upstream.
+---
 # Milestone 18-upstream — router-drop counter via patch 0026
 
 Addresses M17-followup #2: `Session.putStats().dropped` was previously

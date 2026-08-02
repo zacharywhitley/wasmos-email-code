@@ -1,3 +1,29 @@
+---
+milestone: M4c-browser-run-follow-up
+date: 2026-07-30
+topic: foundation
+status: shipped
+patches:
+  - patches/0018-zenoh-wasm-unknown-time-fix.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M4c-browser-websocket-run
+followup_milestones:
+  - M5-plan
+summary: |
+  Patch 0018 landing narrative — the `wasm32-unknown-unknown`
+  time-hostility fix that closed out M4c on browser wasm. Records the
+  four-attempt iteration (drop `.enable_time()`, cfg-gate
+  `tokio::time::*` callsites, swap `std::time::Instant` for
+  `web_time::Instant` in patched crates, and cfg-split
+  `OpenBuilder::into_future` to return the real inner async future),
+  the trade-offs (no keep-alive/lease-timeout, no open timeout, boxed
+  future on browser, `web-time`-vs-`std::time::Instant` type
+  divergence), and the SUCCESS re-run under `bash scripts/m4c-e2e.sh`
+  against a native `zenohd` WebSocket router. Also folded in the
+  ancillary `scripts/m4c-e2e.sh` runner-discovery fix.
+---
 # Milestone 4c — follow-up: patch 0018 landing narrative
 
 Companion to `docs/milestone-4c-browser-websocket-run.md`. Records

@@ -1,3 +1,28 @@
+---
+milestone: M16b-webrtc-session-in-browser
+date: 2026-07-31
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m16b-webrtc-session-e2e.sh
+examples:
+prerequisite_milestones:
+  - M8-webrtc-two-browser
+  - M15-net-zruntime-distributed-pubsub
+followup_milestones:
+  - M17a-m16b-repro-investigation
+  - M19-webrtc-scale
+  - M20-webrtc-mesh
+summary: |
+  Router-in-browser session-level WebRTC — two independent Chromium
+  browsers exchange Zenoh pub/sub samples over a direct RTCDataChannel
+  with no native router or TCP. Reuses M15's transport-agnostic wake +
+  yield chain (patch 0025 + `PortableLink::read`) and adds only two
+  pieces: per-`DataChannel` wake injection in the WebRTC host-impl and
+  pump + mutex shims in the M8 driver. Three consecutive runs deliver
+  25/25 samples in ~5 s each.
+---
 # Milestone 16-b — router-in-browser (session-level WebRTC)
 
 Status: **shipped**. Two independent Chromium browsers can now exchange

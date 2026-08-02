@@ -1,3 +1,24 @@
+---
+milestone: M5-plan
+date: 2026-07-30
+topic: session
+status: design-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M4c-browser-run-follow-up
+followup_milestones:
+  - M5-p1-link-wit-round-trip
+  - M5-p3-open-questions
+summary: |
+  Component Model packaging plan — the roadmap for promoting the M2
+  Rust trait boundary (`Link`, `Runtime`, `Clock`, `Random`) to a WIT
+  interface boundary so a single `zenoh.component.wasm` can be composed
+  against browser, wasmtime, and WasmOS capability providers via `wac`.
+  Frames the phased execution (Phase 1 link round-trip, Phase 2 clocks
+  and providers, Phase 3 session component, Phase 4 bundling).
+---
 # Milestone 5 — Component Model packaging
 
 Status: design plan (no code). Written after M4a/M4b/M4c landed and

@@ -1,3 +1,26 @@
+---
+milestone: M17a-m16b-repro-investigation
+date: 2026-07-31
+topic: mesh
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M16b-webrtc-session-in-browser
+followup_milestones:
+  - M19-webrtc-scale
+summary: |
+  M16-b reproduction sensitivity investigation — root-caused the
+  main-tree 0/25 vs agent-worktree 25/25 delta on
+  `session-webrtc.core3.wasm` to a stale-artifact bypass in
+  `scripts/m8-webrtc-two-browser-e2e.sh` combined with a stale
+  `Cargo.lock` missing the `tokio` dep required by M15's
+  `PortableLink::read` wake-absorption loop. Fix: drop the `if [[ ! -f
+  ... ]]` guards so cargo's own incremental-build detection is
+  authoritative. Three consecutive m16b runs in a fresh main-tree
+  checkout deliver 25/25 samples after the fix.
+---
 # Milestone 17-a — M16-b reproduction sensitivity investigation
 
 Status: **fixed**. Root cause identified, fix landed in

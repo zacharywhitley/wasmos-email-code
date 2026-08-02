@@ -1,3 +1,27 @@
+---
+milestone: M9-patch-0021-peer-mode-wasm
+date: 2026-07-30
+topic: foundation
+status: partial
+patches:
+  - patches/0021-zenoh-orchestrator-peer-mode-wasm.patch
+scripts:
+  - scripts/m9-webrtc-session-e2e.sh
+examples:
+prerequisite_milestones:
+  - M8-webrtc-two-browser
+followup_milestones:
+  - M10-net-zruntime-investigation
+summary: |
+  Upstream patch enabling wasm peer-mode `start_peer` — replaces the
+  patch-0011 wasm bail with a real implementation covering both
+  connect (`open_link`) and accept (`accept_link`) sides. Two
+  independent Chromium browsers reach `session opened` over a direct
+  WebRTC RTCDataChannel with no router in the data path. Full pub/sub
+  propagation between wasm peers is not yet reached — declaration
+  loops rely on Net-ZRuntime driving that wasm's current-thread tokio
+  lacks; that work moves to the M10 investigation.
+---
 # Milestone 9 — patch 0021: wasm peer-mode `start_peer`
 
 Status: **shipped**. Wasm peer-mode is enabled with both the connect

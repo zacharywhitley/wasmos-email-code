@@ -1,3 +1,23 @@
+---
+milestone: M34-dropnotice-wire
+date: 2026-08-01
+topic: observability
+status: shipped
+patches:
+  - patches/0051-dropnotice-oam-wire-delivery.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M33-dropnotice
+followup_milestones:
+summary: |
+  DropNotice OAM wire delivery — patch 0051 lands the router-side
+  per-face flush task, publisher-side demux intercept, and auto-install
+  machinery so `OAM(OAM_DROP_NOTICE)` frames now carry aggregator
+  snapshots from a M34-patched zenohd back to a wasm publisher's
+  `PutStats.remoteDropped`. Zero M33 client-facing API change; closes
+  the M17→M33 remote-router-visibility chain.
+---
 # Milestone 34 — DropNotice OAM wire delivery
 
 Status: **shipped**. Closes the M17→M33 remote-router-visibility

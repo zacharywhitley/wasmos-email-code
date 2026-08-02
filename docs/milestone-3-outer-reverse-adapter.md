@@ -1,3 +1,29 @@
+---
+milestone: M3-outer-reverse-adapter
+date: 2026-07-29
+topic: foundation
+status: shipped
+patches:
+  - patches/0007-zenoh-link-external.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M2-link-abstraction
+  - M2c-native-link-adapter
+  - M3-plan
+followup_milestones:
+  - M4a-native-zenohd-interop
+  - M4c-browser-websocket-link
+summary: |
+  Outer reverse adapter — ships `crates/zenoh-wasm-link-external`
+  with a `PortableLink` wrapper that presents an
+  `Arc<dyn zenoh_wasm_link::Link>` as upstream's
+  `Arc<dyn LinkUnicastTrait>`, closing the loop with M2c so any
+  concrete transport (memory, wasi TCP, browser WS, native TCP) can
+  be handed to patch 0007's `ExternalLinkRegistry` on `zenoh::open`.
+  Gated on paired Cargo features `send` + `native` with a
+  `compile_error!` if only one is on.
+---
 # Milestone 3 — Outer reverse adapter (`zenoh-wasm-link-external`)
 
 Status: prototype landed as `crates/zenoh-wasm-link-external`.

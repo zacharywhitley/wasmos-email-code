@@ -1,3 +1,26 @@
+---
+milestone: M2d-wasi-tcp-link
+date: 2026-07-29
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M2-link-abstraction
+  - M2b-runtime-abstraction
+followup_milestones:
+  - M4b-wasip2-tcp-interop
+summary: |
+  `wasi:sockets/tcp` Link implementation — first non-memory
+  implementation of the `Link` trait, landed as
+  `crates/zenoh-wasm-link-wasi-tcp` and green under
+  `wasmtime run -S inherit-network -S tcp`. Uses sync-inside-async
+  on `std::net::TcpStream` (which routes through `wasi:sockets/tcp`)
+  with per-direction `async_lock::Mutex` guards, because tokio's
+  `net` and `rt-multi-thread` features are `compile_error!`ed on
+  every wasm target and no `wasi:io/poll` reactor is yet available.
+---
 # Milestone 2d — `wasi:sockets/tcp` Link implementation
 
 Status: prototype landed as `crates/zenoh-wasm-link-wasi-tcp`. First

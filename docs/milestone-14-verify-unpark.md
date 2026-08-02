@@ -1,3 +1,24 @@
+---
+milestone: M14-verify-unpark
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M13-stall-investigation
+followup_milestones:
+  - M14-net-zruntime-pump
+summary: |
+  Targeted reproducer for the wasip2 "no cross-thread unpark"
+  hypothesis (H6) — six single-file tokio binaries covering plain
+  `Runtime::block_on`, nested block_on, sequential cycles, stranded
+  tasks across cycles, and cross-runtime spawn. On wasip2 under
+  wasmtime the marker's 500 ms sleep fires during an outer 3 s park
+  in every variant, refuting H6 and forcing the M14 investigation
+  onto H7/H8 (jco / JSPI-suspending recv interaction).
+---
 # Milestone 14-verify — targeted reproducer for the wasip2 "no cross-thread unpark" hypothesis
 
 Status: **verification complete; H6 REFUTED on bare tokio under wasmtime**;

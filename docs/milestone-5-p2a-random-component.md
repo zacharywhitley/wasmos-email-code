@@ -1,3 +1,23 @@
+---
+milestone: M5-p2a-random-component
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-p1-link-wit-round-trip
+followup_milestones:
+  - M5-p2b-wit-split
+summary: |
+  WASI-passthrough `zenoh:runtime/random` component — a `wasm32-wasip2`
+  guest exports `fill(count) -> list<u8>` and `next-u64` that delegate
+  to `wasi:random/random.{get-random-bytes, get-random-u64}`. Confirms
+  the multi-file same-package WIT pattern works for two sibling
+  interfaces (`link` + `random`) and stamps the toolchain / crate
+  layout template every later capability provider reuses.
+---
 # Milestone 5 Phase 2a — WIT `interface random` component
 
 Status: landed. Follows `docs/milestone-5-plan.md` §6 Phase 2 and

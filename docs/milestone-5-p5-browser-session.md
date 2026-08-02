@@ -1,3 +1,27 @@
+---
+milestone: M5-p5-browser-session
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+  - scripts/m5p5-browser-session-e2e.sh
+examples:
+prerequisite_milestones:
+  - M5-p4-session-component
+  - M5-p2b-ws-browser-component
+followup_milestones:
+  - M6-node-session
+  - M7-webrtc-transport
+summary: |
+  Browser session round-trip — Milestone 5's closing phase composes the
+  Phase 4 session component with the Phase 2b-ws WebSocket link
+  component via `wac plug`, transpiles the artifact with `jco
+  --async-mode jspi`, and drives a full Zenoh 1.9.0 pub/sub loop from
+  Firefox headless against an unmodified native `zenohd` over
+  `ws/127.0.0.1:7448`. No new upstream patches — the JSPI-aware
+  host-impl for `zenoh:host/websocket` carries the browser-side load.
+---
 # Milestone 5 Phase 5 — Browser session round-trip
 
 Status: **shipped**. This is the closing phase of Milestone 5: a full

@@ -1,3 +1,24 @@
+---
+milestone: M16c-auto-pump
+date: 2026-07-31
+topic: foundation
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M15-net-zruntime-distributed-pubsub
+  - M16a-distributed-demo
+followup_milestones:
+  - M16c-wake-polish
+summary: |
+  Auto-enable pump default for `client` / `peer` — one-line semantic
+  change in `session.ts` flips `Session.open`'s pump default on when the
+  detected config mode is `client`, `peer`, or unspecified, keeping
+  `router` off. Removes M16-a friction #1: consumers no longer need to
+  opt into `{ pump: true }` for cross-session pub/sub to work, and the
+  silent zero-samples trap from a forgotten opt-in disappears.
+---
 # Milestone 16-c — auto-enable the pump for `client` / `peer`
 
 Small, focused follow-up to M15 and the M16-a friction record.

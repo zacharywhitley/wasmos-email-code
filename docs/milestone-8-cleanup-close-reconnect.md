@@ -1,3 +1,26 @@
+---
+milestone: M8-cleanup-close-reconnect
+date: 2026-07-30
+topic: wrapper
+status: shipped
+patches:
+  - patches/0020-zenoh-session-close-wasm-fire-and-signal.patch
+scripts:
+  - scripts/m8-cleanup-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/reconnect-example.mjs
+prerequisite_milestones:
+  - M7-deno-session
+followup_milestones:
+  - M9-close-ack
+summary: |
+  Cleanup pass — adds an awaitable `close-async` counterpart to the
+  fire-and-forget `close` on the WIT session resource, plus a reconnect
+  state machine in the TS wrapper that transitions through DISCONNECTED
+  -> RECONNECTING -> OPEN and re-declares every subscription. Patch chain
+  grew by one (0020: `close_wasm_sync` + `cancel_all_no_wait`); all prior
+  round-trips still pass.
+---
 # Milestone 8 — cleanup: `close-async` + reconnect logic
 
 Status: **shipped**. Two of the "friction points still hitting real

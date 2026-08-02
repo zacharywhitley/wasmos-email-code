@@ -1,3 +1,27 @@
+---
+milestone: M9-demo-app
+date: 2026-07-30
+topic: wrapper
+status: shipped
+patches:
+scripts:
+  - scripts/m9-demo-app-e2e.sh
+examples:
+  - crates/zenoh-wasm-demo-consumer-app
+  - crates/zenoh-wasm-npm-package/examples/concurrent-safe.mjs
+  - crates/zenoh-wasm-npm-package/examples/reconnect-example.mjs
+prerequisite_milestones:
+  - M8-wrapper-catch-up
+followup_milestones:
+  - M10-net-zruntime-investigation
+summary: |
+  Realistic consumer app — a multi-user presence board (~650 LOC JS +
+  HTML + CSS) built on the shipped `@tegmentum/zenoh-wasm` package,
+  intended to exercise every public API method (pub/sub,
+  query/queryable, close/reconnect). Surfaced the S0 cross-session
+  pub/sub failure that forces the browser to simulate all users
+  locally; the friction record becomes the M10 investigation seed.
+---
 # Milestone 9 — realistic consumer application demo
 
 ## The app

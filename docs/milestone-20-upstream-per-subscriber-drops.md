@@ -1,3 +1,26 @@
+---
+milestone: M20-upstream-per-subscriber-drops
+date: 2026-07-31
+topic: observability
+status: partial
+patches:
+  - patches/0029-zenoh-primitives-per-subscriber-drop-reason-reset.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M19-upstream-rebroadcast-drop
+followup_milestones:
+  - M21-verify
+  - M22-upstream-drops
+summary: |
+  Per-subscriber breakdown + drop-reason enum + reset accessor — patch
+  0029 adds three additive counters and one behaviour hook to the
+  upstream M18/M19 drop-counter family: a per-destination-ZID drop map,
+  a `DropReason` breakdown array (only `QueueFull` populated today),
+  and `Session::reset_put_stats()` to zero every upstream drop counter
+  in one race-tolerant call. Wrapper-side ergonomic surface is DEFERRED
+  to M21-wrapper-polish.
+---
 # Milestone 20-upstream — per-subscriber + drop-reason + reset via patch 0029
 
 Status: **shipped** (upstream + WIT + session-component); wrapper-side

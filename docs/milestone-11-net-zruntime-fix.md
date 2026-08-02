@@ -1,3 +1,29 @@
+---
+milestone: M11-net-zruntime-fix
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+  - scripts/m11-cross-session-e2e.sh
+examples:
+  - crates/zenoh-wasm-npm-package/examples/m11-cross-session-pub.mjs
+  - crates/zenoh-wasm-npm-package/examples/m11-cross-session-sub.mjs
+prerequisite_milestones:
+  - M10-net-zruntime-investigation
+  - M10-interim-handover
+followup_milestones:
+  - M12-net-zruntime-fix-path1
+summary: |
+  Net ZRuntime drive attempt (Option A did NOT work) — the M10 design
+  of swapping `futures_executor::block_on` for
+  `ZRuntime::Application.block_on` in WIT-export bodies rested on the
+  incorrect assumption that `Handle::block_on` on wasm current-thread
+  drives queued tasks. Empirically it does not; cross-session e2e
+  still delivers 0/25 samples. All source edits reverted; the two-Node
+  reproducer scripts and example drivers ship so M12 can rerun against
+  a candidate fix.
+---
 # Milestone 11 — Net ZRuntime drive attempt (Option A did NOT work)
 
 Status: **failed — reverted; findings documented for M12**. The M10

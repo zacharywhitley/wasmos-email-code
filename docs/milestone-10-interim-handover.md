@@ -1,3 +1,25 @@
+---
+milestone: M10-interim-handover
+date: 2026-07-31
+topic: foundation
+status: shipped
+patches:
+  - patches/0022-zenoh-runtime-wasm-handover.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M10-net-zruntime-investigation
+followup_milestones:
+  - M11-net-zruntime-fix
+summary: |
+  ZRuntime handover pre-stage (patch 0022) — the cfg-split of
+  `ZRuntimePool::get` that reroutes TX / RX / Net / Acceptor onto
+  Application on wasm, landed standalone without the accompanying
+  WIT-export `block_on` swap. Harmless as a no-op today (nothing calls
+  `block_on` on Application yet); pre-stages the M11 Option A fix so
+  the session-component half can land without also touching upstream
+  Zenoh runtime code.
+---
 # Milestone 10 interim — ZRuntime handover pre-stage (patch 0022)
 
 Standalone landing patch for the ZRuntime handover half of M11's Option

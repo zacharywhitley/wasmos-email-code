@@ -1,3 +1,27 @@
+---
+milestone: M18-deno-distributed
+date: 2026-07-31
+topic: host
+status: shipped
+patches:
+scripts:
+  - scripts/m18-deno-distributed-e2e.sh
+examples:
+  - crates/zenoh-wasm-demo-consumer-app/server/publisher-distributed-deno.ts
+  - crates/zenoh-wasm-demo-consumer-app/server/probe-cross-runtime-sub.mjs
+  - crates/zenoh-wasm-demo-consumer-app/deno.json
+prerequisite_milestones:
+  - M7-deno-session
+  - M15-net-zruntime-distributed-pubsub
+followup_milestones:
+summary: |
+  Deno-side distributed publisher — line-for-line Deno port of the
+  M16-a Node publisher, spawned alongside the existing Node pool via a
+  new `DENO_PUBLISHERS=N` orchestrator env var. Each heartbeat payload
+  carries a `runtime` tag so a cross-runtime probe subscriber can assert
+  both Node and Deno contribute to the same shared stream through one
+  zenohd router.
+---
 # Milestone 18-deno — Deno-side distributed publisher
 
 Status: **shipped**. Extends the M16-a distributed presence board with

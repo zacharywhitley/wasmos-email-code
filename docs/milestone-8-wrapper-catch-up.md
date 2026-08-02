@@ -1,3 +1,24 @@
+---
+milestone: M8-wrapper-catch-up
+date: 2026-07-30
+topic: wrapper
+status: shipped
+patches:
+scripts:
+examples:
+  - crates/zenoh-wasm-npm-package/examples/query-reply.mjs
+prerequisite_milestones:
+  - M7-get-queryable
+followup_milestones:
+  - M9-demo-app
+summary: |
+  TS-wrapper catch-up for query/queryable — extends
+  `@tegmentum/zenoh-wasm` with three new classes (`Query`, `Queryable`,
+  `ReplyStream`) and two new `Session` methods that mirror the M7-get
+  WIT surface. Extends `node-hello.mjs` and `browser-hello.html` with a
+  back-to-back pub/sub + query/queryable round-trip; adds a focused
+  `query-reply.mjs` example. No new upstream patches, no WIT change.
+---
 # Milestone 8 — TS wrapper catch-up for query/queryable
 
 Status: **shipped**. Landing record for extending

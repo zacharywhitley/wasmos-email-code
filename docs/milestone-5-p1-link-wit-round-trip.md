@@ -1,3 +1,27 @@
+---
+milestone: M5-p1-link-wit-round-trip
+date: 2026-07-30
+topic: session
+status: shipped
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M5-plan
+followup_milestones:
+  - M5-p2a-wasi-tcp-component
+  - M5-p2a-clock-component
+  - M5-p2a-random-component
+summary: |
+  WIT round-trip for `zenoh:runtime/link` — first component-model proof
+  that a `wasm32-wasip2` guest built with `cargo component` can export a
+  `resource link` (backed by `MemoryLink`) and be driven end-to-end by a
+  native wasmtime host through `write`/`read`/`close`. Resolves the WIT
+  resource single-owner vs. Rust `Arc<dyn Link>` question by owning the
+  underlying link by value, and pins the toolchain (cargo-component 0.21,
+  wit-bindgen 0.44, wasm-tools 1.254) reused by every later Phase 2/3
+  component.
+---
 # Milestone 5 Phase 1 — WIT round-trip for `zenoh:runtime/link`
 
 Status: landed. Follows `docs/milestone-5-plan.md` §6 Phase 1. All line

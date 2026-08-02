@@ -1,3 +1,25 @@
+---
+milestone: M15-verify-wake
+date: 2026-07-31
+topic: foundation
+status: diagnostic-only
+patches:
+scripts:
+examples:
+prerequisite_milestones:
+  - M14-net-zruntime-pump
+  - M15-verify-h8
+followup_milestones:
+  - M15-net-zruntime-distributed-pubsub
+summary: |
+  Empirical test of the "wake injection" fix candidate — extends the
+  H8 reproducer with a JS-side wake sentinel at 800 ms intervals plus
+  an optional guest-side `tokio::task::yield_now().await` between
+  iterations. Naïve wake alone collapses to baseline (marker still
+  fires at 5084 ms); wake + yield_now unsticks the wheel after
+  ~2 wake windows (marker fires at 1687 ms, a ~4.4× improvement),
+  which is the shape M15 lifts into the real pub/sub path.
+---
 # Milestone 15-verify-wake — empirical test of the "wake injection" fix candidate
 
 Status: **verification complete; naïve wake injection REFUTED; wake +

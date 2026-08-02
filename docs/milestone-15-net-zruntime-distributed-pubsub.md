@@ -1,3 +1,29 @@
+---
+milestone: M15-net-zruntime-distributed-pubsub
+date: 2026-07-31
+topic: foundation
+status: shipped
+patches:
+  - patches/0025-zenoh-read-loop-yield.patch
+scripts:
+examples:
+prerequisite_milestones:
+  - M14-net-zruntime-pump
+  - M15-verify-wake
+  - M15-verify-h8
+followup_milestones:
+  - M16c-auto-pump
+  - M16c-wake-polish
+summary: |
+  Distributed pub/sub on wasm via combined wake + yield — patch 0025
+  inserts a wasm-only `tokio::task::yield_now().await` at the tail of
+  the read/write loop success arms, `host-impl/websocket.js` adds a
+  per-`Socket` 800 ms wake `setInterval` that resolves pending recv
+  with `None`, `PortableLink` absorbs the resulting `would-block`
+  errors, and the pump's `PARK_MS` drops from 200 to 1. Cross-session
+  e2e now delivers 25/25 samples on three consecutive runs — the
+  milestone every prior milestone in the chain was building toward.
+---
 # Milestone 15 — distributed pub/sub on wasm via combined wake + yield
 
 Status: **shipped**. Cross-session pub/sub between two Node wasm

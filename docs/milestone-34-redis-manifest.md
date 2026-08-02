@@ -1,3 +1,26 @@
+---
+milestone: M34-redis-manifest
+date: 2026-08-01
+topic: mesh
+status: shipped
+patches:
+scripts:
+  - scripts/m34-chord-redis-manifest-e2e.sh
+examples:
+prerequisite_milestones:
+  - M33-manifest
+  - M33-mesh-scale
+  - M32-multi-machine
+followup_milestones:
+summary: |
+  Cross-machine sig-server discovery via Redis — every sig-server that
+  opts in via `SIG_MANIFEST_REDIS_KEY` publishes its M33-manifest
+  entry into Redis under a run-scoped key with a 30 s heartbeat
+  refreshing a 90 s TTL, so cross-machine drivers enumerate
+  `manifest:<key>:*` + `MGET` without filesystem access. Extends the
+  M33 filesystem manifest without breaking it and unblocks the
+  N=80+ multi-machine keep-alive tuning tail.
+---
 # Milestone 34-redis-manifest — Cross-machine sig-server discovery via Redis
 
 Status: **shipped**. Every sig-server that opts in via

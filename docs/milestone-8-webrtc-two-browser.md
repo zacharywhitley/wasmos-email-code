@@ -1,3 +1,27 @@
+---
+milestone: M8-webrtc-two-browser
+date: 2026-07-30
+topic: mesh
+status: partial
+patches:
+scripts:
+  - scripts/m8-webrtc-two-browser-e2e.sh
+examples:
+  - crates/zenoh-wasm-m8-webrtc-two-browser-demo/harness/index.html
+prerequisite_milestones:
+  - M7-webrtc-transport
+followup_milestones:
+  - M9-patch-0021-peer-mode-wasm
+  - M16b-webrtc-session-in-browser
+summary: |
+  Two-browser WebRTC link-level round-trip — signalling server + CDP
+  orchestrator spawn two Chromium instances that negotiate and echo
+  through the M7 webrtc component verbatim. Session-level two-browser
+  (no router in the data path) is blocked by upstream Zenoh's wasm-only
+  ban on peer mode and lands here as a design record; unblocking work
+  moves to M9 patch 0021. Chromium bisection retired M7's suspected
+  Firefox-headless WebSocket-suppression bug as environment-specific.
+---
 # Milestone 8 — Two-browser WebRTC (Chromium bisection + link-level demo)
 
 Status: **partial-shipped** — real two-browser link-level round-trip
