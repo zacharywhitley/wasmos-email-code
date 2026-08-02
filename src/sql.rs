@@ -147,6 +147,29 @@ pub enum SqlError {
     Conflict(String),
     ResourceExhausted(String),
     Internal(String),
+    /// ADR-0011 Slice-S7 M-1 — a `ProcedureProvider` being registered
+    /// declares a `(schema_name, procedure_name)` pair already claimed
+    /// by an earlier-registered provider. Surfaced by
+    /// [`SqlService::try_register_procedure_provider`]; the
+    /// infallible [`SqlService::register_procedure_provider`] entry
+    /// point panics on the same condition. The registration is
+    /// refused — the existing provider remains bound — so the
+    /// boot path can either swap the shadowed provider out or
+    /// abort startup rather than let `execute_call` silently pick
+    /// the first-registered one at dispatch time. See
+    /// `docs/design/s7-capability-audit.md` §M-1 for the
+    /// `wasmos-scheduler` vs `wasmos-scheduler-compat` footgun this
+    /// closes.
+    ProcedureCollision {
+        schema: String,
+        procedure: String,
+        /// Index into `SqlService::procedure_providers` of the
+        /// already-registered provider that owns the pair. Zero-
+        /// based; useful for operator-side observability but MUST NOT
+        /// be treated as a stable public identifier — providers'
+        /// registration order is a boot-sequence detail.
+        existing_provider_index: usize,
+    },
 }
 
 impl std::fmt::Display for SqlError {
@@ -160,6 +183,15 @@ impl std::fmt::Display for SqlError {
             Self::Conflict(s) => write!(f, "conflict: {s}"),
             Self::ResourceExhausted(s) => write!(f, "resource exhausted: {s}"),
             Self::Internal(s) => write!(f, "internal: {s}"),
+            Self::ProcedureCollision {
+                schema,
+                procedure,
+                existing_provider_index,
+            } => write!(
+                f,
+                "procedure collision: ({schema}, {procedure}) already \
+                 owned by procedure provider at index {existing_provider_index}"
+            ),
         }
     }
 }
@@ -307,11 +339,77 @@ impl SqlService {
     /// Register an external procedure provider. Intrinsic procedures
     /// (`wasmos.system.*`) are handled directly by the SqlService
     /// and don't need registration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if any `(schema_name, procedure_name)` pair declared by
+    /// `provider` is already owned by an earlier-registered provider
+    /// — a Slice-S7 M-1 boot-guard against the
+    /// `wasmos-scheduler` vs `wasmos-scheduler-compat` silent-shadow
+    /// footgun. Boot callers that want to surface the collision as a
+    /// clean startup error (rather than aborting the process) SHOULD
+    /// use [`Self::try_register_procedure_provider`] instead. The
+    /// panicking entry point is retained because every current
+    /// caller assumes registration is infallible; the switch to the
+    /// fallible surface is deferred to the S7 rollout of boot-error
+    /// telemetry.
     pub fn register_procedure_provider(
         &mut self,
         provider: Arc<dyn ProcedureProvider>,
     ) {
+        if let Err(e) = self.try_register_procedure_provider(provider) {
+            panic!("register_procedure_provider: {e}");
+        }
+    }
+
+    /// Fallible sibling of [`Self::register_procedure_provider`] —
+    /// checks the incoming provider's declared
+    /// `(schema_name, procedure_name)` pairs against every
+    /// already-registered provider and returns
+    /// [`SqlError::ProcedureCollision`] on the first overlap without
+    /// mutating `self`. Slice-S7 M-1 (see
+    /// `docs/design/s7-capability-audit.md` §M-1): closes the
+    /// merge-order footgun where two boot-wireable providers claim
+    /// the same schema (e.g. `wasmos-scheduler::SchedulerProcedureProvider`
+    /// vs `wasmos-scheduler-compat::ChronosSchedulerCompat` both
+    /// owning `wasmos.scheduler`) and `execute_call` silently picks
+    /// the first-registered one.
+    ///
+    /// Intrinsic procedures (`wasmos.system.*` — see
+    /// [`intrinsic_procedures`]) are NOT stored in
+    /// `procedure_providers` and so are NOT checked here; a caller
+    /// wanting to declare a provider that shadows an intrinsic would
+    /// register successfully but never win dispatch, because
+    /// [`Self::execute_call`] short-circuits `wasmos.system.*` to
+    /// [`Self::invoke_intrinsic`] first. That is a deliberate
+    /// asymmetry — intrinsics are runtime-owned, not part of the
+    /// provider-registry contract.
+    ///
+    /// The collision walk is O(N * P_new * P_existing) where N is the
+    /// number of already-registered providers; boot-time registration
+    /// counts are single-digit, so no optimization is warranted.
+    pub fn try_register_procedure_provider(
+        &mut self,
+        provider: Arc<dyn ProcedureProvider>,
+    ) -> Result<(), SqlError> {
+        let incoming = provider.procedures();
+        for (existing_idx, existing) in self.procedure_providers.iter().enumerate() {
+            for existing_def in existing.procedures() {
+                for new_def in &incoming {
+                    if existing_def.schema_name == new_def.schema_name
+                        && existing_def.procedure_name == new_def.procedure_name
+                    {
+                        return Err(SqlError::ProcedureCollision {
+                            schema: existing_def.schema_name.clone(),
+                            procedure: existing_def.procedure_name.clone(),
+                            existing_provider_index: existing_idx,
+                        });
+                    }
+                }
+            }
+        }
         self.procedure_providers.push(provider);
+        Ok(())
     }
 
     /// ADR-0011 Slice-S7 — attach the capability authority the

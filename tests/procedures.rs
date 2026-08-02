@@ -250,3 +250,136 @@ fn procedures_enumeration_includes_intrinsic_and_external() {
     assert!(names.iter().any(|n| n == "mock.demo.ping"));
     assert!(names.iter().any(|n| n == "mock.demo.echo"));
 }
+
+// ---------------------------------------------------------------------
+// Slice-S7 M-1 — boot-time (schema, procedure) collision guard
+// ---------------------------------------------------------------------
+
+/// Minimal provider that declares a single `(schema, procedure)` pair.
+/// Used by the M-1 collision tests to prove
+/// `try_register_procedure_provider` refuses a second provider that
+/// claims the same fully-qualified name a previously-registered
+/// provider owns.
+struct CollisionProvider {
+    schema: String,
+    procedure: String,
+}
+
+impl ProcedureProvider for CollisionProvider {
+    fn procedures(&self) -> Vec<ProcedureDefinition> {
+        vec![ProcedureDefinition {
+            schema_name: self.schema.clone(),
+            procedure_name: self.procedure.clone(),
+            parameters: Vec::new(),
+            returns: None,
+            required_capability: "wasmos:test/admin".into(),
+            execution_class: ExecutionClass::Atomic,
+        }]
+    }
+
+    fn invoke(
+        &self,
+        _procedure: &str,
+        _arguments: &[Value],
+        _context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        Ok(ProcedureResult::Void)
+    }
+}
+
+#[test]
+#[should_panic(expected = "procedure collision")]
+fn register_procedure_provider_panics_on_schema_procedure_collision() {
+    // Two providers claiming the same (schema, procedure) pair. The
+    // infallible `register_procedure_provider` MUST refuse the
+    // second registration by panicking — boot code that doesn't
+    // want to abort should be using `try_register_procedure_provider`
+    // instead.
+    let first: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.scheduler".into(),
+        procedure: "enqueue".into(),
+    });
+    let second: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.scheduler".into(),
+        procedure: "enqueue".into(),
+    });
+    let mut svc = SqlService::new().expect("open");
+    svc.register_procedure_provider(first);
+    svc.register_procedure_provider(second); // must panic
+}
+
+#[test]
+fn try_register_procedure_provider_returns_collision_error() {
+    let first: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.scheduler".into(),
+        procedure: "enqueue".into(),
+    });
+    let second: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.scheduler".into(),
+        procedure: "enqueue".into(),
+    });
+    let mut svc = SqlService::new().expect("open");
+    svc.try_register_procedure_provider(first)
+        .expect("first registration must succeed (no prior claim)");
+    let err = svc
+        .try_register_procedure_provider(second)
+        .expect_err("second registration must collide");
+    match err {
+        SqlError::ProcedureCollision {
+            schema,
+            procedure,
+            existing_provider_index,
+        } => {
+            assert_eq!(schema, "wasmos.scheduler");
+            assert_eq!(procedure, "enqueue");
+            assert_eq!(existing_provider_index, 0);
+        }
+        other => panic!("expected ProcedureCollision, got {other:?}"),
+    }
+
+    // The failed registration MUST NOT have been appended — the
+    // procedure list still shows just the intrinsic + the one
+    // provider registration that succeeded.
+    let procs = svc.procedures();
+    let scheduler_enqueue = procs
+        .iter()
+        .filter(|p| p.schema_name == "wasmos.scheduler" && p.procedure_name == "enqueue")
+        .count();
+    assert_eq!(
+        scheduler_enqueue, 1,
+        "collided registration must not append a duplicate"
+    );
+}
+
+#[test]
+fn try_register_procedure_provider_succeeds_when_no_collision() {
+    // Two providers on different schemas — no overlap, both should
+    // register cleanly. Guards against the false-positive edge:
+    // the collision walk MUST NOT trip on unrelated providers.
+    let a: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.scheduler".into(),
+        procedure: "enqueue".into(),
+    });
+    let b: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.chronos".into(),
+        procedure: "enqueue".into(),
+    });
+    // Same schema but different procedure — also non-colliding.
+    let c: Arc<dyn ProcedureProvider> = Arc::new(CollisionProvider {
+        schema: "wasmos.scheduler".into(),
+        procedure: "cancel".into(),
+    });
+    let mut svc = SqlService::new().expect("open");
+    svc.try_register_procedure_provider(a).expect("a");
+    svc.try_register_procedure_provider(b).expect("b");
+    svc.try_register_procedure_provider(c).expect("c");
+
+    let procs = svc.procedures();
+    let names: Vec<String> = procs
+        .iter()
+        .map(|p| format!("{}.{}", p.schema_name, p.procedure_name))
+        .collect();
+    assert!(names.iter().any(|n| n == "wasmos.scheduler.enqueue"));
+    assert!(names.iter().any(|n| n == "wasmos.chronos.enqueue"));
+    assert!(names.iter().any(|n| n == "wasmos.scheduler.cancel"));
+}
