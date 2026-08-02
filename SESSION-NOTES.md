@@ -2,10 +2,15 @@
 
 State of the WasmOS–Elena Reactive UI Integration.
 
-**Session 2 update (2026-08-02):** wasm-cm gained a tier-B task-id-
-keyed context store on `AsyncTaskTable` (branch `m12c-follow-up`,
-commit `cf5080a`) AND a callback-return decode + per-instance wake
-queue for M12e-alpha (commit `06dffb4`).
+**Session 3+ update (2026-08-02):** wasm-cm gained (in order):
+- tier-B task-id-keyed context store on `AsyncTaskTable` (commit `cf5080a`)
+- M12e-alpha callback-return decode + per-instance wake queue (`06dffb4`)
+- nested-reentry hardening for begin_task via depth counter (`a421e30`)
+- JSPI-safe TRACE ring + wasmcm_trace_dump export (`ed812ae`)
+
+All landed regression-clean in wasmtime (73 wasmcm-runtime tests +
+all binaries green). The trace ring was the diagnostic breakthrough —
+see "Current wall" for the concrete evidence it produced.
 
 Path 1a (narrow the counter's async mount body) was falsified:
 wit-bindgen 0.60 wraps EVERY async-fn body in a task-machine that
@@ -60,10 +65,67 @@ The `packages/browser/src/spike.mjs` end-to-end smoke test traps on
 `mount` under browser execution. Everything else in the stack is
 verified; this is the sole blocker to a runnable Phase 1 demo.
 
-## Current wall (session 2 close)
+## Current wall (session 3+ close — GROUND TRUTH)
 
-Trap PC in the browser is unchanged from session 1 through tier-B,
-M12e-alpha, and post-M12e-alpha investigation. All mitigations are
+**§15.9 JSPI-safe trace ring landed** (wasm-cm commit `ed812ae`):
+static ring in wasm-cm, `wasmcm_trace_dump(ptr, len)` export in
+runtime-guest, `LiveInstance.dumpTrace()` in the browser package,
+spike prints entries post-panic. Trace of the counter mount call
+(session 3):
+
+```
+[#0] BEGIN  task=1 slot=1 value=0x0        ← begin_task, fresh alloc
+[#1] GET-en task=0 slot=0 value=0x0        ← trampoline entry
+[#2] GET    task=1 slot=0 value=0x0        ← in-store read (empty)
+[#3] GET-ret task=0 slot=0 value=0x0       ← return 0 (start_task's null-assert passes)
+[#4] SET-en task=0 slot=0 value=0x110180   ← trampoline entry
+[#5] SET    task=1 slot=0 value=0x110180   ← in-store write
+[#6] GET-en task=0 slot=0 value=0x0        ← 2nd get trampoline entry
+[#7] GET    task=1 slot=0 value=0x110180   ← in-store returns the pointer we set
+[#8] GET-ret task=0 slot=0 value=0x110180  ← return 0x110180 (non-null!)
+[#9] END    task=1 slot=0 value=0x0        ← end_task on lift exit
+```
+
+**Confirmed:** tier-B storage IS correct. `context.set(0x110180)`
+followed by `context.get()` returns 0x110180 faithfully. Task-id is
+stable across the whole lift (task=1 throughout). No nested
+begin_task. `!state.is_null()` at wit-bindgen-rt-0.44 async_support.rs:390
+(and equivalent in wit-bindgen-0.60) MUST pass — state is 0x110180.
+
+**So the panic is NOT `assert!(!state.is_null())`.** The three walls
+proposed in prior sessions (`context_get returning null`, JSPI-nested
+task strand, `waitable_set unwrap`) are all falsified by the trace.
+
+**Actual location.** Between GET-ret (#8) and END (#9), NO further
+context ops fire and NO trampoline entry appears. Meaning the panic
+fires INSIDE wit-bindgen's `pub unsafe fn callback` body AFTER
+`context_get()` returned but BEFORE `context_set(ptr::null_mut())`
+runs. Between those in the source is only `assert!(!state.is_null())`
+— which we've ruled out.
+
+Working hypothesis: the panic is INSIDE `(*state).callback(event0,
+event1, event2)` — which is inlined into wit-bindgen's callback in
+the backtrace. Likely `FutureState::poll` hitting one of its asserts
+on the Ready(None) path (`!remaining_work()` at line 196, or
+`me.tasks.is_empty()` at 197) — fires when the async wrapper
+completes with waitables still registered from `wit_stream::new`
+inside the mount body.
+
+**Diagnostic path for next session:**
+
+1. Add tramp-level instrumentation on `waitable-set.new`,
+   `waitable.join`, `waitable-set.poll/drop`, `stream.new` to see if
+   any register waitables during mount setup.
+2. If yes, path 1a's approach (defer wit_stream::new to
+   subscribe_patches) becomes viable again — but 1a's earlier
+   attempt was reported FAILED with the SAME trap PC, so verify
+   whether stream.new fires from OUTSIDE the mount body in some
+   generated preamble.
+3. Vendor-patch wit-bindgen-rt 0.44 to add distinguishable
+   panic messages on each assert (so the trap message tells us
+   which assert fired instead of eating it).
+
+Historical (pre-trace) hypotheses retracted. All mitigations are
 known-correct in the in-process wasmtime test path (all wasmcm-runtime
 binaries green, 70+ tests including 6 tier-B and 5 wake-queue tests).
 

@@ -49,12 +49,52 @@ async function main() {
   });
   log("handle initialised");
 
-  const conn = await handle.mountView({
-    component: "counter",
-    projection: "counter",
-    parameters: [{ name: "initial", value: "42" }],
-    continuation: undefined,
-  });
+  let conn;
+  try {
+    conn = await handle.mountView({
+      component: "counter",
+      projection: "counter",
+      parameters: [{ name: "initial", value: "42" }],
+      continuation: undefined,
+    });
+  } catch (mountError) {
+    // §15.9 diagnostic — mount trapped. Dump the wasm-cm TRACE ring
+    // and print entries in chronological order.
+    try {
+      const bytes = await handle._dumpTrace("counter");
+      log(`--- TRACE DUMP (${bytes.length} bytes) ---`);
+      const entriesLen = 256 * 32;
+      const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const cursor = bytes.length >= entriesLen + 4 ? dv.getUint32(entriesLen, true) : bytes.length / 32;
+      log(`cursor (monotonic writes): ${cursor}`);
+      const start = cursor > 256 ? cursor - 256 : 0;
+      const opNames = [
+        "?",
+        "SET   ",       // 1: in-store
+        "GET   ",       // 2: in-store
+        "BEGIN ",       // 3
+        "END   ",       // 4
+        "SET-en",       // 5: trampoline entry (before try_lock)
+        "SET-w27",      // 6: wall-27 try_lock fail
+        "GET-en",       // 7: trampoline entry
+        "GET-w27",      // 8: wall-27 fail
+        "GET-ret",      // 9: post-fetch, about to return
+      ];
+      for (let i = start; i < cursor; i++) {
+        const base = (i % 256) * 32;
+        const op = dv.getUint8(base);
+        const taskId = dv.getUint32(base + 4, true);
+        const slot = dv.getUint32(base + 8, true);
+        const valueLo = dv.getBigUint64(base + 16, true);
+        const opName = opNames[op] ?? `op=${op}`;
+        log(`  [#${i}] ${opName} task=${taskId} slot=${slot} value=0x${valueLo.toString(16)}`);
+      }
+      log(`--- END TRACE ---`);
+    } catch (dumpErr) {
+      log(`trace dump failed: ${dumpErr && dumpErr.message ? dumpErr.message : dumpErr}`);
+    }
+    throw mountError;
+  }
   log(`mountView OK — viewId=${conn.viewId}`);
 
   const meta = await conn.metadata();

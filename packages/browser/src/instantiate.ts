@@ -56,11 +56,53 @@ export class LiveInstance {
   readonly instanceHandle: number;
   private readonly driver: Driver;
   private readonly interfaceName: string;
+  private readonly ex: WebAssembly.Exports;
+  private readonly memory: WebAssembly.Memory;
 
-  constructor(driver: Driver, instanceHandle: number, interfaceName: string) {
+  constructor(
+    driver: Driver,
+    instanceHandle: number,
+    interfaceName: string,
+    ex: WebAssembly.Exports,
+    memory: WebAssembly.Memory,
+  ) {
     this.driver = driver;
     this.instanceHandle = instanceHandle;
     this.interfaceName = interfaceName;
+    this.ex = ex;
+    this.memory = memory;
+  }
+
+  /**
+   * §15.9 diagnostic — dump wasm-cm's TRACE ring. Returns the raw
+   * bytes the guest wrote to a scratch buffer via
+   * `wasmcm_trace_dump`. Callers parse per the layout documented in
+   * `wasm-cm/crates/wasmcm-runtime-guest/src/exports.rs`
+   * (256 × 32-byte entries + trailing u32 monotonic cursor). Used
+   * only by the browser spike; not part of the shipped public API.
+   */
+  dumpTrace(): Uint8Array {
+    const alloc = this.ex["wasmcm_alloc"] as
+      | ((size: number, align: number) => number)
+      | undefined;
+    const dump = this.ex["wasmcm_trace_dump"] as
+      | ((ptr: number, len: number) => number)
+      | undefined;
+    if (typeof alloc !== "function" || typeof dump !== "function") {
+      throw new Error(
+        "runtime-guest is missing wasmcm_alloc or wasmcm_trace_dump exports",
+      );
+    }
+    // 256 entries × 32 bytes + 4 bytes for the trailing cursor.
+    const bufSize = 256 * 32 + 4;
+    const ptr = alloc(bufSize, 1);
+    if (ptr === 0) throw new Error("wasmcm_alloc returned 0");
+    const written = dump(ptr, bufSize);
+    // Copy — the underlying scratch may be reused after we return.
+    const src = new Uint8Array(this.memory.buffer, ptr, written);
+    const copy = new Uint8Array(src.length);
+    copy.set(src);
+    return copy;
   }
 
   /**
@@ -131,7 +173,13 @@ export async function bootAndLoad(opts: {
     typeof (maybe as Promise<number>).then === "function"
       ? await (maybe as Promise<number>)
       : (maybe as number);
-  const live = new LiveInstance(boot.driver, instanceHandle, opts.interfaceName);
+  const live = new LiveInstance(
+    boot.driver,
+    instanceHandle,
+    opts.interfaceName,
+    boot.ex,
+    boot.memory,
+  );
   return { boot, live };
 }
 

@@ -31,6 +31,14 @@ export interface WasmOSHandle {
   mountView(req: MountRequest): Promise<ViewConnection>;
   resumeView(req: ResumeViewRequest): Promise<ViewConnection>;
   shutdown(): Promise<void>;
+  /**
+   * §15.9 diagnostic — dump the wasm-cm TRACE ring from the first
+   * live component (the counter under Phase 1). Returns raw bytes;
+   * see `LiveInstance.dumpTrace()` for parsing shape. Only meaningful
+   * when a component has been mounted at least once; returns an empty
+   * Uint8Array otherwise.
+   */
+  _dumpTrace(componentIdent: string): Promise<Uint8Array>;
 }
 
 class WasmOSHandleImpl implements WasmOSHandle {
@@ -100,6 +108,13 @@ class WasmOSHandleImpl implements WasmOSHandle {
     throw new WasmOSError(
       "wasmos-browser: resumeView is not implemented in Phase 1 (see PLAN.md §13 / Phase 4)",
     );
+  }
+
+  async _dumpTrace(componentIdent: string): Promise<Uint8Array> {
+    const pending = this.instanceByComponent.get(componentIdent);
+    if (!pending) return new Uint8Array(0);
+    const live = await pending;
+    return live.dumpTrace();
   }
 
   async shutdown(): Promise<void> {
