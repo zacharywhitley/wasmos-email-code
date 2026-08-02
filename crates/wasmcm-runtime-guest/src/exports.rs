@@ -587,51 +587,83 @@ pub extern "C" fn wasmcm_call_export_v2(
         }
     };
 
-    // SAFETY: leaf export.
-    unsafe {
-        with_state(|state| {
-            let Some((_, instance)) = state
-                .instances
-                .get_mut(instance_handle as usize)
-                .and_then(Option::as_mut)
-            else {
-                write_err(
-                    out_err_ptr,
-                    h::HOST_ERR_INVALID_HANDLE,
-                    "instance handle out of range",
-                    0,
-                );
-                return 0;
-            };
-            let engine_ptr: *mut _ = state.runtime.engine_mut();
-            let results = match instance.call_export(&mut *engine_ptr, name, &args) {
-                Ok(r) => r,
-                Err(e) => {
-                    let (tag, msg, sub) = err_of_runtime(&e);
-                    write_err(out_err_ptr, tag, &msg, sub);
-                    return 0;
-                }
-            };
-            if results.is_empty() {
+    // Wall 27 (JSPI re-entry safety): the `instance.call_export` below
+    // can suspend the outer stack via JSPI (e.g., a host-callback
+    // dispatched inside the guest awaits ONNX inference). While
+    // suspended, JS can fire ANOTHER entry-point call that also reaches
+    // `with_state` — and the RefCell inside `GLOBAL` traps on the
+    // re-entrant `try_borrow_mut`. We therefore extract the raw
+    // pointers we need to the runtime + instance under a *brief*
+    // `with_state` borrow, drop that borrow, and only then invoke
+    // `call_export`. See docs/wall-27-investigation.md for the full
+    // trace of the re-entry.
+    //
+    // SAFETY of the raw-pointer handoff: on wasm32-unknown-unknown the
+    // interpreter is single-threaded. The pointers stay valid as long
+    // as no re-entering `with_state` closure mutates
+    // `state.instances` (a push could reallocate the Vec, invalidating
+    // `instance_ptr`) or reassigns `GLOBAL.inner` to `None` (which no
+    // code path does). The re-entering callers observed on the adopt
+    // pipeline route through the leaf `host_func_registry` (see
+    // `wasmcm_dispatch_host_func`) and never touch `state.instances`.
+    let lookup = with_state(|state| {
+        let Some((_, instance)) = state
+            .instances
+            .get_mut(instance_handle as usize)
+            .and_then(Option::as_mut)
+        else {
+            return None;
+        };
+        let instance_ptr: *mut wasmcm_runtime::RuntimeInstance = instance;
+        let engine_ptr: *mut _ = state.runtime.engine_mut();
+        Some((instance_ptr, engine_ptr))
+    });
+    let Some((instance_ptr, engine_ptr)) = lookup else {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_INVALID_HANDLE,
+            "instance handle out of range",
+            0,
+        );
+        return 0;
+    };
+
+    // SAFETY: with_state borrow has been dropped; the raw pointers
+    // remain valid per the invariant documented above. `call_export`
+    // may suspend via JSPI without deadlocking / trapping the guest.
+    let results = unsafe {
+        match (*instance_ptr).call_export(&mut *engine_ptr, name, &args) {
+            Ok(r) => r,
+            Err(e) => {
+                let (tag, msg, sub) = err_of_runtime(&e);
+                write_err(out_err_ptr, tag, &msg, sub);
                 return 0;
             }
-            // Encode into a Vec, then copy into the dispatch-scratch
-            // buffer the host will read+free.
-            let frame = codec::encode_frame(&results);
-            let ptr = dispatch_alloc(frame.len(), 4);
-            if ptr.is_null() {
-                write_err(
-                    out_err_ptr,
-                    h::HOST_ERR_IO,
-                    "dispatch scratch exhausted encoding result frame",
-                    0,
-                );
-                return 0;
-            }
-            core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
-            ptr as u32
-        })
+        }
+    };
+    if results.is_empty() {
+        return 0;
     }
+    // Encode into a Vec, then copy into the dispatch-scratch buffer
+    // the host will read+free. `dispatch_alloc` does not touch
+    // `with_state`.
+    let frame = codec::encode_frame(&results);
+    // SAFETY: dispatch scratch is a leaf allocator.
+    let ptr = unsafe { dispatch_alloc(frame.len(), 4) };
+    if ptr.is_null() {
+        write_err(
+            out_err_ptr,
+            h::HOST_ERR_IO,
+            "dispatch scratch exhausted encoding result frame",
+            0,
+        );
+        return 0;
+    }
+    // SAFETY: buffer just allocated at exactly this length.
+    unsafe {
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), ptr, frame.len());
+    }
+    ptr as u32
 }
 
 // -----------------------------------------------------------------------------
