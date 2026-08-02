@@ -87,6 +87,13 @@ import { readManifestFromRedis } from './redis-manifest.mjs';
 // M39-nat-impl-phase2 — env-driven STUN + TURN assembly. See
 // harness/ice-config.mjs for the full env-var contract.
 import { buildIceServers, stringifyRedacted } from './ice-config.mjs';
+// M39-orchestrator-nat — mirror of the M38 orchestrator.mjs
+// integration: discover this machine's reflexive public address
+// via STUN once at bootstrap, then thread it through every
+// spawned peer's URL params so the (per-machine) sig-server
+// records a per-peer publicAddress. See
+// docs/milestone-38-nat-impl-phase1.md §"Followups".
+import { discoverPublicAddressFromEnv } from './stun-client.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CRATE_ROOT = path.resolve(__dirname, '..');
@@ -283,6 +290,33 @@ console.log(`[multi-machine/${ORCH_ID}] CDP ports: ${CDP_PORT_BASE}..${CDP_PORT_
 console.log(`[multi-machine/${ORCH_ID}] topology=${MESH_TOPOLOGY} zenoh-mode=${MESH_ZENOH_MODE} settle=${M19_SETTLE_MS}ms hold-after-done=${M19_HOLD_AFTER_DONE_MS}ms`);
 if (process.env.M19_PAIR_OPEN_TIMEOUT_MS || process.env.M19_MESH_SETUP_TIMEOUT_MS) {
     console.log(`[multi-machine/${ORCH_ID}] pair-open-timeout=${process.env.M19_PAIR_OPEN_TIMEOUT_MS || 'default'}ms mesh-setup-timeout=${process.env.M19_MESH_SETUP_TIMEOUT_MS || 'default'}ms (M36 tuning)`);
+}
+
+// ---------------------------------------------------------------------
+// M39-orchestrator-nat — STUN reflexive-address discovery. Runs
+// ONCE per orchestrator (every browser it spawns shares the same NAT
+// boundary); the discovered publicHost/publicPort are threaded into
+// each browser's URL below and land as a per-peer publicAddress in
+// this orchestrator's per-machine sig-server roster, which is then
+// fan-out via Redis to sibling sig-servers on other machines. See
+// orchestrator.mjs for the original M38 implementation this mirrors,
+// and docs/milestone-38-nat-impl-phase1.md for the env-var contract
+// (M19_STUN_SERVERS / M19_STUN_TIMEOUT_MS / M19_STUN_DISABLED).
+// ---------------------------------------------------------------------
+let publicAddress = null;
+try {
+    publicAddress = await discoverPublicAddressFromEnv(
+        process.env,
+        (msg) => console.log(`[multi-machine/${ORCH_ID}/stun] ${msg}`),
+    );
+} catch (e) {
+    console.log(`[multi-machine/${ORCH_ID}/stun] unexpected error ${e.message}; proceeding LAN-only`);
+    publicAddress = null;
+}
+if (publicAddress) {
+    console.log(`[multi-machine/${ORCH_ID}] m39: reflexive address ${publicAddress.host}:${publicAddress.port} (via ${publicAddress.serverUsed})`);
+} else {
+    console.log(`[multi-machine/${ORCH_ID}] m39: no reflexive address discovered — peers register LAN-only`);
 }
 
 // ---------------------------------------------------------------------
@@ -624,7 +658,13 @@ const pairOpenTimeoutQ = process.env.M19_PAIR_OPEN_TIMEOUT_MS
 const meshSetupTimeoutQ = process.env.M19_MESH_SETUP_TIMEOUT_MS
     ? `&meshSetupTimeoutMs=${parseInt(process.env.M19_MESH_SETUP_TIMEOUT_MS, 10)}`
     : '';
-const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${pairOpenTimeoutQ}${meshSetupTimeoutQ}`;
+// M39-orchestrator-nat — publicHost/publicPort omitted when STUN
+// discovery returned null so the driver's URL-param parser cleanly
+// falls through to publicAddress=null (byte-identical to pre-M38).
+const publicAddressQ = publicAddress
+    ? `&publicHost=${encodeURIComponent(publicAddress.host)}&publicPort=${publicAddress.port}`
+    : '';
+const commonQ = `token=${encodeURIComponent(SHARED_TOKEN)}&sig=${encodeURIComponent(SIG_URL_RAW)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${pairOpenTimeoutQ}${meshSetupTimeoutQ}${publicAddressQ}`;
 console.log(`[multi-machine/${ORCH_ID}] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate my shard's peers.
