@@ -20,7 +20,14 @@
 //   * M19_CDP_PORT_BASE — default 9340; each peer uses BASE+i.
 //   * M19_TIMEOUT_MS — overall timeout (default 180000).
 //   * M19_COUNT — samples-per-peer (default 5).
-//   * ICE_SERVERS_JSON — RTCIceServer JSON array; default = [].
+//   * ICE_SERVERS_JSON — RTCIceServer JSON array; if set, overrides
+//                        M39 auto-assembly. Default: unset, auto-
+//                        assemble from M19_STUN_* + M19_TURN_* env
+//                        vars (see harness/ice-config.mjs).
+//   * M19_TURN_URLS      — CSV of TURN URLs (M39-nat-impl-phase2).
+//   * M19_TURN_USERNAME  — TURN credential (paired with URLS).
+//   * M19_TURN_CREDENTIAL— TURN credential (paired with URLS).
+//   * M19_TURN_DISABLED  — set '1' to skip TURN entry entirely.
 
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -33,6 +40,13 @@ import { fileURLToPath } from 'node:url';
 // address rationale) and threads the result through to each browser
 // via URL query params.
 import { discoverPublicAddressFromEnv } from './stun-client.mjs';
+// M39-nat-impl-phase2 — env-driven STUN + TURN iceServers assembly.
+// `buildIceServers` reads M19_STUN_SERVERS / M19_TURN_URLS /
+// M19_TURN_USERNAME / M19_TURN_CREDENTIAL (+ *_DISABLED kill-switches
+// + the pre-M39 ICE_SERVERS_JSON override) and returns the
+// RTCIceServer[] each browser hands to `new RTCPeerConnection`.
+// `redactIceServers` scrubs any TURN credentials before logging.
+import { buildIceServers, redactIceServers, stringifyRedacted } from './ice-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CRATE_ROOT = path.resolve(__dirname, '..');
@@ -98,7 +112,12 @@ const M19_SETTLE_MS = Math.max(500, parseInt(process.env.M19_SETTLE_MS || '2000'
 // safe to leave on for small-N baselines (they finish + hold + close
 // with an extra 30s of wall-clock).
 const M19_HOLD_AFTER_DONE_MS = Math.max(0, parseInt(process.env.M19_HOLD_AFTER_DONE_MS || '30000', 10));
-const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
+// M39-nat-impl-phase2 — auto-assemble iceServers from env (STUN +
+// optional operator-provided TURN). `ICE_SERVERS_JSON` (pre-M39
+// escape hatch) still wins the whole build if set. See
+// harness/ice-config.mjs for the full precedence + env-var contract.
+const ICE_SERVERS = buildIceServers(process.env, (msg) => console.log(`[orchestrator/ice] ${msg}`));
+const ICE_SERVERS_JSON_STR = ICE_SERVERS.length > 0 ? JSON.stringify(ICE_SERVERS) : '';
 // M23-mesh — session-shape + topology knobs.
 //   * MESH_MULTI_LINK — 1 (default) opens ONE session with N-1
 //     ext/ links per browser (Item A / patch 0028). Set to 0 to
@@ -130,16 +149,10 @@ if (!['peer', 'router'].includes(MESH_ZENOH_MODE)) {
     console.error(`[orchestrator] MESH_ZENOH_MODE must be 'peer' or 'router' (got '${MESH_ZENOH_MODE}')`);
     process.exit(2);
 }
-if (ICE_SERVERS_JSON) {
-    try {
-        const parsed = JSON.parse(ICE_SERVERS_JSON);
-        if (!Array.isArray(parsed)) throw new Error('not an array');
-        console.log(`[orchestrator] ICE_SERVERS_JSON parsed OK (${parsed.length} entries)`);
-    } catch (e) {
-        console.error(`[orchestrator] ICE_SERVERS_JSON invalid: ${e.message}`);
-        process.exit(2);
-    }
-}
+// M39-nat-impl-phase2 — surface the resolved iceServers shape once at
+// boot so operators can eyeball STUN/TURN presence. TURN credentials
+// are redacted; only entry counts + url shapes are printed.
+console.log(`[orchestrator] iceServers=${stringifyRedacted(ICE_SERVERS)} (${ICE_SERVERS.length} entries)`);
 const TOKEN = `m19-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`;
 const CHROME =
     process.env.CHROME_BINARY ||
@@ -558,7 +571,15 @@ if (publicAddress) {
 }
 
 const sigUrl = `ws://127.0.0.1:${SIG_PORT}`;
-const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
+// M39-nat-impl-phase2 — thread the (auto-assembled or ICE_SERVERS_JSON-
+// overridden) list to every browser as `?iceServers=<JSON>`. Empty
+// array means no query param (driver.js defaults to `[]` — host-only
+// candidates, same as the pre-M19 baseline). Note: real TURN
+// credentials, if configured, do land in the URL — this is required
+// so the browser can hand them to `RTCPeerConnection` for TURN
+// authentication (WebRTC's ICE machinery handles the actual STUN /
+// TURN protocol). Only the orchestrator's OWN log output redacts.
+const iceServersQ = ICE_SERVERS_JSON_STR ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON_STR)}` : '';
 // M38-nat-impl-phase1 — thread the discovered publicHost/publicPort
 // into each browser's URL. Omitted when discovery returned null so
 // the driver's URL-param parser cleanly falls through to

@@ -135,6 +135,14 @@ const MESH_SETUP_TIMEOUT_MS = Math.max(
 );
 // Ice servers passed through as JSON array. Empty = loopback host
 // candidates only. See M19 landing doc for cross-machine deployment.
+// M39-nat-impl-phase2 — the orchestrator side now auto-assembles the
+// array via harness/ice-config.mjs::buildIceServers (STUN entry +
+// optional operator-provided TURN entry from M19_TURN_* env vars).
+// The driver stays passive: it just parses whatever the orchestrator
+// sent and hands it to `new RTCPeerConnection`. WebRTC's built-in ICE
+// handles the actual STUN reflex + TURN allocation using the URLs
+// and credentials in this array — there is no hand-rolled TURN
+// client in the browser.
 const ICE_SERVERS = (() => {
     const raw = params.get('iceServers');
     if (!raw) return [];
@@ -144,6 +152,24 @@ const ICE_SERVERS = (() => {
         return parsed;
     } catch (_e) { return []; }
 })();
+// Redact TURN credentials for any log line / /report POST that might
+// echo the iceServers config. Only the array handed to
+// RTCPeerConnection keeps the real values. Mirrors
+// harness/ice-config.mjs::redactIceServers on the orchestrator side.
+function redactIceServersForLog(list) {
+    if (!Array.isArray(list)) return list;
+    return list.map((entry) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const hasCred = entry.credential !== undefined && entry.credential !== null && entry.credential !== '';
+        const hasUser = entry.username !== undefined && entry.username !== null && entry.username !== '';
+        if (!hasCred && !hasUser) return { ...entry };
+        return {
+            ...entry,
+            ...(hasUser ? { username: '<TURN-USERNAME>' } : {}),
+            ...(hasCred ? { credential: '<TURN-CREDENTIAL>' } : {}),
+        };
+    });
+}
 
 // M38-nat-impl-phase1 — reflexive (public) IP:port for THIS browser,
 // discovered by the orchestrator via a Node.js STUN client
@@ -1231,8 +1257,14 @@ async function runMeshSessionPerPair(mesh) {
         if (typeof WebAssembly.Suspending !== 'function') {
             log('WARN: WebAssembly.Suspending not present — JSPI likely disabled');
         }
-        if (ICE_SERVERS.length > 0) log(`iceServers=${JSON.stringify(ICE_SERVERS)}`);
-        else log('iceServers=[] (loopback host candidates only)');
+        if (ICE_SERVERS.length > 0) {
+            // M39-nat-impl-phase2 — never log raw TURN credentials.
+            // ICE_SERVERS is passed intact to RTCPeerConnection; only
+            // the log-line surface is redacted.
+            log(`iceServers=${JSON.stringify(redactIceServersForLog(ICE_SERVERS))}`);
+        } else {
+            log('iceServers=[] (loopback host candidates only)');
+        }
         // M38-nat-impl-phase1 — log the local peer's STUN-discovered
         // reflexive address (or "none" when the orchestrator did not
         // supply one). This is the ground-truth line an operator or

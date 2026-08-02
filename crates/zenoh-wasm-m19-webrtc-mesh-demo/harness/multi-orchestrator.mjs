@@ -54,6 +54,10 @@
 // M19_SETTLE_MS, M19_COUNT, M19_TIMEOUT_MS, M19_CDP_PORT_BASE,
 // M19_CHROME_SPAWN_STAGGER_MS, M19_NAV_STAGGER_MS,
 // M19_CDP_WAIT_TIMEOUT_MS, ICE_SERVERS_JSON, CHROME_BINARY).
+//
+// M39-nat-impl-phase2: iceServers is auto-assembled via
+// harness/ice-config.mjs from M19_STUN_* / M19_TURN_* env vars.
+// ICE_SERVERS_JSON still wins as the pre-M39 escape hatch.
 
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -61,6 +65,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// M39-nat-impl-phase2 — env-driven STUN + TURN assembly. See
+// harness/ice-config.mjs for the full env-var contract.
+import { buildIceServers, stringifyRedacted } from './ice-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CRATE_ROOT = path.resolve(__dirname, '..');
@@ -134,7 +141,12 @@ const M19_SETTLE_MS = Math.max(500, parseInt(process.env.M19_SETTLE_MS || '10000
 // as ?holdAfterDoneMs=. See driver.js for the design; scripts/m33-*.sh
 // use the M19_HOLD_AFTER_DONE_MS env var. Default 30000 (30s).
 const M19_HOLD_AFTER_DONE_MS = Math.max(0, parseInt(process.env.M19_HOLD_AFTER_DONE_MS || '30000', 10));
-const ICE_SERVERS_JSON = process.env.ICE_SERVERS_JSON || '';
+// M39-nat-impl-phase2 — auto-assemble iceServers from env (STUN +
+// optional operator-provided TURN). `ICE_SERVERS_JSON` (pre-M39
+// escape hatch) still wins the whole build if set. See
+// harness/ice-config.mjs for the full precedence + env-var contract.
+const ICE_SERVERS = buildIceServers(process.env, (msg) => console.log(`[multi-orch/ice] ${msg}`));
+const ICE_SERVERS_JSON_STR = ICE_SERVERS.length > 0 ? JSON.stringify(ICE_SERVERS) : '';
 
 const MESH_MULTI_LINK = process.env.MESH_MULTI_LINK !== '0';
 const MESH_TOPOLOGY = (process.env.MESH_TOPOLOGY || 'chord').toLowerCase();
@@ -147,15 +159,9 @@ if (!['peer', 'router'].includes(MESH_ZENOH_MODE)) {
     console.error(`[multi-orch] MESH_ZENOH_MODE must be 'peer' or 'router' (got '${MESH_ZENOH_MODE}')`);
     process.exit(2);
 }
-if (ICE_SERVERS_JSON) {
-    try {
-        const parsed = JSON.parse(ICE_SERVERS_JSON);
-        if (!Array.isArray(parsed)) throw new Error('not an array');
-    } catch (e) {
-        console.error(`[multi-orch] ICE_SERVERS_JSON invalid: ${e.message}`);
-        process.exit(2);
-    }
-}
+// M39-nat-impl-phase2 — surface the resolved iceServers shape once at
+// boot. TURN credentials are redacted; only entry counts + url shapes.
+console.log(`[multi-orch] iceServers=${stringifyRedacted(ICE_SERVERS)} (${ICE_SERVERS.length} entries)`);
 
 const CHROME =
     process.env.CHROME_BINARY ||
@@ -489,7 +495,11 @@ await Promise.all(MY_PEER_IDS.map(async (peerId) => {
 // shards) so every peer computes the same Chord topology and
 // initiates offers to peers in the OTHER shard the same way it
 // does to peers in its own shard.
-const iceServersQ = ICE_SERVERS_JSON ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON)}` : '';
+// M39-nat-impl-phase2 — thread the (auto-assembled or ICE_SERVERS_JSON-
+// overridden) list to every browser as `?iceServers=<JSON>`. Real TURN
+// credentials, if configured, do land in the URL because the browser
+// hands them to `RTCPeerConnection` for TURN authentication.
+const iceServersQ = ICE_SERVERS_JSON_STR ? `&iceServers=${encodeURIComponent(ICE_SERVERS_JSON_STR)}` : '';
 const multiLinkQ = `&multiLink=${MESH_MULTI_LINK ? '1' : '0'}`;
 const topologyQ = `&topology=${encodeURIComponent(MESH_TOPOLOGY)}`;
 const allPeersQ = `&allPeers=${encodeURIComponent(ALL_PEER_IDS.join(','))}`;
