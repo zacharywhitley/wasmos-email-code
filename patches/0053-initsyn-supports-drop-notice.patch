@@ -4,8 +4,12 @@ Date: Sun, 2 Aug 2026 08:00:00 -0400
 Subject: [PATCH] feat(m36-initsyn-supports-drop-notice): InitSyn
  SupportsDropNotice extension bit for capability-driven flush gate
 
-Work-in-progress: extension type + codec sites landed. Handshake
-FSM, state carrier, router-side gate, tests to follow.
+Work-in-progress (steps 1-4/5): extension type + codec sites +
+handshake FSM ext + open/accept/cookie plumbing + state carrier
+threaded end-to-end (TransportConfigUnicast +
+transport_unicast_inner trait + outer TransportUnicast accessor +
+Mock impl). Router-side gate + tests + wasm regen + doc to
+follow in the final commit.
 ---
 diff --git a/commons/zenoh-codec/src/transport/init.rs b/commons/zenoh-codec/src/transport/init.rs
 index b6ce085f6..36d0ca462 100644
@@ -240,3 +244,463 @@ index 1504cd91b..422fbaf9d 100644
          }
      }
  }
+diff --git a/io/zenoh-transport/src/unicast/establishment/accept.rs b/io/zenoh-transport/src/unicast/establishment/accept.rs
+index 75910f272..b91c68346 100644
+--- a/io/zenoh-transport/src/unicast/establishment/accept.rs
++++ b/io/zenoh-transport/src/unicast/establishment/accept.rs
+@@ -64,6 +64,11 @@ struct StateTransport {
+     ext_lowlatency: ext::lowlatency::StateAccept,
+     ext_patch: ext::patch::StateAccept,
+     ext_region_name: ext::region_name::StateAccept,
++    // Patch 0053 (M36-initsyn-supports-drop-notice): mirror of the
++    // OpenLink StateOpen slot — see open.rs for the negotiation
++    // semantics; this side follows the identical narrow-to-false
++    // path when the peer's InitSyn omits the extension.
++    ext_drop_notice: ext::drop_notice::StateAccept,
+ }
+ 
+ #[cfg(any(feature = "transport_auth", feature = "transport_compression"))]
+@@ -151,6 +156,9 @@ struct AcceptLink<'a> {
+     ext_patch: ext::patch::PatchFsm<'a>,
+     ext_south: Option<RemoteBoundCallback>,
+     ext_region_name: ext::region_name::RegionNameFsm,
++    // Patch 0053 (M36-initsyn-supports-drop-notice): FSM handle
++    // for the SupportsDropNotice extension on the accept side.
++    ext_drop_notice: ext::drop_notice::DropNoticeFsm<'a>,
+ }
+ 
+ #[async_trait]
+@@ -291,6 +299,17 @@ impl<'a, 'b: 'a> AcceptFsm for &'a mut AcceptLink<'b> {
+             .await
+             .map_err(|e| (e, Some(close::reason::GENERIC)))?;
+ 
++        // Patch 0053 (M36-initsyn-supports-drop-notice): narrow
++        // the capability bit on the accept side. Symmetric with
++        // the open-side `recv_init_ack` — see open.rs.
++        self.ext_drop_notice
++            .recv_init_syn((
++                &mut state.transport.ext_drop_notice,
++                init_syn.ext_supports_drop_notice,
++            ))
++            .await
++            .map_err(|e| (e, Some(close::reason::GENERIC)))?;
++
+         let output = RecvInitSynOut {
+             other_zid: init_syn.zid,
+             other_whatami: init_syn.whatami,
+@@ -377,6 +396,15 @@ impl<'a, 'b: 'a> AcceptFsm for &'a mut AcceptLink<'b> {
+             .await
+             .map_err(|e| (e, Some(close::reason::GENERIC)))?;
+ 
++        // Patch 0053 (M36-initsyn-supports-drop-notice): emit the
++        // negotiated capability bit back to the initiator via the
++        // InitAck. Symmetric with `open.rs::send_init_syn`.
++        let ext_supports_drop_notice = self
++            .ext_drop_notice
++            .send_init_ack(&state.transport.ext_drop_notice)
++            .await
++            .map_err(|e| (e, Some(close::reason::GENERIC)))?;
++
+         // Create the cookie
+         let (cookie, cookie_nonce): (ZSlice, u64) = {
+             let mut prng = zasynclock!(self.prng);
+@@ -400,6 +428,13 @@ impl<'a, 'b: 'a> AcceptFsm for &'a mut AcceptLink<'b> {
+                 ext_compression: state.link.ext_compression,
+                 ext_patch: state.transport.ext_patch,
+                 ext_region_name: state.transport.ext_region_name,
++                // Patch 0053 (M36-initsyn-supports-drop-notice):
++                // persist the negotiated bit through the InitAck
++                // cookie so the OpenSyn rebuild path can restore
++                // it on `recv_open_syn` (state is reset from the
++                // cookie there — see the corresponding decode
++                // block further down).
++                ext_drop_notice: state.transport.ext_drop_notice,
+             };
+ 
+             let mut encrypted = vec![];
+@@ -436,6 +471,7 @@ impl<'a, 'b: 'a> AcceptFsm for &'a mut AcceptLink<'b> {
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         }
+         .into();
+ 
+@@ -539,6 +575,12 @@ impl<'a, 'b: 'a> AcceptFsm for &'a mut AcceptLink<'b> {
+                 ext_lowlatency: cookie.ext_lowlatency,
+                 ext_patch: cookie.ext_patch,
+                 ext_region_name: cookie.ext_region_name,
++                // Patch 0053 (M36-initsyn-supports-drop-notice):
++                // restore the negotiated state that was persisted
++                // through the InitAck cookie so the
++                // TransportConfigUnicast constructor below sees
++                // the correct value.
++                ext_drop_notice: cookie.ext_drop_notice,
+             },
+             #[cfg(any(feature = "transport_auth", feature = "transport_compression"))]
+             link: StateLink {
+@@ -769,6 +811,9 @@ pub(crate) async fn accept_link(link: LinkUnicast, manager: &TransportManager) -
+         ext_patch: ext::patch::PatchFsm::new(),
+         ext_south: manager.config.bound_callback.clone(),
+         ext_region_name: ext::region_name::RegionNameFsm::new(manager.config.region_name.clone()),
++        // Patch 0053 (M36-initsyn-supports-drop-notice): mirror of
++        // open.rs's AcceptLink initializer for the FSM handle.
++        ext_drop_notice: ext::drop_notice::DropNoticeFsm::new(),
+     };
+ 
+     // Init handshake
+@@ -813,6 +858,11 @@ pub(crate) async fn accept_link(link: LinkUnicast, manager: &TransportManager) -
+                     ),
+                     ext_patch: ext::patch::StateAccept::new(),
+                     ext_region_name: ext::region_name::StateAccept::new(),
++                    // Patch 0053 (M36-initsyn-supports-drop-notice):
++                    // symmetric with open.rs — start with `true`,
++                    // narrow via `recv_init_syn` if the peer
++                    // omitted the extension.
++                    ext_drop_notice: ext::drop_notice::StateAccept::new(true),
+                 },
+                 #[cfg(any(feature = "transport_auth", feature = "transport_compression"))]
+                 link: StateLink {
+@@ -881,6 +931,10 @@ pub(crate) async fn accept_link(link: LinkUnicast, manager: &TransportManager) -
+         auth_id: osyn_out.other_auth_id,
+         patch: state.transport.ext_patch.get(),
+         region_name: state.transport.ext_region_name.other_region_name(),
++        // Patch 0053 (M36-initsyn-supports-drop-notice): symmetric
++        // with open.rs — propagate the negotiated capability bit
++        // into the transport config.
++        is_drop_notice_supported: state.transport.ext_drop_notice.is_drop_notice_supported(),
+     };
+ 
+     let a_config = TransportLinkUnicastConfig {
+diff --git a/io/zenoh-transport/src/unicast/establishment/cookie.rs b/io/zenoh-transport/src/unicast/establishment/cookie.rs
+index ffd9ee74d..942969fbd 100644
+--- a/io/zenoh-transport/src/unicast/establishment/cookie.rs
++++ b/io/zenoh-transport/src/unicast/establishment/cookie.rs
+@@ -46,6 +46,11 @@ pub(crate) struct Cookie {
+     pub(crate) ext_compression: ext::compression::StateAccept,
+     pub(crate) ext_patch: ext::patch::StateAccept,
+     pub(crate) ext_region_name: ext::region_name::StateAccept,
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): persist the
++    /// negotiated capability bit through the encrypted InitAck
++    /// cookie. Restored in `accept.rs::recv_open_syn` when the
++    /// state is rebuilt from the peer-echoed cookie.
++    pub(crate) ext_drop_notice: ext::drop_notice::StateAccept,
+ }
+ 
+ impl<W> WCodec<&Cookie, &mut W> for Zenoh080
+@@ -74,6 +79,10 @@ where
+         self.write(&mut *writer, &x.ext_compression)?;
+         self.write(&mut *writer, &x.ext_patch)?;
+         self.write(&mut *writer, &x.ext_region_name)?;
++        // Patch 0053 (M36-initsyn-supports-drop-notice): last
++        // extension in the cookie encode — appended to minimise
++        // the diff footprint. Order matches the read below.
++        self.write(&mut *writer, &x.ext_drop_notice)?;
+ 
+         Ok(())
+     }
+@@ -106,6 +115,10 @@ where
+         let ext_compression: ext::compression::StateAccept = self.read(&mut *reader)?;
+         let ext_patch: ext::patch::StateAccept = self.read(&mut *reader)?;
+         let ext_region_name: ext::region_name::StateAccept = self.read(&mut *reader)?;
++        // Patch 0053 (M36-initsyn-supports-drop-notice): symmetric
++        // read for the persisted capability bit — mirrors the
++        // encode order above.
++        let ext_drop_notice: ext::drop_notice::StateAccept = self.read(&mut *reader)?;
+ 
+         let cookie = Cookie {
+             zid,
+@@ -125,6 +138,7 @@ where
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_drop_notice,
+         };
+ 
+         Ok(cookie)
+@@ -198,6 +212,10 @@ impl Cookie {
+             ext_compression: ext::compression::StateAccept::rand(),
+             ext_patch: ext::patch::StateAccept::rand(),
+             ext_region_name: ext::region_name::StateAccept::rand(),
++            // Patch 0053 (M36-initsyn-supports-drop-notice):
++            // random `true`/`false` covers both negotiation
++            // outcomes for the codec round-trip test.
++            ext_drop_notice: ext::drop_notice::StateAccept::rand(),
+         }
+     }
+ }
+diff --git a/io/zenoh-transport/src/unicast/establishment/ext/mod.rs b/io/zenoh-transport/src/unicast/establishment/ext/mod.rs
+index 94373f97c..bb68e24b5 100644
+--- a/io/zenoh-transport/src/unicast/establishment/ext/mod.rs
++++ b/io/zenoh-transport/src/unicast/establishment/ext/mod.rs
+@@ -15,6 +15,10 @@
+ pub mod auth;
+ #[cfg(feature = "transport_compression")]
+ pub(crate) mod compression;
++// Patch 0053 (M36-initsyn-supports-drop-notice): FSM for the
++// SupportsDropNotice extension bit — mirrors `lowlatency` in
++// shape (both are `zextunit`-typed boolean capability bits).
++pub(crate) mod drop_notice;
+ pub(crate) mod lowlatency;
+ #[cfg(feature = "transport_multilink")]
+ pub(crate) mod multilink;
+diff --git a/io/zenoh-transport/src/unicast/establishment/open.rs b/io/zenoh-transport/src/unicast/establishment/open.rs
+index d9706adac..c44bc0ab3 100644
+--- a/io/zenoh-transport/src/unicast/establishment/open.rs
++++ b/io/zenoh-transport/src/unicast/establishment/open.rs
+@@ -60,6 +60,12 @@ struct StateTransport {
+     ext_lowlatency: ext::lowlatency::StateOpen,
+     ext_patch: ext::patch::StateOpen,
+     ext_region_name: ext::region_name::StateOpen,
++    // Patch 0053 (M36-initsyn-supports-drop-notice): peer-side
++    // negotiation state for the OAM_DROP_NOTICE capability bit.
++    // Initialised to `true` (this build always speaks M34's OAM
++    // decode path); `recv_init_ack` narrows to `false` if the peer
++    // omitted the extension.
++    ext_drop_notice: ext::drop_notice::StateOpen,
+ }
+ 
+ #[cfg(any(feature = "transport_auth", feature = "transport_compression"))]
+@@ -130,6 +136,9 @@ struct OpenLink<'a> {
+     ext_compression: ext::compression::CompressionFsm<'a>,
+     ext_patch: ext::patch::PatchFsm<'a>,
+     ext_region_name: ext::region_name::RegionNameFsm,
++    // Patch 0053 (M36-initsyn-supports-drop-notice): mirrors
++    // lowlatency's FSM slot — a zero-sized handle for the ext.
++    ext_drop_notice: ext::drop_notice::DropNoticeFsm<'a>,
+     // TODO(regions): move this into `ext::region::RegionFsm` (?)
+     ext_south: Option<RemoteBoundCallback>,
+ }
+@@ -214,6 +223,18 @@ impl<'a, 'b: 'a> OpenFsm for &'a mut OpenLink<'b> {
+             .await
+             .map_err(|e| (e, Some(close::reason::GENERIC)))?;
+ 
++        // Patch 0053 (M36-initsyn-supports-drop-notice): advertise
++        // the capability bit whenever the local side supports the
++        // OAM_DROP_NOTICE receive path. `send_init_syn` returns
++        // `Some(SupportsDropNotice::new())` for the true state,
++        // `None` otherwise; the returned Option is placed directly
++        // into the InitSyn extension slot.
++        let ext_supports_drop_notice = self
++            .ext_drop_notice
++            .send_init_syn(&state.transport.ext_drop_notice)
++            .await
++            .map_err(|e| (e, Some(close::reason::GENERIC)))?;
++
+         let msg: TransportMessage = InitSyn {
+             version: input.mine_version,
+             whatami: input.mine_whatami,
+@@ -230,6 +251,7 @@ impl<'a, 'b: 'a> OpenFsm for &'a mut OpenLink<'b> {
+             ext_compression,
+             ext_patch,
+             ext_region_name,
++            ext_supports_drop_notice,
+         }
+         .into();
+ 
+@@ -386,6 +408,19 @@ impl<'a, 'b: 'a> OpenFsm for &'a mut OpenLink<'b> {
+             .await
+             .map_err(|e| (e, Some(close::reason::GENERIC)))?;
+ 
++        // Patch 0053 (M36-initsyn-supports-drop-notice): narrow the
++        // capability bit. `state.transport.ext_drop_notice` is
++        // reduced to `false` if the peer's InitAck omitted the
++        // extension (pre-M34 peer). The final value flows into
++        // `TransportConfigUnicast::is_drop_notice_supported`.
++        self.ext_drop_notice
++            .recv_init_ack((
++                &mut state.transport.ext_drop_notice,
++                init_ack.ext_supports_drop_notice,
++            ))
++            .await
++            .map_err(|e| (e, Some(close::reason::GENERIC)))?;
++
+         let output = RecvInitAckOut {
+             other_zid: init_ack.zid,
+             other_whatami: init_ack.whatami,
+@@ -654,6 +689,10 @@ pub(crate) async fn open_link(
+         ext_patch: ext::patch::PatchFsm::new(),
+         ext_south: manager.config.bound_callback.clone(),
+         ext_region_name: ext::region_name::RegionNameFsm::new(manager.config.region_name.clone()),
++        // Patch 0053 (M36-initsyn-supports-drop-notice): FSM handle
++        // (zero-sized) for the SupportsDropNotice extension. Matches
++        // the `ext::lowlatency::LowLatencyFsm::new()` shape above.
++        ext_drop_notice: ext::drop_notice::DropNoticeFsm::new(),
+     };
+ 
+     // Clippy raises a warning because `batch_size::UNICAST` is currently equal to `BatchSize::MAX`.
+@@ -687,6 +726,12 @@ pub(crate) async fn open_link(
+                 ),
+                 ext_patch: ext::patch::StateOpen::new(),
+                 ext_region_name: ext::region_name::StateOpen::new(),
++                // Patch 0053 (M36-initsyn-supports-drop-notice):
++                // start with `true` — every M34+ peer speaks the
++                // OAM_DROP_NOTICE receive path. The negotiation
++                // narrows this on `recv_init_ack` if the peer
++                // omitted the extension.
++                ext_drop_notice: ext::drop_notice::StateOpen::new(true),
+             },
+             #[cfg(any(feature = "transport_auth", feature = "transport_compression"))]
+             link: StateLink {
+@@ -762,6 +807,11 @@ pub(crate) async fn open_link(
+         auth_id: UsrPwdId(None),
+         patch: state.transport.ext_patch.get(),
+         region_name: state.transport.ext_region_name.other_region_name(),
++        // Patch 0053 (M36-initsyn-supports-drop-notice): propagate
++        // the negotiated capability bit into the transport config
++        // so the router-side gate can consult it via the
++        // TransportUnicast::is_drop_notice_supported accessor.
++        is_drop_notice_supported: state.transport.ext_drop_notice.is_drop_notice_supported(),
+     };
+ 
+     let o_config = TransportLinkUnicastConfig {
+diff --git a/io/zenoh-transport/src/unicast/mod.rs b/io/zenoh-transport/src/unicast/mod.rs
+index d48fbe4c9..4a148cf72 100644
+--- a/io/zenoh-transport/src/unicast/mod.rs
++++ b/io/zenoh-transport/src/unicast/mod.rs
+@@ -72,6 +72,17 @@ pub(crate) struct TransportConfigUnicast {
+     #[cfg(feature = "auth_usrpwd")]
+     pub(crate) auth_id: UsrPwdId,
+     pub(crate) patch: PatchType,
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): negotiated
++    /// value of the InitSyn `SupportsDropNotice` capability bit.
++    /// `true` iff BOTH peers advertised the extension during the
++    /// InitSyn/InitAck exchange. Consumed by the router-side
++    /// gate in `Gateway::new_transport_unicast` to decide whether
++    /// to spawn the M34 wire-flush task — composed with the M35
++    /// `observability.drop_notice_cadence_ms` config field per the
++    /// M36 landing doc. Pre-M34 peers (which do not advertise the
++    /// bit) resolve to `false` here → no wire task is spawned even
++    /// when the operator has set a cadence.
++    pub(crate) is_drop_notice_supported: bool,
+ }
+ 
+ /// [`TransportUnicast`] is the transport handler returned
+@@ -112,6 +123,21 @@ impl TransportUnicast {
+         Ok(transport.is_shm())
+     }
+ 
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): the
++    /// negotiated `SupportsDropNotice` capability bit for this
++    /// peer. `true` iff both peers advertised the extension during
++    /// the InitSyn/InitAck exchange. Consumed by
++    /// `Gateway::new_transport_unicast` to gate the M34-dropnotice
++    /// wire-flush task spawn — the composition rule is:
++    /// spawn ⇔ `is_drop_notice_supported()` AND cadence `Some(_)`.
++    /// Both halves must be true; either half missing suppresses
++    /// the per-face wire-flush task.
++    #[inline(always)]
++    pub fn is_drop_notice_supported(&self) -> ZResult<bool> {
++        let transport = self.get_inner()?;
++        Ok(transport.is_drop_notice_supported())
++    }
++
+     #[inline(always)]
+     pub fn get_callback(&self) -> ZResult<Option<Arc<dyn TransportPeerEventHandler>>> {
+         let transport = self.get_inner()?;
+diff --git a/io/zenoh-transport/src/unicast/test_helpers.rs b/io/zenoh-transport/src/unicast/test_helpers.rs
+index b127ae518..934101e65 100644
+--- a/io/zenoh-transport/src/unicast/test_helpers.rs
++++ b/io/zenoh-transport/src/unicast/test_helpers.rs
+@@ -65,6 +65,28 @@ pub struct MockTransportUnicastInner {
+     /// return is mapped to `Sent` / `QueueFull` — preserving
+     /// pre-M29 behavior for every existing caller.
+     send_outcome: Option<Arc<dyn Fn() -> ZResult<SendOutcome> + Send + Sync>>,
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): mock override
++    /// for the `is_drop_notice_supported` accessor. Interior mutable
++    /// via `AtomicBool` so a test constructor + a later
++    /// `set_drop_notice_supported(bool)` setter can flip the mock's
++    /// answer without cloning. Default `true` matches production
++    /// semantics (post-M34 peers advertise the capability; the
++    /// negotiation only narrows on the real wire path, and the mock
++    /// bypasses that path entirely). Tests that want to simulate a
++    /// pre-M34 (non-capable) peer flip this to `false`.
++    is_drop_notice_supported: std::sync::atomic::AtomicBool,
++}
++
++impl MockTransportUnicastInner {
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): flip the
++    /// mocked capability bit AFTER construction. `Gateway::
++    /// new_transport_unicast` reads `is_drop_notice_supported()`
++    /// once per new face — call this setter BEFORE handing the
++    /// mock to the harness's `new_face`.
++    pub fn set_drop_notice_supported(&self, v: bool) {
++        self.is_drop_notice_supported
++            .store(v, std::sync::atomic::Ordering::SeqCst);
++    }
+ }
+ 
+ #[async_trait]
+@@ -116,6 +138,16 @@ impl TransportUnicastTrait for MockTransportUnicastInner {
+         unimplemented!("MockTransportUnicastInner::get_config")
+     }
+ 
++    // Patch 0053 (M36-initsyn-supports-drop-notice): override the
++    // trait default (which reads from `get_config()`, which panics
++    // on this mock). The value comes from the mock's own atomic
++    // slot so tests can drive both branches of the router-side
++    // gate deterministically.
++    fn is_drop_notice_supported(&self) -> bool {
++        self.is_drop_notice_supported
++            .load(std::sync::atomic::Ordering::SeqCst)
++    }
++
+     #[cfg(feature = "stats")]
+     fn stats(&self) -> zenoh_stats::TransportStats {
+         unimplemented!("MockTransportUnicastInner::stats")
+@@ -256,6 +288,10 @@ pub fn mock_transport_unicast_with_outcome(
+         // want to source `SendOutcome::Timeout` use the
+         // `_with_send_outcome` variant below.
+         send_outcome: None,
++        // Patch 0053 (M36-initsyn-supports-drop-notice): default
++        // `true` matches production semantics for post-M34 peers.
++        // Tests flip via `set_drop_notice_supported(false)`.
++        is_drop_notice_supported: std::sync::atomic::AtomicBool::new(true),
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner.clone();
+     let transport = TransportUnicast::from(&erased);
+@@ -299,6 +335,11 @@ pub fn mock_transport_unicast_with_send_outcome(
+             )
+         }),
+         send_outcome: Some(send_outcome),
++        // Patch 0053 (M36-initsyn-supports-drop-notice): as with
++        // the sibling constructors, default `true` for production
++        // parity; flip post-construction if a test needs the
++        // pre-M34 peer shape.
++        is_drop_notice_supported: std::sync::atomic::AtomicBool::new(true),
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner.clone();
+     let transport = TransportUnicast::from(&erased);
+@@ -343,6 +384,11 @@ pub fn broken_transport_unicast() -> TransportUnicast {
+         // the SendOutcome-shaped route — get_inner() failing to upgrade
+         // short-circuits BOTH the bool and SendOutcome trait entry points.
+         send_outcome: None,
++        // Patch 0053 (M36-initsyn-supports-drop-notice): the
++        // broken variant's Weak never upgrades so no accessor
++        // (including `is_drop_notice_supported`) is ever reached
++        // through it. Value here is inert.
++        is_drop_notice_supported: std::sync::atomic::AtomicBool::new(true),
+     });
+     let erased: Arc<dyn TransportUnicastTrait> = inner;
+     let transport = TransportUnicast::from(&erased);
+diff --git a/io/zenoh-transport/src/unicast/transport_unicast_inner.rs b/io/zenoh-transport/src/unicast/transport_unicast_inner.rs
+index c30766cec..ff604f410 100644
+--- a/io/zenoh-transport/src/unicast/transport_unicast_inner.rs
++++ b/io/zenoh-transport/src/unicast/transport_unicast_inner.rs
+@@ -117,6 +117,16 @@ pub(crate) trait TransportUnicastTrait: Send + Sync {
+     fn region_name(&self) -> Option<RegionName>;
+     fn get_bound(&self) -> Option<Bound>;
+     fn get_config(&self) -> &TransportConfigUnicast;
++    /// Patch 0053 (M36-initsyn-supports-drop-notice): expose the
++    /// negotiated `SupportsDropNotice` capability bit to the
++    /// router side so `Gateway::new_transport_unicast` can gate
++    /// `spawn_drop_notice_wire_flush` on peer support (composed
++    /// with the M35 `observability.drop_notice_cadence_ms`).
++    /// Default impl reads directly from the transport config
++    /// populated by the establishment FSM.
++    fn is_drop_notice_supported(&self) -> bool {
++        self.get_config().is_drop_notice_supported
++    }
+     #[cfg(feature = "stats")]
+     fn stats(&self) -> zenoh_stats::TransportStats;
+ 
