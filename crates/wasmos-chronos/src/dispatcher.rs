@@ -1,0 +1,792 @@
+//! Dispatcher — invokes targets for eligible occurrences and
+//! retry-ready executions.
+//!
+//! S1 keeps the dispatcher **synchronous**. `ProcedureDispatcher`
+//! from `wasmos-sql-types` is itself sync (its own sync↔async
+//! bridge lives inside the SqlService impl, mirroring
+//! wasmos-scheduler §Sync-invoke → async-tokio). The async driver
+//! that periodically calls [`Dispatcher::tick`] lands in S1g
+//! alongside the `ProcedureProvider` wiring.
+//!
+//! # Per-tick flow
+//!
+//! 1. Scan eligible occurrences (`state = Pending`, `eligible_at <=
+//!    now`). For each: fetch the owning job, create the first
+//!    [`Execution`], transition the occurrence to `Running`, invoke
+//!    the target, record the terminal state.
+//! 2. Scan ready executions (`state = Pending`, `next_attempt_at
+//!    <= now`) — these are retries created in a prior tick. Same
+//!    invoke path; the occurrence is already in `RetryWait` and
+//!    transitions back through `Running` here.
+//!
+//! # Retry classification
+//!
+//! Structured errors returned by targets carry `retryable: bool`.
+//! Chronos honors that flag, then consults
+//! [`crate::types::RetryPolicy::maximum_attempts`] via
+//! [`crate::core::retry_delay`]. Retryable failures within budget
+//! create a fresh [`Execution`] with `next_attempt_at = now +
+//! delay`; retryable-but-exhausted or non-retryable failures
+//! terminate the occurrence.
+//!
+//! # Argument encoding (S1)
+//!
+//! Service-target invocation is stub-simple: Chronos passes an
+//! **empty** argument list to `ProcedureDispatcher::dispatch`
+//! regardless of the target's `argument_encoding`. S2 wires proper
+//! argument decoding (JSON → `Vec<Value>` conversion, WIT value
+//! marshalling, etc.). S1 tests exercise no-arg service targets,
+//! which are sufficient for the S1 exit criterion.
+//!
+//! # Capability enforcement (deferred)
+//!
+//! S1 does not consult `wasmos-capability-authority` from the
+//! dispatch path — that lands in S2 alongside the seven-step
+//! enforcement flow from ADR-0015 §Capability enforcement. Every
+//! dispatched call in S1 succeeds the (missing) authorization gate
+//! and reaches the target.
+//!
+//! # Jitter
+//!
+//! Retry backoff jitter uses a per-dispatcher SplitMix64 PRNG
+//! seeded once at construction. Deterministic per-dispatcher-instance
+//! (good for tests), non-deterministic across instances (adequate
+//! avoidance of retry-storm thundering herd — real system-random is
+//! a follow-up when the workspace picks a `rand` dep).
+
+use std::sync::{Arc, Mutex};
+
+use wasmos_sql_types::dispatcher::ProcedureDispatcher;
+use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureResult};
+
+use wasmos_time::Clock;
+
+use crate::core::{retry_delay, RetryDecision};
+use crate::store::ChronosStore;
+use crate::types::{
+    Datetime, ExecutionError, ExecutionId, ExecutionResult, ExecutionState, InvocationTarget, Job,
+    JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, SchedulerError,
+};
+
+/// Dispatcher configuration.
+#[derive(Debug, Clone, Copy)]
+pub struct DispatcherConfig {
+    /// Max eligible occurrences to process per tick.
+    pub occurrence_batch: u32,
+    /// Max ready executions (retries) to process per tick.
+    pub execution_batch: u32,
+}
+
+impl Default for DispatcherConfig {
+    fn default() -> Self {
+        Self {
+            occurrence_batch: 100,
+            execution_batch: 100,
+        }
+    }
+}
+
+/// Summary of one dispatcher tick.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct DispatcherReport {
+    /// Occurrences transitioned from Pending → dispatch.
+    pub occurrences_dispatched: usize,
+    /// New executions started (first attempts + retries).
+    pub executions_started: usize,
+    /// Executions completed successfully.
+    pub executions_succeeded: usize,
+    /// Executions completed with a non-retryable or budget-exhausted
+    /// failure.
+    pub executions_failed: usize,
+    /// New retry executions created because a prior attempt failed
+    /// retryably within budget.
+    pub retries_scheduled: usize,
+    /// Per-item errors captured without stopping the tick.
+    pub errors: Vec<(uuid::Uuid, SchedulerError)>,
+}
+
+/// The dispatcher.
+pub struct Dispatcher {
+    store: Arc<dyn ChronosStore>,
+    clock: Arc<dyn Clock>,
+    procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
+    config: DispatcherConfig,
+    jitter: Mutex<SplitMix64>,
+}
+
+impl std::fmt::Debug for Dispatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Dispatcher")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Dispatcher {
+    /// Construct a dispatcher.
+    pub fn new(
+        store: Arc<dyn ChronosStore>,
+        clock: Arc<dyn Clock>,
+        procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
+        config: DispatcherConfig,
+    ) -> Self {
+        // Seed from monotonic clock — deterministic-per-instance but
+        // varied across instances / restarts.
+        let seed = clock.monotonic_ns() ^ 0xDEADBEEFCAFEBABE_u64;
+        Self {
+            store,
+            clock,
+            procedure_dispatcher,
+            config,
+            jitter: Mutex::new(SplitMix64::new(seed)),
+        }
+    }
+
+    /// Construct with [`DispatcherConfig::default`].
+    pub fn with_default_config(
+        store: Arc<dyn ChronosStore>,
+        clock: Arc<dyn Clock>,
+        procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
+    ) -> Self {
+        Self::new(store, clock, procedure_dispatcher, DispatcherConfig::default())
+    }
+
+    /// Run one dispatcher tick.
+    pub fn tick(&self) -> Result<DispatcherReport, SchedulerError> {
+        let now = self.now_datetime();
+        let mut report = DispatcherReport::default();
+
+        // Phase 1: eligible occurrences — first-attempt path.
+        let eligible = self
+            .store
+            .scan_eligible_occurrences(now, self.config.occurrence_batch)?;
+        for occ in eligible {
+            match self.dispatch_new_occurrence(&occ, now, &mut report) {
+                Ok(()) => {}
+                Err(e) => report.errors.push((occ.id, e)),
+            }
+        }
+
+        // Phase 2: retry-ready executions.
+        let ready = self
+            .store
+            .scan_ready_executions(now, self.config.execution_batch)?;
+        for exec in ready {
+            match self.dispatch_ready_execution(&exec, now, &mut report) {
+                Ok(()) => {}
+                Err(e) => report.errors.push((exec.id, e)),
+            }
+        }
+
+        Ok(report)
+    }
+
+    fn dispatch_new_occurrence(
+        &self,
+        occ: &Occurrence,
+        now: Datetime,
+        report: &mut DispatcherReport,
+    ) -> Result<(), SchedulerError> {
+        let Some(job) = self.store.get_job(occ.job_id)? else {
+            // Job deleted between planner and dispatcher — skip the
+            // occurrence rather than pretending to run.
+            self.store
+                .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+            return Ok(());
+        };
+        // Create the first execution.
+        let exec = self
+            .store
+            .create_execution(occ.id, job.id, 1, None, now)?;
+        report.executions_started += 1;
+        report.occurrences_dispatched += 1;
+        self.store.set_occurrence_state(occ.id, OccurrenceState::Running)?;
+        self.run_execution(&exec, occ, &job, now, report)
+    }
+
+    fn dispatch_ready_execution(
+        &self,
+        exec: &crate::types::Execution,
+        now: Datetime,
+        report: &mut DispatcherReport,
+    ) -> Result<(), SchedulerError> {
+        let Some(job) = self.store.get_job(exec.job_id)? else {
+            self.store
+                .complete_execution(
+                    exec.id,
+                    ExecutionState::Cancelled,
+                    ExecutionResult::Failure(ExecutionError {
+                        domain: "chronos.dispatch".into(),
+                        code: "job-missing".into(),
+                        message: "job deleted while execution was pending".into(),
+                        retryable: false,
+                        retry_after: None,
+                        details: vec![],
+                    }),
+                    now,
+                )?;
+            return Ok(());
+        };
+        let Some(occ) = self.store.get_occurrence(exec.occurrence_id)? else {
+            // Should not happen — occurrences are retained until
+            // retention compaction. Log and give up.
+            self.store
+                .complete_execution(
+                    exec.id,
+                    ExecutionState::Cancelled,
+                    ExecutionResult::Failure(ExecutionError {
+                        domain: "chronos.dispatch".into(),
+                        code: "occurrence-missing".into(),
+                        message: "occurrence missing for pending execution".into(),
+                        retryable: false,
+                        retry_after: None,
+                        details: vec![],
+                    }),
+                    now,
+                )?;
+            return Ok(());
+        };
+        report.executions_started += 1;
+        self.store
+            .set_occurrence_state(occ.id, OccurrenceState::Running)?;
+        self.run_execution(exec, &occ, &job, now, report)
+    }
+
+    fn run_execution(
+        &self,
+        exec: &crate::types::Execution,
+        occ: &Occurrence,
+        job: &Job,
+        now: Datetime,
+        report: &mut DispatcherReport,
+    ) -> Result<(), SchedulerError> {
+        // Transition to Running + stamp started_at.
+        let exec = self.store.mark_execution_running(exec.id, now)?;
+        // Invoke the target.
+        let dispatch_result = self.invoke_target(&job.target, &exec, occ);
+        let attempt = exec.attempt_count;
+        match dispatch_result {
+            Ok(_procedure_result) => {
+                self.store.complete_execution(
+                    exec.id,
+                    ExecutionState::Succeeded,
+                    ExecutionResult::Success(vec![]),
+                    now,
+                )?;
+                self.store
+                    .set_occurrence_state(occ.id, OccurrenceState::Succeeded)?;
+                report.executions_succeeded += 1;
+                Ok(())
+            }
+            Err(err) => self.handle_failure(&exec, occ, job, attempt, err, now, report),
+        }
+    }
+
+    fn handle_failure(
+        &self,
+        exec: &crate::types::Execution,
+        occ: &Occurrence,
+        job: &Job,
+        attempt: u32,
+        err: ExecutionError,
+        now: Datetime,
+        report: &mut DispatcherReport,
+    ) -> Result<(), SchedulerError> {
+        // Record the failure on this execution.
+        self.store.complete_execution(
+            exec.id,
+            ExecutionState::Failed,
+            ExecutionResult::Failure(err.clone()),
+            now,
+        )?;
+        if !err.retryable {
+            self.store
+                .set_occurrence_state(occ.id, OccurrenceState::Failed)?;
+            report.executions_failed += 1;
+            return Ok(());
+        }
+        let roll = self.next_jitter_roll();
+        match retry_delay(&job.policies.retry, attempt, roll) {
+            RetryDecision::GiveUp => {
+                self.store
+                    .set_occurrence_state(occ.id, OccurrenceState::Failed)?;
+                report.executions_failed += 1;
+                Ok(())
+            }
+            RetryDecision::RetryAfter(delay) => {
+                let next_at = add_duration(now, delay);
+                self.store
+                    .create_execution(occ.id, job.id, attempt + 1, Some(next_at), now)?;
+                self.store
+                    .set_occurrence_state(occ.id, OccurrenceState::RetryWait)?;
+                report.retries_scheduled += 1;
+                Ok(())
+            }
+        }
+    }
+
+    fn invoke_target(
+        &self,
+        target: &InvocationTarget,
+        exec: &crate::types::Execution,
+        occ: &Occurrence,
+    ) -> Result<ProcedureResult, ExecutionError> {
+        let service = match target {
+            InvocationTarget::Service(s) => s,
+            InvocationTarget::Component(_) => {
+                return Err(ExecutionError {
+                    domain: "chronos.dispatch".into(),
+                    code: "unsupported-target".into(),
+                    message: "component targets are not supported in S1".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                });
+            }
+            InvocationTarget::Actor(_) => {
+                return Err(ExecutionError {
+                    domain: "chronos.dispatch".into(),
+                    code: "unsupported-target".into(),
+                    message: "actor targets are not supported in S1".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                });
+            }
+        };
+        // S1: pass empty arguments. Argument decoding lands in S2.
+        // The dispatched procedure sees no args regardless of the
+        // target's argument_encoding.
+        let context = build_context(exec.id, occ.id);
+        self.procedure_dispatcher
+            .dispatch(&service.service, &service.operation, &[], &context)
+            .map_err(procedure_err_to_execution_err)
+    }
+
+    fn now_datetime(&self) -> Datetime {
+        let ns = self.clock.now_ns();
+        let secs = ns / 1_000_000_000;
+        let nanos = ns % 1_000_000_000;
+        Datetime {
+            seconds: i64::try_from(secs).unwrap_or(i64::MAX),
+            nanoseconds: u32::try_from(nanos).unwrap_or(0),
+        }
+    }
+
+    fn next_jitter_roll(&self) -> f64 {
+        let mut prng = self.jitter.lock().expect("jitter mutex poisoned");
+        prng.next_f64()
+    }
+}
+
+// ---------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------
+
+fn build_context(exec_id: ExecutionId, occ_id: OccurrenceId) -> InvocationContext {
+    // S1: no capability enforcement, so principal and capabilities
+    // carry placeholder shapes. S2 populates them from the job's
+    // execution-identity.
+    InvocationContext {
+        principal: "service:wasmos-chronos".into(),
+        capabilities: vec![],
+        correlation_id: format!("chronos:{exec_id}"),
+        operation_id: Some(format!("chronos:{occ_id}")),
+    }
+}
+
+fn procedure_err_to_execution_err(err: ProcedureError) -> ExecutionError {
+    let (code, retryable, message) = match &err {
+        ProcedureError::NotFound => ("not-found", false, "procedure not found".into()),
+        ProcedureError::Unauthorized => ("unauthorized", false, "unauthorized".into()),
+        ProcedureError::InvalidArgument(s) => ("invalid-argument", false, s.clone()),
+        ProcedureError::Conflict(s) => ("conflict", true, s.clone()),
+        ProcedureError::Internal(s) => ("internal", true, s.clone()),
+    };
+    ExecutionError {
+        domain: "target".into(),
+        code: code.into(),
+        message,
+        retryable,
+        retry_after: None,
+        details: vec![KeyValue {
+            key: "procedure-error".into(),
+            value: format!("{err:?}"),
+        }],
+    }
+}
+
+fn add_duration(t: Datetime, d: crate::types::Duration) -> Datetime {
+    let total_secs = t
+        .seconds
+        .saturating_add(i64::try_from(d.seconds).unwrap_or(i64::MAX));
+    let total_nanos = t.nanoseconds.saturating_add(d.nanoseconds);
+    let overflow_secs = i64::from(total_nanos / 1_000_000_000);
+    Datetime {
+        seconds: total_secs.saturating_add(overflow_secs),
+        nanoseconds: total_nanos % 1_000_000_000,
+    }
+}
+
+// ---------------------------------------------------------------------
+// SplitMix64 PRNG (dep-free)
+// ---------------------------------------------------------------------
+
+#[derive(Debug)]
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    #[allow(clippy::cast_precision_loss)]
+    fn next_f64(&mut self) -> f64 {
+        (self.next_u64() as f64) / (u64::MAX as f64)
+    }
+}
+
+// Suppress unused import warnings on JobId — used only in tests.
+#[allow(dead_code)]
+type _KeepJobId = JobId;
+
+// ---------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    use wasmos_sql_types::value::Value as SqlValue;
+    use wasmos_time::VirtualClock;
+
+    use crate::store::InMemoryStore;
+    use crate::types::{
+        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
+        ExecutionIdentity, JobPolicies, JobSpec, LocalityPolicy, MisfirePolicy, OnceSchedule,
+        PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy,
+        RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    };
+
+    struct MockDispatcher {
+        calls: Mutex<Vec<(String, String)>>,
+        script: Mutex<Vec<Result<ProcedureResult, ProcedureError>>>,
+    }
+    impl MockDispatcher {
+        fn always_ok() -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(vec![Ok(ProcedureResult::Void); 8]),
+            })
+        }
+        fn with_script(script: Vec<Result<ProcedureResult, ProcedureError>>) -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                script: Mutex::new(script),
+            })
+        }
+        fn call_count(&self) -> usize {
+            self.calls.lock().unwrap().len()
+        }
+    }
+    impl ProcedureDispatcher for MockDispatcher {
+        fn dispatch(
+            &self,
+            schema: &str,
+            procedure: &str,
+            _arguments: &[SqlValue],
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((schema.into(), procedure.into()));
+            let mut script = self.script.lock().unwrap();
+            if script.is_empty() {
+                Ok(ProcedureResult::Void)
+            } else {
+                script.remove(0)
+            }
+        }
+    }
+
+    fn creator() -> PrincipalRef {
+        PrincipalRef {
+            kind: PrincipalKind::User,
+            id: "operator".into(),
+        }
+    }
+
+    fn spec_with_retry(retry: RetryPolicy) -> JobSpec {
+        JobSpec {
+            namespace: "prod".into(),
+            name: "job".into(),
+            schedule: Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_000),
+            }),
+            target: InvocationTarget::Service(ServiceTarget {
+                service: "wasmos.components".into(),
+                operation: "start".into(),
+                request: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            }),
+            identity: ExecutionIdentity {
+                principal: PrincipalRef {
+                    kind: PrincipalKind::Service,
+                    id: "wasmos-chronos".into(),
+                },
+                grants: vec![],
+                interface_hash: None,
+            },
+            policies: JobPolicies {
+                misfire_grace_period: crate::types::Duration::from_secs(60),
+                misfire: MisfirePolicy::FireOnce,
+                concurrency: ConcurrencyPolicy::ForbidOverlap,
+                retry,
+                timeout: TimeoutPolicy {
+                    start_timeout: None,
+                    execution_timeout: None,
+                    cancellation_grace_period: crate::types::Duration::from_secs(30),
+                },
+                delivery: DeliveryPolicy::AtLeastOnce,
+                retention: RetentionPolicy {
+                    successful_executions: crate::types::Duration::from_secs(604_800),
+                    failed_executions: crate::types::Duration::from_secs(2_592_000),
+                    maximum_executions: None,
+                },
+            },
+            placement: PlacementPolicy {
+                required_features: vec![],
+                preferred_features: vec![],
+                required_labels: vec![],
+                preferred_labels: vec![],
+                locality: LocalityPolicy::PreferLocal,
+                fallback: PlacementFallback::Wait,
+            },
+            metadata: vec![],
+            enabled: true,
+        }
+    }
+
+    fn seed_pending_occurrence(store: &InMemoryStore) -> (crate::types::Job, Occurrence) {
+        let now = Datetime::from_unix_secs(1_000);
+        let job = store
+            .create_job(
+                spec_with_retry(RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                }),
+                creator(),
+                now,
+            )
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        (job, occ)
+    }
+
+    fn make_dispatcher(
+        inmem: &Arc<InMemoryStore>,
+        vclock: &Arc<VirtualClock>,
+        mock: &Arc<MockDispatcher>,
+    ) -> Dispatcher {
+        Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+    }
+
+    #[test]
+    fn tick_dispatches_eligible_occurrence_and_marks_succeeded() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let (_job, occ) = seed_pending_occurrence(&inmem);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.occurrences_dispatched, 1);
+        assert_eq!(report.executions_started, 1);
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(mock.call_count(), 1);
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Succeeded);
+    }
+
+    #[test]
+    fn tick_rejects_component_target_as_unsupported_non_retryable() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        // Create a job whose target is a Component (unsupported in S1).
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.target = InvocationTarget::Component(crate::types::ComponentTarget {
+            component: crate::types::ComponentReference::InstalledName("x".into()),
+            interface_name: "wasmos:x/y".into(),
+            function_name: "z".into(),
+            interface_hash: None,
+            arguments: vec![],
+            argument_encoding: ArgumentEncoding::Json,
+        });
+        let now = Datetime::from_unix_secs(1_000);
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_failed, 1);
+        assert_eq!(mock.call_count(), 0); // never reached the mock
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Failed);
+    }
+
+    #[test]
+    fn tick_schedules_retry_on_retryable_failure_within_budget() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        // First attempt: retryable failure. Retry attempt: success.
+        let mock = MockDispatcher::with_script(vec![
+            Err(ProcedureError::Internal("transient".into())),
+            Ok(ProcedureResult::Void),
+        ]);
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let (_job, occ) = seed_pending_occurrence(&inmem);
+        // Tick 1: attempt 1 fails retryably → retry scheduled.
+        let r1 = dis.tick().unwrap();
+        assert_eq!(r1.executions_started, 1);
+        assert_eq!(r1.executions_failed, 0);
+        assert_eq!(r1.retries_scheduled, 1);
+        let occ_now = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(occ_now.state, OccurrenceState::RetryWait);
+        let execs = inmem.list_executions_for_occurrence(occ.id).unwrap();
+        assert_eq!(execs.len(), 2);
+        assert_eq!(execs[1].attempt_count, 2);
+        assert!(execs[1].next_attempt_at.is_some());
+
+        // Advance past retry delay and tick again.
+        vclock.set_unix(1_200);
+        let r2 = dis.tick().unwrap();
+        assert_eq!(r2.executions_started, 1);
+        assert_eq!(r2.executions_succeeded, 1);
+        let occ_final = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(occ_final.state, OccurrenceState::Succeeded);
+    }
+
+    #[test]
+    fn tick_gives_up_when_retry_budget_exhausted() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        // Two failures (max_attempts=2): first fails, second is a retry
+        // that also fails — should give up on the second failure.
+        let mock = MockDispatcher::with_script(vec![
+            Err(ProcedureError::Internal("still transient".into())),
+            Err(ProcedureError::Internal("still transient".into())),
+        ]);
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let now = Datetime::from_unix_secs(1_000);
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 2,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(1)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "give-up".into();
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+
+        // Tick 1: attempt 1 fails → retry.
+        dis.tick().unwrap();
+        vclock.set_unix(1_200);
+        // Tick 2: attempt 2 fails → give up.
+        let r2 = dis.tick().unwrap();
+        assert_eq!(r2.executions_failed, 1);
+        assert_eq!(r2.retries_scheduled, 0);
+        let occ_final = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(occ_final.state, OccurrenceState::Failed);
+    }
+
+    #[test]
+    fn tick_skips_occurrence_whose_job_is_deleted() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let (job, occ) = seed_pending_occurrence(&inmem);
+        // Delete the job — occurrence remains (retention would clean
+        // it up eventually).
+        inmem.delete_job(job.id, 1).unwrap();
+
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_started, 0);
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Skipped);
+    }
+}
