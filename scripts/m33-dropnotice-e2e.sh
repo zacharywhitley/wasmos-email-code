@@ -89,6 +89,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0053 canary present"
+    if ! grep -q "drop_notice_gate_outcome" upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs; then
+        echo "  patch 0054 (M37-gate-audit) not applied (drop_notice_gate_outcome canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0054 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -126,12 +131,15 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # TablesLock::update_config). Patch 0053 (M36-initsyn-supports-drop-
     # notice) contributes 3 more (capable-peer positive path, non-
     # capable-peer suppresses spawn, capable + cadence=0 still no
-    # spawn — AND composition sanity). Total: 17.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 17 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 17 passing tests; see $A_LOG)"
+    # spawn — AND composition sanity). Patch 0054 (M37-gate-audit)
+    # contributes 3 more (ON_CAPABLE, OFF_NON_CAPABLE, OFF_CADENCE_ZERO
+    # arms of the tri-state gate-outcome counter on FaceState).
+    # Total: 20.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 20 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 20 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (17/17 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36)"
+    echo "[m33-e2e]   phase A OK (20/20 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3 M37)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----

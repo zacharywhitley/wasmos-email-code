@@ -1,0 +1,420 @@
+From 0000000000000000000000000000000000000054 Mon Sep 17 00:00:00 2001
+From: m37 <m37@local>
+Date: Sun, 2 Aug 2026 09:00:00 -0400
+Subject: [PATCH] feat(m37-gate-audit): tri-state gate-outcome counter on
+ FaceState for the M35/M36 wire-flush composition
+
+Closes the M36-initsyn-bit M37-followup by adding a per-face
+tri-state audit counter that records which arm of the M35+M36
+wire-flush gate resolved for each face at
+`Gateway::new_transport_unicast` registration time. The M36
+patch surfaced the composition rule:
+
+    spawn ⇔ flush_cadence.is_some() && peer_supports_drop_notice
+
+but left the "how many faces am I suppressing right now, and
+why?" operator question answerable only via
+`RUST_LOG=zenoh::dropnotice=debug` log tails on the "peer non-
+capable" branch — and unobservable at all on the "cadence-zero"
+branch (patch 0052 does not log there because that path is
+operator-driven, not peer-driven). M37 closes that gap with a
+lock-free `Arc<AtomicU64>` slot per face:
+
+    FaceState::drop_notice_gate_outcome: Arc<AtomicU64>
+
+with three encoded values (see `dispatcher::face::drop_notice_
+gate_outcome`):
+
+    0 = ON_CAPABLE       — spawn happened
+    1 = OFF_NON_CAPABLE  — cadence Some, peer NOT capable
+    2 = OFF_CADENCE_ZERO — cadence None (operator disable)
+
+Populated ONCE per face by `Gateway::new_transport_unicast`
+immediately after the M35/M36 gate resolves and BEFORE the
+`spawn_drop_notice_wire_flush` call, so a concurrent operator
+poll never sees the stale initialiser value on a face that has
+already been registered.
+
+Design:
+  * `zenoh/src/net/routing/dispatcher/face.rs`:
+    - `FaceState::drop_notice_gate_outcome: Arc<AtomicU64>` —
+      new field, initialised to `OFF_CADENCE_ZERO` (2) in the
+      `FaceStateBuilder`. The initialiser value only escapes
+      observation on faces that never traverse the gateway path
+      (e.g. `Face::new_local` which does not participate in
+      wire-flush emission at all); every face that does go
+      through `Gateway::new_transport_unicast` gets the value
+      (re)written before the same call that hands the face out.
+    - `pub mod drop_notice_gate_outcome` — labelled encoding
+      constants (`ON_CAPABLE`, `OFF_NON_CAPABLE`,
+      `OFF_CADENCE_ZERO`) for callers that want a pattern-
+      matchable projection. Module rather than enum because the
+      slot is stored as `AtomicU64` — atomics hold integers and
+      a hand-encoded `u64` matches the sibling M18/M20/M33
+      counter shape on the same struct.
+
+  * `zenoh/src/net/routing/gateway.rs`:
+    Directly before the existing M36 `if let Some(cadence)` /
+    `if peer_supports_drop_notice` composition, compute the
+    tri-state outcome and store it on `face.state.drop_notice_
+    gate_outcome`. Two extra changes:
+    - The `match flush_cadence` block mirrors the outer
+      control-flow ordering exactly, so the precedence rule
+      ("cadence-None wins") falls out of the same short-circuit
+      the spawn decision uses.
+    - `Ordering::Relaxed` on the store — this is a scalar
+      write happening ONCE per face at registration time; there
+      is no memory-ordering relationship to protect (the reader
+      is a pre-flight operator poll, not a data-dependency
+      hot path).
+
+  * `zenoh/src/net/tests/regions/dropnotice.rs`: 3 new tests,
+    one per audit-counter arm:
+    - `m37_gate_audit_on_capable` — capable peer + default
+      cadence → counter reads `ON_CAPABLE` (0).
+    - `m37_gate_audit_off_non_capable` — non-capable peer +
+      default cadence → counter reads `OFF_NON_CAPABLE` (1).
+    - `m37_gate_audit_off_cadence_zero` — capable peer +
+      cadence=0 → counter reads `OFF_CADENCE_ZERO` (2), also
+      implicitly verifying the precedence rule (cadence-None
+      wins on the outer arm even when the M36 half is on).
+
+  Total dropnotice suite: 20 tests (5 M33 + 4 M34 + 5 M35 +
+  3 M36 + 3 M37). Full zenoh --lib --features "test unstable"
+  suite: 129/129 passing (126 baseline + 3 new M37).
+
+Wrapper surface (WIT / wasm) — deferred to M38:
+  * The Rust accessor path (`face.state.drop_notice_gate_outcome
+    .load(Ordering::Relaxed)`) is enough for the router-side
+    operator poll story the M36 doc identified. A per-face
+    `session.dropNoticeGateStats() -> list<(u64, u64)>` WIT
+    method (fid → outcome pairs) would be the natural next
+    surface for the wasm side, but that requires threading the
+    FaceState map through the session→gateway→tables read path
+    and re-generating `session.core3.wasm` — enough scope to
+    justify a separate milestone. M37 lands the Rust-side
+    counter + accessor + tests only; the WIT + wrapper surface
+    is queued as the M38-gate-audit-wit followup.
+
+Backward-compat:
+  * Zero wire-protocol change. The tri-state counter is
+    router-internal state.
+  * `cargo check -p zenoh` native + wasm32-wasip2 (--no-default-
+    features --features link-memory) both clean.
+  * M33/M34/M35/M36 dropnotice tests unchanged (17/17 still
+    pass).
+
+See docs/milestone-37-gate-audit.md for the full design record,
+per-file LOC breakdown, and the M38-followup story.
+---
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index 2e91f830a..187001052 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -769,6 +769,72 @@ pub struct FaceState {
+     /// unrecognized-OAM behaviour of pre-M34 receivers).
+     pub(crate) drop_notice_delivery:
+         Arc<Mutex<Option<std::sync::Weak<dyn Fn(DropNotice) + Send + Sync>>>>,
++    /// Patch 0054 (M37-gate-audit) — tri-state counter reflecting
++    /// the outcome of the router-side wire-flush gate that patches
++    /// 0052 (M35) + 0053 (M36) compose at
++    /// `Gateway::new_transport_unicast`. Populated ONCE per face at
++    /// registration time; never mutated afterwards. Operators poll
++    /// the load-side to answer "how many of my faces am I currently
++    /// suppressing wire-flush on, and WHY?" without leaning on
++    /// `RUST_LOG=zenoh::dropnotice=debug` log tails.
++    ///
++    /// Encoding (see [`DropNoticeGateOutcome`] for the labelled
++    /// constants):
++    ///
++    /// * `0` — `OnCapable`: BOTH halves satisfied → the wire-flush
++    ///   task was spawned. The M34 default cadence (or an
++    ///   operator override) is Some(_) AND the peer advertised
++    ///   `SupportsDropNotice` in InitSyn/InitAck.
++    /// * `1` — `OffNonCapable`: the M35 cadence is Some(_) but the
++    ///   peer did NOT advertise `SupportsDropNotice`. Sending the
++    ///   OAM would be 100% wasted (peer would silently drop the
++    ///   unknown OAM id). Same suppression cause as the
++    ///   `M36-initsyn-bit` debug-log branch in gateway.rs.
++    /// * `2` — `OffCadenceZero`: the operator disabled emit via
++    ///   `observability.drop_notice_cadence_ms = 0`. Peer
++    ///   capability is irrelevant on this branch — cadence-None
++    ///   wins per the AND-of-on-signals composition rule
++    ///   (`spawn ⇔ cadence.is_some() && peer_supports_drop_notice`).
++    ///
++    /// Order of precedence when both halves are off (cadence None
++    /// AND peer non-capable): `OffCadenceZero` (2) wins — the
++    /// operator's explicit disable is the higher-signal cause. The
++    /// gateway short-circuits on the outer `if let Some(cadence)`
++    /// arm before ever inspecting `peer_supports_drop_notice`, so
++    /// this precedence falls out of the control flow naturally.
++    ///
++    /// `AtomicU64` matches the shape of the sibling M18/M20/M33
++    /// counters on this struct and gives operators a lock-free
++    /// `Ordering::Relaxed` load for pre-flight sanity checks.
++    /// `Arc<...>` because callers frequently clone the reference
++    /// out for background pollers and metrics scrapers (symmetric
++    /// with the `push_drops` field's ownership shape).
++    pub(crate) drop_notice_gate_outcome: Arc<AtomicU64>,
++}
++
++/// Patch 0054 (M37-gate-audit) — labelled encoding for the values
++/// stored in [`FaceState::drop_notice_gate_outcome`]. See the field
++/// doc for the semantic breakdown; this module exists so operator
++/// tooling (Prometheus label mapper, wasm surface deferred to M38,
++/// etc.) shares one source of truth for the enum values.
++///
++/// Not a Rust `enum` because the slot is stored as `AtomicU64` —
++/// atomics natively hold integers, and a hand-encoded `u64` matches
++/// the shape the rest of the sibling counters use. Callers that
++/// need a labelled projection can pattern-match on the load result
++/// against the constants below.
++pub mod drop_notice_gate_outcome {
++    /// Both halves of the M35/M36 gate satisfied. The per-face
++    /// wire-flush task was spawned.
++    pub const ON_CAPABLE: u64 = 0;
++    /// M35 cadence set, but the peer did not advertise
++    /// `SupportsDropNotice`. Wire-flush spawn was suppressed.
++    pub const OFF_NON_CAPABLE: u64 = 1;
++    /// Operator disabled emit via
++    /// `observability.drop_notice_cadence_ms = 0`. Wire-flush
++    /// spawn was suppressed. Wins over `OFF_NON_CAPABLE` when both
++    /// halves are off (control-flow precedence, see field doc).
++    pub const OFF_CADENCE_ZERO: u64 = 2;
+ }
+ 
+ pub(crate) struct FaceStateBuilder(FaceState);
+@@ -835,6 +901,24 @@ impl FaceStateBuilder {
+             // slot, same shape as `drop_notice_handler`. See the field
+             // doc for the install / clear / deliver lifecycle.
+             drop_notice_delivery: Arc::new(Mutex::new(None)),
++            // Patch 0054 (M37-gate-audit): initialise to
++            // `OFF_CADENCE_ZERO` (2). The value is (over)written
++            // ONCE, unconditionally, by `Gateway::new_transport_
++            // unicast` immediately after the M35/M36 gate resolves —
++            // the initialiser value is only observable on faces that
++            // never traverse the gateway path (e.g. `Face::new_local`,
++            // which does not participate in wire-flush emission at
++            // all). Picking `OFF_CADENCE_ZERO` for the initialiser
++            // matches the "safe operator-disable default" spirit of
++            // patch 0052's cadence-None arm: a face that never went
++            // through the gate is reported as "not currently
++            // wire-flushing" — the most conservative reading — and
++            // is distinguishable at post-mortem from an
++            // `OFF_NON_CAPABLE` face (which explicitly walked the
++            // gate and lost on the M36 half).
++            drop_notice_gate_outcome: Arc::new(AtomicU64::new(
++                drop_notice_gate_outcome::OFF_CADENCE_ZERO,
++            )),
+         })
+     }
+ 
+diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
+index e92bee4f1..1f4a58e09 100644
+--- a/zenoh/src/net/routing/gateway.rs
++++ b/zenoh/src/net/routing/gateway.rs
+@@ -448,6 +448,31 @@ impl Gateway {
+         // in) will still be decoded even if the local router's
+         // send-side gate is off. Symmetric with the M35 note on
+         // gateway.rs L392-399.
++        // Patch 0054 (M37-gate-audit): compute the tri-state
++        // gate outcome alongside the spawn decision. Encoded per
++        // `dispatcher::face::drop_notice_gate_outcome` — the
++        // `OFF_CADENCE_ZERO` arm takes precedence when both halves
++        // are off because the outer `if let Some(cadence)` short-
++        // circuits before we ever consult `peer_supports_drop_notice`,
++        // matching the control-flow ordering documented on the
++        // `FaceState::drop_notice_gate_outcome` field. Store the
++        // resolved value on the face BEFORE the spawn call so a
++        // concurrent operator poll never observes the stale
++        // initialiser value.
++        use crate::net::routing::dispatcher::face::drop_notice_gate_outcome as gate;
++        let gate_outcome = match flush_cadence {
++            Some(_) => {
++                if peer_supports_drop_notice {
++                    gate::ON_CAPABLE
++                } else {
++                    gate::OFF_NON_CAPABLE
++                }
++            }
++            None => gate::OFF_CADENCE_ZERO,
++        };
++        face.state
++            .drop_notice_gate_outcome
++            .store(gate_outcome, Ordering::Relaxed);
+         if let Some(cadence) = flush_cadence {
+             if peer_supports_drop_notice {
+                 face.spawn_drop_notice_wire_flush(cadence);
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 720272b63..69560dca0 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -1465,3 +1465,168 @@ fn m36_capable_peer_with_zero_cadence_still_no_spawn() {
+          only silences the wire flush, not the M18 accounting",
+     );
+ }
++
++// -------------------------------------------------------------------
++// Patch 0054 (M37-gate-audit) — tri-state gate-outcome counter on
++// `FaceState::drop_notice_gate_outcome`. The gateway populates the
++// slot ONCE per face at registration time to one of three values:
++//
++//   0 (ON_CAPABLE)      — spawn happened (cadence Some ∧ peer capable)
++//   1 (OFF_NON_CAPABLE) — cadence Some, peer NOT capable → skipped
++//   2 (OFF_CADENCE_ZERO)— cadence None (operator disable) → skipped
++//
++// The three tests below cover each arm. They do NOT rerun the wire-
++// path assertions (those are already covered by the M36 tests
++// above); the M37 tests focus narrowly on the audit-counter
++// observability contract — reading the slot must give the operator
++// the same three-way answer the M36 gate itself computed.
++// -------------------------------------------------------------------
++
++/// M37 — ON_CAPABLE branch. Capable peer + default cadence → the
++/// wire-flush task IS spawned, and the gate-audit counter reads
++/// `ON_CAPABLE` (`0`). This is the positive-path counterpart of
++/// `m36_capable_peer_spawns_flush_task` (which observes the WIRE
++/// side of the same decision); M37 observes the AUDIT side.
++#[test]
++fn m37_gate_audit_on_capable() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    let outcome = pub_face
++        .face
++        .state
++        .drop_notice_gate_outcome
++        .load(Ordering::Relaxed);
++    assert_eq!(
++        outcome,
++        crate::net::routing::dispatcher::face::drop_notice_gate_outcome::ON_CAPABLE,
++        "M37 ON_CAPABLE broken: capable peer + default cadence must \
++         resolve the gate audit to ON_CAPABLE (0); observed {} (see \
++         `drop_notice_gate_outcome` for the encoding)",
++        outcome,
++    );
++}
++
++/// M37 — OFF_NON_CAPABLE branch. Non-capable peer + default cadence
++/// (cadence half satisfied) → the spawn is skipped on the M36 half
++/// and the gate-audit counter reads `OFF_NON_CAPABLE` (`1`). This
++/// is the audit-side counterpart of
++/// `m36_non_capable_peer_suppresses_spawn`.
++#[test]
++fn m37_gate_audit_off_non_capable() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(false), // pre-M34 peer
++    );
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    let outcome = pub_face
++        .face
++        .state
++        .drop_notice_gate_outcome
++        .load(Ordering::Relaxed);
++    assert_eq!(
++        outcome,
++        crate::net::routing::dispatcher::face::drop_notice_gate_outcome::OFF_NON_CAPABLE,
++        "M37 OFF_NON_CAPABLE broken: non-capable peer + cadence Some \
++         must resolve the gate audit to OFF_NON_CAPABLE (1); observed \
++         {} (see `drop_notice_gate_outcome` for the encoding)",
++        outcome,
++    );
++}
++
++/// M37 — OFF_CADENCE_ZERO branch. Capable peer + cadence=0 (operator
++/// disable) → the spawn is skipped on the M35 half and the gate-
++/// audit counter reads `OFF_CADENCE_ZERO` (`2`). Also implicitly
++/// verifies the precedence rule: when the M35 half is off, we never
++/// consult the M36 half at all — even a capable peer resolves to
++/// `OFF_CADENCE_ZERO`, not `OFF_NON_CAPABLE`.
++#[test]
++fn m37_gate_audit_off_cadence_zero() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_cadence_ms(Some(0))
++        .build();
++
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true), // capable but silenced by cadence=0
++    );
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    let outcome = pub_face
++        .face
++        .state
++        .drop_notice_gate_outcome
++        .load(Ordering::Relaxed);
++    assert_eq!(
++        outcome,
++        crate::net::routing::dispatcher::face::drop_notice_gate_outcome::OFF_CADENCE_ZERO,
++        "M37 OFF_CADENCE_ZERO broken: capable peer + cadence=0 must \
++         resolve the gate audit to OFF_CADENCE_ZERO (2); observed {} \
++         (see `drop_notice_gate_outcome` for the encoding — cadence \
++         precedence should win over peer capability on the outer arm)",
++        outcome,
++    );
++}
