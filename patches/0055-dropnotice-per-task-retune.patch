@@ -1,0 +1,1213 @@
+From 0000000000000000000000000000000000000054 Mon Sep 17 00:00:00 2001
+From: m37 <m37@local>
+Date: Sun, 2 Aug 2026 00:00:00 -0400
+Subject: [PATCH] feat(m37-retune-face): per-task retune of DropNotice
+ wire-flush cadence
+
+Closes the M35 landing doc's §M36-followup for live retune of
+already-spawned per-face DropNotice flush tasks. The M35 patch
+(0052) plumbed `observability.drop_notice_cadence_ms` through
+`TablesLock::update_config`, but only future faces picked up the
+new cadence — already-spawned per-face flush tasks kept their
+spawn-time cadence forever. M36 (patch 0053) chose to focus on the
+InitSyn `SupportsDropNotice` capability bit instead, so this
+followup landed here in M37.
+
+Mechanism: a new `FaceState::drop_notice_wire_flush_cadence_ms:
+Arc<AtomicU64>` slot is the live-mutable cadence carrier. The
+per-face flush task reads it on every loop iteration BEFORE
+sleeping, so a retune takes effect on the NEXT tick without
+needing to abort and respawn. The `0` sentinel serves double duty:
+"no task is running" AND "please exit at the next tick". Cost
+bound: +1 relaxed load per tick, so ~4 loads/sec at the default
+250ms cadence — negligible.
+
+Sentinel semantics (`FaceState::drop_notice_wire_flush_cadence_ms`):
+  * `0` — no task should run. Set at face creation when either the
+    M35 config cadence is `None` OR the M36 peer bit is `false`.
+    A running task that reads `0` breaks its loop within one tick.
+  * `n > 0` — the current flush cadence in milliseconds. Reloaded
+    on every task iteration.
+
+`TablesLock::update_config` transitions per face:
+  * `0 → n` — no task is running; spawn a fresh one.
+  * `n → m` (both > 0) — task running; retunes in place on next
+    tick reload.
+  * `n → 0` — task running; exits at next tick when it reads 0.
+  * `0 → 0` and `n → n` — no-op (skip the atomic swap).
+
+M36 gate preservation: each face caches
+`peer_supports_drop_notice: bool` at construction time (from the
+existing M36 `TransportUnicast::is_drop_notice_supported()` snapshot
+that `Gateway::new_transport_unicast` was already taking).
+`TablesLock::update_config`'s per-face walk clamps a face's target
+cadence to `0` when the peer bit is `false` — a face whose peer
+never advertised the M36 capability stays silent even when the
+operator flips the M35 cadence live.
+
+Wired:
+  * `zenoh/src/net/routing/dispatcher/face.rs`:
+    - New `FaceState` fields: `drop_notice_wire_flush_cadence_ms:
+      Arc<AtomicU64>` (the live-mutable cadence slot) and
+      `peer_supports_drop_notice: bool` (immutable, set at
+      builder time — used by `update_config` to preserve the M36
+      gate on retune).
+    - `FaceStateBuilder::peer_supports_drop_notice(bool)` setter.
+    - `FaceState::retune_drop_notice_wire_flush_cadence_ms(state, ms)`
+      — free-function form (needs `Arc::downgrade(state)` for the
+      spawned task). Handles all four transition cases with a
+      single atomic swap; spawn only on `0 → n`.
+    - `FaceState::emit_drop_notice` / `try_schedule_drop_notice_oam`
+      — moved from Face to FaceState so the M37 flush task can hold
+      only `Weak<FaceState>` (not `WeakFace` — the task is spawned
+      from `TablesLock::update_config` where `Arc<TablesLock>` is
+      not in scope). `Face::emit_drop_notice` is now a thin
+      delegate.
+    - `Face::spawn_drop_notice_wire_flush(cadence)` — reworked to
+      publish via the new atomic. M34's public API preserved; the
+      shape now retunes an existing task in place rather than
+      spawning a duplicate (closes the "duplicate tasks per face"
+      gap M34 flagged).
+  * `zenoh/src/net/routing/gateway.rs`:
+    - Hoisted the M36 `is_drop_notice_supported()` snapshot above
+      the `FaceStateBuilder::new(...)` chain so the builder can
+      cache the value on the face.
+    - Added `.peer_supports_drop_notice(bit)` to the unicast face
+      builder chain. Local / multicast / test-only face-build
+      sites keep the `false` default (they never spawn a wire
+      flush task anyway).
+  * `zenoh/src/net/routing/dispatcher/tables.rs`:
+    - Extended `TablesLock::update_config` with the per-face walk
+      that retunes each face's atomic. Runs unconditionally (not
+      gated on `cadence_changed`) because a face may have been
+      constructed with atomic=0 while `TablesData` holds a
+      non-zero cadence (e.g., face built between two
+      `update_config` calls). Skips the atomic swap when the
+      face's current value already matches the target — cheap.
+    - Traces at info level with per-walk counters: retune count,
+      spawn transitions, disable transitions, total face count.
+  * `zenoh/src/net/tests/regions/dropnotice.rs` — 4 new
+    integration tests:
+    - `m37_live_retune_existing_task_cadence` — 250 → 500 keeps
+      the task alive; asserts atomic value AND continued OAM
+      emission at the new cadence.
+    - `m37_live_disable_existing_task_exits` — Some → 0 makes the
+      task exit within one tick; asserts atomic value AND absence
+      of new OAMs post-disable.
+    - `m37_live_enable_from_disabled_spawns_task` — 0 → Some on
+      an existing face spawns a fresh task; asserts atomic value
+      AND presence of OAMs after enable.
+    - `m37_live_enable_respects_m36_peer_gate` — 0 → Some on a
+      face with `drop_notice_supported=false` MUST NOT spawn a
+      task; asserts atomic stays at 0 AND no OAMs appear.
+
+Backward-compat notes:
+  * M34 wire protocol is unchanged. Zero on-wire delta.
+  * M35 `TablesData::drop_notice_wire_flush_cadence` behaviour is
+    a strict superset — it still applies to faces constructed
+    AFTER `update_config` (as it did in M35), AND now the per-face
+    walk retunes existing faces too.
+  * M36 gate is preserved — a face whose peer never advertised
+    `SupportsDropNotice` stays silent through a live retune.
+  * All 126 pre-existing `zenoh --lib --features test unstable`
+    tests pass unchanged; the new 4 M37 tests are additive
+    (130/130 passing).
+  * `cargo check -p zenoh` native + wasm32-wasip2 clean.
+  * `Face::emit_drop_notice` public API preserved as a delegate
+    to `FaceState::emit_drop_notice` — no test-caller
+    disruption.
+
+Wrapper surface: unchanged. The M37 mechanism is entirely
+internal to the router — the wrapper sends the same
+`SessionConfigUpdate.observability.dropNoticeCadenceMs` payload
+M35 defined. The observable behaviour change is that a mid-run
+`updateConfig` now takes effect on existing faces, not just new
+ones.
+
+See docs/milestone-37-retune-face.md for the design record,
+sentinel choice rationale, and the M38-followup (cadence per
+face on top of the runtime-scoped default).
+
+---
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index 2e91f830a..c247a9405 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -769,6 +769,53 @@ pub struct FaceState {
+     /// unrecognized-OAM behaviour of pre-M34 receivers).
+     pub(crate) drop_notice_delivery:
+         Arc<Mutex<Option<std::sync::Weak<dyn Fn(DropNotice) + Send + Sync>>>>,
++    /// Patch 0054 (M37-retune-face): live-retunable cadence slot for
++    /// the per-face DropNotice OAM flush task. Value semantics:
++    ///
++    ///   * `0` — sentinel: no task should run (either the operator
++    ///     disabled emit via `observability.drop_notice_cadence_ms=0`
++    ///     patch 0052, or the peer did not advertise the M36
++    ///     `SupportsDropNotice` bit patch 0053, or an update_config
++    ///     transitioned an existing task to "please exit at the next
++    ///     tick"). A running task that reads `0` breaks its loop
++    ///     within one iteration.
++    ///   * `n > 0` — the current flush cadence in milliseconds. The
++    ///     spawned task reloads this value on every loop iteration
++    ///     BEFORE sleeping, so a live retune via
++    ///     `TablesLock::update_config` takes effect on the NEXT tick
++    ///     without needing to abort and respawn the task.
++    ///
++    /// Populated at face-creation time in
++    /// `Gateway::new_transport_unicast` from the resolved cadence
++    /// (`TablesData::drop_notice_wire_flush_cadence`) AND-gated on
++    /// the peer's M36 capability bit (`peer_supports_drop_notice`
++    /// below). Retuned in place by `TablesLock::update_config` on
++    /// every observability config delta — the walk sets the atomic
++    /// on each existing face, and (0→N) transitions additionally
++    /// spawn a fresh task.
++    ///
++    /// `Arc<AtomicU64>` (not a plain `AtomicU64`) so the flush task
++    /// can hold a clone independent of the FaceState's own Arc — the
++    /// task reads the same underlying storage regardless of which
++    /// Arc it captured. Cost bound: +1 relaxed load per tick, so
++    /// ~4 loads/sec at the default 250ms cadence — negligible.
++    pub(crate) drop_notice_wire_flush_cadence_ms: Arc<AtomicU64>,
++    /// Patch 0054 (M37-retune-face): cached at face-creation time
++    /// from `TransportUnicast::is_drop_notice_supported()` (patch
++    /// 0053, M36-initsyn-bit). Preserves the M36 router-side gate
++    /// across `TablesLock::update_config` retunes: a face whose
++    /// peer never advertised the capability bit must not be
++    /// enabled by a live cadence change (the peer would silently
++    /// discard the OAM id — same reasoning as the M36 face-
++    /// creation spawn gate).
++    ///
++    /// Plain `bool` (not `AtomicBool`) — the value is set once at
++    /// face construction via `FaceStateBuilder::peer_supports_drop_notice`
++    /// and never mutated after the `Arc::new(builder.build())` seal.
++    /// Default `false` for local / multicast / test paths that
++    /// don't go through the unicast InitSyn negotiation — those
++    /// paths never touch the wire flush task anyway.
++    pub(crate) peer_supports_drop_notice: bool,
+ }
+ 
+ pub(crate) struct FaceStateBuilder(FaceState);
+@@ -835,6 +882,22 @@ impl FaceStateBuilder {
+             // slot, same shape as `drop_notice_handler`. See the field
+             // doc for the install / clear / deliver lifecycle.
+             drop_notice_delivery: Arc::new(Mutex::new(None)),
++            // Patch 0054 (M37-retune-face): cadence slot starts at 0
++            // (no task running). Populated post-build by
++            // `Gateway::new_transport_unicast` via
++            // `FaceState::retune_drop_notice_wire_flush_cadence_ms` once
++            // the M35 config-side cadence and M36 peer-capability bit
++            // have both been resolved — that call is what actually
++            // spawns the initial flush task.
++            drop_notice_wire_flush_cadence_ms: Arc::new(AtomicU64::new(0)),
++            // Patch 0054 (M37-retune-face): defaults to `false`. Set
++            // via `FaceStateBuilder::peer_supports_drop_notice(true)`
++            // in `Gateway::new_transport_unicast` when the M36
++            // capability bit was mutually advertised. Local /
++            // multicast / test-only face-build sites keep the `false`
++            // default — those paths never spawn the wire-flush task,
++            // so the value is inert on them.
++            peer_supports_drop_notice: false,
+         })
+     }
+ 
+@@ -892,6 +955,23 @@ impl FaceStateBuilder {
+         self
+     }
+ 
++    /// Patch 0054 (M37-retune-face): cache the peer-negotiated
++    /// `SupportsDropNotice` capability bit on the face at build time.
++    /// Read by `TablesLock::update_config` when it walks live faces
++    /// deciding whether a cadence retune should enable the wire flush
++    /// task on this face (the M36 gate — a face with a pre-M34 peer
++    /// must never spawn the task, even if the operator later flips
++    /// the M35 config cadence to a non-zero value). Default `false`
++    /// on the underlying struct field; explicit builder setter so the
++    /// unicast face-creation site in `Gateway::new_transport_unicast`
++    /// is the ONE place that flips it to `true` (via a single
++    /// `is_drop_notice_supported()` snapshot on the transport).
++    #[allow(dead_code)]
++    pub(crate) fn peer_supports_drop_notice(mut self, v: bool) -> Self {
++        self.0.peer_supports_drop_notice = v;
++        self
++    }
++
+     pub(crate) fn build(self) -> FaceState {
+         self.0
+     }
+@@ -1131,6 +1211,170 @@ impl FaceState {
+     /// straddling the pair). Slots are visited in DropReason
+     /// discriminant order so the emitted `drops_by_reason` array
+     /// indexes 1:1 with `DropReason::as_index()`.
++    /// Patch 0054 (M37-retune-face): publish a new wire-flush cadence
++    /// on this face and, if no task is currently running (previous
++    /// stored value was 0), spawn a task on `ZRuntime::Net` that ticks
++    /// at the *current* value of the atomic each iteration. A running
++    /// task will pick up a subsequent retune (via a further call to
++    /// this method with a different `ms`) on its next loop reload; a
++    /// running task told to exit (`ms == 0`) breaks its loop within
++    /// one iteration.
++    ///
++    /// The `0` sentinel is load-bearing:
++    ///   * A face-creation-time call with `ms == 0` publishes 0 but
++    ///     does NOT spawn a task — matches the M35 / M36 gates.
++    ///   * An `update_config` call transitioning `n → 0` publishes 0;
++    ///     the existing task's next loop iteration reads 0 and
++    ///     `break`s.
++    ///   * An `update_config` call transitioning `0 → n` publishes n;
++    ///     no task is running (previous value was 0) so a fresh one
++    ///     is spawned.
++    ///   * An `update_config` call transitioning `n → m` (both > 0)
++    ///     publishes m; the existing task's next iteration reads m
++    ///     and sleeps for the new duration.
++    ///
++    /// # Idempotency
++    ///
++    /// A `0 → 0` call is a no-op (no task exists, none is spawned).
++    /// A `n → n` call publishes the same value (touching the atomic
++    /// once, no observable behaviour change).
++    ///
++    /// Free-function form (`&Arc<Self>` receiver) rather than a
++    /// method — the spawned task needs `Arc::downgrade(state)` to
++    /// hold a `Weak<FaceState>` for the upgrade check on each tick.
++    pub(crate) fn retune_drop_notice_wire_flush_cadence_ms(
++        state: &Arc<FaceState>,
++        ms: u64,
++    ) {
++        let old = state
++            .drop_notice_wire_flush_cadence_ms
++            .swap(ms, Ordering::Relaxed);
++        // Two "no spawn" cases:
++        //   * ms == 0 — we're disabling. Either no task is running
++        //     (old == 0, harmless double-store) or one is running
++        //     and will exit at its next tick (old != 0).
++        //   * old != 0 — a task is already running. It will pick up
++        //     the new ms on its next loop iteration; no need to
++        //     spawn a duplicate.
++        if ms == 0 || old != 0 {
++            return;
++        }
++        // Old was 0, new is > 0: no task is running, spawn one.
++        let weak_state = Arc::downgrade(state);
++        let cadence_slot = state.drop_notice_wire_flush_cadence_ms.clone();
++        state.task_controller.spawn_abortable_with_rt(
++            zenoh_runtime::ZRuntime::Net,
++            async move {
++                loop {
++                    // Reload cadence on every iteration — this is the
++                    // whole point of M37: a `TablesLock::update_config`
++                    // that flips the stored ms is picked up here on the
++                    // very next loop entry, without needing to abort
++                    // and respawn.
++                    let current = cadence_slot.load(Ordering::Relaxed);
++                    if current == 0 {
++                        // M37 sentinel: the atomic was cleared by an
++                        // update_config disable OR the face is closing
++                        // (both fine). Exit the task cleanly — the
++                        // TaskController's abort path is redundant on
++                        // this path but harmless.
++                        break;
++                    }
++                    // Clamp to 1ms: guards against a caller storing a
++                    // sub-millisecond value that would busy-spin. The
++                    // resolver in `net::routing::dispatcher::tables`
++                    // never produces a value below 1ms; this is a
++                    // second-line defence.
++                    tokio::time::sleep(std::time::Duration::from_millis(
++                        current.max(1),
++                    ))
++                    .await;
++                    let Some(state) = weak_state.upgrade() else {
++                        // Face closed; exit the task loop. The
++                        // TaskController abort path also fires on
++                        // Face close (see `send_close`); the
++                        // Weak<FaceState> upgrade check catches the
++                        // race where the Face is dropped mid-sleep.
++                        break;
++                    };
++                    // emit_drop_notice is idempotent w.r.t. an empty
++                    // aggregator (returns None + no-op), so the tick
++                    // is cheap when there are no drops to flush.
++                    let _ = state.emit_drop_notice();
++                }
++            },
++        );
++    }
++
++    /// Patch 0054 (M37-retune-face): FaceState-scoped mirror of
++    /// `Face::emit_drop_notice`. The M37 flush task uses
++    /// `Weak<FaceState>` (not `WeakFace`) so the task can be spawned
++    /// from `TablesLock::update_config` where only `Arc<FaceState>`
++    /// is available (not `Arc<TablesLock>` / not `Face`). This
++    /// FaceState variant does not need `tables`; all fields it reads
++    /// (`snapshot_and_reset_drop_notice_aggregator`,
++    /// `drop_notice_handler`, `primitives`) live on `FaceState`.
++    ///
++    /// Behaviour: snapshot+reset the M33 aggregator; if non-empty,
++    /// invoke the M33 handler (if installed) AND schedule an
++    /// OAM(OAM_DROP_NOTICE) frame on the face's Mux (M34 wire path).
++    /// Returns the emitted notice for callers that want to inspect
++    /// what was flushed.
++    ///
++    /// `Face::emit_drop_notice` remains a thin wrapper delegating
++    /// here so external test callers (which use `face.emit_drop_notice()`)
++    /// keep working unchanged.
++    pub(crate) fn emit_drop_notice(&self) -> Option<DropNotice> {
++        let notice = self.snapshot_and_reset_drop_notice_aggregator()?;
++        // Load-and-upgrade the Weak — cheap when None, one Arc bump
++        // + strong-clone when Some. We deliberately CLONE the Arc
++        // out of the mutex before invoking so the mutex is released
++        // BEFORE the handler runs — a handler that reaches back
++        // into the Face for anything would deadlock otherwise.
++        let handler_opt = self
++            .drop_notice_handler
++            .lock()
++            .unwrap()
++            .as_ref()
++            .and_then(|weak| weak.upgrade());
++        if let Some(handler) = handler_opt {
++            handler(notice);
++        }
++        // Wire hop (M34): try to schedule the notice as an
++        // OAM(OAM_DROP_NOTICE) frame on the face's Mux. Best-effort;
++        // no-op on non-Mux primitives.
++        self.try_schedule_drop_notice_oam(&notice);
++        Some(notice)
++    }
++
++    /// Patch 0054 (M37-retune-face): FaceState-scoped mirror of the
++    /// M34 private helper on `Face`. See `FaceState::emit_drop_notice`
++    /// for the rationale. Body is byte-for-byte the same as the Face
++    /// version; only the `self.state.primitives` path collapses to
++    /// `self.primitives`.
++    fn try_schedule_drop_notice_oam(&self, notice: &DropNotice) {
++        let Some(mux) = self.primitives.as_any().downcast_ref::<Mux>() else {
++            return;
++        };
++        let bytes = notice.encode_to_bytes();
++        let buf = zenoh_buffers::ZBuf::from(bytes.to_vec());
++        let mut msg: NetworkMessage = NetworkBody::OAM(Oam {
++            id: OAM_DROP_NOTICE,
++            body: ZExtBody::ZBuf(buf),
++            ext_qos: oam_ext::QoSType::OAM,
++            ext_tstamp: None,
++        })
++        .into();
++        if let Err(e) = mux.handler.schedule(msg.as_mut()) {
++            tracing::debug!(
++                "M34-dropnotice-wire: failed to schedule OAM_DROP_NOTICE \
++                 on face {}: {}",
++                self.zid,
++                e,
++            );
++        }
++    }
++
+     pub(crate) fn snapshot_and_reset_drop_notice_aggregator(&self) -> Option<DropNotice> {
+         let dropped_delta = self
+             .drop_notice_dropped_since_flush
+@@ -1277,73 +1521,12 @@ impl Face {
+     /// (encode + hand to the transport's schedule) — a heavy
+     /// handler blocks the flush loop.
+     pub fn emit_drop_notice(&self) -> Option<DropNotice> {
+-        let notice = self.state.snapshot_and_reset_drop_notice_aggregator()?;
+-        // Load-and-upgrade the Weak — cheap when None, one Arc bump
+-        // + strong-clone when Some. We deliberately CLONE the Arc
+-        // out of the mutex before invoking so the mutex is released
+-        // BEFORE the handler runs — a handler that reaches back
+-        // into the Face for anything would deadlock otherwise.
+-        let handler_opt = self
+-            .state
+-            .drop_notice_handler
+-            .lock()
+-            .unwrap()
+-            .as_ref()
+-            .and_then(|weak| weak.upgrade());
+-        if let Some(handler) = handler_opt {
+-            handler(notice);
+-        }
+-        // Patch 0051 (M34-dropnotice-wire): additionally try to
+-        // schedule the notice as an OAM(OAM_DROP_NOTICE) frame on
+-        // the face's transport, so a remote peer's `DeMux` can
+-        // decode it and bump its own `Session::remote_drop_count`.
+-        // Best-effort — no-op if the face's primitives is not a
+-        // Mux (e.g. a mcast face, a locally-attached Session, or a
+-        // test-only recording Primitives that does not wrap a
+-        // transport). The M33 callback path above stays authoritative
+-        // for the "notice was produced" contract; the wire path is
+-        // strictly additive.
+-        //
+-        // Errors from `transport.schedule` are traced but not
+-        // propagated — the aggregator was already snapshot+reset so
+-        // the deltas are lost either way, and the flush loop should
+-        // not tear down the face on a transient scheduling error.
+-        self.try_schedule_drop_notice_oam(&notice);
+-        Some(notice)
+-    }
+-
+-    /// Patch 0051 (M34-dropnotice-wire) — helper: try to schedule a
+-    /// `DropNotice` as an OAM frame on this face's Mux. No-op if the
+-    /// face's primitives is not a `Mux` (multicast, local, mock-only
+-    /// primitives all share the "no downcastable Mux" trait) or if
+-    /// `Mux::handler.schedule` returns an error (transport torn down;
+-    /// pipeline queue full for OAM traffic — both are unrecoverable
+-    /// for THIS notice but the flush loop keeps ticking).
+-    ///
+-    /// Encodes via `DropNotice::encode_to_bytes` → `ZExtBody::ZBuf`.
+-    /// Fixed-length payload (56 bytes; see `DropNotice::ENCODED_LEN`)
+-    /// so no varint length prefix is needed on the receive side.
+-    fn try_schedule_drop_notice_oam(&self, notice: &DropNotice) {
+-        let Some(mux) = self.state.primitives.as_any().downcast_ref::<Mux>() else {
+-            return;
+-        };
+-        let bytes = notice.encode_to_bytes();
+-        let buf = zenoh_buffers::ZBuf::from(bytes.to_vec());
+-        let mut msg: NetworkMessage = NetworkBody::OAM(Oam {
+-            id: OAM_DROP_NOTICE,
+-            body: ZExtBody::ZBuf(buf),
+-            ext_qos: oam_ext::QoSType::OAM,
+-            ext_tstamp: None,
+-        })
+-        .into();
+-        if let Err(e) = mux.handler.schedule(msg.as_mut()) {
+-            tracing::debug!(
+-                "M34-dropnotice-wire: failed to schedule OAM_DROP_NOTICE \
+-                 on face {}: {}",
+-                self.state.zid,
+-                e,
+-            );
+-        }
++        // Patch 0054 (M37-retune-face): delegate to the FaceState
++        // mirror so both the Face API (test callers) and the M37
++        // background task (which holds only `Weak<FaceState>`) share
++        // one implementation. Behaviour unchanged from M34: snapshot
++        // + optional callback + optional OAM schedule.
++        self.state.emit_drop_notice()
+     }
+ 
+     /// Patch 0051 (M34-dropnotice-wire) — install a receive-side
+@@ -1422,34 +1605,30 @@ impl Face {
+     ///
+     /// # Idempotency
+     ///
+-    /// This method spawns a new task every time it is called;
+-    /// callers wanting one-flush-task-per-face should coordinate
+-    /// externally (M34 leaves the caller responsible — the
+-    /// bookkeeping fits the same shape as the M33 `install_drop_
+-    /// notice_handler` "replaces previous" semantics but is left
+-    /// unenforced here to keep the LOC budget tight).
++    /// Patch 0054 (M37-retune-face): reworked from the M34 shape.
++    /// The method now publishes `cadence` into the FaceState's
++    /// `drop_notice_wire_flush_cadence_ms` atomic and (if no task is
++    /// currently running) spawns one. A second call to this method
++    /// with a different cadence *retunes the existing task in place*
++    /// (via the atomic reload on each tick loop) rather than
++    /// spawning a duplicate — closing the "duplicate tasks per
++    /// face" gap the M34 doc flagged as an M35-followup that got
++    /// deferred to M37.
++    ///
++    /// See `FaceState::retune_drop_notice_wire_flush_cadence_ms` for
++    /// the sentinel / spawn / exit semantics. Cadence sub-1ms values
++    /// are clamped to 1ms inside the task loop to avoid a busy-spin.
+     pub fn spawn_drop_notice_wire_flush(&self, cadence: std::time::Duration) {
+-        let cadence = cadence.max(std::time::Duration::from_millis(1));
+-        let weak = self.downgrade();
+-        self.state
+-            .task_controller
+-            .spawn_abortable_with_rt(zenoh_runtime::ZRuntime::Net, async move {
+-                loop {
+-                    tokio::time::sleep(cadence).await;
+-                    let Some(face) = weak.upgrade() else {
+-                        // Face closed; exit the task loop. The
+-                        // TaskController abort path also fires on
+-                        // Face close (see `send_close`); the WeakFace
+-                        // upgrade check catches the race where the
+-                        // Face is dropped mid-sleep.
+-                        break;
+-                    };
+-                    // emit_drop_notice is idempotent w.r.t. an empty
+-                    // aggregator (returns None + no-op), so the tick
+-                    // is cheap when there are no drops to flush.
+-                    let _ = face.emit_drop_notice();
+-                }
+-            });
++        // Convert to ms with a 1ms floor; store 0 only via the
++        // explicit disable path (update_config or Duration::ZERO
++        // callers). `as_millis()` returns u128; clamp to u64 range
++        // (Duration::MAX is ~2^64 ns so overflow is inconceivable in
++        // practice, but the saturating cast is cheap insurance).
++        let ms = std::cmp::max(
++            1,
++            cadence.as_millis().min(u64::MAX as u128) as u64,
++        );
++        FaceState::retune_drop_notice_wire_flush_cadence_ms(&self.state, ms);
+     }
+ 
+     /// Resolves `expr` to a [`Resource`] (creating it if needed), acquires the [`Tables`] write
+diff --git a/zenoh/src/net/routing/dispatcher/tables.rs b/zenoh/src/net/routing/dispatcher/tables.rs
+index 876b0ce28..012742ab3 100644
+--- a/zenoh/src/net/routing/dispatcher/tables.rs
++++ b/zenoh/src/net/routing/dispatcher/tables.rs
+@@ -661,15 +661,12 @@ impl TablesLock {
+         }
+         // Patch 0052 (M35-dropnotice-capability): mirror the M27
+         // live-update discipline for the DropNotice wire-flush
+-        // cadence. A change here retunes faces constructed AFTER
+-        // this call — see `TablesData::drop_notice_wire_flush_cadence`
+-        // field doc for the "already-spawned tasks keep spawn-time
+-        // cadence" caveat and the M36-followup pointer. No per-face
+-        // walk needed on this side: unlike `drops_by_subscriber_cap`
+-        // which lives on `FaceState` and must be resized in place,
+-        // the cadence is consumed only inside
+-        // `Gateway::new_transport_unicast` and does not exist on
+-        // any face-local slot.
++        // cadence. Patch 0054 (M37-retune-face) closes the M35→M36
++        // followup — the per-face walk BELOW retunes existing tasks
++        // in place via `FaceState::retune_drop_notice_wire_flush_cadence_ms`.
++        // Faces constructed AFTER this call still pick up the new
++        // cadence via the same `tables.data.drop_notice_wire_flush_cadence`
++        // slot in `Gateway::new_transport_unicast`.
+         let new_cadence =
+             resolve_drop_notice_cadence(*config.observability().drop_notice_cadence_ms());
+         let cadence_changed = tables.data.drop_notice_wire_flush_cadence != new_cadence;
+@@ -679,7 +676,8 @@ impl TablesLock {
+                 target: "zenoh::dropnotice",
+                 new_cadence = ?new_cadence,
+                 "M35-dropnotice-capability: updated drop_notice_wire_flush_cadence \
+-                 (applies to faces created after this update)",
++                 (applies to faces created after this update AND live-retunes \
++                 existing tasks via the M37 per-face walk)",
+             );
+         }
+         drop(tables);
+@@ -717,6 +715,83 @@ impl TablesLock {
+                 "M27-live-config: resized drops_by_subscriber cap on live faces",
+             );
+         }
++        // Patch 0054 (M37-retune-face): walk every live face and
++        // retune its DropNotice wire-flush task cadence in place.
++        //
++        // The M35 patch (0052) plumbed the cadence into `TablesData`
++        // but only new faces picked it up — already-spawned tasks kept
++        // ticking at their spawn-time cadence. This walk closes that
++        // gap: `FaceState::retune_drop_notice_wire_flush_cadence_ms`
++        // stores the new cadence in the face's `Arc<AtomicU64>` slot
++        // and (a) an already-running task reads the new value on its
++        // next loop iteration; (b) a `n → 0` retune tells an existing
++        // task to exit at its next tick; (c) a `0 → n` retune spawns
++        // a fresh task for faces that previously had none (either
++        // because the operator's initial cadence was 0 or because the
++        // face was created with `flush_cadence = None`).
++        //
++        // The M36 gate (0053) is preserved per-face via
++        // `FaceState::peer_supports_drop_notice` — a face whose peer
++        // never advertised the capability bit is force-clamped to
++        // ms=0 in this walk regardless of the new config value. That
++        // prevents an operator flipping cadence live from suddenly
++        // spraying OAM_DROP_NOTICE frames at pre-M34 peers who would
++        // silently discard them.
++        //
++        // Runs unconditionally on every `update_config` call (not
++        // gated on `cadence_changed`) because a face constructed
++        // AFTER a previous `update_config(0)` but BEFORE this call
++        // has atomic=0 while `tables.data.drop_notice_wire_flush_cadence`
++        // is `None` — a fresh call with `cadence_changed=false` would
++        // then leave that face silent forever. Cheap either way: one
++        // atomic swap per face, ~few dozen faces on a router in
++        // realistic deployments.
++        let target_ms = match new_cadence {
++            Some(d) => std::cmp::max(1, d.as_millis().min(u64::MAX as u128) as u64),
++            None => 0,
++        };
++        let mut retune_face_count: usize = 0;
++        let mut spawn_transitions: usize = 0;
++        let mut disable_transitions: usize = 0;
++        tables.data.faces.values().for_each(|face_state| {
++            // Preserve the M36 gate: a face whose peer never
++            // advertised `SupportsDropNotice` must never spawn the
++            // wire-flush task — the peer would silently discard the
++            // OAM id, wasting router-side wire capacity.
++            let face_target = if face_state.peer_supports_drop_notice {
++                target_ms
++            } else {
++                0
++            };
++            let old = face_state
++                .drop_notice_wire_flush_cadence_ms
++                .load(std::sync::atomic::Ordering::Relaxed);
++            if old == face_target {
++                // No-op: this face already sits at the target
++                // cadence. Skip the retune call to avoid the atomic
++                // swap (a load is enough to observe this case).
++                return;
++            }
++            if old == 0 && face_target != 0 {
++                spawn_transitions += 1;
++            } else if old != 0 && face_target == 0 {
++                disable_transitions += 1;
++            }
++            retune_face_count += 1;
++            crate::net::routing::dispatcher::face::FaceState::
++                retune_drop_notice_wire_flush_cadence_ms(face_state, face_target);
++        });
++        if retune_face_count > 0 {
++            tracing::info!(
++                target: "zenoh::dropnotice",
++                target_ms,
++                retune_face_count,
++                spawn_transitions,
++                disable_transitions,
++                total_face_count = tables.data.faces.len(),
++                "M37-retune-face: retuned per-face wire-flush task cadence",
++            );
++        }
+         Ok(())
+     }
+ }
+diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
+index e92bee4f1..949f38ebf 100644
+--- a/zenoh/src/net/routing/gateway.rs
++++ b/zenoh/src/net/routing/gateway.rs
+@@ -305,6 +305,23 @@ impl Gateway {
+         let ingress = Arc::new(ArcSwapOption::new(InterceptorsChain::empty().into()));
+         let mux = Arc::new(Mux::new(transport.clone(), InterceptorsChain::empty()));
+ 
++        // Patch 0054 (M37-retune-face): hoist the M36 capability-bit
++        // snapshot ABOVE the `FaceStateBuilder::new(...)` chain so we
++        // can seed `FaceState::peer_supports_drop_notice` at build
++        // time. `TablesLock::update_config` reads that field on live
++        // faces to decide whether a cadence retune should enable the
++        // wire flush task — preserving the M36 gate across live
++        // config changes without a per-retune transport probe. The
++        // original M36 snapshot site (a few lines below, next to
++        // `flush_cadence`) is preserved for the initial spawn
++        // decision, and now happens to load the same value the
++        // builder already cached — the extra `is_drop_notice_supported()`
++        // call is O(1) (a `RwLock` read on the transport config) so
++        // duplicating it once at face-creation time is cheap.
++        let peer_supports_drop_notice_snapshot = transport
++            .is_drop_notice_supported()
++            .unwrap_or(false);
++
+         // Patch 0035 (M25-shard-cap-config): see the same-milestone
+         // comment on `new_session` above for the drop-cap plumbing.
+         let drops_cap = tables.data.push_drops_by_subscriber_cap;
+@@ -323,7 +340,11 @@ impl Gateway {
+                 )
+                 .whatami(whatami)
+                 .ingress_interceptors(ingress.clone())
+-                .drops_by_subscriber_cap(drops_cap);
++                .drops_by_subscriber_cap(drops_cap)
++                // Patch 0054 (M37-retune-face): cache the M36
++                // capability bit on the face for later retune
++                // decisions. See the hoist comment above.
++                .peer_supports_drop_notice(peer_supports_drop_notice_snapshot);
+ 
+                 Arc::new(builder.build())
+             })
+@@ -373,13 +394,12 @@ impl Gateway {
+             .unwrap()
+             .clone();
+         let flush_cadence = tables.data.drop_notice_wire_flush_cadence;
+-        // Patch 0053 (M36-initsyn-supports-drop-notice): snapshot
+-        // the peer-negotiated capability bit. `Ok(false)` from a
+-        // closed transport (unlikely at this exact call site since
+-        // we JUST got its zid/whatami) also suppresses the spawn.
+-        let peer_supports_drop_notice = transport
+-            .is_drop_notice_supported()
+-            .unwrap_or(false);
++        // Patch 0053 (M36-initsyn-supports-drop-notice) + patch 0054
++        // (M37-retune-face): reuse the hoisted snapshot from above.
++        // The value is identical (same transport, same negotiated
++        // config), so a second `is_drop_notice_supported()` call
++        // would be needless work.
++        let peer_supports_drop_notice = peer_supports_drop_notice_snapshot;
+ 
+         drop(wtables);
+         drop(ctrl_lock);
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 720272b63..877cac5c3 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -1465,3 +1465,482 @@ fn m36_capable_peer_with_zero_cadence_still_no_spawn() {
+          only silences the wire flush, not the M18 accounting",
+     );
+ }
++
++// -------------------------------------------------------------------
++// Patch 0054 (M37-retune-face) — per-task live retune tests.
++//
++// The M35 patch (0052) added `TablesLock::update_config` handling for
++// `observability.drop_notice_cadence_ms` — but only retuned the
++// `TablesData` slot that `Gateway::new_transport_unicast` reads at
++// FUTURE face creations. Already-spawned per-face flush tasks kept
++// their spawn-time cadence. The M35 landing doc §M36-followup called
++// this out as a followup; M36 chose to focus on the InitSyn
++// capability bit instead, so the per-task retune landed here in M37.
++//
++// The M37 mechanism: `FaceState.drop_notice_wire_flush_cadence_ms:
++// Arc<AtomicU64>` is the live-mutable cadence slot. The flush task
++// reloads it on every iteration. `TablesLock::update_config` walks
++// every live face and stores the new cadence — a `0 → n` transition
++// spawns a fresh task, an `n → 0` transition tells the existing task
++// to exit at its next tick, an `n → m` transition retunes in place.
++//
++// The M36 gate (`peer_supports_drop_notice`) is preserved per-face:
++// a peer that never advertised the capability bit stays clamped to
++// ms=0 regardless of the operator's live cadence change. That
++// prevents an update_config from unmasking wasted OAM frames at
++// pre-M34 peers.
++// -------------------------------------------------------------------
++
++/// M37 — live retune of an existing task from 250ms → 500ms.
++///
++/// Baseline: face created with the default cadence (Some(250ms)) and
++/// a capable peer (M36 bit default true) has an active flush task
++/// with atomic=250.
++/// Retune: `update_config(500)`. The atomic gets swapped to 500;
++/// the task's next tick reload picks up 500ms.
++/// Assertion: after the retune the atomic reads 500 (proves the walk
++/// ran) and OAM_DROP_NOTICE frames continue to be emitted (proves
++/// the task did NOT exit — it retuned in place).
++///
++/// This is the M35→M36-followup that got deferred to M37: without
++/// the per-face walk, the retune would only affect NEW faces built
++/// after `update_config` and existing tasks would keep flushing at
++/// 250ms forever.
++#[test]
++fn m37_live_retune_existing_task_cadence() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Default cadence (250ms) + capable peer → task spawned at
++    // atomic=250 at face creation.
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Baseline: atomic reads 250 (from face-creation spawn).
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        250,
++        "baseline: face-creation must publish the default 250ms into \
++         the atomic and spawn a task at that cadence",
++    );
++
++    // Live-update to 500ms.
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_cadence_ms(Some(500))
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config with a valid observability delta should succeed");
++
++    // Assertion (1): the per-face atomic was retuned in place. This is
++    // the M37 delta over M35 — pre-M37 this face's atomic would still
++    // read 250 (the task was spawned at 250 and there was no
++    // mechanism to retune it in place).
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        500,
++        "M37 broken: TablesLock::update_config did not retune this \
++         face's cadence atomic — the per-face walk in update_config \
++         should have stored 500ms into the slot the flush task reads",
++    );
++
++    // Assertion (2): the TablesData-level slot ALSO retuned (M35
++    // behaviour preserved).
++    {
++        let tables = zenoh_core::zread!(g.gateway.tables.tables);
++        assert_eq!(
++            tables.data.drop_notice_wire_flush_cadence,
++            Some(StdDuration::from_millis(500)),
++            "M35 regression: TablesData slot must reflect the new cadence \
++             (used by faces built AFTER this call)",
++        );
++    }
++
++    // Assertion (3): the task is STILL emitting — i.e. it retuned in
++    // place, it did NOT exit. Drive drops and check for OAMs on the
++    // recorder within a window that comfortably fits a 500ms tick.
++    let ke = "m37/live/retune";
++    _sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++    for i in 0..5u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++    // Wait a bit more than one 500ms tick.
++    std::thread::sleep(StdDuration::from_millis(900));
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        !oams.is_empty(),
++        "M37 broken: retuning cadence 250 → 500 must NOT cause the task \
++         to exit — post-retune the task should continue emitting at the \
++         new cadence. Observed 0 OAM_DROP_NOTICE frames within a 900ms \
++         window (> one 500ms tick).",
++    );
++}
++
++/// M37 — live disable of an existing task (Some → 0).
++///
++/// Baseline: face created with the default cadence and a capable peer
++/// has an active flush task at atomic=250.
++/// Disable: `update_config(0)`. The atomic gets swapped to 0; the
++/// task reads 0 on its next iteration and breaks.
++/// Assertion: after the disable + a wait longer than the pre-disable
++/// cadence, no NEW OAM_DROP_NOTICE frames appear on the recorder.
++/// The `drops_by_reason` counter continues to accumulate (M18 layer),
++/// but nothing hits the wire.
++///
++/// This exercises the sentinel semantics: 0 is the "please exit at
++/// the next tick" signal, and the task honours it within one iteration
++/// bound by the last known cadence.
++#[test]
++fn m37_live_disable_existing_task_exits() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Baseline sanity: atomic=250, task running.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        250,
++    );
++
++    // Live-update to disable.
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_cadence_ms(Some(0))
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config to disable-cadence should succeed");
++
++    // Assertion (1): atomic is 0 now (sentinel).
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        0,
++        "M37 broken: update_config(0) must clear the per-face atomic \
++         to the exit sentinel",
++    );
++
++    // Wait for the pre-disable task to see the sentinel and exit.
++    // Bounded by the pre-disable cadence (250ms). A generous multiple
++    // absorbs test-scheduler jitter.
++    std::thread::sleep(StdDuration::from_millis(400));
++
++    // Now drive drops and confirm NO new OAM frames appear.
++    let ke = "m37/live/disable";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++    for i in 0..8u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++
++    // Wait a generous multiple of the pre-disable cadence. If the task
++    // had NOT exited, at least one OAM would have appeared here.
++    std::thread::sleep(StdDuration::from_millis(600));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        oams.is_empty(),
++        "M37 broken: update_config(0) must cause the existing flush task \
++         to exit within one pre-disable tick — observed {} OAM_DROP_NOTICE \
++         frames after the disable + a 600ms wait (> two pre-disable \
++         250ms ticks)",
++        oams.len(),
++    );
++
++    // Sanity: the M18 counter DID bump — same discipline as the M35
++    // disable test.
++    let m18_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    assert_eq!(
++        m18_drops, 8,
++        "the underlying drops DID occur — the live disable only silences \
++         the wire flush, not the M18 accounting",
++    );
++}
++
++/// M37 — live enable of a face that was created with cadence=0.
++///
++/// Baseline: face constructed with `drop_notice_cadence_ms=0` — no
++/// task spawned at face creation, atomic=0.
++/// Enable: `update_config(250)`. The atomic goes from 0 to 250; the
++/// per-face walk detects the `0 → n` transition and spawns a fresh
++/// task.
++/// Assertion: after driving drops, OAM_DROP_NOTICE frames appear on
++/// the recorder — proving that a task was spawned in response to the
++/// live enable.
++///
++/// This exercises the third M37 transition case (spawn on `0 → n`
++/// from an existing face). The M36 gate is preserved: the face's
++/// `peer_supports_drop_notice` is true here so the spawn is allowed;
++/// a companion test verifies the peer-gate half of the AND
++/// composition (a face with a non-capable peer stays silent through
++/// a live enable — see `m36_non_capable_peer_suppresses_spawn` for
++/// the face-creation-time analogue).
++#[test]
++fn m37_live_enable_from_disabled_spawns_task() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // Cadence 0 at face creation → no task, atomic=0.
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_cadence_ms(Some(0))
++        .build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(true),
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Baseline: atomic=0, no task.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        0,
++        "baseline: cadence=0 at face creation → atomic starts at 0 \
++         (no task spawned)",
++    );
++
++    // Live-update to enable at 250ms.
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_cadence_ms(Some(250))
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config to enable-cadence should succeed");
++
++    // Assertion (1): the per-face atomic was populated with the new
++    // cadence.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        250,
++        "M37 broken: update_config(250) must populate the per-face \
++         atomic on an existing face that started at 0",
++    );
++
++    // Assertion (2): a task was spawned — driving drops results in
++    // OAM_DROP_NOTICE frames on the recorder. This is what the M37
++    // `0 → n` transition detection does.
++    let ke = "m37/live/enable";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++    for i in 0..5u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++    // Wait a generous multiple of the new cadence.
++    std::thread::sleep(StdDuration::from_millis(600));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        !oams.is_empty(),
++        "M37 broken: update_config from cadence=0 to Some(250) must \
++         SPAWN a fresh flush task on faces that previously had none. \
++         Observed 0 OAM_DROP_NOTICE frames after the enable + drops.",
++    );
++
++    let m18_drops = pub_face.face.state.push_drops.load(Ordering::Relaxed);
++    assert_eq!(m18_drops, 5);
++}
++
++/// M37 — live enable does NOT bypass the M36 gate.
++///
++/// A face whose peer never advertised `SupportsDropNotice` (M36 bit
++/// false) MUST NOT get a wire-flush task spawned even when the
++/// operator flips cadence live from 0 → non-zero. The M36 gate is
++/// AND-composed with the cadence, per the composition rule in
++/// gateway.rs: spawn ⇔ `peer_supports_drop_notice` ∧ `cadence > 0`.
++///
++/// M35's `config_zero_cadence_disables_automatic_wire_flush` locks
++/// in one negative half (cadence=0 wins); the M36
++/// `m36_non_capable_peer_suppresses_spawn` locks in the other half
++/// at face-creation time. This M37 test locks in that the M36 gate
++/// is *also* preserved across live update_config retunes — a
++/// non-capable peer stays silent even when cadence goes 0 → 250 via
++/// update_config.
++#[test]
++fn m37_live_enable_respects_m36_peer_gate() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_cadence_ms(Some(0))
++        .build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .drop_notice_supported(false), // pre-M34 peer
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Live-update to enable at 250ms.
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_cadence_ms(Some(250))
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config to enable-cadence should succeed");
++
++    // Assertion (1): the per-face atomic stays at 0 because the
++    // M36 gate clamped the target for this face.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        0,
++        "M37/M36 gate broken: update_config(250) must NOT populate the \
++         per-face atomic on a face whose peer never advertised \
++         SupportsDropNotice. The M36 gate is AND-composed with cadence \
++         at every retune, not just at face-creation time.",
++    );
++
++    // Assertion (2): no OAM appears even after drops.
++    let ke = "m37/live/enable/no_bypass";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++    for i in 0..8u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++    std::thread::sleep(StdDuration::from_millis(600));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        oams.is_empty(),
++        "M37/M36 gate broken: update_config(250) on a face with \
++         drop_notice_supported=false must NOT spawn a task — observed \
++         {} OAM_DROP_NOTICE frames.",
++        oams.len(),
++    );
++}

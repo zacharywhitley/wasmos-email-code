@@ -94,6 +94,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0054 canary present"
+    if ! grep -q "drop_notice_wire_flush_cadence_ms" upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs; then
+        echo "  patch 0055 (M37-retune-face) not applied (drop_notice_wire_flush_cadence_ms canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0055 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -133,13 +138,16 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # capable-peer suppresses spawn, capable + cadence=0 still no
     # spawn — AND composition sanity). Patch 0054 (M37-gate-audit)
     # contributes 3 more (ON_CAPABLE, OFF_NON_CAPABLE, OFF_CADENCE_ZERO
-    # arms of the tri-state gate-outcome counter on FaceState).
-    # Total: 20.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 20 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 20 passing tests; see $A_LOG)"
+    # arms of the tri-state gate-outcome counter on FaceState). Patch
+    # 0055 (M37-retune-face) contributes 4 more (live retune 250→500
+    # keeps task alive, live disable Some→0 makes task exit, live
+    # enable 0→Some spawns fresh task, live enable respects the M36
+    # peer gate). Total: 24.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 24 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 24 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (20/20 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3 M37)"
+    echo "[m33-e2e]   phase A OK (24/24 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----
