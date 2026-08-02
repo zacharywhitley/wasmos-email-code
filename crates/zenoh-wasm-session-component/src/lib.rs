@@ -123,6 +123,7 @@ use bindings::exports::zenoh::runtime::session::{
     ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle,
     Sample as WitSample, Session as SessionResourceHandle, SessionError,
     SessionInfo as WitSessionInfo, Subscription as SubscriptionResourceHandle,
+    Timestamp as WitTimestamp,
 };
 
 use zenoh::handlers::FifoChannelHandler;
@@ -630,6 +631,23 @@ impl SessionGuest for Component {
 impl GuestSession for SessionResource {
     fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
         self.put_impl(key_expr, payload, None, None, None, None, None, None)
+    }
+
+    /// Milestone 53 — mint a fresh HLC timestamp from this session's
+    /// Hybrid Logical Clock. Returns Err when timestamping is disabled
+    /// on the runtime (upstream falls back to UNIX_EPOCH silently; we
+    /// surface it as an error).
+    fn new_timestamp(&self) -> Result<WitTimestamp, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let ts = session.new_timestamp();
+        Ok(WitTimestamp {
+            ntp64: ts.get_time().as_u64(),
+            zid: ts.get_id().to_string(),
+        })
     }
 
     /// Milestone 48 — session info snapshot. Awaits upstream

@@ -25,13 +25,19 @@
 //     WebSockets and hands them to the guest via registerPreconnected.
 
 import { isRawConfig, serializeConfig, serializeConfigUpdate, type SessionConfig, type SessionConfigUpdate, type RawConfig, type QueryConsolidation } from './config.js';
-import { loadRaw, type RawSession, type RawCongestionControl, type RawSessionInfo } from './raw.js';
+import { loadRaw, type RawSession, type RawCongestionControl, type RawSessionInfo, type RawTimestamp } from './raw.js';
 
 /**
  * Milestone 48 — Wrapper `SessionInfo` type. Identical shape to the
  * raw jco surface; alias for a stable public export from index.ts.
  */
 export type SessionInfo = RawSessionInfo;
+
+/**
+ * Milestone 53 — HLC timestamp record. Identical shape to the raw
+ * jco surface.
+ */
+export type Timestamp = RawTimestamp;
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Publisher } from './publisher.js';
 import { LivelinessToken } from './liveliness.js';
@@ -2201,6 +2207,23 @@ export class Session implements SessionGate {
      * console.log(`I am ${info.zid}; routers=${info.routers.length}, peers=${info.peers.length}`);
      * ```
      */
+    /**
+     * Milestone 53 — mint a fresh HLC timestamp from this session's
+     * Hybrid Logical Clock. Requires the runtime's `timestamping.enabled`
+     * to be true; otherwise the returned timestamp reflects UNIX_EPOCH.
+     */
+    async newTimestamp(): Promise<Timestamp> {
+        this.guardOpen();
+        if (typeof this.raw.newTimestamp !== 'function') {
+            throw new Error(
+                'session.newTimestamp unavailable — wasm baseline predates M53.',
+            );
+        }
+        return this.runGuarded('session.newTimestamp', async () =>
+            wrapAsync(async () => await this.raw.newTimestamp!()),
+        );
+    }
+
     async info(): Promise<SessionInfo> {
         this.guardOpen();
         if (typeof this.raw.info !== 'function') {

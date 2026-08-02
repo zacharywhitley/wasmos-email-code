@@ -151,6 +151,12 @@ export interface RawSessionInfo {
     peers: string[];
 }
 
+/** Milestone 53 — HLC timestamp record. */
+export interface RawTimestamp {
+    ntp64: bigint;
+    zid: string;
+}
+
 /** Milestone 49 — QueryTarget for get. */
 export type RawQueryTarget = 'best-matching' | 'all' | 'all-complete';
 
@@ -282,6 +288,8 @@ export interface RawSession {
      * Optional at runtime for pre-M48 baselines.
      */
     info?(): Promise<RawSessionInfo>;
+    /** Milestone 53 — mint a fresh HLC timestamp. */
+    newTimestamp?(): Promise<RawTimestamp>;
     /**
      * Milestone 49 — extended get with full builder options.
      * Optional at runtime for pre-M49 baselines.

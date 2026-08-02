@@ -716,6 +716,19 @@ interface session {
         all-complete,
     }
 
+    /// Milestone 53 — HLC timestamp from `session.new-timestamp()`.
+    /// Mirrors upstream `uhlc::Timestamp`. Consumers pass this back
+    /// to `put-with-options` / `publisher.put-with-timestamp` to
+    /// attach an explicit timestamp on a published sample.
+    record timestamp {
+        /// NTP64-encoded time value. High 32 bits = seconds since
+        /// NTP epoch (1900-01-01), low 32 bits = fractional seconds.
+        /// Upstream's `Timestamp::get_time().as_u64()`.
+        ntp64: u64,
+        /// Source session's ZenohId (hex-encoded).
+        zid: string,
+    }
+
     /// Milestone 48 — snapshot of session identity + connected peers.
     /// Mirrors upstream `zenoh::info::SessionInfo` accessors (zid,
     /// routers_zid, peers_zid) flattened to a single WIT record so
@@ -766,6 +779,11 @@ interface session {
         /// message enters the local send queue; does NOT wait for peer
         /// acknowledgement.
         put: func(key-expr: string, payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 53 — mint a fresh HLC timestamp from this
+        /// session's Hybrid Logical Clock. Fails when the runtime
+        /// was not initialized with `timestamping.enabled=true`.
+        new-timestamp: func() -> result<timestamp, session-error>;
 
         /// Milestone 48 — snapshot session identity + connected
         /// peers. Awaits upstream's `session.info().zid().await`,

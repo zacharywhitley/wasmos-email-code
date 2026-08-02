@@ -31,7 +31,7 @@ export { Queryable, type QueryableOptions } from './queryable.js';
 export { Publisher } from './publisher.js';
 export { LivelinessToken } from './liveliness.js';
 export type { SampleKind } from './sample.js';
-export type { SessionInfo } from './session.js';
+export type { SessionInfo, Timestamp } from './session.js';
 export {
     ReplyStream,
     type Reply,
