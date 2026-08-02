@@ -1128,6 +1128,14 @@ export class Session implements SessionGate {
             congestionControl?: CongestionControl;
             /** Milestone 46 — attach opaque user bytes to this put. */
             attachment?: Uint8Array;
+            /** Milestone 47 — QoS priority for this put. */
+            priority?: import('./raw.js').RawPriority;
+            /** Milestone 47 — reliability class for this put. */
+            reliability?: import('./raw.js').RawReliability;
+            /** Milestone 47 — express flag (bypass batcher). */
+            express?: boolean;
+            /** Milestone 47 — encoding mime-ish string. */
+            encoding?: string;
         },
     ): Promise<void> {
         this.guardOpen();
@@ -1138,6 +1146,10 @@ export class Session implements SessionGate {
             ? congestionToRaw(options.congestionControl)
             : undefined;
         const rawAtt = options?.attachment;
+        const rawPri = options?.priority;
+        const rawRel = options?.reliability;
+        const rawExp = options?.express;
+        const rawEnc = options?.encoding;
         // Pre-M30 fallback: no putWithOptions on the raw side. Warn
         // once, then dispatch through plain `put` — that path uses
         // the upstream default (CongestionControl::Drop for Push),
@@ -1162,7 +1174,9 @@ export class Session implements SessionGate {
         const rawFn = this.raw.putWithOptions.bind(this.raw);
         await this.runGuarded(
             `session.putWithOptions(${keyExpr})`,
-            async () => wrapAsync(async () => await rawFn(keyExpr, bytes, rawCc, rawAtt)),
+            async () => wrapAsync(async () => await rawFn(
+                keyExpr, bytes, rawCc, rawAtt, rawPri, rawRel, rawExp, rawEnc,
+            )),
         );
     }
 

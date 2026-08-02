@@ -6721,140 +6721,223 @@ Session.prototype.delete = function $delete(arg1) {
 };
 let session010MethodSessionPutWithOptions;
 
-Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3, arg4) {
-  var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable21[(handle1 << 1) + 1] & T_FLAG) === 0) {
+Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
+  var ptr0 = realloc3(0, 0, 4, 64);
+  var handle2 = this[symbolRscHandle];
+  if (!handle2 || (handleTable21[(handle2 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
   }
-  var handle0 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
-  var ptr2 = utf8Encode(arg1, realloc3, memory1);
-  var len2 = utf8EncodedLen;
-  var val3 = arg2;
-  var len3 = val3.byteLength;
-  var ptr3 = realloc3(0, 0, 1, len3 * 1);
-  var src3 = new Uint8Array(val3.buffer || val3, val3.byteOffset, len3 * 1);
-  (new Uint8Array(memory1.buffer, ptr3, len3 * 1)).set(src3);
-  var variant5 = arg3;
-  let variant5_0;
-  let variant5_1;
-  let variant5_2;
-  if (variant5 === null || variant5=== undefined) {
-    variant5_0 = 0;
-    variant5_1 = 0;
-    variant5_2 = 0;
+  var handle1 = handleTable21[(handle2 << 1) + 1] & ~T_FLAG;
+  dataView(memory1).setInt32(ptr0 + 0, handle1, true);
+  var ptr3 = utf8Encode(arg1, realloc3, memory1);
+  var len3 = utf8EncodedLen;
+  dataView(memory1).setUint32(ptr0 + 8, len3, true);
+  dataView(memory1).setUint32(ptr0 + 4, ptr3, true);
+  var val4 = arg2;
+  var len4 = val4.byteLength;
+  var ptr4 = realloc3(0, 0, 1, len4 * 1);
+  var src4 = new Uint8Array(val4.buffer || val4, val4.byteOffset, len4 * 1);
+  (new Uint8Array(memory1.buffer, ptr4, len4 * 1)).set(src4);
+  dataView(memory1).setUint32(ptr0 + 16, len4, true);
+  dataView(memory1).setUint32(ptr0 + 12, ptr4, true);
+  var variant6 = arg3;
+  if (variant6 === null || variant6=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 20, 0, true);
   } else {
-    const e = variant5;
-    var variant4 = e;
-    let variant4_0;
-    let variant4_1;
-    switch (variant4.tag) {
+    const e = variant6;
+    dataView(memory1).setInt8(ptr0 + 20, 1, true);
+    var variant5 = e;
+    switch (variant5.tag) {
       case 'block': {
-        variant4_0 = 0;
-        variant4_1 = 0;
+        dataView(memory1).setInt8(ptr0 + 24, 0, true);
         break;
       }
       case 'drop': {
-        variant4_0 = 1;
-        variant4_1 = 0;
+        dataView(memory1).setInt8(ptr0 + 24, 1, true);
         break;
       }
       case 'block-first': {
-        const e = variant4.val;
-        variant4_0 = 2;
-        variant4_1 = toUint32(e);
+        const e = variant5.val;
+        dataView(memory1).setInt8(ptr0 + 24, 2, true);
+        dataView(memory1).setInt32(ptr0 + 28, toUint32(e), true);
         break;
       }
       default: {
-        throw new TypeError(`invalid variant tag value \`${JSON.stringify(variant4.tag)}\` (received \`${variant4}\`) specified for \`CongestionControl\``);
+        throw new TypeError(`invalid variant tag value \`${JSON.stringify(variant5.tag)}\` (received \`${variant5}\`) specified for \`CongestionControl\``);
       }
     }
-    variant5_0 = 1;
-    variant5_1 = variant4_0;
-    variant5_2 = variant4_1;
   }
-  var variant7 = arg4;
-  let variant7_0;
-  let variant7_1;
-  let variant7_2;
-  if (variant7 === null || variant7=== undefined) {
-    variant7_0 = 0;
-    variant7_1 = 0;
-    variant7_2 = 0;
+  var variant8 = arg4;
+  if (variant8 === null || variant8=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 32, 0, true);
   } else {
-    const e = variant7;
-    var val6 = e;
-    var len6 = val6.byteLength;
-    var ptr6 = realloc3(0, 0, 1, len6 * 1);
-    var src6 = new Uint8Array(val6.buffer || val6, val6.byteOffset, len6 * 1);
-    (new Uint8Array(memory1.buffer, ptr6, len6 * 1)).set(src6);
-    variant7_0 = 1;
-    variant7_1 = ptr6;
-    variant7_2 = len6;
+    const e = variant8;
+    dataView(memory1).setInt8(ptr0 + 32, 1, true);
+    var val7 = e;
+    var len7 = val7.byteLength;
+    var ptr7 = realloc3(0, 0, 1, len7 * 1);
+    var src7 = new Uint8Array(val7.buffer || val7, val7.byteOffset, len7 * 1);
+    (new Uint8Array(memory1.buffer, ptr7, len7 * 1)).set(src7);
+    dataView(memory1).setUint32(ptr0 + 40, len7, true);
+    dataView(memory1).setUint32(ptr0 + 36, ptr7, true);
+  }
+  var variant10 = arg5;
+  if (variant10 === null || variant10=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 44, 0, true);
+  } else {
+    const e = variant10;
+    dataView(memory1).setInt8(ptr0 + 44, 1, true);
+    var val9 = e;
+    let enum9;
+    switch (val9) {
+      case 'real-time': {
+        enum9 = 0;
+        break;
+      }
+      case 'interactive-high': {
+        enum9 = 1;
+        break;
+      }
+      case 'interactive-low': {
+        enum9 = 2;
+        break;
+      }
+      case 'data-high': {
+        enum9 = 3;
+        break;
+      }
+      case 'data': {
+        enum9 = 4;
+        break;
+      }
+      case 'data-low': {
+        enum9 = 5;
+        break;
+      }
+      case 'background': {
+        enum9 = 6;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val9}" is not one of the cases of priority`);
+      }
+    }
+    dataView(memory1).setInt8(ptr0 + 45, enum9, true);
+  }
+  var variant12 = arg6;
+  if (variant12 === null || variant12=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 46, 0, true);
+  } else {
+    const e = variant12;
+    dataView(memory1).setInt8(ptr0 + 46, 1, true);
+    var val11 = e;
+    let enum11;
+    switch (val11) {
+      case 'best-effort': {
+        enum11 = 0;
+        break;
+      }
+      case 'reliable': {
+        enum11 = 1;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val11}" is not one of the cases of reliability`);
+      }
+    }
+    dataView(memory1).setInt8(ptr0 + 47, enum11, true);
+  }
+  var variant13 = arg7;
+  if (variant13 === null || variant13=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 48, 0, true);
+  } else {
+    const e = variant13;
+    dataView(memory1).setInt8(ptr0 + 48, 1, true);
+    dataView(memory1).setInt8(ptr0 + 49, e ? 1 : 0, true);
+  }
+  var variant15 = arg8;
+  if (variant15 === null || variant15=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 52, 0, true);
+  } else {
+    const e = variant15;
+    dataView(memory1).setInt8(ptr0 + 52, 1, true);
+    var ptr14 = utf8Encode(e, realloc3, memory1);
+    var len14 = utf8EncodedLen;
+    dataView(memory1).setUint32(ptr0 + 60, len14, true);
+    dataView(memory1).setUint32(ptr0 + 56, ptr14, true);
   }
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.put-with-options"][Instruction::CallWasm] enter', {
     funcName: '[method]session.put-with-options',
-    paramCount: 11,
+    paramCount: 1,
     async: false,
     postReturn: true,
   });
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionPutWithOptions');
-  const ret = session010MethodSessionPutWithOptions(handle0, ptr2, len2, ptr3, len3, variant5_0, variant5_1, variant5_2, variant7_0, variant7_1, variant7_2);
+  const ret = session010MethodSessionPutWithOptions(ptr0);
   endCurrentTask(4);
-  let variant13;
+  let variant21;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant13= {
+      variant21= {
         tag: 'ok',
         val: undefined
       };
       break;
     }
     case 1: {
-      let variant12;
+      let variant20;
       switch (dataView(memory1).getUint8(ret + 4, true)) {
         case 0: {
-          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
-          var len8 = dataView(memory1).getUint32(ret + 12, true);
-          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
-          variant12= {
+          var ptr16 = dataView(memory1).getUint32(ret + 8, true);
+          var len16 = dataView(memory1).getUint32(ret + 12, true);
+          var result16 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr16, len16));
+          variant20= {
             tag: 'config-parse',
-            val: result8
+            val: result16
           };
           break;
         }
         case 1: {
-          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
-          var len9 = dataView(memory1).getUint32(ret + 12, true);
-          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
-          variant12= {
+          var ptr17 = dataView(memory1).getUint32(ret + 8, true);
+          var len17 = dataView(memory1).getUint32(ret + 12, true);
+          var result17 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr17, len17));
+          variant20= {
             tag: 'connect-failed',
-            val: result9
+            val: result17
           };
           break;
         }
         case 2: {
-          variant12= {
+          variant20= {
             tag: 'already-closed',
           };
           break;
         }
         case 3: {
-          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
-          var len10 = dataView(memory1).getUint32(ret + 12, true);
-          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
-          variant12= {
+          var ptr18 = dataView(memory1).getUint32(ret + 8, true);
+          var len18 = dataView(memory1).getUint32(ret + 12, true);
+          var result18 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr18, len18));
+          variant20= {
             tag: 'invalid-key-expr',
-            val: result10
+            val: result18
           };
           break;
         }
         case 4: {
-          var ptr11 = dataView(memory1).getUint32(ret + 8, true);
-          var len11 = dataView(memory1).getUint32(ret + 12, true);
-          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
-          variant12= {
+          var ptr19 = dataView(memory1).getUint32(ret + 8, true);
+          var len19 = dataView(memory1).getUint32(ret + 12, true);
+          var result19 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr19, len19));
+          variant20= {
             tag: 'other',
-            val: result11
+            val: result19
           };
           break;
         }
@@ -6862,9 +6945,9 @@ Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3, arg
           throw new TypeError('invalid variant discriminant for SessionError');
         }
       }
-      variant13= {
+      variant21= {
         tag: 'err',
-        val: variant12
+        val: variant20
       };
       break;
     }
@@ -6878,7 +6961,7 @@ Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3, arg
     async: false,
     postReturn: true
   });
-  const retCopy = variant13;
+  const retCopy = variant21;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;

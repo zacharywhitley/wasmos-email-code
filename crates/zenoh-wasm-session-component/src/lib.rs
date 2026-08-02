@@ -115,16 +115,17 @@ use bindings::exports::zenoh::runtime::session::{
     DropsByReason as WitDropsByReason,
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestPublisher,
     GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
-    Publisher as PublisherResourceHandle, PutStats as WitPutStats,
+    Priority as WitPriority, Publisher as PublisherResourceHandle, PutStats as WitPutStats,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
-    Queryable as QueryableResourceHandle, ReplyResult as WitReplyResult,
-    ReplyStream as ReplyStreamResourceHandle, Sample as WitSample, Session as SessionResourceHandle,
+    Queryable as QueryableResourceHandle, Reliability as WitReliability,
+    ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle,
+    Sample as WitSample, Session as SessionResourceHandle,
     SessionError, Subscription as SubscriptionResourceHandle,
 };
 
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
-use zenoh::qos::CongestionControl;
+use zenoh::qos::{CongestionControl, Priority, Reliability};
 use zenoh::query::{ConsolidationMode, Query as ZenohQuery, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
 use zenoh::Session as ZenohSession;
@@ -273,6 +274,10 @@ impl SessionResource {
         payload: Vec<u8>,
         cc: Option<WitCongestionControl>,
         attachment: Option<Vec<u8>>,
+        priority: Option<WitPriority>,
+        reliability: Option<WitReliability>,
+        express: Option<bool>,
+        encoding: Option<String>,
     ) -> Result<(), SessionError> {
         // Milestone 17-bc — increment total_puts BEFORE we take the
         // mutex/dispatch. Every call that reached this method counts,
@@ -302,6 +307,21 @@ impl SessionResource {
             // supplied one; upstream builder accepts anything Into<ZBytes>.
             if let Some(att) = attachment {
                 builder = builder.attachment(att);
+            }
+            // Milestone 47 — QoS knobs.
+            if let Some(p) = priority {
+                builder = builder.priority(wit_priority_to_upstream(p));
+            }
+            if let Some(r) = reliability {
+                builder = builder.reliability(wit_reliability_to_upstream(r));
+            }
+            if let Some(x) = express {
+                builder = builder.express(x);
+            }
+            if let Some(enc) = encoding {
+                if !enc.is_empty() {
+                    builder = builder.encoding(enc.as_str());
+                }
             }
             builder
                 .await
@@ -346,6 +366,27 @@ fn wit_congestion_to_upstream(cc: WitCongestionControl) -> CongestionControl {
         WitCongestionControl::Block => CongestionControl::Block,
         WitCongestionControl::Drop => CongestionControl::Drop,
         WitCongestionControl::BlockFirst(_wait_hint_ms) => CongestionControl::BlockFirst,
+    }
+}
+
+/// Milestone 47 — WIT priority enum -> upstream `Priority`.
+fn wit_priority_to_upstream(p: WitPriority) -> Priority {
+    match p {
+        WitPriority::RealTime => Priority::RealTime,
+        WitPriority::InteractiveHigh => Priority::InteractiveHigh,
+        WitPriority::InteractiveLow => Priority::InteractiveLow,
+        WitPriority::DataHigh => Priority::DataHigh,
+        WitPriority::Data => Priority::Data,
+        WitPriority::DataLow => Priority::DataLow,
+        WitPriority::Background => Priority::Background,
+    }
+}
+
+/// Milestone 47 — WIT reliability enum -> upstream `Reliability`.
+fn wit_reliability_to_upstream(r: WitReliability) -> Reliability {
+    match r {
+        WitReliability::BestEffort => Reliability::BestEffort,
+        WitReliability::Reliable => Reliability::Reliable,
     }
 }
 
@@ -461,7 +502,7 @@ impl SessionGuest for Component {
 
 impl GuestSession for SessionResource {
     fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
-        self.put_impl(key_expr, payload, None, None)
+        self.put_impl(key_expr, payload, None, None, None, None, None, None)
     }
 
     /// Milestone 45 — Session::delete forwards to upstream
@@ -495,8 +536,21 @@ impl GuestSession for SessionResource {
         payload: Vec<u8>,
         congestion_control: Option<WitCongestionControl>,
         attachment: Option<Vec<u8>>,
+        priority: Option<WitPriority>,
+        reliability: Option<WitReliability>,
+        express: Option<bool>,
+        encoding: Option<String>,
     ) -> Result<(), SessionError> {
-        self.put_impl(key_expr, payload, congestion_control, attachment)
+        self.put_impl(
+            key_expr,
+            payload,
+            congestion_control,
+            attachment,
+            priority,
+            reliability,
+            express,
+            encoding,
+        )
     }
 
     /// Milestone 17-bc — snapshot the wrapper-side put counters plus

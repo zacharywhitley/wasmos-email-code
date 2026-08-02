@@ -131,6 +131,19 @@ export type RawCongestionControl =
     | { tag: 'drop' }
     | { tag: 'block-first'; val: number };
 
+/** Milestone 47 — QoS priority (user-facing subset; omits Control). */
+export type RawPriority =
+    | 'real-time'
+    | 'interactive-high'
+    | 'interactive-low'
+    | 'data-high'
+    | 'data'
+    | 'data-low'
+    | 'background';
+
+/** Milestone 47 — reliability class. */
+export type RawReliability = 'best-effort' | 'reliable';
+
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
  * Shape mirrors the WIT `drops-by-reason` record; slot order matches
  * upstream `DropReason` enum discriminants (0=QueueFull, 1=FaceClosed,
@@ -174,6 +187,14 @@ export interface RawSession {
         congestionControl: RawCongestionControl | undefined,
         /** Milestone 46 — user-attachment bytes, or undefined. */
         attachment: Uint8Array | undefined,
+        /** Milestone 47 — QoS priority. */
+        priority: RawPriority | undefined,
+        /** Milestone 47 — reliability class. */
+        reliability: RawReliability | undefined,
+        /** Milestone 47 — express flag (bypass batcher). */
+        express: boolean | undefined,
+        /** Milestone 47 — encoding mime-ish string. */
+        encoding: string | undefined,
     ): Promise<void>;
     /**
      * Milestone 17-bc — synchronous snapshot of wrapper-side put

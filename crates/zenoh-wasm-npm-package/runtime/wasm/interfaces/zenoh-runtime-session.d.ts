@@ -107,6 +107,32 @@ export interface CongestionControlBlockFirst {
   tag: 'block-first',
   val: number,
 }
+/**
+ * # Variants
+ * 
+ * ## `"real-time"`
+ * 
+ * ## `"interactive-high"`
+ * 
+ * ## `"interactive-low"`
+ * 
+ * ## `"data-high"`
+ * 
+ * ## `"data"`
+ * 
+ * ## `"data-low"`
+ * 
+ * ## `"background"`
+ */
+export type Priority = 'real-time' | 'interactive-high' | 'interactive-low' | 'data-high' | 'data' | 'data-low' | 'background';
+/**
+ * # Variants
+ * 
+ * ## `"best-effort"`
+ * 
+ * ## `"reliable"`
+ */
+export type Reliability = 'best-effort' | 'reliable';
 
 export class Link {
   /**
@@ -164,7 +190,7 @@ export class Session {
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
   'delete'(keyExpr: string): void;
-  putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined, attachment: Uint8Array | undefined): void;
+  putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, reliability: Reliability | undefined, express: boolean | undefined, encoding: string | undefined): void;
   putStats(): PutStats;
   resetPutStats(): void;
   resetPutStatsAtEpoch(epoch: bigint): void;

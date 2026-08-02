@@ -647,6 +647,30 @@ interface session {
         block-first(u32),
     }
 
+    /// Milestone 47 — QoS priority class for outbound user messages.
+    /// Mirrors upstream `zenoh::qos::Priority` (which omits the
+    /// protocol-level `Control` class reserved for internal
+    /// signalling). The transport orders emission across priority
+    /// classes; higher classes preempt lower. `data` is the upstream
+    /// default when no priority is set.
+    enum priority {
+        real-time,
+        interactive-high,
+        interactive-low,
+        data-high,
+        data,
+        data-low,
+        background,
+    }
+
+    /// Milestone 47 — transport reliability class. Mirrors upstream
+    /// `zenoh_protocol::core::Reliability`. `reliable` is the
+    /// upstream default.
+    enum reliability {
+        best-effort,
+        reliable,
+    }
+
     /// A live Zenoh session. State — including the tokio runtime, the
     /// per-session `ExternalLinkRegistry` (patch 0019), and every open
     /// `subscription` — lives inside the resource; dropping it closes
@@ -695,6 +719,19 @@ interface session {
             payload: list<u8>,
             congestion-control: option<congestion-control>,
             attachment: option<list<u8>>,
+            /// Milestone 47 — QoS priority for this put. `None`
+            /// keeps upstream's default (`Priority::Data`).
+            priority: option<priority>,
+            /// Milestone 47 — reliability class for this put.
+            /// `None` keeps upstream's default (`Reliable`).
+            reliability: option<reliability>,
+            /// Milestone 47 — express flag. `true` bypasses the
+            /// batcher for lower-latency emission. `None` = false.
+            express: option<bool>,
+            /// Milestone 47 — encoding mime-ish string. Empty
+            /// `None` keeps upstream's default; `Some("text/plain")`
+            /// / `Some("application/json")` etc override.
+            encoding: option<string>,
         ) -> result<_, session-error>;
 
         /// Milestone 17-bc — read the current put stats snapshot for
