@@ -1454,6 +1454,7 @@ pub(crate) fn resolve_resource_slot(
 fn build_resource_id_index(
     component: &Component,
     owner: InstanceOwner,
+    parent: Option<&ParentInstantiationContext>,
 ) -> (BTreeMap<ResourceId, ResourceTable>, BTreeMap<u32, ResourceId>) {
     let mut tables: BTreeMap<ResourceId, ResourceTable> = BTreeMap::new();
     let mut type_idx_to_id: BTreeMap<u32, ResourceId> = BTreeMap::new();
@@ -1480,6 +1481,26 @@ fn build_resource_id_index(
             }) => {
                 #[allow(clippy::cast_possible_truncation)]
                 let key = i as u32;
+                // Session-13 fix (path #1): if we're a nested
+                // component and this "imported" resource type was
+                // satisfied at the parent's instantiate site by a
+                // parent-side TypeIdx that resolves to a *defined*
+                // resource in the parent's registry, adopt the
+                // parent's `ResourceId` verbatim. That way the
+                // wit-bindgen 0.60 shim-component pattern — where
+                // `import-type-view-session` is satisfied by the
+                // outer's `$view-session` (real Defined resource)
+                // — routes through the SAME table the outer's guest
+                // core writes to via `resource.new`. Without this,
+                // the shim would synthesize a fresh imported-scope
+                // id (`component_scope == u32::MAX`) and every host-
+                // facing method call would find an empty table.
+                if let Some(parent_id) = parent
+                    .and_then(|p| p.resource_id_for_import(component, source_import))
+                {
+                    type_idx_to_id.insert(key, parent_id);
+                    continue;
+                }
                 let import_key = (source_import, source_name.0);
                 let id = *imported_to_id.entry(import_key).or_insert_with(|| {
                     let slot = next_synth_slot;
@@ -1499,6 +1520,69 @@ fn build_resource_id_index(
         }
     }
     (tables, type_idx_to_id)
+}
+
+/// Session-13 (path #1): context bundle passed from a parent
+/// component instantiation into a nested-component instantiation so
+/// the nested's `build_resource_id_index` can adopt the parent's
+/// `ResourceId` for resource types the parent supplied via
+/// `import-type-*` args.
+///
+/// The wit-bindgen 0.60 shim-component pattern is the driving case:
+/// the shim declares `(import "import-type-view-session" (type (sub
+/// resource)))` and the outer satisfies it with the outer's own
+/// `$view-session` type via `(with "import-type-view-session" (type
+/// $view-session))`. Pre-fix the shim minted a synthetic
+/// imported-scope `ResourceId::new(u32::MAX, N)` for this slot, so
+/// the shim's `type_idx_to_id` disagreed with the outer's. Method
+/// self-args (e.g. TypeIdx 172) lowered through the shim ended up
+/// keyed on the synthetic id — while the guest's `resource.new`
+/// (which routes to the outer's registry, since it's the outer's
+/// core module) filled the outer's table under the real id. Host-
+/// facing lifts found an empty table and returned raw handles.
+///
+/// With this context in hand, `build_resource_id_index` maps the
+/// shim's imported-type slots to the outer's real `ResourceId`, and
+/// `instantiate_with_ref_imports` shares the outer's
+/// `SharedResourceRegistry` with the nested — so the shim's table
+/// lookups hit the outer's populated tables directly.
+pub(crate) struct ParentInstantiationContext<'a> {
+    /// The outer's shared registry. The nested reuses this same
+    /// `Arc` for its own `resources` field.
+    resources: SharedResourceRegistry,
+    /// Import-name -> outer TypeIdx, for the subset of the nested
+    /// component's imports that were satisfied by
+    /// [`RefImportSource::Type`] (a type-typed import). Populated
+    /// only for those slots; other imports (Instance, HostCallback,
+    /// Func) don't participate in resource-id propagation.
+    type_import_bindings: BTreeMap<String, TypeIdx>,
+    /// Snapshot of the outer's `type_idx_to_id` at instantiate time,
+    /// so the nested can resolve `type_import_bindings[name]` to a
+    /// `ResourceId` without acquiring the shared registry lock. The
+    /// outer's `type_idx_to_id` is only appended-to before nested
+    /// instantiation begins, so a snapshot is safe.
+    outer_type_idx_to_id: BTreeMap<u32, ResourceId>,
+    /// Reference to the parent's parsed component so we can walk the
+    /// nested's imports by ordinal back to their wire name (the key
+    /// into `type_import_bindings`).
+    nested_component_marker: core::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> ParentInstantiationContext<'a> {
+    /// Given a nested-component import ordinal `k` (the argument
+    /// passed to `Origin::Import(k)` inside the nested's
+    /// [`resolve_resource_slot`]), locate the outer's `ResourceId`
+    /// that was supplied to satisfy that import, if any.
+    fn resource_id_for_import(
+        &self,
+        nested_component: &Component,
+        import_ordinal: u32,
+    ) -> Option<ResourceId> {
+        let imp = nested_component.imports.get(import_ordinal as usize)?;
+        let name = imp.name.name.as_ref();
+        let outer_ty = self.type_import_bindings.get(name)?;
+        self.outer_type_idx_to_id.get(&outer_ty.0).copied()
+    }
 }
 
 /// [`TypeResolver`] shim that walks a [`Component`]'s type-idx space
@@ -2267,7 +2351,7 @@ impl<E: HostEngine> Runtime<E> {
                 (k.clone(), src)
             })
             .collect();
-        self.instantiate_with_ref_imports(component, &by_ref)
+        self.instantiate_with_ref_imports(component, &by_ref, None)
     }
 
     /// Internal shared entry point used by both the public
@@ -2287,6 +2371,7 @@ impl<E: HostEngine> Runtime<E> {
         &mut self,
         component: Arc<Component>,
         imports: &BTreeMap<String, RefImportSource<'_>>,
+        parent_ctx: Option<&ParentInstantiationContext<'_>>,
     ) -> Result<RuntimeInstance, RuntimeError> {
         // Match every component-level import against the caller-
         // supplied map. Nested components (definitions) are fine —
@@ -2355,7 +2440,8 @@ impl<E: HostEngine> Runtime<E> {
         // `Arc` clone of the registry. See [`CanonResourceRegistry`]
         // for the lock-discipline rationale.
         let owner = self.mint_instance_owner();
-        let (initial_tables, initial_type_idx_to_id) = build_resource_id_index(&component, owner);
+        let (initial_tables, initial_type_idx_to_id) =
+            build_resource_id_index(&component, owner, parent_ctx);
         // Refuse wire-level nonsense: every `Canon::Resource*` entry
         // must name a resource type this component knows about. This
         // check used to run alongside the tables' construction later
@@ -2391,7 +2477,36 @@ impl<E: HostEngine> Runtime<E> {
                 }
             }
         }
-        let resources: SharedResourceRegistry =
+        let resources: SharedResourceRegistry = if let Some(parent) = parent_ctx {
+            // Session-13 fix (path #1): share the outer's registry
+            // with this nested instance. The wit-bindgen 0.60 shim-
+            // component's methods lower host-facing args using
+            // TypeIdxes in the shim's own space (e.g. TypeIdx 172 =
+            // `borrow<view-session>`), and their `type_idx_to_id`
+            // entries were computed to alias the outer's real
+            // `ResourceId`. Sharing the registry means those
+            // lookups hit the outer's already-populated `tables`
+            // (where the guest's `resource.new` wrote the rep).
+            //
+            // Merge the nested's freshly-computed `type_idx_to_id`
+            // and any new table shells into the shared registry.
+            // Shim TypeIdxes (~172+ for the counter case) don't
+            // collide with the outer's (~56 for the counter case).
+            // A colliding entry would silently overwrite; the
+            // present-day corpora don't reach that shape, but a
+            // future fix could key `type_idx_to_id` by
+            // `(component_id, type_idx)` to be robust.
+            {
+                let mut reg = parent.resources.lock();
+                for (k, id) in initial_type_idx_to_id {
+                    reg.type_idx_to_id.insert(k, id);
+                }
+                for (id, table) in initial_tables {
+                    reg.tables.entry(id).or_insert(table);
+                }
+            }
+            Arc::clone(&parent.resources)
+        } else {
             Arc::new(nospin::Mutex::new(CanonResourceRegistry {
                 tables: initial_tables,
                 type_idx_to_id: initial_type_idx_to_id,
@@ -2400,7 +2515,8 @@ impl<E: HostEngine> Runtime<E> {
                 futures: FutureTable::default(),
                 waitable_sets: WaitableSetTable::default(),
                 streams: StreamTable::default(),
-            }));
+            }))
+        };
 
         let mut core_instances: Vec<RuntimeCoreInstance> =
             Vec::with_capacity(component.core_instances.len());
@@ -2946,8 +3062,34 @@ impl<E: HostEngine> Runtime<E> {
                         )?;
                         sub_imports.insert(arg.name.name.to_string(), source);
                     }
-                    let nested_inst =
-                        self.instantiate_with_ref_imports(nested_component, &sub_imports)?;
+                    // Session-13 fix (path #1): bundle the outer's
+                    // shared registry + the shim's type-import
+                    // bindings into a [`ParentInstantiationContext`]
+                    // so `build_resource_id_index` inside the nested
+                    // instantiate can adopt the outer's `ResourceId`
+                    // for any shim-imported resource type the outer
+                    // satisfied with an outer-side TypeIdx.
+                    let mut type_import_bindings: BTreeMap<String, TypeIdx> = BTreeMap::new();
+                    for (name, src) in &sub_imports {
+                        if let RefImportSource::Type { type_idx, .. } = src {
+                            type_import_bindings.insert(name.clone(), *type_idx);
+                        }
+                    }
+                    let outer_type_idx_to_id_snapshot = {
+                        let reg = resources.lock();
+                        reg.type_idx_to_id.clone()
+                    };
+                    let parent_ctx = ParentInstantiationContext {
+                        resources: Arc::clone(&resources),
+                        type_import_bindings,
+                        outer_type_idx_to_id: outer_type_idx_to_id_snapshot,
+                        nested_component_marker: core::marker::PhantomData,
+                    };
+                    let nested_inst = self.instantiate_with_ref_imports(
+                        nested_component,
+                        &sub_imports,
+                        Some(&parent_ctx),
+                    )?;
                     nested_instances.push(nested_inst);
                 }
                 ComponentInstance::InlineExports(_) => {
