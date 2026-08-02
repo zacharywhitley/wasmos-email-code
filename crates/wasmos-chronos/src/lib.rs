@@ -116,6 +116,7 @@
 pub mod calendar;
 pub mod core;
 pub mod dispatcher;
+pub mod driver;
 pub mod planner;
 pub mod procedures;
 pub mod projections;
