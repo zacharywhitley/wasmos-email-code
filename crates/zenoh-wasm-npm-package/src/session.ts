@@ -25,7 +25,13 @@
 //     WebSockets and hands them to the guest via registerPreconnected.
 
 import { isRawConfig, serializeConfig, serializeConfigUpdate, type SessionConfig, type SessionConfigUpdate, type RawConfig, type QueryConsolidation } from './config.js';
-import { loadRaw, type RawSession, type RawCongestionControl } from './raw.js';
+import { loadRaw, type RawSession, type RawCongestionControl, type RawSessionInfo } from './raw.js';
+
+/**
+ * Milestone 48 — Wrapper `SessionInfo` type. Identical shape to the
+ * raw jco surface; alias for a stable public export from index.ts.
+ */
+export type SessionInfo = RawSessionInfo;
 import { Subscription, type SubscriptionOptions } from './subscription.js';
 import { Publisher } from './publisher.js';
 import { Queryable, type QueryableOptions } from './queryable.js';
@@ -2056,6 +2062,30 @@ export class Session implements SessionGate {
             async () => wrapAsync(async () => await this.raw.declareQueryable(keyExpr)),
         );
         return new Queryable(rawQ, opts, this);
+    }
+
+    /**
+     * Milestone 48 — snapshot this session's identity + connected
+     * peers. Returns the session ZenohId (hex-encoded), the list of
+     * connected routers, and the list of connected peers.
+     *
+     * @example
+     * ```ts
+     * const info = await sess.info();
+     * console.log(`I am ${info.zid}; routers=${info.routers.length}, peers=${info.peers.length}`);
+     * ```
+     */
+    async info(): Promise<SessionInfo> {
+        this.guardOpen();
+        if (typeof this.raw.info !== 'function') {
+            throw new Error(
+                'session.info unavailable — the loaded wasm baseline predates M48. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        return this.runGuarded('session.info', async () =>
+            wrapAsync(async () => await this.raw.info!()),
+        );
     }
 
     /**

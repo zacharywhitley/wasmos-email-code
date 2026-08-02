@@ -119,8 +119,8 @@ use bindings::exports::zenoh::runtime::session::{
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
     Queryable as QueryableResourceHandle, Reliability as WitReliability,
     ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle,
-    Sample as WitSample, Session as SessionResourceHandle,
-    SessionError, Subscription as SubscriptionResourceHandle,
+    Sample as WitSample, Session as SessionResourceHandle, SessionError,
+    SessionInfo as WitSessionInfo, Subscription as SubscriptionResourceHandle,
 };
 
 use zenoh::handlers::FifoChannelHandler;
@@ -503,6 +503,34 @@ impl SessionGuest for Component {
 impl GuestSession for SessionResource {
     fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
         self.put_impl(key_expr, payload, None, None, None, None, None, None)
+    }
+
+    /// Milestone 48 — session info snapshot. Awaits upstream
+    /// `SessionInfo::zid()`, `.routers_zid()`, `.peers_zid()` and
+    /// flattens the results into a single WIT record.
+    fn info(&self) -> Result<WitSessionInfo, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            let info = session.info();
+            let zid = info.zid().await.to_string();
+            // routers_zid()/peers_zid() await to Box<dyn Iterator<Item=ZenohId>>
+            // (sync iterator, not async stream) — collect directly.
+            let routers: Vec<String> = info
+                .routers_zid()
+                .await
+                .map(|z| z.to_string())
+                .collect();
+            let peers: Vec<String> = info
+                .peers_zid()
+                .await
+                .map(|z| z.to_string())
+                .collect();
+            Ok(WitSessionInfo { zid, routers, peers })
+        })
     }
 
     /// Milestone 45 — Session::delete forwards to upstream

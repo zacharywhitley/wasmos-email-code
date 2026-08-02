@@ -5024,6 +5024,7 @@ let realloc3;
 let postReturn4;
 let postReturn5;
 let postReturn6;
+let postReturn7;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -6607,6 +6608,143 @@ Session.prototype.put = async function put(arg1, arg2) {
   return retCopy.val;
   
 };
+let session010MethodSessionInfo;
+
+Session.prototype.info = function info() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable21[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable21[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.info"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.info',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionInfo');
+  const ret = session010MethodSessionInfo(handle0);
+  endCurrentTask(4);
+  let variant12;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var ptr2 = dataView(memory1).getUint32(ret + 4, true);
+      var len2 = dataView(memory1).getUint32(ret + 8, true);
+      var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
+      var len4 = dataView(memory1).getUint32(ret + 16, true);
+      var base4 = dataView(memory1).getUint32(ret + 12, true);
+      var result4 = [];
+      for (let i = 0; i < len4; i++) {
+        const base = base4 + i * 8;
+        var ptr3 = dataView(memory1).getUint32(base + 0, true);
+        var len3 = dataView(memory1).getUint32(base + 4, true);
+        var result3 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr3, len3));
+        result4.push(result3);
+      }
+      var len6 = dataView(memory1).getUint32(ret + 24, true);
+      var base6 = dataView(memory1).getUint32(ret + 20, true);
+      var result6 = [];
+      for (let i = 0; i < len6; i++) {
+        const base = base6 + i * 8;
+        var ptr5 = dataView(memory1).getUint32(base + 0, true);
+        var len5 = dataView(memory1).getUint32(base + 4, true);
+        var result5 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr5, len5));
+        result6.push(result5);
+      }
+      variant12= {
+        tag: 'ok',
+        val: {
+          zid: result2,
+          routers: result4,
+          peers: result6,
+        }
+      };
+      break;
+    }
+    case 1: {
+      let variant11;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr7 = dataView(memory1).getUint32(ret + 8, true);
+          var len7 = dataView(memory1).getUint32(ret + 12, true);
+          var result7 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr7, len7));
+          variant11= {
+            tag: 'config-parse',
+            val: result7
+          };
+          break;
+        }
+        case 1: {
+          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
+          var len8 = dataView(memory1).getUint32(ret + 12, true);
+          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
+          variant11= {
+            tag: 'connect-failed',
+            val: result8
+          };
+          break;
+        }
+        case 2: {
+          variant11= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
+          var len9 = dataView(memory1).getUint32(ret + 12, true);
+          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
+          variant11= {
+            tag: 'invalid-key-expr',
+            val: result9
+          };
+          break;
+        }
+        case 4: {
+          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
+          var len10 = dataView(memory1).getUint32(ret + 12, true);
+          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
+          variant11= {
+            tag: 'other',
+            val: result10
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant12= {
+        tag: 'err',
+        val: variant11
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.info"][Instruction::Return]', {
+    funcName: '[method]session.info',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant12;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn6(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
 let session010MethodSessionDelete;
 
 Session.prototype.delete = function $delete(arg1) {
@@ -7047,7 +7185,7 @@ Session.prototype.putStats = function putStats() {
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
-  postReturn6(ret);
+  postReturn7(ret);
   cstate.mayLeave = true;
   return retCopy;
   
@@ -8686,7 +8824,8 @@ const $init = (() => {
     realloc3 = exports6.cabi_realloc;
     postReturn4 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]publisher.delete'];
     postReturn5 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]reply-stream.next-reply'];
-    postReturn6 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
+    postReturn6 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.info'];
+    postReturn7 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
     session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
@@ -8705,6 +8844,7 @@ const $init = (() => {
     session010MethodPublisherDelete = exports6['zenoh:runtime/session@0.1.0#[method]publisher.delete'];
     session010MethodPublisherUndeclare = exports6['zenoh:runtime/session@0.1.0#[method]publisher.undeclare'];
     session010MethodSessionPut = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.put']);
+    session010MethodSessionInfo = exports6['zenoh:runtime/session@0.1.0#[method]session.info'];
     session010MethodSessionDelete = exports6['zenoh:runtime/session@0.1.0#[method]session.delete'];
     session010MethodSessionPutWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]session.put-with-options'];
     session010MethodSessionPutStats = exports6['zenoh:runtime/session@0.1.0#[method]session.put-stats'];

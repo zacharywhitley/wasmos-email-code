@@ -107,6 +107,11 @@ export interface CongestionControlBlockFirst {
   tag: 'block-first',
   val: number,
 }
+export interface SessionInfo {
+  zid: string,
+  routers: Array<string>,
+  peers: Array<string>,
+}
 /**
  * # Variants
  * 
@@ -189,6 +194,7 @@ export class Session {
    */
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
+  info(): SessionInfo;
   'delete'(keyExpr: string): void;
   putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, reliability: Reliability | undefined, express: boolean | undefined, encoding: string | undefined): void;
   putStats(): PutStats;

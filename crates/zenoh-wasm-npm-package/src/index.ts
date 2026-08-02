@@ -30,6 +30,7 @@ export { Query } from './query.js';
 export { Queryable, type QueryableOptions } from './queryable.js';
 export { Publisher } from './publisher.js';
 export type { SampleKind } from './sample.js';
+export type { SessionInfo } from './session.js';
 export {
     ReplyStream,
     type Reply,

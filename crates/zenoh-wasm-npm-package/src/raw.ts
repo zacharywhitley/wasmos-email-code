@@ -144,6 +144,13 @@ export type RawPriority =
 /** Milestone 47 — reliability class. */
 export type RawReliability = 'best-effort' | 'reliable';
 
+/** Milestone 48 — raw session-info snapshot. */
+export interface RawSessionInfo {
+    zid: string;
+    routers: string[];
+    peers: string[];
+}
+
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
  * Shape mirrors the WIT `drops-by-reason` record; slot order matches
  * upstream `DropReason` enum discriminants (0=QueueFull, 1=FaceClosed,
@@ -253,6 +260,11 @@ export interface RawSession {
      * wrapper `Session.delete` feature-detects and throws if absent.
      */
     delete?(keyExpr: string): Promise<void>;
+    /**
+     * Milestone 48 — snapshot session identity + connected peers.
+     * Optional at runtime for pre-M48 baselines.
+     */
+    info?(): Promise<RawSessionInfo>;
     get(
         selector: string,
         payload: Uint8Array | undefined,

@@ -647,6 +647,22 @@ interface session {
         block-first(u32),
     }
 
+    /// Milestone 48 — snapshot of session identity + connected peers.
+    /// Mirrors upstream `zenoh::info::SessionInfo` accessors (zid,
+    /// routers_zid, peers_zid) flattened to a single WIT record so
+    /// consumers get the state in one call rather than three async
+    /// awaits.
+    ///
+    /// ZenohId values are hex-encoded (upstream's Display impl).
+    /// `routers` is populated when this session is connected to one
+    /// or more Zenoh routers; empty in pure peer meshes. `peers` is
+    /// populated for peer-mode sessions with active peer transports.
+    record session-info {
+        zid: string,
+        routers: list<string>,
+        peers: list<string>,
+    }
+
     /// Milestone 47 — QoS priority class for outbound user messages.
     /// Mirrors upstream `zenoh::qos::Priority` (which omits the
     /// protocol-level `Control` class reserved for internal
@@ -681,6 +697,12 @@ interface session {
         /// message enters the local send queue; does NOT wait for peer
         /// acknowledgement.
         put: func(key-expr: string, payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 48 — snapshot session identity + connected
+        /// peers. Awaits upstream's `session.info().zid().await`,
+        /// `.routers_zid().await`, and `.peers_zid().await` and
+        /// returns them as a single WIT record.
+        info: func() -> result<session-info, session-error>;
 
         /// Milestone 45 — publish a Delete sample on `key-expr`.
         /// Wraps upstream `Session::delete(key_expr).await`. Subscribers
