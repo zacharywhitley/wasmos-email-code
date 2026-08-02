@@ -99,6 +99,26 @@ pub const READ_CAP: &str = "wasmos:scheduler/read";
 /// Chronos namespace under which compat-created jobs land.
 pub const COMPAT_NAMESPACE: &str = "scheduler-compat";
 
+/// Convert an inbound `sched:{uuid}` workflow-id (ADR-0013 shape)
+/// back to Chronos's `chronos:{uuid}` form for internal lookups.
+/// Returns None if the input doesn't start with `sched:` or the
+/// remainder isn't a UUID.
+///
+/// Currently unused — this is preemptive symmetry for the outbound
+/// `chronos:` → `sched:` mapping added in ae30c1b. Add callers here
+/// when compat procedures accept a workflow-id parameter (e.g. a
+/// future `wasmos.scheduler.cancel-workflow(workflow-id)`).
+#[must_use]
+pub fn sched_workflow_id_to_chronos(id: &str) -> Option<String> {
+    let uuid = id.strip_prefix("sched:")?;
+    // Validate the remainder is a real UUID; reject anything that
+    // isn't since a compat consumer that received a Chronos-native
+    // chronos:{uuid} back would land here and MUST NOT be silently
+    // re-prefixed.
+    uuid::Uuid::parse_str(uuid).ok()?;
+    Some(format!("chronos:{uuid}"))
+}
+
 /// The compat provider.
 pub struct ChronosSchedulerCompat {
     chronos: Arc<ChronosProcedureProvider>,
@@ -1115,5 +1135,66 @@ mod tests {
             .invoke("describe", &[Value::String(missing.to_string())], &ctx())
             .unwrap_err();
         assert_eq!(err, ProcedureError::NotFound);
+    }
+
+    // -----------------------------------------------------------------
+    // Reverse workflow-id mapping (sched: -> chronos:)
+    //
+    // Preemptive symmetry for the outbound remap performed inside
+    // `invoke_trigger_now`. See the doc-comment on
+    // `sched_workflow_id_to_chronos` for background.
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn sched_workflow_id_to_chronos_strips_and_reprefixes() {
+        let uuid = uuid::Uuid::now_v7();
+        let sched = format!("sched:{uuid}");
+        let got = sched_workflow_id_to_chronos(&sched).expect("should remap");
+        assert_eq!(got, format!("chronos:{uuid}"));
+    }
+
+    #[test]
+    fn sched_workflow_id_to_chronos_returns_none_for_non_sched_prefix() {
+        let uuid = uuid::Uuid::now_v7();
+        // A Chronos-native workflow-id round-tripping through this
+        // helper must be rejected — silently re-prefixing would
+        // corrupt callers that already speak the internal vocabulary.
+        assert!(sched_workflow_id_to_chronos(&format!("chronos:{uuid}")).is_none());
+        assert!(sched_workflow_id_to_chronos(&uuid.to_string()).is_none());
+        assert!(sched_workflow_id_to_chronos("").is_none());
+        assert!(sched_workflow_id_to_chronos("SCHED:0").is_none());
+    }
+
+    #[test]
+    fn sched_workflow_id_to_chronos_returns_none_for_invalid_uuid_tail() {
+        assert!(sched_workflow_id_to_chronos("sched:").is_none());
+        assert!(sched_workflow_id_to_chronos("sched:not-a-uuid").is_none());
+        assert!(sched_workflow_id_to_chronos("sched:12345").is_none());
+    }
+
+    #[test]
+    fn sched_workflow_id_to_chronos_round_trips_with_outbound_mapping() {
+        // Drive the outbound remap through `invoke_trigger_now` and
+        // then round-trip through the reverse helper to verify the
+        // two halves are exact inverses.
+        let (_, adapter) = make_adapter();
+        let job_id = schedule_via_adapter(&adapter, "roundtrip");
+        let triggered = adapter
+            .invoke("trigger-now", &[Value::String(job_id.to_string())], &ctx())
+            .unwrap();
+        let sched_id = match triggered {
+            ProcedureResult::WorkflowId(s) => s,
+            other => panic!("expected WorkflowId, got {other:?}"),
+        };
+        assert!(sched_id.starts_with("sched:"), "{sched_id}");
+
+        let chronos_id = sched_workflow_id_to_chronos(&sched_id)
+            .expect("outbound-remapped id must reverse-map");
+        assert!(chronos_id.starts_with("chronos:"), "{chronos_id}");
+
+        // The UUID payload is stable across both halves.
+        let sched_uuid = sched_id.strip_prefix("sched:").unwrap();
+        let chronos_uuid = chronos_id.strip_prefix("chronos:").unwrap();
+        assert_eq!(sched_uuid, chronos_uuid);
     }
 }
