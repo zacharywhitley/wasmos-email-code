@@ -698,16 +698,16 @@ mod tests {
         clock.set_unix(1_050);
         let planner = Planner::with_default_config(store.clone(), clock.clone());
 
-        // Add a cron job — calendar returns InvalidSchedule for cron
-        // until S2, so this job errors during tick. Add a valid once
-        // job alongside to prove the loop continues.
+        // Add a cron job with an invalid timezone — calendar returns
+        // InvalidSchedule when the tz can't be parsed. Add a valid
+        // once job alongside to prove the loop continues.
         let mut cron_spec = base_spec(
             "prod",
             "cron-job",
             Schedule::Cron(crate::types::CronSchedule {
                 expression: "* * * * *".into(),
                 dialect: crate::types::CronDialect::StandardFiveField,
-                timezone: "UTC".into(),
+                timezone: "Not/A_Real_Timezone".into(),
             }),
         );
         cron_spec.policies.misfire_grace_period = Duration::from_secs(0);

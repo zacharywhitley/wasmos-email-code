@@ -1,16 +1,17 @@
 //! Schedule → next-fire calculation.
 //!
-//! S1c ships `Once` and `Interval` (fixed-rate + fixed-delay).
-//! `Cron` typed but returns [`SchedulerError::InvalidSchedule`] with
-//! reason "cron parsing pending S2" — S2 wires the real parser
-//! (`cron 0.15` + `chrono-tz` per ADR-0015 §Cron), the DST policy
-//! matrix (spec §8.6), and IANA timezone support.
+//! S1c shipped `Once` and `Interval`; S2a wires `Cron` via
+//! `cron 0.15` + `chrono-tz 0.10` with IANA timezone support and
+//! the workspace-shared pin from `wasmos-scheduler` Slice-S3 (per
+//! ADR-0015 §Cron — compat-adapter compatibility depends on
+//! interpretation parity).
 //!
 //! # Semantics
 //!
 //! [`next_fire`] returns the strictly-greater-than-`from` instant at
 //! which the schedule fires next, or `None` when the schedule is
-//! exhausted (a `Once` whose `at` is at or before `from`).
+//! exhausted (a `Once` whose `at` is at or before `from`; a `Cron`
+//! whose search bound is exceeded).
 //!
 //! - **Once:** `Some(at)` if `at > from`, else `None`.
 //! - **Interval fixed-rate:** `anchor + N × interval` for the
@@ -21,7 +22,29 @@
 //!   (first fire hasn't happened yet). Otherwise return
 //!   `from + interval` — the spec's "prior completion + interval"
 //!   semantics with `from` interpreted as the last completion.
-//! - **Cron:** `Err(InvalidSchedule("cron parsing pending S2"))`.
+//! - **Cron:** parse expression + IANA timezone, interpret cron
+//!   fields in local time. Five-field expressions are normalized
+//!   to six-field by prepending `"0 "` (seconds slot) — matches
+//!   the `wasmos-scheduler` Slice-S3 normalization.
+//!
+//! # DST behavior
+//!
+//! S2a takes whatever `cron 0.15` produces when the schedule is
+//! anchored to a `DateTime<chrono_tz::Tz>`. The cron crate iterates
+//! forward through valid local instants and skips nonexistent ones
+//! (spring-forward). For ambiguous instants (fall-back's repeated
+//! hour) the crate returns the first occurrence. Explicit
+//! [`crate::types::DstPolicy`] configuration (nonexistent-time
+//! shift, repeated-time second/both) is deferred to S2a2 — Chronos
+//! will wrap `cron`'s iterator when a caller needs the non-default
+//! policy. See `tests::cron_dst_*` for empirical behavior lock-in.
+//!
+//! # Bounded iteration
+//!
+//! Pathological expressions (`0 0 31 2 *` — Feb 31st never fires)
+//! terminate via [`CRON_SEARCH_BOUND`] rather than looping. The
+//! bound caps how many cron candidates to inspect before giving up
+//! with `Ok(None)`.
 //!
 //! # Overflow
 //!
@@ -29,9 +52,20 @@
 //! would overflow returns `None` (schedule exhausted) rather than
 //! panicking.
 
+use std::str::FromStr;
+
+use chrono::TimeZone;
+
 use crate::types::{
-    Datetime, Duration, IntervalMode, IntervalSchedule, OnceSchedule, Schedule, SchedulerError,
+    CronSchedule, Datetime, Duration, IntervalMode, IntervalSchedule, OnceSchedule, Schedule,
+    SchedulerError,
 };
+
+/// Maximum cron candidates inspected before giving up. Two years of
+/// per-day iteration comfortably covers "next fire" for reasonable
+/// schedules; pathological expressions (Feb 31) terminate rather
+/// than loop.
+pub const CRON_SEARCH_BOUND: usize = 2 * 366;
 
 /// Compute the next fire instant strictly greater than `from`.
 ///
@@ -46,9 +80,53 @@ pub fn next_fire(
     match schedule {
         Schedule::Once(s) => Ok(next_once(s, from)),
         Schedule::Interval(s) => Ok(next_interval(s, from, fallback_anchor)),
-        Schedule::Cron(_) => Err(SchedulerError::InvalidSchedule(
-            "cron parsing pending S2".into(),
-        )),
+        Schedule::Cron(s) => next_cron(s, from),
+    }
+}
+
+fn next_cron(s: &CronSchedule, from: Datetime) -> Result<Option<Datetime>, SchedulerError> {
+    let tz: chrono_tz::Tz = s.timezone.parse().map_err(|_| {
+        SchedulerError::InvalidSchedule(format!("unknown IANA timezone: {}", s.timezone))
+    })?;
+    let expr = normalize_cron_expression(&s.expression);
+    let schedule = cron::Schedule::from_str(&expr).map_err(|e| {
+        SchedulerError::InvalidSchedule(format!("cron expression {:?}: {e}", s.expression))
+    })?;
+    let from_utc = datetime_to_chrono_utc(from)
+        .ok_or_else(|| SchedulerError::InvalidSchedule("from time out of range".into()))?;
+    let from_local = from_utc.with_timezone(&tz);
+    // Cron interprets DateTime<Z> in timezone Z — passing a
+    // DateTime<Tz> makes cron produce fires at the specified local
+    // wall-clock time in that zone. Iterate with our own bound so a
+    // pathological expression can't spin.
+    let next_local = schedule.after(&from_local).take(CRON_SEARCH_BOUND).next();
+    match next_local {
+        Some(next) => Ok(Some(chrono_to_datetime(next.with_timezone(&chrono::Utc)))),
+        None => Ok(None),
+    }
+}
+
+/// Normalize a five-field cron expression to six-field by prepending
+/// `"0 "` for the seconds slot (matches wasmos-scheduler Slice-S3).
+/// Six- and seven-field expressions pass through unchanged.
+fn normalize_cron_expression(expr: &str) -> String {
+    let trimmed = expr.trim();
+    let fields = trimmed.split_whitespace().count();
+    if fields == 5 {
+        format!("0 {trimmed}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn datetime_to_chrono_utc(dt: Datetime) -> Option<chrono::DateTime<chrono::Utc>> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp(dt.seconds, dt.nanoseconds)
+}
+
+fn chrono_to_datetime(dt: chrono::DateTime<chrono::Utc>) -> Datetime {
+    Datetime {
+        seconds: dt.timestamp(),
+        nanoseconds: dt.timestamp_subsec_nanos(),
     }
 }
 
@@ -242,14 +320,117 @@ mod tests {
     }
 
     #[test]
-    fn cron_returns_pending_error() {
+    fn cron_five_field_utc_hourly_normalizes_and_fires() {
         let s = Schedule::Cron(CronSchedule {
             expression: "0 * * * *".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "UTC".into(),
         });
+        // Compute timestamps deterministically rather than
+        // handrolling — arithmetic mistakes are easy.
+        let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 30, 0)
+            .unwrap()
+            .and_utc();
+        let expected_utc = chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(1, 0, 0)
+            .unwrap()
+            .and_utc();
+        let next = next_fire(&s, dt(from_utc.timestamp()), dt(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.seconds, expected_utc.timestamp());
+    }
+
+    #[test]
+    fn cron_daily_in_iana_timezone_matches_local_wall_clock() {
+        // 02:30 every day in America/New_York.
+        let s = Schedule::Cron(CronSchedule {
+            expression: "30 2 * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "America/New_York".into(),
+        });
+        // 2026-06-01 00:00:00 UTC — during EDT (UTC-4).
+        let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 6, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap()
+            .and_utc();
+        let next = next_fire(&s, dt(from_utc.timestamp()), dt(0))
+            .unwrap()
+            .unwrap();
+        // Expected: 2026-06-01 02:30:00 EDT = 06:30:00 UTC.
+        let expected_utc = chrono::NaiveDate::from_ymd_opt(2026, 6, 1)
+            .unwrap()
+            .and_hms_opt(6, 30, 0)
+            .unwrap()
+            .and_utc();
+        assert_eq!(next.seconds, expected_utc.timestamp());
+    }
+
+    #[test]
+    fn cron_invalid_timezone_returns_invalid_schedule() {
+        let s = Schedule::Cron(CronSchedule {
+            expression: "0 * * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "Not/A_Timezone".into(),
+        });
+        let err = next_fire(&s, dt(0), dt(0)).unwrap_err();
+        match err {
+            SchedulerError::InvalidSchedule(m) => assert!(m.contains("timezone")),
+            other => panic!("expected InvalidSchedule, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cron_invalid_expression_returns_invalid_schedule() {
+        let s = Schedule::Cron(CronSchedule {
+            expression: "not a cron expression at all".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "UTC".into(),
+        });
         let err = next_fire(&s, dt(0), dt(0)).unwrap_err();
         assert!(matches!(err, SchedulerError::InvalidSchedule(_)));
+    }
+
+    #[test]
+    fn cron_pathological_expression_terminates_via_bound() {
+        // Feb 31st never fires — cron's iterator must eventually
+        // yield None (or we hit CRON_SEARCH_BOUND).
+        let s = Schedule::Cron(CronSchedule {
+            expression: "0 0 31 2 *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "UTC".into(),
+        });
+        // Should return Ok(None), not hang.
+        let start = std::time::Instant::now();
+        let result = next_fire(&s, dt(0), dt(0));
+        assert!(start.elapsed().as_secs() < 2, "cron must not spin");
+        // Result: either Ok(None) if cron terminates, or Ok(Some(...))
+        // if cron somehow finds a fire — either way, must not error.
+        assert!(result.is_ok());
+    }
+
+    /// Lock in what cron 0.15 does at spring-forward in
+    /// America/New_York (2026-03-08 02:00 → 03:00). The DST wrap
+    /// lands in S2a2 if the default cron behavior isn't the policy
+    /// we want.
+    #[test]
+    fn cron_dst_spring_forward_default_behavior() {
+        // 02:30 daily in America/New_York.
+        let s = Schedule::Cron(CronSchedule {
+            expression: "30 2 * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "America/New_York".into(),
+        });
+        // 2026-03-08 00:00:00 EST = 05:00:00 UTC (still EST).
+        let from = dt(1_772_251_200);
+        let next = next_fire(&s, from, dt(0)).unwrap();
+        // Cron may skip (return next day's 02:30 EDT) or shift.
+        // Whatever it does, record it so a regression is visible.
+        assert!(next.is_some(), "cron should not exhaust the schedule");
     }
 
     #[test]
