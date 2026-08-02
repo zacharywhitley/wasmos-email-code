@@ -830,4 +830,87 @@ function percentile(sortedNums, p) {
     }
 }
 
+// ---------------------------------------------------------------------
+// M42-nat-live-browser — per-run selected-candidate-pair classification
+// summary. Iterates every peer's report, tallies the local/remote
+// candidateType for every pair's selected-pair, and prints a compact
+// pair-type histogram + a sample-line per unique classification for
+// operator inspection (already redacted in the driver; the orchestrator
+// echoes verbatim). All IPs in the driver payload are placeholders
+// (`<PUBLIC-IPv4>` / `<RELAY-IPv4>`) — redaction is at the source, not
+// here.
+//
+// Line shape:
+//   [orchestrator] ice-stats: relay=A srflx=B host=C prflx=D other=E
+//                             from N pair(s) (relayPolicy=<all|relay>)
+//
+// A relay-only run (M19_ICE_RELAY_ONLY=1) should yield relay=N with
+// all other counters at zero — that IS the M42 browser-side proof of
+// TURN on the wire.
+{
+    const localTypeCounts = { host: 0, srflx: 0, prflx: 0, relay: 0, other: 0, missing: 0 };
+    const remoteTypeCounts = { host: 0, srflx: 0, prflx: 0, relay: 0, other: 0, missing: 0 };
+    const sampleLines = [];
+    let totalPairs = 0;
+    for (const peerId of PEER_IDS) {
+        const r = reports.get(peerId);
+        if (!r || !r.pairIceStats) continue;
+        for (const [remoteId, s] of Object.entries(r.pairIceStats)) {
+            if (!s || !s.captured) continue;
+            totalPairs++;
+            const bump = (bucket, val) => {
+                if (!val) { bucket.missing++; return; }
+                if (bucket[val] !== undefined) bucket[val]++;
+                else bucket.other++;
+            };
+            bump(localTypeCounts, s.localCandidateType);
+            bump(remoteTypeCounts, s.remoteCandidateType);
+            if (sampleLines.length < 4) {
+                sampleLines.push(
+                    `[orchestrator] ice-stats sample: peer=${peerId} pair=${remoteId} ` +
+                    `local=${s.localCandidateType}@${s.localIpRedacted}:${s.portRedacted} ` +
+                    `remote=${s.remoteCandidateType}@${s.remoteIpRedacted}:${s.portRedacted} ` +
+                    `relayProtocol=${s.relayProtocol} url=${s.url} nominated=${s.nominated}`,
+                );
+            }
+        }
+    }
+    if (totalPairs > 0) {
+        const fmtCounts = (b) => `host=${b.host} srflx=${b.srflx} prflx=${b.prflx} relay=${b.relay} other=${b.other} missing=${b.missing}`;
+        const relayPolicy = ICE_TRANSPORT_POLICY || 'all';
+        console.log(
+            `[orchestrator] ice-stats: local[${fmtCounts(localTypeCounts)}] ` +
+            `remote[${fmtCounts(remoteTypeCounts)}] ` +
+            `from ${totalPairs} pair(s) (iceTransportPolicy=${relayPolicy})`,
+        );
+        for (const line of sampleLines) console.log(line);
+        // M42-nat-live-browser — RELAY-ONLY ASSERTION. When
+        // iceTransportPolicy=relay is set every selected pair MUST
+        // have both local and remote candidateType='relay'. Anything
+        // else is a policy leak (a browser bug or a misconfigured
+        // driver). Fail the run so the assertion is CI-observable.
+        if (relayPolicy === 'relay') {
+            const nonRelay = totalPairs - Math.min(localTypeCounts.relay, remoteTypeCounts.relay);
+            if (localTypeCounts.relay !== totalPairs ||
+                remoteTypeCounts.relay !== totalPairs) {
+                console.error(
+                    `[orchestrator] ice-stats: RELAY-ONLY POLICY VIOLATED — ` +
+                    `${nonRelay} pair(s) did NOT select a relay/relay pair`,
+                );
+                rc = 1;
+            } else {
+                console.log(
+                    `[orchestrator] ice-stats: relay-only assertion PASS ` +
+                    `(all ${totalPairs} pair(s) selected relay/relay)`,
+                );
+            }
+        }
+    } else {
+        console.log(
+            `[orchestrator] ice-stats: no per-pair getStats() captured ` +
+            `(pre-M42 driver? partial mesh failure before dc-open?)`,
+        );
+    }
+}
+
 process.exit(rc);

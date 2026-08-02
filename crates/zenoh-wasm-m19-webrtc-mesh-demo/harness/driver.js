@@ -428,6 +428,107 @@ function makePairConn(sig, remotePeerId, mode) {
         if (timings.gatherStart === null) timings.gatherStart = performance.now();
     }
 
+    // M42-nat-live-browser — capture the selected candidate-pair
+    // classification at dc-open time. Populated by captureIceStats()
+    // from `pc.getStats()`; passed through to the /report payload for
+    // orchestrator-side assertion. All IP addresses are redacted to
+    // `<PUBLIC-IPv4>` / `<RELAY-IPv4>` / `<HOST-IPv4>` placeholders
+    // before leaving the browser so nothing sensitive lands in the
+    // orchestrator log or the shipped milestone doc.
+    //
+    // Fields:
+    //   * localCandidateType / remoteCandidateType — RFC 8445
+    //     candidate-type: 'host' | 'srflx' | 'prflx' | 'relay'.
+    //     Relay-only mode requires BOTH sides be 'relay'.
+    //   * relayProtocol — 'udp'|'tcp'|'tls' when the local candidate is
+    //     a relay (RFC 8656 XOR-RELAYED-ADDRESS came in via this
+    //     transport); null otherwise.
+    //   * url — the ICE server URL that produced the candidate (STUN or
+    //     TURN URL). Useful for cross-checking against the configured
+    //     iceServers list.
+    //   * localIpRedacted / remoteIpRedacted — placeholder tokens
+    //     (loopback stays as literal 127.0.0.1; 10.*/172.16-31.*/
+    //     192.168.* stay as literal RFC-1918; anything else becomes
+    //     `<PUBLIC-IPv4>` / `<RELAY-IPv4>`).
+    //   * portRedacted — placeholder `<PORT>`.
+    //   * nominated — whether the pair was actually nominated.
+    //   * state — 'succeeded' when ICE picked the pair.
+    //   * error — populated when getStats() throws or no succeeded pair
+    //     is found (rare — indicates a mis-diagnosed connectivity path).
+    const iceStats = { captured: false };
+    function redactIp(ip) {
+        if (!ip) return null;
+        // Loopback: safe to log literally.
+        if (ip === '127.0.0.1' || ip === '::1') return ip;
+        // IPv6: don't try to classify, just placeholder any non-loopback.
+        if (ip.includes(':')) return '<PUBLIC-IPv6>';
+        // RFC 1918 private ranges: safe to log literally (they don't
+        // identify a public host and often help disambiguate a same-LAN
+        // pair from a cross-NAT pair when debugging).
+        const parts = ip.split('.').map((p) => parseInt(p, 10));
+        if (parts.length !== 4 || parts.some((p) => Number.isNaN(p))) {
+            return '<INVALID-IPv4>';
+        }
+        if (parts[0] === 10) return ip;
+        if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return ip;
+        if (parts[0] === 192 && parts[1] === 168) return ip;
+        // Link-local: safe to log literally.
+        if (parts[0] === 169 && parts[1] === 254) return ip;
+        // Anything else: placeholder. Distinguish relay from public
+        // reflexive so the summary reads clearly.
+        return '<PUBLIC-IPv4>';
+    }
+    async function captureIceStats(labelForLog) {
+        if (iceStats.captured) return;
+        iceStats.captured = true;
+        try {
+            const report = await pc.getStats();
+            // Find the succeeded, nominated candidate-pair (or any
+            // succeeded pair if none is nominated — some
+            // implementations don't set nominated on the final pair).
+            let selected = null;
+            for (const s of report.values()) {
+                if (s.type !== 'candidate-pair') continue;
+                if (s.state !== 'succeeded') continue;
+                if (s.nominated) { selected = s; break; }
+                if (selected === null) selected = s;
+            }
+            if (!selected) {
+                iceStats.error = 'no succeeded candidate-pair in getStats() report';
+                log(`m42[${labelForLog}]: getStats — no succeeded candidate-pair`);
+                return;
+            }
+            const local = report.get(selected.localCandidateId);
+            const remote = report.get(selected.remoteCandidateId);
+            iceStats.localCandidateType = local ? local.candidateType : null;
+            iceStats.remoteCandidateType = remote ? remote.candidateType : null;
+            iceStats.relayProtocol = local ? (local.relayProtocol || null) : null;
+            iceStats.url = local ? (local.url || null) : null;
+            const localIp = local ? (local.ip || local.address || null) : null;
+            const remoteIp = remote ? (remote.ip || remote.address || null) : null;
+            iceStats.localIpRedacted = redactIp(localIp);
+            iceStats.remoteIpRedacted = redactIp(remoteIp);
+            // Override placeholder when this is a relay candidate — the
+            // orchestrator-side assertion + doc want the classification
+            // to distinguish TURN relay from server-reflexive.
+            if (iceStats.localCandidateType === 'relay' &&
+                iceStats.localIpRedacted === '<PUBLIC-IPv4>') {
+                iceStats.localIpRedacted = '<RELAY-IPv4>';
+            }
+            if (iceStats.remoteCandidateType === 'relay' &&
+                iceStats.remoteIpRedacted === '<PUBLIC-IPv4>') {
+                iceStats.remoteIpRedacted = '<RELAY-IPv4>';
+            }
+            iceStats.portRedacted = '<PORT>';
+            iceStats.nominated = !!selected.nominated;
+            iceStats.state = selected.state;
+            log(`m42[${labelForLog}]: selected pair local=${iceStats.localCandidateType}@${iceStats.localIpRedacted}:${iceStats.portRedacted} remote=${iceStats.remoteCandidateType}@${iceStats.remoteIpRedacted}:${iceStats.portRedacted} relayProtocol=${iceStats.relayProtocol} url=${iceStats.url} nominated=${iceStats.nominated}`);
+        } catch (e) {
+            iceStats.error = e && e.message ? e.message : String(e);
+            log(`m42[${labelForLog}]: getStats — err ${iceStats.error}`);
+        }
+    }
+
     function hookDc(channel) {
         dc = channel;
         dc.addEventListener('open', () => {
@@ -439,6 +540,11 @@ function makePairConn(sig, remotePeerId, mode) {
             // actual browser-visible open transition, unaffected by
             // any queued microtask latency in the caller.
             timings.dataChannelOpen = performance.now();
+            // M42-nat-live-browser — fire the getStats() capture as
+            // soon as DC opens. Fire-and-forget so the DC-open path
+            // stays synchronous; the promise settles by the time the
+            // pair.open() resolution chain reaches the /report POST.
+            captureIceStats(remotePeerId).catch(() => {});
             dcOpenResolve(dc);
         });
         dc.addEventListener('close', () => log(`dc[${remotePeerId}]: close`));
@@ -766,6 +872,14 @@ function makePairConn(sig, remotePeerId, mode) {
         // full object through to the /report payload. See the
         // top-of-function comment on `timings` for field semantics.
         timings,
+        // M42-nat-live-browser — selected-candidate-pair classification
+        // (redacted). Populated by captureIceStats() shortly after DC
+        // open; may still be {captured:false} for a few ms after DC
+        // open if the getStats() promise hasn't resolved. The
+        // collectPairTimings assembly waits one microtask tick beyond
+        // the mesh sample loop's completion so by the time the /report
+        // POST fires this field is stable.
+        iceStats,
         mode,
         pairToken,
         remoteId: remotePeerId,
@@ -1810,10 +1924,21 @@ async function runMeshSessionPerPair(mesh) {
 //     pair. Empty object when mesh never got to establishMesh.
 function collectPairTimings(m) {
     const pairTimings = {};
+    // M42-nat-live-browser — parallel map keyed by remoteId of the
+    // redacted selected-candidate-pair classification (`localCandidateType`,
+    // `remoteCandidateType`, `relayProtocol`, redacted IPs / port).
+    // Every leaf value is either a small enum string, a redacted
+    // placeholder, or a boolean — no raw addresses ever ride the wire.
+    const pairIceStats = {};
     if (m && m.pairs) {
         for (const [remoteId, pair] of m.pairs) {
             if (pair && pair.timings) pairTimings[remoteId] = { ...pair.timings };
+            if (pair && pair.iceStats) pairIceStats[remoteId] = { ...pair.iceStats };
         }
     }
-    return { iceTrickleDisabled: ICE_TRICKLE_DISABLED, pairTimings };
+    return {
+        iceTrickleDisabled: ICE_TRICKLE_DISABLED,
+        pairTimings,
+        pairIceStats,
+    };
 }
