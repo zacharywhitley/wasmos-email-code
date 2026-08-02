@@ -28,6 +28,7 @@
 // | `M19_TURN_USERNAME`    | (unset — no TURN entry)                | TURN long-term credential username. Skipped (with a logger warning) when `M19_TURN_URLS` is set but this is empty. |
 // | `M19_TURN_CREDENTIAL`  | (unset — no TURN entry)                | TURN long-term credential password. Skipped (with a logger warning) when `M19_TURN_URLS` is set but this is empty. |
 // | `M19_TURN_DISABLED`    | (unset)                                | `1` short-circuits TURN construction entirely — for operator-side kill-switch runs. |
+// | `M19_ICE_RELAY_ONLY`   | (unset — `all` transport policy)       | M41: `1` forces `iceTransportPolicy: 'relay'` on `RTCPeerConnection` — filters out host + srflx candidates so the ONLY pairing path is through TURN. Used by the M41 local-coturn verification to prove TURN is on the wire. |
 // | `ICE_SERVERS_JSON`     | (unset — auto-assemble)                | Pre-M39 escape hatch: if set to a valid `RTCIceServer[]` JSON array, wins the whole build and skips STUN + TURN assembly. Kept for backward compatibility with the M19 env flow. |
 //
 // # Precedence
@@ -174,4 +175,23 @@ export function redactIceServers(iceServers) {
 // two-liner.
 export function stringifyRedacted(iceServers) {
     return JSON.stringify(redactIceServers(iceServers));
+}
+
+// M41-nat-turn-live — resolve the `iceTransportPolicy` a peer should
+// pass to `new RTCPeerConnection({ iceServers, iceTransportPolicy })`.
+//
+// Returns `'relay'` when `M19_ICE_RELAY_ONLY=1` — this forces WebRTC's
+// ICE machinery to filter out `host` and `srflx` candidates entirely
+// so the ONLY path considered for pairing is through a TURN allocation.
+// Used by the M41 local-coturn verification to prove that TURN is on
+// the wire (a passing test with `relay-only` mode implies TURN is
+// actually working, not just that host-candidate pairing succeeded).
+//
+// Returns `undefined` otherwise — matches the WebRTC default (`all`)
+// and means the caller should NOT pass an `iceTransportPolicy` key at
+// all (constructor treats missing === `all`, so both are equivalent,
+// but callers can serialise the return value cleanly).
+export function getIceTransportPolicy(env = process.env) {
+    if (env.M19_ICE_RELAY_ONLY === '1') return 'relay';
+    return undefined;
 }

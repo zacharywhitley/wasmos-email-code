@@ -230,6 +230,25 @@ const ICE_TRICKLE_DISABLED = (params.get('iceTrickleDisabled') || '') === '1';
 // Enables A/B comparison against browser-native SDP for regression
 // isolation.
 const SDP_EXTENSIONS_DISABLED = params.get('sdpExtensionsDisabled') === '1';
+// M41-nat-turn-live — `iceTransportPolicy` opt-in. Threaded from the
+// orchestrator's `M19_ICE_RELAY_ONLY=1` env var as
+// `?iceTransportPolicy=relay`. When present, this is passed to
+// `new RTCPeerConnection({ iceServers, iceTransportPolicy })` which
+// filters out `host` + `srflx` candidates entirely — the ONLY path
+// the ICE agent will consider is a `relay` candidate obtained from a
+// TURN allocation. Used by scripts/m41-nat-turn-local.sh to prove
+// TURN is actually on the wire (a successful pairing under relay-only
+// mode implies TURN allocated + relayed data). Absent (or an invalid
+// value) means undefined -- byte-identical to the pre-M41 flow (WebRTC
+// treats missing as `all`).
+const ICE_TRANSPORT_POLICY = (() => {
+    const raw = (params.get('iceTransportPolicy') || '').toLowerCase();
+    // Per the WebRTC spec the only valid values are 'all' (default) and
+    // 'relay'. Reject anything else to avoid handing the browser a
+    // typo'd value that would throw at construction time.
+    if (raw === 'relay' || raw === 'all') return raw;
+    return undefined;
+})();
 
 const logEl = document.getElementById('log');
 const logLines = [];
@@ -311,7 +330,15 @@ class Signal {
 // answers, and adopts the datachannel from `ondatachannel`.
 // ---------------------------------------------------------------------
 function makePairConn(sig, remotePeerId, mode) {
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    // M41-nat-turn-live — only include `iceTransportPolicy` in the
+    // config object when the URL param resolved to a valid value; a
+    // literal `undefined` is fine but the conditional keeps the
+    // constructor-arg shape byte-identical to the pre-M41 baseline
+    // for the default (unset) path.
+    const pcConfig = ICE_TRANSPORT_POLICY
+        ? { iceServers: ICE_SERVERS, iceTransportPolicy: ICE_TRANSPORT_POLICY }
+        : { iceServers: ICE_SERVERS };
+    const pc = new RTCPeerConnection(pcConfig);
     const pairToken = mode === 'offerer'
         ? `${token}:${peerId}-${remotePeerId}`
         : `${token}:${remotePeerId}-${peerId}`;
@@ -1660,6 +1687,12 @@ async function runMeshSessionPerPair(mesh) {
             log(`iceServers=${JSON.stringify(redactIceServersForLog(ICE_SERVERS))}`);
         } else {
             log('iceServers=[] (loopback host candidates only)');
+        }
+        // M41-nat-turn-live — echo the resolved iceTransportPolicy so
+        // operators eyeball the relay-only opt-in in the same log
+        // stream as iceServers.
+        if (ICE_TRANSPORT_POLICY) {
+            log(`m41: iceTransportPolicy=${ICE_TRANSPORT_POLICY}`);
         }
         // M38-nat-impl-phase1 — log the local peer's STUN-discovered
         // reflexive address (or "none" when the orchestrator did not

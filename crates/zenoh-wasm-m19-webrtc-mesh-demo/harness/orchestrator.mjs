@@ -28,6 +28,13 @@
 //   * M19_TURN_USERNAME  — TURN credential (paired with URLS).
 //   * M19_TURN_CREDENTIAL— TURN credential (paired with URLS).
 //   * M19_TURN_DISABLED  — set '1' to skip TURN entry entirely.
+//   * M19_ICE_RELAY_ONLY — set '1' to force
+//                          `iceTransportPolicy: 'relay'` on the
+//                          browser RTCPeerConnection (M41-nat-turn-
+//                          live). Filters out host+srflx candidates
+//                          so ONLY TURN-allocated candidates are
+//                          considered — proves the TURN path is on
+//                          the wire.
 
 import * as http from 'node:http';
 import * as fs from 'node:fs';
@@ -46,7 +53,7 @@ import { discoverPublicAddressFromEnv } from './stun-client.mjs';
 // + the pre-M39 ICE_SERVERS_JSON override) and returns the
 // RTCIceServer[] each browser hands to `new RTCPeerConnection`.
 // `redactIceServers` scrubs any TURN credentials before logging.
-import { buildIceServers, redactIceServers, stringifyRedacted } from './ice-config.mjs';
+import { buildIceServers, redactIceServers, stringifyRedacted, getIceTransportPolicy } from './ice-config.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CRATE_ROOT = path.resolve(__dirname, '..');
@@ -118,6 +125,10 @@ const M19_HOLD_AFTER_DONE_MS = Math.max(0, parseInt(process.env.M19_HOLD_AFTER_D
 // harness/ice-config.mjs for the full precedence + env-var contract.
 const ICE_SERVERS = buildIceServers(process.env, (msg) => console.log(`[orchestrator/ice] ${msg}`));
 const ICE_SERVERS_JSON_STR = ICE_SERVERS.length > 0 ? JSON.stringify(ICE_SERVERS) : '';
+// M41-nat-turn-live — `iceTransportPolicy` opt-in. Returns `'relay'`
+// when `M19_ICE_RELAY_ONLY=1`; else undefined (WebRTC default `all`).
+// Threaded through as `?iceTransportPolicy=relay` on the browser URL.
+const ICE_TRANSPORT_POLICY = getIceTransportPolicy(process.env);
 // M23-mesh — session-shape + topology knobs.
 //   * MESH_MULTI_LINK — 1 (default) opens ONE session with N-1
 //     ext/ links per browser (Item A / patch 0028). Set to 0 to
@@ -163,6 +174,13 @@ const M19_ICE_TRICKLE_DISABLED = process.env.M19_ICE_TRICKLE_DISABLED === '1';
 // boot so operators can eyeball STUN/TURN presence. TURN credentials
 // are redacted; only entry counts + url shapes are printed.
 console.log(`[orchestrator] iceServers=${stringifyRedacted(ICE_SERVERS)} (${ICE_SERVERS.length} entries)`);
+// M41-nat-turn-live — surface the resolved iceTransportPolicy so an
+// operator running with `M19_ICE_RELAY_ONLY=1` sees it in the boot
+// banner (else absent — the browser gets no `iceTransportPolicy`
+// param at all and falls through to the WebRTC default `all`).
+if (ICE_TRANSPORT_POLICY) {
+    console.log(`[orchestrator] iceTransportPolicy=${ICE_TRANSPORT_POLICY} (M19_ICE_RELAY_ONLY=1)`);
+}
 // M40-nat-impl-phase4 — kill-switch pass-through. When operator sets
 // `M19_SDP_EXTENSIONS_DISABLED=1`, every browser peer receives
 // `?sdpExtensionsDisabled=1` and skips ALL SDP munging (session-level
@@ -630,7 +648,15 @@ const iceTrickleQ = M19_ICE_TRICKLE_DISABLED ? `&iceTrickleDisabled=1` : '';
 // verbatim (browser-native). Absence is byte-identical to pre-M40
 // URL shape — pre-M40 drivers ignore the unknown param silently.
 const sdpExtensionsQ = SDP_EXTENSIONS_DISABLED ? '&sdpExtensionsDisabled=1' : '';
-const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}${iceTrickleQ}${sdpExtensionsQ}`;
+// M41-nat-turn-live — thread `iceTransportPolicy` through when the
+// operator opted into relay-only mode. Absent when undefined so
+// pre-M41 driver builds ignore the parameter silently (pre-M41
+// drivers also treat the absent param as `all`, so this is byte-
+// additive across the URL wire).
+const iceTransportPolicyQ = ICE_TRANSPORT_POLICY
+    ? `&iceTransportPolicy=${encodeURIComponent(ICE_TRANSPORT_POLICY)}`
+    : '';
+const commonQ = `token=${encodeURIComponent(TOKEN)}&sig=${encodeURIComponent(sigUrl)}&expectedPeers=${EXPECTED_PEERS}&count=${M19_COUNT}${iceServersQ}${multiLinkQ}${topologyQ}${allPeersQ}${modeQ}${settleQ}${holdQ}${publicAddressQ}${iceTrickleQ}${sdpExtensionsQ}${iceTransportPolicyQ}`;
 console.log(`[orchestrator] session-shape ${MESH_MULTI_LINK ? 'single-link (Item A)' : 'per-pair (legacy)'} | topology ${MESH_TOPOLOGY} | zenoh-mode ${MESH_ZENOH_MODE}`);
 
 // Navigate all peers. Peers are naturally staggered by the CDP wait
