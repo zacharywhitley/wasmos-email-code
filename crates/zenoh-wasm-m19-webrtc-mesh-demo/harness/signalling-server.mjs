@@ -113,6 +113,13 @@ const REQUESTED_PORT = parseInt(REQUESTED_PORT_STR, 10);
 const EPHEMERAL_PORT = REQUESTED_PORT === 0
     || process.env.SIG_EPHEMERAL_PORT === '1';
 const HOST = process.env.SIG_HOST || '127.0.0.1';
+// M37-split-machine — the address peers use to reach this sig-server
+// can differ from the interface it binds to. Cross-machine drivers
+// often want to bind on 0.0.0.0 (accept from any interface) yet
+// announce a specific routable address in the manifest so the peer
+// on the other machine dials the right hostname/IP. Default is HOST
+// (byte-identical M32/M33/M34 behaviour).
+const ANNOUNCE_HOST = process.env.SIG_ANNOUNCE_HOST || HOST;
 const VERBOSE = process.env.SIG_VERBOSE === '1';
 // M32-sigport-fix — pidfile-based port ownership. On startup we
 // write a pidfile at `<SIG_SOCK_DIR>/zenoh-wasm-sig-server-<port>.pid`
@@ -823,11 +830,12 @@ const httpServer = makeHttpServer((req, res) => {
     if (req.method === 'GET' && req.url === '/status') {
         const body = {
             shardId: SHARD_ID,
-            host: HOST,
+            host: ANNOUNCE_HOST,
+            bindHost: HOST,
             port: BOUND_PORT,
             pid: process.pid,
             pidfilePath: STRICT_PORT ? PIDFILE : null,
-            wsUrl: `${(TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws'}://${HOST}:${BOUND_PORT}`,
+            wsUrl: `${(TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws'}://${ANNOUNCE_HOST}:${BOUND_PORT}`,
             startedAt: STARTED_AT,
             instance: INSTANCE_ID,
             peerCount: currentPeerCount(),
@@ -1367,11 +1375,17 @@ writePidfile();
 
 // M33-manifest — publish this sig-server's coordinates into the
 // per-run manifest so drivers can discover ws:// URLs by shardId.
+// M37-split-machine — ANNOUNCE_HOST (defaults to HOST) is what gets
+// baked into the wsUrl peers will dial. In genuine split-machine
+// deployments the operator sets HOST=0.0.0.0 (or a per-interface
+// bind address) and SIG_ANNOUNCE_HOST=<routable IP> so the other
+// machine's driver receives a URL it can actually reach.
 const SCHEME = (TLS_KEY_PATH && TLS_CERT_PATH) ? 'wss' : 'ws';
-const WS_URL = `${SCHEME}://${HOST}:${BOUND_PORT}`;
+const WS_URL = `${SCHEME}://${ANNOUNCE_HOST}:${BOUND_PORT}`;
 const manifestEntry = {
     shardId: SHARD_ID,
-    host: HOST,
+    host: ANNOUNCE_HOST,
+    bindHost: HOST,
     port: BOUND_PORT,
     pid: process.pid,
     wsUrl: WS_URL,
@@ -1402,7 +1416,7 @@ if (MANIFEST_REDIS_KEY) {
     }
 }
 
-log(`listening on ${SCHEME}://${HOST}:${BOUND_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}, shard=${SHARD_ID}${EPHEMERAL_PORT ? ', ephemeral' : ''}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''}, manifest=${MANIFEST_PATH}${MANIFEST_REDIS_KEY && redis ? `, redis-manifest=${manifestRedisKeyFor(SHARD_ID)}` : ''})`);
+log(`listening on ${SCHEME}://${HOST}:${BOUND_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}, shard=${SHARD_ID}${EPHEMERAL_PORT ? ', ephemeral' : ''}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''}, manifest=${MANIFEST_PATH}${MANIFEST_REDIS_KEY && redis ? `, redis-manifest=${manifestRedisKeyFor(SHARD_ID)}` : ''}${ANNOUNCE_HOST !== HOST ? `, announce=${SCHEME}://${ANNOUNCE_HOST}:${BOUND_PORT}` : ''})`);
 
 let shuttingDown = false;
 async function shutdown() {
