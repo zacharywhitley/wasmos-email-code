@@ -51,9 +51,11 @@
 #     module or iproute2 regression would surface in both jobs the
 #     same night rather than being masked by scheduling.
 #   * Lands well before `nightly-status.yml`'s 10:00 UTC roll-up so
-#     the same-day M37 conclusion is visible when the status roll-up
-#     queries this workflow's latest scheduled run (when the M38
-#     roll-up section lands).
+#     the same-day M37 conclusion is visible when the M38-throttle-
+#     nightly roll-up section queries this workflow's last 7
+#     scheduled runs (downloads the `throttled-stress-result`
+#     artifact per run and folds each into the primary "N/M green"
+#     badge count).
 #   * Stays clear of `toolchain-check.yml`'s Monday 06:00 UTC weekly
 #     fire, matching the same "don't stack scheduled jobs on shared
 #     runners" rule the M29-ci-polish cadence calibration documented.
@@ -347,9 +349,9 @@ jobs:
               # Render the classification + per-iteration numbers to
               # the run's step summary (visible in the Actions UI's
               # run detail page). This is the primary human-readable
-              # output — maintainers who click through from the
-              # nightly-status tracking issue (once M38 lands the
-              # M37 roll-up section) land here first.
+              # output — maintainers who click through from the M38-
+              # throttle-nightly nightly-status tracking issue land
+              # here first.
               if: always()
               run: |
                   RESULT_JSON="$LOG_DIR/throttled-stress-result.json"

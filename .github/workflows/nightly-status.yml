@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: EPL-2.0 OR Apache-2.0
 #
-# Nightly cross-browser matrix status roll-up (M30-nightly-badge).
+# Nightly matrix status roll-up (M30-nightly-badge, extended by
+# M33/M34 throttle-probe inline and M38-throttle-nightly).
 #
 # `cross-browser.yml` fires nightly at 03:00 UTC (M29-ci-polish's
 # scheduled trigger) and produces three per-engine matrix cell
@@ -15,6 +16,16 @@
 # keeps that table pinned in the body of a tracking issue tagged
 # `nightly-status`. One place to glance, always current, always the
 # same URL — maintainers can bookmark it.
+#
+# M38-throttle-nightly promotes the M37 `throttled-stress.yml`
+# nightly probe (05:00 UTC) to a first-class matrix cell alongside
+# the browser matrix — same 7-day history table, per-run
+# classification derived from the workflow conclusion AND the
+# uploaded `throttled-stress-result` artifact, and cells folded
+# into the primary "N/M green" badge count. The pre-existing M33/M34
+# `throttle-probe.yml` single-row rollup stays untouched — it
+# tracks a different research signal (the M22 -> M32 canonical
+# BlockFirst path) and continues to render below the M37 table.
 #
 # Design choice — issue body vs README badge (M29 M30-followup):
 #
@@ -75,7 +86,8 @@ on:
     # Manual dispatch for testing the roll-up locally (or after a
     # workflow edit) without waiting for the next 10:00 UTC fire.
     # No inputs — the script always reads the last 7 scheduled
-    # cross-browser runs, whatever the trigger.
+    # cross-browser runs and the last 7 scheduled throttled-stress
+    # runs, whatever the trigger.
     workflow_dispatch:
 
 concurrency:
@@ -93,7 +105,7 @@ permissions:
 
 jobs:
     nightly-status:
-        name: Roll up nightly cross-browser matrix into tracking issue
+        name: Roll up nightly cross-browser + throttled-stress matrix into tracking issue
         runs-on: ubuntu-latest
         timeout-minutes: 5
         steps:
@@ -232,7 +244,148 @@ jobs:
                           '`skipped` / `cancelled` — cell did not run · ' +
                           '`-` — job absent from run (workflow shape changed?)';
 
-                      // ---- M31-readme-badge / M32-issue-footer ----
+                      // ---- M38-throttle-nightly ---------------------
+                      //
+                      // Promote the M37 `throttled-stress.yml` probe to
+                      // a first-class nightly matrix cell. Same 7-day
+                      // history window as the cross-browser matrix; one
+                      // cell per day carrying a per-run classification
+                      // derived from the workflow conclusion AND the
+                      // uploaded `throttled-stress-result` artifact:
+                      //
+                      //   * `pass`  — run.conclusion === 'success'.
+                      //     The M36 wrapper's canonical gate only lets a
+                      //     run go green when `canonicalCount >=
+                      //     canonicalMin` (defaults to 1 / 3), so pass
+                      //     empirically closes the M22 -> M34 chain for
+                      //     that iteration set.
+                      //   * `flaky` — run.conclusion === 'failure' AND
+                      //     the artifact JSON exists AND `iterations >
+                      //     0`. The probe ran but no iteration reached
+                      //     `path=canonical` (kernel-throttle jitter,
+                      //     runner CPU steal, or probe-tuning slip). Not
+                      //     green for badge purposes but distinguished
+                      //     from a hard preflight failure in the table.
+                      //   * `FAIL`  — run.conclusion === 'failure' AND
+                      //     no probe iterations completed. Preflight
+                      //     (sudo / tc availability) or setup regression.
+                      //   * `skipped` / `cancelled` / `-` — mirrors the
+                      //     cross-browser symbol vocabulary above.
+                      //
+                      // Each per-run artifact download is isolated in
+                      // its own try/catch so any single download failure
+                      // (missing artifact on a preflight-red run, corrupt
+                      // zip, permission error, transient 5xx) degrades
+                      // to `canonical=-/-` in the row's `Canonical`
+                      // column rather than blanking the whole section
+                      // — same pattern as the M34 throttle-probe inline
+                      // download.
+                      const throttleStressRows = [];
+                      try {
+                          const {data: tsPage} = await github.rest.actions.listWorkflowRuns({
+                              owner: context.repo.owner,
+                              repo: context.repo.repo,
+                              workflow_id: 'throttled-stress.yml',
+                              event: 'schedule',
+                              status: 'completed',
+                              per_page: historyLimit,
+                          });
+                          const tsRuns = tsPage.workflow_runs.slice(0, historyLimit);
+                          for (const run of tsRuns) {
+                              const date = (run.run_started_at || run.created_at || '').slice(0, 10);
+                              let tsResult = null;
+                              try {
+                                  const {data: artifactsPage} = await github.rest.actions.listWorkflowRunArtifacts({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      run_id: run.id,
+                                      per_page: 50,
+                                  });
+                                  const resultArtifact = (artifactsPage.artifacts || []).find(
+                                      a => a.name === 'throttled-stress-result',
+                                  );
+                                  if (!resultArtifact) {
+                                      throw new Error(`artifact 'throttled-stress-result' not present on run ${run.id}`);
+                                  }
+                                  if (resultArtifact.expired) {
+                                      throw new Error(`artifact 'throttled-stress-result' has expired on run ${run.id}`);
+                                  }
+                                  const dl = await github.rest.actions.downloadArtifact({
+                                      owner: context.repo.owner,
+                                      repo: context.repo.repo,
+                                      artifact_id: resultArtifact.id,
+                                      archive_format: 'zip',
+                                  });
+                                  const fsDl = require('fs');
+                                  const osDl = require('os');
+                                  const pathDl = require('path');
+                                  const {execFileSync} = require('child_process');
+                                  const tmpZip = pathDl.join(osDl.tmpdir(), `throttled-stress-result-${resultArtifact.id}.zip`);
+                                  fsDl.writeFileSync(tmpZip, Buffer.from(dl.data));
+                                  try {
+                                      const jsonBuf = execFileSync('unzip', ['-p', tmpZip, 'throttled-stress-result.json']);
+                                      tsResult = JSON.parse(jsonBuf.toString('utf8'));
+                                  } finally {
+                                      try { fsDl.unlinkSync(tmpZip); } catch (_) { /* best effort */ }
+                                  }
+                              } catch (dlErr) {
+                                  console.log(`throttled-stress artifact download for run ${run.id} failed: ${dlErr.message}`);
+                              }
+
+                              let result;
+                              if (run.conclusion === 'success') {
+                                  result = 'pass';
+                              } else if (run.conclusion === 'failure') {
+                                  if (tsResult && (tsResult.iterations || 0) > 0) {
+                                      result = 'flaky';
+                                  } else {
+                                      result = 'FAIL';
+                                  }
+                              } else if (run.conclusion === null || run.conclusion === undefined) {
+                                  result = '-';
+                              } else if (run.conclusion === 'skipped' || run.conclusion === 'cancelled') {
+                                  result = run.conclusion;
+                              } else {
+                                  // timed_out, action_required, neutral, etc. —
+                                  // treat as red for badge purposes.
+                                  result = 'FAIL';
+                              }
+                              throttleStressRows.push({
+                                  date,
+                                  htmlUrl: run.html_url,
+                                  result,
+                                  canonicalCount: tsResult ? (tsResult.canonicalCount ?? null) : null,
+                                  iterations: tsResult ? (tsResult.iterations ?? null) : null,
+                                  tsResult,
+                              });
+                          }
+                      } catch (err) {
+                          console.log(`throttled-stress query failed: ${err.message}`);
+                      }
+
+                      let throttleStressTable;
+                      if (throttleStressRows.length === 0) {
+                          throttleStressTable = '_No completed scheduled runs of `throttled-stress.yml` yet._';
+                      } else {
+                          const header =
+                              '| Date       | Throttle | Canonical | Run |\n' +
+                              '|------------|----------|-----------|-----|';
+                          const bodyRows = throttleStressRows.map(r => {
+                              const canonicalStr = (r.canonicalCount !== null && r.iterations !== null)
+                                  ? `${r.canonicalCount}/${r.iterations}`
+                                  : '-/-';
+                              return `| ${r.date} | ${r.result.padEnd(8)} | ${canonicalStr.padEnd(9)} | [log](${r.htmlUrl}) |`;
+                          });
+                          throttleStressTable = [header, ...bodyRows].join('\n');
+                      }
+                      const throttleStressLegend =
+                          '`pass` — canonical path reached (`canonicalCount >= 1`) · ' +
+                          '`flaky` — wrapper ran but no iteration hit `path=canonical` · ' +
+                          '`FAIL` — preflight or probe failed to start · ' +
+                          '`skipped` / `cancelled` — cell did not run · ' +
+                          '`-` — job absent from run';
+
+                      // ---- M31-readme-badge / M32-issue-footer / M38-throttle-nightly ----
                       //
                       // Compute a compact "X/N green" summary shared by
                       // two consumers:
@@ -245,33 +398,53 @@ jobs:
                       //       to fetch the committed badge JSON. See
                       //       docs/milestone-32-issue-footer.md.
                       //
-                      // "Green" here is per-RUN, not per-cell: a run
-                      // counts green only when all three browsers
-                      // succeeded. `success` is the only conclusion
-                      // that reads as "cell green"; `skipped`,
-                      // `cancelled`, `null`, and anything else count
-                      // as not-green — matching the table's `pass`
-                      // symbol.
-                      const totalRuns = rows.length;
-                      let greenRuns = 0;
+                      // Counting semantics — per-CELL (M38-throttle-
+                      // nightly reshape from the earlier per-RUN count):
+                      //   * Each cross-browser row contributes up to 3
+                      //     cells (one per browser). A cell counts
+                      //     toward the total only when the job produced
+                      //     a definite conclusion; it counts green when
+                      //     that conclusion is `success`.
+                      //   * Each throttled-stress row contributes 1
+                      //     cell. Counts toward the total unless it was
+                      //     `skipped` / `cancelled` / absent; counts
+                      //     green only when classified `pass` above.
+                      // With a full 7 days of both workflows, that is a
+                      // 28-cell denominator (7 * 3 browsers + 7 * 1
+                      // throttled). Before either has 7 days of history
+                      // the denominator is dynamic — matches the pre-
+                      // M38 "no data" bootstrap semantics where the
+                      // badge starts at `0/0 green` and grows as the
+                      // matrix fills.
+                      let totalCells = 0;
+                      let greenCells = 0;
                       for (const r of rows) {
-                          if (browsers.every(b => r.perBrowser[b] === 'success')) {
-                              greenRuns++;
+                          for (const b of browsers) {
+                              const c = r.perBrowser[b];
+                              if (c === null || c === undefined) continue;
+                              if (c === 'skipped' || c === 'cancelled') continue;
+                              totalCells++;
+                              if (c === 'success') greenCells++;
                           }
+                      }
+                      for (const r of throttleStressRows) {
+                          if (r.result === '-' || r.result === 'skipped' || r.result === 'cancelled') continue;
+                          totalCells++;
+                          if (r.result === 'pass') greenCells++;
                       }
                       let badgeMessage;
                       let badgeColor;
-                      if (totalRuns === 0) {
+                      if (totalCells === 0) {
                           badgeMessage = 'no data';
                           badgeColor = 'lightgrey';
                       } else {
-                          badgeMessage = `${greenRuns}/${totalRuns} green`;
-                          if (greenRuns === totalRuns) {
+                          badgeMessage = `${greenCells}/${totalCells} green`;
+                          if (greenCells === totalCells) {
                               badgeColor = 'brightgreen';
-                          } else if (greenRuns * 2 >= totalRuns) {
+                          } else if (greenCells * 2 >= totalCells) {
                               // >= 50% green: still mostly-passing.
                               badgeColor = 'yellow';
-                          } else if (greenRuns > 0) {
+                          } else if (greenCells > 0) {
                               badgeColor = 'orange';
                           } else {
                               badgeColor = 'red';
@@ -445,10 +618,22 @@ jobs:
                       // artifact download failed, so a consumer can
                       // distinguish "no throttle data this run" from
                       // "field not present in this schema version".
+                      //
+                      // M38-throttle-nightly further extends the payload
+                      // with a `throttleStress` sub-object carrying the
+                      // per-run classifications collected above, plus
+                      // the same greens/total per-cell counts the badge
+                      // uses. Also additive; still schemaVersion 1.
+                      // Consumers that only read the pre-M38 top-level
+                      // greens/total/color/message keep working; the
+                      // meaning of those top-level counters now reflects
+                      // per-CELL semantics across both matrices — see
+                      // the "Counting semantics" comment above the
+                      // badge computation for the migration note.
                       const footerPayload = {
                           schemaVersion: 1,
-                          greens: greenRuns,
-                          total: totalRuns,
+                          greens: greenCells,
+                          total: totalCells,
                           color: badgeColor,
                           message: badgeMessage,
                           lastRun: nowIso,
@@ -462,18 +647,53 @@ jobs:
                                     lastRun: throttleResult.lastRun || '',
                                 }
                               : null,
+                          throttleStress: {
+                              cells: throttleStressRows.length,
+                              greens: throttleStressRows.filter(r => r.result === 'pass').length,
+                              flakies: throttleStressRows.filter(r => r.result === 'flaky').length,
+                              fails: throttleStressRows.filter(r => r.result === 'FAIL').length,
+                              runs: throttleStressRows.map(r => ({
+                                  date: r.date,
+                                  result: r.result,
+                                  canonicalCount: r.canonicalCount,
+                                  iterations: r.iterations,
+                                  runUrl: r.htmlUrl,
+                              })),
+                          },
                       };
                       const footer = `<!-- M32-footer: ${JSON.stringify(footerPayload)} -->`;
 
+                      // M38-throttle-nightly — throttled-stress section
+                      // sits between the browser matrix and the pre-
+                      // existing M33/M34 throttle-probe single-run
+                      // section. Reads a 7-day history (matches the
+                      // browser matrix cadence) rather than the single-
+                      // row shape M33 used, because the throttled-stress
+                      // wrapper's canonical-gate signal is inherently
+                      // flaky under runner variability and a 7-day
+                      // trend is much more informative than a single
+                      // most-recent row.
+                      const throttleStressSection =
+                          `## Throttled stress (M37 / M38)\n\n` +
+                          `Nightly \`throttled-stress.yml\` matrix cell — last ${historyLimit} scheduled runs. ` +
+                          `The \`Canonical\` column shows \`canonicalCount / iterations\` from the ` +
+                          `uploaded \`throttled-stress-result\` artifact; \`-/-\` means the artifact was ` +
+                          `not available (preflight failure, expired retention, or download error).\n\n` +
+                          `${throttleStressTable}\n\n` +
+                          `${throttleStressLegend}\n\n`;
+
                       const body =
-                          `Nightly \`cross-browser.yml\` matrix status — last ${historyLimit} scheduled runs.\n\n` +
+                          `Nightly cross-browser + throttled-stress matrix status — last ${historyLimit} scheduled runs.\n\n` +
                           `**Auto-updated by \`.github/workflows/nightly-status.yml\`. ` +
                           `Do not edit by hand — changes will be overwritten on the next daily fire.**\n\n` +
+                          `## Cross-browser matrix (M30)\n\n` +
                           `${table}\n\n` +
                           `${legend}\n\n` +
+                          `${throttleStressSection}` +
                           `${throttleSection}` +
                           `Rationale, cadence, and Option A/B trade-off: see ` +
-                          `\`docs/milestone-30-nightly-badge.md\`.\n\n` +
+                          `\`docs/milestone-30-nightly-badge.md\` and ` +
+                          `\`docs/milestone-38-throttle-nightly.md\`.\n\n` +
                           `Last updated: ${today} — [this update run](${runUrl})\n\n` +
                           `${footer}`;
 
