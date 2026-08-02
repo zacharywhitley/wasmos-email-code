@@ -97,6 +97,28 @@
 //!   cooperative cancellation via revocation notifications from the
 //!   capability authority can, and that lands with the push-based
 //!   revocation follow-up documented above.
+//!
+//! # Cooperative cancellation (spec §15.3)
+//!
+//! The dispatcher consults a [`ChronosCancellationRegistry`] at two
+//! points around each invocation:
+//!
+//! 1. **Pre-invoke** — if the flag is already set (because
+//!    `cancel-execution` raced ahead of `run_execution`), the
+//!    dispatcher records `Cancelled` immediately and does not invoke
+//!    the target.
+//! 2. **Post-invoke** — if the flag was raised during the invocation,
+//!    the dispatcher overrides a `Success` outcome with `Cancelled`.
+//!    The target's side effects may have committed, but Chronos's
+//!    bookkeeping reflects the caller's intent.
+//!
+//! Targets that opt into cooperation can poll the registry directly
+//! (via a Chronos-side handle keyed off `execution-id`) and bail
+//! early. Targets that ignore the flag still finish their current
+//! call — the dispatcher's post-invoke check is the safety net.
+//!
+//! The registry entry is cleared at end-of-execution to prevent
+//! unbounded HashSet growth. See [`crate::cancel`] for the store.
 
 use std::sync::{Arc, Mutex};
 
@@ -105,6 +127,7 @@ use wasmos_sql_types::procedures::{InvocationContext, ProcedureError, ProcedureR
 
 use wasmos_time::Clock;
 
+use crate::cancel::ChronosCancellationRegistry;
 use crate::core::{retry_delay, RetryDecision};
 use crate::store::ChronosStore;
 use crate::types::{
@@ -199,6 +222,10 @@ pub struct Dispatcher {
     config: DispatcherConfig,
     jitter: Mutex<SplitMix64>,
     checker: Option<Arc<dyn CapabilityChecker>>,
+    /// Cooperative-cancellation signal store. Consulted before and
+    /// after each invocation; see the module docs' "Cooperative
+    /// cancellation" section.
+    cancellation: Arc<ChronosCancellationRegistry>,
 }
 
 impl std::fmt::Debug for Dispatcher {
@@ -211,6 +238,12 @@ impl std::fmt::Debug for Dispatcher {
 
 impl Dispatcher {
     /// Construct a dispatcher.
+    ///
+    /// The dispatcher gets a fresh, standalone
+    /// [`ChronosCancellationRegistry`]. Callers that also wire a
+    /// procedure provider — where `cancel-execution` needs to signal
+    /// into the *same* registry — should construct one explicitly and
+    /// pass it via [`Dispatcher::with_cancellation_registry`].
     pub fn new(
         store: Arc<dyn ChronosStore>,
         clock: Arc<dyn Clock>,
@@ -227,6 +260,7 @@ impl Dispatcher {
             config,
             jitter: Mutex::new(SplitMix64::new(seed)),
             checker: None,
+            cancellation: Arc::new(ChronosCancellationRegistry::new()),
         }
     }
 
@@ -246,6 +280,31 @@ impl Dispatcher {
     pub fn with_checker(mut self, checker: Arc<dyn CapabilityChecker>) -> Self {
         self.checker = Some(checker);
         self
+    }
+
+    /// Share an externally-owned [`ChronosCancellationRegistry`] with
+    /// the dispatcher. Wire the same `Arc` into
+    /// [`crate::procedures::ChronosProcedureProvider::new_with_registry`]
+    /// so `cancel-execution` and this dispatcher observe the same
+    /// signals. Without this call the dispatcher owns a standalone
+    /// registry — sufficient for tests that drive both sides directly.
+    #[must_use]
+    pub fn with_cancellation_registry(
+        mut self,
+        registry: Arc<ChronosCancellationRegistry>,
+    ) -> Self {
+        self.cancellation = registry;
+        self
+    }
+
+    /// Handle onto this dispatcher's cancellation registry. Callers
+    /// that constructed the dispatcher with
+    /// [`Dispatcher::new`] / [`Dispatcher::with_default_config`] (i.e.
+    /// with the auto-generated registry) use this to hand the same
+    /// registry to a matching procedure provider without re-wiring.
+    #[must_use]
+    pub fn cancellation_registry(&self) -> Arc<ChronosCancellationRegistry> {
+        Arc::clone(&self.cancellation)
     }
 
     /// Run one dispatcher tick.
@@ -560,6 +619,23 @@ impl Dispatcher {
             self.store
                 .set_occurrence_state(occ.id, OccurrenceState::Blocked)?;
             report.executions_failed += 1;
+            // Nothing to clear — a signal against this id would have
+            // been raised only if cancel-execution ran, and the
+            // Cancelled terminal in that path bypasses run_execution.
+            // Still cheap to be defensive.
+            self.cancellation.clear(exec.id);
+            return Ok(());
+        }
+        // Cooperative cancellation — pre-invoke check. If
+        // cancel-execution raced ahead of us (flag set + state
+        // possibly already Cancelled), skip the invocation entirely
+        // and record the Cancelled terminal ourselves. This closes the
+        // window where the store transition happens before the
+        // dispatcher reaches this point but the target has not yet
+        // been called.
+        if self.cancellation.is_cancelled(exec.id) {
+            self.record_cancelled(exec, occ, now, report)?;
+            self.cancellation.clear(exec.id);
             return Ok(());
         }
         // Transition to Running + stamp started_at. Note: this is
@@ -571,39 +647,103 @@ impl Dispatcher {
         // Invoke the target — bounded by `execution_timeout` when set.
         let dispatch_outcome = self.invoke_target(&job.target, job, &exec, occ);
         let attempt = exec.attempt_count;
-        match dispatch_outcome {
-            DispatchOutcome::Success(_procedure_result) => {
-                self.store.complete_execution(
-                    exec.id,
-                    ExecutionState::Succeeded,
-                    ExecutionResult::Success(vec![]),
-                    now,
-                )?;
-                self.store
-                    .set_occurrence_state(occ.id, OccurrenceState::Succeeded)?;
-                report.executions_succeeded += 1;
-                Ok(())
+
+        // Post-invoke cancellation check. If the flag was raised
+        // during the invocation, override a Success with Cancelled
+        // (bookkeeping-only — side effects may have committed). A
+        // failure outcome still routes to its normal terminal so the
+        // recorded reason reflects the actual target error rather
+        // than obscuring it behind Cancelled.
+        let cancelled_during_invoke = matches!(dispatch_outcome, DispatchOutcome::Success(_))
+            && self.cancellation.is_cancelled(exec.id);
+        let result = if cancelled_during_invoke {
+            self.record_cancelled(&exec, occ, now, report)
+        } else {
+            match dispatch_outcome {
+                DispatchOutcome::Success(_procedure_result) => {
+                    self.store.complete_execution(
+                        exec.id,
+                        ExecutionState::Succeeded,
+                        ExecutionResult::Success(vec![]),
+                        now,
+                    )?;
+                    self.store
+                        .set_occurrence_state(occ.id, OccurrenceState::Succeeded)?;
+                    report.executions_succeeded += 1;
+                    Ok(())
+                }
+                DispatchOutcome::TimedOut(err) => {
+                    // Execution-timeout hit. Terminal — no retry: the
+                    // target could still be running server-side and a
+                    // racing retry would multiply side effects. Spec §15
+                    // routes timeouts to `Expired`, not `Failed`.
+                    self.store.complete_execution(
+                        exec.id,
+                        ExecutionState::Expired,
+                        ExecutionResult::Failure(err),
+                        now,
+                    )?;
+                    self.store
+                        .set_occurrence_state(occ.id, OccurrenceState::Expired)?;
+                    report.executions_failed += 1;
+                    Ok(())
+                }
+                DispatchOutcome::Failed(err) => {
+                    self.handle_failure(&exec, occ, job, attempt, err, now, report)
+                }
             }
-            DispatchOutcome::TimedOut(err) => {
-                // Execution-timeout hit. Terminal — no retry: the
-                // target could still be running server-side and a
-                // racing retry would multiply side effects. Spec §15
-                // routes timeouts to `Expired`, not `Failed`.
-                self.store.complete_execution(
-                    exec.id,
-                    ExecutionState::Expired,
-                    ExecutionResult::Failure(err),
-                    now,
-                )?;
-                self.store
-                    .set_occurrence_state(occ.id, OccurrenceState::Expired)?;
-                report.executions_failed += 1;
-                Ok(())
-            }
-            DispatchOutcome::Failed(err) => {
-                self.handle_failure(&exec, occ, job, attempt, err, now, report)
-            }
+        };
+        // End-of-execution — drop any signal on this id to keep the
+        // registry's HashSet bounded. Safe even if we didn't set one.
+        self.cancellation.clear(exec.id);
+        result
+    }
+
+    /// Record a `Cancelled` terminal on both execution and
+    /// occurrence. Idempotent-ish: the store's terminal-transition
+    /// guard rejects a second complete_execution against an
+    /// already-terminal row (cancel-execution may have already set it),
+    /// which we swallow — the row is already in the state we wanted.
+    fn record_cancelled(
+        &self,
+        exec: &crate::types::Execution,
+        occ: &Occurrence,
+        now: Datetime,
+        report: &mut DispatcherReport,
+    ) -> Result<(), SchedulerError> {
+        let err = ExecutionError {
+            domain: "chronos.cancel".into(),
+            code: "cancelled-cooperative".into(),
+            message: "execution cancelled cooperatively via cancellation registry".into(),
+            retryable: false,
+            retry_after: None,
+            details: vec![],
+        };
+        // The store may have already stamped this terminal (from
+        // cancel-execution setting it synchronously before we ran);
+        // NotFound / InvalidPolicy on the write are absorbed for that
+        // reason. Any other error is surfaced.
+        match self.store.complete_execution(
+            exec.id,
+            ExecutionState::Cancelled,
+            ExecutionResult::Failure(err),
+            now,
+        ) {
+            Ok(_)
+            | Err(SchedulerError::InvalidPolicy(_) | SchedulerError::NotFound(_)) => {}
+            Err(e) => return Err(e),
         }
+        match self
+            .store
+            .set_occurrence_state(occ.id, OccurrenceState::Cancelled)
+        {
+            Ok(()) | Err(SchedulerError::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+        // Count in executions_failed so the tick-report caller sees
+        // a non-Succeeded terminal reflected in the summary numbers.
+        report.executions_failed += 1;
+        Ok(())
     }
 
     fn handle_failure(
@@ -1637,5 +1777,181 @@ mod tests {
         assert_eq!(mock.call_count(), 1);
         let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
         assert_eq!(fetched.state, OccurrenceState::Succeeded);
+    }
+
+    // ---------------------------------------------------------------
+    // Cooperative cancellation (spec §15.3)
+    // ---------------------------------------------------------------
+
+    /// Seed a job + Pending occurrence scheduled far enough in the
+    /// future that Phase-1 `scan_eligible_occurrences` will not touch
+    /// it, plus a ready-now Pending execution that Phase-2 picks up.
+    /// Returns `(job, occurrence, execution)`.
+    fn seed_ready_execution_for_new_job(
+        store: &InMemoryStore,
+    ) -> (crate::types::Job, Occurrence, crate::types::Execution) {
+        let now = Datetime::from_unix_secs(1_000);
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "coop-cancel".into();
+        let job = store.create_job(spec, creator(), now).unwrap();
+        // Schedule the occurrence at t=9_000 so Phase-1 (which fires
+        // at the vclock's t=1_100 in these tests) does not pick it up
+        // and race with our Phase-2 exec.
+        let sched = Datetime::from_unix_secs(9_000);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        // Ready-now execution: next_attempt_at = None → Phase-2 picks
+        // it up immediately.
+        let exec = store
+            .create_execution(occ.id, job.id, 1, None, Datetime::from_unix_secs(1_050))
+            .unwrap();
+        (job, occ, exec)
+    }
+
+    #[test]
+    fn tick_skips_pre_invoke_when_execution_signalled_cancelled() {
+        // Signal cancellation *before* the tick runs. The dispatcher
+        // must observe the flag before invoking the target, record
+        // Cancelled on both execution and occurrence, and never enter
+        // the target's `dispatch`.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let registry = Arc::new(crate::cancel::ChronosCancellationRegistry::new());
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            mock.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_cancellation_registry(Arc::clone(&registry));
+
+        let (_job, occ, exec) = seed_ready_execution_for_new_job(&inmem);
+
+        // Pre-signal.
+        assert!(registry.signal(exec.id), "first signal must return true");
+
+        let report = dis.tick().unwrap();
+        assert_eq!(
+            mock.call_count(),
+            0,
+            "target must not be invoked when cancellation was signalled before tick",
+        );
+        assert_eq!(report.executions_failed, 1, "cancelled counts toward failed");
+        assert_eq!(report.executions_succeeded, 0);
+
+        let after_exec = inmem.get_execution(exec.id).unwrap().unwrap();
+        assert_eq!(after_exec.state, ExecutionState::Cancelled);
+        let after_occ = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(after_occ.state, OccurrenceState::Cancelled);
+        // End-of-execution clears the signal so the HashSet stays bounded.
+        assert!(
+            !registry.is_cancelled(exec.id),
+            "dispatcher must clear the flag after handling",
+        );
+    }
+
+    /// Dispatcher that, on `dispatch`, raises a cancellation signal
+    /// against a pre-arranged execution-id and then returns Ok. This
+    /// models "the target itself (or a peer) raised the cancel flag
+    /// during the invocation" — exercises the post-invoke override.
+    struct CancellingMidInvokeDispatcher {
+        calls: Mutex<usize>,
+        registry: Arc<crate::cancel::ChronosCancellationRegistry>,
+        target_exec_id: ExecutionId,
+    }
+    impl CancellingMidInvokeDispatcher {
+        fn new(
+            registry: Arc<crate::cancel::ChronosCancellationRegistry>,
+            target_exec_id: ExecutionId,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(0),
+                registry,
+                target_exec_id,
+            })
+        }
+        fn call_count(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+    impl ProcedureDispatcher for CancellingMidInvokeDispatcher {
+        fn dispatch(
+            &self,
+            _schema: &str,
+            _procedure: &str,
+            _arguments: &[SqlValue],
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            *self.calls.lock().unwrap() += 1;
+            self.registry.signal(self.target_exec_id);
+            Ok(ProcedureResult::Void)
+        }
+    }
+
+    #[test]
+    fn tick_overrides_success_result_when_signalled_during_invocation() {
+        // Target reports Success, but during the call the cancellation
+        // flag was raised. The dispatcher's post-invoke check must
+        // override the Success and record Cancelled instead. This is
+        // the bookkeeping safety net for targets that don't cooperate
+        // (or that raced their return past the flag).
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let registry = Arc::new(crate::cancel::ChronosCancellationRegistry::new());
+        let (_job, occ, exec) = seed_ready_execution_for_new_job(&inmem);
+        let cancelling = CancellingMidInvokeDispatcher::new(Arc::clone(&registry), exec.id);
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            cancelling.clone() as Arc<dyn ProcedureDispatcher>,
+        )
+        .with_cancellation_registry(Arc::clone(&registry));
+
+        let report = dis.tick().unwrap();
+
+        assert_eq!(
+            cancelling.call_count(),
+            1,
+            "target must have been entered even though we signalled mid-flight",
+        );
+        assert_eq!(
+            report.executions_succeeded, 0,
+            "post-invoke override must prevent a Succeeded terminal",
+        );
+        assert_eq!(report.executions_failed, 1);
+
+        let after_exec = inmem.get_execution(exec.id).unwrap().unwrap();
+        assert_eq!(after_exec.state, ExecutionState::Cancelled);
+        match &after_exec.result {
+            Some(ExecutionResult::Failure(err)) => {
+                assert_eq!(err.domain, "chronos.cancel");
+                assert_eq!(err.code, "cancelled-cooperative");
+                assert!(!err.retryable);
+            }
+            other => panic!("expected cooperative-cancel Failure, got {other:?}"),
+        }
+        let after_occ = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(after_occ.state, OccurrenceState::Cancelled);
+        // Clear happens end-of-execution, so the flag is not left set.
+        assert!(!registry.is_cancelled(exec.id));
     }
 }

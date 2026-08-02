@@ -114,6 +114,7 @@
 #![allow(clippy::module_name_repetitions)]
 
 pub mod calendar;
+pub mod cancel;
 pub mod core;
 pub mod dispatcher;
 pub mod driver;

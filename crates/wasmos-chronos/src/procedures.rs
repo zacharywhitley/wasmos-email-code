@@ -19,7 +19,7 @@
 //! | `delete-job(job-id, expected-revision)` | atomic | `wasmos:chronos/admin` | real |
 //! | `trigger-now(job-id)` | workflow | `wasmos:chronos/admin` | real (materializes an immediate-eligible occurrence; dispatcher picks up on next tick) |
 //! | `list-occurrences(job-id, cursor?, limit?)` | idempotent | `wasmos:chronos/read` | real |
-//! | `cancel-execution(execution-id, reason?)` | atomic | `wasmos:chronos/admin` | **stub** — returns Ok(Void) but does not interrupt a running execution. Cooperative cancellation lands in S2. |
+//! | `cancel-execution(execution-id, reason?)` | atomic | `wasmos:chronos/admin` | writes the Cancelled terminal + raises a signal in the shared [`ChronosCancellationRegistry`]; a cooperating target polling the registry can bail early, and the dispatcher's post-invoke check overrides an in-flight target's Succeeded outcome with Cancelled. Best-effort at the sync boundary — a target that ignores the signal still runs to completion. |
 //!
 //! # Argument encoding
 //!
@@ -47,6 +47,7 @@ use wasmos_sql_types::value::Value;
 
 use wasmos_time::Clock;
 
+use crate::cancel::ChronosCancellationRegistry;
 use crate::store::{ChronosStore, JobsFilter};
 use crate::types::{
     occurrence_id, Datetime, ExecutionIdentity, JobId, JobPolicies, JobSpec, JobState, KeyValue,
@@ -65,6 +66,11 @@ pub const READ_CAP: &str = "wasmos:chronos/read";
 pub struct ChronosProcedureProvider {
     store: Arc<dyn ChronosStore>,
     clock: Arc<dyn Clock>,
+    /// Cooperative-cancellation signal store. `cancel-execution`
+    /// raises the flag here in addition to writing the Cancelled
+    /// terminal state so the dispatcher's post-invoke check and any
+    /// cooperating target can observe the intent.
+    cancellation: Arc<ChronosCancellationRegistry>,
 }
 
 impl std::fmt::Debug for ChronosProcedureProvider {
@@ -74,9 +80,46 @@ impl std::fmt::Debug for ChronosProcedureProvider {
 }
 
 impl ChronosProcedureProvider {
-    /// Construct a provider.
+    /// Construct a provider with a fresh standalone
+    /// [`ChronosCancellationRegistry`].
+    ///
+    /// This preserves the pre-cooperative-cancellation constructor
+    /// signature so existing callers (notably `wasmos-scheduler-compat`)
+    /// keep compiling. Callers that wire a dispatcher too should share
+    /// the same registry via
+    /// [`ChronosProcedureProvider::new_with_registry`] and
+    /// [`crate::dispatcher::Dispatcher::with_cancellation_registry`];
+    /// otherwise `cancel-execution` writes into one registry and the
+    /// dispatcher polls another, and the cooperative path becomes a
+    /// no-op.
     pub fn new(store: Arc<dyn ChronosStore>, clock: Arc<dyn Clock>) -> Self {
-        Self { store, clock }
+        Self::new_with_registry(
+            store,
+            clock,
+            Arc::new(ChronosCancellationRegistry::new()),
+        )
+    }
+
+    /// Construct a provider with an externally-owned cancellation
+    /// registry. Use this when wiring a matching dispatcher so both
+    /// sides observe the same signals.
+    pub fn new_with_registry(
+        store: Arc<dyn ChronosStore>,
+        clock: Arc<dyn Clock>,
+        cancellation: Arc<ChronosCancellationRegistry>,
+    ) -> Self {
+        Self {
+            store,
+            clock,
+            cancellation,
+        }
+    }
+
+    /// Handle onto this provider's cancellation registry — mostly
+    /// useful in tests to assert `cancel-execution` set the flag.
+    #[must_use]
+    pub fn cancellation_registry(&self) -> Arc<ChronosCancellationRegistry> {
+        Arc::clone(&self.cancellation)
     }
 
     fn now(&self) -> Datetime {
@@ -432,13 +475,29 @@ impl ChronosProcedureProvider {
                 exec_id, exec.state
             )));
         }
+        // Raise the cooperative-cancellation signal *before* writing
+        // any terminal state. This ordering matters:
+        // - A Running execution's in-flight target polling the
+        //   registry sees the flag on its next yield and can bail
+        //   early.
+        // - The dispatcher's post-invoke check catches the flag and
+        //   overrides a would-be Succeeded outcome with Cancelled —
+        //   the safety net for targets that don't cooperate.
+        // Signalling before the store write also means a concurrent
+        // dispatcher tick that fetches the execution *after* the
+        // state flip cannot miss the cooperative flag: the flag was
+        // there first.
+        self.cancellation.signal(exec_id);
         // Pending is fully cancellable — the dispatcher will notice
         // the state on its next scan and skip. Running is
-        // best-effort: the sync invocation currently in-flight
-        // completes anyway (real interruption requires async
-        // runtime + tokio::time::timeout, deferred). Both cases
-        // stamp the execution as Cancelled + transition the owning
-        // occurrence.
+        // best-effort at the level of the current in-flight sync
+        // call: the cooperative registry lets a cooperating target
+        // exit early, and the dispatcher's post-invoke check flips
+        // the terminal to Cancelled even if the target ignored the
+        // signal. Both cases stamp the execution as Cancelled +
+        // transition the owning occurrence here so callers see the
+        // requested state on read even if the dispatcher hasn't run
+        // yet.
         self.store
             .complete_execution(
                 exec_id,
@@ -909,5 +968,75 @@ mod tests {
             .invoke("create-job", &[Value::String("not json".into())], &ctx())
             .unwrap_err();
         assert!(matches!(err, ProcedureError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn cancel_execution_signals_registry_for_running_execution() {
+        // cancel-execution must raise the cooperative-cancellation
+        // flag in addition to writing the Cancelled terminal state.
+        // A Running execution's in-flight target — or the dispatcher's
+        // post-invoke check — polls this flag to bail early. If we
+        // only wrote the terminal state (as before), the sync
+        // invocation would complete and record Succeeded, silently
+        // ignoring the caller's intent.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let registry = Arc::new(crate::cancel::ChronosCancellationRegistry::new());
+        let provider = ChronosProcedureProvider::new_with_registry(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            Arc::clone(&registry),
+        );
+
+        // Seed a Running execution + owning occurrence + job so
+        // cancel-execution's occurrence-transition also succeeds.
+        let job = inmem
+            .create_job(valid_spec(), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occ_id = uuid::Uuid::now_v7();
+        let occ = crate::types::Occurrence {
+            id: occ_id,
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: Datetime::from_unix_secs(1_050),
+            eligible_at: Datetime::from_unix_secs(1_050),
+            deadline_at: None,
+            state: crate::types::OccurrenceState::Running,
+            created_at: Datetime::from_unix_secs(1_000),
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![occ], None)
+            .unwrap();
+        let exec = inmem
+            .create_execution(occ_id, job.id, 1, None, Datetime::from_unix_secs(1_050))
+            .unwrap();
+        // Transition to Running to model an in-flight invocation.
+        inmem
+            .mark_execution_running(exec.id, Datetime::from_unix_secs(1_060))
+            .unwrap();
+
+        // Pre-condition: flag not set.
+        assert!(!registry.is_cancelled(exec.id));
+
+        provider
+            .invoke(
+                "cancel-execution",
+                &[Value::String(exec.id.to_string())],
+                &ctx(),
+            )
+            .unwrap();
+
+        // Post-condition: flag set (in addition to the terminal write
+        // — that behavior is covered by the pre-existing
+        // `cancel_execution_transitions_pending_to_cancelled` test).
+        assert!(
+            registry.is_cancelled(exec.id),
+            "cancel-execution must raise the cooperative cancellation flag",
+        );
+        // Provider's registry handle should point at the same
+        // underlying set — sanity-check the accessor.
+        assert!(provider.cancellation_registry().is_cancelled(exec.id));
     }
 }
