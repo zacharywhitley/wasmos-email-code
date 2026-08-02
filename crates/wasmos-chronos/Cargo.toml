@@ -57,12 +57,6 @@ log = "0.4"
 # required for `block_in_place`; single-thread deployments need a
 # LocalSet bridge (same limitation ADR-0013 flags).
 tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros"] }
-# S1: SQLite persistence via SQLink per ADR-0015 §Persistence.
-# Same `sqlite-component-core` the SqlService already uses — no
-# second SQLite substrate in the workspace. Note: `rusqlite`
-# usage in wasmos-capability-authority is a documented self-flagged
-# deviation, not a template.
-sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
 # S2: cron parsing + IANA timezone. Pin matches wasmos-scheduler's
 # Slice-S3 pin so both schedulers interpret expressions identically
 # at the compat adapter boundary (ADR-0015 §Consequences).
@@ -75,6 +69,28 @@ sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
 cron = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
+
+# Native persistence: SQLink's `sqlite-component-core` per ADR-0015
+# §Persistence. Same substrate the SqlService already uses — no
+# second SQLite crate in the workspace. Feature-gated off for
+# `wasm32-*` targets because `libsqlite3-sys` (pulled transitively)
+# compiles bundled C sources via `cc-rs` and requires a WASI-flavoured
+# clang sysroot (`WASI_SDK_PATH` / `WASI_SYSROOT`) that dev hosts do
+# not provision. See `docs/design/chronos-wasm32-status.md`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
+
+# wasm32 persistence: SQLite consumed as a *WIT-imported* component
+# interface (`sqlink:wasm@0.1.0/high-level`), avoiding the C
+# compile entirely. `store_sqlite_wit.rs` binds against these on
+# `wasm32-*` targets. `wit-bindgen` version pinned to sqlink's
+# (0.44) so the generated resource ABI stays compatible with the
+# same interface the sqlink runtime exports. `wit-bindgen-rt`
+# supplies the runtime canonical-ABI helpers (bitflags feature to
+# match the workspace's other guest crates).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 
 [dev-dependencies]
 # NOTE: `wasmos-runtime` is deliberately NOT a dev-dep of this

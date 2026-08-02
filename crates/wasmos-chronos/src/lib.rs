@@ -104,7 +104,15 @@
 
 #![warn(missing_docs)]
 #![warn(clippy::pedantic)]
-#![forbid(unsafe_code)]
+// `unsafe_code` is `forbid` on native (the crate has zero unsafe on
+// that target) and relaxed to `deny` on `wasm32-*` because
+// `store_sqlite_wit::WitSqliteStore` asserts `Send + Sync` on the
+// WIT-generated `Connection` resource — safe in a single-threaded
+// wasm-guest world (see the module-level SAFETY note) but requires
+// the `unsafe impl` marker syntax. `forbid` cannot be overridden per
+// scope; `deny` can, and every allow is annotated at the impl site.
+#![cfg_attr(not(target_arch = "wasm32"), forbid(unsafe_code))]
+#![cfg_attr(target_arch = "wasm32", deny(unsafe_code))]
 // Doc-comment prose uses WasmOS / Chronos / ADR-0015 as brand nouns
 // rather than rustdoc-linkable items, and every public type will
 // repeat the `Chronos` prefix by design (ChronosService,
@@ -124,7 +132,23 @@ pub mod procedures;
 pub mod projections;
 pub mod retention;
 pub mod store;
+/// Native SQLite-backed [`store::ChronosStore`] implementation.
+///
+/// Available on all non-wasm targets; on `wasm32-*` the substrate
+/// is [`store_sqlite_wit`] instead — see
+/// `docs/design/chronos-wasm32-status.md` for why the native path
+/// (`sqlite-component-core` → `libsqlite3-sys`) is not usable in a
+/// wasm-guest world.
+#[cfg(not(target_arch = "wasm32"))]
 pub mod store_sqlite;
+/// wasm32-only SQLite-backed [`store::ChronosStore`] implementation
+/// consuming SQLite as a WIT-imported component interface
+/// (`sqlink:wasm@0.1.0/high-level`). The wasm-guest binds against
+/// SQLite's resource ABI instead of compiling C sources, sidestepping
+/// the WASI sysroot requirement. See
+/// `docs/design/chronos-wasm32-status.md`.
+#[cfg(target_arch = "wasm32")]
+pub mod store_sqlite_wit;
 pub mod types;
 
 pub use install::{

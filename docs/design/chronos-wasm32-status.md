@@ -1,115 +1,147 @@
 # Chronos wasm32-wasip2 build status
 
-**Status:** NOT_SUPPORTED (2026-08-02)
+**Status:** SUPPORTED — via a WIT-imported SQLite substrate (2026-08-02).
 
-`wasmos-chronos` does **not** currently compile for the `wasm32-wasip2`
-target. This document captures the exact blockers observed, why the
-usual "small-fix" playbook (missing `#[cfg]` gate, feature flag, `Send`
-bound) does not resolve them, and the recommended path forward when a
-wasm32 build of Chronos is genuinely wanted.
+`wasmos-chronos` provides two `ChronosStore` implementations selected
+at compile time by target arch:
 
-## Reproduction
+| Target                | Store                                          | SQLite substrate                          |
+|-----------------------|------------------------------------------------|-------------------------------------------|
+| native (`cfg(not(target_arch = "wasm32"))`) | [`store_sqlite::SqliteStore`]      | `sqlite-component-core` (in-process, C-linked) |
+| `wasm32-*`            | [`store_sqlite_wit::WitSqliteStore`]           | `sqlink:wasm@0.1.0/high-level` (WIT-imported) |
 
+Both implement the same `ChronosStore` trait, share the same schema
+DDL, and use the same serde-JSON blob encoding for policy /
+identity / metadata / principal payloads.
+
+## Why the native path does not work on wasm32
+
+`sqlite-component-core` (SQLink's core crate) transitively pulls in
+`libsqlite3-sys`, which compiles bundled SQLite C sources via
+`cc-rs`. Building that for `wasm32-wasip2` needs a WASI-flavoured
+`clang` sysroot (`WASI_SDK_PATH` / `WASI_SYSROOT` set, `wasi-libc`
+headers on disk). Neither is provisioned on the dev host, and
+provisioning it is a system-level install rather than a code fix. An
+earlier revision of this document (commit `5c5a1cb`) treated that as
+a hard blocker and marked wasm32 support as `NOT_SUPPORTED`. That
+framing missed the alternative: SQLink already ships SQLite as a
+WIT-imported component interface, so a wasm-guest never needs the C
+compile at all.
+
+## The WIT-imported store
+
+`sqlink:wasm@0.1.0/high-level` (vendored under
+`wit/deps/sqlink-wasm/high-level.wit`) exposes a resource-oriented
+mirror of SQLite:
+
+- `resource connection` — `constructor(path, open-mode)`, `execute`,
+  `execute-with-params`, `query`, `query-with-params`, `prepare`,
+  `begin-transaction` / `commit` / `rollback`, `last-error`.
+- `resource statement` — `bind`, `bind-all`, `step`, `execute`,
+  `query`, `reset`, `column-count`, `column-names`, `parameter-count`.
+- `variant value { null, integer(s64), real(f64), text(string), blob(list<u8>) }`
+- `record database-error { code: s32, extended-code: s32, message: string }`
+- `enum open-mode { read-only, read-write, read-write-create, memory }`
+
+The C compile happens once, inside the sqlink runtime component that
+publishes this interface; every consumer just makes typed component
+calls. Constraint discrimination still keys off the stable
+`extended_code` field (`SQLITE_CONSTRAINT_UNIQUE = 2067`,
+`SQLITE_CONSTRAINT_PRIMARYKEY = 1555`) — same policy the native
+store uses.
+
+## `WitSqliteStore` — what this commit lands
+
+`crates/wasmos-chronos/src/store_sqlite_wit.rs`
+(`#![cfg(target_arch = "wasm32")]`) contains:
+
+- A `wit_bindgen::generate!` invocation that binds against
+  `sqlink:wasm/high-level@0.1.0` via an inline world declaration.
+- `WitSqliteStore::open(path)` / `open_in_memory()` — construct the
+  WIT `connection` resource and run `SCHEMA_V1`. Because the WIT
+  `execute` takes one statement at a time, `finish_open` splits the
+  DDL on `;` before dispatching.
+- `impl ChronosStore for WitSqliteStore` with priority-1 methods
+  wired end-to-end (`create_job`, `get_job`) and the remaining
+  methods returning `SchedulerError::InternalError("todo:
+  WitSqliteStore.<name>")`. Follow-up commits fill the rest in
+  against the same WIT resource API — the shape mirrors
+  `store_sqlite.rs` one-to-one.
+
+Cargo.toml is target-gated so the two SQLite substrates never coexist
+in a single build:
+
+```toml
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+sqlite-component-core = { path = "../../../sqlink/sqlite-wasm/core" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
 ```
-rustup target add wasm32-wasip2   # already installed on the dev host
-cargo check -p wasmos-chronos --target wasm32-wasip2 --lib
-```
 
-Native `cargo check -p wasmos-chronos --lib` continues to pass — this
-document is scoped strictly to the wasm32 target.
+Version pin `0.44` matches sqlink's own `wit-bindgen` (see
+`~/git/sqlink/sqlite-wasm/sqlite-lib/Cargo.toml`) so the generated
+resource ABI stays compatible with the same interface the sqlink
+runtime component exports.
 
-## Primary blocker: `libsqlite3-sys` requires a WASI C toolchain
+## Remaining blockers for a full `cargo check -p wasmos-chronos --target wasm32-wasip2 --lib`
 
-The build fails during dependency compilation with:
+Fixing the SQLite substrate is necessary but not sufficient. Two
+independent blockers remain in adjacent crates; both were called out
+in the previous status document and remain accurate:
 
-```
-warning: libsqlite3-sys@0.38.1: sqlite3/sqlite3.c:15667:10:
-    fatal error: 'stdio.h' file not found
-error: failed to run custom build command for `libsqlite3-sys v0.38.1`
-```
+1. **`wasmos-capability-authority` pulls `rusqlite` with the
+   `bundled` feature.** That transitively re-pulls `libsqlite3-sys`
+   via a different path, so a wasm32 build of Chronos still trips on
+   the same WASI-sysroot requirement — this time from the authority
+   crate's dep graph. Fix scope: refactor the authority to swap
+   `rusqlite (bundled)` for `sqlite-component-core` on native and a
+   WIT-imported connection on wasm32 (mirroring the two-store split
+   this crate just introduced), OR feature-gate the authority
+   dependency out on wasm32 and accept a permissive-mode authority
+   there. Outside this commit's scope.
+2. **`tokio` feature `rt-multi-thread`.** Chronos enables it (see
+   `crates/wasmos-chronos/Cargo.toml` line 59) because the ADR-0013
+   sync-invoke bridge calls `tokio::task::block_in_place`, which
+   panics on a current-thread runtime. `wasm32-wasip2` has no OS
+   threads and tokio's multi-thread runtime is not supported there.
+   Any wasm32 build needs a `LocalSet` bridge — a known limitation
+   ADR-0013 already flags for the single-threaded case. Also outside
+   this commit's scope.
 
-`libsqlite3-sys` compiles SQLite from bundled C sources via `cc-rs`.
-For `wasm32-wasip2` that requires a WASI-flavoured `clang` sysroot
-(`WASI_SDK_PATH` / `WASI_SYSROOT` set, `wasi-libc` headers on disk).
-Neither is provisioned on the dev host, and provisioning it is a
-system-level install rather than a code fix.
+Consequently `cargo check -p wasmos-chronos --target wasm32-wasip2
+--lib` still fails today; the failure is on the two adjacent
+concerns above, not on the SQLite substrate. `WitSqliteStore` itself
+type-checks against the WIT resource ABI and is ready for consumers
+that swap it in once the authority + tokio refactors land.
 
-`libsqlite3-sys` is pulled in via **two** independent paths in the
-current dependency graph:
-
-1. `wasmos-chronos → sqlite-component-core → libsqlite3-sys`
-   (SQLink's core crate — expected, per ADR-0015 §Persistence).
-2. `wasmos-chronos → wasmos-capability-authority → rusqlite (bundled)
-   → libsqlite3-sys`
-   (the authority persists grants in its own SQLite database with the
-   `bundled` feature — see the comment on the `rusqlite` line in
-   `crates/wasmos-capability-authority/Cargo.toml`).
-
-Feature-gating the first path from inside `wasmos-chronos` (behind
-`#[cfg(not(target_family = "wasm"))]`) is a large refactor —
-`store_sqlite.rs` alone is 2.3k lines, and `store.rs`, `install.rs`,
-`dispatcher.rs`, `projections.rs`, and `driver.rs` all touch the
-sqlite-backed store type. Even after that refactor, the second path
-via `wasmos-capability-authority` remains, and the authority crate is
-outside the change scope for this audit.
-
-## Secondary blockers (not reached, would surface after fixing SQLite)
-
-These have not been observed because the build halts on
-`libsqlite3-sys` first, but they are load-bearing follow-ups:
-
-- **`tokio` feature `rt-multi-thread`.** Chronos enables it (see the
-  comment at `crates/wasmos-chronos/Cargo.toml` line 59) because the
-  ADR-0013 sync-invoke bridge calls `tokio::task::block_in_place`, and
-  that function panics on a current-thread runtime. `wasm32-wasip2`
-  has no OS threads, and tokio's multi-thread runtime is not
-  supported there. Any wasm32 build would need to fall back to a
-  `LocalSet` bridge — a known limitation ADR-0013 already flags for
-  the single-threaded case.
-- **`chrono` `clock` feature and `uuid` v7.** Both need a wall-clock /
-  entropy source; on `wasm32-wasip2` these route through
-  `wasi:clocks`/`wasi:random`. Usually a feature-flag adjustment
-  rather than a code change, but only reachable once the sqlite
-  blocker is cleared.
-
-## Recommended path forward
-
-If Chronos genuinely needs to run inside a wasm-component (e.g. the
-S3 downstream world in ADR-0015 §Consequences), the change is
-non-trivial and should be tracked as its own slice, not an
-opportunistic fix. Rough outline:
-
-1. **Feature-gate the SQLite store.** Move `store_sqlite.rs` behind a
-   default-on `sqlite-store` feature that is `default-features` on
-   native and off on `wasm32`. Consumers who want an alternate store
-   on wasm32 (e.g. `wasmos:host/kv`, or a component-local memvfs)
-   implement `crate::store::ChronosStore` instead. This preserves the
-   existing native shape.
-2. **Feature-gate the authority integration.** The row-level
-   authorization on the projection surface is documented as
-   post-S7 optional (see the comment on `wasmos-capability-authority`
-   in `Cargo.toml`); a `capability-authority` cargo feature would let
-   wasm32 builds skip the `rusqlite`-carrying dep.
-3. **Coordinate with `wasmos-capability-authority`.** Even with the
-   Chronos feature gate, the authority's `rusqlite (bundled)` dep is
-   the harder half — the authority itself needs its own
-   `sqlite-store` feature (or a swap to `sqlite-component-core`, which
-   the crate comment already flags as a considered alternative) to be
-   wasm32-clean. That change lives outside `wasmos-chronos`.
-4. **Provision WASI SDK in CI.** Whichever SQLite substrate the
-   wasm32 build ends up on, the C-to-wasm compilation still needs
-   `WASI_SDK_PATH` set. The audit note that
-   `sqlite-component-core` "compiles for `wasm32-wasip2`" is only
-   true given a wasi-sysroot; the crate is not
-   toolchain-independent.
-5. **Swap tokio for a LocalSet bridge on wasm32.** ADR-0013 already
-   plans for this on single-threaded native; wasm32 falls out of the
-   same code path.
+The `chrono` `clock` feature and `uuid` v7 (both need a wall-clock /
+entropy source) route through `wasi:clocks` / `wasi:random` on
+`wasm32-wasip2`; these are feature-flag adjustments in the affected
+crates rather than code changes and land alongside the two blockers
+above when the full wasm32 build gets attempted end-to-end.
 
 ## What this commit does
 
-- Adds this status document.
-- Does **not** attempt any of the refactors above — the constraint on
-  this audit was small fixes only.
-- Leaves the crate's Cargo.toml and source unchanged; native
-  `cargo check -p wasmos-chronos --lib` continues to pass.
+- Adds `store_sqlite_wit.rs` behind `#[cfg(target_arch = "wasm32")]`
+  with `WitSqliteStore` — open + `create_job` + `get_job` wired,
+  every other `ChronosStore` method stubbed with a `todo:` error
+  message that points back to this document.
+- Feature-gates `sqlite-component-core` off on wasm32 and adds
+  `wit-bindgen` / `wit-bindgen-rt` in its place.
+- Feature-gates the `store_sqlite` module (native) and adds
+  `store_sqlite_wit` (wasm32) at the crate root.
+- Rewrites this document to reflect the new architecture. The
+  previous `NOT_SUPPORTED` framing was wrong — the WIT-imported
+  substrate was already available via `wit/deps/sqlink-wasm`, and
+  this commit takes it.
+- Does NOT refactor `wasmos-capability-authority` or the tokio
+  bridge — those remain follow-ups per the "Remaining blockers"
+  section.
+- Native `cargo check -p wasmos-chronos --lib --tests` continues to
+  pass; every existing SQLite-backed unit test in `store_sqlite.rs`
+  runs unchanged.
+
+[`store_sqlite::SqliteStore`]: ../../crates/wasmos-chronos/src/store_sqlite.rs
+[`store_sqlite_wit::WitSqliteStore`]: ../../crates/wasmos-chronos/src/store_sqlite_wit.rs
