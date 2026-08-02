@@ -110,6 +110,23 @@ wasmos-component-manager = { path = "crates/wasmos-component-manager" }
 # requires the SqlService self-reference and lands in a separate
 # slice.
 wasmos-scheduler = { path = "crates/wasmos-scheduler" }
+# ADR-0015 Chronos boot integration — bootstrap constructs a Chronos
+# in-memory store + shared cancellation registry + late-swappable
+# procedure-dispatcher slot, then registers the resulting
+# ChronosProcedureProvider (`wasmos.chronos.*` CALL surface) and
+# ChronosProjectionProvider (`wasmos.chronos.{jobs,occurrences,
+# executions,job_revisions}` SELECT surface) on the SqlService. Same
+# cycle-free installation shape as wasmos-scheduler — wasmos-chronos
+# lists wasmos-runtime only as a dev-dep. The reach-back dispatcher
+# is swapped in after build_service_graph via
+# ChronosHandles::set_procedure_dispatcher (identical pattern to the
+# SchedulerEngine::set_dispatcher swap directly above).
+wasmos-chronos = { path = "crates/wasmos-chronos" }
+# `Clock` trait + `SystemClock` — Chronos accepts an
+# `Arc<dyn wasmos_time::Clock>` at install_all; bootstrap constructs
+# `SystemClock` directly rather than reaching through wasmos-chronos.
+# Tiny crate (Clock trait + two impls), no external deps.
+wasmos-time = { path = "crates/wasmos-time" }
 wasmparser = "0.253"
 serde_json = "1"
 # wasmos:host/timers backs `wait-for-nanos` with `tokio::time::sleep`

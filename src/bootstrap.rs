@@ -67,6 +67,15 @@ use wasmos_scheduler::{
     install as install_scheduler, InMemoryStore as SchedulerInMemoryStore,
     SchedulerEngine, SchedulerStore,
 };
+// ADR-0015 Chronos boot integration — the install helper wraps
+// procedure + projection + dispatcher + planner + driver in one
+// call and returns a handle carrying the shared late-swap slot the
+// SqlService dispatcher swap fills in below.
+use wasmos_chronos::{
+    install_all_late_dispatcher, ChronosHandles, InstallOptions,
+};
+use wasmos_chronos::store::InMemoryStore as ChronosInMemoryStore;
+use wasmos_chronos::store::ChronosStore as ChronosStoreTrait;
 use wasmos_sql_types::dispatcher::ProcedureDispatcher;
 use wasmos_sql_types::procedures::{
     InvocationContext as ProcInvocationContext, ProcedureDefinition, ProcedureError,
@@ -224,6 +233,16 @@ pub struct System {
     /// Cloned engine handle is what the CALL surface reads; the same
     /// `Arc` the SqlService's provider vector holds.
     scheduler: Arc<SchedulerEngine>,
+    /// ADR-0015 Chronos wired at boot via `install_all_late_dispatcher`.
+    /// Holds the running [`wasmos_chronos::ChronosDriver`] (drops =
+    /// driver task exits via the mpsc-sender-drop signal), the
+    /// shared cancellation registry (accessible for admin CLIs
+    /// through [`System::chronos_cancellation`]), and the late-swap
+    /// procedure-dispatcher slot that the SqlService dispatcher
+    /// gets patched into after `build_service_graph`. Chronos runs
+    /// with an in-memory store today — SqliteStore + config-driven
+    /// storage path is a follow-up.
+    chronos: ChronosHandles,
 }
 
 impl System {
@@ -307,6 +326,15 @@ impl System {
     /// (no driver task, an internal-error dispatcher stub) until a
     /// follow-on slice closes the SqlService self-reference and
     /// swaps in [`SchedulerEngine::spawn`].
+    /// Handle to the boot-wired Chronos cancellation registry. Admin
+    /// CLIs and other reach-back consumers use it to signal a
+    /// cooperative cancel against a running execution — same
+    /// registry the SqlService's `wasmos.chronos.cancel-execution`
+    /// procedure writes into and the dispatcher polls.
+    pub fn chronos_cancellation(&self) -> &std::sync::Arc<wasmos_chronos::cancel::ChronosCancellationRegistry> {
+        &self.chronos.cancellation
+    }
+
     pub fn scheduler(&self) -> &Arc<SchedulerEngine> {
         &self.scheduler
     }
@@ -806,7 +834,26 @@ pub async fn init() -> Result<System, InitError> {
         format!("state=ready degraded=false attempts={}", discovery.attempts.len()),
     ));
 
-    let (sql, providers) = build_service_graph(
+    // ADR-0015 — construct Chronos and let it start its async
+    // driver BEFORE build_service_graph so it goes into the graph
+    // in one pass. Store: in-memory (SqliteStore + config-driven
+    // storage path is a follow-up). Projection authority: the same
+    // Arc the SqlService's central check uses, so row-level filter
+    // on `wasmos.chronos.jobs` etc. works the moment the enforce
+    // flag flips. Dispatcher: BootStubDispatcher — swapped below
+    // after `build_service_graph` produces the SqlService.
+    let chronos_store: Arc<dyn ChronosStoreTrait> = Arc::new(ChronosInMemoryStore::new());
+    let chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
+    let chronos = install_all_late_dispatcher(
+        chronos_store,
+        chronos_clock,
+        InstallOptions {
+            projection_authority: Some(Arc::clone(&authority)),
+            ..InstallOptions::default()
+        },
+    );
+
+    let (mut sql, mut providers) = build_service_graph(
         &system_id,
         &boot_id,
         &cfg,
@@ -821,6 +868,19 @@ pub async fn init() -> Result<System, InitError> {
         component_manager.clone(),
         scheduler.clone(),
     )?;
+
+    // ADR-0015 — register Chronos's ProcedureProvider +
+    // ProjectionProvider AFTER build_service_graph so the schema-
+    // collision guard added for M-1 (`wasmos.chronos.*` doesn't
+    // collide with `wasmos.scheduler.*`, but the check is cheap
+    // and defense-in-depth). Both providers observe the enforce
+    // flag `build_service_graph` set — post-S7 flip, CALLs need a
+    // `wasmos:chronos/admin`-or-`/read` grant, and SELECTs of
+    // `wasmos.chronos.*` get row-level filtering through the
+    // authority wired above via `InstallOptions.projection_authority`.
+    sql.register_procedure_provider(Arc::clone(&chronos.procedure_provider));
+    sql.register_provider(Arc::clone(&chronos.projection_provider));
+    providers.push(Arc::clone(&chronos.projection_provider));
 
     // ADR-0013 dispatcher swap — the scheduler's driver was spawned
     // above with the internal-error `BootDispatcher` stub because
@@ -843,12 +903,18 @@ pub async fn init() -> Result<System, InitError> {
     let dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(
         crate::scheduler_dispatcher::SqlServiceDispatcher::from_sql_service(&sql),
     );
-    if let Err(e) = scheduler.set_dispatcher(dispatcher) {
+    if let Err(e) = scheduler.set_dispatcher(Arc::clone(&dispatcher)) {
         log::warn!(
             "scheduler dispatcher swap failed at boot: {e}; \
              scheduler firings will hit the BootDispatcher stub"
         );
     }
+    // ADR-0015 Chronos dispatcher swap — same SqlServiceDispatcher
+    // serves as reach-back for Chronos's `service`-target
+    // invocation path. Until this call lands, Chronos-scheduled
+    // service calls would hit `BootStubDispatcher` and return
+    // `ProcedureError::Internal("not yet attached")`.
+    chronos.set_procedure_dispatcher(dispatcher);
 
     let description = SystemDescription {
         system_id: system_id.clone(),
@@ -869,6 +935,7 @@ pub async fn init() -> Result<System, InitError> {
         authority,
         component_manager,
         scheduler,
+        chronos,
     })
 }
 
@@ -1251,7 +1318,25 @@ fn recovery_system(
     // engine too. Metadata-only + dispatcher stub matches the happy
     // path; construction is infallible.
     let recovery_scheduler = build_scheduler();
-    let (sql, providers) = build_service_graph(
+    // ADR-0015 — recovery-mode Chronos wiring. Same pattern as the
+    // happy path (in-memory store + BootStubDispatcher + shared
+    // authority for projection auth), just under state=Failed. The
+    // driver ticks against an empty store, which is harmless and
+    // preserves symmetry so the CALL / SELECT surfaces remain live
+    // for operators inspecting a degraded system.
+    let recovery_chronos_store: Arc<dyn ChronosStoreTrait> =
+        Arc::new(ChronosInMemoryStore::new());
+    let recovery_chronos_clock: Arc<dyn wasmos_time::Clock> = Arc::new(wasmos_time::SystemClock);
+    let recovery_chronos = install_all_late_dispatcher(
+        recovery_chronos_store,
+        recovery_chronos_clock,
+        InstallOptions {
+            projection_authority: Some(Arc::clone(&recovery_authority)),
+            ..InstallOptions::default()
+        },
+    );
+
+    let (mut sql, mut providers) = build_service_graph(
         &system_id,
         &boot_id,
         &recovery_cfg,
@@ -1269,6 +1354,16 @@ fn recovery_system(
     .unwrap_or_else(|_| {
         (SqlService::new().expect("in-memory sqlite always opens"), Vec::new())
     });
+
+    // ADR-0015 — register Chronos surfaces on the recovery SqlService
+    // just like the happy path. Recovery skips the dispatcher swap:
+    // the scheduler doesn't get its real dispatcher wired here either
+    // (see build_scheduler docstring), so Chronos's `service`-target
+    // invocations would hit the BootStubDispatcher stub anyway. The
+    // CALL/SELECT surface stays live for operator inspection.
+    sql.register_procedure_provider(Arc::clone(&recovery_chronos.procedure_provider));
+    sql.register_provider(Arc::clone(&recovery_chronos.projection_provider));
+    providers.push(Arc::clone(&recovery_chronos.projection_provider));
 
     let description = SystemDescription {
         system_id: system_id.clone(),
@@ -1289,6 +1384,7 @@ fn recovery_system(
         authority: recovery_authority,
         component_manager: recovery_component_manager,
         scheduler: recovery_scheduler,
+        chronos: recovery_chronos,
     }
 }
 
