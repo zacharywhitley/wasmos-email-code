@@ -2118,6 +2118,50 @@ pub mod exports {
                         }
                     }
                 }
+                /// Milestone 49 — how many queryables a `get` reaches. Mirrors
+                /// upstream `QueryTarget`. `best-matching` is upstream's default.
+                #[repr(u8)]
+                #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+                pub enum QueryTarget {
+                    /// Route to the best-matching queryable(s) Zenoh selects.
+                    BestMatching,
+                    /// Deliver the query to ALL matching queryables.
+                    All,
+                    /// Deliver only to matching queryables declared as `complete`.
+                    AllComplete,
+                }
+                impl ::core::fmt::Debug for QueryTarget {
+                    fn fmt(
+                        &self,
+                        f: &mut ::core::fmt::Formatter<'_>,
+                    ) -> ::core::fmt::Result {
+                        match self {
+                            QueryTarget::BestMatching => {
+                                f.debug_tuple("QueryTarget::BestMatching").finish()
+                            }
+                            QueryTarget::All => {
+                                f.debug_tuple("QueryTarget::All").finish()
+                            }
+                            QueryTarget::AllComplete => {
+                                f.debug_tuple("QueryTarget::AllComplete").finish()
+                            }
+                        }
+                    }
+                }
+                impl QueryTarget {
+                    #[doc(hidden)]
+                    pub unsafe fn _lift(val: u8) -> QueryTarget {
+                        if !cfg!(debug_assertions) {
+                            return ::core::mem::transmute(val);
+                        }
+                        match val {
+                            0 => QueryTarget::BestMatching,
+                            1 => QueryTarget::All,
+                            2 => QueryTarget::AllComplete,
+                            _ => panic!("invalid enum discriminant"),
+                        }
+                    }
+                }
                 /// Milestone 48 — snapshot of session identity + connected peers.
                 /// Mirrors upstream `zenoh::info::SessionInfo` accessors (zid,
                 /// routers_zid, peers_zid) flattened to a single WIT record so
@@ -5727,6 +5771,355 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_session_get_with_options_cabi<
+                    T: GuestSession,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let l0 = *arg0.add(0).cast::<i32>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l2 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len3 = l2;
+                    let bytes3 = _rt::Vec::from_raw_parts(l1.cast(), len3, len3);
+                    let l4 = i32::from(
+                        *arg0.add(3 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l8 = *arg0
+                        .add(6 * ::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l9 = *arg0
+                        .add(7 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len10 = l9;
+                    let bytes10 = _rt::Vec::from_raw_parts(l8.cast(), len10, len10);
+                    let l11 = i32::from(
+                        *arg0.add(8 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l13 = i32::from(
+                        *arg0
+                            .add(8 + 8 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l15 = i32::from(
+                        *arg0
+                            .add(24 + 8 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l19 = i32::from(
+                        *arg0
+                            .add(24 + 11 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l21 = i32::from(
+                        *arg0
+                            .add(28 + 11 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l25 = i32::from(
+                        *arg0
+                            .add(40 + 11 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l27 = i32::from(
+                        *arg0
+                            .add(40 + 12 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let result31 = T::get_with_options(
+                        unsafe { SessionBorrow::lift(l0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes3),
+                        match l4 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l5 = *arg0
+                                        .add(4 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l6 = *arg0
+                                        .add(5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len7 = l6;
+                                    _rt::Vec::from_raw_parts(l5.cast(), len7, len7)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        QueryConsolidation {
+                            mode: _rt::string_lift(bytes10),
+                        },
+                        match l11 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l12 = i32::from(
+                                        *arg0
+                                            .add(1 + 8 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    QueryTarget::_lift(l12 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l13 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l14 = *arg0
+                                        .add(16 + 8 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<i64>();
+                                    l14 as u64
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l15 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l16 = *arg0
+                                        .add(24 + 9 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l17 = *arg0
+                                        .add(24 + 10 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len18 = l17;
+                                    _rt::Vec::from_raw_parts(l16.cast(), len18, len18)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l19 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l20 = i32::from(
+                                        *arg0
+                                            .add(25 + 11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    Priority::_lift(l20 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l21 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l22 = i32::from(
+                                        *arg0
+                                            .add(32 + 11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let v24 = match l22 {
+                                        0 => CongestionControl::Block,
+                                        1 => CongestionControl::Drop,
+                                        n => {
+                                            debug_assert_eq!(n, 2, "invalid enum discriminant");
+                                            let e24 = {
+                                                let l23 = *arg0
+                                                    .add(36 + 11 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<i32>();
+                                                l23 as u32
+                                            };
+                                            CongestionControl::BlockFirst(e24)
+                                        }
+                                    };
+                                    v24
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l25 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l26 = i32::from(
+                                        *arg0
+                                            .add(41 + 11 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    _rt::bool_lift(l26 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l27 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l28 = *arg0
+                                        .add(40 + 13 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l29 = *arg0
+                                        .add(40 + 14 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len30 = l29;
+                                    let bytes30 = _rt::Vec::from_raw_parts(
+                                        l28.cast(),
+                                        len30,
+                                        len30,
+                                    );
+                                    _rt::string_lift(bytes30)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                    );
+                    _rt::cabi_dealloc(
+                        arg0,
+                        48 + 14 * ::core::mem::size_of::<*const u8>(),
+                        8,
+                    );
+                    let ptr32 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result31 {
+                        Ok(e) => {
+                            *ptr32.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr32
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<i32>() = (e).take_handle() as i32;
+                        }
+                        Err(e) => {
+                            *ptr32.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr32
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec33 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr33 = vec33.as_ptr().cast::<u8>();
+                                    let len33 = vec33.len();
+                                    ::core::mem::forget(vec33);
+                                    *ptr32
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len33;
+                                    *ptr32
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr33.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr32
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec34 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr34 = vec34.as_ptr().cast::<u8>();
+                                    let len34 = vec34.len();
+                                    ::core::mem::forget(vec34);
+                                    *ptr32
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len34;
+                                    *ptr32
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr34.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr32
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr32
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec35 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr35 = vec35.as_ptr().cast::<u8>();
+                                    let len35 = vec35.len();
+                                    ::core::mem::forget(vec35);
+                                    *ptr32
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len35;
+                                    *ptr32
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr35.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr32
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec36 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr36 = vec36.as_ptr().cast::<u8>();
+                                    let len36 = vec36.len();
+                                    ::core::mem::forget(vec36);
+                                    *ptr32
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len36;
+                                    *ptr32
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr36.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr32
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_session_get_with_options<
+                    T: GuestSession,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_session_close_cabi<T: GuestSession>(
                     arg0: *mut u8,
                 ) -> *mut u8 {
@@ -7114,6 +7507,23 @@ pub mod exports {
                         payload: Option<_rt::Vec<u8>>,
                         consolidation: QueryConsolidation,
                     ) -> Result<ReplyStream, SessionError>;
+                    /// Milestone 49 — extended `get` with the full upstream builder
+                    /// option surface: target (which queryables to reach), timeout
+                    /// (per-call deadline), attachment, priority, congestion-control,
+                    /// express, encoding. All optional; `None` keeps upstream defaults.
+                    fn get_with_options(
+                        &self,
+                        selector: _rt::String,
+                        payload: Option<_rt::Vec<u8>>,
+                        consolidation: QueryConsolidation,
+                        target: Option<QueryTarget>,
+                        timeout_ms: Option<u64>,
+                        attachment: Option<_rt::Vec<u8>>,
+                        priority: Option<Priority>,
+                        congestion_control: Option<CongestionControl>,
+                        express: Option<bool>,
+                        encoding: Option<_rt::String>,
+                    ) -> Result<ReplyStream, SessionError>;
                     /// Close the session and every subscription / queryable /
                     /// reply-stream declared on it. Idempotent — a second call
                     /// returns `already-closed`. Dropping the resource without
@@ -7538,6 +7948,19 @@ pub mod exports {
                         u8,) { unsafe { $($path_to_types)*::
                         __post_return_method_session_get::<<$ty as $($path_to_types)*::
                         Guest >::Session > (arg0) } } #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]session.get-with-options")]
+                        unsafe extern "C" fn export_method_session_get_with_options(arg0
+                        : * mut u8,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_session_get_with_options_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]session.get-with-options")]
+                        unsafe extern "C" fn
+                        _post_return_method_session_get_with_options(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_session_get_with_options::<<$ty as
+                        $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]session.close")] unsafe
                         extern "C" fn export_method_session_close(arg0 : * mut u8,) -> *
                         mut u8 { unsafe { $($path_to_types)*::
@@ -7875,8 +8298,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3724] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\x84\x1c\x01A\x02\x01\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 3948] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xe4\x1d\x01A\x02\x01\
 A\x08\x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink\
 -error\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\
 \x01m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\
@@ -7891,7 +8314,7 @@ nk.write\x01\x0e\x01j\x01\x0c\x01\x01\x01@\x02\x04self\x07\x09max-bytesy\0\x0f\x
 link\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\x88\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\x8d\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -7909,49 +8332,53 @@ ops-by-subscriber-entry\x03\0\x1d\x01p\x1e\x01r\x0a\x0atotal-putsw\x0aput-errors
 w\x15last-put-timestamp-ns\x0b\x07droppedw\x10subscriber-dropsw\x0fdrops-by-reas\
 on\x1c\x13drops-by-subscriber\x1f\x1bdrops-by-subscriber-evictedw\x0breset-epoch\
 w\x17drops-by-subscriber-capw\x04\0\x09put-stats\x03\0\x20\x01q\x03\x05block\0\0\
-\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\"\x01ps\x01\
-r\x03\x03zids\x07routers$\x05peers$\x04\0\x0csession-info\x03\0%\x01m\x07\x09rea\
-l-time\x10interactive-high\x0finteractive-low\x09data-high\x04data\x08data-low\x0a\
-background\x04\0\x08priority\x03\0'\x01m\x02\x0bbest-effort\x08reliable\x04\0\x0b\
-reliability\x03\0)\x04\0\x07session\x03\x01\x01h\x10\x01k\x0f\x01@\x01\x04self,\0\
--\x04\0\x20[method]subscription.next-sample\x01.\x01p\x0f\x01@\x02\x04self,\x09m\
-ax-county\0/\x04\0&[method]subscription.next-sample-batch\x010\x01@\x01\x04self,\
-\x01\0\x04\0\x1a[method]subscription.close\x011\x01h\x17\x01@\x01\x04self2\0s\x04\
-\0\x16[method]query.key-expr\x013\x04\0\x18[method]query.parameters\x013\x01@\x01\
-\x04self2\0\x0d\x04\0\x15[method]query.payload\x014\x01ks\x01@\x01\x04self2\05\x04\
-\0\x16[method]query.encoding\x016\x01j\0\x01\x05\x01@\x04\x04self2\x08key-exprs\x07\
-payload\x0a\x08encodings\07\x04\0\x13[method]query.reply\x018\x01@\x02\x04self2\x07\
-messages\07\x04\0\x19[method]query.reply-error\x019\x01@\x01\x04self2\x01\0\x04\0\
-\x14[method]query.finish\x01:\x01h\x18\x01i\x17\x01k<\x01@\x01\x04self;\0=\x04\0\
-\x1c[method]queryable.next-query\x01>\x01@\x01\x04self;\x01\0\x04\0\x17[method]q\
-ueryable.close\x01?\x01h\x19\x01k\x16\x01@\x01\x04self\xc0\0\0\xc1\0\x04\0\x1f[m\
-ethod]reply-stream.next-reply\x01B\x01@\x01\x04self\xc0\0\x01\0\x04\0\x1a[method\
-]reply-stream.close\x01C\x01h\x1a\x01@\x02\x04self\xc4\0\x07payload\x0a\07\x04\0\
-\x15[method]publisher.put\x01E\x01@\x01\x04self\xc4\0\07\x04\0\x18[method]publis\
-her.delete\x01F\x01@\x01\x04self\xc4\0\x01\0\x04\0\x1b[method]publisher.undeclar\
-e\x01G\x01h+\x01@\x03\x04self\xc8\0\x08key-exprs\x07payload\x0a\07\x04\0\x13[met\
-hod]session.put\x01I\x01j\x01&\x01\x05\x01@\x01\x04self\xc8\0\0\xca\0\x04\0\x14[\
-method]session.info\x01K\x01@\x02\x04self\xc8\0\x08key-exprs\07\x04\0\x16[method\
-]session.delete\x01L\x01k#\x01k(\x01k*\x01k\x7f\x01@\x09\x04self\xc8\0\x08key-ex\
-prs\x07payload\x0a\x12congestion-control\xcd\0\x0aattachment\x0d\x08priority\xce\
-\0\x0breliability\xcf\0\x07express\xd0\0\x08encoding5\07\x04\0\x20[method]sessio\
-n.put-with-options\x01Q\x01@\x01\x04self\xc8\0\0!\x04\0\x19[method]session.put-s\
-tats\x01R\x01@\x01\x04self\xc8\0\07\x04\0\x1f[method]session.reset-put-stats\x01\
-S\x01@\x02\x04self\xc8\0\x05epochw\07\x04\0([method]session.reset-put-stats-at-e\
-poch\x01T\x01i\x10\x01j\x01\xd5\0\x01\x05\x01@\x02\x04self\xc8\0\x08key-exprs\0\xd6\
-\0\x04\0\x19[method]session.subscribe\x01W\x01i\x18\x01j\x01\xd8\0\x01\x05\x01@\x02\
-\x04self\xc8\0\x08key-exprs\0\xd9\0\x04\0![method]session.declare-queryable\x01Z\
-\x01i\x1a\x01j\x01\xdb\0\x01\x05\x01@\x02\x04self\xc8\0\x08key-exprs\0\xdc\0\x04\
-\0![method]session.declare-publisher\x01]\x01i\x19\x01j\x01\xde\0\x01\x05\x01@\x04\
-\x04self\xc8\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\0\xdf\0\x04\0\x13\
-[method]session.get\x01`\x04\0\x15[method]session.close\x01S\x01@\x02\x04self\xc8\
-\0\x0atimeout-msy\07\x04\0\x1b[method]session.close-async\x01a\x01@\x02\x04self\xc8\
-\0\x07park-msy\07\x04\0\x14[method]session.pump\x01b\x01@\x02\x04self\xc8\0\x0cc\
-onfig-json5s\07\x04\0\x1d[method]session.update-config\x01c\x01i+\x01j\x01\xe4\0\
-\x01\x05\x01@\x01\x0cconfig-json5s\0\xe5\0\x04\0\x04open\x01f\x04\0\x1bzenoh:run\
-time/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\
-\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0d\
-wit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+\x04drop\0\0\x0bblock-first\x01y\0\x04\0\x12congestion-control\x03\0\"\x01m\x03\x0d\
+best-matching\x03all\x0call-complete\x04\0\x0cquery-target\x03\0$\x01ps\x01r\x03\
+\x03zids\x07routers&\x05peers&\x04\0\x0csession-info\x03\0'\x01m\x07\x09real-tim\
+e\x10interactive-high\x0finteractive-low\x09data-high\x04data\x08data-low\x0abac\
+kground\x04\0\x08priority\x03\0)\x01m\x02\x0bbest-effort\x08reliable\x04\0\x0bre\
+liability\x03\0+\x04\0\x07session\x03\x01\x01h\x10\x01k\x0f\x01@\x01\x04self.\0/\
+\x04\0\x20[method]subscription.next-sample\x010\x01p\x0f\x01@\x02\x04self.\x09ma\
+x-county\01\x04\0&[method]subscription.next-sample-batch\x012\x01@\x01\x04self.\x01\
+\0\x04\0\x1a[method]subscription.close\x013\x01h\x17\x01@\x01\x04self4\0s\x04\0\x16\
+[method]query.key-expr\x015\x04\0\x18[method]query.parameters\x015\x01@\x01\x04s\
+elf4\0\x0d\x04\0\x15[method]query.payload\x016\x01ks\x01@\x01\x04self4\07\x04\0\x16\
+[method]query.encoding\x018\x01j\0\x01\x05\x01@\x04\x04self4\x08key-exprs\x07pay\
+load\x0a\x08encodings\09\x04\0\x13[method]query.reply\x01:\x01@\x02\x04self4\x07\
+messages\09\x04\0\x19[method]query.reply-error\x01;\x01@\x01\x04self4\x01\0\x04\0\
+\x14[method]query.finish\x01<\x01h\x18\x01i\x17\x01k>\x01@\x01\x04self=\0?\x04\0\
+\x1c[method]queryable.next-query\x01@\x01@\x01\x04self=\x01\0\x04\0\x17[method]q\
+ueryable.close\x01A\x01h\x19\x01k\x16\x01@\x01\x04self\xc2\0\0\xc3\0\x04\0\x1f[m\
+ethod]reply-stream.next-reply\x01D\x01@\x01\x04self\xc2\0\x01\0\x04\0\x1a[method\
+]reply-stream.close\x01E\x01h\x1a\x01@\x02\x04self\xc6\0\x07payload\x0a\09\x04\0\
+\x15[method]publisher.put\x01G\x01@\x01\x04self\xc6\0\09\x04\0\x18[method]publis\
+her.delete\x01H\x01@\x01\x04self\xc6\0\x01\0\x04\0\x1b[method]publisher.undeclar\
+e\x01I\x01h-\x01@\x03\x04self\xca\0\x08key-exprs\x07payload\x0a\09\x04\0\x13[met\
+hod]session.put\x01K\x01j\x01(\x01\x05\x01@\x01\x04self\xca\0\0\xcc\0\x04\0\x14[\
+method]session.info\x01M\x01@\x02\x04self\xca\0\x08key-exprs\09\x04\0\x16[method\
+]session.delete\x01N\x01k#\x01k*\x01k,\x01k\x7f\x01@\x09\x04self\xca\0\x08key-ex\
+prs\x07payload\x0a\x12congestion-control\xcf\0\x0aattachment\x0d\x08priority\xd0\
+\0\x0breliability\xd1\0\x07express\xd2\0\x08encoding7\09\x04\0\x20[method]sessio\
+n.put-with-options\x01S\x01@\x01\x04self\xca\0\0!\x04\0\x19[method]session.put-s\
+tats\x01T\x01@\x01\x04self\xca\0\09\x04\0\x1f[method]session.reset-put-stats\x01\
+U\x01@\x02\x04self\xca\0\x05epochw\09\x04\0([method]session.reset-put-stats-at-e\
+poch\x01V\x01i\x10\x01j\x01\xd7\0\x01\x05\x01@\x02\x04self\xca\0\x08key-exprs\0\xd8\
+\0\x04\0\x19[method]session.subscribe\x01Y\x01i\x18\x01j\x01\xda\0\x01\x05\x01@\x02\
+\x04self\xca\0\x08key-exprs\0\xdb\0\x04\0![method]session.declare-queryable\x01\\\
+\x01i\x1a\x01j\x01\xdd\0\x01\x05\x01@\x02\x04self\xca\0\x08key-exprs\0\xde\0\x04\
+\0![method]session.declare-publisher\x01_\x01i\x19\x01j\x01\xe0\0\x01\x05\x01@\x04\
+\x04self\xca\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\0\xe1\0\x04\0\x13\
+[method]session.get\x01b\x01k%\x01@\x0b\x04self\xca\0\x08selectors\x07payload\x0d\
+\x0dconsolidation\x12\x06target\xe3\0\x0atimeout-ms\x0b\x0aattachment\x0d\x08pri\
+ority\xd0\0\x12congestion-control\xcf\0\x07express\xd2\0\x08encoding7\0\xe1\0\x04\
+\0\x20[method]session.get-with-options\x01d\x04\0\x15[method]session.close\x01U\x01\
+@\x02\x04self\xca\0\x0atimeout-msy\09\x04\0\x1b[method]session.close-async\x01e\x01\
+@\x02\x04self\xca\0\x07park-msy\09\x04\0\x14[method]session.pump\x01f\x01@\x02\x04\
+self\xca\0\x0cconfig-json5s\09\x04\0\x1d[method]session.update-config\x01g\x01i-\
+\x01j\x01\xe8\0\x01\x05\x01@\x01\x0cconfig-json5s\0\xe9\0\x04\0\x04open\x01j\x04\
+\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@\
+0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cpr\
+ocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

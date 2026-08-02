@@ -5122,22 +5122,22 @@ function trampoline26(handle) {
 const handleTable16 = [T_FLAG, 0];
 const finalizationRegistry16 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable16, handle);
-  exports4['14'](rep);
+  exports4['16'](rep);
 });
 
 handleTables[16] = handleTable16;
-const trampoline27 = rscTableCreateOwn.bind(null, handleTable16);
-function trampoline28(handle) {
+function trampoline27(handle) {
   const handleEntry = rscTableRemove(handleTable16, handle);
   if (handleEntry.own) {
     
-    exports4['14'](handleEntry.rep);
+    exports4['16'](handleEntry.rep);
   }
 }
+const trampoline28 = rscTableCreateOwn.bind(null, handleTable16);
 const handleTable17 = [T_FLAG, 0];
 const finalizationRegistry17 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable17, handle);
-  exports4['13'](rep);
+  exports4['14'](rep);
 });
 
 handleTables[17] = handleTable17;
@@ -5146,13 +5146,13 @@ function trampoline30(handle) {
   const handleEntry = rscTableRemove(handleTable17, handle);
   if (handleEntry.own) {
     
-    exports4['13'](handleEntry.rep);
+    exports4['14'](handleEntry.rep);
   }
 }
 const handleTable18 = [T_FLAG, 0];
 const finalizationRegistry18 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable18, handle);
-  exports4['15'](rep);
+  exports4['13'](rep);
 });
 
 handleTables[18] = handleTable18;
@@ -5161,13 +5161,13 @@ function trampoline32(handle) {
   const handleEntry = rscTableRemove(handleTable18, handle);
   if (handleEntry.own) {
     
-    exports4['15'](handleEntry.rep);
+    exports4['13'](handleEntry.rep);
   }
 }
 const handleTable19 = [T_FLAG, 0];
 const finalizationRegistry19 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable19, handle);
-  exports4['16'](rep);
+  exports4['15'](rep);
 });
 
 handleTables[19] = handleTable19;
@@ -5176,7 +5176,7 @@ function trampoline34(handle) {
   const handleEntry = rscTableRemove(handleTable19, handle);
   if (handleEntry.own) {
     
-    exports4['16'](handleEntry.rep);
+    exports4['15'](handleEntry.rep);
   }
 }
 const handleTable20 = [T_FLAG, 0];
@@ -5565,10 +5565,10 @@ class Query{
 
 Query.prototype.keyExpr = function keyExpr() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.key-expr"][Instruction::CallWasm] enter', {
     funcName: '[method]query.key-expr',
     paramCount: 1,
@@ -5600,10 +5600,10 @@ let session010MethodQueryParameters;
 
 Query.prototype.parameters = function parameters() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.parameters"][Instruction::CallWasm] enter', {
     funcName: '[method]query.parameters',
     paramCount: 1,
@@ -5635,10 +5635,10 @@ let session010MethodQueryPayload;
 
 Query.prototype.payload = function payload() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.payload"][Instruction::CallWasm] enter', {
     funcName: '[method]query.payload',
     paramCount: 1,
@@ -5684,10 +5684,10 @@ let session010MethodQueryEncoding;
 
 Query.prototype.encoding = function encoding() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.encoding"][Instruction::CallWasm] enter', {
     funcName: '[method]query.encoding',
     paramCount: 1,
@@ -5733,10 +5733,10 @@ let session010MethodQueryReply;
 
 Query.prototype.reply = async function reply(arg1, arg2, arg3) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   var val3 = arg2;
@@ -5852,10 +5852,10 @@ let session010MethodQueryReplyError;
 
 Query.prototype.replyError = async function replyError(arg1) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   var ptr2 = utf8Encode(arg1, realloc3, memory1);
   var len2 = utf8EncodedLen;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.reply-error"][Instruction::CallWasm] enter', {
@@ -5964,10 +5964,10 @@ let session010MethodQueryFinish;
 
 Query.prototype.finish = function finish() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
   }
-  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.finish"][Instruction::CallWasm] enter', {
     funcName: '[method]query.finish',
     paramCount: 1,
@@ -5994,10 +5994,10 @@ class Queryable{
 
 Queryable.prototype.nextQuery = async function nextQuery() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Queryable" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]queryable.next-query"][Instruction::CallWasm] enter', {
     funcName: '[method]queryable.next-query',
     paramCount: 1,
@@ -6017,13 +6017,13 @@ Queryable.prototype.nextQuery = async function nextQuery() {
       var handle3 = dataView(memory1).getInt32(ret + 4, true);
       var rsc2 = new.target === Query ? this : Object.create(Query.prototype);
       Object.defineProperty(rsc2, symbolRscHandle, { writable: true, value: handle3});
-      finalizationRegistry16.register(rsc2, handle3, rsc2);
+      finalizationRegistry17.register(rsc2, handle3, rsc2);
       Object.defineProperty(rsc2, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry16.unregister(rsc2);
-        rscTableRemove(handleTable16, handle3);
+        finalizationRegistry17.unregister(rsc2);
+        rscTableRemove(handleTable17, handle3);
         rsc2[symbolDispose] = emptyFunc;
         rsc2[symbolRscHandle] = undefined;
-        exports4['14'](handleTable16[(handle3 << 1) + 1] & ~T_FLAG);
+        exports4['14'](handleTable17[(handle3 << 1) + 1] & ~T_FLAG);
       }});
       variant4 = rsc2;
       break;
@@ -6044,10 +6044,10 @@ let session010MethodQueryableClose;
 
 Queryable.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Queryable" resource.');
   }
-  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]queryable.close"][Instruction::CallWasm] enter', {
     funcName: '[method]queryable.close',
     paramCount: 1,
@@ -6074,10 +6074,10 @@ class ReplyStream{
 
 ReplyStream.prototype.nextReply = async function nextReply() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "ReplyStream" resource.');
   }
-  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]reply-stream.next-reply"][Instruction::CallWasm] enter', {
     funcName: '[method]reply-stream.next-reply',
     paramCount: 1,
@@ -6210,10 +6210,10 @@ let session010MethodReplyStreamClose;
 
 ReplyStream.prototype.close = async function close() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable19[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable16[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "ReplyStream" resource.');
   }
-  var handle0 = handleTable19[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable16[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]reply-stream.close"][Instruction::CallWasm] enter', {
     funcName: '[method]reply-stream.close',
     paramCount: 1,
@@ -6240,10 +6240,10 @@ class Publisher{
 
 Publisher.prototype.put = function put(arg1) {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Publisher" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   var val2 = arg1;
   var len2 = val2.byteLength;
   var ptr2 = realloc3(0, 0, 1, len2 * 1);
@@ -6355,10 +6355,10 @@ let session010MethodPublisherDelete;
 
 Publisher.prototype.delete = function $delete() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Publisher" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.delete"][Instruction::CallWasm] enter', {
     funcName: '[method]publisher.delete',
     paramCount: 1,
@@ -6465,10 +6465,10 @@ let session010MethodPublisherUndeclare;
 
 Publisher.prototype.undeclare = function undeclare() {
   var handle1 = this[symbolRscHandle];
-  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+  if (!handle1 || (handleTable18[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Publisher" resource.');
   }
-  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  var handle0 = handleTable18[(handle1 << 1) + 1] & ~T_FLAG;
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.undeclare"][Instruction::CallWasm] enter', {
     funcName: '[method]publisher.undeclare',
     paramCount: 1,
@@ -7558,13 +7558,13 @@ Session.prototype.declareQueryable = async function declareQueryable(arg1) {
       var handle4 = dataView(memory1).getInt32(ret + 4, true);
       var rsc3 = new.target === Queryable ? this : Object.create(Queryable.prototype);
       Object.defineProperty(rsc3, symbolRscHandle, { writable: true, value: handle4});
-      finalizationRegistry18.register(rsc3, handle4, rsc3);
+      finalizationRegistry19.register(rsc3, handle4, rsc3);
       Object.defineProperty(rsc3, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry18.unregister(rsc3);
-        rscTableRemove(handleTable18, handle4);
+        finalizationRegistry19.unregister(rsc3);
+        rscTableRemove(handleTable19, handle4);
         rsc3[symbolDispose] = emptyFunc;
         rsc3[symbolRscHandle] = undefined;
-        exports4['15'](handleTable18[(handle4 << 1) + 1] & ~T_FLAG);
+        exports4['15'](handleTable19[(handle4 << 1) + 1] & ~T_FLAG);
       }});
       variant10= {
         tag: 'ok',
@@ -7681,13 +7681,13 @@ Session.prototype.declarePublisher = function declarePublisher(arg1) {
       var handle4 = dataView(memory1).getInt32(ret + 4, true);
       var rsc3 = new.target === Publisher ? this : Object.create(Publisher.prototype);
       Object.defineProperty(rsc3, symbolRscHandle, { writable: true, value: handle4});
-      finalizationRegistry17.register(rsc3, handle4, rsc3);
+      finalizationRegistry18.register(rsc3, handle4, rsc3);
       Object.defineProperty(rsc3, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry17.unregister(rsc3);
-        rscTableRemove(handleTable17, handle4);
+        finalizationRegistry18.unregister(rsc3);
+        rscTableRemove(handleTable18, handle4);
         rsc3[symbolDispose] = emptyFunc;
         rsc3[symbolRscHandle] = undefined;
-        exports4['13'](handleTable17[(handle4 << 1) + 1] & ~T_FLAG);
+        exports4['13'](handleTable18[(handle4 << 1) + 1] & ~T_FLAG);
       }});
       variant10= {
         tag: 'ok',
@@ -7826,13 +7826,13 @@ Session.prototype.get = async function get(arg1, arg2, arg3) {
       var handle8 = dataView(memory1).getInt32(ret + 4, true);
       var rsc7 = new.target === ReplyStream ? this : Object.create(ReplyStream.prototype);
       Object.defineProperty(rsc7, symbolRscHandle, { writable: true, value: handle8});
-      finalizationRegistry19.register(rsc7, handle8, rsc7);
+      finalizationRegistry16.register(rsc7, handle8, rsc7);
       Object.defineProperty(rsc7, symbolDispose, { writable: true, value: function () {
-        finalizationRegistry19.unregister(rsc7);
-        rscTableRemove(handleTable19, handle8);
+        finalizationRegistry16.unregister(rsc7);
+        rscTableRemove(handleTable16, handle8);
         rsc7[symbolDispose] = emptyFunc;
         rsc7[symbolRscHandle] = undefined;
-        exports4['16'](handleTable19[(handle8 << 1) + 1] & ~T_FLAG);
+        exports4['16'](handleTable16[(handle8 << 1) + 1] & ~T_FLAG);
       }});
       variant14= {
         tag: 'ok',
@@ -7910,6 +7910,298 @@ Session.prototype.get = async function get(arg1, arg2, arg3) {
     postReturn: true
   });
   const retCopy = variant14;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn4(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
+let session010MethodSessionGetWithOptions;
+
+Session.prototype.getWithOptions = function getWithOptions(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10) {
+  var ptr0 = realloc3(0, 0, 8, 104);
+  var handle2 = this[symbolRscHandle];
+  if (!handle2 || (handleTable21[(handle2 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle1 = handleTable21[(handle2 << 1) + 1] & ~T_FLAG;
+  dataView(memory1).setInt32(ptr0 + 0, handle1, true);
+  var ptr3 = utf8Encode(arg1, realloc3, memory1);
+  var len3 = utf8EncodedLen;
+  dataView(memory1).setUint32(ptr0 + 8, len3, true);
+  dataView(memory1).setUint32(ptr0 + 4, ptr3, true);
+  var variant5 = arg2;
+  if (variant5 === null || variant5=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 12, 0, true);
+  } else {
+    const e = variant5;
+    dataView(memory1).setInt8(ptr0 + 12, 1, true);
+    var val4 = e;
+    var len4 = val4.byteLength;
+    var ptr4 = realloc3(0, 0, 1, len4 * 1);
+    var src4 = new Uint8Array(val4.buffer || val4, val4.byteOffset, len4 * 1);
+    (new Uint8Array(memory1.buffer, ptr4, len4 * 1)).set(src4);
+    dataView(memory1).setUint32(ptr0 + 20, len4, true);
+    dataView(memory1).setUint32(ptr0 + 16, ptr4, true);
+  }
+  var {mode: v6_0 } = arg3;
+  var ptr7 = utf8Encode(v6_0, realloc3, memory1);
+  var len7 = utf8EncodedLen;
+  dataView(memory1).setUint32(ptr0 + 28, len7, true);
+  dataView(memory1).setUint32(ptr0 + 24, ptr7, true);
+  var variant9 = arg4;
+  if (variant9 === null || variant9=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 32, 0, true);
+  } else {
+    const e = variant9;
+    dataView(memory1).setInt8(ptr0 + 32, 1, true);
+    var val8 = e;
+    let enum8;
+    switch (val8) {
+      case 'best-matching': {
+        enum8 = 0;
+        break;
+      }
+      case 'all': {
+        enum8 = 1;
+        break;
+      }
+      case 'all-complete': {
+        enum8 = 2;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val8}" is not one of the cases of query-target`);
+      }
+    }
+    dataView(memory1).setInt8(ptr0 + 33, enum8, true);
+  }
+  var variant10 = arg5;
+  if (variant10 === null || variant10=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 40, 0, true);
+  } else {
+    const e = variant10;
+    dataView(memory1).setInt8(ptr0 + 40, 1, true);
+    dataView(memory1).setBigInt64(ptr0 + 48, toUint64(e), true);
+  }
+  var variant12 = arg6;
+  if (variant12 === null || variant12=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 56, 0, true);
+  } else {
+    const e = variant12;
+    dataView(memory1).setInt8(ptr0 + 56, 1, true);
+    var val11 = e;
+    var len11 = val11.byteLength;
+    var ptr11 = realloc3(0, 0, 1, len11 * 1);
+    var src11 = new Uint8Array(val11.buffer || val11, val11.byteOffset, len11 * 1);
+    (new Uint8Array(memory1.buffer, ptr11, len11 * 1)).set(src11);
+    dataView(memory1).setUint32(ptr0 + 64, len11, true);
+    dataView(memory1).setUint32(ptr0 + 60, ptr11, true);
+  }
+  var variant14 = arg7;
+  if (variant14 === null || variant14=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 68, 0, true);
+  } else {
+    const e = variant14;
+    dataView(memory1).setInt8(ptr0 + 68, 1, true);
+    var val13 = e;
+    let enum13;
+    switch (val13) {
+      case 'real-time': {
+        enum13 = 0;
+        break;
+      }
+      case 'interactive-high': {
+        enum13 = 1;
+        break;
+      }
+      case 'interactive-low': {
+        enum13 = 2;
+        break;
+      }
+      case 'data-high': {
+        enum13 = 3;
+        break;
+      }
+      case 'data': {
+        enum13 = 4;
+        break;
+      }
+      case 'data-low': {
+        enum13 = 5;
+        break;
+      }
+      case 'background': {
+        enum13 = 6;
+        break;
+      }
+      default: {
+        if ((e) instanceof Error) {
+          console.error(e);
+        }
+        
+        throw new TypeError(`"${val13}" is not one of the cases of priority`);
+      }
+    }
+    dataView(memory1).setInt8(ptr0 + 69, enum13, true);
+  }
+  var variant16 = arg8;
+  if (variant16 === null || variant16=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 72, 0, true);
+  } else {
+    const e = variant16;
+    dataView(memory1).setInt8(ptr0 + 72, 1, true);
+    var variant15 = e;
+    switch (variant15.tag) {
+      case 'block': {
+        dataView(memory1).setInt8(ptr0 + 76, 0, true);
+        break;
+      }
+      case 'drop': {
+        dataView(memory1).setInt8(ptr0 + 76, 1, true);
+        break;
+      }
+      case 'block-first': {
+        const e = variant15.val;
+        dataView(memory1).setInt8(ptr0 + 76, 2, true);
+        dataView(memory1).setInt32(ptr0 + 80, toUint32(e), true);
+        break;
+      }
+      default: {
+        throw new TypeError(`invalid variant tag value \`${JSON.stringify(variant15.tag)}\` (received \`${variant15}\`) specified for \`CongestionControl\``);
+      }
+    }
+  }
+  var variant17 = arg9;
+  if (variant17 === null || variant17=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 84, 0, true);
+  } else {
+    const e = variant17;
+    dataView(memory1).setInt8(ptr0 + 84, 1, true);
+    dataView(memory1).setInt8(ptr0 + 85, e ? 1 : 0, true);
+  }
+  var variant19 = arg10;
+  if (variant19 === null || variant19=== undefined) {
+    dataView(memory1).setInt8(ptr0 + 88, 0, true);
+  } else {
+    const e = variant19;
+    dataView(memory1).setInt8(ptr0 + 88, 1, true);
+    var ptr18 = utf8Encode(e, realloc3, memory1);
+    var len18 = utf8EncodedLen;
+    dataView(memory1).setUint32(ptr0 + 96, len18, true);
+    dataView(memory1).setUint32(ptr0 + 92, ptr18, true);
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.get-with-options"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.get-with-options',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionGetWithOptions');
+  const ret = session010MethodSessionGetWithOptions(ptr0);
+  endCurrentTask(4);
+  let variant27;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var handle21 = dataView(memory1).getInt32(ret + 4, true);
+      var rsc20 = new.target === ReplyStream ? this : Object.create(ReplyStream.prototype);
+      Object.defineProperty(rsc20, symbolRscHandle, { writable: true, value: handle21});
+      finalizationRegistry16.register(rsc20, handle21, rsc20);
+      Object.defineProperty(rsc20, symbolDispose, { writable: true, value: function () {
+        finalizationRegistry16.unregister(rsc20);
+        rscTableRemove(handleTable16, handle21);
+        rsc20[symbolDispose] = emptyFunc;
+        rsc20[symbolRscHandle] = undefined;
+        exports4['16'](handleTable16[(handle21 << 1) + 1] & ~T_FLAG);
+      }});
+      variant27= {
+        tag: 'ok',
+        val: rsc20
+      };
+      break;
+    }
+    case 1: {
+      let variant26;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr22 = dataView(memory1).getUint32(ret + 8, true);
+          var len22 = dataView(memory1).getUint32(ret + 12, true);
+          var result22 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr22, len22));
+          variant26= {
+            tag: 'config-parse',
+            val: result22
+          };
+          break;
+        }
+        case 1: {
+          var ptr23 = dataView(memory1).getUint32(ret + 8, true);
+          var len23 = dataView(memory1).getUint32(ret + 12, true);
+          var result23 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr23, len23));
+          variant26= {
+            tag: 'connect-failed',
+            val: result23
+          };
+          break;
+        }
+        case 2: {
+          variant26= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr24 = dataView(memory1).getUint32(ret + 8, true);
+          var len24 = dataView(memory1).getUint32(ret + 12, true);
+          var result24 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr24, len24));
+          variant26= {
+            tag: 'invalid-key-expr',
+            val: result24
+          };
+          break;
+        }
+        case 4: {
+          var ptr25 = dataView(memory1).getUint32(ret + 8, true);
+          var len25 = dataView(memory1).getUint32(ret + 12, true);
+          var result25 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr25, len25));
+          variant26= {
+            tag: 'other',
+            val: result25
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant27= {
+        tag: 'err',
+        val: variant26
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.get-with-options"][Instruction::Return]', {
+    funcName: '[method]session.get-with-options',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant27;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -8630,16 +8922,16 @@ const $init = (() => {
     }));
     ({ exports: exports6 } = yield instantiateCore(yield module4, {
       '[export]zenoh:runtime/session@0.1.0': {
-        '[resource-drop]publisher': trampoline30,
-        '[resource-drop]query': trampoline28,
-        '[resource-drop]queryable': trampoline32,
-        '[resource-drop]reply-stream': trampoline34,
+        '[resource-drop]publisher': trampoline32,
+        '[resource-drop]query': trampoline30,
+        '[resource-drop]queryable': trampoline34,
+        '[resource-drop]reply-stream': trampoline27,
         '[resource-drop]session': trampoline41,
         '[resource-drop]subscription': trampoline36,
-        '[resource-new]publisher': trampoline29,
-        '[resource-new]query': trampoline27,
-        '[resource-new]queryable': trampoline31,
-        '[resource-new]reply-stream': trampoline33,
+        '[resource-new]publisher': trampoline31,
+        '[resource-new]query': trampoline29,
+        '[resource-new]queryable': trampoline33,
+        '[resource-new]reply-stream': trampoline28,
         '[resource-new]session': trampoline40,
         '[resource-new]subscription': trampoline35,
       },
@@ -8854,6 +9146,7 @@ const $init = (() => {
     session010MethodSessionDeclareQueryable = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.declare-queryable']);
     session010MethodSessionDeclarePublisher = exports6['zenoh:runtime/session@0.1.0#[method]session.declare-publisher'];
     session010MethodSessionGet = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.get']);
+    session010MethodSessionGetWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]session.get-with-options'];
     session010MethodSessionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.close']);
     session010MethodSessionCloseAsync = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.close-async']);
     session010MethodSessionPump = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.pump']);

@@ -107,6 +107,16 @@ export interface CongestionControlBlockFirst {
   tag: 'block-first',
   val: number,
 }
+/**
+ * # Variants
+ * 
+ * ## `"best-matching"`
+ * 
+ * ## `"all"`
+ * 
+ * ## `"all-complete"`
+ */
+export type QueryTarget = 'best-matching' | 'all' | 'all-complete';
 export interface SessionInfo {
   zid: string,
   routers: Array<string>,
@@ -204,6 +214,7 @@ export class Session {
   declareQueryable(keyExpr: string): Queryable;
   declarePublisher(keyExpr: string): Publisher;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
+  getWithOptions(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation, target: QueryTarget | undefined, timeoutMs: bigint | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, encoding: string | undefined): ReplyStream;
   close(): void;
   closeAsync(timeoutMs: number): void;
   pump(parkMs: number): void;

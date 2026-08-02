@@ -2065,6 +2065,69 @@ export class Session implements SessionGate {
     }
 
     /**
+     * Milestone 49 — extended `get` with full builder options: target,
+     * timeout, attachment, priority, congestion-control, express,
+     * encoding. Falls back to the plain `get` shape when the raw
+     * baseline predates M49.
+     *
+     * @example
+     * ```ts
+     * const stream = await sess.getWithOptions('demo/**', undefined, {
+     *     target: 'all',
+     *     timeoutMs: 5000n,
+     * });
+     * ```
+     */
+    async getWithOptions(
+        selector: string,
+        payload?: Uint8Array | string,
+        options?: {
+            consolidation?: QueryConsolidation;
+            target?: import('./raw.js').RawQueryTarget;
+            timeoutMs?: bigint;
+            attachment?: Uint8Array;
+            priority?: import('./raw.js').RawPriority;
+            congestionControl?: CongestionControl;
+            express?: boolean;
+            encoding?: string;
+        } & ReplyStreamOptions,
+    ): Promise<ReplyStream> {
+        this.guardOpen();
+        const payloadBytes = payload === undefined
+            ? undefined
+            : typeof payload === 'string'
+                ? new TextEncoder().encode(payload)
+                : payload;
+        const mode = options?.consolidation ?? 'auto';
+        if (typeof this.raw.getWithOptions !== 'function') {
+            throw new Error(
+                'session.getWithOptions unavailable — the loaded wasm baseline predates M49. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        const rawCc = options?.congestionControl !== undefined
+            ? congestionToRaw(options.congestionControl)
+            : undefined;
+        const rawFn = this.raw.getWithOptions.bind(this.raw);
+        const rawStream = await this.runGuarded(
+            `session.getWithOptions(${selector})`,
+            async () => wrapAsync(async () => await rawFn(
+                selector,
+                payloadBytes,
+                { mode },
+                options?.target,
+                options?.timeoutMs,
+                options?.attachment,
+                options?.priority,
+                rawCc,
+                options?.express,
+                options?.encoding,
+            )),
+        );
+        return new ReplyStream(rawStream, options, this);
+    }
+
+    /**
      * Milestone 48 — snapshot this session's identity + connected
      * peers. Returns the session ZenohId (hex-encoded), the list of
      * connected routers, and the list of connected peers.

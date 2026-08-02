@@ -647,6 +647,17 @@ interface session {
         block-first(u32),
     }
 
+    /// Milestone 49 — how many queryables a `get` reaches. Mirrors
+    /// upstream `QueryTarget`. `best-matching` is upstream's default.
+    enum query-target {
+        /// Route to the best-matching queryable(s) Zenoh selects.
+        best-matching,
+        /// Deliver the query to ALL matching queryables.
+        all,
+        /// Deliver only to matching queryables declared as `complete`.
+        all-complete,
+    }
+
     /// Milestone 48 — snapshot of session identity + connected peers.
     /// Mirrors upstream `zenoh::info::SessionInfo` accessors (zid,
     /// routers_zid, peers_zid) flattened to a single WIT record so
@@ -937,6 +948,23 @@ interface session {
         /// each matching queryable's response (or reply-error).
         /// Milestone 7 — Get/Queryable functional completeness.
         get: func(selector: string, payload: option<list<u8>>, consolidation: query-consolidation) -> result<reply-stream, session-error>;
+
+        /// Milestone 49 — extended `get` with the full upstream builder
+        /// option surface: target (which queryables to reach), timeout
+        /// (per-call deadline), attachment, priority, congestion-control,
+        /// express, encoding. All optional; `None` keeps upstream defaults.
+        get-with-options: func(
+            selector: string,
+            payload: option<list<u8>>,
+            consolidation: query-consolidation,
+            target: option<query-target>,
+            timeout-ms: option<u64>,
+            attachment: option<list<u8>>,
+            priority: option<priority>,
+            congestion-control: option<congestion-control>,
+            express: option<bool>,
+            encoding: option<string>,
+        ) -> result<reply-stream, session-error>;
 
         /// Close the session and every subscription / queryable /
         /// reply-stream declared on it. Idempotent — a second call

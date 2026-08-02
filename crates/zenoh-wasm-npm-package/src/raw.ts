@@ -151,6 +151,9 @@ export interface RawSessionInfo {
     peers: string[];
 }
 
+/** Milestone 49 — QueryTarget for get. */
+export type RawQueryTarget = 'best-matching' | 'all' | 'all-complete';
+
 /** Milestone 20-upstream — raw jco-side per-reason drop breakdown.
  * Shape mirrors the WIT `drops-by-reason` record; slot order matches
  * upstream `DropReason` enum discriminants (0=QueueFull, 1=FaceClosed,
@@ -265,6 +268,22 @@ export interface RawSession {
      * Optional at runtime for pre-M48 baselines.
      */
     info?(): Promise<RawSessionInfo>;
+    /**
+     * Milestone 49 — extended get with full builder options.
+     * Optional at runtime for pre-M49 baselines.
+     */
+    getWithOptions?(
+        selector: string,
+        payload: Uint8Array | undefined,
+        consolidation: RawQueryConsolidation,
+        target: RawQueryTarget | undefined,
+        timeoutMs: bigint | undefined,
+        attachment: Uint8Array | undefined,
+        priority: RawPriority | undefined,
+        congestionControl: RawCongestionControl | undefined,
+        express: boolean | undefined,
+        encoding: string | undefined,
+    ): Promise<RawReplyStream>;
     get(
         selector: string,
         payload: Uint8Array | undefined,

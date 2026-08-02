@@ -117,6 +117,7 @@ use bindings::exports::zenoh::runtime::session::{
     GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
     Priority as WitPriority, Publisher as PublisherResourceHandle, PutStats as WitPutStats,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
+    QueryTarget as WitQueryTarget,
     Queryable as QueryableResourceHandle, Reliability as WitReliability,
     ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle,
     Sample as WitSample, Session as SessionResourceHandle, SessionError,
@@ -126,7 +127,7 @@ use bindings::exports::zenoh::runtime::session::{
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
 use zenoh::qos::{CongestionControl, Priority, Reliability};
-use zenoh::query::{ConsolidationMode, Query as ZenohQuery, Queryable as ZenohQueryable, Reply as ZenohReply};
+use zenoh::query::{ConsolidationMode, Query as ZenohQuery, QueryTarget, Queryable as ZenohQueryable, Reply as ZenohReply};
 use zenoh::sample::Sample as ZenohSample;
 use zenoh::Session as ZenohSession;
 use zenoh_runtime::{ZRuntime, ZRUNTIME_POOL};
@@ -348,6 +349,69 @@ impl SessionResource {
         }
         result
     }
+
+    /// Milestone 49 — shared body for `get` and `get_with_options`.
+    /// All extended params optional; `None` keeps upstream defaults.
+    fn get_impl(
+        &self,
+        selector: String,
+        payload: Option<Vec<u8>>,
+        consolidation: WitQueryConsolidation,
+        target: Option<WitQueryTarget>,
+        timeout_ms: Option<u64>,
+        attachment: Option<Vec<u8>>,
+        priority: Option<WitPriority>,
+        cc: Option<WitCongestionControl>,
+        express: Option<bool>,
+        encoding: Option<String>,
+    ) -> Result<ReplyStreamResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let mode = match consolidation.mode.to_ascii_lowercase().as_str() {
+            "none" => ConsolidationMode::None,
+            "monotonic" => ConsolidationMode::Monotonic,
+            "latest" => ConsolidationMode::Latest,
+            _ => ConsolidationMode::Auto,
+        };
+        let replies = drive(async {
+            let mut builder = session.get(selector.as_str()).consolidation(mode);
+            if let Some(p) = payload {
+                builder = builder.payload(p);
+            }
+            if let Some(t) = target {
+                builder = builder.target(wit_query_target_to_upstream(t));
+            }
+            if let Some(ms) = timeout_ms {
+                builder = builder.timeout(std::time::Duration::from_millis(ms));
+            }
+            if let Some(att) = attachment {
+                builder = builder.attachment(att);
+            }
+            if let Some(p) = priority {
+                builder = builder.priority(wit_priority_to_upstream(p));
+            }
+            if let Some(c) = cc {
+                builder = builder.congestion_control(wit_congestion_to_upstream(c));
+            }
+            if let Some(x) = express {
+                builder = builder.express(x);
+            }
+            if let Some(enc) = encoding {
+                if !enc.is_empty() {
+                    builder = builder.encoding(enc.as_str());
+                }
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::InvalidKeyExpr(format!("get failed: {e}")))
+        })?;
+        Ok(ReplyStreamResourceHandle::new(ReplyStreamResource {
+            inner: Mutex::new(Some(replies)),
+        }))
+    }
 }
 
 /// M30-wit-observability — map the WIT `congestion-control` variant
@@ -387,6 +451,15 @@ fn wit_reliability_to_upstream(r: WitReliability) -> Reliability {
     match r {
         WitReliability::BestEffort => Reliability::BestEffort,
         WitReliability::Reliable => Reliability::Reliable,
+    }
+}
+
+/// Milestone 49 — WIT query-target enum -> upstream `QueryTarget`.
+fn wit_query_target_to_upstream(t: WitQueryTarget) -> QueryTarget {
+    match t {
+        WitQueryTarget::BestMatching => QueryTarget::BestMatching,
+        WitQueryTarget::All => QueryTarget::All,
+        WitQueryTarget::AllComplete => QueryTarget::AllComplete,
     }
 }
 
@@ -914,37 +987,27 @@ impl GuestSession for SessionResource {
         payload: Option<Vec<u8>>,
         consolidation: WitQueryConsolidation,
     ) -> Result<ReplyStreamResourceHandle, SessionError> {
-        let inner = self.inner.lock().unwrap();
-        let session = match inner.as_ref() {
-            Some(s) => s,
-            None => return Err(SessionError::AlreadyClosed),
-        };
-        // Map the string-typed WIT consolidation onto the upstream enum.
-        // Unknown values fall back to Auto — matches upstream's own default
-        // and matches the "stringly-typed for forward compatibility" note
-        // in wit/session.wit's `query-consolidation` record.
-        let mode = match consolidation.mode.to_ascii_lowercase().as_str() {
-            "none" => ConsolidationMode::None,
-            "monotonic" => ConsolidationMode::Monotonic,
-            "latest" => ConsolidationMode::Latest,
-            _ => ConsolidationMode::Auto,
-        };
-        let replies = drive(async {
-            // `session.get(sel)` returns a builder; conditionally add
-            // payload; then set consolidation; then `.await` to fire.
-            // Empty consolidation branch keeps upstream's default when
-            // the caller passes "auto".
-            let mut builder = session.get(selector.as_str()).consolidation(mode);
-            if let Some(p) = payload {
-                builder = builder.payload(p);
-            }
-            builder
-                .await
-                .map_err(|e| SessionError::InvalidKeyExpr(format!("get failed: {e}")))
-        })?;
-        Ok(ReplyStreamResourceHandle::new(ReplyStreamResource {
-            inner: Mutex::new(Some(replies)),
-        }))
+        self.get_impl(selector, payload, consolidation, None, None, None, None, None, None, None)
+    }
+
+    /// Milestone 49 — extended `get` with full builder options.
+    fn get_with_options(
+        &self,
+        selector: String,
+        payload: Option<Vec<u8>>,
+        consolidation: WitQueryConsolidation,
+        target: Option<WitQueryTarget>,
+        timeout_ms: Option<u64>,
+        attachment: Option<Vec<u8>>,
+        priority: Option<WitPriority>,
+        congestion_control: Option<WitCongestionControl>,
+        express: Option<bool>,
+        encoding: Option<String>,
+    ) -> Result<ReplyStreamResourceHandle, SessionError> {
+        self.get_impl(
+            selector, payload, consolidation, target, timeout_ms,
+            attachment, priority, congestion_control, express, encoding,
+        )
     }
 
     fn close(&self) -> Result<(), SessionError> {
