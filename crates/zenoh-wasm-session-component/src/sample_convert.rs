@@ -7,10 +7,12 @@
 // source-info). This module produces that record by walking the
 // upstream Sample.
 
+use zenoh::qos::{CongestionControl as ZenohCongestionControl, Priority as ZenohPriority};
 use zenoh::query::Reply as ZenohReply;
 use zenoh::sample::{Sample as ZenohSample, SampleKind as ZenohSampleKind, SourceInfo as ZenohSourceInfo};
 
 use crate::bindings::exports::zenoh::runtime::session::{
+    CongestionControl as WitCongestionControl, Priority as WitPriority,
     Reply as WitReply, ReplyErr as WitReplyErr, ReplyResult as WitReplyResult, Sample as WitSample,
     SampleKind as WitSampleKind, SourceInfo as WitSourceInfo,
 };
@@ -60,6 +62,22 @@ pub fn sample_to_wit(sample: &ZenohSample) -> WitSample {
         source_info: source_info_to_wit(sample.source_info()),
         // Milestone 46 — surface user-attachment bytes.
         attachment: sample.attachment().map(|a| a.to_bytes().into_owned()),
+        // Milestone 66 — inbound QoS: express, priority, congestion-control.
+        express: sample.express(),
+        priority: match sample.priority() {
+            ZenohPriority::RealTime => WitPriority::RealTime,
+            ZenohPriority::InteractiveHigh => WitPriority::InteractiveHigh,
+            ZenohPriority::InteractiveLow => WitPriority::InteractiveLow,
+            ZenohPriority::DataHigh => WitPriority::DataHigh,
+            ZenohPriority::Data => WitPriority::Data,
+            ZenohPriority::DataLow => WitPriority::DataLow,
+            ZenohPriority::Background => WitPriority::Background,
+        },
+        congestion_control: match sample.congestion_control() {
+            ZenohCongestionControl::Block => WitCongestionControl::Block,
+            ZenohCongestionControl::Drop => WitCongestionControl::Drop,
+            ZenohCongestionControl::BlockFirst => WitCongestionControl::BlockFirst(0),
+        },
     }
 }
 

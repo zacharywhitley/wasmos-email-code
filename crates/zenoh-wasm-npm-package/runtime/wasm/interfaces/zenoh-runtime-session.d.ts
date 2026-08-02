@@ -51,15 +51,6 @@ export interface SourceInfo {
  * ## `"delete"`
  */
 export type SampleKind = 'put' | 'delete';
-export interface Sample {
-  keyExpr: string,
-  kind: SampleKind,
-  payload: Uint8Array,
-  encoding: string,
-  timestampNs?: bigint,
-  sourceInfo?: SourceInfo,
-  attachment?: Uint8Array,
-}
 export interface QueryConsolidation {
   mode: string,
 }
@@ -181,6 +172,18 @@ export interface Hello {
  * ## `"background"`
  */
 export type Priority = 'real-time' | 'interactive-high' | 'interactive-low' | 'data-high' | 'data' | 'data-low' | 'background';
+export interface Sample {
+  keyExpr: string,
+  kind: SampleKind,
+  payload: Uint8Array,
+  encoding: string,
+  timestampNs?: bigint,
+  sourceInfo?: SourceInfo,
+  attachment?: Uint8Array,
+  express: boolean,
+  priority: Priority,
+  congestionControl: CongestionControl,
+}
 /**
  * # Variants
  * 

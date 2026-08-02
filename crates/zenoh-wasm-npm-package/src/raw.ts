@@ -449,6 +449,12 @@ export interface RawSample {
     sourceInfo?: { sourceId: string; sourceSn: bigint };
     /** Milestone 46 — user-attachment bytes, if any. */
     attachment?: Uint8Array;
+    /** Milestone 66 — inbound QoS: express flag. */
+    express: boolean;
+    /** Milestone 66 — inbound QoS: priority class. */
+    priority: RawPriority;
+    /** Milestone 66 — inbound QoS: congestion-control policy. */
+    congestionControl: RawCongestionControl;
 }
 
 /**

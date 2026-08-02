@@ -5336,10 +5336,10 @@ Subscription.prototype.nextSample = async function nextSample() {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSubscriptionNextSample');
   const ret = await session010MethodSubscriptionNextSample(handle0);
   endCurrentTask(4);
-  let variant11;
+  let variant14;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant11 = undefined;
+      variant14 = undefined;
       break;
     }
     case 1: {
@@ -5417,7 +5417,67 @@ Subscription.prototype.nextSample = async function nextSample() {
           throw new TypeError('invalid variant discriminant for option');
         }
       }
-      variant11 = {
+      var bool11 = dataView(memory1).getUint8(ret + 92, true);
+      let enum12;
+      switch (dataView(memory1).getUint8(ret + 93, true)) {
+        case 0: {
+          enum12 = 'real-time';
+          break;
+        }
+        case 1: {
+          enum12 = 'interactive-high';
+          break;
+        }
+        case 2: {
+          enum12 = 'interactive-low';
+          break;
+        }
+        case 3: {
+          enum12 = 'data-high';
+          break;
+        }
+        case 4: {
+          enum12 = 'data';
+          break;
+        }
+        case 5: {
+          enum12 = 'data-low';
+          break;
+        }
+        case 6: {
+          enum12 = 'background';
+          break;
+        }
+        default: {
+          throw new TypeError('invalid discriminant specified for Priority');
+        }
+      }
+      let variant13;
+      switch (dataView(memory1).getUint8(ret + 96, true)) {
+        case 0: {
+          variant13= {
+            tag: 'block',
+          };
+          break;
+        }
+        case 1: {
+          variant13= {
+            tag: 'drop',
+          };
+          break;
+        }
+        case 2: {
+          variant13= {
+            tag: 'block-first',
+            val: dataView(memory1).getInt32(ret + 100, true) >>> 0
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for CongestionControl');
+        }
+      }
+      variant14 = {
         keyExpr: result2,
         kind: enum3,
         payload: result4,
@@ -5425,6 +5485,9 @@ Subscription.prototype.nextSample = async function nextSample() {
         timestampNs: variant6,
         sourceInfo: variant8,
         attachment: variant10,
+        express: bool11 == 0 ? false : (bool11 == 1 ? true : throwInvalidBool()),
+        priority: enum12,
+        congestionControl: variant13,
       };
       break;
     }
@@ -5438,7 +5501,7 @@ Subscription.prototype.nextSample = async function nextSample() {
     async: false,
     postReturn: true
   });
-  const retCopy = variant11;
+  const retCopy = variant14;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -5464,11 +5527,11 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSubscriptionNextSampleBatch');
   const ret = await session010MethodSubscriptionNextSampleBatch(handle0, toUint32(arg1));
   endCurrentTask(4);
-  var len11 = dataView(memory1).getUint32(ret + 4, true);
-  var base11 = dataView(memory1).getUint32(ret + 0, true);
-  var result11 = [];
-  for (let i = 0; i < len11; i++) {
-    const base = base11 + i * 88;
+  var len14 = dataView(memory1).getUint32(ret + 4, true);
+  var base14 = dataView(memory1).getUint32(ret + 0, true);
+  var result14 = [];
+  for (let i = 0; i < len14; i++) {
+    const base = base14 + i * 96;
     var ptr2 = dataView(memory1).getUint32(base + 0, true);
     var len2 = dataView(memory1).getUint32(base + 4, true);
     var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
@@ -5543,7 +5606,67 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
         throw new TypeError('invalid variant discriminant for option');
       }
     }
-    result11.push({
+    var bool11 = dataView(memory1).getUint8(base + 84, true);
+    let enum12;
+    switch (dataView(memory1).getUint8(base + 85, true)) {
+      case 0: {
+        enum12 = 'real-time';
+        break;
+      }
+      case 1: {
+        enum12 = 'interactive-high';
+        break;
+      }
+      case 2: {
+        enum12 = 'interactive-low';
+        break;
+      }
+      case 3: {
+        enum12 = 'data-high';
+        break;
+      }
+      case 4: {
+        enum12 = 'data';
+        break;
+      }
+      case 5: {
+        enum12 = 'data-low';
+        break;
+      }
+      case 6: {
+        enum12 = 'background';
+        break;
+      }
+      default: {
+        throw new TypeError('invalid discriminant specified for Priority');
+      }
+    }
+    let variant13;
+    switch (dataView(memory1).getUint8(base + 88, true)) {
+      case 0: {
+        variant13= {
+          tag: 'block',
+        };
+        break;
+      }
+      case 1: {
+        variant13= {
+          tag: 'drop',
+        };
+        break;
+      }
+      case 2: {
+        variant13= {
+          tag: 'block-first',
+          val: dataView(memory1).getInt32(base + 92, true) >>> 0
+        };
+        break;
+      }
+      default: {
+        throw new TypeError('invalid variant discriminant for CongestionControl');
+      }
+    }
+    result14.push({
       keyExpr: result2,
       kind: enum3,
       payload: result4,
@@ -5551,6 +5674,9 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
       timestampNs: variant6,
       sourceInfo: variant8,
       attachment: variant10,
+      express: bool11 == 0 ? false : (bool11 == 1 ? true : throwInvalidBool()),
+      priority: enum12,
+      congestionControl: variant13,
     });
   }
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.next-sample-batch"][Instruction::Return]', {
@@ -5559,7 +5685,7 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
     async: false,
     postReturn: true
   });
-  const retCopy = result11;
+  const retCopy = result14;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;

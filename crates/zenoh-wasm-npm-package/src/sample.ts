@@ -73,6 +73,22 @@ export interface Sample {
      * any, or `undefined`. Interpretation is application-defined.
      */
     attachment?: Uint8Array;
+    /**
+     * Milestone 66 — QoS express flag advertised by the publisher.
+     * When true the sender bypassed the batcher for lower latency.
+     */
+    express?: boolean;
+    /**
+     * Milestone 66 — priority class the publisher used.
+     */
+    priority?: import('./raw.js').RawPriority;
+    /**
+     * Milestone 66 — congestion-control policy the publisher used.
+     * Read-side always surfaces `Block` / `Drop` (BlockFirst is
+     * indistinguishable from Drop once the sample reaches the
+     * subscriber).
+     */
+    congestionControl?: import('./raw.js').RawCongestionControl;
 }
 
 const utf8Decoder = new TextDecoder('utf-8');

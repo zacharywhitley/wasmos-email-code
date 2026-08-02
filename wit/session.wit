@@ -130,6 +130,15 @@ interface session {
         /// application-defined; upstream Zenoh treats it as opaque
         /// bytes carried alongside the primary payload.
         attachment: option<list<u8>>,
+        /// Milestone 66 — QoS express flag as advertised by the
+        /// publisher. When true the sender bypassed the batcher for
+        /// lower latency.
+        express: bool,
+        /// Milestone 66 — priority class the publisher used.
+        priority: priority,
+        /// Milestone 66 — congestion-control policy the publisher
+        /// used (Block/Drop; BlockFirst is Drop on read side).
+        congestion-control: congestion-control,
     }
 
     /// A live subscription. Poll shape per §G option G1: caller invokes
