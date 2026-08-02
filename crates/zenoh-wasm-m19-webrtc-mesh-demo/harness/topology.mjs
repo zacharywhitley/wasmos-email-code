@@ -18,12 +18,26 @@
 //    up to 2^53; we cap the ring size at 2^63 and do modular
 //    arithmetic in BigInt to avoid loss.)
 //
-// 2. Fingertip targets from `myPos`: for k in 0..ceil(log2(N)):
-//    `finger[k] = (myPos + 2^k) mod 2^63`.
+// 2. Fingertip targets from `myPos`: for i in 0..RING_BITS-1:
+//    `finger[i] = (myPos + 2^i) mod 2^63`.
+//    The classic Chord paper defines finger[i] over the ID-space
+//    bit width `m` (here 63), NOT over `log2(N)`. With SHA256-
+//    hashed positions the average gap between adjacent peers on
+//    the ring is `2^63 / N` — at N=100 that's ~9.2·10^16, orders
+//    of magnitude larger than the small-i finger offsets. Iterating
+//    only i∈[0, ceil(log2(N))) (as M35 fixed) produced fingers
+//    that all fell inside the same inter-peer gap, so every one
+//    resolved to the immediate successor — the effective topology
+//    was a plain successor/predecessor RING of degree 2, not a
+//    fingertip mesh. See docs/milestone-35-chord-fragmentation.md.
+//
+//    We deduplicate via a Set, so the actual out-set converges to
+//    O(log2 N) unique successors (the paper's classic guarantee)
+//    even though we probe RING_BITS fingertip positions.
 //
 // 3. Neighbor selection: for each fingertip position, find the
 //    peer whose position is the immediate successor on the ring
-//    (i.e., the smallest position ≥ finger[k], wrapping around).
+//    (i.e., the smallest position ≥ finger[i], wrapping around).
 //    Collect the set of unique successor peers; that's this peer's
 //    outgoing connection set.
 //
@@ -41,17 +55,27 @@
 //   routing table to peer B even if A and B don't share a direct
 //   DC.
 //
+// * Measured post-M35 with the RING_BITS-wide finger loop (offline
+//   simulation over deterministic peer IDs p1..pN, token fixed):
+//     N=3   deg 2      diameter 1      (full-mesh fallback, N<minN)
+//     N=5   deg 3-4    diameter 2
+//     N=10  deg 4-9    diameter 2
+//     N=20  deg 4-17   diameter 2
+//     N=40  deg 5-23   diameter 3
+//     N=60  deg 6-26   diameter 3
+//     N=80  deg 6-32   diameter 3
+//     N=100 deg 8-38   diameter 3
+//     N=120 deg 7-42   diameter 4
+//     N=200 deg 7-41   diameter 4
+//   Diameter stays O(log N) as expected. Degree grows more slowly
+//   than the log2(N)-per-side textbook because the SHA256 hash
+//   distribution produces variable inter-peer arcs, so some peers
+//   land on rare high-degree "hub" positions while others cluster
+//   in low-degree regions — still fully connected, still O(log N)
+//   diameter, well below full-mesh's linear DC-per-peer growth.
+//
 // * At N=3: full-mesh (2 DCs per peer) is smaller than Chord's
 //   fingertip set (~2 DCs), so the module returns FULL for N ≤ 4.
-//
-// * At N=5: Chord fingertips ~3 per peer + reciprocal edges → 3-4
-//   DCs per peer. Full-mesh would be 4 DCs. Marginal savings.
-//
-// * At N=10: fingertips ~4 per peer + reciprocals → 4-6 DCs per
-//   peer. Full-mesh would be 9 DCs. Meaningful savings.
-//
-// * At N=20: fingertips ~5 per peer + reciprocals → 5-8 DCs per
-//   peer. Full-mesh would be 19 DCs.
 //
 // # M20 status: design + utility only (multi-hop delivery requires
 //   patch 0028's single-session multi-link, which needs the driver
@@ -80,8 +104,15 @@ async function hashToPos(input) {
     return n & (RING_SIZE - 1n);
 }
 
-// Compute log2(N) rounded up. Chord's classic definition uses
-// ceil(log2(N)) fingertips, guaranteeing log(N) diameter.
+// Compute log2(N) rounded up. Historical helper: pre-M35 the
+// fingertip loop bounded on this to produce ceil(log2(N)) probes.
+// That was wrong — with hashed positions spread across [0, 2^63),
+// the small-i offsets 2^0..2^{log2(N)-1} all sit inside the average
+// inter-peer gap of ~2^63/N, so every finger resolved to the
+// immediate successor and the graph collapsed to a plain ring
+// (degree 2, diameter N/2). Kept for other callers / tests; the
+// active finger loop now iterates over RING_BITS. See the module
+// header + M35 doc for the walk-through.
 function ceilLog2(n) {
     if (n <= 1) return 0;
     let k = 0;
@@ -135,11 +166,30 @@ export async function computeChordTopology(selfPeerId, allPeerIds, token, { minN
         throw new Error(`selfPeerId ${selfPeerId} not in allPeerIds`);
     }
 
-    // Compute my outgoing fingertips: for each k in [0, ceil(log2(N))),
-    // find the successor of (myPos + 2^k) mod RING_SIZE.
-    const k = ceilLog2(N);
+    // Compute my outgoing fingertips: for each i in [0, RING_BITS),
+    // find the successor of (myPos + 2^i) mod RING_SIZE.
+    //
+    // M35-chord-fragmentation: pre-M35 this loop iterated `i` from 0
+    // to `ceilLog2(N)-1` (~7 iterations at N=100). With SHA256-hashed
+    // positions distributed uniformly across [0, 2^63), the average
+    // inter-peer gap is ~2^63/N ≈ 9.2·10^16 at N=100. The finger
+    // offsets 2^0..2^6 (max 64) are dwarfed by that gap, so every
+    // finger resolved to the immediate successor and the resulting
+    // topology was a plain ring of degree 2. The Set dedup below
+    // hid this — a well-formed Chord fingertip mesh and a plain ring
+    // both produce a set of "unique successors", they just have very
+    // different SIZES. At N≤80 every ring edge is reliable enough
+    // that pair setup succeeds ~100% of the time; at N=100 the
+    // long boot-burst tail (dt 34-83s) makes 2+ ring-edge failures
+    // likely, and a 2-edge failure partitions a ring into two arcs
+    // — the exact 33+67 fragmentation observed. Iterating over
+    // RING_BITS spreads fingertips across the full ring, restoring
+    // Chord's O(log N) diameter and multi-path redundancy so a
+    // single stalled pair can't sever the graph. See
+    // docs/milestone-35-chord-fragmentation.md.
+    const RING_BITS_N = Number(RING_BITS);
     const outgoing = new Set();
-    for (let i = 0; i < k; i++) {
+    for (let i = 0; i < RING_BITS_N; i++) {
         const target = (myPos + (1n << BigInt(i))) % RING_SIZE;
         const successor = findSuccessor(target, sorted);
         if (successor !== selfPeerId) outgoing.add(successor);
@@ -147,12 +197,18 @@ export async function computeChordTopology(selfPeerId, allPeerIds, token, { minN
 
     // Compute bidirectional set: peers whose outgoing set includes me.
     // We compute each peer's outgoing on the fly rather than caching
-    // (N is small enough that O(N log N) is fine).
+    // (N is small enough that O(N · RING_BITS) is still fine — at
+    // N=100 that's ~6300 findSuccessor calls per peer, sub-100ms).
+    // Must use the SAME finger-count bound as the outgoing loop so
+    // the graph stays symmetric — if we probed fewer fingers here
+    // than in `outgoing`, some outgoing edges wouldn't be mirrored
+    // as inbound on the other side, and the two peers' `chordSet`s
+    // would disagree about whether the pair should exist.
     const bidirectional = new Set(outgoing);
     for (const otherId of allPeerIds) {
         if (otherId === selfPeerId) continue;
         const otherPos = positions.get(otherId);
-        for (let i = 0; i < k; i++) {
+        for (let i = 0; i < RING_BITS_N; i++) {
             const target = (otherPos + (1n << BigInt(i))) % RING_SIZE;
             const successor = findSuccessor(target, sorted);
             if (successor === selfPeerId) {
