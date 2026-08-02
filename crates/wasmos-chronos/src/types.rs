@@ -910,7 +910,8 @@ pub enum ExecutionState {
 }
 
 /// A processing attempt for an [`Occurrence`]. Multiple executions
-/// can share one occurrence (retries).
+/// can share one occurrence (retries — each retry creates a new
+/// Execution with `attempt_count` incremented).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Execution {
     /// Execution identifier.
@@ -921,16 +922,24 @@ pub struct Execution {
     pub job_id: JobId,
     /// Current state.
     pub state: ExecutionState,
-    /// Number of attempts so far.
+    /// 1-based attempt number within the occurrence.
     pub attempt_count: u32,
-    /// Worker currently handling this execution, if claimed.
+    /// Worker currently handling this execution, if claimed. Always
+    /// `None` in single-node S1 — worker assignment lands with
+    /// Phase 3 Girder/Zenoh integration.
     pub assigned_worker: Option<WorkerId>,
-    /// Current claim.
+    /// Current claim. Always `None` in single-node S1 — claims land
+    /// with Phase 4 distributed coordination.
     pub claim_id: Option<ClaimId>,
     /// When execution started, if it has.
     pub started_at: Option<Datetime>,
     /// When execution completed, if it has.
     pub completed_at: Option<Datetime>,
+    /// Instant this execution becomes ready for dispatch. Set by the
+    /// dispatcher on retry creation (= now + backoff). `None` means
+    /// "ready immediately" (typical for the first attempt of an
+    /// occurrence).
+    pub next_attempt_at: Option<Datetime>,
     /// Terminal result, if complete.
     pub result: Option<ExecutionResult>,
 }

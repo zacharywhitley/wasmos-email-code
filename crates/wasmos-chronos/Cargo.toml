@@ -65,11 +65,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 
 [dev-dependencies]
-# End-to-end tests drive `CALL wasmos.chronos.*` through a real
-# `SqlService::execute` pipeline — same pattern wasmos-scheduler
-# and wasmos-capability-authority use. Dev-dep only to keep the
-# crate cycle-free with wasmos-runtime.
-wasmos-runtime = { path = "../.." }
+# NOTE: `wasmos-runtime` is deliberately NOT a dev-dep of this
+# crate. Pulling it in triggers a workspace-wide rebuild
+# (wasmtime, reqwest, wasm-continuity, ducklink, duckdb, ...)
+# every time `cargo test -p wasmos-chronos` runs. The S1h
+# integration test needs it, so re-add there — either as a
+# separate integration-test crate under `tests/e2e/`, or by
+# gating it behind an optional feature.
+#
 # Async runtime shape for driver-task tests. `test-util` unlocks
 # `tokio::time::pause` for deterministic timer advance.
 tokio = { version = "1", features = ["time", "rt", "rt-multi-thread", "sync", "macros", "test-util"] }

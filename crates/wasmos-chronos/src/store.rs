@@ -40,9 +40,9 @@ use std::sync::Mutex;
 use uuid::Uuid;
 
 use crate::types::{
-    Datetime, Job, JobDetail, JobId, JobPolicies, JobRevision, JobSpec, JobState, JobSummary,
-    Occurrence, OccurrenceId, OccurrenceState, OccurrenceSummary, PageInfo, PageRequest,
-    PrincipalRef, SchedulerError,
+    Datetime, Execution, ExecutionId, ExecutionResult, ExecutionState, Job, JobDetail, JobId,
+    JobPolicies, JobRevision, JobSpec, JobState, JobSummary, Occurrence, OccurrenceId,
+    OccurrenceState, OccurrenceSummary, PageInfo, PageRequest, PrincipalRef, SchedulerError,
 };
 
 // ---------------------------------------------------------------------
@@ -213,6 +213,73 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         id: OccurrenceId,
         state: OccurrenceState,
     ) -> Result<(), SchedulerError>;
+
+    /// Scan for occurrences ready to be dispatched — currently
+    /// `Pending` with `eligible_at <= before`. Returned sorted by
+    /// ascending `eligible_at`. Used by the dispatcher (S1f2).
+    fn scan_eligible_occurrences(
+        &self,
+        before: Datetime,
+        limit: u32,
+    ) -> Result<Vec<Occurrence>, SchedulerError>;
+
+    // --- Executions (dispatcher) ---
+
+    /// Create a new [`Execution`] for an occurrence.
+    ///
+    /// `attempt_count` is 1 for the first execution of an occurrence,
+    /// 2 for the first retry, etc. `next_attempt_at = None` means the
+    /// execution is ready immediately; `Some(t)` gates the execution
+    /// until `t` (retry backoff). Initial state is
+    /// [`ExecutionState::Pending`].
+    fn create_execution(
+        &self,
+        occurrence_id: OccurrenceId,
+        job_id: JobId,
+        attempt_count: u32,
+        next_attempt_at: Option<Datetime>,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError>;
+
+    /// Fetch an execution by id.
+    fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError>;
+
+    /// Transition an execution to [`ExecutionState::Running`]. Stamps
+    /// `started_at = now`.
+    fn mark_execution_running(
+        &self,
+        id: ExecutionId,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError>;
+
+    /// Terminal-transition an execution. `state` must be
+    /// [`ExecutionState::Succeeded`], `Failed`, `Cancelled`, or
+    /// `Expired`. Stamps `completed_at = now` and stores `result`.
+    fn complete_execution(
+        &self,
+        id: ExecutionId,
+        state: ExecutionState,
+        result: ExecutionResult,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError>;
+
+    /// Scan for pending executions ready to run — currently
+    /// [`ExecutionState::Pending`] with `next_attempt_at IS NULL OR
+    /// next_attempt_at <= before`. Returned sorted by ascending
+    /// eligibility. Used by the dispatcher for retry pickup.
+    fn scan_ready_executions(
+        &self,
+        before: Datetime,
+        limit: u32,
+    ) -> Result<Vec<Execution>, SchedulerError>;
+
+    /// All executions for an occurrence, ordered by ascending
+    /// attempt_count. Used by the procedures surface to render
+    /// execution history.
+    fn list_executions_for_occurrence(
+        &self,
+        occurrence_id: OccurrenceId,
+    ) -> Result<Vec<Execution>, SchedulerError>;
 }
 
 // ---------------------------------------------------------------------
@@ -239,6 +306,7 @@ struct State {
     /// `(job_id, revision) -> JobRevision`.
     revisions: HashMap<(JobId, u64), JobRevision>,
     occurrences: HashMap<OccurrenceId, Occurrence>,
+    executions: HashMap<ExecutionId, Execution>,
 }
 
 impl InMemoryStore {
@@ -660,6 +728,140 @@ impl ChronosStore for InMemoryStore {
         occ.state = state_val;
         Ok(())
     }
+
+    fn scan_eligible_occurrences(
+        &self,
+        before: Datetime,
+        limit: u32,
+    ) -> Result<Vec<Occurrence>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut matching: Vec<&Occurrence> = state
+            .occurrences
+            .values()
+            .filter(|o| o.state == OccurrenceState::Pending)
+            .filter(|o| datetime_le(o.eligible_at, before))
+            .collect();
+        matching.sort_by(|a, b| a.eligible_at.cmp(&b.eligible_at));
+        Ok(matching
+            .into_iter()
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .cloned()
+            .collect())
+    }
+
+    fn create_execution(
+        &self,
+        occurrence_id: OccurrenceId,
+        job_id: JobId,
+        attempt_count: u32,
+        next_attempt_at: Option<Datetime>,
+        _now: Datetime,
+    ) -> Result<Execution, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let exec = Execution {
+            id: Uuid::now_v7(),
+            occurrence_id,
+            job_id,
+            state: ExecutionState::Pending,
+            attempt_count,
+            assigned_worker: None,
+            claim_id: None,
+            started_at: None,
+            completed_at: None,
+            next_attempt_at,
+            result: None,
+        };
+        state.executions.insert(exec.id, exec.clone());
+        Ok(exec)
+    }
+
+    fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state.executions.get(&id).cloned())
+    }
+
+    fn mark_execution_running(
+        &self,
+        id: ExecutionId,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let exec = state
+            .executions
+            .get_mut(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id}")))?;
+        exec.state = ExecutionState::Running;
+        exec.started_at = Some(now);
+        Ok(exec.clone())
+    }
+
+    fn complete_execution(
+        &self,
+        id: ExecutionId,
+        state_val: ExecutionState,
+        result: ExecutionResult,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError> {
+        if !matches!(
+            state_val,
+            ExecutionState::Succeeded
+                | ExecutionState::Failed
+                | ExecutionState::Cancelled
+                | ExecutionState::Expired
+        ) {
+            return Err(SchedulerError::InvalidPolicy(format!(
+                "complete_execution requires a terminal state, got {state_val:?}"
+            )));
+        }
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let exec = state
+            .executions
+            .get_mut(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id}")))?;
+        exec.state = state_val;
+        exec.completed_at = Some(now);
+        exec.result = Some(result);
+        Ok(exec.clone())
+    }
+
+    fn scan_ready_executions(
+        &self,
+        before: Datetime,
+        limit: u32,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut matching: Vec<&Execution> = state
+            .executions
+            .values()
+            .filter(|e| e.state == ExecutionState::Pending)
+            .filter(|e| {
+                e.next_attempt_at
+                    .is_none_or(|t| datetime_le(t, before))
+            })
+            .collect();
+        // Sort by next_attempt_at (None first — ready immediately).
+        matching.sort_by(|a, b| a.next_attempt_at.cmp(&b.next_attempt_at));
+        Ok(matching
+            .into_iter()
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .cloned()
+            .collect())
+    }
+
+    fn list_executions_for_occurrence(
+        &self,
+        occurrence_id: OccurrenceId,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut matching: Vec<Execution> = state
+            .executions
+            .values()
+            .filter(|e| e.occurrence_id == occurrence_id)
+            .cloned()
+            .collect();
+        matching.sort_by_key(|e| e.attempt_count);
+        Ok(matching)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -695,6 +897,7 @@ mod tests {
         MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy, PrincipalKind,
         RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
     };
+    use crate::types::{ExecutionResult, ExecutionState};
 
     fn now() -> Datetime {
         Datetime::from_unix_secs(1_800_000_000)
@@ -964,6 +1167,152 @@ mod tests {
             store.materialize_occurrences(job.id, 999, vec![], None),
             Err(SchedulerError::Conflict(_))
         ));
+    }
+
+    #[test]
+    fn scan_eligible_occurrences_returns_pending_within_horizon() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "j"), creator(), now())
+            .unwrap();
+        let mk = |secs: i64, state: OccurrenceState| Occurrence {
+            id: occurrence_id(job.id, 1, Datetime::from_unix_secs(secs)),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: Datetime::from_unix_secs(secs),
+            eligible_at: Datetime::from_unix_secs(secs),
+            deadline_at: None,
+            state,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        let occs = vec![
+            mk(100, OccurrenceState::Pending),
+            mk(200, OccurrenceState::Pending),
+            mk(150, OccurrenceState::Succeeded),
+        ];
+        store
+            .materialize_occurrences(job.id, 1, occs, None)
+            .unwrap();
+        let eligible = store
+            .scan_eligible_occurrences(Datetime::from_unix_secs(150), 10)
+            .unwrap();
+        // Only the Pending occurrence at 100 is eligible; 200 is
+        // past horizon, 150 is not Pending.
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].scheduled_at.seconds, 100);
+    }
+
+    #[test]
+    fn create_execution_and_get_roundtrip() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let exec = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        assert_eq!(exec.state, ExecutionState::Pending);
+        assert_eq!(exec.attempt_count, 1);
+        assert_eq!(exec.next_attempt_at, None);
+        let fetched = store.get_execution(exec.id).unwrap().unwrap();
+        assert_eq!(fetched, exec);
+    }
+
+    #[test]
+    fn complete_execution_requires_terminal_state() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let exec = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let err = store
+            .complete_execution(
+                exec.id,
+                ExecutionState::Running,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap_err();
+        assert!(matches!(err, SchedulerError::InvalidPolicy(_)));
+    }
+
+    #[test]
+    fn scan_ready_executions_returns_pending_within_horizon() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        // Immediate-ready execution.
+        let e1 = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        // Retry-waiting execution.
+        let e2 = store
+            .create_execution(
+                occ_id,
+                job_id,
+                2,
+                Some(Datetime::from_unix_secs(1_800_000_100)),
+                now(),
+            )
+            .unwrap();
+        // Past-horizon retry.
+        let _e3 = store
+            .create_execution(
+                occ_id,
+                job_id,
+                3,
+                Some(Datetime::from_unix_secs(1_800_000_500)),
+                now(),
+            )
+            .unwrap();
+        let ready = store
+            .scan_ready_executions(Datetime::from_unix_secs(1_800_000_200), 10)
+            .unwrap();
+        assert_eq!(ready.len(), 2);
+        let ready_ids: Vec<_> = ready.iter().map(|e| e.id).collect();
+        assert!(ready_ids.contains(&e1.id));
+        assert!(ready_ids.contains(&e2.id));
+    }
+
+    #[test]
+    fn list_executions_for_occurrence_orders_by_attempt() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        for n in [3, 1, 2] {
+            store.create_execution(occ_id, job_id, n, None, now()).unwrap();
+        }
+        let all = store.list_executions_for_occurrence(occ_id).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].attempt_count, 1);
+        assert_eq!(all[1].attempt_count, 2);
+        assert_eq!(all[2].attempt_count, 3);
+    }
+
+    #[test]
+    fn mark_running_then_complete_records_lifecycle() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let exec = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let started = Datetime::from_unix_secs(1_800_000_050);
+        let running = store.mark_execution_running(exec.id, started).unwrap();
+        assert_eq!(running.state, ExecutionState::Running);
+        assert_eq!(running.started_at, Some(started));
+        let completed = Datetime::from_unix_secs(1_800_000_100);
+        let done = store
+            .complete_execution(
+                exec.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(b"ok".to_vec()),
+                completed,
+            )
+            .unwrap();
+        assert_eq!(done.state, ExecutionState::Succeeded);
+        assert_eq!(done.completed_at, Some(completed));
     }
 
     #[test]

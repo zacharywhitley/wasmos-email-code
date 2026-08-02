@@ -49,9 +49,9 @@ use crate::store::{
     ChronosStore, InsertResult, JobPage, JobsFilter, OccurrencePage,
 };
 use crate::types::{
-    Datetime, Job, JobDetail, JobId, JobPolicies, JobRevision, JobSpec, JobState, JobSummary,
-    Occurrence, OccurrenceId, OccurrenceState, OccurrenceSummary, PageInfo, PageRequest,
-    PrincipalRef, SchedulerError,
+    Datetime, Execution, ExecutionId, ExecutionResult, ExecutionState, Job, JobDetail, JobId,
+    JobPolicies, JobRevision, JobSpec, JobState, JobSummary, Occurrence, OccurrenceId,
+    OccurrenceState, OccurrenceSummary, PageInfo, PageRequest, PrincipalRef, SchedulerError,
 };
 
 /// SQLite extended result code for a UNIQUE constraint violation.
@@ -121,6 +121,25 @@ CREATE INDEX IF NOT EXISTS chronos_occurrences_eligible_idx
 
 CREATE INDEX IF NOT EXISTS chronos_occurrences_job_idx
     ON chronos_occurrences(job_id, scheduled_at DESC);
+
+CREATE TABLE IF NOT EXISTS chronos_executions (
+    execution_id     TEXT PRIMARY KEY,
+    occurrence_id    TEXT NOT NULL,
+    job_id           TEXT NOT NULL,
+    state            TEXT NOT NULL,
+    attempt_count    INTEGER NOT NULL,
+    started_at       INTEGER,
+    completed_at     INTEGER,
+    next_attempt_at  INTEGER,
+    result_payload   BLOB,
+    created_at       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS chronos_executions_ready_idx
+    ON chronos_executions(state, next_attempt_at);
+
+CREATE INDEX IF NOT EXISTS chronos_executions_occurrence_idx
+    ON chronos_executions(occurrence_id, attempt_count);
 
 INSERT OR IGNORE INTO chronos_meta(key, value) VALUES ('schema_version', '1');
 ";
@@ -355,6 +374,93 @@ fn occurrence_state_str(s: OccurrenceState) -> &'static str {
         OccurrenceState::Expired => "expired",
         OccurrenceState::Blocked => "blocked",
     }
+}
+
+fn parse_execution_state(s: &str) -> Result<ExecutionState, SchedulerError> {
+    match s {
+        "pending" => Ok(ExecutionState::Pending),
+        "claimed" => Ok(ExecutionState::Claimed),
+        "running" => Ok(ExecutionState::Running),
+        "succeeded" => Ok(ExecutionState::Succeeded),
+        "failed" => Ok(ExecutionState::Failed),
+        "cancelled" => Ok(ExecutionState::Cancelled),
+        "expired" => Ok(ExecutionState::Expired),
+        _ => Err(SchedulerError::InternalError(format!(
+            "unknown execution state '{s}'"
+        ))),
+    }
+}
+
+fn execution_state_str(s: ExecutionState) -> &'static str {
+    match s {
+        ExecutionState::Pending => "pending",
+        ExecutionState::Claimed => "claimed",
+        ExecutionState::Running => "running",
+        ExecutionState::Succeeded => "succeeded",
+        ExecutionState::Failed => "failed",
+        ExecutionState::Cancelled => "cancelled",
+        ExecutionState::Expired => "expired",
+    }
+}
+
+fn read_execution(
+    conn: &Connection,
+    id: ExecutionId,
+) -> Result<Option<Execution>, SchedulerError> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                    started_at, completed_at, next_attempt_at, result_payload
+             FROM chronos_executions WHERE execution_id = ?1",
+        )
+        .map_err(convert_err)?;
+    stmt.bind_text_ref(1, &id.to_string())
+        .map_err(convert_err)?;
+    match stmt.step().map_err(convert_err)? {
+        StepResult::Done => Ok(None),
+        StepResult::Row => Ok(Some(read_execution_row(&stmt)?)),
+    }
+}
+
+fn read_execution_row(
+    stmt: &sqlite_component_core::db::Statement<'_>,
+) -> Result<Execution, SchedulerError> {
+    let id_str = read_text(stmt.column_value(0))?;
+    let id = Uuid::parse_str(&id_str)
+        .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+    let occ_id_str = read_text(stmt.column_value(1))?;
+    let occurrence_id = Uuid::parse_str(&occ_id_str)
+        .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+    let job_id_str = read_text(stmt.column_value(2))?;
+    let job_id = Uuid::parse_str(&job_id_str)
+        .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+    let state = parse_execution_state(&read_text(stmt.column_value(3))?)?;
+    let attempt_count = u32::try_from(read_i64(stmt.column_value(4))?).unwrap_or(0);
+    let started_at = read_i64_opt(stmt.column_value(5))?.map(ns_to_dt);
+    let completed_at = read_i64_opt(stmt.column_value(6))?.map(ns_to_dt);
+    let next_attempt_at = read_i64_opt(stmt.column_value(7))?.map(ns_to_dt);
+    let result = match stmt.column_value(8) {
+        SqliteValue::Null => None,
+        SqliteValue::Blob(b) => Some(from_blob::<ExecutionResult>(&b)?),
+        other => {
+            return Err(SchedulerError::InternalError(format!(
+                "expected nullable BLOB for result_payload, got {other:?}"
+            )));
+        }
+    };
+    Ok(Execution {
+        id,
+        occurrence_id,
+        job_id,
+        state,
+        attempt_count,
+        assigned_worker: None,
+        claim_id: None,
+        started_at,
+        completed_at,
+        next_attempt_at,
+        result,
+    })
 }
 
 // ---------------------------------------------------------------------
@@ -1078,6 +1184,248 @@ impl ChronosStore for SqliteStore {
         }
         Ok(())
     }
+
+    fn scan_eligible_occurrences(
+        &self,
+        before: Datetime,
+        limit: u32,
+    ) -> Result<Vec<Occurrence>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT occurrence_id, job_id, job_revision, scheduled_at,
+                        eligible_at, deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences
+                 WHERE state = 'pending' AND eligible_at <= ?1
+                 ORDER BY eligible_at ASC LIMIT ?2",
+            )
+            .map_err(convert_err)?;
+        stmt.bind(1, &SqliteValue::Integer(dt_to_ns(before)))
+            .map_err(convert_err)?;
+        stmt.bind(2, &SqliteValue::Integer(i64::from(limit)))
+            .map_err(convert_err)?;
+        let mut out = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => {
+                    let occ_id_str = read_text(stmt.column_value(0))?;
+                    let id = Uuid::parse_str(&occ_id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid: {e}")))?;
+                    let job_id_str = read_text(stmt.column_value(1))?;
+                    let job_id = Uuid::parse_str(&job_id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid: {e}")))?;
+                    let job_revision = read_i64(stmt.column_value(2))? as u64;
+                    let scheduled_at = ns_to_dt(read_i64(stmt.column_value(3))?);
+                    let eligible_at = ns_to_dt(read_i64(stmt.column_value(4))?);
+                    let deadline_at = read_i64_opt(stmt.column_value(5))?.map(ns_to_dt);
+                    let state = parse_occurrence_state(&read_text(stmt.column_value(6))?)?;
+                    let coalesced_count = read_i64(stmt.column_value(7))? as u64;
+                    let created_at = ns_to_dt(read_i64(stmt.column_value(8))?);
+                    out.push(Occurrence {
+                        id,
+                        job_id,
+                        job_revision,
+                        scheduled_at,
+                        eligible_at,
+                        deadline_at,
+                        state,
+                        coalesced_count,
+                        created_at,
+                    });
+                }
+                StepResult::Done => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn create_execution(
+        &self,
+        occurrence_id: OccurrenceId,
+        job_id: JobId,
+        attempt_count: u32,
+        next_attempt_at: Option<Datetime>,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError> {
+        let conn = self.lock()?;
+        let exec = Execution {
+            id: Uuid::now_v7(),
+            occurrence_id,
+            job_id,
+            state: ExecutionState::Pending,
+            attempt_count,
+            assigned_worker: None,
+            claim_id: None,
+            started_at: None,
+            completed_at: None,
+            next_attempt_at,
+            result: None,
+        };
+        let mut stmt = conn
+            .prepare(
+                "INSERT INTO chronos_executions
+                  (execution_id, occurrence_id, job_id, state, attempt_count,
+                   started_at, completed_at, next_attempt_at, result_payload,
+                   created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, NULL, NULL, ?6, NULL, ?7)",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &exec.id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(2, &occurrence_id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(3, &job_id.to_string())
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(4, execution_state_str(ExecutionState::Pending))
+            .map_err(convert_err)?;
+        stmt.bind(5, &SqliteValue::Integer(i64::from(attempt_count)))
+            .map_err(convert_err)?;
+        match next_attempt_at {
+            Some(dt) => stmt
+                .bind(6, &SqliteValue::Integer(dt_to_ns(dt)))
+                .map_err(convert_err)?,
+            None => stmt.bind(6, &SqliteValue::Null).map_err(convert_err)?,
+        }
+        stmt.bind(7, &SqliteValue::Integer(dt_to_ns(now)))
+            .map_err(convert_err)?;
+        match stmt.step().map_err(convert_err)? {
+            StepResult::Done => Ok(exec),
+            StepResult::Row => Err(SchedulerError::InternalError(
+                "execution INSERT returned Row".into(),
+            )),
+        }
+    }
+
+    fn get_execution(&self, id: ExecutionId) -> Result<Option<Execution>, SchedulerError> {
+        let conn = self.lock()?;
+        read_execution(&conn, id)
+    }
+
+    fn mark_execution_running(
+        &self,
+        id: ExecutionId,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "UPDATE chronos_executions
+                 SET state = 'running', started_at = ?1
+                 WHERE execution_id = ?2",
+            )
+            .map_err(convert_err)?;
+        stmt.bind(1, &SqliteValue::Integer(dt_to_ns(now)))
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(2, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        if conn.changes() == 0 {
+            return Err(SchedulerError::NotFound(format!("execution {id}")));
+        }
+        drop(stmt);
+        read_execution(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id} after mark_running")))
+    }
+
+    fn complete_execution(
+        &self,
+        id: ExecutionId,
+        state_val: ExecutionState,
+        result: ExecutionResult,
+        now: Datetime,
+    ) -> Result<Execution, SchedulerError> {
+        if !matches!(
+            state_val,
+            ExecutionState::Succeeded
+                | ExecutionState::Failed
+                | ExecutionState::Cancelled
+                | ExecutionState::Expired
+        ) {
+            return Err(SchedulerError::InvalidPolicy(format!(
+                "complete_execution requires a terminal state, got {state_val:?}"
+            )));
+        }
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "UPDATE chronos_executions
+                 SET state = ?1, completed_at = ?2, result_payload = ?3
+                 WHERE execution_id = ?4",
+            )
+            .map_err(convert_err)?;
+        let result_blob = to_blob(&result)?;
+        stmt.bind_text_ref(1, execution_state_str(state_val))
+            .map_err(convert_err)?;
+        stmt.bind(2, &SqliteValue::Integer(dt_to_ns(now)))
+            .map_err(convert_err)?;
+        stmt.bind_blob_ref(3, &result_blob).map_err(convert_err)?;
+        stmt.bind_text_ref(4, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        if conn.changes() == 0 {
+            return Err(SchedulerError::NotFound(format!("execution {id}")));
+        }
+        drop(stmt);
+        read_execution(&conn, id)?
+            .ok_or_else(|| SchedulerError::NotFound(format!("execution {id} after complete")))
+    }
+
+    fn scan_ready_executions(
+        &self,
+        before: Datetime,
+        limit: u32,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 WHERE state = 'pending'
+                       AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+                 ORDER BY next_attempt_at ASC NULLS FIRST
+                 LIMIT ?2",
+            )
+            .map_err(convert_err)?;
+        stmt.bind(1, &SqliteValue::Integer(dt_to_ns(before)))
+            .map_err(convert_err)?;
+        stmt.bind(2, &SqliteValue::Integer(i64::from(limit)))
+            .map_err(convert_err)?;
+        let mut out = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => out.push(read_execution_row(&stmt)?),
+                StepResult::Done => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn list_executions_for_occurrence(
+        &self,
+        occurrence_id: OccurrenceId,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 WHERE occurrence_id = ?1
+                 ORDER BY attempt_count ASC",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &occurrence_id.to_string())
+            .map_err(convert_err)?;
+        let mut out = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => out.push(read_execution_row(&stmt)?),
+                StepResult::Done => break,
+            }
+        }
+        Ok(out)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1349,6 +1697,96 @@ mod tests {
         ));
         store.delete_job(job.id, 1).unwrap();
         assert!(store.get_job(job.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn sqlite_execution_lifecycle_roundtrips() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let exec = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        assert_eq!(exec.state, crate::types::ExecutionState::Pending);
+        let running = store.mark_execution_running(exec.id, now()).unwrap();
+        assert_eq!(running.state, crate::types::ExecutionState::Running);
+        assert!(running.started_at.is_some());
+        let completed = store
+            .complete_execution(
+                exec.id,
+                crate::types::ExecutionState::Succeeded,
+                crate::types::ExecutionResult::Success(b"ok".to_vec()),
+                now(),
+            )
+            .unwrap();
+        assert_eq!(completed.state, crate::types::ExecutionState::Succeeded);
+        assert!(completed.result.is_some());
+    }
+
+    #[test]
+    fn sqlite_scan_ready_executions_filters_correctly() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        store.create_execution(occ_id, job_id, 1, None, now()).unwrap();
+        store
+            .create_execution(
+                occ_id,
+                job_id,
+                2,
+                Some(Datetime::from_unix_secs(1_800_000_100)),
+                now(),
+            )
+            .unwrap();
+        store
+            .create_execution(
+                occ_id,
+                job_id,
+                3,
+                Some(Datetime::from_unix_secs(1_800_000_500)),
+                now(),
+            )
+            .unwrap();
+        let ready = store
+            .scan_ready_executions(Datetime::from_unix_secs(1_800_000_200), 10)
+            .unwrap();
+        assert_eq!(ready.len(), 2);
+    }
+
+    #[test]
+    fn sqlite_scan_eligible_occurrences_filters_by_state_and_time() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "j"), creator(), now())
+            .unwrap();
+        let mk = |secs: i64, state: OccurrenceState| Occurrence {
+            id: occurrence_id(job.id, 1, Datetime::from_unix_secs(secs)),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: Datetime::from_unix_secs(secs),
+            eligible_at: Datetime::from_unix_secs(secs),
+            deadline_at: None,
+            state,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(
+                job.id,
+                1,
+                vec![
+                    mk(100, OccurrenceState::Pending),
+                    mk(200, OccurrenceState::Pending),
+                    mk(150, OccurrenceState::Succeeded),
+                ],
+                None,
+            )
+            .unwrap();
+        let eligible = store
+            .scan_eligible_occurrences(Datetime::from_unix_secs(150), 10)
+            .unwrap();
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].scheduled_at.seconds, 100);
     }
 
     #[test]
