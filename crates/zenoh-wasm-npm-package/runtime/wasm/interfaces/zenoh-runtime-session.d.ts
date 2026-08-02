@@ -177,6 +177,7 @@ export class Publisher {
   putWithOptions(payload: Uint8Array, attachment: Uint8Array | undefined, encoding: string | undefined): void;
   'delete'(): void;
   deleteWithOptions(attachment: Uint8Array | undefined): void;
+  matchingStatus(): boolean;
   undeclare(): void;
 }
 

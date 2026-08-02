@@ -1713,6 +1713,22 @@ impl GuestPublisher for PublisherResource {
         })
     }
 
+    /// Milestone 54 — snapshot publisher matching status.
+    fn matching_status(&self) -> Result<bool, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let publisher = match inner.as_ref() {
+            Some(p) => p,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            publisher
+                .matching_status()
+                .await
+                .map(|s| s.matching())
+                .map_err(|e| SessionError::Other(format!("matching_status failed: {e}")))
+        })
+    }
+
     fn undeclare(&self) {
         // Same shape as QueryableResource::close. Take the Publisher
         // out; dropping it triggers upstream's `Publisher::Drop` which

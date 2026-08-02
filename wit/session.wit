@@ -402,6 +402,13 @@ interface session {
             attachment: option<list<u8>>,
         ) -> result<_, session-error>;
 
+        /// Milestone 54 — snapshot the publisher's matching status.
+        /// Returns `true` if at least one subscriber is currently
+        /// matched on this publisher's key expression, `false`
+        /// otherwise. Useful for deciding whether to skip expensive
+        /// payload preparation when nobody's listening.
+        matching-status: func() -> result<bool, session-error>;
+
         /// Explicit undeclare. Idempotent. Dropping the resource without
         /// calling `undeclare` also undeclares (via upstream's
         /// `Publisher::Drop`).

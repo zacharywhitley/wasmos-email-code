@@ -117,6 +117,23 @@ export class Publisher {
     }
 
     /**
+     * Milestone 54 — snapshot whether any subscriber is currently
+     * matched on this publisher's key expression. Useful for skipping
+     * expensive payload preparation when nobody's listening.
+     */
+    async matchingStatus(): Promise<boolean> {
+        if (this.undeclared) {
+            throw wrapSessionError(new Error('Publisher already undeclared'));
+        }
+        if (typeof this.raw.matchingStatus !== 'function') {
+            throw new Error('publisher.matchingStatus unavailable — wasm baseline predates M54.');
+        }
+        return this.gate.runGuarded('publisher.matchingStatus', async () =>
+            wrapAsync(async () => await this.raw.matchingStatus!()),
+        );
+    }
+
+    /**
      * Explicit undeclare. Idempotent — second call is a no-op.
      * Dropping the object without calling `undeclare()` also
      * undeclares (via upstream's `Publisher::Drop`), but explicit

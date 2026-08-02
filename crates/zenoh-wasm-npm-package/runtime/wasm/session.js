@@ -849,6 +849,10 @@ class RepTable {
   }
 }
 
+function throwInvalidBool() {
+  throw new TypeError('invalid variant discriminant for bool');
+}
+
 const hasOwnProperty = Object.prototype.hasOwnProperty;
 
 const instantiateCore = WebAssembly.instantiate;
@@ -7283,6 +7287,117 @@ Publisher.prototype.deleteWithOptions = function deleteWithOptions(arg1) {
   return retCopy.val;
   
 };
+let session010MethodPublisherMatchingStatus;
+
+Publisher.prototype.matchingStatus = function matchingStatus() {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable17[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Publisher" resource.');
+  }
+  var handle0 = handleTable17[(handle1 << 1) + 1] & ~T_FLAG;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.matching-status"][Instruction::CallWasm] enter', {
+    funcName: '[method]publisher.matching-status',
+    paramCount: 1,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodPublisherMatchingStatus');
+  const ret = session010MethodPublisherMatchingStatus(handle0);
+  endCurrentTask(4);
+  let variant8;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var bool2 = dataView(memory1).getUint8(ret + 4, true);
+      variant8= {
+        tag: 'ok',
+        val: bool2 == 0 ? false : (bool2 == 1 ? true : throwInvalidBool())
+      };
+      break;
+    }
+    case 1: {
+      let variant7;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr3 = dataView(memory1).getUint32(ret + 8, true);
+          var len3 = dataView(memory1).getUint32(ret + 12, true);
+          var result3 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr3, len3));
+          variant7= {
+            tag: 'config-parse',
+            val: result3
+          };
+          break;
+        }
+        case 1: {
+          var ptr4 = dataView(memory1).getUint32(ret + 8, true);
+          var len4 = dataView(memory1).getUint32(ret + 12, true);
+          var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
+          variant7= {
+            tag: 'connect-failed',
+            val: result4
+          };
+          break;
+        }
+        case 2: {
+          variant7= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr5 = dataView(memory1).getUint32(ret + 8, true);
+          var len5 = dataView(memory1).getUint32(ret + 12, true);
+          var result5 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr5, len5));
+          variant7= {
+            tag: 'invalid-key-expr',
+            val: result5
+          };
+          break;
+        }
+        case 4: {
+          var ptr6 = dataView(memory1).getUint32(ret + 8, true);
+          var len6 = dataView(memory1).getUint32(ret + 12, true);
+          var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
+          variant7= {
+            tag: 'other',
+            val: result6
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant8= {
+        tag: 'err',
+        val: variant7
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]publisher.matching-status"][Instruction::Return]', {
+    funcName: '[method]publisher.matching-status',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant8;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn4(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
 let session010MethodPublisherUndeclare;
 
 Publisher.prototype.undeclare = function undeclare() {
@@ -10730,6 +10845,7 @@ const $init = (() => {
     session010MethodPublisherPutWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]publisher.put-with-options'];
     session010MethodPublisherDelete = exports6['zenoh:runtime/session@0.1.0#[method]publisher.delete'];
     session010MethodPublisherDeleteWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]publisher.delete-with-options'];
+    session010MethodPublisherMatchingStatus = exports6['zenoh:runtime/session@0.1.0#[method]publisher.matching-status'];
     session010MethodPublisherUndeclare = exports6['zenoh:runtime/session@0.1.0#[method]publisher.undeclare'];
     session010MethodSessionPut = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.put']);
     session010MethodSessionNewTimestamp = exports6['zenoh:runtime/session@0.1.0#[method]session.new-timestamp'];

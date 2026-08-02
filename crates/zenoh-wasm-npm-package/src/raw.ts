@@ -470,6 +470,8 @@ export interface RawQueryable {
  */
 export interface RawPublisher {
     put(payload: Uint8Array): Promise<void>;
+    /** Milestone 54 — matching status snapshot. */
+    matchingStatus?(): Promise<boolean>;
     /** Milestone 51 — per-call attachment + encoding overrides. */
     putWithOptions?(
         payload: Uint8Array,

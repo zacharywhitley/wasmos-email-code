@@ -4983,6 +4983,153 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_method_publisher_matching_status_cabi<
+                    T: GuestPublisher,
+                >(arg0: *mut u8) -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::matching_status(
+                        unsafe { PublisherBorrow::lift(arg0 as u32 as usize) }.get(),
+                    );
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result0 {
+                        Ok(e) => {
+                            *ptr1.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr1
+                                .add(::core::mem::size_of::<*const u8>())
+                                .cast::<u8>() = (match e {
+                                true => 1,
+                                false => 0,
+                            }) as u8;
+                        }
+                        Err(e) => {
+                            *ptr1.add(0).cast::<u8>() = (1i32) as u8;
+                            match e {
+                                SessionError::ConfigParse(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (0i32) as u8;
+                                    let vec2 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                                    let len2 = vec2.len();
+                                    ::core::mem::forget(vec2);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len2;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr2.cast_mut();
+                                }
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (1i32) as u8;
+                                    let vec3 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr3 = vec3.as_ptr().cast::<u8>();
+                                    let len3 = vec3.len();
+                                    ::core::mem::forget(vec3);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len3;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr3.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec4 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr4 = vec4.as_ptr().cast::<u8>();
+                                    let len4 = vec4.len();
+                                    ::core::mem::forget(vec4);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len4;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr4.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr1
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec5 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr5 = vec5.as_ptr().cast::<u8>();
+                                    let len5 = vec5.len();
+                                    ::core::mem::forget(vec5);
+                                    *ptr1
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len5;
+                                    *ptr1
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                }
+                            }
+                        }
+                    };
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_method_publisher_matching_status<
+                    T: GuestPublisher,
+                >(arg0: *mut u8) {
+                    let l0 = i32::from(*arg0.add(0).cast::<u8>());
+                    match l0 {
+                        0 => {}
+                        _ => {
+                            let l1 = i32::from(
+                                *arg0.add(::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                            );
+                            match l1 {
+                                0 => {
+                                    let l2 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l3 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l2, l3, 1);
+                                }
+                                1 => {
+                                    let l4 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l5 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l4, l5, 1);
+                                }
+                                2 => {}
+                                3 => {
+                                    let l6 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l7 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l6, l7, 1);
+                                }
+                                _ => {
+                                    let l8 = *arg0
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l9 = *arg0
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    _rt::cabi_dealloc(l8, l9, 1);
+                                }
+                            }
+                        }
+                    }
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_method_publisher_undeclare_cabi<T: GuestPublisher>(
                     arg0: *mut u8,
                 ) {
@@ -9251,6 +9398,12 @@ pub mod exports {
                         &self,
                         attachment: Option<_rt::Vec<u8>>,
                     ) -> Result<(), SessionError>;
+                    /// Milestone 54 — snapshot the publisher's matching status.
+                    /// Returns `true` if at least one subscriber is currently
+                    /// matched on this publisher's key expression, `false`
+                    /// otherwise. Useful for deciding whether to skip expensive
+                    /// payload preparation when nobody's listening.
+                    fn matching_status(&self) -> Result<bool, SessionError>;
                     /// Explicit undeclare. Idempotent. Dropping the resource without
                     /// calling `undeclare` also undeclares (via upstream's
                     /// `Publisher::Drop`).
@@ -9968,6 +10121,19 @@ pub mod exports {
                         __post_return_method_publisher_delete_with_options::<<$ty as
                         $($path_to_types)*:: Guest >::Publisher > (arg0) } } #[unsafe
                         (export_name =
+                        "zenoh:runtime/session@0.1.0#[method]publisher.matching-status")]
+                        unsafe extern "C" fn export_method_publisher_matching_status(arg0
+                        : * mut u8,) -> * mut u8 { unsafe { $($path_to_types)*::
+                        _export_method_publisher_matching_status_cabi::<<$ty as
+                        $($path_to_types)*:: Guest >::Publisher > (arg0) } } #[unsafe
+                        (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#[method]publisher.matching-status")]
+                        unsafe extern "C" fn
+                        _post_return_method_publisher_matching_status(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*::
+                        __post_return_method_publisher_matching_status::<<$ty as
+                        $($path_to_types)*:: Guest >::Publisher > (arg0) } } #[unsafe
+                        (export_name =
                         "zenoh:runtime/session@0.1.0#[method]publisher.undeclare")]
                         unsafe extern "C" fn export_method_publisher_undeclare(arg0 : *
                         mut u8,) { unsafe { $($path_to_types)*::
@@ -10542,8 +10708,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4868] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xfc$\x01A\x02\x01A\x08\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 4925] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xb5%\x01A\x02\x01A\x08\
 \x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-erro\
 r\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
 m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
@@ -10558,7 +10724,7 @@ thod]link.close\x01\x12\x03\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04l
 ink\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\xa9\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\xac\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -10606,40 +10772,41 @@ payload\x0a\0<\x04\0\x15[method]publisher.put\x01R\x01@\x04\x04self\xd1\0\x07pay
 load\x0a\x0aattachment\x0d\x08encoding:\0<\x04\0\"[method]publisher.put-with-opt\
 ions\x01S\x01@\x01\x04self\xd1\0\0<\x04\0\x18[method]publisher.delete\x01T\x01@\x02\
 \x04self\xd1\0\x0aattachment\x0d\0<\x04\0%[method]publisher.delete-with-options\x01\
-U\x01@\x01\x04self\xd1\0\x01\0\x04\0\x1b[method]publisher.undeclare\x01V\x01h0\x01\
-@\x03\x04self\xd7\0\x08key-exprs\x07payload\x0a\0<\x04\0\x13[method]session.put\x01\
-X\x01j\x01(\x01\x05\x01@\x01\x04self\xd7\0\0\xd9\0\x04\0\x1d[method]session.new-\
-timestamp\x01Z\x01j\x01+\x01\x05\x01@\x01\x04self\xd7\0\0\xdb\0\x04\0\x14[method\
-]session.info\x01\\\x01@\x02\x04self\xd7\0\x08key-exprs\0<\x04\0\x16[method]sess\
-ion.delete\x01]\x01k/\x01@\x09\x04self\xd7\0\x08key-exprs\x07payload\x0a\x12cong\
-estion-control?\x0aattachment\x0d\x08priority>\x0breliability\xde\0\x07express\xc0\
-\0\x08encoding:\0<\x04\0\x20[method]session.put-with-options\x01_\x01@\x01\x04se\
-lf\xd7\0\0\"\x04\0\x19[method]session.put-stats\x01`\x01@\x01\x04self\xd7\0\0<\x04\
-\0\x1f[method]session.reset-put-stats\x01a\x01@\x02\x04self\xd7\0\x05epochw\0<\x04\
-\0([method]session.reset-put-stats-at-epoch\x01b\x01i\x10\x01j\x01\xe3\0\x01\x05\
-\x01@\x02\x04self\xd7\0\x08key-exprs\0\xe4\0\x04\0\x19[method]session.subscribe\x01\
-e\x01i\x18\x01j\x01\xe6\0\x01\x05\x01@\x02\x04self\xd7\0\x08key-exprs\0\xe7\0\x04\
-\0![method]session.declare-queryable\x01h\x01i\x1a\x01j\x01\xe9\0\x01\x05\x01@\x02\
-\x04self\xd7\0\x08key-exprs\0\xea\0\x04\0([method]session.liveliness-declare-tok\
-en\x01k\x04\0-[method]session.liveliness-declare-subscriber\x01e\x01i\x19\x01j\x01\
-\xec\0\x01\x05\x01@\x03\x04self\xd7\0\x08key-exprs\x0atimeout-ms\x0b\0\xed\0\x04\
-\0\x1e[method]session.liveliness-get\x01n\x01i\x1b\x01j\x01\xef\0\x01\x05\x01@\x02\
-\x04self\xd7\0\x08key-exprs\0\xf0\0\x04\0![method]session.declare-publisher\x01q\
-\x01@\x07\x04self\xd7\0\x08key-exprs\x12congestion-control?\x08priority>\x0breli\
-ability\xde\0\x07express\xc0\0\x08encoding:\0\xf0\0\x04\0.[method]session.declar\
-e-publisher-with-options\x01r\x01@\x04\x04self\xd7\0\x08selectors\x07payload\x0d\
-\x0dconsolidation\x12\0\xed\0\x04\0\x13[method]session.get\x01s\x01k&\x01@\x0b\x04\
-self\xd7\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\x06target\xf4\0\x0at\
-imeout-ms\x0b\x0aattachment\x0d\x08priority>\x12congestion-control?\x07express\xc0\
-\0\x08encoding:\0\xed\0\x04\0\x20[method]session.get-with-options\x01u\x04\0\x15\
-[method]session.close\x01a\x01@\x02\x04self\xd7\0\x0atimeout-msy\0<\x04\0\x1b[me\
-thod]session.close-async\x01v\x01@\x02\x04self\xd7\0\x07park-msy\0<\x04\0\x14[me\
-thod]session.pump\x01w\x01@\x02\x04self\xd7\0\x0cconfig-json5s\0<\x04\0\x1d[meth\
-od]session.update-config\x01x\x01i0\x01j\x01\xf9\0\x01\x05\x01@\x01\x0cconfig-js\
-on5s\0\xfa\0\x04\0\x04open\x01{\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\
-\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-componen\
-t\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10\
-wit-bindgen-rust\x060.41.0";
+U\x01j\x01\x7f\x01\x05\x01@\x01\x04self\xd1\0\0\xd6\0\x04\0![method]publisher.ma\
+tching-status\x01W\x01@\x01\x04self\xd1\0\x01\0\x04\0\x1b[method]publisher.undec\
+lare\x01X\x01h0\x01@\x03\x04self\xd9\0\x08key-exprs\x07payload\x0a\0<\x04\0\x13[\
+method]session.put\x01Z\x01j\x01(\x01\x05\x01@\x01\x04self\xd9\0\0\xdb\0\x04\0\x1d\
+[method]session.new-timestamp\x01\\\x01j\x01+\x01\x05\x01@\x01\x04self\xd9\0\0\xdd\
+\0\x04\0\x14[method]session.info\x01^\x01@\x02\x04self\xd9\0\x08key-exprs\0<\x04\
+\0\x16[method]session.delete\x01_\x01k/\x01@\x09\x04self\xd9\0\x08key-exprs\x07p\
+ayload\x0a\x12congestion-control?\x0aattachment\x0d\x08priority>\x0breliability\xe0\
+\0\x07express\xc0\0\x08encoding:\0<\x04\0\x20[method]session.put-with-options\x01\
+a\x01@\x01\x04self\xd9\0\0\"\x04\0\x19[method]session.put-stats\x01b\x01@\x01\x04\
+self\xd9\0\0<\x04\0\x1f[method]session.reset-put-stats\x01c\x01@\x02\x04self\xd9\
+\0\x05epochw\0<\x04\0([method]session.reset-put-stats-at-epoch\x01d\x01i\x10\x01\
+j\x01\xe5\0\x01\x05\x01@\x02\x04self\xd9\0\x08key-exprs\0\xe6\0\x04\0\x19[method\
+]session.subscribe\x01g\x01i\x18\x01j\x01\xe8\0\x01\x05\x01@\x02\x04self\xd9\0\x08\
+key-exprs\0\xe9\0\x04\0![method]session.declare-queryable\x01j\x01i\x1a\x01j\x01\
+\xeb\0\x01\x05\x01@\x02\x04self\xd9\0\x08key-exprs\0\xec\0\x04\0([method]session\
+.liveliness-declare-token\x01m\x04\0-[method]session.liveliness-declare-subscrib\
+er\x01g\x01i\x19\x01j\x01\xee\0\x01\x05\x01@\x03\x04self\xd9\0\x08key-exprs\x0at\
+imeout-ms\x0b\0\xef\0\x04\0\x1e[method]session.liveliness-get\x01p\x01i\x1b\x01j\
+\x01\xf1\0\x01\x05\x01@\x02\x04self\xd9\0\x08key-exprs\0\xf2\0\x04\0![method]ses\
+sion.declare-publisher\x01s\x01@\x07\x04self\xd9\0\x08key-exprs\x12congestion-co\
+ntrol?\x08priority>\x0breliability\xe0\0\x07express\xc0\0\x08encoding:\0\xf2\0\x04\
+\0.[method]session.declare-publisher-with-options\x01t\x01@\x04\x04self\xd9\0\x08\
+selectors\x07payload\x0d\x0dconsolidation\x12\0\xef\0\x04\0\x13[method]session.g\
+et\x01u\x01k&\x01@\x0b\x04self\xd9\0\x08selectors\x07payload\x0d\x0dconsolidatio\
+n\x12\x06target\xf6\0\x0atimeout-ms\x0b\x0aattachment\x0d\x08priority>\x12conges\
+tion-control?\x07express\xc0\0\x08encoding:\0\xef\0\x04\0\x20[method]session.get\
+-with-options\x01w\x04\0\x15[method]session.close\x01c\x01@\x02\x04self\xd9\0\x0a\
+timeout-msy\0<\x04\0\x1b[method]session.close-async\x01x\x01@\x02\x04self\xd9\0\x07\
+park-msy\0<\x04\0\x14[method]session.pump\x01y\x01@\x02\x04self\xd9\0\x0cconfig-\
+json5s\0<\x04\0\x1d[method]session.update-config\x01z\x01i0\x01j\x01\xfb\0\x01\x05\
+\x01@\x01\x0cconfig-json5s\0\xfc\0\x04\0\x04open\x01}\x04\0\x1bzenoh:runtime/ses\
+sion@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\
+\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-c\
+omponent\x070.227.1\x10wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {
