@@ -224,12 +224,53 @@ on `view-session` (metadata, snapshot). Two follow-up walls remain:
    of echoing the input rep) — reverted because it changed guest
    behavior in a way I couldn't fully verify without more time.
 
-   **Suspected next step**: instrument `resource.new` and
-   `resource.rep` trampolines with trace ops to see the actual
-   rep values being stored/looked-up. Compare against what
-   wit-bindgen 0.60's guest-side resource machinery expects.
-   There's likely a mismatch about what "rep" means between
-   wit-bindgen 0.60 and wasm-cm's `wire_of`.
+   **Session-8 diagnosis (wasm-cm `dfb0144`):** trace-instrumented
+   `resource.new` + `resource.rep` trampolines. Full mount+command
+   trace pinned the root cause:
+
+```
+[#13] RES-new  task=45 slot=0 value=0x1101c0   ← guest passes rep=0x1101c0
+[#14] RES-h    task=45 slot=0 value=0x1101c0   ← handle=0 minted for rep
+...NO RES-rep entries during command...
+```
+
+   **The rep `0x1101c0` (= 1114560) lands INSIDE the range of pre-
+   mount `cabi_realloc` returns (0x110188..0x1101d0 for arg-buffer
+   memory).** The guest's `ExportedViewSession::new(CounterSession)`
+   is producing a rep pointing to TRANSIENT arg-buffer memory
+   instead of a persistent `Box::into_raw(Box::new(session))` heap
+   allocation.
+
+   That memory gets reused after mount returns, so metadata reads
+   zeros (empty view_id, version=0 despite `0xDEAD_BEEF` sentinel),
+   snapshot's `self.value.get()` reads 0, and command's
+   `call_indirect(vtable_ptr_from_zeroed_struct=0)` traps.
+
+   No `RES-rep` entries fire during command — the async wrapper
+   reads the rep straight off the arg wire (via wasm-cm's `wire_of`
+   which correctly returns the stored rep 0x1101c0). wasm-cm's
+   canon trampolines are storing/serving exactly what the guest
+   hands them.
+
+   **This is a wit-bindgen 0.60 guest-side issue** — its generated
+   `Guest::new` for the exported resource isn't putting the value
+   somewhere persistent.
+
+**Fix paths (session 9+):**
+
+1. **Vendor-patch wit-bindgen 0.60** to fix `ExportedViewSession::new`
+   for async-lift resource returns so it Box::into_raw's the value
+   onto the heap instead of using the async-return arg-buffer memory.
+2. **Manually manage the counter's resource lifetime** — declare
+   CounterSession with an explicit wit-bindgen resource impl that
+   forces heap allocation via a static handle table.
+3. **Sync-WIT downgrade** (path 1c from session-3 fanout) — drops
+   `async` from the WIT so wit-bindgen doesn't generate the
+   async-lift wrapper. Path 1c worktree preserved at
+   `.claude/worktrees/agent-a0bfb055872aa9d68/`; the resource-rep
+   bug likely doesn't manifest on the sync path since 1c's spike
+   ran further before hitting its own wall (which was ALSO
+   attributed to wire_of, since fixed in session-6 commit 44680cc).
 
 **Uncommitted:** the wit-js-bindgen loader.mjs change is local
 (~5 LOC). Considered a workaround; a proper wit-js-bindgen fix

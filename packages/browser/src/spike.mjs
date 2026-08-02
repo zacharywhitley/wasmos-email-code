@@ -49,20 +49,10 @@ async function main() {
   });
   log("handle initialised");
 
-  let conn;
-  try {
-    conn = await handle.mountView({
-      component: "counter",
-      projection: "counter",
-      parameters: [{ name: "initial", value: "42" }],
-      continuation: undefined,
-    });
-  } catch (mountError) {
-    // §15.9 diagnostic — mount trapped. Dump the wasm-cm TRACE ring
-    // and print entries in chronological order.
+  const dumpTrace = async (why) => {
     try {
       const bytes = await handle._dumpTrace("counter");
-      log(`--- TRACE DUMP (${bytes.length} bytes) ---`);
+      log(`--- TRACE DUMP (${why}, ${bytes.length} bytes) ---`);
       const entriesLen = 256 * 32;
       const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const cursor = bytes.length >= entriesLen + 4 ? dv.getUint32(entriesLen, true) : bytes.length / 32;
@@ -70,15 +60,27 @@ async function main() {
       const start = cursor > 256 ? cursor - 256 : 0;
       const opNames = [
         "?",
-        "SET   ",       // 1: in-store
-        "GET   ",       // 2: in-store
-        "BEGIN ",       // 3
-        "END   ",       // 4
-        "SET-en",       // 5: trampoline entry (before try_lock)
-        "SET-w27",      // 6: wall-27 try_lock fail
-        "GET-en",       // 7: trampoline entry
-        "GET-w27",      // 8: wall-27 fail
-        "GET-ret",      // 9: post-fetch, about to return
+        "SET     ",     // 1: context.set in-store
+        "GET     ",     // 2: context.get in-store
+        "BEGIN   ",     // 3: begin_task
+        "END     ",     // 4: end_task
+        "SET-en  ",     // 5: context.set trampoline entry (before try_lock)
+        "SET-w27 ",     // 6: context.set wall-27 fail
+        "GET-en  ",     // 7: context.get trampoline entry
+        "GET-w27 ",     // 8: context.get wall-27 fail
+        "GET-ret ",     // 9: context.get post-fetch, about to return
+        "WSET-new",     //10: waitable-set.new entry
+        "WSET-h  ",     //11: waitable-set.new return (handle in value)
+        "WJOIN   ",     //12: waitable.join (task_id=set, slot=waitable)
+        "WSET-pol",     //13: waitable-set.poll (task_id=set)
+        "WSET-wai",     //14: waitable-set.wait (task_id=set)
+        "WSET-drp",     //15: waitable-set.drop (task_id=handle)
+        "STRM-new",     //16: stream.new entry
+        "STRM-h  ",     //17: stream.new return (task_id=write_h, value=read_h)
+        "RES-new ",     //18: resource.new entry (task=type_idx, value=rep guest passed)
+        "RES-h   ",     //19: resource.new return (task=type_idx, slot=handle, value=rep stored)
+        "RES-rep ",     //20: resource.rep entry (task=type_idx, slot=handle)
+        "RES-repr",     //21: resource.rep return (task=type_idx, slot=handle, value=rep returned)
       ];
       for (let i = start; i < cursor; i++) {
         const base = (i % 256) * 32;
@@ -93,6 +95,18 @@ async function main() {
     } catch (dumpErr) {
       log(`trace dump failed: ${dumpErr && dumpErr.message ? dumpErr.message : dumpErr}`);
     }
+  };
+
+  let conn;
+  try {
+    conn = await handle.mountView({
+      component: "counter",
+      projection: "counter",
+      parameters: [{ name: "initial", value: "42" }],
+      continuation: undefined,
+    });
+  } catch (mountError) {
+    await dumpTrace("mount failed");
     throw mountError;
   }
   log(`mountView OK — viewId=${conn.viewId}`);
@@ -109,14 +123,20 @@ async function main() {
     log(`initial counter value: '${displayText.val.value}'`);
   }
 
-  const cmdResult = await conn.command({
-    view: conn.viewId,
-    name: "increment",
-    target: undefined,
-    payload: [{ name: "by", value: { tag: "integer", val: 3n } }],
-    expectedVersion: undefined,
-    idempotencyKey: "spike-increment-1",
-  });
+  let cmdResult;
+  try {
+    cmdResult = await conn.command({
+      view: conn.viewId,
+      name: "increment",
+      target: undefined,
+      payload: [{ name: "by", value: { tag: "integer", val: 3n } }],
+      expectedVersion: undefined,
+      idempotencyKey: "spike-increment-1",
+    });
+  } catch (cmdError) {
+    await dumpTrace("command failed");
+    throw cmdError;
+  }
   if (cmdResult.tag === "accepted") {
     log(`command(increment by 3) accepted — commandId=${cmdResult.val.commandId}`);
   } else {
