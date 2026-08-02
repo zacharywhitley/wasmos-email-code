@@ -60,14 +60,24 @@
 //! Chronos will layer own-namespace filtering here when the flip
 //! lands.
 //!
-//! # Filter pushdown (deferred)
+//! # Filter pushdown (partial)
 //!
-//! `scan()` ignores `request.filter` — the SQL layer filters atop.
-//! Adding pushdown for `WHERE state = ?` on any of these relations is
-//! trivial via the underlying store methods when a caller asks.
+//! `scan()` parses a small subset of `request.filter` — single- and
+//! two-clause `key = 'value' [AND key = 'value']` WHERE fragments with
+//! quoted string values — and forwards it to the store. For
+//! `wasmos.chronos.jobs` the parsed filter reaches
+//! [`ChronosStore::list_jobs`] via [`JobsFilter`], so predicates on
+//! `namespace` and `state` are truly pushed down. For
+//! `wasmos.chronos.occurrences` and `wasmos.chronos.executions` the
+//! store's cross-job scan methods don't yet take a filter, so `state`
+//! and `job_id` clauses are applied in-Rust after the scan. Unknown
+//! filter keys or unparseable filters return
+//! [`ProjectionError::UnsupportedFilter`]; anything else the SQL layer
+//! filters atop as before.
 
 use std::sync::Arc;
 
+use uuid::Uuid;
 use wasmos_sql_types::projections::{
     ColumnDefinition, ColumnType, ProjectionError, ProjectionProvider, RelationDefinition,
     RelationKind, Row, RowStream, ScanRequest, SchemaDefinition,
@@ -75,7 +85,9 @@ use wasmos_sql_types::projections::{
 use wasmos_sql_types::value::Value;
 
 use crate::store::{ChronosStore, JobsFilter};
-use crate::types::{Datetime, ExecutionResult, ExecutionState, OccurrenceState, PageRequest};
+use crate::types::{
+    Datetime, ExecutionResult, ExecutionState, JobState, OccurrenceState, PageRequest,
+};
 
 /// Fully-qualified schema for Chronos projections.
 pub const SCHEMA: &str = "wasmos.chronos";
@@ -161,26 +173,58 @@ impl ProjectionProvider for ChronosProjectionProvider {
         if request.schema_name != SCHEMA {
             return Err(ProjectionError::SchemaNotFound);
         }
-        // Filter pushdown deferred — see module docs. Fetch all
-        // matching rows and let the SQL layer apply `request.filter`.
         let limit = request
             .limit
             .and_then(|l| u32::try_from(l).ok())
             .unwrap_or(u32::MAX);
+        let filter = request.filter.as_deref();
         match request.relation_name.as_str() {
-            RELATION_JOBS => scan_jobs(self.store.as_ref(), limit),
-            RELATION_OCCURRENCES => scan_occurrences(self.store.as_ref(), limit),
-            RELATION_EXECUTIONS => scan_executions(self.store.as_ref(), limit),
+            RELATION_JOBS => scan_jobs(self.store.as_ref(), limit, filter),
+            RELATION_OCCURRENCES => scan_occurrences(self.store.as_ref(), limit, filter),
+            RELATION_EXECUTIONS => scan_executions(self.store.as_ref(), limit, filter),
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
 }
 
-fn scan_jobs(store: &dyn ChronosStore, limit: u32) -> Result<RowStream, ProjectionError> {
+fn scan_jobs(
+    store: &dyn ChronosStore,
+    limit: u32,
+    filter: Option<&str>,
+) -> Result<RowStream, ProjectionError> {
+    let mut namespace: Option<String> = None;
+    let mut state: Option<JobState> = None;
+    if let Some(raw) = filter {
+        for (key, value) in parse_filter_clauses(raw)? {
+            match key.as_str() {
+                "namespace" => {
+                    if namespace.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'namespace' clause".into(),
+                        ));
+                    }
+                    namespace = Some(value);
+                }
+                "state" => {
+                    if state.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'state' clause".into(),
+                        ));
+                    }
+                    state = Some(parse_job_state(&value)?);
+                }
+                other => {
+                    return Err(ProjectionError::UnsupportedFilter(format!(
+                        "unknown filter key '{other}' for wasmos.chronos.jobs"
+                    )));
+                }
+            }
+        }
+    }
     let page = store
         .list_jobs(JobsFilter {
-            namespace: None,
-            state: None,
+            namespace,
+            state,
             page: Some(PageRequest {
                 cursor: None,
                 limit,
@@ -209,12 +253,44 @@ fn scan_jobs(store: &dyn ChronosStore, limit: u32) -> Result<RowStream, Projecti
 fn scan_occurrences(
     store: &dyn ChronosStore,
     limit: u32,
+    filter: Option<&str>,
 ) -> Result<RowStream, ProjectionError> {
+    let mut state: Option<OccurrenceState> = None;
+    let mut job_id: Option<Uuid> = None;
+    if let Some(raw) = filter {
+        for (key, value) in parse_filter_clauses(raw)? {
+            match key.as_str() {
+                "state" => {
+                    if state.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'state' clause".into(),
+                        ));
+                    }
+                    state = Some(parse_occurrence_state(&value)?);
+                }
+                "job_id" => {
+                    if job_id.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'job_id' clause".into(),
+                        ));
+                    }
+                    job_id = Some(parse_uuid(&value)?);
+                }
+                other => {
+                    return Err(ProjectionError::UnsupportedFilter(format!(
+                        "unknown filter key '{other}' for wasmos.chronos.occurrences"
+                    )));
+                }
+            }
+        }
+    }
     let occurrences = store
         .scan_all_occurrences(limit)
         .map_err(|e| ProjectionError::Internal(e.to_string()))?;
     let rows = occurrences
         .into_iter()
+        .filter(|o| state.is_none_or(|s| s == o.state))
+        .filter(|o| job_id.is_none_or(|j| j == o.job_id))
         .map(|o| Row {
             columns: vec![
                 Value::String(o.id.to_string()),
@@ -235,12 +311,44 @@ fn scan_occurrences(
 fn scan_executions(
     store: &dyn ChronosStore,
     limit: u32,
+    filter: Option<&str>,
 ) -> Result<RowStream, ProjectionError> {
+    let mut state: Option<ExecutionState> = None;
+    let mut job_id: Option<Uuid> = None;
+    if let Some(raw) = filter {
+        for (key, value) in parse_filter_clauses(raw)? {
+            match key.as_str() {
+                "state" => {
+                    if state.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'state' clause".into(),
+                        ));
+                    }
+                    state = Some(parse_execution_state(&value)?);
+                }
+                "job_id" => {
+                    if job_id.is_some() {
+                        return Err(ProjectionError::UnsupportedFilter(
+                            "duplicate 'job_id' clause".into(),
+                        ));
+                    }
+                    job_id = Some(parse_uuid(&value)?);
+                }
+                other => {
+                    return Err(ProjectionError::UnsupportedFilter(format!(
+                        "unknown filter key '{other}' for wasmos.chronos.executions"
+                    )));
+                }
+            }
+        }
+    }
     let executions = store
         .scan_all_executions(limit)
         .map_err(|e| ProjectionError::Internal(e.to_string()))?;
     let rows = executions
         .into_iter()
+        .filter(|e| state.is_none_or(|s| s == e.state))
+        .filter(|e| job_id.is_none_or(|j| j == e.job_id))
         .map(|e| Row {
             columns: vec![
                 Value::String(e.id.to_string()),
@@ -256,6 +364,161 @@ fn scan_executions(
         })
         .collect();
     Ok(RowStream { rows })
+}
+
+/// Parse the supported subset of SQL WHERE clauses:
+///
+/// - `key = 'value'`
+/// - `key='value'`
+/// - `key = 'x' AND key = 'y'` (chain of `AND`)
+///
+/// Case-insensitive on the `AND` keyword; values are single-quoted
+/// strings. Returns owned `(key, value)` pairs in source order.
+/// Malformed input yields [`ProjectionError::UnsupportedFilter`].
+fn parse_filter_clauses(filter: &str) -> Result<Vec<(String, String)>, ProjectionError> {
+    let bytes = filter.as_bytes();
+    let mut pos = 0usize;
+    let mut clauses = Vec::new();
+
+    loop {
+        pos = skip_ws(bytes, pos);
+        if pos >= bytes.len() {
+            break;
+        }
+
+        // Identifier
+        let ident_start = pos;
+        while pos < bytes.len() {
+            let c = bytes[pos];
+            if c.is_ascii_alphanumeric() || c == b'_' {
+                pos += 1;
+            } else {
+                break;
+            }
+        }
+        if pos == ident_start {
+            return Err(ProjectionError::UnsupportedFilter(format!(
+                "expected identifier at position {ident_start}"
+            )));
+        }
+        let key = filter[ident_start..pos].to_ascii_lowercase();
+
+        pos = skip_ws(bytes, pos);
+
+        // '='
+        if pos >= bytes.len() || bytes[pos] != b'=' {
+            return Err(ProjectionError::UnsupportedFilter(format!(
+                "expected '=' after '{key}'"
+            )));
+        }
+        pos += 1;
+        pos = skip_ws(bytes, pos);
+
+        // Quoted value
+        if pos >= bytes.len() || bytes[pos] != b'\'' {
+            return Err(ProjectionError::UnsupportedFilter(format!(
+                "expected quoted string value for '{key}'"
+            )));
+        }
+        pos += 1;
+        let value_start = pos;
+        while pos < bytes.len() && bytes[pos] != b'\'' {
+            pos += 1;
+        }
+        if pos >= bytes.len() {
+            return Err(ProjectionError::UnsupportedFilter(format!(
+                "unterminated quoted string for '{key}'"
+            )));
+        }
+        let value = filter[value_start..pos].to_string();
+        pos += 1; // consume closing quote
+
+        clauses.push((key, value));
+
+        pos = skip_ws(bytes, pos);
+        if pos >= bytes.len() {
+            break;
+        }
+
+        // 'AND' (case-insensitive), followed by whitespace or EOI.
+        let and_end = pos + 3;
+        if and_end > bytes.len() || !filter[pos..and_end].eq_ignore_ascii_case("AND") {
+            return Err(ProjectionError::UnsupportedFilter(format!(
+                "expected 'AND' at position {pos}"
+            )));
+        }
+        // Must be followed by whitespace to form a word boundary.
+        if and_end < bytes.len() && !bytes[and_end].is_ascii_whitespace() {
+            return Err(ProjectionError::UnsupportedFilter(format!(
+                "expected whitespace after 'AND' at position {pos}"
+            )));
+        }
+        pos = and_end;
+    }
+
+    Ok(clauses)
+}
+
+fn skip_ws(bytes: &[u8], mut pos: usize) -> usize {
+    while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+        pos += 1;
+    }
+    pos
+}
+
+fn parse_job_state(s: &str) -> Result<JobState, ProjectionError> {
+    match s {
+        "enabled" => Ok(JobState::Enabled),
+        "paused" => Ok(JobState::Paused),
+        "blocked" => Ok(JobState::Blocked),
+        "exhausted" => Ok(JobState::Exhausted),
+        "completed" => Ok(JobState::Completed),
+        "failed" => Ok(JobState::Failed),
+        "deleted" => Ok(JobState::Deleted),
+        other => Err(ProjectionError::UnsupportedFilter(format!(
+            "unknown job state '{other}'"
+        ))),
+    }
+}
+
+fn parse_occurrence_state(s: &str) -> Result<OccurrenceState, ProjectionError> {
+    match s {
+        "pending" => Ok(OccurrenceState::Pending),
+        "eligible" => Ok(OccurrenceState::Eligible),
+        "claimed" => Ok(OccurrenceState::Claimed),
+        "running" => Ok(OccurrenceState::Running),
+        "retry-wait" => Ok(OccurrenceState::RetryWait),
+        "succeeded" => Ok(OccurrenceState::Succeeded),
+        "failed" => Ok(OccurrenceState::Failed),
+        "skipped" => Ok(OccurrenceState::Skipped),
+        "cancelled" => Ok(OccurrenceState::Cancelled),
+        "expired" => Ok(OccurrenceState::Expired),
+        "blocked" => Ok(OccurrenceState::Blocked),
+        other => Err(ProjectionError::UnsupportedFilter(format!(
+            "unknown occurrence state '{other}'"
+        ))),
+    }
+}
+
+fn parse_execution_state(s: &str) -> Result<ExecutionState, ProjectionError> {
+    match s {
+        "pending" => Ok(ExecutionState::Pending),
+        "claimed" => Ok(ExecutionState::Claimed),
+        "running" => Ok(ExecutionState::Running),
+        "succeeded" => Ok(ExecutionState::Succeeded),
+        "failed" => Ok(ExecutionState::Failed),
+        "cancelled" => Ok(ExecutionState::Cancelled),
+        "expired" => Ok(ExecutionState::Expired),
+        other => Err(ProjectionError::UnsupportedFilter(format!(
+            "unknown execution state '{other}'"
+        ))),
+    }
+}
+
+fn parse_uuid(s: &str) -> Result<Uuid, ProjectionError> {
+    Uuid::parse_str(s).map_err(|e| {
+        ProjectionError::UnsupportedFilter(format!("invalid UUID '{s}': {e}"))
+    })
 }
 
 fn dt_to_int_value(dt: Datetime) -> Value {
@@ -678,5 +941,248 @@ mod tests {
             .scan(&scan_ctx("wasmos.chronos", "not_a_relation"))
             .unwrap_err();
         assert_eq!(err, ProjectionError::RelationNotFound);
+    }
+
+    fn spec_in(namespace: &str, name: &str) -> JobSpec {
+        let mut s = sample_spec(name);
+        s.namespace = namespace.into();
+        s
+    }
+
+    fn scan_ctx_with_filter(schema: &str, relation: &str, filter: &str) -> ScanRequest {
+        ScanRequest {
+            schema_name: schema.into(),
+            relation_name: relation.into(),
+            filter: Some(filter.into()),
+            limit: None,
+            principal: "operator".into(),
+            capabilities: vec!["wasmos:chronos/read".into()],
+        }
+    }
+
+    #[test]
+    fn scan_jobs_with_namespace_filter_pushdown_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        inmem
+            .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .create_job(spec_in("prod", "b"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .create_job(spec_in("staging", "c"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "jobs",
+                "namespace = 'prod'",
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        for row in &rows.rows {
+            match &row.columns[1] {
+                Value::String(ns) => assert_eq!(ns, "prod"),
+                other => panic!("expected namespace string, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn scan_jobs_with_state_filter_pushdown_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let a = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .create_job(sample_spec("b"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .set_job_state(
+                a.id,
+                a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "jobs",
+                "state='paused'",
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].columns[4], Value::String("paused".into()));
+    }
+
+    #[test]
+    fn scan_jobs_with_namespace_and_state_filter_pushdown_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let prod_a = inmem
+            .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .create_job(spec_in("prod", "b"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let staging_c = inmem
+            .create_job(spec_in("staging", "c"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .set_job_state(
+                prod_a.id,
+                prod_a.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        inmem
+            .set_job_state(
+                staging_c.id,
+                staging_c.revision,
+                JobState::Paused,
+                creator(),
+                Datetime::from_unix_secs(1_100),
+            )
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "jobs",
+                "namespace = 'prod' AND state = 'paused'",
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].columns[1], Value::String("prod".into()));
+        assert_eq!(rows.rows[0].columns[2], Value::String("a".into()));
+        assert_eq!(rows.rows[0].columns[4], Value::String("paused".into()));
+    }
+
+    #[test]
+    fn scan_occurrences_with_state_filter_pushdown_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let mut occ_eligible = make_occurrence(job.id, 3_000);
+        occ_eligible.state = OccurrenceState::Eligible;
+        let occs = vec![
+            make_occurrence(job.id, 2_000),
+            occ_eligible,
+            make_occurrence(job.id, 4_000),
+        ];
+        inmem
+            .materialize_occurrences(job.id, 1, occs, None)
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "occurrences",
+                "state = 'eligible'",
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].columns[6], Value::String("eligible".into()));
+    }
+
+    #[test]
+    fn scan_occurrences_with_job_id_filter_pushdown_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job_a = inmem
+            .create_job(spec_in("prod", "a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let job_b = inmem
+            .create_job(spec_in("prod", "b"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        inmem
+            .materialize_occurrences(
+                job_a.id,
+                1,
+                vec![make_occurrence(job_a.id, 2_000), make_occurrence(job_a.id, 3_000)],
+                None,
+            )
+            .unwrap();
+        inmem
+            .materialize_occurrences(job_b.id, 1, vec![make_occurrence(job_b.id, 4_000)], None)
+            .unwrap();
+        let filter = format!("job_id = '{}'", job_a.id);
+        let rows = projections
+            .scan(&scan_ctx_with_filter("wasmos.chronos", "occurrences", &filter))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        for row in &rows.rows {
+            match &row.columns[1] {
+                Value::String(s) => assert_eq!(s, &job_a.id.to_string()),
+                other => panic!("expected job_id string, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn scan_executions_with_state_filter_pushdown_returns_matching() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occ_id = uuid::Uuid::now_v7();
+        // Pending execution.
+        inmem
+            .create_execution(occ_id, job.id, 1, None, Datetime::from_unix_secs(2_000))
+            .unwrap();
+        // Succeeded execution.
+        let succeeded = inmem
+            .create_execution(occ_id, job.id, 2, None, Datetime::from_unix_secs(2_001))
+            .unwrap();
+        inmem
+            .mark_execution_running(succeeded.id, Datetime::from_unix_secs(2_100))
+            .unwrap();
+        inmem
+            .complete_execution(
+                succeeded.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(b"ok".to_vec()),
+                Datetime::from_unix_secs(2_200),
+            )
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "executions",
+                "state = 'succeeded'",
+            ))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        assert_eq!(rows.rows[0].columns[3], Value::String("succeeded".into()));
+    }
+
+    #[test]
+    fn scan_with_unknown_filter_key_returns_unsupported_filter() {
+        let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
+        let projections = ChronosProjectionProvider::new(store);
+        let err = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "jobs",
+                "not_a_column = 'x'",
+            ))
+            .unwrap_err();
+        match err {
+            ProjectionError::UnsupportedFilter(_) => {}
+            other => panic!("expected UnsupportedFilter, got {other:?}"),
+        }
     }
 }
