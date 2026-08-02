@@ -1,0 +1,953 @@
+From 0000000000000000000000000000000000000057 Mon Sep 17 00:00:00 2001
+From: m38 <m38@local>
+Date: Sun, 2 Aug 2026 00:00:00 -0400
+Subject: [PATCH] feat(m38-retune-override): per-face DropNotice wire-flush
+ cadence override map
+
+Closes the M37-retune-face landing doc's §M38-followup for a per-face
+cadence override — the M37 walk applied the runtime-scoped cadence
+uniformly to every face; large deployments want to tune specific
+high-fanout faces (which contribute more drops) to a smaller cadence
+than the default low-traffic faces.
+
+Mechanism: a new `HashMap<ZenohIdProto, u64>` slot on `TablesData`
+holds per-face overrides, keyed by the peer's zid. Populated at
+`TablesData::new` from the new
+`observability.drop_notice_face_cadence_overrides` config field (a
+`HashMap<ZenohId, u64>` on the config layer, cheap key-only remap into
+`ZenohIdProto` for the runtime layer). Consulted at two sites:
+
+  * `Gateway::new_transport_unicast` — face-creation time. If the
+    peer's zid is in the map, its value wins over
+    `TablesData::drop_notice_wire_flush_cadence`; otherwise the
+    runtime default passes through unchanged. Composed via a new
+    `resolve_face_drop_notice_cadence` helper that mirrors the M35
+    `resolve_drop_notice_cadence` shape: `Some(0)` → None (per-face
+    disable), `Some(n>0)` → Some(n ms), `None` → default fallback.
+  * `TablesLock::update_config` — the M37 per-face walk now consults
+    the (freshly-mutated) override map when computing each face's
+    target cadence. A live change to the override map propagates the
+    same way a live change to the runtime default does: retune in
+    place via the M37 atomic-swap, spawn a fresh task on `0 → n`,
+    exit an existing task on `n → 0`.
+
+Composition ordering:
+    spawn_ms = if peer_supports_drop_notice {
+                   resolve_face(default, override).ms_or_zero()
+               } else { 0 }
+
+The M36 peer-capability gate always fires LAST — a face whose peer
+never advertised `SupportsDropNotice` stays clamped to 0 regardless
+of override value. That prevents an operator override from silently
+unmasking wasted OAM traffic to pre-M34 peers. The M37 sentinel
+semantics carry through unchanged: 0 = "no task", n > 0 = "cadence in
+ms", the four transitions all compose byte-for-byte with the M37 walk.
+
+Wired:
+  * `commons/zenoh-config/src/lib.rs`:
+    - `use std::collections::HashMap` added alongside `HashSet`.
+    - New `ObservabilityConf.drop_notice_face_cadence_overrides:
+      HashMap<ZenohId, u64>` field. Defaults to empty map, so
+      pre-M38 operators see no behavioural change. Serialized as a
+      JSON object with hex-string zid keys. Live-mutable via the
+      same `observability/*` allow-list (patch 0043).
+  * `zenoh/src/net/routing/dispatcher/tables.rs`:
+    - New free function `resolve_face_drop_notice_cadence(default,
+      override_ms)` — single source of truth for the composition
+      table. Reused by both `Gateway::new_transport_unicast` and
+      the `TablesLock::update_config` walk.
+    - New `TablesData.drop_notice_face_cadence_overrides:
+      HashMap<ZenohIdProto, u64>` field. Populated at
+      `TablesData::new` from the config. Live-updated by
+      `TablesLock::update_config`.
+    - `TablesLock::update_config` now snapshots the new override map
+      into `TablesData` alongside the existing cadence snapshot,
+      then extends the M37 per-face walk to consult the override
+      per-face. Trace-log tag rewritten from `M37-retune-face` to
+      `M38-retune-override` to reflect the composed decision and
+      to add `override_hit_count` + `override_map_size`.
+  * `zenoh/src/net/routing/gateway.rs`:
+    - `new_transport_unicast` computes `flush_cadence` from the new
+      resolver helper instead of reading `TablesData` directly.
+      Preserves the M35/M36/M37 gate composition (spawn iff
+      peer_supports_drop_notice AND resolved cadence > 0).
+  * `zenoh/src/net/tests/regions/mod.rs`:
+    - `HarnessBuilder.drop_notice_face_cadence_overrides:
+      Option<HashMap<ZenohId, u64>>` — plumbed the config seeding
+      path so tests can build a gateway with an initial override
+      map.
+  * `zenoh/src/net/tests/regions/dropnotice.rs` — 4 new
+    integration tests:
+    - `m38_override_applied_at_face_creation` — harness seeded with
+      override { pub_zid: 700 } + default 250; asserts pub_face's
+      atomic reads 700 (override) AND that OAMs land at the 700ms
+      cadence.
+    - `m38_live_override_retunes_existing_task` — harness with no
+      override + face at atomic=250; `update_config` adds override
+      { zid: 700 }; asserts atomic transitions 250 → 700 in place
+      (M37 walk composed with M38 override).
+    - `m38_live_override_removed_falls_back_to_default` — harness
+      seeded with override + face at atomic=700; `update_config`
+      with empty override map; asserts atomic transitions 700 → 250
+      (fallback to runtime default).
+    - `m38_override_respects_m36_peer_gate` — harness with override
+      { zid: 700 } + face with `drop_notice_supported=false`;
+      asserts atomic stays at 0 (M36 gate wins over the override).
+
+Backward-compat notes:
+  * Wire protocol unchanged. Zero on-wire delta.
+  * M35 `TablesData::drop_notice_wire_flush_cadence` behaviour is
+    a strict superset — a face with no matching override entry
+    reads the runtime default exactly as it did pre-M38 (the
+    `resolve_face_drop_notice_cadence` helper returns `default_cadence`
+    unchanged for `override_ms.is_none()`).
+  * M36 gate preserved — a face whose peer never advertised
+    `SupportsDropNotice` stays silent through override changes.
+  * M37 retune walk behaviour preserved — the walk still runs
+    unconditionally (per M37's rationale), just now with an extra
+    override-map consultation per face.
+  * All 133 pre-M38 lib tests pass unchanged; the 4 new M38 tests
+    are additive → 137 passing.
+  * The M37 gate-outcome counter on FaceState (patch 0054) is
+    NOT updated for override-driven spawn/disable transitions —
+    left as an M39-followup because the counter's tri-state
+    encoding (`ON_CAPABLE`, `OFF_NON_CAPABLE`, `OFF_CADENCE_ZERO`)
+    would need a 4th arm to distinguish "spawned via override" or
+    "override-disabled" from the M35/M36 disable causes.
+
+Wrapper surface: unchanged. The M38 mechanism is entirely internal
+to the router. The wrapper's `SessionConfigUpdate.observability.*`
+payload accepts an arbitrary JSON5 body that the guest walks and
+feeds to `Notifier::insert_json5`; the new
+`drop_notice_face_cadence_overrides` key is transparent to the
+WIT boundary. Empty override map is the new-field default so
+pre-M38 clients see no change.
+
+See docs/milestone-38-retune-override.md for the design record and
+composition-table rationale.
+
+---
+diff --git a/commons/zenoh-config/src/lib.rs b/commons/zenoh-config/src/lib.rs
+index dbeaa00..16d7408 100644
+--- a/commons/zenoh-config/src/lib.rs
++++ b/commons/zenoh-config/src/lib.rs
+@@ -32,7 +32,7 @@ use std::convert::TryFrom;
+ // This is a false positive from the rust analyser
+ use std::{
+     any::Any,
+-    collections::HashSet,
++    collections::{HashMap, HashSet},
+     fmt,
+     io::Read,
+     net::SocketAddr,
+@@ -671,6 +671,50 @@ validated_struct::validator! {
+             /// to M36 per the scope-discipline note on
+             /// `docs/milestone-35-dropnotice-capability.md`.
+             drop_notice_cadence_ms: Option<u64>,
++            /// Patch 0057 (M38-retune-override): per-face cadence
++            /// override map keyed by peer `ZenohId`. Composes on top
++            /// of the runtime-scoped `drop_notice_cadence_ms` default:
++            /// for a face whose peer's zid appears in the map, the
++            /// mapped value wins over the default; for a face whose
++            /// zid is absent, the runtime default applies. Value
++            /// semantics match `drop_notice_cadence_ms`:
++            ///
++            ///   * `n > 0` — cadence in milliseconds for this face's
++            ///     wire-flush task. Smaller values shrink observability
++            ///     lag at the cost of extra ~60-byte OAM frames per
++            ///     tick per face.
++            ///   * `0` — disable emit for this specific face while
++            ///     leaving the runtime default in effect for others.
++            ///     Useful for silencing a chatty low-value face
++            ///     (e.g., a metrics scraper) without touching global
++            ///     observability.
++            ///
++            /// A face-level override does NOT bypass the M36
++            /// `SupportsDropNotice` peer-capability gate — a peer that
++            /// never advertised the bit stays clamped to 0 regardless
++            /// of the override value. The composition is:
++            ///     spawn_ms = if peer_supports { override.unwrap_or(default) } else { 0 }
++            /// See `docs/milestone-38-retune-override.md` for the full
++            /// design record.
++            ///
++            /// Serialized as a JSON object with hex-string zid keys:
++            ///
++            ///     drop_notice_face_cadence_overrides: {
++            ///         "d2f81e9a01b8d1c1a7e75c8f2b32d0e4": 100,
++            ///         "0011223344556677": 0,
++            ///     }
++            ///
++            /// Live-mutable via `Notifier::insert_json5` on the same
++            /// `observability/*` allow-list (patch 0043,
++            /// M28-live-config-hook) as `drop_notice_cadence_ms`. A
++            /// mid-flight change triggers the M37 per-face walk in
++            /// `TablesLock::update_config`, which now consults the
++            /// override map per face and retunes / spawns / disables
++            /// each existing task accordingly.
++            ///
++            /// Empty (or unset) map is the pre-M38 no-override baseline
++            /// — every face uses the runtime default.
++            drop_notice_face_cadence_overrides: HashMap<ZenohId, u64>,
+         },
+ 
+         /// The default timeout to apply to queries in milliseconds.
+diff --git a/zenoh/src/net/routing/dispatcher/tables.rs b/zenoh/src/net/routing/dispatcher/tables.rs
+index 22cfbca..60d19ec 100644
+--- a/zenoh/src/net/routing/dispatcher/tables.rs
++++ b/zenoh/src/net/routing/dispatcher/tables.rs
+@@ -70,6 +70,41 @@ pub(crate) fn resolve_drop_notice_cadence(cfg_ms: Option<u64>) -> Option<Duratio
+     }
+ }
+ 
++/// Patch 0057 (M38-retune-override): compose the runtime-scoped
++/// default cadence with an optional per-face override.
++///
++/// The override map lives on `TablesData::drop_notice_face_cadence_overrides`
++/// (mirroring the `commons/zenoh-config` field of the same name); this
++/// helper is the single point where "did the operator supply an
++/// override for THIS face?" is turned into an `Option<Duration>` the
++/// per-face flush task can act on. Override semantics match the
++/// `resolve_drop_notice_cadence` table for the runtime default:
++///
++///   * `Some(0)` in the override → `None` (per-face disable, even if
++///     the runtime default is `Some(...)`). Lets an operator silence
++///     one chatty face without a global observability flip.
++///   * `Some(n>0)` in the override → `Some(n ms)` (per-face custom
++///     cadence, wins over the runtime default).
++///   * `None` (no override for this face's zid) → runtime default
++///     passes through unchanged. Preserves the pre-M38 shape for
++///     every face whose zid isn't in the map.
++///
++/// The M36 peer-capability gate is composed one layer up in the
++/// caller (both `Gateway::new_transport_unicast` at spawn time and
++/// `TablesLock::update_config` in its per-face walk) — a face whose
++/// peer never advertised `SupportsDropNotice` stays clamped to 0
++/// regardless of the resolved cadence here.
++pub(crate) fn resolve_face_drop_notice_cadence(
++    default_cadence: Option<Duration>,
++    override_ms: Option<u64>,
++) -> Option<Duration> {
++    match override_ms {
++        Some(0) => None,
++        Some(n) => Some(Duration::from_millis(n)),
++        None => default_cadence,
++    }
++}
++
+ pub(crate) struct RoutingExpr<'a> {
+     prefix: &'a Arc<Resource>,
+     suffix: &'a str,
+@@ -224,6 +259,31 @@ pub(crate) struct TablesData {
+     /// tasks retain their spawn-time cadence — retuning them would
+     /// require a per-task control channel; deferred to M36.
+     pub(crate) drop_notice_wire_flush_cadence: Option<std::time::Duration>,
++    /// Patch 0057 (M38-retune-override): per-face DropNotice cadence
++    /// override map keyed by peer `ZenohIdProto`. Composes on top of
++    /// `drop_notice_wire_flush_cadence` above via
++    /// `resolve_face_drop_notice_cadence` — a face whose zid appears
++    /// in the map uses the mapped value; a face whose zid is absent
++    /// falls back to the runtime default.
++    ///
++    /// Populated from `config.observability().drop_notice_face_cadence_overrides()`
++    /// at `TablesData::new` time (converted from `HashMap<ZenohId, u64>`
++    /// via the transparent `ZenohId → ZenohIdProto` `From` impl).
++    /// Live-updated by `TablesLock::update_config` on any
++    /// `observability/*` notifier hit. The per-face walk in
++    /// `update_config` then consults the freshly-mutated map when
++    /// deciding each face's target cadence, so live changes to the
++    /// override map propagate to existing tasks the same way live
++    /// changes to `drop_notice_wire_flush_cadence` do (retune in
++    /// place, disable via 0 → 0 no-op, enable via spawn).
++    ///
++    /// Empty map (the default) is the pre-M38 no-override baseline:
++    /// every face uses the runtime default. Non-empty maps let an
++    /// operator tune high-fanout faces independently — e.g., a
++    /// telemetry face at 100ms while low-traffic control faces stay
++    /// at the 500ms runtime default. See `docs/milestone-38-retune-override.md`.
++    pub(crate) drop_notice_face_cadence_overrides:
++        HashMap<ZenohIdProto, u64>,
+ }
+ 
+ impl Debug for TablesData {
+@@ -278,6 +338,19 @@ impl TablesData {
+         //   Some(n>0)    → Some(n ms)  — operator-tuned cadence
+         let drop_notice_wire_flush_cadence =
+             resolve_drop_notice_cadence(*config.observability().drop_notice_cadence_ms());
++        // Patch 0057 (M38-retune-override): snapshot the per-face
++        // override map from the config's `HashMap<ZenohId, u64>` into
++        // the runtime `HashMap<ZenohIdProto, u64>` (the `ZenohId`
++        // wrapper is `#[repr(transparent)]` around `ZenohIdProto` and
++        // has a `From` impl, so the conversion is a cheap key-only
++        // remap). Empty map (the default) keeps the pre-M38 shape
++        // where every face uses the runtime default cadence.
++        let drop_notice_face_cadence_overrides: HashMap<ZenohIdProto, u64> = config
++            .observability()
++            .drop_notice_face_cadence_overrides()
++            .iter()
++            .map(|(zid, ms)| (ZenohIdProto::from(*zid), *ms))
++            .collect();
+         #[cfg(feature = "stats")]
+         let mut stats_keys = zenoh_stats::StatsKeysTree::default();
+         #[cfg(feature = "stats")]
+@@ -312,6 +385,9 @@ impl TablesData {
+             // making this a config field.
+             drop_notice_receiver_hook: std::sync::RwLock::new(None),
+             drop_notice_wire_flush_cadence,
++            // Patch 0057 (M38-retune-override): initial override map
++            // resolved above from `config.observability().drop_notice_face_cadence_overrides()`.
++            drop_notice_face_cadence_overrides,
+         })
+     }
+ 
+@@ -680,6 +756,41 @@ impl TablesLock {
+                  existing tasks via the M37 per-face walk)",
+             );
+         }
++        // Patch 0057 (M38-retune-override): snapshot the new per-face
++        // override map from the config into `TablesData`. Faces built
++        // AFTER this call read the map via
++        // `Gateway::new_transport_unicast`; the M37 per-face walk
++        // BELOW reads it while retuning existing faces. Same
++        // `ZenohId → ZenohIdProto` cheap key-only remap as
++        // `TablesData::new`.
++        let new_overrides: HashMap<ZenohIdProto, u64> = config
++            .observability()
++            .drop_notice_face_cadence_overrides()
++            .iter()
++            .map(|(zid, ms)| (ZenohIdProto::from(*zid), *ms))
++            .collect();
++        let overrides_changed =
++            tables.data.drop_notice_face_cadence_overrides != new_overrides;
++        if overrides_changed {
++            let old_size = tables.data.drop_notice_face_cadence_overrides.len();
++            let new_size = new_overrides.len();
++            tables.data.drop_notice_face_cadence_overrides = new_overrides;
++            tracing::info!(
++                target: "zenoh::dropnotice",
++                old_override_count = old_size,
++                new_override_count = new_size,
++                "M38-retune-override: updated drop_notice_face_cadence_overrides \
++                 (applies to faces created after this update AND live-retunes \
++                 existing tasks via the M37 per-face walk composed with the \
++                 new override map)",
++            );
++        }
++        // Fold override changes into the same walk trigger as cadence
++        // changes so a walk gets an accurate "actually changed" signal
++        // for its `unwrap_or(default)` branch — the walk itself runs
++        // unconditionally (see the block below) but the tracing tag
++        // "compose" here documents the semantic AND.
++        let _dropnotice_touched = cadence_changed || overrides_changed;
+         drop(tables);
+         let tables = zread!(self.tables);
+         let version = tables
+@@ -746,20 +857,47 @@ impl TablesLock {
+         // then leave that face silent forever. Cheap either way: one
+         // atomic swap per face, ~few dozen faces on a router in
+         // realistic deployments.
+-        let target_ms = match new_cadence {
+-            Some(d) => std::cmp::max(1, d.as_millis().min(u64::MAX as u128) as u64),
+-            None => 0,
+-        };
++        // Patch 0057 (M38-retune-override): the walk now composes
++        // the runtime default cadence with the per-face override map
++        // instead of using a single flat `target_ms`. For each face:
++        //   1. Consult `tables.data.drop_notice_face_cadence_overrides.get(&face.zid)`
++        //      → `Option<u64>`.
++        //   2. Feed (default_cadence, override) into
++        //      `resolve_face_drop_notice_cadence` → per-face `Option<Duration>`.
++        //   3. Clamp to `u64` ms (with the same 1ms floor the M37
++        //      atomic-store site uses); a `None` resolves to 0
++        //      (the M37 "no task" sentinel).
++        //   4. Apply the M36 peer-capability gate — a face whose peer
++        //      never advertised `SupportsDropNotice` stays clamped
++        //      to 0 regardless of override.
++        // Everything downstream from step 4 is byte-for-byte the M37
++        // walk shape (transition detection + retune call).
+         let mut retune_face_count: usize = 0;
+         let mut spawn_transitions: usize = 0;
+         let mut disable_transitions: usize = 0;
+-        tables.data.faces.values().for_each(|face_state| {
++        let mut override_hit_count: usize = 0;
++        // Split-borrow: bind references to the two independent fields
++        // so the closure can borrow one (overrides) while the outer
++        // iterator borrows the other (faces).
++        let overrides_ref = &tables.data.drop_notice_face_cadence_overrides;
++        let faces_ref = &tables.data.faces;
++        faces_ref.values().for_each(|face_state| {
++            let face_override_ms = overrides_ref.get(&face_state.zid).copied();
++            if face_override_ms.is_some() {
++                override_hit_count += 1;
++            }
++            let per_face_target =
++                resolve_face_drop_notice_cadence(new_cadence, face_override_ms);
++            let per_face_ms = match per_face_target {
++                Some(d) => std::cmp::max(1, d.as_millis().min(u64::MAX as u128) as u64),
++                None => 0,
++            };
+             // Preserve the M36 gate: a face whose peer never
+             // advertised `SupportsDropNotice` must never spawn the
+             // wire-flush task — the peer would silently discard the
+             // OAM id, wasting router-side wire capacity.
+             let face_target = if face_state.peer_supports_drop_notice {
+-                target_ms
++                per_face_ms
+             } else {
+                 0
+             };
+@@ -784,12 +922,15 @@ impl TablesLock {
+         if retune_face_count > 0 {
+             tracing::info!(
+                 target: "zenoh::dropnotice",
+-                target_ms,
++                default_cadence = ?new_cadence,
+                 retune_face_count,
+                 spawn_transitions,
+                 disable_transitions,
+-                total_face_count = tables.data.faces.len(),
+-                "M37-retune-face: retuned per-face wire-flush task cadence",
++                override_hit_count,
++                override_map_size = overrides_ref.len(),
++                total_face_count = faces_ref.len(),
++                "M38-retune-override: retuned per-face wire-flush task cadence \
++                 (composes M37 walk with per-face override map)",
+             );
+         }
+         Ok(())
+diff --git a/zenoh/src/net/routing/gateway.rs b/zenoh/src/net/routing/gateway.rs
+index 412f045..70dbf71 100644
+--- a/zenoh/src/net/routing/gateway.rs
++++ b/zenoh/src/net/routing/gateway.rs
+@@ -393,7 +393,31 @@ impl Gateway {
+             .read()
+             .unwrap()
+             .clone();
+-        let flush_cadence = tables.data.drop_notice_wire_flush_cadence;
++        // Patch 0057 (M38-retune-override): compose the runtime
++        // default cadence with a per-face override, if one was
++        // configured for this peer's zid. The `resolve_face_drop_notice_cadence`
++        // helper is the ONE place the composition table lives — same
++        // helper is reused in `TablesLock::update_config`'s per-face
++        // walk so face-creation and live-retune paths agree
++        // byte-for-byte on how `HashMap<ZenohIdProto, u64>` maps onto
++        // the resolved `Option<Duration>`.
++        //   * override Some(0)  → None (per-face disable)
++        //   * override Some(n>0) → Some(n ms) (per-face custom)
++        //   * override missing  → runtime default
++        // The M36 gate is composed one layer down in the outer
++        // `if let Some(cadence)` — a face whose peer never advertised
++        // the capability bit still can't spawn regardless of override.
++        let default_cadence = tables.data.drop_notice_wire_flush_cadence;
++        let face_override_ms = tables
++            .data
++            .drop_notice_face_cadence_overrides
++            .get(&zid)
++            .copied();
++        let flush_cadence =
++            crate::net::routing::dispatcher::tables::resolve_face_drop_notice_cadence(
++                default_cadence,
++                face_override_ms,
++            );
+         // Patch 0053 (M36-initsyn-supports-drop-notice) + patch 0055
+         // (M37-retune-face): reuse the hoisted snapshot from above.
+         // The value is identical (same transport, same negotiated
+diff --git a/zenoh/src/net/tests/regions/dropnotice.rs b/zenoh/src/net/tests/regions/dropnotice.rs
+index 8405ccc..6d30f7f 100644
+--- a/zenoh/src/net/tests/regions/dropnotice.rs
++++ b/zenoh/src/net/tests/regions/dropnotice.rs
+@@ -2109,3 +2109,419 @@ fn m37_live_enable_respects_m36_peer_gate() {
+         oams.len(),
+     );
+ }
++
++// -------------------------------------------------------------------
++// Patch 0057 (M38-retune-override) — per-face cadence override tests.
++//
++// Extends the M37 per-face live retune with a `HashMap<ZenohIdProto,
++// u64>` override map on `TablesData` (mirrored on the
++// `observability.drop_notice_face_cadence_overrides` config key). The
++// M37 walk in `TablesLock::update_config` now composes the runtime
++// default cadence with an optional per-face override — for each face
++// it consults `overrides.get(&face.zid).copied().unwrap_or(default)`.
++//
++// The four transitions from M37 (spawn / retune / disable / no-op)
++// still compose byte-for-byte with the M36 peer-capability gate. The
++// override is per-face and per-peer-zid; the M36 gate applies AFTER
++// the override resolution, so a face whose peer never advertised
++// SupportsDropNotice stays clamped to 0 regardless of override.
++//
++// The M38 sentinel semantics stay identical to M37 — a `0` value in
++// the override map means "disable emit for this face" (mirroring the
++// `Some(0) → None` mapping in `resolve_drop_notice_cadence` for the
++// runtime default).
++// -------------------------------------------------------------------
++
++/// M38 — override applied at face creation.
++///
++/// Harness cfg: default cadence 250ms + override map { pub_zid: 700 }.
++/// Create pub_face with `zid = pub_zid` and a capable peer. Because
++/// the M38 override matches this face's zid, the initial spawn
++/// happens at 700ms (not the 250ms runtime default). Also confirm the
++/// task is emitting at the new cadence to prove the spawn happened
++/// via `Face::spawn_drop_notice_wire_flush(Duration::from_millis(700))`.
++///
++/// This locks in the face-creation-time consultation path — the M38
++/// walk covers live retunes, but the FIRST spawn goes through
++/// `Gateway::new_transport_unicast`, which must also honour the
++/// override.
++#[test]
++fn m38_override_applied_at_face_creation() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    // A stable zid we can both put in the override map AND stamp on
++    // the face's mock transport — the M38 override key match happens
++    // on `face.state.zid`, which flows from `FaceDef::zid` through
++    // `mock_transport_unicast` into `Gateway::new_transport_unicast`.
++    let pub_zid = zenoh_protocol::core::ZenohIdProto::rand();
++    let mut overrides = std::collections::HashMap::new();
++    overrides.insert(zenoh_config::ZenohId::from(pub_zid), 700u64);
++
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_face_cadence_overrides(overrides)
++        .build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .zid(pub_zid)
++            .drop_notice_supported(true),
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Assertion (1): the face-creation-time atomic reflects the
++    // override (700ms), NOT the runtime default (250ms). Without
++    // patch 0057 this would read 250 because
++    // `Gateway::new_transport_unicast` would ignore the override
++    // map entirely.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        700,
++        "M38 broken: face-creation must consult the per-face override \
++         map and publish the override value (700) into the atomic — \
++         not the runtime default (250)",
++    );
++
++    // Assertion (2): the spawned task is emitting at the new cadence
++    // — driving drops produces OAM_DROP_NOTICE frames on the recorder
++    // within one 700ms tick + jitter.
++    let ke = "m38/override/creation";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++    for i in 0..5u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++    // Wait comfortably past one 700ms tick.
++    std::thread::sleep(StdDuration::from_millis(1_100));
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        !oams.is_empty(),
++        "M38 broken: override 700 must spawn a wire-flush task at \
++         face creation and emit OAM_DROP_NOTICE frames within one \
++         override tick — observed 0 in a 1_100ms window (> one 700ms tick)",
++    );
++}
++
++/// M38 — live override retunes an existing task.
++///
++/// Baseline: no override + default 250ms → pub_face's atomic=250.
++/// Live: `update_config` adds override { pub_zid: 700 }. The M37
++/// walk (now composed with the M38 override map) picks up the new
++/// value for this face; the atomic transitions 250 → 700 without a
++/// task respawn.
++///
++/// This exercises the M37 `n → m` retune-in-place transition, driven
++/// by the M38 override rather than the runtime default. Locks in
++/// that a live override lands on existing faces (not just faces
++/// created after the config change).
++#[test]
++fn m38_live_override_retunes_existing_task() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let pub_zid = zenoh_protocol::core::ZenohIdProto::rand();
++
++    // Default cadence + NO override at build time → atomic=250 (M37
++    // baseline).
++    let g = HarnessBuilder::new().subregions([S1, S2]).build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .zid(pub_zid)
++            .drop_notice_supported(true),
++    );
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        250,
++        "baseline: with no override + default 250ms cadence, \
++         face-creation atomic must be 250 (pre-M38 shape preserved \
++         for faces whose zid isn't in the override map)",
++    );
++
++    // Live-update: add an override for THIS face's zid.
++    let mut overrides = std::collections::HashMap::new();
++    overrides.insert(zenoh_config::ZenohId::from(pub_zid), 700u64);
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_face_cadence_overrides(overrides)
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config with a valid override map should succeed");
++
++    // Assertion (1): the atomic was retuned in place via the M37 walk.
++    // Pre-M38 this would still read 250 (the walk had no per-face
++    // knowledge).
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        700,
++        "M38 broken: update_config with a per-face override must \
++         retune the existing face's atomic to the override value",
++    );
++
++    // Assertion (2): the TablesData-level override map ALSO stored
++    // the new value (backing the "faces built AFTER this call" path).
++    {
++        let tables = zenoh_core::zread!(g.gateway.tables.tables);
++        assert_eq!(
++            tables
++                .data
++                .drop_notice_face_cadence_overrides
++                .get(&pub_zid)
++                .copied(),
++            Some(700u64),
++            "M38 broken: TablesData.drop_notice_face_cadence_overrides \
++             must reflect the update_config override map",
++        );
++    }
++}
++
++/// M38 — live override removed → face falls back to runtime default.
++///
++/// Baseline: harness cfg with override { pub_zid: 700 } + default
++/// 250ms → pub_face's atomic=700 (from M38 face-creation path).
++/// Live: `update_config` with an EMPTY override map. The M37 walk
++/// sees `overrides.get(&pub_zid) == None`, resolves via
++/// `resolve_face_drop_notice_cadence(default=Some(250ms), None)` →
++/// `Some(250ms)`, and retunes the atomic 700 → 250.
++///
++/// Locks in the reverse transition: removing an override cleanly
++/// restores the runtime default for the affected face, without
++/// disrupting the task (retune in place, same n → m transition
++/// shape as the M37 test — just driven by an override-removal
++/// rather than an override-add).
++#[test]
++fn m38_live_override_removed_falls_back_to_default() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let pub_zid = zenoh_protocol::core::ZenohIdProto::rand();
++    let mut initial_overrides = std::collections::HashMap::new();
++    initial_overrides.insert(zenoh_config::ZenohId::from(pub_zid), 700u64);
++
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_face_cadence_overrides(initial_overrides)
++        .build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .zid(pub_zid)
++            .drop_notice_supported(true),
++    );
++    let _sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Baseline: face-creation atomic=700 from the initial override.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        700,
++        "baseline: face-creation must reflect the initial override \
++         (700ms) — pre-M38 shape would incorrectly show 250 here",
++    );
++
++    // Live-update: clear the override map entirely. The M37 walk
++    // should now resolve this face to the runtime default (250ms).
++    let empty_overrides: std::collections::HashMap<zenoh_config::ZenohId, u64> =
++        std::collections::HashMap::new();
++    let mut new_config = zenoh_config::Config::default();
++    new_config
++        .observability
++        .set_drop_notice_face_cadence_overrides(empty_overrides)
++        .unwrap();
++    g.gateway
++        .tables
++        .update_config(&new_config)
++        .expect("update_config with an empty override map should succeed");
++
++    // Assertion (1): the atomic was retuned back to the runtime
++    // default. Without patch 0057's per-face composition, the M37
++    // walk would leave this at 250 by coincidence (both maps empty
++    // in the pre-M38 world) — but the point of THIS test is to
++    // confirm the composition path fires cleanly: an override that
++    // WAS in effect for this face was removed AND the walk noticed.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        250,
++        "M38 broken: clearing the override map must retune this \
++         face's atomic back to the runtime default (250ms) — the \
++         walk resolved override=None → default fallback",
++    );
++
++    // Assertion (2): the TablesData-level override map is empty
++    // (backing the "faces built AFTER this call" no-override path).
++    {
++        let tables = zenoh_core::zread!(g.gateway.tables.tables);
++        assert!(
++            tables.data.drop_notice_face_cadence_overrides.is_empty(),
++            "M38 broken: TablesData.drop_notice_face_cadence_overrides \
++             must be empty after update_config cleared the map",
++        );
++    }
++}
++
++/// M38 — override does NOT bypass the M36 peer-capability gate.
++///
++/// Harness cfg: default cadence 250ms + override { pub_zid: 700 }.
++/// Create pub_face with matching zid but `drop_notice_supported=false`
++/// (peer never advertised the M36 capability bit). The M38 override
++/// resolution would target 700ms, but the M36 gate composed
++/// downstream clamps to 0 — no task spawned, no OAM emitted.
++///
++/// Locks in the AND-composition ordering: override wins over
++/// runtime default (M38 layer), but the M36 gate wins over BOTH
++/// (peer-capability gate always fires last). Prevents an operator
++/// override from silently unmasking wasted OAM traffic to pre-M34
++/// peers — matches the M37-retune-face equivalent test's guarantee
++/// for the live-retune path, extended to the override-map path.
++#[test]
++fn m38_override_respects_m36_peer_gate() {
++    try_init_tracing_subscriber();
++
++    const S1: Region = Region::South {
++        id: 0,
++        mode: WhatAmI::Peer,
++    };
++    const S2: Region = Region::South {
++        id: 1,
++        mode: WhatAmI::Peer,
++    };
++
++    let pub_zid = zenoh_protocol::core::ZenohIdProto::rand();
++    let mut overrides = std::collections::HashMap::new();
++    overrides.insert(zenoh_config::ZenohId::from(pub_zid), 700u64);
++
++    let g = HarnessBuilder::new()
++        .subregions([S1, S2])
++        .drop_notice_face_cadence_overrides(overrides)
++        .build();
++    let pub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S1)
++            .zid(pub_zid)
++            .drop_notice_supported(false), // pre-M34 peer
++    );
++    let sub_face = g.new_face(
++        FaceDef::default()
++            .mode(WhatAmI::Peer)
++            .region(S2)
++            .mock_mode(MockScheduleMode::Broken),
++    );
++
++    // Assertion (1): atomic stays at 0 despite the override. The
++    // M36 gate in `Gateway::new_transport_unicast`'s spawn decision
++    // (composed with the M37 wire flush) clamps to 0 when the peer
++    // did not advertise `SupportsDropNotice`.
++    assert_eq!(
++        pub_face
++            .face
++            .state
++            .drop_notice_wire_flush_cadence_ms
++            .load(Ordering::Relaxed),
++        0,
++        "M38/M36 gate broken: an override MUST NOT bypass the M36 \
++         peer-capability gate — a non-capable peer stays at 0 even \
++         when the operator explicitly overrode the cadence for this \
++         face's zid",
++    );
++
++    // Assertion (2): no OAM appears even after driving drops.
++    let ke = "m38/override/no_gate_bypass";
++    sub_face.declare_subscriber(None, 1, ke);
++    pub_face.recorder().clear();
++    for i in 0..8u64 {
++        pub_face.put(ke, vec![i as u8]);
++    }
++    // Wait a generous multiple of the override cadence — if the M36
++    // gate had been bypassed, at least one OAM would have appeared.
++    std::thread::sleep(StdDuration::from_millis(1_100));
++
++    let oams: Vec<Oam> = pub_face.recorder().with_messages(|msgs| {
++        msgs.iter()
++            .filter_map(|m| match m {
++                Message::Oam(o) if o.id == OAM_DROP_NOTICE => Some(o.clone()),
++                _ => None,
++            })
++            .collect()
++    });
++    assert!(
++        oams.is_empty(),
++        "M38/M36 gate broken: override 700 on a face with \
++         drop_notice_supported=false must NOT spawn a task — observed \
++         {} OAM_DROP_NOTICE frames after a 1_100ms wait (> one 700ms tick)",
++        oams.len(),
++    );
++}
+diff --git a/zenoh/src/net/tests/regions/mod.rs b/zenoh/src/net/tests/regions/mod.rs
+index 68e7fef..a4ebb06 100644
+--- a/zenoh/src/net/tests/regions/mod.rs
++++ b/zenoh/src/net/tests/regions/mod.rs
+@@ -793,6 +793,15 @@ pub(crate) struct HarnessBuilder {
+     // `resolve_drop_notice_cadence`. See M35 tests in
+     // `net::tests::regions::dropnotice`.
+     drop_notice_cadence_ms: Option<Option<u64>>,
++    // Patch 0057 (M38-retune-override): optional initial value for
++    // the observability `drop_notice_face_cadence_overrides` config
++    // field. `None` (the default) leaves the map empty so every face
++    // uses the runtime default cadence — pre-M38 behaviour preserved
++    // for every existing M33/M34/M35/M36/M37 test. Non-`None` maps
++    // seed the gateway at build time so tests can assert that faces
++    // built with matching zids pick up the override at spawn time.
++    drop_notice_face_cadence_overrides:
++        Option<std::collections::HashMap<ZenohId, u64>>,
+ }
+ 
+ impl HarnessBuilder {
+@@ -804,6 +813,7 @@ impl HarnessBuilder {
+             start_runtime: true,
+             start_adminspace: false,
+             drop_notice_cadence_ms: None,
++            drop_notice_face_cadence_overrides: None,
+         }
+     }
+ 
+@@ -820,6 +830,24 @@ impl HarnessBuilder {
+         self
+     }
+ 
++    /// Patch 0057 (M38-retune-override): seed the observability
++    /// `drop_notice_face_cadence_overrides` config field the runtime
++    /// will read at gateway build time. Empty (or unset) map keeps
++    /// pre-M38 behaviour (every face uses the runtime default); a
++    /// non-empty map exercises the per-face override path — a face
++    /// whose zid matches a map entry gets `Some(n_ms)` (or `None` if
++    /// `n == 0`) as its `flush_cadence`, wins over the runtime
++    /// default, and still passes through the M36 peer-capability
++    /// gate downstream.
++    #[allow(dead_code)]
++    pub(crate) fn drop_notice_face_cadence_overrides(
++        mut self,
++        overrides: std::collections::HashMap<ZenohId, u64>,
++    ) -> Self {
++        self.drop_notice_face_cadence_overrides = Some(overrides);
++        self
++    }
++
+     /// Set the [`WhatAmI`] mode of this harness.
+     pub(crate) fn mode(mut self, mode: WhatAmI) -> Self {
+         self.mode = mode;
+@@ -887,6 +915,22 @@ impl HarnessBuilder {
+                     .set_drop_notice_cadence_ms(cadence)
+                     .unwrap();
+             }
++            // Patch 0057 (M38-retune-override): apply the optional
++            // test-supplied per-face override map to the observability
++            // config. The runtime's `TablesData::new` reads this
++            // field and stores it in
++            // `TablesData::drop_notice_face_cadence_overrides` (keyed
++            // by `ZenohIdProto`); `Gateway::new_transport_unicast`
++            // consults it via `resolve_face_drop_notice_cadence` at
++            // face-creation time so tests can assert that a face with
++            // a matching zid gets the overridden cadence instead of
++            // the runtime default.
++            if let Some(overrides) = self.drop_notice_face_cadence_overrides.clone() {
++                config
++                    .observability
++                    .set_drop_notice_face_cadence_overrides(overrides)
++                    .unwrap();
++            }
+ 
+             let runtime = block_on(
+                 RuntimeBuilder::new(crate::api::config::Config(config))

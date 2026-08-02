@@ -99,6 +99,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0055 canary present"
+    if ! grep -q "drop_notice_face_cadence_overrides" upstream/zenoh/commons/zenoh-config/src/lib.rs; then
+        echo "  patch 0057 (M38-retune-override) not applied (drop_notice_face_cadence_overrides canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0057 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -142,12 +147,15 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # 0055 (M37-retune-face) contributes 4 more (live retune 250→500
     # keeps task alive, live disable Some→0 makes task exit, live
     # enable 0→Some spawns fresh task, live enable respects the M36
-    # peer gate). Total: 24.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 24 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 24 passing tests; see $A_LOG)"
+    # peer gate). Patch 0057 (M38-retune-override) contributes 4 more
+    # (override applied at face creation, live override retunes existing
+    # task, live override removed falls back to default, override
+    # respects the M36 peer gate). Total: 28.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 28 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 28 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (24/24 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37)"
+    echo "[m33-e2e]   phase A OK (28/28 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----
