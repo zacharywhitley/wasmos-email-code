@@ -113,4 +113,5 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::module_name_repetitions)]
 
+pub mod store;
 pub mod types;

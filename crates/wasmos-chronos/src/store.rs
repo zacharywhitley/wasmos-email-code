@@ -1,0 +1,1010 @@
+//! Chronos persistence abstraction.
+//!
+//! [`ChronosStore`] is the backend-neutral trait the planner,
+//! dispatcher, and procedure surface all sit on. It exposes just
+//! enough operations for S1: job CRUD, revision-scoped reads, due-
+//! job scan, atomic occurrence materialization, occurrence listing.
+//! Execution / attempt / claim operations arrive in a follow-up
+//! sub-slice (S1b3) when the dispatcher needs them.
+//!
+//! # Implementations
+//!
+//! - [`InMemoryStore`] — the S1b implementation. `HashMap`-backed
+//!   behind a single [`std::sync::Mutex`]. Fast, transactional by
+//!   virtue of coarse locking, and used by every unit + integration
+//!   test that doesn't specifically exercise SQLite. Loses
+//!   everything on drop.
+//! - `SqliteStore` — lands in S1b2 via `sqlite-component-core` per
+//!   ADR-0015 §Persistence. Same trait, same tests.
+//!
+//! # Atomicity contract
+//!
+//! [`ChronosStore::materialize_occurrences`] must insert the new
+//! occurrences *and* advance the job's `next_fire_at` cursor in one
+//! atomic step (spec §20.3). Advancing first can lose an
+//! occurrence; inserting first can duplicate one after recovery.
+//! Deterministic occurrence-ids ([`super::types::occurrence_id`])
+//! provide an additional dedup layer, but the store still owes the
+//! atomicity — the id only catches duplicate *materialization
+//! attempts*, not a lost cursor advance.
+//!
+//! # Optimistic concurrency
+//!
+//! Every mutating method that takes `expected_revision: u64` returns
+//! [`SchedulerError::Conflict`] if the job's current revision
+//! differs. Callers should re-read the job and retry.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use uuid::Uuid;
+
+use crate::types::{
+    Datetime, Job, JobDetail, JobId, JobPolicies, JobRevision, JobSpec, JobState, JobSummary,
+    Occurrence, OccurrenceId, OccurrenceState, OccurrenceSummary, PageInfo, PageRequest,
+    PrincipalRef, SchedulerError,
+};
+
+// ---------------------------------------------------------------------
+// Filter + page + result types the trait references
+// ---------------------------------------------------------------------
+
+/// Filter shape accepted by [`ChronosStore::list_jobs`].
+#[derive(Debug, Clone, Default)]
+pub struct JobsFilter {
+    /// If set, restrict to jobs in this namespace.
+    pub namespace: Option<String>,
+    /// If set, restrict to jobs in this state.
+    pub state: Option<JobState>,
+    /// Page cursor.
+    pub page: Option<PageRequest>,
+}
+
+/// A page of [`JobSummary`] rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobPage {
+    /// Rows.
+    pub jobs: Vec<JobSummary>,
+    /// Cursor for the next page.
+    pub page: PageInfo,
+}
+
+/// A page of [`OccurrenceSummary`] rows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OccurrencePage {
+    /// Rows.
+    pub occurrences: Vec<OccurrenceSummary>,
+    /// Cursor for the next page.
+    pub page: PageInfo,
+}
+
+/// Per-occurrence outcome from [`ChronosStore::materialize_occurrences`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InsertResult {
+    /// The occurrence was inserted.
+    Inserted,
+    /// An occurrence with the same deterministic id already existed;
+    /// the insert was a no-op. Expected under recovery + leader change.
+    AlreadyExists,
+}
+
+// ---------------------------------------------------------------------
+// The trait
+// ---------------------------------------------------------------------
+
+/// Backend-neutral persistence surface for Chronos.
+///
+/// All methods are synchronous. Async is layered above at the
+/// dispatcher / procedure boundary via the same `mpsc + oneshot +
+/// block_in_place` bridge `wasmos-scheduler` uses (ADR-0013
+/// §Sync-invoke → async-tokio bridging).
+pub trait ChronosStore: Send + Sync + std::fmt::Debug {
+    // --- Jobs ---
+
+    /// Insert a new job. Assigns a fresh [`JobId`] (UUIDv7), sets
+    /// revision to 1, marks it Enabled if `spec.enabled` is true
+    /// (Paused otherwise), and returns the full [`Job`] row plus the
+    /// initial [`JobRevision`] persisted alongside.
+    ///
+    /// Uniqueness of `(namespace, name)` is enforced —
+    /// [`SchedulerError::Conflict`] if it collides.
+    fn create_job(
+        &self,
+        spec: JobSpec,
+        created_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError>;
+
+    /// Update a job's spec with optimistic concurrency. Bumps the
+    /// revision and persists a new [`JobRevision`] snapshot.
+    /// Occurrences already materialized keep referencing their
+    /// original revision.
+    fn update_job(
+        &self,
+        id: JobId,
+        expected_revision: u64,
+        spec: JobSpec,
+        updated_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError>;
+
+    /// Fetch a job by id. `Ok(None)` for missing; error only on
+    /// backend failures.
+    fn get_job(&self, id: JobId) -> Result<Option<Job>, SchedulerError>;
+
+    /// Fetch a job's full detail (summary + spec + optional blocked
+    /// reason).
+    fn get_job_detail(&self, id: JobId) -> Result<Option<JobDetail>, SchedulerError>;
+
+    /// Transition a job's state with optimistic concurrency. Used
+    /// by pause/resume/block/etc. Bumps revision on any state
+    /// transition (state is part of the job's material shape).
+    fn set_job_state(
+        &self,
+        id: JobId,
+        expected_revision: u64,
+        state: JobState,
+        updated_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError>;
+
+    /// Tombstone a job. Historical occurrences and executions remain
+    /// subject to retention policy — this call does not erase them.
+    /// Returns [`SchedulerError::NotFound`] if the id is unknown,
+    /// [`SchedulerError::Conflict`] if the revision is stale.
+    fn delete_job(&self, id: JobId, expected_revision: u64) -> Result<(), SchedulerError>;
+
+    /// List jobs matching a filter. Returned rows are sorted by
+    /// `(namespace, name)` for stability. Pagination is opaque; the
+    /// cursor format is store-defined but must round-trip identity
+    /// on unmodified data.
+    fn list_jobs(&self, filter: JobsFilter) -> Result<JobPage, SchedulerError>;
+
+    /// Scan for enabled jobs whose `next_fire_at` is at or before
+    /// `before`, up to `limit`. Used by the planner. Returns them
+    /// sorted by ascending `next_fire_at`.
+    fn scan_due_jobs(&self, before: Datetime, limit: u32) -> Result<Vec<Job>, SchedulerError>;
+
+    /// Fetch a specific frozen job revision (the snapshot occurrences
+    /// reference).
+    fn get_revision(
+        &self,
+        job_id: JobId,
+        revision: u64,
+    ) -> Result<Option<JobRevision>, SchedulerError>;
+
+    // --- Occurrences (planner) ---
+
+    /// Atomically insert `occurrences` and advance the job's
+    /// `next_fire_at` cursor.
+    ///
+    /// The two operations MUST commit together — see the
+    /// atomicity-contract note in the module docs. Deterministic
+    /// occurrence-ids dedup insert-side race conditions: a duplicate
+    /// insert returns [`InsertResult::AlreadyExists`] for that row.
+    ///
+    /// `expected_revision` gates the cursor advance so a concurrent
+    /// `update_job` cannot bump the revision between the planner's
+    /// scan and its write. Returns [`SchedulerError::Conflict`] on
+    /// mismatch.
+    fn materialize_occurrences(
+        &self,
+        job_id: JobId,
+        expected_revision: u64,
+        occurrences: Vec<Occurrence>,
+        new_next_fire: Option<Datetime>,
+    ) -> Result<Vec<InsertResult>, SchedulerError>;
+
+    /// Fetch an occurrence by id.
+    fn get_occurrence(&self, id: OccurrenceId) -> Result<Option<Occurrence>, SchedulerError>;
+
+    /// List occurrences for a job. Sorted by descending
+    /// `scheduled_at` (most recent first) so the default page shows
+    /// what happened lately.
+    fn list_occurrences(
+        &self,
+        job_id: JobId,
+        page: PageRequest,
+    ) -> Result<OccurrencePage, SchedulerError>;
+
+    /// Update an occurrence's state.
+    fn set_occurrence_state(
+        &self,
+        id: OccurrenceId,
+        state: OccurrenceState,
+    ) -> Result<(), SchedulerError>;
+}
+
+// ---------------------------------------------------------------------
+// InMemoryStore
+// ---------------------------------------------------------------------
+
+/// Thread-safe in-memory [`ChronosStore`]. HashMap-backed under one
+/// [`Mutex`]; every method acquires the lock for the duration of the
+/// call, which is what gives us the [atomicity
+/// contract](self#atomicity-contract) for free.
+///
+/// Loses everything on drop. Use `SqliteStore` (S1b2) for anything
+/// that needs to survive restart.
+#[derive(Debug, Default)]
+pub struct InMemoryStore {
+    state: Mutex<State>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    jobs: HashMap<JobId, Job>,
+    /// `(namespace, name) -> job_id` uniqueness index.
+    names: HashMap<(String, String), JobId>,
+    /// `(job_id, revision) -> JobRevision`.
+    revisions: HashMap<(JobId, u64), JobRevision>,
+    occurrences: HashMap<OccurrenceId, Occurrence>,
+}
+
+impl InMemoryStore {
+    /// Construct an empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn snapshot_revision(job: &Job) -> JobRevision {
+        JobRevision {
+            job_id: job.id,
+            revision: job.revision,
+            schedule: job.schedule.clone(),
+            target: job.target.clone(),
+            identity: job.identity.clone(),
+            policies: job.policies.clone(),
+            placement: job.placement.clone(),
+            effective_at: job.updated_at,
+        }
+    }
+
+    fn build_job(
+        id: JobId,
+        revision: u64,
+        spec: JobSpec,
+        state: JobState,
+        created_at: Datetime,
+        created_by: PrincipalRef,
+        updated_at: Datetime,
+        updated_by: PrincipalRef,
+        next_fire_at: Option<Datetime>,
+    ) -> Job {
+        Job {
+            id,
+            namespace: spec.namespace,
+            name: spec.name,
+            revision,
+            state,
+            schedule: spec.schedule,
+            target: spec.target,
+            identity: spec.identity,
+            policies: spec.policies,
+            placement: spec.placement,
+            metadata: spec.metadata,
+            created_at,
+            created_by,
+            updated_at,
+            updated_by,
+            next_fire_at,
+        }
+    }
+
+    fn to_summary(job: &Job) -> JobSummary {
+        JobSummary {
+            id: job.id,
+            namespace: job.namespace.clone(),
+            name: job.name.clone(),
+            revision: job.revision,
+            state: job.state,
+            next_fire_at: job.next_fire_at,
+            created_at: job.created_at,
+            updated_at: job.updated_at,
+        }
+    }
+
+    fn to_occurrence_summary(occ: &Occurrence) -> OccurrenceSummary {
+        OccurrenceSummary {
+            id: occ.id,
+            job_id: occ.job_id,
+            job_revision: occ.job_revision,
+            scheduled_at: occ.scheduled_at,
+            eligible_at: occ.eligible_at,
+            state: occ.state,
+            coalesced_count: occ.coalesced_count,
+        }
+    }
+
+    fn spec_from_job(job: &Job) -> JobSpec {
+        JobSpec {
+            namespace: job.namespace.clone(),
+            name: job.name.clone(),
+            schedule: job.schedule.clone(),
+            target: job.target.clone(),
+            identity: job.identity.clone(),
+            policies: job.policies.clone(),
+            placement: job.placement.clone(),
+            metadata: job.metadata.clone(),
+            enabled: matches!(job.state, JobState::Enabled),
+        }
+    }
+}
+
+impl ChronosStore for InMemoryStore {
+    fn create_job(
+        &self,
+        spec: JobSpec,
+        created_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let key = (spec.namespace.clone(), spec.name.clone());
+        if state.names.contains_key(&key) {
+            return Err(SchedulerError::Conflict(format!(
+                "job {}.{} already exists",
+                spec.namespace, spec.name
+            )));
+        }
+        let id = Uuid::now_v7();
+        let job_state = if spec.enabled {
+            JobState::Enabled
+        } else {
+            JobState::Paused
+        };
+        let job = Self::build_job(
+            id,
+            1,
+            spec,
+            job_state,
+            now,
+            created_by.clone(),
+            now,
+            created_by,
+            None,
+        );
+        state.revisions.insert((id, 1), Self::snapshot_revision(&job));
+        state.names.insert(key, id);
+        state.jobs.insert(id, job.clone());
+        Ok(job)
+    }
+
+    fn update_job(
+        &self,
+        id: JobId,
+        expected_revision: u64,
+        spec: JobSpec,
+        updated_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let existing = state
+            .jobs
+            .get(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?
+            .clone();
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        // Rename check: if (namespace, name) is changing, verify the
+        // new key is free.
+        let old_key = (existing.namespace.clone(), existing.name.clone());
+        let new_key = (spec.namespace.clone(), spec.name.clone());
+        if new_key != old_key && state.names.contains_key(&new_key) {
+            return Err(SchedulerError::Conflict(format!(
+                "job {}.{} already exists",
+                spec.namespace, spec.name
+            )));
+        }
+        let new_revision = existing.revision + 1;
+        // Enabled → keep state; Paused → keep Paused. Terminal states
+        // (Completed, Failed, Deleted) refuse updates.
+        let new_state = match existing.state {
+            JobState::Enabled | JobState::Paused | JobState::Blocked | JobState::Exhausted => {
+                if spec.enabled {
+                    JobState::Enabled
+                } else {
+                    JobState::Paused
+                }
+            }
+            JobState::Completed | JobState::Failed | JobState::Deleted => {
+                return Err(SchedulerError::Conflict(format!(
+                    "job {} is in terminal state {} and cannot be updated",
+                    id, existing.state
+                )));
+            }
+        };
+        let job = Self::build_job(
+            id,
+            new_revision,
+            spec,
+            new_state,
+            existing.created_at,
+            existing.created_by,
+            now,
+            updated_by,
+            existing.next_fire_at,
+        );
+        state.revisions.insert((id, new_revision), Self::snapshot_revision(&job));
+        if new_key != old_key {
+            state.names.remove(&old_key);
+            state.names.insert(new_key, id);
+        }
+        state.jobs.insert(id, job.clone());
+        Ok(job)
+    }
+
+    fn get_job(&self, id: JobId) -> Result<Option<Job>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state.jobs.get(&id).cloned())
+    }
+
+    fn get_job_detail(&self, id: JobId) -> Result<Option<JobDetail>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let Some(job) = state.jobs.get(&id) else {
+            return Ok(None);
+        };
+        Ok(Some(JobDetail {
+            summary: Self::to_summary(job),
+            spec: Self::spec_from_job(job),
+            blocked_reason: None,
+        }))
+    }
+
+    fn set_job_state(
+        &self,
+        id: JobId,
+        expected_revision: u64,
+        new_state: JobState,
+        updated_by: PrincipalRef,
+        now: Datetime,
+    ) -> Result<Job, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let existing = state
+            .jobs
+            .get(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?
+            .clone();
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        let mut updated = existing.clone();
+        updated.state = new_state;
+        updated.revision = existing.revision + 1;
+        updated.updated_at = now;
+        updated.updated_by = updated_by;
+        state
+            .revisions
+            .insert((id, updated.revision), Self::snapshot_revision(&updated));
+        state.jobs.insert(id, updated.clone());
+        Ok(updated)
+    }
+
+    fn delete_job(&self, id: JobId, expected_revision: u64) -> Result<(), SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let existing = state
+            .jobs
+            .get(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {id}")))?
+            .clone();
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {}",
+                id, existing.revision, expected_revision
+            )));
+        }
+        state.names.remove(&(existing.namespace, existing.name));
+        state.jobs.remove(&id);
+        // Occurrences and revisions retained for retention policy.
+        // A separate compactor removes them per JobPolicies.retention.
+        Ok(())
+    }
+
+    fn list_jobs(&self, filter: JobsFilter) -> Result<JobPage, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut matching: Vec<&Job> = state
+            .jobs
+            .values()
+            .filter(|j| {
+                filter
+                    .namespace
+                    .as_ref()
+                    .is_none_or(|ns| ns == &j.namespace)
+                    && filter.state.is_none_or(|s| s == j.state)
+            })
+            .collect();
+        matching.sort_by(|a, b| (&a.namespace, &a.name).cmp(&(&b.namespace, &b.name)));
+        let page = filter.page.unwrap_or(PageRequest {
+            cursor: None,
+            limit: 50,
+        });
+        let start = page
+            .cursor
+            .as_ref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(matching.len());
+        let slice = &matching[start.min(matching.len())..end];
+        let next_cursor = if end < matching.len() {
+            Some(end.to_string())
+        } else {
+            None
+        };
+        Ok(JobPage {
+            jobs: slice.iter().map(|j| Self::to_summary(j)).collect(),
+            page: PageInfo { next_cursor },
+        })
+    }
+
+    fn scan_due_jobs(&self, before: Datetime, limit: u32) -> Result<Vec<Job>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut due: Vec<&Job> = state
+            .jobs
+            .values()
+            .filter(|j| j.state == JobState::Enabled)
+            .filter(|j| {
+                j.next_fire_at
+                    .is_some_and(|t| datetime_le(t, before))
+            })
+            .collect();
+        due.sort_by(|a, b| a.next_fire_at.cmp(&b.next_fire_at));
+        Ok(due
+            .into_iter()
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .cloned()
+            .collect())
+    }
+
+    fn get_revision(
+        &self,
+        job_id: JobId,
+        revision: u64,
+    ) -> Result<Option<JobRevision>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state.revisions.get(&(job_id, revision)).cloned())
+    }
+
+    fn materialize_occurrences(
+        &self,
+        job_id: JobId,
+        expected_revision: u64,
+        occurrences: Vec<Occurrence>,
+        new_next_fire: Option<Datetime>,
+    ) -> Result<Vec<InsertResult>, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let existing = state
+            .jobs
+            .get(&job_id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("job {job_id}")))?
+            .clone();
+        if existing.revision != expected_revision {
+            return Err(SchedulerError::Conflict(format!(
+                "job {} revision is {} not {} (planner cursor stale)",
+                job_id, existing.revision, expected_revision
+            )));
+        }
+        let mut results = Vec::with_capacity(occurrences.len());
+        for occ in occurrences {
+            if state.occurrences.contains_key(&occ.id) {
+                results.push(InsertResult::AlreadyExists);
+            } else {
+                state.occurrences.insert(occ.id, occ);
+                results.push(InsertResult::Inserted);
+            }
+        }
+        // Advance the cursor. Note: we do NOT bump the job revision
+        // here — advancing next_fire_at is a planner-owned field
+        // whose changes shouldn't be visible as a revision bump to
+        // callers.
+        let mut updated = existing;
+        updated.next_fire_at = new_next_fire;
+        state.jobs.insert(job_id, updated);
+        Ok(results)
+    }
+
+    fn get_occurrence(&self, id: OccurrenceId) -> Result<Option<Occurrence>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state.occurrences.get(&id).cloned())
+    }
+
+    fn list_occurrences(
+        &self,
+        job_id: JobId,
+        page: PageRequest,
+    ) -> Result<OccurrencePage, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut matching: Vec<&Occurrence> = state
+            .occurrences
+            .values()
+            .filter(|o| o.job_id == job_id)
+            .collect();
+        matching.sort_by(|a, b| b.scheduled_at.seconds.cmp(&a.scheduled_at.seconds)
+            .then(b.scheduled_at.nanoseconds.cmp(&a.scheduled_at.nanoseconds)));
+        let start = page
+            .cursor
+            .as_ref()
+            .and_then(|c| c.parse::<usize>().ok())
+            .unwrap_or(0);
+        let limit = usize::try_from(page.limit).unwrap_or(usize::MAX);
+        let end = start.saturating_add(limit).min(matching.len());
+        let slice = &matching[start.min(matching.len())..end];
+        let next_cursor = if end < matching.len() {
+            Some(end.to_string())
+        } else {
+            None
+        };
+        Ok(OccurrencePage {
+            occurrences: slice.iter().map(|o| Self::to_occurrence_summary(o)).collect(),
+            page: PageInfo { next_cursor },
+        })
+    }
+
+    fn set_occurrence_state(
+        &self,
+        id: OccurrenceId,
+        state_val: OccurrenceState,
+    ) -> Result<(), SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let occ = state
+            .occurrences
+            .get_mut(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("occurrence {id}")))?;
+        occ.state = state_val;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------
+
+fn poisoned() -> SchedulerError {
+    SchedulerError::InternalError("in-memory store mutex poisoned".to_string())
+}
+
+fn datetime_le(a: Datetime, b: Datetime) -> bool {
+    (a.seconds, a.nanoseconds) <= (b.seconds, b.nanoseconds)
+}
+
+// Unused-import-suppressor for JobPolicies until it's referenced in a
+// helper that the S1b3 dispatcher slice will add. The type is used by
+// callers (via the JobSpec / Job records) but not by any store method
+// signature directly — keeping the import documented so a later
+// refactor doesn't remove it and then re-add it.
+#[allow(dead_code)]
+type _KeepPoliciesImport = JobPolicies;
+
+// ---------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{
+        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
+        ExecutionIdentity, ExponentialBackoff, InvocationTarget, JitterPolicy, LocalityPolicy,
+        MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy, PrincipalKind,
+        RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+    };
+
+    fn now() -> Datetime {
+        Datetime::from_unix_secs(1_800_000_000)
+    }
+
+    fn creator() -> PrincipalRef {
+        PrincipalRef {
+            kind: PrincipalKind::User,
+            id: "operator".into(),
+        }
+    }
+
+    fn sample_spec(namespace: &str, name: &str) -> JobSpec {
+        JobSpec {
+            namespace: namespace.into(),
+            name: name.into(),
+            schedule: Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_800_000_060),
+            }),
+            target: InvocationTarget::Service(ServiceTarget {
+                service: "wasmos.components".into(),
+                operation: "start".into(),
+                request: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            }),
+            identity: ExecutionIdentity {
+                principal: PrincipalRef {
+                    kind: PrincipalKind::Service,
+                    id: "wasmos-chronos".into(),
+                },
+                grants: vec![],
+                interface_hash: None,
+            },
+            policies: JobPolicies {
+                misfire_grace_period: Duration_secs(60),
+                misfire: MisfirePolicy::FireOnce,
+                concurrency: ConcurrencyPolicy::ForbidOverlap,
+                retry: RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Exponential(ExponentialBackoff {
+                        initial_delay: Duration_secs(1),
+                        multiplier: 2.0,
+                        maximum_delay: Duration_secs(300),
+                        jitter: JitterPolicy::Full,
+                    }),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                },
+                timeout: TimeoutPolicy {
+                    start_timeout: Some(Duration_secs(30)),
+                    execution_timeout: Some(Duration_secs(600)),
+                    cancellation_grace_period: Duration_secs(30),
+                },
+                delivery: DeliveryPolicy::AtLeastOnce,
+                retention: RetentionPolicy {
+                    successful_executions: Duration_secs(604_800),
+                    failed_executions: Duration_secs(2_592_000),
+                    maximum_executions: None,
+                },
+            },
+            placement: PlacementPolicy {
+                required_features: vec![],
+                preferred_features: vec![],
+                required_labels: vec![],
+                preferred_labels: vec![],
+                locality: LocalityPolicy::PreferLocal,
+                fallback: PlacementFallback::Wait,
+            },
+            metadata: vec![],
+            enabled: true,
+        }
+    }
+
+    #[allow(non_snake_case)]
+    fn Duration_secs(s: u64) -> crate::types::Duration {
+        crate::types::Duration::from_secs(s)
+    }
+
+    #[test]
+    fn create_then_get_roundtrips() {
+        let store = InMemoryStore::new();
+        let created = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        assert_eq!(created.namespace, "prod");
+        assert_eq!(created.revision, 1);
+        assert_eq!(created.state, JobState::Enabled);
+        let fetched = store.get_job(created.id).unwrap().unwrap();
+        assert_eq!(fetched, created);
+    }
+
+    #[test]
+    fn create_conflicts_on_duplicate_name() {
+        let store = InMemoryStore::new();
+        store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let err = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap_err();
+        assert!(matches!(err, SchedulerError::Conflict(_)));
+    }
+
+    #[test]
+    fn update_bumps_revision_and_snapshots() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let mut new_spec = sample_spec("prod", "nightly");
+        new_spec.enabled = false;
+        let updated = store
+            .update_job(job.id, 1, new_spec, creator(), now())
+            .unwrap();
+        assert_eq!(updated.revision, 2);
+        assert_eq!(updated.state, JobState::Paused);
+        // Both revisions are queryable.
+        assert!(store.get_revision(job.id, 1).unwrap().is_some());
+        assert!(store.get_revision(job.id, 2).unwrap().is_some());
+    }
+
+    #[test]
+    fn update_conflicts_on_stale_revision() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let err = store
+            .update_job(job.id, 999, sample_spec("prod", "nightly"), creator(), now())
+            .unwrap_err();
+        assert!(matches!(err, SchedulerError::Conflict(_)));
+    }
+
+    #[test]
+    fn set_job_state_bumps_revision() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let paused = store
+            .set_job_state(job.id, 1, JobState::Paused, creator(), now())
+            .unwrap();
+        assert_eq!(paused.state, JobState::Paused);
+        assert_eq!(paused.revision, 2);
+    }
+
+    #[test]
+    fn delete_conflicts_on_stale_revision_then_succeeds() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        assert!(matches!(
+            store.delete_job(job.id, 999),
+            Err(SchedulerError::Conflict(_))
+        ));
+        store.delete_job(job.id, 1).unwrap();
+        assert!(store.get_job(job.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn list_jobs_filters_and_paginates() {
+        let store = InMemoryStore::new();
+        for i in 0..5 {
+            store
+                .create_job(
+                    sample_spec("prod", &format!("job-{i}")),
+                    creator(),
+                    now(),
+                )
+                .unwrap();
+        }
+        for i in 0..3 {
+            store
+                .create_job(
+                    sample_spec("staging", &format!("job-{i}")),
+                    creator(),
+                    now(),
+                )
+                .unwrap();
+        }
+        let page = store
+            .list_jobs(JobsFilter {
+                namespace: Some("prod".into()),
+                state: Some(JobState::Enabled),
+                page: Some(PageRequest {
+                    cursor: None,
+                    limit: 3,
+                }),
+            })
+            .unwrap();
+        assert_eq!(page.jobs.len(), 3);
+        assert_eq!(page.page.next_cursor, Some("3".into()));
+        let page2 = store
+            .list_jobs(JobsFilter {
+                namespace: Some("prod".into()),
+                state: Some(JobState::Enabled),
+                page: Some(PageRequest {
+                    cursor: Some("3".into()),
+                    limit: 3,
+                }),
+            })
+            .unwrap();
+        assert_eq!(page2.jobs.len(), 2);
+        assert!(page2.page.next_cursor.is_none());
+    }
+
+    #[test]
+    fn scan_due_jobs_returns_only_enabled_with_next_fire_le_horizon() {
+        let store = InMemoryStore::new();
+        let j1 = store
+            .create_job(sample_spec("prod", "a"), creator(), now())
+            .unwrap();
+        let _j2 = store
+            .create_job(sample_spec("prod", "b"), creator(), now())
+            .unwrap();
+        // Set next_fire_at on j1 only.
+        let cursor = Datetime::from_unix_secs(1_800_000_030);
+        store
+            .materialize_occurrences(j1.id, 1, vec![], Some(cursor))
+            .unwrap();
+        let due = store
+            .scan_due_jobs(Datetime::from_unix_secs(1_800_000_060), 10)
+            .unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, j1.id);
+    }
+
+    #[test]
+    fn materialize_dedups_on_deterministic_id() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let scheduled = Datetime::from_unix_secs(1_800_000_100);
+        let id = occurrence_id(job.id, 1, scheduled);
+        let occ = Occurrence {
+            id,
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: scheduled,
+            eligible_at: scheduled,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        let r1 = store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], Some(scheduled))
+            .unwrap();
+        assert_eq!(r1, vec![InsertResult::Inserted]);
+        // Second call with same occurrence-id is a no-op (recovery
+        // path, per the atomicity contract).
+        let r2 = store
+            .materialize_occurrences(job.id, 1, vec![occ], Some(scheduled))
+            .unwrap();
+        assert_eq!(r2, vec![InsertResult::AlreadyExists]);
+    }
+
+    #[test]
+    fn materialize_conflicts_on_stale_revision() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        assert!(matches!(
+            store.materialize_occurrences(job.id, 999, vec![], None),
+            Err(SchedulerError::Conflict(_))
+        ));
+    }
+
+    #[test]
+    fn list_occurrences_sorted_descending_and_paginated() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "nightly"), creator(), now())
+            .unwrap();
+        let mk = |secs: i64| -> Occurrence {
+            let scheduled = Datetime::from_unix_secs(secs);
+            Occurrence {
+                id: occurrence_id(job.id, 1, scheduled),
+                job_id: job.id,
+                job_revision: 1,
+                scheduled_at: scheduled,
+                eligible_at: scheduled,
+                deadline_at: None,
+                state: OccurrenceState::Succeeded,
+                created_at: now(),
+                coalesced_count: 1,
+            }
+        };
+        let occs: Vec<_> = (0..5).map(|i| mk(1_800_000_100 + i * 60)).collect();
+        store
+            .materialize_occurrences(job.id, 1, occs.clone(), None)
+            .unwrap();
+        let page = store
+            .list_occurrences(
+                job.id,
+                PageRequest {
+                    cursor: None,
+                    limit: 3,
+                },
+            )
+            .unwrap();
+        assert_eq!(page.occurrences.len(), 3);
+        // Descending by scheduled_at.
+        assert!(
+            page.occurrences[0].scheduled_at.seconds
+                > page.occurrences[1].scheduled_at.seconds
+        );
+        assert_eq!(page.page.next_cursor, Some("3".into()));
+    }
+}

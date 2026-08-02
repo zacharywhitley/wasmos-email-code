@@ -89,7 +89,11 @@ pub fn occurrence_id(job_id: JobId, revision: u64, scheduled_at: Datetime) -> Oc
 /// Wall-clock instant. Seconds + nanoseconds since Unix epoch.
 /// Signed seconds so pre-epoch times are representable, matching WIT
 /// `datetime.seconds: s64`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+///
+/// Ordering is lexicographic on `(seconds, nanoseconds)` — earlier
+/// instants sort first. Derived `Ord` because field declaration
+/// order matches the intended sort.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Datetime {
     /// Seconds since Unix epoch. May be negative.
     pub seconds: i64,
