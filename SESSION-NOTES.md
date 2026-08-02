@@ -62,53 +62,73 @@ verified; this is the sole blocker to a runnable Phase 1 demo.
 
 ## Current wall (session 2 close)
 
-Trap PC in the browser is unchanged from session 1 through both
-tier-B and M12e-alpha. Both mitigations are known-correct in the
-in-process wasmtime test path (all wasmcm-runtime binaries green,
-70+ tests including 6 new tier-B and 5 new wake-queue tests). The
-mystery: `panic!(...)` instrumentation on wasm-cm's synthesized
-`canon.context.get` trampoline does NOT surface in the browser trap
-log — yet the counter component imports `[context-get-0]` from
-`$root`, backed by `(canon context.get i32 0)` at the outer component
-level and re-exported through a `(core instance $$root)`.
+Trap PC in the browser is unchanged from session 1 through tier-B,
+M12e-alpha, and post-M12e-alpha investigation. All mitigations are
+known-correct in the in-process wasmtime test path (all wasmcm-runtime
+binaries green, 70+ tests including 6 tier-B and 5 wake-queue tests).
 
-Working hypothesis: the runtime-guest.wasm-in-browser instantiate
-path resolves that re-exported canon core-func without going through
-the synthesized trampoline (perhaps via a shim/adapter core module
-inserted by wasm-cm's own instantiation logic). Confirmation and fix
-belong on the wasm-cm side, not in the browser JS or in tier-B/M12e.
+**What the wire actually shows.** A JS-side log added to
+`invokeViaCmDispatch` (temporary; reverted) captured the three canon
+calls the counter makes during mount before the panic:
 
-Trap surfaces as:
+- Call 1: cbId=1 (context.get; 0 args) → returns
+- Call 2: cbId=2 (context.set; 1 u64 arg) → returns
+- Call 3: cbId=1 (context.get again) → panic before Call 4
 
+Corresponding wit-bindgen 0.60 sequence:
+
+```rust
+// [async-lift]#mount inlines start_task + callback:
+let state = Box::new(TaskState::new(user_future));   // guest allocs FutureState
+assert!(context_get().is_null());                     // Call 1 → assert passes
+context_set(state.cast());                            // Call 2
+// inline: callback(EVENT_NONE, 0, 0)
+let state = context_get().cast::<TaskState>();        // Call 3
+assert!(!state.is_null());                            // PANIC HERE
 ```
-[JS hostCall] fh=36 callable threw: RuntimeError: unreachable
-  at wasmos_ui_test_components.wasm._RNvCs...rust_panic
-  ...
-  at wit_bindgen::rt::async_support::callback  (wasm-function[224])
-  at [async-lift]wasmos:ui/reactive-view@0.1.0#mount  (wasm-function[104])
-```
+
+The mount body reaches Call 3, so tier-B's set→get round-trip on the
+same task apparently returns 0 instead of the pointer stashed by
+Call 2. That is what would trigger `assert!(!state.is_null())`.
+
+**Where the diagnostic broke down.** JS-side logs of the Promise-
+resolved return bytes read stale wasm memory — the buffer view gets
+reused between JSPI resumes, so return bytes captured after the
+panic show later state, not the value the guest actually observed.
+Confirming set→get round-trip needs instrumentation that survives
+JSPI (e.g. wasm-cm writes diagnostic bytes to a fixed guest-memory
+address the JS host reads synchronously).
+
+**Working hypothesis.** Under JSPI, `context.set(state)` on Call 2
+and `context.get()` on Call 3 may not share the same `current_task`
+inside `AsyncTaskTable`. Something between the two suspend/resume
+boundaries either mutates `current_task` or the two calls dispatch
+through different Runtime instances. Tier-B assumes single-task
+in flight per Runtime (documented in §15.8) — if JSPI causes a
+nested `call_export_async_core` entry between Call 2 and Call 3,
+the release-mode `debug_assert!` in `begin_task` would be silently
+elided and current_task would flip to a fresh id with empty context.
 
 **Diagnostic path for next session:**
 
-1. Confirm the routing hypothesis by dumping the runtime-guest's
-   host-func table at the instant it processes the counter's canon
-   imports — is `[context-get-0]` in the map?
-2. If yes, add a byte-level log via the JS-host bridge (transport-
-   impl.mjs) whenever `[context-get-0]` is called; if it fires there
-   but not in our trampoline, wasm-cm has a routing bypass.
-3. If no, the counter's canon.context.get resolves through a shim
-   module never registered with our trampoline — patch that in
-   wasm-cm's `RuntimeCoreInstance` build path.
+1. Add a diagnostic-memory buffer in runtime-guest.wasm that
+   `context.set`/`context.get` write a trace-log entry to
+   `(task_id, slot, value, op)` and export a JS-visible reader.
+2. Run the spike; dump the buffer after the trap. This will show:
+   - Are set and get keyed by the same task_id?
+   - Does begin_task fire between them?
+3. If task_id differs: fix `begin_task` to not silently allocate
+   when a task is in flight (return existing id or trap loudly).
+4. If task_id is the same but get still returns 0: the bug is in
+   set/get's TaskEntry lookup or storage — audit `AsyncTaskTable::tasks`.
 
 ## Historical trap diagnosis (retracted)
 
 Session 2's initial diagnosis pointed at `waitable_set.as_ref().unwrap()`
 in `async_support.rs:211`. Path 1b's research report flagged this as
-"best guess" and predicted the true trap might be `assert!(me.remaining_work())`
-or upstream of the poll path entirely. The current evidence (panic-
-instrumentation not firing at context.get) says the trap is upstream
-of ANY code that reads `waitable_set` — the routing / resolution
-issue described above is the load-bearing fault.
+"best guess" and predicted the true trap might be earlier. The wire
+evidence above pins the trap at line 578 (`assert!(!state.is_null())`
+in callback), not at the poll path. Retracted.
 
 ## Historical wall (session 1) — resolved
 
