@@ -1,0 +1,25 @@
+[package]
+name = "wasmos-audit"
+version = "0.1.0"
+edition = "2021"
+description = "Native audit-emission surface for WasmOS — ADR-0016. Ships the `AuditSink` trait and event types that in-process consumers (Chronos, capability-authority, …) emit against, mirroring `wasmos:audit@0.1.0/audit.append` one-to-one. Provider composition (secure-log + CBOR canonicalization) and the wasm-component variant land in follow-up commits."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+log = "0.4"
+
+[dev-dependencies]
+# The outcome-serializes-kebab-case test asserts on the JSON
+# encoding; a follow-up commit will exercise the same shape against
+# the ADR-0016 CBOR canonicalization in the provider crate.
+serde_json = "1"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
