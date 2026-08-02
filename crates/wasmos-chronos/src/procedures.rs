@@ -1,0 +1,793 @@
+//! `wasmos.chronos.*` procedure surface.
+//!
+//! Implements [`ProcedureProvider`] over a [`ChronosStore`]. The
+//! S1 registration path uses this alongside the S1f2 [`Dispatcher`]
+//! — the SqlService boot arrow registers the provider, an async
+//! driver (S1g follow-up, not shipped this slice) periodically
+//! calls `Dispatcher::tick`.
+//!
+//! # Procedures (per ADR-0015 §Procedure surface)
+//!
+//! | Procedure | Class | Capability | S1 shape |
+//! |---|---|---|---|
+//! | `create-job(spec-json)` | idempotent | `wasmos:chronos/admin` | real |
+//! | `update-job(job-id, expected-revision, spec-json)` | atomic | `wasmos:chronos/admin` | real |
+//! | `get-job(job-id)` | idempotent | `wasmos:chronos/read` | real |
+//! | `list-jobs(namespace?, state?, cursor?, limit?)` | idempotent | `wasmos:chronos/read` | real |
+//! | `pause-job(job-id, expected-revision)` | atomic | `wasmos:chronos/admin` | real |
+//! | `resume-job(job-id, expected-revision)` | atomic | `wasmos:chronos/admin` | real |
+//! | `delete-job(job-id, expected-revision)` | atomic | `wasmos:chronos/admin` | real |
+//! | `trigger-now(job-id)` | workflow | `wasmos:chronos/admin` | real (materializes an immediate-eligible occurrence; dispatcher picks up on next tick) |
+//! | `list-occurrences(job-id, cursor?, limit?)` | idempotent | `wasmos:chronos/read` | real |
+//! | `cancel-execution(execution-id, reason?)` | atomic | `wasmos:chronos/admin` | **stub** — returns Ok(Void) but does not interrupt a running execution. Cooperative cancellation lands in S2. |
+//!
+//! # Argument encoding
+//!
+//! Record inputs (`JobSpec`) are passed as `Value::String(json_string)`
+//! — the S1 wasmos-scheduler pattern (policy-json envelope). Scalars
+//! use `Value::String` for UUIDs, `Value::S64` for revisions.
+//! Typed argument shapes land with the workspace-wide
+//! `parameter-type` roadmap.
+//!
+//! # Capability enforcement
+//!
+//! Every procedure declares a `required_capability`. The SqlService
+//! central check enforces it before `invoke` is called; this
+//! provider does not re-check. Per-job capability enforcement (from
+//! `execution-identity.grants`) is a dispatch-time concern and
+//! lands in S2.
+
+use std::sync::Arc;
+
+use wasmos_sql_types::procedures::{
+    ExecutionClass, InvocationContext, ParameterDefinition, ProcedureDefinition, ProcedureError,
+    ProcedureProvider, ProcedureResult, ReturnShape,
+};
+use wasmos_sql_types::value::Value;
+
+use wasmos_time::Clock;
+
+use crate::store::{ChronosStore, JobsFilter};
+use crate::types::{
+    occurrence_id, Datetime, ExecutionIdentity, JobId, JobPolicies, JobSpec, JobState, KeyValue,
+    Occurrence, OccurrenceState, PageRequest, PlacementPolicy, PrincipalKind, PrincipalRef,
+    SchedulerError, Schedule,
+};
+
+/// Fully-qualified schema for Chronos procedures.
+pub const SCHEMA: &str = "wasmos.chronos";
+/// Admin capability required for mutations.
+pub const ADMIN_CAP: &str = "wasmos:chronos/admin";
+/// Read capability required for queries.
+pub const READ_CAP: &str = "wasmos:chronos/read";
+
+/// [`ProcedureProvider`] impl for Chronos.
+pub struct ChronosProcedureProvider {
+    store: Arc<dyn ChronosStore>,
+    clock: Arc<dyn Clock>,
+}
+
+impl std::fmt::Debug for ChronosProcedureProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChronosProcedureProvider").finish()
+    }
+}
+
+impl ChronosProcedureProvider {
+    /// Construct a provider.
+    pub fn new(store: Arc<dyn ChronosStore>, clock: Arc<dyn Clock>) -> Self {
+        Self { store, clock }
+    }
+
+    fn now(&self) -> Datetime {
+        let ns = self.clock.now_ns();
+        let secs = ns / 1_000_000_000;
+        let nanos = ns % 1_000_000_000;
+        Datetime {
+            seconds: i64::try_from(secs).unwrap_or(i64::MAX),
+            nanoseconds: u32::try_from(nanos).unwrap_or(0),
+        }
+    }
+
+    fn caller_principal(context: &InvocationContext) -> PrincipalRef {
+        // S1 lifts the SqlService's stringified principal into a
+        // Chronos PrincipalRef with `kind = Service`. S2 wires
+        // wasmos-capability-authority's structured Principal through.
+        PrincipalRef {
+            kind: PrincipalKind::Service,
+            id: context.principal.clone(),
+        }
+    }
+}
+
+impl ProcedureProvider for ChronosProcedureProvider {
+    fn procedures(&self) -> Vec<ProcedureDefinition> {
+        vec![
+            proc(
+                "create-job",
+                vec![param("spec-json", "policy-json", true)],
+                Some("scalar"),
+                ADMIN_CAP,
+                ExecutionClass::Idempotent,
+            ),
+            proc(
+                "update-job",
+                vec![
+                    param("job-id", "uuid", true),
+                    param("expected-revision", "integer", true),
+                    param("spec-json", "policy-json", true),
+                ],
+                Some("scalar"),
+                ADMIN_CAP,
+                ExecutionClass::Atomic,
+            ),
+            proc(
+                "get-job",
+                vec![param("job-id", "uuid", true)],
+                Some("table"),
+                READ_CAP,
+                ExecutionClass::Idempotent,
+            ),
+            proc(
+                "list-jobs",
+                vec![
+                    param("namespace", "string", false),
+                    param("state", "string", false),
+                    param("cursor", "string", false),
+                    param("limit", "integer", false),
+                ],
+                Some("table"),
+                READ_CAP,
+                ExecutionClass::Idempotent,
+            ),
+            proc(
+                "pause-job",
+                vec![
+                    param("job-id", "uuid", true),
+                    param("expected-revision", "integer", true),
+                ],
+                Some("scalar"),
+                ADMIN_CAP,
+                ExecutionClass::Atomic,
+            ),
+            proc(
+                "resume-job",
+                vec![
+                    param("job-id", "uuid", true),
+                    param("expected-revision", "integer", true),
+                ],
+                Some("scalar"),
+                ADMIN_CAP,
+                ExecutionClass::Atomic,
+            ),
+            proc(
+                "delete-job",
+                vec![
+                    param("job-id", "uuid", true),
+                    param("expected-revision", "integer", true),
+                ],
+                Some("void"),
+                ADMIN_CAP,
+                ExecutionClass::Atomic,
+            ),
+            proc(
+                "trigger-now",
+                vec![param("job-id", "uuid", true)],
+                Some("workflow-id"),
+                ADMIN_CAP,
+                ExecutionClass::Workflow,
+            ),
+            proc(
+                "list-occurrences",
+                vec![
+                    param("job-id", "uuid", true),
+                    param("cursor", "string", false),
+                    param("limit", "integer", false),
+                ],
+                Some("table"),
+                READ_CAP,
+                ExecutionClass::Idempotent,
+            ),
+            proc(
+                "cancel-execution",
+                vec![
+                    param("execution-id", "uuid", true),
+                    param("reason", "string", false),
+                ],
+                Some("void"),
+                ADMIN_CAP,
+                ExecutionClass::Atomic,
+            ),
+        ]
+    }
+
+    fn invoke(
+        &self,
+        procedure: &str,
+        arguments: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        match procedure {
+            "create-job" => self.invoke_create_job(arguments, context),
+            "update-job" => self.invoke_update_job(arguments, context),
+            "get-job" => self.invoke_get_job(arguments),
+            "list-jobs" => self.invoke_list_jobs(arguments),
+            "pause-job" => self.invoke_pause_job(arguments, context),
+            "resume-job" => self.invoke_resume_job(arguments, context),
+            "delete-job" => self.invoke_delete_job(arguments),
+            "trigger-now" => self.invoke_trigger_now(arguments),
+            "list-occurrences" => self.invoke_list_occurrences(arguments),
+            "cancel-execution" => self.invoke_cancel_execution(arguments),
+            _ => Err(ProcedureError::NotFound),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Per-procedure implementations
+// ---------------------------------------------------------------------
+
+impl ChronosProcedureProvider {
+    fn invoke_create_job(
+        &self,
+        args: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        let spec_json = expect_text(args, 0, "spec-json")?;
+        let spec: JobSpec = serde_json::from_str(spec_json)
+            .map_err(|e| ProcedureError::InvalidArgument(format!("spec-json: {e}")))?;
+        let created_by = Self::caller_principal(context);
+        let job = self
+            .store
+            .create_job(spec, created_by, self.now())
+            .map_err(scheduler_err_to_procedure_err)?;
+        Ok(ProcedureResult::Rows(vec![Value::String(job.id.to_string())]))
+    }
+
+    fn invoke_update_job(
+        &self,
+        args: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        let id = expect_uuid(args, 0, "job-id")?;
+        let expected_revision = expect_u64(args, 1, "expected-revision")?;
+        let spec_json = expect_text(args, 2, "spec-json")?;
+        let spec: JobSpec = serde_json::from_str(spec_json)
+            .map_err(|e| ProcedureError::InvalidArgument(format!("spec-json: {e}")))?;
+        let updated_by = Self::caller_principal(context);
+        let job = self
+            .store
+            .update_job(id, expected_revision, spec, updated_by, self.now())
+            .map_err(scheduler_err_to_procedure_err)?;
+        Ok(ProcedureResult::Rows(vec![Value::S64(job.revision as i64)]))
+    }
+
+    fn invoke_get_job(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        let id = expect_uuid(args, 0, "job-id")?;
+        let detail = self
+            .store
+            .get_job_detail(id)
+            .map_err(scheduler_err_to_procedure_err)?
+            .ok_or(ProcedureError::NotFound)?;
+        let json = serde_json::to_string(&detail)
+            .map_err(|e| ProcedureError::Internal(format!("serialize job-detail: {e}")))?;
+        Ok(ProcedureResult::Rows(vec![Value::String(json)]))
+    }
+
+    fn invoke_list_jobs(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        let namespace = opt_text(args, 0).map(str::to_owned);
+        let state = opt_text(args, 1)
+            .map(parse_job_state)
+            .transpose()?;
+        let cursor = opt_text(args, 2).map(str::to_owned);
+        let limit = opt_integer(args, 3).unwrap_or(50);
+        let filter = JobsFilter {
+            namespace,
+            state,
+            page: Some(PageRequest {
+                cursor,
+                limit: u32::try_from(limit).unwrap_or(50),
+            }),
+        };
+        let page = self
+            .store
+            .list_jobs(filter)
+            .map_err(scheduler_err_to_procedure_err)?;
+        let rows: Result<Vec<Value>, _> = page
+            .jobs
+            .iter()
+            .map(|s| {
+                serde_json::to_string(s)
+                    .map(Value::String)
+                    .map_err(|e| ProcedureError::Internal(format!("serialize summary: {e}")))
+            })
+            .collect();
+        Ok(ProcedureResult::Rows(rows?))
+    }
+
+    fn invoke_pause_job(
+        &self,
+        args: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        self.transition_state(args, context, JobState::Paused)
+    }
+
+    fn invoke_resume_job(
+        &self,
+        args: &[Value],
+        context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        self.transition_state(args, context, JobState::Enabled)
+    }
+
+    fn transition_state(
+        &self,
+        args: &[Value],
+        context: &InvocationContext,
+        new_state: JobState,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        let id = expect_uuid(args, 0, "job-id")?;
+        let expected_revision = expect_u64(args, 1, "expected-revision")?;
+        let updated_by = Self::caller_principal(context);
+        let job = self
+            .store
+            .set_job_state(id, expected_revision, new_state, updated_by, self.now())
+            .map_err(scheduler_err_to_procedure_err)?;
+        Ok(ProcedureResult::Rows(vec![Value::S64(job.revision as i64)]))
+    }
+
+    fn invoke_delete_job(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        let id = expect_uuid(args, 0, "job-id")?;
+        let expected_revision = expect_u64(args, 1, "expected-revision")?;
+        self.store
+            .delete_job(id, expected_revision)
+            .map_err(scheduler_err_to_procedure_err)?;
+        Ok(ProcedureResult::Void)
+    }
+
+    fn invoke_trigger_now(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        let id = expect_uuid(args, 0, "job-id")?;
+        let job = self
+            .store
+            .get_job(id)
+            .map_err(scheduler_err_to_procedure_err)?
+            .ok_or(ProcedureError::NotFound)?;
+        if !matches!(job.state, JobState::Enabled | JobState::Paused) {
+            return Err(ProcedureError::Conflict(format!(
+                "cannot trigger job in state {}",
+                job.state
+            )));
+        }
+        // Materialize an immediate-eligible occurrence at `now`. The
+        // deterministic occurrence-id keeps this idempotent — repeated
+        // trigger-now calls at the same clock instant produce the
+        // same id, and the store dedups via InsertResult.
+        let now = self.now();
+        let occ = Occurrence {
+            id: occurrence_id(job.id, job.revision, now),
+            job_id: job.id,
+            job_revision: job.revision,
+            scheduled_at: now,
+            eligible_at: now,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        self.store
+            .materialize_occurrences(job.id, job.revision, vec![occ.clone()], job.next_fire_at)
+            .map_err(scheduler_err_to_procedure_err)?;
+        // Workflow-id per ADR-0015 §Procedure surface: `chronos:{...}`.
+        // For S1 the id references the occurrence; when the dispatcher
+        // picks it up it creates the actual Execution.
+        Ok(ProcedureResult::WorkflowId(format!("chronos:{}", occ.id)))
+    }
+
+    fn invoke_list_occurrences(&self, args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        let job_id = expect_uuid(args, 0, "job-id")?;
+        let cursor = opt_text(args, 1).map(str::to_owned);
+        let limit = opt_integer(args, 2).unwrap_or(50);
+        let page = self
+            .store
+            .list_occurrences(
+                job_id,
+                PageRequest {
+                    cursor,
+                    limit: u32::try_from(limit).unwrap_or(50),
+                },
+            )
+            .map_err(scheduler_err_to_procedure_err)?;
+        let rows: Result<Vec<Value>, _> = page
+            .occurrences
+            .iter()
+            .map(|s| {
+                serde_json::to_string(s)
+                    .map(Value::String)
+                    .map_err(|e| ProcedureError::Internal(format!("serialize occurrence: {e}")))
+            })
+            .collect();
+        Ok(ProcedureResult::Rows(rows?))
+    }
+
+    fn invoke_cancel_execution(&self, _args: &[Value]) -> Result<ProcedureResult, ProcedureError> {
+        // S2: cooperative cancellation via a signal on the execution
+        // context. S1 returns Ok(Void) without side effect so callers
+        // can wire up their code paths.
+        Ok(ProcedureResult::Void)
+    }
+}
+
+// ---------------------------------------------------------------------
+// Argument decoders
+// ---------------------------------------------------------------------
+
+fn expect_text<'a>(
+    args: &'a [Value],
+    idx: usize,
+    name: &str,
+) -> Result<&'a str, ProcedureError> {
+    match args.get(idx) {
+        Some(Value::String(s)) => Ok(s.as_str()),
+        Some(other) => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected text, got {other:?}"
+        ))),
+        None => Err(ProcedureError::InvalidArgument(format!("{name}: missing"))),
+    }
+}
+
+fn opt_text<'a>(args: &'a [Value], idx: usize) -> Option<&'a str> {
+    match args.get(idx) {
+        Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+        Some(Value::Null) => None,
+        _ => None,
+    }
+}
+
+fn opt_integer(args: &[Value], idx: usize) -> Option<i64> {
+    match args.get(idx) {
+        Some(Value::S64(i)) => Some(*i),
+        _ => None,
+    }
+}
+
+fn expect_uuid(args: &[Value], idx: usize, name: &str) -> Result<JobId, ProcedureError> {
+    let s = expect_text(args, idx, name)?;
+    uuid::Uuid::parse_str(s)
+        .map_err(|e| ProcedureError::InvalidArgument(format!("{name}: {e}")))
+}
+
+fn expect_u64(args: &[Value], idx: usize, name: &str) -> Result<u64, ProcedureError> {
+    match args.get(idx) {
+        Some(Value::S64(i)) if *i >= 0 => Ok(*i as u64),
+        Some(Value::S64(i)) => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected non-negative integer, got {i}"
+        ))),
+        Some(other) => Err(ProcedureError::InvalidArgument(format!(
+            "{name}: expected integer, got {other:?}"
+        ))),
+        None => Err(ProcedureError::InvalidArgument(format!("{name}: missing"))),
+    }
+}
+
+fn parse_job_state(s: &str) -> Result<JobState, ProcedureError> {
+    match s {
+        "enabled" => Ok(JobState::Enabled),
+        "paused" => Ok(JobState::Paused),
+        "blocked" => Ok(JobState::Blocked),
+        "exhausted" => Ok(JobState::Exhausted),
+        "completed" => Ok(JobState::Completed),
+        "failed" => Ok(JobState::Failed),
+        "deleted" => Ok(JobState::Deleted),
+        _ => Err(ProcedureError::InvalidArgument(format!(
+            "unknown job state '{s}'"
+        ))),
+    }
+}
+
+fn scheduler_err_to_procedure_err(e: SchedulerError) -> ProcedureError {
+    use SchedulerError as SE;
+    match e {
+        SE::NotFound(_) => ProcedureError::NotFound,
+        SE::Unauthorized(_) => ProcedureError::Unauthorized,
+        SE::Conflict(_) | SE::CapabilityRevoked(_) => ProcedureError::Conflict(e.to_string()),
+        SE::InvalidSchedule(_)
+        | SE::InvalidTarget(_)
+        | SE::InvalidPolicy(_)
+        | SE::UnsupportedGuarantee(_)
+        | SE::UnsupportedTarget(_)
+        | SE::PlacementUnavailable(_)
+        | SE::InterfaceHashMismatch(_) => ProcedureError::InvalidArgument(e.to_string()),
+        SE::StorageError(_) | SE::InternalError(_) => ProcedureError::Internal(e.to_string()),
+    }
+}
+
+fn proc(
+    name: &str,
+    parameters: Vec<ParameterDefinition>,
+    returns_kind: Option<&str>,
+    required_capability: &str,
+    execution_class: ExecutionClass,
+) -> ProcedureDefinition {
+    ProcedureDefinition {
+        schema_name: SCHEMA.into(),
+        procedure_name: name.into(),
+        parameters,
+        returns: returns_kind.map(|k| ReturnShape {
+            shape_kind: k.into(),
+        }),
+        required_capability: required_capability.into(),
+        execution_class,
+    }
+}
+
+fn param(name: &str, ty: &str, required: bool) -> ParameterDefinition {
+    ParameterDefinition {
+        parameter_name: name.into(),
+        parameter_type: ty.into(),
+        required,
+    }
+}
+
+// Suppress unused-import warnings — kept for future use.
+#[allow(dead_code)]
+type _Keep = (JobPolicies, PlacementPolicy, Schedule, ExecutionIdentity, KeyValue);
+
+// ---------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    use wasmos_time::VirtualClock;
+
+    use crate::store::InMemoryStore;
+    use crate::types::{
+        ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy, ExecutionIdentity,
+        InvocationTarget, JobPolicies, JobSpec, LocalityPolicy, MisfirePolicy, OnceSchedule,
+        PlacementFallback, PlacementPolicy, RetentionPolicy, RetryPolicy, Schedule, ServiceTarget,
+        TimeoutPolicy,
+    };
+
+    fn ctx() -> InvocationContext {
+        InvocationContext {
+            principal: "operator".into(),
+            capabilities: vec![ADMIN_CAP.into(), READ_CAP.into()],
+            correlation_id: "corr-1".into(),
+            operation_id: None,
+        }
+    }
+
+    fn make_provider() -> (Arc<InMemoryStore>, Arc<VirtualClock>, ChronosProcedureProvider) {
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let provider = ChronosProcedureProvider::new(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+        );
+        (inmem, vclock, provider)
+    }
+
+    fn valid_spec() -> JobSpec {
+        JobSpec {
+            namespace: "prod".into(),
+            name: "nightly".into(),
+            schedule: Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_800_000_060),
+            }),
+            target: InvocationTarget::Service(ServiceTarget {
+                service: "wasmos.components".into(),
+                operation: "start".into(),
+                request: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            }),
+            identity: ExecutionIdentity {
+                principal: PrincipalRef {
+                    kind: PrincipalKind::Service,
+                    id: "wasmos-chronos".into(),
+                },
+                grants: vec![],
+                interface_hash: None,
+            },
+            policies: JobPolicies {
+                misfire_grace_period: crate::types::Duration::from_secs(60),
+                misfire: MisfirePolicy::FireOnce,
+                concurrency: ConcurrencyPolicy::ForbidOverlap,
+                retry: RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(1)),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                },
+                timeout: TimeoutPolicy {
+                    start_timeout: None,
+                    execution_timeout: None,
+                    cancellation_grace_period: crate::types::Duration::from_secs(30),
+                },
+                delivery: DeliveryPolicy::AtLeastOnce,
+                retention: RetentionPolicy {
+                    successful_executions: crate::types::Duration::from_secs(604_800),
+                    failed_executions: crate::types::Duration::from_secs(2_592_000),
+                    maximum_executions: None,
+                },
+            },
+            placement: PlacementPolicy {
+                required_features: vec![],
+                preferred_features: vec![],
+                required_labels: vec![],
+                preferred_labels: vec![],
+                locality: LocalityPolicy::PreferLocal,
+                fallback: PlacementFallback::Wait,
+            },
+            metadata: vec![],
+            enabled: true,
+        }
+    }
+
+    #[test]
+    fn procedures_returns_ten_definitions_under_wasmos_chronos_schema() {
+        let (_, _, provider) = make_provider();
+        let defs = provider.procedures();
+        assert_eq!(defs.len(), 10);
+        for d in &defs {
+            assert_eq!(d.schema_name, "wasmos.chronos");
+        }
+        let names: Vec<&str> = defs.iter().map(|d| d.procedure_name.as_str()).collect();
+        for expected in [
+            "create-job",
+            "update-job",
+            "get-job",
+            "list-jobs",
+            "pause-job",
+            "resume-job",
+            "delete-job",
+            "trigger-now",
+            "list-occurrences",
+            "cancel-execution",
+        ] {
+            assert!(names.contains(&expected), "missing procedure {expected}");
+        }
+    }
+
+    #[test]
+    fn create_job_then_get_job_round_trips_through_provider() {
+        let (_, _, provider) = make_provider();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap();
+        let job_id_str = match created {
+            ProcedureResult::Rows(mut rows) => match rows.remove(0) {
+                Value::String(s) => s,
+                other => panic!("expected Text, got {other:?}"),
+            },
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        let got = provider
+            .invoke("get-job", &[Value::String(job_id_str.clone())], &ctx())
+            .unwrap();
+        match got {
+            ProcedureResult::Rows(rows) => assert_eq!(rows.len(), 1),
+            other => panic!("expected Rows, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pause_resume_toggle_bumps_revision_via_procedures() {
+        let (_, _, provider) = make_provider();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap();
+        let job_id = match created {
+            ProcedureResult::Rows(mut rows) => rows.remove(0),
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        let paused = provider
+            .invoke("pause-job", &[job_id.clone(), Value::S64(1)], &ctx())
+            .unwrap();
+        assert!(matches!(paused, ProcedureResult::Rows(_)));
+        let resumed = provider
+            .invoke("resume-job", &[job_id, Value::S64(2)], &ctx())
+            .unwrap();
+        if let ProcedureResult::Rows(rows) = resumed {
+            assert_eq!(rows[0], Value::S64(3));
+        } else {
+            panic!("expected Rows");
+        }
+    }
+
+    #[test]
+    fn delete_with_stale_revision_returns_conflict() {
+        let (_, _, provider) = make_provider();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap();
+        let job_id = match created {
+            ProcedureResult::Rows(mut rows) => rows.remove(0),
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        let err = provider
+            .invoke("delete-job", &[job_id, Value::S64(999)], &ctx())
+            .unwrap_err();
+        assert!(matches!(err, ProcedureError::Conflict(_)));
+    }
+
+    #[test]
+    fn trigger_now_returns_workflow_id_prefixed_with_chronos() {
+        let (_, _, provider) = make_provider();
+        let spec_json = serde_json::to_string(&valid_spec()).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap();
+        let job_id = match created {
+            ProcedureResult::Rows(mut rows) => rows.remove(0),
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        let triggered = provider.invoke("trigger-now", &[job_id], &ctx()).unwrap();
+        match triggered {
+            ProcedureResult::WorkflowId(s) => assert!(s.starts_with("chronos:")),
+            other => panic!("expected WorkflowId, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn list_jobs_filters_by_state() {
+        let (_, _, provider) = make_provider();
+        let mut spec1 = valid_spec();
+        spec1.name = "job-1".into();
+        let mut spec2 = valid_spec();
+        spec2.name = "job-2".into();
+        spec2.enabled = false;
+        provider
+            .invoke(
+                "create-job",
+                &[Value::String(serde_json::to_string(&spec1).unwrap())],
+                &ctx(),
+            )
+            .unwrap();
+        provider
+            .invoke(
+                "create-job",
+                &[Value::String(serde_json::to_string(&spec2).unwrap())],
+                &ctx(),
+            )
+            .unwrap();
+        let listed = provider
+            .invoke(
+                "list-jobs",
+                &[
+                    Value::String(String::new()), // namespace: any
+                    Value::String("enabled".into()),
+                ],
+                &ctx(),
+            )
+            .unwrap();
+        if let ProcedureResult::Rows(rows) = listed {
+            assert_eq!(rows.len(), 1);
+        } else {
+            panic!("expected Rows");
+        }
+    }
+
+    #[test]
+    fn unknown_procedure_returns_not_found() {
+        let (_, _, provider) = make_provider();
+        let err = provider.invoke("does-not-exist", &[], &ctx()).unwrap_err();
+        assert!(matches!(err, ProcedureError::NotFound));
+    }
+
+    #[test]
+    fn create_job_with_invalid_spec_returns_invalid_argument() {
+        let (_, _, provider) = make_provider();
+        let err = provider
+            .invoke("create-job", &[Value::String("not json".into())], &ctx())
+            .unwrap_err();
+        assert!(matches!(err, ProcedureError::InvalidArgument(_)));
+    }
+}
