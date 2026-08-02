@@ -224,6 +224,10 @@ export class SqliteReplayStorage implements ReplayStorage {
             if (savedAt < cutoff) continue;
             const sample: Sample = {
                 keyExpr: row.key_expr as string,
+                // Replay-restored samples are always put — the store
+                // does not persist delete samples (deletes signal
+                // absence and would be redundant on replay).
+                kind: 'put',
                 payload: row.payload as Uint8Array,
                 encoding: (row.encoding as string) ?? '',
             };

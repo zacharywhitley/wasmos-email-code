@@ -24,6 +24,12 @@ export interface SourceInfo {
 }
 
 /**
+ * Milestone 45 — sample kind. Put samples carry a payload; Delete
+ * samples signal absence of a value at the key.
+ */
+export type SampleKind = 'put' | 'delete';
+
+/**
  * One Zenoh Sample as delivered to a subscriber. Mirrors the WIT
  * `sample` record.
  */
@@ -35,8 +41,15 @@ export interface Sample {
      */
     keyExpr: string;
     /**
+     * Milestone 45 — sample kind. `'delete'` samples carry an empty
+     * `payload` and signal absence; `'put'` samples carry the
+     * published value.
+     */
+    kind: SampleKind;
+    /**
      * The published payload as raw bytes. Interpretation is
      * application-defined; see `encoding` for the advertised MIME.
+     * Empty for `kind: 'delete'` samples.
      */
     payload: Uint8Array;
     /**

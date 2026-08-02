@@ -224,6 +224,12 @@ export interface RawSession {
      * the raw side is missing.
      */
     declarePublisher?(keyExpr: string): Promise<RawPublisher>;
+    /**
+     * Milestone 45 — publish a Delete sample on `keyExpr`. Optional
+     * at runtime: pre-M45 transpiled artifacts don't expose it;
+     * wrapper `Session.delete` feature-detects and throws if absent.
+     */
+    delete?(keyExpr: string): Promise<void>;
     get(
         selector: string,
         payload: Uint8Array | undefined,
@@ -306,9 +312,17 @@ export interface RawSubscription {
     close(): Promise<void>;
 }
 
+/**
+ * Milestone 45 — raw jco-side sample-kind enum. Mirrors the WIT
+ * `enum sample-kind { put, delete }`.
+ */
+export type RawSampleKind = 'put' | 'delete';
+
 /** Raw jco-side sample. */
 export interface RawSample {
     keyExpr: string;
+    /** Milestone 45 — put vs delete distinction. */
+    kind: RawSampleKind;
     payload: Uint8Array;
     encoding: string;
     timestampNs?: bigint;

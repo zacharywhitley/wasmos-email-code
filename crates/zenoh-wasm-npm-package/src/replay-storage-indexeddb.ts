@@ -294,6 +294,9 @@ export class IndexedDBReplayStorage implements ReplayStorage {
                         seq: seqBig,
                         sample: {
                             keyExpr: rec.keyExpr,
+                            // Replay-restored samples are always put —
+                            // the store does not persist delete samples.
+                            kind: 'put',
                             payload: rec.payload,
                             encoding: rec.encoding,
                             timestampNs: rec.timestampNs,

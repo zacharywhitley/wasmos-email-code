@@ -8,11 +8,11 @@
 // upstream Sample.
 
 use zenoh::query::Reply as ZenohReply;
-use zenoh::sample::{Sample as ZenohSample, SourceInfo as ZenohSourceInfo};
+use zenoh::sample::{Sample as ZenohSample, SampleKind as ZenohSampleKind, SourceInfo as ZenohSourceInfo};
 
 use crate::bindings::exports::zenoh::runtime::session::{
     Reply as WitReply, ReplyResult as WitReplyResult, Sample as WitSample,
-    SourceInfo as WitSourceInfo,
+    SampleKind as WitSampleKind, SourceInfo as WitSourceInfo,
 };
 
 /// Lift an upstream `Sample` into the WIT-shaped record. Every field
@@ -22,6 +22,13 @@ use crate::bindings::exports::zenoh::runtime::session::{
 pub fn sample_to_wit(sample: &ZenohSample) -> WitSample {
     WitSample {
         key_expr: sample.key_expr().as_str().to_string(),
+        // Milestone 45 — surface the SampleKind (put/delete) on the
+        // WIT boundary. Upstream's SampleKind is #[non_exhaustive] but
+        // in Zenoh 1.9.0 the only variants are Put and Delete.
+        kind: match sample.kind() {
+            ZenohSampleKind::Put => WitSampleKind::Put,
+            ZenohSampleKind::Delete => WitSampleKind::Delete,
+        },
         payload: sample.payload().to_bytes().into_owned(),
         encoding: sample.encoding().to_string(),
         timestamp_ns: sample.timestamp().and_then(|ts| {
@@ -80,6 +87,9 @@ pub fn source_info_to_wit(info: Option<&ZenohSourceInfo>) -> Option<WitSourceInf
 /// future divergence stays localized.
 pub fn sample_to_wit_reply(sample: &ZenohSample) -> WitReply {
     let s = sample_to_wit(sample);
+    // WitReply does NOT carry `kind` — queryables return Put samples;
+    // the reply record was deliberately kept distinct in the M45 doc
+    // so future reply-only metadata can grow without widening sample.
     WitReply {
         key_expr: s.key_expr,
         payload: s.payload,

@@ -2040,6 +2040,30 @@ export class Session implements SessionGate {
     }
 
     /**
+     * Milestone 45 — publish a Delete sample on `keyExpr`. Subscribers
+     * on matching keys observe it as a `Sample` with `kind: 'delete'`
+     * and an empty payload. Semantically distinct from a `put` with
+     * empty payload — Delete signals absence, not "empty value".
+     *
+     * @example
+     * ```ts
+     * await sess.delete('demo/config/legacy');
+     * ```
+     */
+    async delete(keyExpr: string): Promise<void> {
+        this.guardOpen();
+        if (typeof this.raw.delete !== 'function') {
+            throw new Error(
+                'session.delete unavailable — the loaded wasm baseline predates M45. ' +
+                'Rebuild the runtime via crates/zenoh-wasm-npm-package/scripts/regen-runtime.sh.',
+            );
+        }
+        return this.runGuarded(`session.delete(${keyExpr})`, async () =>
+            wrapAsync(async () => await this.raw.delete!(keyExpr)),
+        );
+    }
+
+    /**
      * Milestone 44 — declare a publisher on `keyExpr`. Returns a
      * `Publisher` for repeat `put` / `delete` on that key. Cheaper
      * than repeated `session.put(keyExpr, ...)` because upstream

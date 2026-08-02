@@ -458,6 +458,24 @@ impl GuestSession for SessionResource {
         self.put_impl(key_expr, payload, None)
     }
 
+    /// Milestone 45 — Session::delete forwards to upstream
+    /// `Session::delete(key_expr).await`. Publishes a Delete sample
+    /// (SampleKind::Delete) on the key; subscribers on matching
+    /// key-exprs observe it as a `sample` with `kind: delete`.
+    fn delete(&self, key_expr: String) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            session
+                .delete(key_expr.as_str())
+                .await
+                .map_err(|e| SessionError::Other(format!("session.delete failed: {e}")))
+        })
+    }
+
     /// Milestone 30-wit-observability — companion to `put` with a
     /// per-call `congestion-control` override. Shared body with
     /// `put` via `SessionResource::put_impl`; the only difference is

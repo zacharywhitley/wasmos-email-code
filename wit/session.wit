@@ -88,15 +88,28 @@ interface session {
         source-sn: u64,
     }
 
+    /// Milestone 45 — the kind of a Zenoh sample. Put samples carry
+    /// a payload; Delete samples signal the absence of a value at
+    /// the key. Mirrors upstream `zenoh::sample::SampleKind`.
+    enum sample-kind {
+        put,
+        delete,
+    }
+
     /// One Zenoh Sample as delivered to a subscriber. Full field set
-    /// per P1.1 resolution 2026-07-30.
+    /// per P1.1 resolution 2026-07-30 (M45: added `kind` field).
     record sample {
         /// The concrete key expression this sample was published on.
         /// May be a subset of the subscriber's `key-expr` (subscribers
         /// take a wildcard; samples arrive with the concrete key).
         key-expr: string,
+        /// Milestone 45 — sample kind (`put` or `delete`). Delete
+        /// samples carry an empty `payload`; consumers should switch
+        /// on this field before interpreting the payload.
+        kind: sample-kind,
         /// The published payload as raw bytes. Interpretation is
         /// application-defined; see `encoding` for the advertised MIME.
+        /// Empty for `kind: delete` samples.
         payload: list<u8>,
         /// Encoding advertised by the publisher (mime-ish string, e.g.
         /// `"text/plain"`, `"application/json"`, `"application/octet-
@@ -636,6 +649,14 @@ interface session {
         /// message enters the local send queue; does NOT wait for peer
         /// acknowledgement.
         put: func(key-expr: string, payload: list<u8>) -> result<_, session-error>;
+
+        /// Milestone 45 — publish a Delete sample on `key-expr`.
+        /// Wraps upstream `Session::delete(key_expr).await`. Subscribers
+        /// on a matching key-expr receive a `sample` with
+        /// `kind: delete` and an empty payload. Semantically distinct
+        /// from a `put` with empty payload — Delete signals absence,
+        /// not "empty value".
+        delete: func(key-expr: string) -> result<_, session-error>;
 
         /// Milestone 30-wit-observability — companion to `put` that
         /// accepts a per-call `congestion-control` override. Kept as

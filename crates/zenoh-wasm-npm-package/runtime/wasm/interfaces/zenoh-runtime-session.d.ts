@@ -36,8 +36,17 @@ export interface SourceInfo {
   sourceId: string,
   sourceSn: bigint,
 }
+/**
+ * # Variants
+ * 
+ * ## `"put"`
+ * 
+ * ## `"delete"`
+ */
+export type SampleKind = 'put' | 'delete';
 export interface Sample {
   keyExpr: string,
+  kind: SampleKind,
   payload: Uint8Array,
   encoding: string,
   timestampNs?: bigint,
@@ -152,6 +161,7 @@ export class Session {
    */
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
+  'delete'(keyExpr: string): void;
   putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined): void;
   putStats(): PutStats;
   resetPutStats(): void;
