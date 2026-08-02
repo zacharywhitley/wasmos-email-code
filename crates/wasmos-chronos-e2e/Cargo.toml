@@ -1,0 +1,32 @@
+[package]
+name = "wasmos-chronos-e2e"
+version = "0.1.0"
+edition = "2021"
+description = "End-to-end integration tests for wasmos-chronos through a real SqlService::execute pipeline. Kept as a separate crate so the primary wasmos-chronos crate's unit-test compile stays fast — pulling wasmos-runtime as a dev-dep of wasmos-chronos triggers a full workspace rebuild (wasmtime, reqwest, wasm-continuity, ducklink, duckdb, sqlite-component-core) on every `cargo test -p wasmos-chronos`. Landing S1h of ADR-0015."
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+
+[dev-dependencies]
+# The service under test.
+wasmos-chronos = { path = "../wasmos-chronos" }
+# Provides SqlService — the CALL entry point Chronos registers into.
+# Same dev-dep pattern wasmos-scheduler and wasmos-capability-authority
+# use in their own e2e tests, but factored into this separate crate to
+# avoid the CPU-cost issue that would attach to wasmos-chronos itself.
+wasmos-runtime = { path = "../.." }
+# ProcedureProvider surface + Value cell type for asserting on rows.
+wasmos-sql-types = { path = "../wasmos-sql-types" }
+# Clock trait used to construct the Chronos provider.
+wasmos-time = { path = "../wasmos-time" }
+# tokio for the SqlService construction (which happens on the ambient
+# runtime).
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+doc_markdown = "allow"
