@@ -142,7 +142,7 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
                     required: true,
                 },
                 ParameterDefinition {
-                    parameter_name: "idempotency_key".into(),
+                    parameter_name: "idempotency-key".into(),
                     parameter_type: "string".into(),
                     required: false,
                 },
@@ -158,7 +158,7 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             schema_name: SCHEMA.into(),
             procedure_name: "cancel".into(),
             parameters: vec![ParameterDefinition {
-                parameter_name: "job_id".into(),
+                parameter_name: "job-id".into(),
                 parameter_type: "uuid".into(),
                 required: true,
             }],
@@ -173,7 +173,7 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             schema_name: SCHEMA.into(),
             procedure_name: "pause".into(),
             parameters: vec![ParameterDefinition {
-                parameter_name: "job_id".into(),
+                parameter_name: "job-id".into(),
                 parameter_type: "uuid".into(),
                 required: true,
             }],
@@ -188,7 +188,7 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             schema_name: SCHEMA.into(),
             procedure_name: "resume".into(),
             parameters: vec![ParameterDefinition {
-                parameter_name: "job_id".into(),
+                parameter_name: "job-id".into(),
                 parameter_type: "uuid".into(),
                 required: true,
             }],
@@ -203,7 +203,7 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             schema_name: SCHEMA.into(),
             procedure_name: "trigger-now".into(),
             parameters: vec![ParameterDefinition {
-                parameter_name: "job_id".into(),
+                parameter_name: "job-id".into(),
                 parameter_type: "uuid".into(),
                 required: true,
             }],
@@ -233,7 +233,7 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             schema_name: SCHEMA.into(),
             procedure_name: "describe".into(),
             parameters: vec![ParameterDefinition {
-                parameter_name: "job_id".into(),
+                parameter_name: "job-id".into(),
                 parameter_type: "uuid".into(),
                 required: true,
             }],
@@ -249,12 +249,12 @@ fn build_definitions() -> Vec<ProcedureDefinition> {
             procedure_name: "purge-history".into(),
             parameters: vec![
                 ParameterDefinition {
-                    parameter_name: "job_id".into(),
+                    parameter_name: "job-id".into(),
                     parameter_type: "uuid".into(),
                     required: true,
                 },
                 ParameterDefinition {
-                    parameter_name: "older_than".into(),
+                    parameter_name: "older-than".into(),
                     parameter_type: "string".into(),
                     required: true,
                 },
