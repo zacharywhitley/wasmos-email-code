@@ -12095,6 +12095,17 @@ pub(crate) struct AsyncTaskTable {
     /// implicit-task fallback. `context.get`/`context.set` route
     /// through this task's [`TaskEntry`].
     current_task: Option<AsyncTaskId>,
+    /// Re-entry depth for the currently-in-flight task. §15.9: JSPI
+    /// suspend/resume in the browser can cause
+    /// `call_export_async_core` to nest inside the callback body's
+    /// suspended frame. Without this counter, the nested
+    /// [`Self::begin_task`] would silently allocate a fresh id and
+    /// strand the outer's context slots. With it, nested begin_task
+    /// returns the existing id and increments depth; end_task
+    /// decrements and only actually retires the task when depth hits
+    /// zero. Behavior on non-nested calls is unchanged (depth cycles
+    /// 0 → 1 → 0 per lift).
+    current_depth: u32,
     /// Next id to hand out on [`Self::begin_task`]. Starts at 1 (id 0
     /// is [`IMPLICIT_TASK_ID`]).
     next_task_id: AsyncTaskId,
@@ -12117,6 +12128,7 @@ impl Default for AsyncTaskTable {
             backpressure: 0,
             tasks,
             current_task: None,
+            current_depth: 0,
             next_task_id: IMPLICIT_TASK_ID + 1,
             return_value: None,
             completed: false,
@@ -12183,46 +12195,53 @@ impl AsyncTaskTable {
         entry.context[idx] = Some(value);
     }
 
-    /// Tier-B: allocate a fresh task id and mark it current. Called
-    /// from [`RuntimeInstance::call_export_async_core`] at the start
-    /// of each async lift. Every context.get/context.set from that
-    /// lift (and its callback iterations) key against the returned
-    /// id, so the callback re-entry after a JSPI suspend sees the
-    /// same slots the lift wrote.
+    /// Tier-B: enter an async task scope. Returns the task id whose
+    /// context ops (`context.get`/`context.set`) should key against.
     ///
-    /// M12c is single-task-per-runtime — nesting `begin_task` while a
-    /// prior task is still in flight would be a scheduler feature we
-    /// don't support here. Detected via debug-assert; in release we
-    /// let the outer task's context live on under its own id and the
-    /// new task gets a fresh id (the outer's slots are recoverable
-    /// once `end_task` cycles through).
+    /// Called from [`RuntimeInstance::call_export_async_core`] at the
+    /// start of each async lift. §15.9: nested entry during a
+    /// suspended in-flight task (e.g. JSPI resume of a callback body
+    /// that re-enters `call_export_async_core`) returns the existing
+    /// task id and increments a depth counter. The outer's
+    /// `end_task` decrements; the entry only retires when depth hits
+    /// zero. Non-nested calls behave exactly as before (0 → 1 → 0).
+    ///
+    /// The nested-reuse path is why the browser counter's mount
+    /// stopped tripping wit-bindgen's
+    /// `assert!(!state.is_null())` in the inline-callback body:
+    /// before this change, a nested begin_task would allocate a
+    /// fresh id and strand the outer's `context.set(state)` pointer.
     pub(crate) fn begin_task(&mut self) -> AsyncTaskId {
-        debug_assert!(
-            self.current_task.is_none(),
-            "AsyncTaskTable::begin_task called while task {:?} is still in flight — \
-             M12c is single-task-per-runtime; a scheduler-driven follow-up needs a \
-             per-task waitable set before nested begin_task is meaningful",
-            self.current_task,
-        );
+        if let Some(existing) = self.current_task {
+            self.current_depth = self.current_depth.saturating_add(1);
+            return existing;
+        }
         let id = self.next_task_id;
         self.next_task_id = self.next_task_id.saturating_add(1);
         self.tasks.insert(id, TaskEntry::default());
         self.current_task = Some(id);
+        self.current_depth = 1;
         self.return_value = None;
         self.completed = false;
         id
     }
 
-    /// Tier-B: drop the currently-in-flight task's per-task storage
-    /// and clear `current_task`. Called from
-    /// [`RuntimeInstance::call_export_async_core`] once the callback
-    /// loop settles (task.return fired) so a subsequent lift on the
-    /// same instance starts from a clean slate. Idempotent when no
-    /// task is in flight; drops the entry unconditionally to keep
-    /// `tasks` from growing without bound across many lifts.
+    /// Tier-B: exit an async task scope. Symmetric with
+    /// [`Self::begin_task`]. Decrements the re-entry depth counter;
+    /// only actually retires the current task's per-task storage
+    /// when depth hits zero — so a JSPI-driven nested exit does not
+    /// prematurely clear the outer's context.
+    ///
+    /// Idempotent when no task is in flight (depth already zero).
     pub(crate) fn end_task(&mut self) {
-        if let Some(id) = self.current_task.take() {
-            self.tasks.remove(&id);
+        if self.current_depth == 0 {
+            return;
+        }
+        self.current_depth -= 1;
+        if self.current_depth == 0 {
+            if let Some(id) = self.current_task.take() {
+                self.tasks.remove(&id);
+            }
         }
     }
 
@@ -12291,7 +12310,12 @@ impl AsyncTaskTable {
     /// wit-bindgen-rt's async_support actually cares about.
     #[allow(dead_code)] // tier-B subsumes this; kept for the reset-still-works regression test
     pub(crate) fn reset_for_new_task(&mut self) {
-        self.end_task();
+        // Force full teardown regardless of depth — the legacy caller
+        // wants a clean slate, not depth-aware end_task semantics.
+        if let Some(id) = self.current_task.take() {
+            self.tasks.remove(&id);
+        }
+        self.current_depth = 0;
         if let Some(entry) = self.tasks.get_mut(&IMPLICIT_TASK_ID) {
             entry.context.clear();
         }
@@ -16584,6 +16608,90 @@ mod tests {
         assert!(t.current_task().is_none());
         t.set_context(5, 0x1234);
         assert_eq!(t.get_context(5), 0x1234);
+    }
+
+    #[test]
+    fn tier_b_nested_begin_task_returns_existing_id_and_preserves_context() {
+        // §15.9 regression: JSPI suspend/resume can nest a fresh
+        // call_export_async_core entry inside a suspended callback
+        // frame. Before the depth counter, that nested begin_task
+        // allocated a new id and stranded the outer's context.set
+        // pointer on the prior task — which manifested as
+        // wit-bindgen's `assert!(!state.is_null())` firing on the
+        // very next context.get.
+        let mut t = AsyncTaskTable::default();
+        let outer = t.begin_task();
+        assert_eq!(outer, 1, "outer gets a fresh id");
+        // Outer stashes a context pointer.
+        t.set_context(0, 0xC0FFEE_u64);
+        // Nested begin_task must return the SAME id and NOT allocate
+        // fresh (otherwise current_task flips to a new id with empty
+        // context and the outer's pointer is stranded).
+        let nested = t.begin_task();
+        assert_eq!(nested, outer, "nested begin_task returns existing id");
+        // Context is still visible from the nested scope.
+        assert_eq!(
+            t.get_context(0),
+            0xC0FFEE_u64,
+            "context survives the nested scope"
+        );
+        // Nested end_task decrements depth but doesn't retire.
+        t.end_task();
+        assert_eq!(
+            t.current_task(),
+            Some(outer),
+            "current_task still set after inner end_task"
+        );
+        assert_eq!(
+            t.get_context(0),
+            0xC0FFEE_u64,
+            "outer context survives inner end_task"
+        );
+        // Outer end_task actually retires.
+        t.end_task();
+        assert!(t.current_task().is_none(), "outer end_task clears");
+        assert_eq!(
+            t.get_context(0),
+            0,
+            "context drops after outer retirement"
+        );
+    }
+
+    #[test]
+    fn tier_b_multiple_nested_scopes_track_depth_correctly() {
+        // Three levels of nesting cycle 0 → 1 → 2 → 3 → 2 → 1 → 0.
+        let mut t = AsyncTaskTable::default();
+        let id1 = t.begin_task();
+        let id2 = t.begin_task();
+        let id3 = t.begin_task();
+        assert_eq!(id1, id2);
+        assert_eq!(id2, id3, "all three see the same task id");
+        t.set_context(5, 0xABCD);
+        // Unwind two levels — task still live.
+        t.end_task();
+        t.end_task();
+        assert_eq!(t.current_task(), Some(id1));
+        assert_eq!(t.get_context(5), 0xABCD);
+        // Final end retires.
+        t.end_task();
+        assert!(t.current_task().is_none());
+    }
+
+    #[test]
+    fn tier_b_over_end_task_is_a_safe_noop() {
+        // Calling end_task without a matching begin_task must not
+        // panic or corrupt state — the AsyncTaskGuard's Drop fires
+        // once per guard, but a mis-scoped guard could otherwise
+        // wrap-around depth into a huge count.
+        let mut t = AsyncTaskTable::default();
+        t.end_task();
+        t.end_task();
+        assert!(t.current_task().is_none());
+        // Fresh begin/end still works after the over-ends.
+        let id = t.begin_task();
+        assert_eq!(id, 1);
+        t.end_task();
+        assert!(t.current_task().is_none());
     }
 
     #[test]
