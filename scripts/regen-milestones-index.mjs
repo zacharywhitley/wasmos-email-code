@@ -347,26 +347,25 @@ function renderTopicIndex(docs) {
     return sections.join("\n");
 }
 
-function renderChainHighlights(docs) {
-    // Walk directed followup edges only, forming linear chains. A
-    // chain starts at a doc that is NOT itself referenced by any other
-    // doc's followup_milestones list (i.e., it is a chain root within
-    // the docs that have front-matter). At each step, pick the
-    // followup with the earliest date (tie-broken by milestone id) to
-    // extend a single linear rendering. Chains of length < 3 are
-    // suppressed. Chains are grouped and sorted by topic + earliest
-    // date, then rendered under the dominant topic's heading.
-    const byId = new Map();
-    for (const doc of docs) {
-        if (!doc.frontMatter) continue;
-        const id = doc.frontMatter.milestone || milestoneIdFromFile(doc.file);
-        byId.set(id, doc);
-    }
-    const followedBy = new Map(); // id -> [followup ids that exist in byId]
-    const inbound = new Map(); // id -> [predecessor ids]
-    for (const [id, doc] of byId) {
-        const followups = (doc.frontMatter.followup_milestones || []).filter((f) =>
-            byId.has(f)
+// Walk directed followup edges within a subset of doc ids, forming
+// linear chains. A chain starts at a doc that is NOT itself referenced
+// by any other doc's followup_milestones list within the subset (i.e.,
+// in-degree zero over the subset). At each step, pick the followup with
+// the earliest date (tie-broken by milestone id) to extend a single
+// linear rendering. Returns chains without any length filtering — the
+// caller decides which ones to keep.
+function computeChains(docIds, byId) {
+    const inSet = new Set(docIds);
+    const followedBy = new Map();
+    const inbound = new Map();
+    for (const id of docIds) {
+        const doc = byId.get(id);
+        if (!doc || !doc.frontMatter) {
+            followedBy.set(id, []);
+            continue;
+        }
+        const followups = (doc.frontMatter.followup_milestones || []).filter(
+            (f) => inSet.has(f)
         );
         followedBy.set(id, followups);
         for (const f of followups) {
@@ -375,7 +374,7 @@ function renderChainHighlights(docs) {
         }
     }
     const roots = [];
-    for (const id of byId.keys()) {
+    for (const id of docIds) {
         if (!inbound.has(id) && (followedBy.get(id) || []).length > 0) {
             roots.push(id);
         }
@@ -399,13 +398,40 @@ function renderChainHighlights(docs) {
             seenInChain.add(pick);
             cur = pick;
         }
-        if (chain.length >= 3) chains.push(chain);
+        chains.push(chain);
     }
+    return chains;
+}
 
-    // Sort chains by (topic key order, earliest date).
+function renderChainHighlights(docs, { minLength = 3 } = {}) {
+    // Two-pass walk:
+    //   Pass A — full-history walk over every front-matter'd doc.
+    //   Yields the "foundation megachain" plus any chain whose root
+    //   has no inbound followup edge in the full doc set (e.g.,
+    //   M23-flake, M29-widen-schedule). Sort by topic + earliest date.
+    //   Pass B — per-topic walks, restricted to that topic's docs.
+    //   Surfaces sub-chains whose roots were consumed into Pass A's
+    //   greedy walk because a foundation predecessor picked a
+    //   different, earlier-dated followup and left the topic root
+    //   orphaned (in-degree > 0 in the full set, but in-degree 0 in
+    //   the topic subset). Skips any chain whose members are entirely
+    //   covered by earlier passes.
+    const byId = new Map();
+    for (const doc of docs) {
+        if (!doc.frontMatter) continue;
+        const id = doc.frontMatter.milestone || milestoneIdFromFile(doc.file);
+        byId.set(id, doc);
+    }
+    const allIds = [...byId.keys()];
+
     const topicOrder = new Map();
     TOPICS.forEach((t, i) => topicOrder.set(t.key, i));
-    chains.sort((a, b) => {
+
+    // Pass A.
+    const fullChains = computeChains(allIds, byId).filter(
+        (c) => c.length >= minLength
+    );
+    fullChains.sort((a, b) => {
         const topicA = chainTopic(a, byId);
         const topicB = chainTopic(b, byId);
         const oa = topicOrder.has(topicA) ? topicOrder.get(topicA) : 999;
@@ -417,16 +443,56 @@ function renderChainHighlights(docs) {
         return a[0] < b[0] ? -1 : 1;
     });
 
-    if (chains.length === 0) {
+    const sections = [];
+    const covered = new Set();
+    // The first (longest, foundation-anchored) Pass A chain is the
+    // megachain; flag it explicitly in the heading. All other Pass A
+    // chains render with the plain "root → tail (topic)" heading the
+    // pre-M36 generator used.
+    let megachainMarked = false;
+    for (const chain of fullChains) {
+        const topic = chainTopic(chain, byId);
+        const isMega = !megachainMarked && topic === "foundation" && chain.length >= 20;
+        if (isMega) megachainMarked = true;
+        const heading = isMega
+            ? `Foundation megachain: ${chain[0]} → ${chain[chain.length - 1]}`
+            : `${chain[0]} → ${chain[chain.length - 1]} (${topic})`;
+        sections.push({ heading, chain });
+        for (const id of chain) covered.add(id);
+    }
+
+    // Pass B — per-topic walks. Iterate in TOPICS order so mesh sub-
+    // chains appear before observability sub-chains, etc. Only render a
+    // sub-chain if at least half its members are uncovered by Pass A +
+    // earlier Pass B chains — otherwise it just repeats megachain
+    // territory under a different heading, which was the anti-signal
+    // called out in the M35 landing doc.
+    for (const t of TOPICS) {
+        const topicIds = allIds.filter(
+            (id) => byId.get(id).frontMatter.topic === t.key
+        );
+        if (topicIds.length < minLength) continue;
+        const topicChains = computeChains(topicIds, byId).filter(
+            (c) => c.length >= minLength
+        );
+        for (const chain of topicChains) {
+            const uncovered = chain.filter((id) => !covered.has(id)).length;
+            if (uncovered * 2 < chain.length) continue;
+            sections.push({
+                heading: `${t.key} sub-chain: ${chain[0]} → ${chain[chain.length - 1]}`,
+                chain,
+            });
+            for (const id of chain) covered.add(id);
+        }
+    }
+
+    if (sections.length === 0) {
         return "*(no chains with three or more front-matter'd members yet)*\n";
     }
 
     const parts = [];
-    for (const chain of chains) {
-        const topic = chainTopic(chain, byId);
-        parts.push(
-            `### ${chain[0]} → ${chain[chain.length - 1]} (${topic})\n`
-        );
+    for (const { heading, chain } of sections) {
+        parts.push(`### ${heading}\n`);
         for (const id of chain) {
             const doc = byId.get(id);
             const summary = firstSentence(doc.frontMatter.summary || "") ||
