@@ -126,4 +126,6 @@ pub mod store;
 pub mod store_sqlite;
 pub mod types;
 
-pub use install::{install_all, ChronosHandles, InstallOptions};
+pub use install::{
+    install_all, install_all_late_dispatcher, ChronosHandles, InstallOptions,
+};

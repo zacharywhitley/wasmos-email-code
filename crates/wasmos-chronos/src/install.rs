@@ -53,7 +53,10 @@ use wasmos_sql_types::projections::ProjectionProvider;
 use wasmos_time::Clock;
 
 use crate::cancel::ChronosCancellationRegistry;
-use crate::dispatcher::{CapabilityChecker, Dispatcher, DispatcherConfig};
+use crate::dispatcher::{
+    new_procedure_dispatcher_slot, BootStubDispatcher, CapabilityChecker, Dispatcher,
+    DispatcherConfig, ProcedureDispatcherSlot,
+};
 use crate::driver::{ChronosDriver, DriverConfig};
 use crate::planner::{Planner, PlannerConfig};
 use crate::procedures::ChronosProcedureProvider;
@@ -81,6 +84,28 @@ pub struct ChronosHandles {
     /// additional adapters (e.g. an admin CLI's cancel-execution)
     /// against the same registry as the running Chronos.
     pub cancellation: Arc<ChronosCancellationRegistry>,
+    /// Late-swap slot for the reach-back
+    /// [`wasmos_sql_types::dispatcher::ProcedureDispatcher`].
+    /// wasmos-runtime bootstrap calls
+    /// [`ChronosHandles::set_procedure_dispatcher`] once the
+    /// SqlService is up so Chronos's `service`-target invocations
+    /// route through it instead of the boot stub. See
+    /// [`ProcedureDispatcherSlot`] for the design rationale.
+    pub procedure_dispatcher_slot: ProcedureDispatcherSlot,
+}
+
+impl ChronosHandles {
+    /// Convenience wrapper around [`ProcedureDispatcherSlot`] — swap
+    /// the reach-back dispatcher without unwrapping the mutex by
+    /// hand. Boot code calls this after the SqlService is
+    /// constructed and can serve as the reach-back target.
+    pub fn set_procedure_dispatcher(&self, new: Arc<dyn ProcedureDispatcher>) {
+        let mut slot = self
+            .procedure_dispatcher_slot
+            .lock()
+            .expect("chronos procedure-dispatcher slot poisoned");
+        *slot = new;
+    }
 }
 
 impl std::fmt::Debug for ChronosHandles {
@@ -186,11 +211,14 @@ pub fn install_all(
     let projection_provider: Arc<dyn ProjectionProvider> = Arc::new(projection);
 
     // Dispatcher — same shared registry, optional caller-supplied
-    // capability checker.
-    let mut dispatcher = Dispatcher::new(
+    // capability checker. The reach-back dispatcher lives in a
+    // shared slot so wasmos-runtime bootstrap can late-swap it
+    // after build_service_graph (see `ProcedureDispatcherSlot`).
+    let procedure_dispatcher_slot = new_procedure_dispatcher_slot(procedure_dispatcher);
+    let mut dispatcher = Dispatcher::new_with_slot(
         Arc::clone(&store),
         Arc::clone(&clock),
-        procedure_dispatcher,
+        Arc::clone(&procedure_dispatcher_slot),
         options.dispatcher.unwrap_or_default(),
     )
     .with_cancellation_registry(Arc::clone(&cancellation));
@@ -219,7 +247,31 @@ pub fn install_all(
         projection_provider,
         driver,
         cancellation,
+        procedure_dispatcher_slot,
     }
+}
+
+/// Same as [`install_all`] but installs a [`BootStubDispatcher`] as
+/// the reach-back dispatcher. Boot code that has a chicken-and-egg
+/// ordering (SqlService doesn't exist until Chronos's providers are
+/// registered) uses this + late-swaps via
+/// [`ChronosHandles::set_procedure_dispatcher`] after the SqlService
+/// is built. Until the swap lands, every `service`-target
+/// invocation returns [`wasmos_sql_types::procedures::ProcedureError::Internal`]
+/// with a "not yet attached" message — matches wasmos-scheduler's
+/// stub behavior.
+///
+/// # Panics
+///
+/// Same conditions as [`install_all`] — requires an ambient tokio
+/// runtime.
+#[must_use]
+pub fn install_all_late_dispatcher(
+    store: Arc<dyn ChronosStore>,
+    clock: Arc<dyn Clock>,
+    options: InstallOptions,
+) -> ChronosHandles {
+    install_all(store, clock, Arc::new(BootStubDispatcher), options)
 }
 
 // ---------------------------------------------------------------------
@@ -572,6 +624,116 @@ mod tests {
         );
 
         // Clean shutdown so the tokio task doesn't linger.
+        let _ = handles.driver.shutdown().await;
+    }
+
+    /// `ProcedureDispatcher` that records the schema/procedure of
+    /// every call it receives, so the late-swap test can prove the
+    /// dispatcher post-swap goes to the new impl.
+    #[derive(Debug, Default)]
+    struct RecordingDispatcher {
+        calls: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl ProcedureDispatcher for RecordingDispatcher {
+        fn dispatch(
+            &self,
+            schema: &str,
+            procedure: &str,
+            _arguments: &[Value],
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            self.calls
+                .lock()
+                .expect("recording dispatcher poisoned")
+                .push((schema.to_string(), procedure.to_string()));
+            Ok(ProcedureResult::Void)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_late_dispatcher_starts_with_boot_stub() {
+        // install_all_late_dispatcher wires BootStubDispatcher until
+        // the caller swaps in the real one. Verify:
+        // (a) install returns handles with the slot populated,
+        // (b) the slot's initial dispatcher fails as the stub would
+        //     (Internal error, "not yet attached" message).
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let handles = install_all_late_dispatcher(
+            Arc::clone(&store) as Arc<dyn ChronosStore>,
+            Arc::clone(&clock) as Arc<dyn wasmos_time::Clock>,
+            InstallOptions {
+                driver: Some(DriverConfig {
+                    planner_period: Duration::from_hours(1),
+                    dispatcher_period: Duration::from_hours(1),
+                }),
+                ..InstallOptions::default()
+            },
+        );
+        let ctx = caller_ctx();
+        let stub = handles
+            .procedure_dispatcher_slot
+            .lock()
+            .unwrap()
+            .clone();
+        let err = stub
+            .dispatch("wasmos.components", "start", &[], &ctx)
+            .expect_err("BootStubDispatcher must not succeed");
+        match err {
+            ProcedureError::Internal(msg) => {
+                assert!(msg.contains("not yet attached"), "unexpected message: {msg}");
+            }
+            other => panic!("expected Internal, got {other:?}"),
+        }
+        let _ = handles.driver.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn set_procedure_dispatcher_swaps_the_reach_back_target() {
+        // Swap in a RecordingDispatcher via
+        // handles.set_procedure_dispatcher(...) and verify the slot
+        // now returns that impl. Direct-slot read to avoid needing
+        // the driver to actually tick (multi_thread + long-period
+        // configs above keep the driver parked).
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let handles = install_all_late_dispatcher(
+            Arc::clone(&store) as Arc<dyn ChronosStore>,
+            Arc::clone(&clock) as Arc<dyn wasmos_time::Clock>,
+            InstallOptions {
+                driver: Some(DriverConfig {
+                    planner_period: Duration::from_hours(1),
+                    dispatcher_period: Duration::from_hours(1),
+                }),
+                ..InstallOptions::default()
+            },
+        );
+
+        let recorder = Arc::new(RecordingDispatcher::default());
+        handles.set_procedure_dispatcher(
+            Arc::clone(&recorder) as Arc<dyn ProcedureDispatcher>,
+        );
+
+        // Read the swapped-in dispatcher via the shared slot and
+        // exercise it. In the real boot ordering, the Dispatcher
+        // (owned by ChronosDriver, not accessible from handles) would
+        // do this on its next tick.
+        let installed = handles
+            .procedure_dispatcher_slot
+            .lock()
+            .unwrap()
+            .clone();
+        let ctx = caller_ctx();
+        installed
+            .dispatch("wasmos.system", "refresh", &[], &ctx)
+            .expect("recording dispatcher accepts anything");
+        let calls = recorder.calls.lock().unwrap();
+        assert_eq!(&*calls, &[("wasmos.system".into(), "refresh".into())]);
+        drop(calls);
+
         let _ = handles.driver.shutdown().await;
     }
 }

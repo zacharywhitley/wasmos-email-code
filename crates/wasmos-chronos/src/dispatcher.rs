@@ -214,11 +214,62 @@ pub struct DispatcherReport {
     pub errors: Vec<(uuid::Uuid, SchedulerError)>,
 }
 
+/// Shared, late-swappable slot for the reach-back
+/// [`ProcedureDispatcher`].
+///
+/// The Chronos boot ordering has a chicken-and-egg: the dispatcher
+/// needs a `ProcedureDispatcher` to invoke `service` targets, but
+/// the SqlService that IS the dispatcher doesn't exist until
+/// `wasmos-runtime` has registered every provider — including the
+/// Chronos provider. Solution: [`Dispatcher`] holds the underlying
+/// `Arc<dyn ProcedureDispatcher>` behind a shared [`Mutex`] wrapped
+/// in an [`Arc`]. Boot code passes a stub at construction, then
+/// swaps in the real `SqlServiceDispatcher` via
+/// [`Dispatcher::set_procedure_dispatcher`] once the SqlService is
+/// up. Every subsequent tick reads the current dispatcher via a
+/// short-lived lock + Arc clone.
+pub type ProcedureDispatcherSlot = Arc<Mutex<Arc<dyn ProcedureDispatcher>>>;
+
+/// Construct a fresh [`ProcedureDispatcherSlot`] wrapping the given
+/// dispatcher.
+#[must_use]
+pub fn new_procedure_dispatcher_slot(
+    initial: Arc<dyn ProcedureDispatcher>,
+) -> ProcedureDispatcherSlot {
+    Arc::new(Mutex::new(initial))
+}
+
+/// Boot-time stub dispatcher. Every `dispatch` call returns
+/// [`ProcedureError::Internal`] with a hint telling operators the
+/// real dispatcher hasn't landed yet — matches the shape
+/// wasmos-scheduler's stub emits.
+///
+/// Chronos wires this in when no explicit dispatcher is passed to
+/// [`Dispatcher::new`]; wasmos-runtime bootstrap replaces it via
+/// [`Dispatcher::set_procedure_dispatcher`] once the SqlService is
+/// live.
+#[derive(Debug, Default)]
+pub struct BootStubDispatcher;
+
+impl ProcedureDispatcher for BootStubDispatcher {
+    fn dispatch(
+        &self,
+        schema: &str,
+        procedure: &str,
+        _arguments: &[wasmos_sql_types::Value],
+        _context: &InvocationContext,
+    ) -> Result<ProcedureResult, ProcedureError> {
+        Err(ProcedureError::Internal(format!(
+            "chronos: procedure dispatcher not yet attached (attempted CALL {schema}.{procedure})"
+        )))
+    }
+}
+
 /// The dispatcher.
 pub struct Dispatcher {
     store: Arc<dyn ChronosStore>,
     clock: Arc<dyn Clock>,
-    procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
+    procedure_dispatcher: ProcedureDispatcherSlot,
     config: DispatcherConfig,
     jitter: Mutex<SplitMix64>,
     checker: Option<Arc<dyn CapabilityChecker>>,
@@ -250,6 +301,25 @@ impl Dispatcher {
         procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
         config: DispatcherConfig,
     ) -> Self {
+        Self::new_with_slot(
+            store,
+            clock,
+            new_procedure_dispatcher_slot(procedure_dispatcher),
+            config,
+        )
+    }
+
+    /// Construct a dispatcher over an already-shared procedure-
+    /// dispatcher slot. Used by [`crate::install::install_all`] so
+    /// wasmos-runtime bootstrap can late-swap the reach-back
+    /// dispatcher after the SqlService is built. Direct callers
+    /// typically prefer [`Dispatcher::new`].
+    pub fn new_with_slot(
+        store: Arc<dyn ChronosStore>,
+        clock: Arc<dyn Clock>,
+        procedure_dispatcher: ProcedureDispatcherSlot,
+        config: DispatcherConfig,
+    ) -> Self {
         // Seed from monotonic clock — deterministic-per-instance but
         // varied across instances / restarts.
         let seed = clock.monotonic_ns() ^ 0xDEADBEEFCAFEBABE_u64;
@@ -262,6 +332,26 @@ impl Dispatcher {
             checker: None,
             cancellation: Arc::new(ChronosCancellationRegistry::new()),
         }
+    }
+
+    /// Replace the reach-back [`ProcedureDispatcher`]. Called by boot
+    /// code once the SqlService (or equivalent) is up and can serve
+    /// as the reach-back target. Cheap — a single mutex swap.
+    pub fn set_procedure_dispatcher(&self, new: Arc<dyn ProcedureDispatcher>) {
+        let mut slot = self
+            .procedure_dispatcher
+            .lock()
+            .expect("procedure dispatcher slot poisoned");
+        *slot = new;
+    }
+
+    /// Handle to this dispatcher's late-swap slot. Boot code that
+    /// wants to swap externally (rather than through
+    /// [`Self::set_procedure_dispatcher`]) can hold the returned
+    /// `Arc` and mutate it directly.
+    #[must_use]
+    pub fn procedure_dispatcher_slot(&self) -> ProcedureDispatcherSlot {
+        Arc::clone(&self.procedure_dispatcher)
     }
 
     /// Construct with [`DispatcherConfig::default`].
@@ -893,7 +983,11 @@ impl Dispatcher {
         let context = build_context(exec.id, occ.id);
         let schema = service.service.clone();
         let procedure = service.operation.clone();
-        let dispatcher = Arc::clone(&self.procedure_dispatcher);
+        let dispatcher = self
+            .procedure_dispatcher
+            .lock()
+            .expect("procedure dispatcher slot poisoned")
+            .clone();
 
         let Some(execution_timeout) = job.policies.timeout.execution_timeout else {
             // No timeout configured — direct sync call, preserving
