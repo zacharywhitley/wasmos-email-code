@@ -1124,7 +1124,11 @@ export class Session implements SessionGate {
     async putWithOptions(
         keyExpr: string,
         payload: Uint8Array | string,
-        options?: { congestionControl?: CongestionControl },
+        options?: {
+            congestionControl?: CongestionControl;
+            /** Milestone 46 — attach opaque user bytes to this put. */
+            attachment?: Uint8Array;
+        },
     ): Promise<void> {
         this.guardOpen();
         const bytes = typeof payload === 'string'
@@ -1133,6 +1137,7 @@ export class Session implements SessionGate {
         const rawCc = options?.congestionControl !== undefined
             ? congestionToRaw(options.congestionControl)
             : undefined;
+        const rawAtt = options?.attachment;
         // Pre-M30 fallback: no putWithOptions on the raw side. Warn
         // once, then dispatch through plain `put` — that path uses
         // the upstream default (CongestionControl::Drop for Push),
@@ -1157,7 +1162,7 @@ export class Session implements SessionGate {
         const rawFn = this.raw.putWithOptions.bind(this.raw);
         await this.runGuarded(
             `session.putWithOptions(${keyExpr})`,
-            async () => wrapAsync(async () => await rawFn(keyExpr, bytes, rawCc)),
+            async () => wrapAsync(async () => await rawFn(keyExpr, bytes, rawCc, rawAtt)),
         );
     }
 

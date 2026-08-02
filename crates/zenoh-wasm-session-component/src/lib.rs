@@ -272,6 +272,7 @@ impl SessionResource {
         key_expr: String,
         payload: Vec<u8>,
         cc: Option<WitCongestionControl>,
+        attachment: Option<Vec<u8>>,
     ) -> Result<(), SessionError> {
         // Milestone 17-bc — increment total_puts BEFORE we take the
         // mutex/dispatch. Every call that reached this method counts,
@@ -296,6 +297,11 @@ impl SessionResource {
             let mut builder = session.put(key_expr.as_str(), payload);
             if let Some(cc) = cc_upstream {
                 builder = builder.congestion_control(cc);
+            }
+            // Milestone 46 — pass attachment through when the caller
+            // supplied one; upstream builder accepts anything Into<ZBytes>.
+            if let Some(att) = attachment {
+                builder = builder.attachment(att);
             }
             builder
                 .await
@@ -455,7 +461,7 @@ impl SessionGuest for Component {
 
 impl GuestSession for SessionResource {
     fn put(&self, key_expr: String, payload: Vec<u8>) -> Result<(), SessionError> {
-        self.put_impl(key_expr, payload, None)
+        self.put_impl(key_expr, payload, None, None)
     }
 
     /// Milestone 45 — Session::delete forwards to upstream
@@ -488,8 +494,9 @@ impl GuestSession for SessionResource {
         key_expr: String,
         payload: Vec<u8>,
         congestion_control: Option<WitCongestionControl>,
+        attachment: Option<Vec<u8>>,
     ) -> Result<(), SessionError> {
-        self.put_impl(key_expr, payload, congestion_control)
+        self.put_impl(key_expr, payload, congestion_control, attachment)
     }
 
     /// Milestone 17-bc — snapshot the wrapper-side put counters plus

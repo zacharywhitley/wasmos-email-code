@@ -5298,10 +5298,10 @@ Subscription.prototype.nextSample = async function nextSample() {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSubscriptionNextSample');
   const ret = await session010MethodSubscriptionNextSample(handle0);
   endCurrentTask(4);
-  let variant9;
+  let variant11;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant9 = undefined;
+      variant11 = undefined;
       break;
     }
     case 1: {
@@ -5362,13 +5362,31 @@ Subscription.prototype.nextSample = async function nextSample() {
           throw new TypeError('invalid variant discriminant for option');
         }
       }
-      variant9 = {
+      let variant10;
+      switch (dataView(memory1).getUint8(ret + 80, true)) {
+        case 0: {
+          variant10 = undefined;
+          break;
+        }
+        case 1: {
+          var ptr9 = dataView(memory1).getUint32(ret + 84, true);
+          var len9 = dataView(memory1).getUint32(ret + 88, true);
+          var result9 = new Uint8Array(memory1.buffer.slice(ptr9, ptr9 + len9 * 1));
+          variant10 = result9;
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for option');
+        }
+      }
+      variant11 = {
         keyExpr: result2,
         kind: enum3,
         payload: result4,
         encoding: result5,
         timestampNs: variant6,
         sourceInfo: variant8,
+        attachment: variant10,
       };
       break;
     }
@@ -5382,7 +5400,7 @@ Subscription.prototype.nextSample = async function nextSample() {
     async: false,
     postReturn: true
   });
-  const retCopy = variant9;
+  const retCopy = variant11;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -5408,11 +5426,11 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSubscriptionNextSampleBatch');
   const ret = await session010MethodSubscriptionNextSampleBatch(handle0, toUint32(arg1));
   endCurrentTask(4);
-  var len9 = dataView(memory1).getUint32(ret + 4, true);
-  var base9 = dataView(memory1).getUint32(ret + 0, true);
-  var result9 = [];
-  for (let i = 0; i < len9; i++) {
-    const base = base9 + i * 72;
+  var len11 = dataView(memory1).getUint32(ret + 4, true);
+  var base11 = dataView(memory1).getUint32(ret + 0, true);
+  var result11 = [];
+  for (let i = 0; i < len11; i++) {
+    const base = base11 + i * 88;
     var ptr2 = dataView(memory1).getUint32(base + 0, true);
     var len2 = dataView(memory1).getUint32(base + 4, true);
     var result2 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr2, len2));
@@ -5470,13 +5488,31 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
         throw new TypeError('invalid variant discriminant for option');
       }
     }
-    result9.push({
+    let variant10;
+    switch (dataView(memory1).getUint8(base + 72, true)) {
+      case 0: {
+        variant10 = undefined;
+        break;
+      }
+      case 1: {
+        var ptr9 = dataView(memory1).getUint32(base + 76, true);
+        var len9 = dataView(memory1).getUint32(base + 80, true);
+        var result9 = new Uint8Array(memory1.buffer.slice(ptr9, ptr9 + len9 * 1));
+        variant10 = result9;
+        break;
+      }
+      default: {
+        throw new TypeError('invalid variant discriminant for option');
+      }
+    }
+    result11.push({
       keyExpr: result2,
       kind: enum3,
       payload: result4,
       encoding: result5,
       timestampNs: variant6,
       sourceInfo: variant8,
+      attachment: variant10,
     });
   }
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]subscription.next-sample-batch"][Instruction::Return]', {
@@ -5485,7 +5521,7 @@ Subscription.prototype.nextSampleBatch = async function nextSampleBatch(arg1) {
     async: false,
     postReturn: true
   });
-  const retCopy = result9;
+  const retCopy = result11;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -6050,14 +6086,14 @@ ReplyStream.prototype.nextReply = async function nextReply() {
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodReplyStreamNextReply');
   const ret = await session010MethodReplyStreamNextReply(handle0);
   endCurrentTask(4);
-  let variant10;
+  let variant12;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant10 = undefined;
+      variant12 = undefined;
       break;
     }
     case 1: {
-      let variant9;
+      let variant11;
       switch (dataView(memory1).getUint8(ret + 8, true)) {
         case 0: {
           var ptr2 = dataView(memory1).getUint32(ret + 16, true);
@@ -6103,7 +6139,24 @@ ReplyStream.prototype.nextReply = async function nextReply() {
               throw new TypeError('invalid variant discriminant for option');
             }
           }
-          variant9= {
+          let variant9;
+          switch (dataView(memory1).getUint8(ret + 80, true)) {
+            case 0: {
+              variant9 = undefined;
+              break;
+            }
+            case 1: {
+              var ptr8 = dataView(memory1).getUint32(ret + 84, true);
+              var len8 = dataView(memory1).getUint32(ret + 88, true);
+              var result8 = new Uint8Array(memory1.buffer.slice(ptr8, ptr8 + len8 * 1));
+              variant9 = result8;
+              break;
+            }
+            default: {
+              throw new TypeError('invalid variant discriminant for option');
+            }
+          }
+          variant11= {
             tag: 'ok',
             val: {
               keyExpr: result2,
@@ -6111,17 +6164,18 @@ ReplyStream.prototype.nextReply = async function nextReply() {
               encoding: result4,
               timestampNs: variant5,
               sourceInfo: variant7,
+              attachment: variant9,
             }
           };
           break;
         }
         case 1: {
-          var ptr8 = dataView(memory1).getUint32(ret + 16, true);
-          var len8 = dataView(memory1).getUint32(ret + 20, true);
-          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
-          variant9= {
+          var ptr10 = dataView(memory1).getUint32(ret + 16, true);
+          var len10 = dataView(memory1).getUint32(ret + 20, true);
+          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
+          variant11= {
             tag: 'err',
-            val: result8
+            val: result10
           };
           break;
         }
@@ -6129,7 +6183,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
           throw new TypeError('invalid variant discriminant for ReplyResult');
         }
       }
-      variant10 = variant9;
+      variant12 = variant11;
       break;
     }
     default: {
@@ -6142,7 +6196,7 @@ ReplyStream.prototype.nextReply = async function nextReply() {
     async: false,
     postReturn: true
   });
-  const retCopy = variant10;
+  const retCopy = variant12;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -6667,7 +6721,7 @@ Session.prototype.delete = function $delete(arg1) {
 };
 let session010MethodSessionPutWithOptions;
 
-Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3) {
+Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3, arg4) {
   var handle1 = this[symbolRscHandle];
   if (!handle1 || (handleTable21[(handle1 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Session" resource.');
@@ -6718,70 +6772,89 @@ Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3) {
     variant5_1 = variant4_0;
     variant5_2 = variant4_1;
   }
+  var variant7 = arg4;
+  let variant7_0;
+  let variant7_1;
+  let variant7_2;
+  if (variant7 === null || variant7=== undefined) {
+    variant7_0 = 0;
+    variant7_1 = 0;
+    variant7_2 = 0;
+  } else {
+    const e = variant7;
+    var val6 = e;
+    var len6 = val6.byteLength;
+    var ptr6 = realloc3(0, 0, 1, len6 * 1);
+    var src6 = new Uint8Array(val6.buffer || val6, val6.byteOffset, len6 * 1);
+    (new Uint8Array(memory1.buffer, ptr6, len6 * 1)).set(src6);
+    variant7_0 = 1;
+    variant7_1 = ptr6;
+    variant7_2 = len6;
+  }
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.put-with-options"][Instruction::CallWasm] enter', {
     funcName: '[method]session.put-with-options',
-    paramCount: 8,
+    paramCount: 11,
     async: false,
     postReturn: true,
   });
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionPutWithOptions');
-  const ret = session010MethodSessionPutWithOptions(handle0, ptr2, len2, ptr3, len3, variant5_0, variant5_1, variant5_2);
+  const ret = session010MethodSessionPutWithOptions(handle0, ptr2, len2, ptr3, len3, variant5_0, variant5_1, variant5_2, variant7_0, variant7_1, variant7_2);
   endCurrentTask(4);
-  let variant11;
+  let variant13;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant11= {
+      variant13= {
         tag: 'ok',
         val: undefined
       };
       break;
     }
     case 1: {
-      let variant10;
+      let variant12;
       switch (dataView(memory1).getUint8(ret + 4, true)) {
         case 0: {
-          var ptr6 = dataView(memory1).getUint32(ret + 8, true);
-          var len6 = dataView(memory1).getUint32(ret + 12, true);
-          var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
-          variant10= {
+          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
+          var len8 = dataView(memory1).getUint32(ret + 12, true);
+          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
+          variant12= {
             tag: 'config-parse',
-            val: result6
+            val: result8
           };
           break;
         }
         case 1: {
-          var ptr7 = dataView(memory1).getUint32(ret + 8, true);
-          var len7 = dataView(memory1).getUint32(ret + 12, true);
-          var result7 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr7, len7));
-          variant10= {
+          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
+          var len9 = dataView(memory1).getUint32(ret + 12, true);
+          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
+          variant12= {
             tag: 'connect-failed',
-            val: result7
+            val: result9
           };
           break;
         }
         case 2: {
-          variant10= {
+          variant12= {
             tag: 'already-closed',
           };
           break;
         }
         case 3: {
-          var ptr8 = dataView(memory1).getUint32(ret + 8, true);
-          var len8 = dataView(memory1).getUint32(ret + 12, true);
-          var result8 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr8, len8));
-          variant10= {
+          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
+          var len10 = dataView(memory1).getUint32(ret + 12, true);
+          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
+          variant12= {
             tag: 'invalid-key-expr',
-            val: result8
+            val: result10
           };
           break;
         }
         case 4: {
-          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
-          var len9 = dataView(memory1).getUint32(ret + 12, true);
-          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
-          variant10= {
+          var ptr11 = dataView(memory1).getUint32(ret + 8, true);
+          var len11 = dataView(memory1).getUint32(ret + 12, true);
+          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
+          variant12= {
             tag: 'other',
-            val: result9
+            val: result11
           };
           break;
         }
@@ -6789,9 +6862,9 @@ Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3) {
           throw new TypeError('invalid variant discriminant for SessionError');
         }
       }
-      variant11= {
+      variant13= {
         tag: 'err',
-        val: variant10
+        val: variant12
       };
       break;
     }
@@ -6805,7 +6878,7 @@ Session.prototype.putWithOptions = function putWithOptions(arg1, arg2, arg3) {
     async: false,
     postReturn: true
   });
-  const retCopy = variant11;
+  const retCopy = variant13;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;

@@ -172,6 +172,8 @@ export interface RawSession {
         keyExpr: string,
         payload: Uint8Array,
         congestionControl: RawCongestionControl | undefined,
+        /** Milestone 46 — user-attachment bytes, or undefined. */
+        attachment: Uint8Array | undefined,
     ): Promise<void>;
     /**
      * Milestone 17-bc — synchronous snapshot of wrapper-side put
@@ -327,6 +329,8 @@ export interface RawSample {
     encoding: string;
     timestampNs?: bigint;
     sourceInfo?: { sourceId: string; sourceSn: bigint };
+    /** Milestone 46 — user-attachment bytes, if any. */
+    attachment?: Uint8Array;
 }
 
 /**

@@ -58,6 +58,8 @@ pub fn sample_to_wit(sample: &ZenohSample) -> WitSample {
             }
         }),
         source_info: source_info_to_wit(sample.source_info()),
+        // Milestone 46 — surface user-attachment bytes.
+        attachment: sample.attachment().map(|a| a.to_bytes().into_owned()),
     }
 }
 
@@ -96,6 +98,8 @@ pub fn sample_to_wit_reply(sample: &ZenohSample) -> WitReply {
         encoding: s.encoding,
         timestamp_ns: s.timestamp_ns,
         source_info: s.source_info,
+        // Milestone 46 — mirror sample.attachment onto reply.
+        attachment: s.attachment,
     }
 }
 

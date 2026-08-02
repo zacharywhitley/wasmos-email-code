@@ -68,6 +68,11 @@ export interface Sample {
      * samples.
      */
     sourceInfo?: SourceInfo;
+    /**
+     * Milestone 46 — user-attachment bytes if the publisher attached
+     * any, or `undefined`. Interpretation is application-defined.
+     */
+    attachment?: Uint8Array;
 }
 
 const utf8Decoder = new TextDecoder('utf-8');

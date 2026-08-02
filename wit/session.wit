@@ -125,6 +125,11 @@ interface session {
         /// Publisher-origin metadata (see `source-info`), or `None` for
         /// locally-generated samples.
         source-info: option<source-info>,
+        /// Milestone 46 — user-attachment payload, or `None` if the
+        /// publisher did not attach one. Interpretation is
+        /// application-defined; upstream Zenoh treats it as opaque
+        /// bytes carried alongside the primary payload.
+        attachment: option<list<u8>>,
     }
 
     /// A live subscription. Poll shape per §G option G1: caller invokes
@@ -227,6 +232,9 @@ interface session {
         /// Publisher-origin metadata for the queryable that produced
         /// this reply, when present.
         source-info: option<source-info>,
+        /// Milestone 46 — user-attachment payload attached by the
+        /// queryable on this reply, or `None`.
+        attachment: option<list<u8>>,
     }
 
     /// Envelope around one entry in the reply stream. Mirrors upstream
@@ -686,6 +694,7 @@ interface session {
             key-expr: string,
             payload: list<u8>,
             congestion-control: option<congestion-control>,
+            attachment: option<list<u8>>,
         ) -> result<_, session-error>;
 
         /// Milestone 17-bc — read the current put stats snapshot for

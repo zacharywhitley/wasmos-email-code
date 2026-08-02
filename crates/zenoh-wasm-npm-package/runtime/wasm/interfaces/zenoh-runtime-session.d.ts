@@ -51,6 +51,7 @@ export interface Sample {
   encoding: string,
   timestampNs?: bigint,
   sourceInfo?: SourceInfo,
+  attachment?: Uint8Array,
 }
 export interface QueryConsolidation {
   mode: string,
@@ -61,6 +62,7 @@ export interface Reply {
   encoding: string,
   timestampNs?: bigint,
   sourceInfo?: SourceInfo,
+  attachment?: Uint8Array,
 }
 export type ReplyResult = ReplyResultOk | ReplyResultErr;
 export interface ReplyResultOk {
@@ -162,7 +164,7 @@ export class Session {
   private constructor();
   put(keyExpr: string, payload: Uint8Array): void;
   'delete'(keyExpr: string): void;
-  putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined): void;
+  putWithOptions(keyExpr: string, payload: Uint8Array, congestionControl: CongestionControl | undefined, attachment: Uint8Array | undefined): void;
   putStats(): PutStats;
   resetPutStats(): void;
   resetPutStatsAtEpoch(epoch: bigint): void;
