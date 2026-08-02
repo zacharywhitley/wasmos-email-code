@@ -45,19 +45,12 @@ mod component {
 
     impl RandomGuest for Component {
         fn get_random_bytes(len: u64) -> Vec<u8> {
-            // Clamp to u32 — wasip2:host/primitives models
-            // random-get-bytes as `func(len: u32) -> list<u8>`. Very
-            // large asks split into repeated primitive calls to avoid
-            // overflow on 32-bit hosts.
-            let mut remaining = len;
-            let mut out: Vec<u8> = Vec::new();
-            while remaining > 0 {
-                let chunk_u32 = remaining.min(u32::MAX as u64) as u32;
-                let mut chunk = host::random_get_bytes(chunk_u32);
-                out.append(&mut chunk);
-                remaining -= chunk_u32 as u64;
-            }
-            out
+            // Primitive now takes u64 — passthrough. Previously
+            // clamped to u32 chunks because the primitive was
+            // modelled at u32; that mismatch caused wall-27 in the
+            // downstream cognition adopt-mode pipeline (see the
+            // wall-27-investigation.md there).
+            host::random_get_bytes(len)
         }
 
         fn get_random_u64() -> u64 {

@@ -26,16 +26,10 @@ mod component {
     pub(super) struct Component;
 
     fn fill_random(len: u64) -> Vec<u8> {
-        // Clamp per chunk to u32 — the host primitive takes u32.
-        let mut remaining = len;
-        let mut out: Vec<u8> = Vec::new();
-        while remaining > 0 {
-            let chunk_u32 = remaining.min(u32::MAX as u64) as u32;
-            let mut chunk = host::random_get_bytes(chunk_u32);
-            out.append(&mut chunk);
-            remaining -= chunk_u32 as u64;
-        }
-        out
+        // Primitive now takes u64 — passthrough. Previously clamped
+        // to u32 chunks; see wasi-p2-random-cm/src/lib.rs for the
+        // wall-27 background.
+        host::random_get_bytes(len)
     }
 
     fn random_u64() -> u64 {
