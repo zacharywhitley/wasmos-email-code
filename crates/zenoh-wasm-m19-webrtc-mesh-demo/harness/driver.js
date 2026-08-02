@@ -241,12 +241,22 @@ function log(msg) {
     console.log(line);
 }
 
-async function reportResult(status, detail) {
+// M41-nat-latency-instrument — extras (default {}) merges into the
+// /report payload alongside the legacy fields. Used to carry the
+// per-pair `timings` map + the `iceTrickleDisabled` flag so the
+// orchestrator can aggregate latency deltas across peers. Additive
+// only: the pre-M41 fields (`peerId`, `token`, `status`, `detail`,
+// `log`) are unchanged so any older orchestrator that predates M41
+// still parses the payload cleanly (extras are ignored, not rejected).
+async function reportResult(status, detail, extras = {}) {
     try {
         await fetch('/report', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ peerId, token, status, detail, log: logLines.join('\n') }),
+            body: JSON.stringify({
+                peerId, token, status, detail, log: logLines.join('\n'),
+                ...extras,
+            }),
         });
     } catch (e) {
         console.error('failed to POST /report:', e);
@@ -330,11 +340,78 @@ function makePairConn(sig, remotePeerId, mode) {
     const dcOpenP = new Promise((r, j) => { dcOpenResolve = r; dcOpenReject = j; });
     setTimeout(() => dcOpenReject(new Error(`dc did not open with ${remotePeerId} (state=${dc ? dc.readyState : 'null'})`)), 30000);
 
+    // M41-nat-latency-instrument — per-pair wall-clock timing capture
+    // for A/B latency measurement of ICE trickling vs the pre-trickle
+    // baseline. Every field is a `performance.now()` sample (fractional
+    // ms since the browser navigation) or `null` if the event never
+    // fired. Deltas between fields are what M41 downstream analysis
+    // consumes; storing absolute stamps (rather than pre-computed
+    // deltas) keeps the raw data auditable and lets a future analysis
+    // pass compute new deltas without a driver-side change.
+    //
+    // Field meanings (see docs/milestone-41-nat-latency-instrument.md
+    // for the causal-order diagram):
+    //
+    //   gatherStart                  — first `onicecandidate` fire OR
+    //                                  `setLocalDescription` resolve,
+    //                                  whichever comes first. The
+    //                                  onicecandidate fire is the more
+    //                                  reliable signal because it
+    //                                  cannot fire until the ICE agent
+    //                                  actually starts gathering.
+    //                                  setLocalDescription is a
+    //                                  fallback for the rare browser
+    //                                  that reorders those events.
+    //   firstCandidateSent           — the first `ice-candidate` frame
+    //                                  put on the signalling wire.
+    //                                  `firstCandidateSent - gatherStart`
+    //                                  approximates "how fast does the
+    //                                  ICE agent produce its first
+    //                                  candidate" — near-0 for a
+    //                                  local-host candidate, several
+    //                                  hundred ms for a srflx / relay
+    //                                  candidate on a residential NAT.
+    //   remoteDescriptionSet         — when the remote SDP lands. In
+    //                                  trickle mode this frees up the
+    //                                  buffered-candidate flush path.
+    //   gatheringComplete            — when
+    //                                  `pc.iceGatheringState === 'complete'`.
+    //                                  In non-trickle mode this is the
+    //                                  gate that had to fire before
+    //                                  the SDP could be sent.
+    //   firstCandidatePairEstablished — when `pc.iceConnectionState`
+    //                                  first flips to `'connected'` or
+    //                                  `'checking'` (whichever
+    //                                  transition happens first for
+    //                                  the winning pair). Proxies
+    //                                  "ICE agent found a viable pair".
+    //   dataChannelOpen              — when the DC's `onopen` fires.
+    //                                  The end-to-end handshake
+    //                                  completion signal. This is what
+    //                                  session.open blocks on.
+    const timings = {
+        gatherStart: null,
+        firstCandidateSent: null,
+        remoteDescriptionSet: null,
+        gatheringComplete: null,
+        firstCandidatePairEstablished: null,
+        dataChannelOpen: null,
+    };
+    function stampGatherStart() {
+        if (timings.gatherStart === null) timings.gatherStart = performance.now();
+    }
+
     function hookDc(channel) {
         dc = channel;
         dc.addEventListener('open', () => {
             log(`dc[${remotePeerId}]: open`);
             state.isOpen = true;
+            // M41-nat-latency-instrument — dcOpen is the terminal event
+            // for the handshake window; stamping it here (rather than in
+            // the pair.open() await site) keeps the timing tied to the
+            // actual browser-visible open transition, unaffected by
+            // any queued microtask latency in the caller.
+            timings.dataChannelOpen = performance.now();
             dcOpenResolve(dc);
         });
         dc.addEventListener('close', () => log(`dc[${remotePeerId}]: close`));
@@ -351,10 +428,35 @@ function makePairConn(sig, remotePeerId, mode) {
         });
     }
 
-    pc.addEventListener('iceconnectionstatechange', () =>
-        log(`pc[${remotePeerId}]: iceConnectionState=${pc.iceConnectionState}`));
+    pc.addEventListener('iceconnectionstatechange', () => {
+        log(`pc[${remotePeerId}]: iceConnectionState=${pc.iceConnectionState}`);
+        // M41-nat-latency-instrument — first-viable-pair-established
+        // proxy. `'checking'` fires when the agent starts running
+        // connectivity checks on a discovered pair; `'connected'`
+        // fires when the first pair actually completes. Either is a
+        // reasonable proxy for "the ICE round-trip found something
+        // that works" — capture whichever fires first to keep the
+        // measurement independent of how granularly a given browser
+        // exposes the intermediate states.
+        if (timings.firstCandidatePairEstablished === null &&
+            (pc.iceConnectionState === 'checking' ||
+             pc.iceConnectionState === 'connected')) {
+            timings.firstCandidatePairEstablished = performance.now();
+        }
+    });
     pc.addEventListener('connectionstatechange', () =>
         log(`pc[${remotePeerId}]: connectionState=${pc.connectionState}`));
+    pc.addEventListener('icegatheringstatechange', () => {
+        // M41-nat-latency-instrument — gatheringComplete stamp. Fires
+        // exactly once per pair when the ICE agent finishes gathering
+        // (host + srflx + relay candidates, up to the configured
+        // iceServers). In trickle mode this is diagnostic; in
+        // non-trickle mode this is the gate that unblocks the SDP send.
+        if (pc.iceGatheringState === 'complete' &&
+            timings.gatheringComplete === null) {
+            timings.gatheringComplete = performance.now();
+        }
+    });
 
     // M40-nat-impl-phase3 — buffer remote ICE candidates that arrive
     // BEFORE setRemoteDescription completes and flush them on resolve.
@@ -403,6 +505,13 @@ function makePairConn(sig, remotePeerId, mode) {
     // signalling channel identical to the pre-trickle WebRTC flow so
     // A/B comparisons are apples-to-apples.
     pc.addEventListener('icecandidate', (evt) => {
+        // M41-nat-latency-instrument — first onicecandidate fire is
+        // the earliest observable moment "the ICE agent started
+        // gathering". Stamp gatherStart even when trickling is
+        // disabled (the agent still gathers; the frames just don't go
+        // out on the sig wire). This lets the non-trickle A/B baseline
+        // report the same gatherStart origin as the trickle-on run.
+        stampGatherStart();
         if (ICE_TRICKLE_DISABLED) return;
         if (evt.candidate) {
             const cand = evt.candidate.toJSON();
@@ -417,6 +526,14 @@ function makePairConn(sig, remotePeerId, mode) {
                 },
             });
             trickleStats.sent++;
+            // M41-nat-latency-instrument — firstCandidateSent stamp.
+            // In trickle mode this is typically within a millisecond
+            // or two of gatherStart (the first candidate is a host
+            // candidate the agent already knew about). The delta
+            // widens only if the sig-server send path is congested.
+            if (timings.firstCandidateSent === null) {
+                timings.firstCandidateSent = performance.now();
+            }
         } else {
             sig.send({ type: 'ice-candidate-done', to: remotePeerId });
             trickleStats.sentDone++;
@@ -468,6 +585,13 @@ function makePairConn(sig, remotePeerId, mode) {
     async function handleAnswer(sdp) {
         await pc.setRemoteDescription(sdp);
         log(`pc[${remotePeerId}]: setRemoteDescription (answer)`);
+        // M41-nat-latency-instrument — remoteDescriptionSet stamp.
+        // In the offerer's flow this fires after the answerer's
+        // setLocalDescription round-trip lands, and is what enables
+        // the buffer-and-flush guard to release any queued candidates.
+        if (timings.remoteDescriptionSet === null) {
+            timings.remoteDescriptionSet = performance.now();
+        }
         remoteSet = true;
         // Flush any candidates buffered against the trickle race.
         if (pendingIce.length > 0) {
@@ -479,6 +603,13 @@ function makePairConn(sig, remotePeerId, mode) {
     async function handleOffer(sdp) {
         await pc.setRemoteDescription(sdp);
         log(`pc[${remotePeerId}]: setRemoteDescription (offer)`);
+        // M41-nat-latency-instrument — remoteDescriptionSet stamp.
+        // In the answerer's flow this fires immediately on offer
+        // receipt (before the answerer even generates its own
+        // localDescription).
+        if (timings.remoteDescriptionSet === null) {
+            timings.remoteDescriptionSet = performance.now();
+        }
         remoteSet = true;
         // Flush any candidates buffered against the trickle race.
         if (pendingIce.length > 0) {
@@ -489,6 +620,14 @@ function makePairConn(sig, remotePeerId, mode) {
         const rawAnswer = await pc.createAnswer();
         const answer = applySdpMunge(rawAnswer, 'answer');
         await pc.setLocalDescription(answer);
+        // M41-nat-latency-instrument — setLocalDescription-triggered
+        // fallback for gatherStart. The ICE agent begins gathering as
+        // a side effect of setLocalDescription resolve; the first
+        // `onicecandidate` fire will normally beat this stamp by a
+        // microtask boundary, but capturing here too covers any
+        // browser that reorders those events. `stampGatherStart` is
+        // guarded to only take the first value it sees.
+        stampGatherStart();
         // M40-nat-impl-phase3 — in trickle mode (default) send the
         // answer immediately; the answerer's own candidates ride out
         // as trickle frames as they're gathered. In non-trickle mode
@@ -544,6 +683,11 @@ function makePairConn(sig, remotePeerId, mode) {
         const rawOffer = await pc.createOffer();
         const offer = applySdpMunge(rawOffer, 'offer');
         await pc.setLocalDescription(offer);
+        // M41-nat-latency-instrument — see the paired stamp in
+        // handleOffer. Guarded to first-observation only, so the
+        // usual onicecandidate-wins-the-race case leaves the stamp
+        // untouched.
+        stampGatherStart();
         // M40-nat-impl-phase3 — in trickle mode send the offer
         // immediately so the responder can begin its own gathering in
         // parallel. In non-trickle mode block until gathering
@@ -589,6 +733,12 @@ function makePairConn(sig, remotePeerId, mode) {
         handleIceCandidate,
         handleIceCandidateDone,
         trickleStats,
+        // M41-nat-latency-instrument — per-pair wall-clock timing
+        // capture, exposed on the pair handle so establishMesh can
+        // print it at "pair[..]: open complete" time and threadthe
+        // full object through to the /report payload. See the
+        // top-of-function comment on `timings` for field semantics.
+        timings,
         mode,
         pairToken,
         remoteId: remotePeerId,
@@ -678,6 +828,17 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
                 // flush path is exercised in the wild.
                 const t = pair.trickleStats;
                 log(`pair[${remoteId}]: open complete (${openedPairs.size}/${targetPairs}) trickle=${ICE_TRICKLE_DISABLED ? 'disabled' : 'enabled'} sent=${t.sent}+${t.sentDone}done recv=${t.recv}+${t.recvDone}done buffered=${t.recvBuffered}`);
+                // M41-nat-latency-instrument — one-line summary of
+                // the per-pair timing capture. Each `dX=Yms` is
+                // rounded to the nearest ms (`toFixed(0)`) so the log
+                // line stays compact; the raw `performance.now()`
+                // values still ride in the /report payload for
+                // downstream aggregation. `dGather` is the reference
+                // origin (0ms); the rest are deltas from gatherStart.
+                // `n/a` means the event never fired for this pair.
+                const T = pair.timings;
+                const fmt = (a, b) => (a === null || b === null) ? 'n/a' : `${(b - a).toFixed(0)}ms`;
+                log(`pair[${remoteId}]: timings dGatherToFirstCand=${fmt(T.gatherStart, T.firstCandidateSent)} dGatherToRemoteDesc=${fmt(T.gatherStart, T.remoteDescriptionSet)} dGatherToPairEstablished=${fmt(T.gatherStart, T.firstCandidatePairEstablished)} dGatherToGatherComplete=${fmt(T.gatherStart, T.gatheringComplete)} dGatherToDcOpen=${fmt(T.gatherStart, T.dataChannelOpen)}`);
                 maybeResolve();
             }).catch((e) => {
                 log(`pair[${remoteId}]: open failed: ${e.message}`);
@@ -1479,6 +1640,14 @@ async function runMeshSessionPerPair(mesh) {
 // Main
 // ---------------------------------------------------------------------
 (async () => {
+    // M41-nat-latency-instrument — mesh is declared outside the
+    // try/catch so the /report POST in either success OR failure can
+    // surface whatever per-pair timings were captured before the
+    // failure (or all of them on success). A partial mesh (e.g. an
+    // ICE failure on pair 2 of 3) still surfaces the timings for the
+    // pair(s) that did open, which is exactly what an operator wants
+    // when diagnosing intermittent trickle-latency issues.
+    let mesh = null;
     try {
         log(`start: peerId=${peerId} token=${token} mode=${zenohMode} expected=${EXPECTED_PEERS} sig=${sigHost}`);
         if (typeof WebAssembly.Suspending !== 'function') {
@@ -1554,7 +1723,7 @@ async function runMeshSessionPerPair(mesh) {
         }
 
         // Establish the mesh of RTCDataChannels.
-        const mesh = await establishMesh(sig, expectedPairs, chordSet);
+        mesh = await establishMesh(sig, expectedPairs, chordSet);
         log(`mesh: ready with ${mesh.pairs.size} pair(s)`);
 
         // M38-nat-impl-phase1 — summarise remote peers' advertised
@@ -1582,13 +1751,36 @@ async function runMeshSessionPerPair(mesh) {
         await runMeshSession(mesh);
 
         try { sig.close(); } catch (_) {}
-        await reportResult('ok', `mesh roundtrip OK peerId=${peerId}`);
+        await reportResult('ok', `mesh roundtrip OK peerId=${peerId}`, collectPairTimings(mesh));
         document.title = `${peerId} OK`;
         log('DONE');
     } catch (err) {
         const detail = err && err.stack ? err.stack : String(err);
         log(`FAIL: ${detail}`);
         document.title = `${peerId} FAIL`;
-        await reportResult('fail', detail);
+        await reportResult('fail', detail, collectPairTimings(mesh));
     }
 })();
+
+// M41-nat-latency-instrument — assemble the extras object that the
+// orchestrator reads for per-run latency aggregation. Split out from
+// the main IIFE so the fail and ok paths use bytewise-identical shape.
+// Fields:
+//   * `iceTrickleDisabled` — mirrors the URL query param so the
+//     orchestrator can group the per-run aggregate by the A/B side
+//     without cross-referencing the env var.
+//   * `pairTimings` — { remoteId: { gatherStart, firstCandidateSent,
+//                                    remoteDescriptionSet, gatheringComplete,
+//                                    firstCandidatePairEstablished, dataChannelOpen } }.
+//     Timing values are `performance.now()` samples (fractional ms
+//     since page nav) or null when the event never fired for that
+//     pair. Empty object when mesh never got to establishMesh.
+function collectPairTimings(m) {
+    const pairTimings = {};
+    if (m && m.pairs) {
+        for (const [remoteId, pair] of m.pairs) {
+            if (pair && pair.timings) pairTimings[remoteId] = { ...pair.timings };
+        }
+    }
+    return { iceTrickleDisabled: ICE_TRICKLE_DISABLED, pairTimings };
+}

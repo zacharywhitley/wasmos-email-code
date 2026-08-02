@@ -735,4 +735,73 @@ if (rc === 0) {
         rc = 1;
     }
 }
+
+// ---------------------------------------------------------------------
+// M41-nat-latency-instrument — per-run latency summary. Iterates
+// every peer's report, collects each pair's `gatherStart` /
+// `dataChannelOpen` timing, computes the per-pair `dcOpen -
+// gatherStart` delta (the "handshake completion" latency), and prints
+// p50/p90/p99 across all pairs on this run.
+//
+// The line is printed unconditionally (even when rc != 0) so
+// diagnostic runs that hit a partial-mesh failure still surface
+// whatever timing data made it to the /report POST. A wrapper script
+// (scripts/m41-nat-latency-instrument.sh) runs the mesh twice
+// (trickle-on / trickle-off) and diffs the p50/p90/p99 lines.
+//
+// Line shape (grep-target for the wrapper script):
+//   [orchestrator] latency: p50=Xms p90=Yms p99=Zms delta-to-dc-open (from N pair(s), trickle=<on|off|mixed>)
+//
+// `trickle=mixed` shouldn't happen in a single run (the flag is a
+// process-wide env var), but the aggregator surfaces it if it ever
+// does so a mis-configured run is obvious in the log.
+function percentile(sortedNums, p) {
+    if (sortedNums.length === 0) return null;
+    if (sortedNums.length === 1) return sortedNums[0];
+    // Linear-interpolation percentile (matches numpy `linear` /
+    // Python's statistics.quantiles default). p in [0, 1].
+    const idx = p * (sortedNums.length - 1);
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    if (lo === hi) return sortedNums[lo];
+    const frac = idx - lo;
+    return sortedNums[lo] * (1 - frac) + sortedNums[hi] * frac;
+}
+
+{
+    const deltas = [];
+    const trickleFlags = new Set();
+    for (const peerId of PEER_IDS) {
+        const r = reports.get(peerId);
+        if (!r || !r.pairTimings) continue;
+        if (typeof r.iceTrickleDisabled === 'boolean') {
+            trickleFlags.add(r.iceTrickleDisabled ? 'off' : 'on');
+        }
+        for (const [, t] of Object.entries(r.pairTimings)) {
+            if (t && t.gatherStart != null && t.dataChannelOpen != null) {
+                deltas.push(t.dataChannelOpen - t.gatherStart);
+            }
+        }
+    }
+    if (deltas.length > 0) {
+        deltas.sort((a, b) => a - b);
+        const p50 = percentile(deltas, 0.50);
+        const p90 = percentile(deltas, 0.90);
+        const p99 = percentile(deltas, 0.99);
+        const trickleLabel = trickleFlags.size === 1
+            ? [...trickleFlags][0]
+            : (trickleFlags.size > 1 ? 'mixed' : 'unknown');
+        console.log(
+            `[orchestrator] latency: p50=${p50.toFixed(0)}ms ` +
+            `p90=${p90.toFixed(0)}ms p99=${p99.toFixed(0)}ms ` +
+            `delta-to-dc-open (from ${deltas.length} pair(s), trickle=${trickleLabel})`,
+        );
+    } else {
+        console.log(
+            `[orchestrator] latency: no per-pair timings captured ` +
+            `(pre-M41 driver? partial mesh failure before dc-open?)`,
+        );
+    }
+}
+
 process.exit(rc);
