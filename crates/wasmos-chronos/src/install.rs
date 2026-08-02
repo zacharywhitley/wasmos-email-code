@@ -1,0 +1,459 @@
+//! One-call convenience wiring for embedders.
+//!
+//! Chronos ships as a set of components an embedder assembles by
+//! hand — [`ChronosStore`], a [`Clock`], a [`ProcedureDispatcher`]
+//! for CALL reach-back, the [`ChronosProcedureProvider`] and
+//! [`ChronosProjectionProvider`] SQL surfaces, the [`Dispatcher`]
+//! and [`Planner`] tick loops, plus the [`ChronosDriver`] that
+//! periodically pumps them. Two of those wires — the shared
+//! [`ChronosCancellationRegistry`] between provider and dispatcher,
+//! and the shared [`ProcedureDispatcher`] the dispatcher uses to
+//! call back into SqlService — are easy to forget, and forgetting
+//! them silently degrades cooperative cancellation or breaks
+//! service-target invocation entirely.
+//!
+//! [`install_all`] is the one-call convenience: hand it the three
+//! caller-owned dependencies plus an [`InstallOptions`], and get
+//! back a [`ChronosHandles`] carrying every piece the caller needs
+//! to register with `SqlService` and hold for the process lifetime.
+//! The shared registry and the dispatcher/procedure-provider
+//! plumbing are wired internally.
+//!
+//! # Example
+//!
+//! ```ignore
+//! use std::sync::Arc;
+//! use wasmos_chronos::{install_all, InstallOptions};
+//! use wasmos_chronos::store_sqlite::SqliteStore;
+//! use wasmos_time::SystemClock;
+//!
+//! let store = Arc::new(SqliteStore::open("chronos.db")?);
+//! let clock = Arc::new(SystemClock);
+//! let procedure_dispatcher = sql_service.procedure_dispatcher();
+//!
+//! let handles = install_all(
+//!     store,
+//!     clock,
+//!     procedure_dispatcher,
+//!     InstallOptions::default(),
+//! );
+//!
+//! sql_service.register_procedure_provider(handles.procedure_provider.clone());
+//! sql_service.register_projection_provider(handles.projection_provider.clone());
+//! // Keep `handles.driver` alive for the process lifetime; call
+//! // `handles.driver.shutdown().await` on graceful shutdown.
+//! ```
+
+use std::sync::Arc;
+
+use wasmos_sql_types::dispatcher::ProcedureDispatcher;
+use wasmos_sql_types::procedures::ProcedureProvider;
+use wasmos_sql_types::projections::ProjectionProvider;
+use wasmos_time::Clock;
+
+use crate::cancel::ChronosCancellationRegistry;
+use crate::dispatcher::{CapabilityChecker, Dispatcher, DispatcherConfig};
+use crate::driver::{ChronosDriver, DriverConfig};
+use crate::planner::{Planner, PlannerConfig};
+use crate::procedures::ChronosProcedureProvider;
+use crate::projections::ChronosProjectionProvider;
+use crate::store::ChronosStore;
+
+/// Everything callers need after [`install_all`] returns.
+///
+/// The two providers register into a `SqlService`; the driver is
+/// held for the process lifetime (drop or `shutdown().await` to
+/// stop the ticks); the cancellation registry is exposed so
+/// callers can build additional adapters — e.g. an admin CLI's
+/// cancel-execution — against the same signal set the running
+/// dispatcher polls.
+pub struct ChronosHandles {
+    /// Register on `SqlService::register_procedure_provider`.
+    pub procedure_provider: Arc<dyn ProcedureProvider>,
+    /// Register on `SqlService::register_projection_provider` (or
+    /// equivalent — check the `SqlService` API when wiring).
+    pub projection_provider: Arc<dyn ProjectionProvider>,
+    /// The running async driver — hold onto it; drop or call
+    /// [`ChronosDriver::shutdown`] to stop the ticks.
+    pub driver: ChronosDriver,
+    /// Shared cancellation registry, kept so callers can build
+    /// additional adapters (e.g. an admin CLI's cancel-execution)
+    /// against the same registry as the running Chronos.
+    pub cancellation: Arc<ChronosCancellationRegistry>,
+}
+
+impl std::fmt::Debug for ChronosHandles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChronosHandles")
+            .field("driver", &self.driver)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Optional wiring per install. Every field falls back to a
+/// component-default when `None`, so the common case is
+/// [`InstallOptions::default`].
+#[derive(Default)]
+pub struct InstallOptions {
+    /// Dispatcher config (defaults to [`DispatcherConfig::default`]).
+    pub dispatcher: Option<DispatcherConfig>,
+    /// Planner config (defaults to [`PlannerConfig::default`]).
+    pub planner: Option<PlannerConfig>,
+    /// Driver config (defaults to [`DriverConfig::default`]).
+    pub driver: Option<DriverConfig>,
+    /// Optional capability checker for dispatch-time enforcement.
+    /// Absent means every dispatch passes the (missing) gate — the
+    /// same behavior as [`Dispatcher::new`] without
+    /// [`Dispatcher::with_checker`].
+    pub checker: Option<Arc<dyn CapabilityChecker>>,
+}
+
+impl std::fmt::Debug for InstallOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstallOptions")
+            .field("dispatcher", &self.dispatcher)
+            .field("planner", &self.planner)
+            .field("driver", &self.driver)
+            .field("checker", &self.checker.as_ref().map(|_| "<checker>"))
+            .finish()
+    }
+}
+
+/// Wire and spawn Chronos in one call.
+///
+/// Constructs a shared [`ChronosCancellationRegistry`], builds the
+/// [`ChronosProcedureProvider`] + [`ChronosProjectionProvider`] +
+/// [`Dispatcher`] + [`Planner`], spawns the async firing
+/// [`ChronosDriver`] on the current tokio runtime, and returns
+/// [`ChronosHandles`] carrying everything the caller needs to
+/// register with `SqlService` and hold for the process lifetime.
+///
+/// The registry is shared between the procedure provider (which
+/// writes signals on `cancel-execution`) and the dispatcher (which
+/// polls signals around each invocation). Wiring it here — rather
+/// than expecting each embedder to remember — is the point of this
+/// helper.
+///
+/// # Panics
+///
+/// If called outside a tokio runtime context —
+/// [`ChronosDriver::spawn`] requires
+/// [`tokio::runtime::Handle::current`].
+#[must_use]
+pub fn install_all(
+    store: Arc<dyn ChronosStore>,
+    clock: Arc<dyn Clock>,
+    procedure_dispatcher: Arc<dyn ProcedureDispatcher>,
+    options: InstallOptions,
+) -> ChronosHandles {
+    let cancellation = Arc::new(ChronosCancellationRegistry::new());
+
+    // Procedure provider — new_with_registry so it shares the
+    // registry with the dispatcher, closing the cooperative-cancel
+    // loop that a plain `new` would silently break.
+    let procedure_provider: Arc<dyn ProcedureProvider> = Arc::new(
+        ChronosProcedureProvider::new_with_registry(
+            Arc::clone(&store),
+            Arc::clone(&clock),
+            Arc::clone(&cancellation),
+        ),
+    );
+
+    // Projection provider — read surface, independent of the
+    // registry/dispatcher plumbing.
+    let projection_provider: Arc<dyn ProjectionProvider> =
+        Arc::new(ChronosProjectionProvider::new(Arc::clone(&store)));
+
+    // Dispatcher — same shared registry, optional caller-supplied
+    // capability checker.
+    let mut dispatcher = Dispatcher::new(
+        Arc::clone(&store),
+        Arc::clone(&clock),
+        procedure_dispatcher,
+        options.dispatcher.unwrap_or_default(),
+    )
+    .with_cancellation_registry(Arc::clone(&cancellation));
+    if let Some(checker) = options.checker {
+        dispatcher = dispatcher.with_checker(checker);
+    }
+    let dispatcher = Arc::new(dispatcher);
+
+    // Planner — pure store + clock consumer, no shared state.
+    let planner = Arc::new(Planner::new(
+        store,
+        clock,
+        options.planner.unwrap_or_default(),
+    ));
+
+    // Driver — spawns on the current tokio runtime. Panics here
+    // (no ambient runtime) are documented in the fn-level `# Panics`.
+    let driver = ChronosDriver::spawn(
+        planner,
+        dispatcher,
+        options.driver.unwrap_or_default(),
+    );
+
+    ChronosHandles {
+        procedure_provider,
+        projection_provider,
+        driver,
+        cancellation,
+    }
+}
+
+// ---------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use wasmos_sql_types::dispatcher::ProcedureDispatcher;
+    use wasmos_sql_types::procedures::{
+        InvocationContext, ProcedureError, ProcedureResult,
+    };
+    use wasmos_sql_types::value::Value;
+    use wasmos_time::VirtualClock;
+
+    use crate::store::{ChronosStore, InMemoryStore};
+    use crate::types::{
+        ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, Datetime, DeliveryPolicy,
+        ExecutionIdentity, InvocationTarget, JobPolicies, JobSpec, LocalityPolicy, MisfirePolicy,
+        Occurrence, OccurrenceState, OnceSchedule, PlacementFallback, PlacementPolicy,
+        PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule, ServiceTarget,
+        TimeoutPolicy,
+    };
+
+    /// Minimal `ProcedureDispatcher` that records nothing and always
+    /// succeeds — sufficient for tests that never actually let the
+    /// driver tick a real dispatch.
+    #[derive(Debug, Default)]
+    struct MockDispatcher;
+
+    impl ProcedureDispatcher for MockDispatcher {
+        fn dispatch(
+            &self,
+            _schema: &str,
+            _procedure: &str,
+            _arguments: &[Value],
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            Ok(ProcedureResult::Void)
+        }
+    }
+
+    fn caller_ctx() -> InvocationContext {
+        InvocationContext {
+            principal: "operator".into(),
+            capabilities: vec!["wasmos:chronos/admin".into()],
+            correlation_id: "corr-install-test".into(),
+            operation_id: None,
+        }
+    }
+
+    fn creator() -> PrincipalRef {
+        PrincipalRef {
+            kind: PrincipalKind::User,
+            id: "operator".into(),
+        }
+    }
+
+    fn valid_spec() -> JobSpec {
+        JobSpec {
+            namespace: "prod".into(),
+            name: "install-helper".into(),
+            schedule: Schedule::Once(OnceSchedule {
+                at: Datetime::from_unix_secs(1_800_000_060),
+            }),
+            target: InvocationTarget::Service(ServiceTarget {
+                service: "wasmos.components".into(),
+                operation: "start".into(),
+                request: vec![],
+                argument_encoding: ArgumentEncoding::Json,
+            }),
+            identity: ExecutionIdentity {
+                principal: PrincipalRef {
+                    kind: PrincipalKind::Service,
+                    id: "wasmos-chronos".into(),
+                },
+                grants: vec![],
+                interface_hash: None,
+            },
+            policies: JobPolicies {
+                misfire_grace_period: crate::types::Duration::from_secs(60),
+                misfire: MisfirePolicy::FireOnce,
+                concurrency: ConcurrencyPolicy::ForbidOverlap,
+                retry: RetryPolicy {
+                    maximum_attempts: 3,
+                    backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(1)),
+                    retryable_errors: vec!["*".into()],
+                    non_retryable_errors: vec![],
+                },
+                timeout: TimeoutPolicy {
+                    start_timeout: None,
+                    execution_timeout: None,
+                    cancellation_grace_period: crate::types::Duration::from_secs(30),
+                },
+                delivery: DeliveryPolicy::AtLeastOnce,
+                retention: RetentionPolicy {
+                    successful_executions: crate::types::Duration::from_secs(604_800),
+                    failed_executions: crate::types::Duration::from_secs(2_592_000),
+                    maximum_executions: None,
+                },
+            },
+            placement: PlacementPolicy {
+                required_features: vec![],
+                preferred_features: vec![],
+                required_labels: vec![],
+                preferred_labels: vec![],
+                locality: LocalityPolicy::PreferLocal,
+                fallback: PlacementFallback::Wait,
+            },
+            metadata: vec![],
+            enabled: true,
+        }
+    }
+
+    /// Build a fresh install with an in-memory store + virtual clock +
+    /// mock dispatcher, driver periods pushed out so background ticks
+    /// don't race the test body.
+    fn install_for_test() -> (Arc<InMemoryStore>, Arc<VirtualClock>, ChronosHandles) {
+        let store = Arc::new(InMemoryStore::new());
+        let clock = Arc::new(VirtualClock::new());
+        clock.set_unix(1_100);
+        let procedure_dispatcher: Arc<dyn ProcedureDispatcher> = Arc::new(MockDispatcher);
+        let handles = install_all(
+            Arc::clone(&store) as Arc<dyn ChronosStore>,
+            Arc::clone(&clock) as Arc<dyn wasmos_time::Clock>,
+            procedure_dispatcher,
+            InstallOptions {
+                // Long periods so the driver stays parked in its
+                // `sleep_until` and doesn't race the test assertions.
+                driver: Some(DriverConfig {
+                    planner_period: Duration::from_hours(1),
+                    dispatcher_period: Duration::from_hours(1),
+                }),
+                ..InstallOptions::default()
+            },
+        );
+        (store, clock, handles)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_wires_provider_dispatcher_and_driver() {
+        let (_store, _clock, handles) = install_for_test();
+
+        // Providers and registry are non-null Arc handles — the
+        // Arc::strong_count check would be meaningless (we hold the
+        // Arc ourselves), so instead assert the observable surface:
+        // each provider reports the expected Chronos schema.
+        let procs = handles.procedure_provider.procedures();
+        assert!(
+            !procs.is_empty(),
+            "procedure provider must expose Chronos procedures",
+        );
+        assert!(
+            procs.iter().any(|p| p.procedure_name == "cancel-execution"),
+            "procedure provider must expose cancel-execution",
+        );
+
+        let schemas = handles.projection_provider.schemas();
+        assert!(
+            schemas.iter().any(|s| s.schema_name == "wasmos.chronos"),
+            "projection provider must expose wasmos.chronos schema",
+        );
+
+        // Driver metrics snapshot works — driver task is alive.
+        let metrics = handles.driver.metrics();
+        assert_eq!(metrics.planner_errors, 0);
+        assert_eq!(metrics.dispatcher_errors, 0);
+
+        // Shutdown completes cleanly within a bounded time. Long
+        // periods above mean this races the pending sleeps.
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(5),
+            handles.driver.shutdown(),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Ok(Ok(()))),
+            "driver.shutdown() should complete cleanly: {outcome:?}",
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn install_all_shares_cancellation_registry_between_provider_and_dispatcher() {
+        // The key invariant: `cancel-execution` on the procedure
+        // provider raises a signal in the *same* registry the
+        // dispatcher (and any external cooperator) polls.
+        // Without the shared-registry wiring in `install_all`,
+        // provider and dispatcher would each own a private registry
+        // and the cooperative path would silently no-op.
+        let (store, _clock, handles) = install_for_test();
+
+        // Seed a Running execution: create a job, materialize an
+        // occurrence, create an execution, mark it Running.
+        let job = store
+            .create_job(valid_spec(), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occ_id = uuid::Uuid::now_v7();
+        let occ = Occurrence {
+            id: occ_id,
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: Datetime::from_unix_secs(1_050),
+            eligible_at: Datetime::from_unix_secs(1_050),
+            deadline_at: None,
+            state: OccurrenceState::Running,
+            created_at: Datetime::from_unix_secs(1_000),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ], None)
+            .unwrap();
+        let exec = store
+            .create_execution(occ_id, job.id, 1, None, Datetime::from_unix_secs(1_050))
+            .unwrap();
+        store
+            .mark_execution_running(exec.id, Datetime::from_unix_secs(1_060))
+            .unwrap();
+
+        // Pre-condition: the shared registry does not yet carry a
+        // signal for this execution.
+        assert!(
+            !handles.cancellation.is_cancelled(exec.id),
+            "registry must start clean for this execution",
+        );
+
+        // Route cancel-execution through the returned procedure
+        // provider — the exact call path an embedder would use.
+        handles
+            .procedure_provider
+            .invoke(
+                "cancel-execution",
+                &[Value::String(exec.id.to_string())],
+                &caller_ctx(),
+            )
+            .expect("cancel-execution should succeed");
+
+        // Post-condition: the shared registry now carries the signal.
+        // Because `install_all` wired one registry into both the
+        // provider (writer) and the dispatcher (reader), the
+        // dispatcher's pre-invoke check would catch this on its next
+        // tick — the very safety-net wiring this helper exists to
+        // guarantee.
+        assert!(
+            handles.cancellation.is_cancelled(exec.id),
+            "cancel-execution via the installed provider must be visible \
+             through handles.cancellation — shared-registry wiring is broken \
+             if this fails",
+        );
+
+        // Clean shutdown so the tokio task doesn't linger.
+        let _ = handles.driver.shutdown().await;
+    }
+}

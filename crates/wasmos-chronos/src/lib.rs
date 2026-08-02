@@ -118,9 +118,12 @@ pub mod cancel;
 pub mod core;
 pub mod dispatcher;
 pub mod driver;
+pub mod install;
 pub mod planner;
 pub mod procedures;
 pub mod projections;
 pub mod store;
 pub mod store_sqlite;
 pub mod types;
+
+pub use install::{install_all, ChronosHandles, InstallOptions};
