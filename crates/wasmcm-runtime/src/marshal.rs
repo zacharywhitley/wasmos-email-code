@@ -517,23 +517,18 @@ impl ResourceCtx<'_> {
         self.with_registry(|reg| {
             let id = Self::resource_id_locked(reg, ty)?;
             if Self::is_imported_resource(id) {
-                // §15.9 diag op 28: wire_of imported early-return.
-                // NOTE (session-10): this path fires for method-arg
-                // borrows of GUEST-EXPORTED resources — because the
-                // host-facing TypeIdx classifies the resource as
-                // "imported" (from the host's perspective, the guest
-                // owns it), while the actual rep is stored under a
-                // DIFFERENT id (visible via the RES-new trace's task
-                // field). Attempted a table-scan fallback here; it
-                // failed because the mount return's adopt_wire_handle
-                // also took the imported-scope early-return and never
-                // stored the resource in wasm-cm's outer tables. The
-                // real fix needs to happen at type-idx-to-resource-id
-                // resolution OR make adopt store the resource under
-                // an accessible id. Documented in elena-wasm
-                // SESSION-NOTES §15.9 session-10.
+                // §15.9 session-11 diag: report n_tables in this
+                // registry. Trace evidence: n_tables=1, but the ONE
+                // table has NO live entries for handles 0..8 —
+                // meaning the guest's RES-new entry is in a
+                // DIFFERENT registry than the one wire_of scans.
+                // Root cause is now that multiple SharedResourceRegistry
+                // instances exist (outer + nested / guest-scope +
+                // host-scope), and wire_of accesses the wrong one for
+                // method-arg resolution.
+                let n_tables = reg.tables.len() as u32;
+                crate::trace_record(31, ty.0, handle.as_u32(), u64::from(n_tables));
                 crate::trace_record(28, ty.0, handle.as_u32(), 0xFFFF_FFFE);
-                // Wall 17: byte-identical pass-through, no table touch.
                 return Ok(handle.as_u32());
             }
             // Wall 17: conduit-only escape, same as
