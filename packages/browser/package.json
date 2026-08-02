@@ -20,7 +20,7 @@
     "lint": "echo 'no lint yet'"
   },
   "dependencies": {
-    "@tegmentum/wasmos-browser": "link:../../../git/wit-js-bindgen/examples/wasmos-browser",
+    "@tegmentum/wasmos-browser": "link:../../../wit-js-bindgen/examples/wasmos-browser",
     "@wasmos/protocol": "workspace:*"
   }
 }

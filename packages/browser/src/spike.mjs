@@ -17,7 +17,6 @@ const REPO_ROOT = resolve(HERE, "..", "..", "..");
 const RUNTIME_GUEST_PATH = resolve(
   REPO_ROOT,
   "..",
-  "git",
   "wit-js-bindgen",
   "examples",
   "wasmos-browser",

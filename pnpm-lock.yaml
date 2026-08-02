@@ -18,8 +18,8 @@ importers:
   packages/browser:
     dependencies:
       '@tegmentum/wasmos-browser':
-        specifier: link:../../../git/wit-js-bindgen/examples/wasmos-browser
-        version: link:../../../git/wit-js-bindgen/examples/wasmos-browser
+        specifier: link:../../../wit-js-bindgen/examples/wasmos-browser
+        version: link:../../../wit-js-bindgen/examples/wasmos-browser
       '@wasmos/protocol':
         specifier: workspace:*
         version: link:../protocol
