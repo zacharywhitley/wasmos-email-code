@@ -242,6 +242,13 @@ tokio-tungstenite = "0.29"
 # (`tests/wasip2_host_fs.rs`) — one preopen per test, auto-cleaned on
 # drop.
 tempfile = "3"
+# S7 audit Rec-3 — `every_required_capability_matches_adr_0012_grammar`
+# (src/sql.rs) walks `SqlService::procedures()` and asserts each
+# `required_capability` matches ADR-0012's
+# `<namespace>:<subsystem>/<action>[@<version>]` grammar. The regex
+# crate is already in the resolved Cargo.lock as a transitive dep;
+# this line makes the direct use explicit and pins nothing new.
+regex = "1"
 
 [profile.release]
 opt-level = 3

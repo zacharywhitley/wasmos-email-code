@@ -1149,7 +1149,19 @@ fn intrinsic_procedures() -> Vec<ProcedureDefinition> {
         returns: Some(ReturnShape {
             shape_kind: "void".into(),
         }),
-        required_capability: "wasmos.system.admin".into(),
+        // ADR-0012 grammar: `<namespace>:<subsystem>/<action>`.
+        // The old dotted form `wasmos.system.admin` (a) collides
+        // visually with the SQL CALL name and (b) would never match
+        // an operator-seeded grant written in the ADR grammar. The
+        // `wasmos.system` schema is short-circuited to intrinsic
+        // dispatch BEFORE `check_capability`, so the malformed
+        // string was inert in production — but authoring it here
+        // trained the pattern and broke the `wasmos.sql.procedures`
+        // projection contract. See S7 audit H-1
+        // (docs/design/s7-capability-audit.md) and the grammar test
+        // `every_required_capability_matches_adr_0012_grammar` in
+        // this file.
+        required_capability: "wasmos:system/admin".into(),
         // Refresh is idempotent — re-materialization is safe to
         // retry; the second call produces the same catalog state.
         execution_class: ExecutionClass::Idempotent,
@@ -1603,4 +1615,64 @@ fn map_sqlite_err(e: SqliteError) -> SqlError {
     // distinguish sub-classes; the enum-level classification is
     // conservative on purpose.
     SqlError::Internal(format!("sqlite: {m}"))
+}
+
+#[cfg(test)]
+mod grammar_tests {
+    //! ADR-0012 grammar guardrail — S7 audit Recommendation 3.
+    //!
+    //! Walks the intrinsic procedure list this crate ships and
+    //! asserts every `required_capability` is (a) accepted by
+    //! `wasmos_capability::CapabilityId::new` and (b) matches the
+    //! ADR-0012 grammar regex
+    //! `^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$`.
+    //!
+    //! Scope note: this test intentionally audits ONLY the intrinsic
+    //! procedures owned by `wasmos-runtime` (the source of audit
+    //! finding H-1). Provider-owned `required_capability` strings
+    //! (component-manager, scheduler, capability-authority, etc.)
+    //! are audited by each provider's own tests — constructing the
+    //! full boot provider set here would drag in state (SQLite
+    //! files, authority configuration) unrelated to the grammar
+    //! invariant. The `CapabilityId::new` sink in
+    //! `SqlService::dispatch_procedure` is the last-mile defense
+    //! for anything that slips a provider's local test.
+    use super::intrinsic_procedures;
+    use regex::Regex;
+    use wasmos_capability_authority::CapabilityId;
+
+    #[test]
+    fn every_required_capability_matches_adr_0012_grammar() {
+        let re = Regex::new(
+            r"^wasmos:[a-z][a-z0-9-]*/[a-z][a-z0-9-]*(@\d+\.\d+\.\d+)?$",
+        )
+        .expect("grammar regex compiles");
+
+        let mut violations: Vec<String> = Vec::new();
+        for def in intrinsic_procedures() {
+            let fqn = format!("{}.{}", def.schema_name, def.procedure_name);
+            let cap = &def.required_capability;
+
+            if let Err(e) = CapabilityId::new(cap.as_str()) {
+                violations.push(format!(
+                    "{fqn}: required_capability {cap:?} rejected by \
+                     CapabilityId::new ({e})"
+                ));
+                continue;
+            }
+            if !re.is_match(cap) {
+                violations.push(format!(
+                    "{fqn}: required_capability {cap:?} does not match \
+                     ADR-0012 grammar \
+                     `<namespace>:<subsystem>/<action>[@<version>]`"
+                ));
+            }
+        }
+
+        assert!(
+            violations.is_empty(),
+            "ADR-0012 grammar violations in intrinsic procedures:\n  {}",
+            violations.join("\n  "),
+        );
+    }
 }
