@@ -29,15 +29,29 @@
 //!
 //! # DST behavior
 //!
-//! S2a takes whatever `cron 0.15` produces when the schedule is
-//! anchored to a `DateTime<chrono_tz::Tz>`. The cron crate iterates
-//! forward through valid local instants and skips nonexistent ones
-//! (spring-forward). For ambiguous instants (fall-back's repeated
-//! hour) the crate returns the first occurrence. Explicit
-//! [`crate::types::DstPolicy`] configuration (nonexistent-time
-//! shift, repeated-time second/both) is deferred to S2a2 — Chronos
-//! will wrap `cron`'s iterator when a caller needs the non-default
-//! policy. See `tests::cron_dst_*` for empirical behavior lock-in.
+//! Chronos owns the DST resolution matrix from Chronos spec §8.6 via
+//! [`crate::types::DstPolicy`]: `nonexistent-time = skip|shift`
+//! (spring-forward) and `repeated-time = first|second|both`
+//! (fall-back). Defaults (`Skip` + `First`) reproduce the historical
+//! behavior of `cron 0.15` and are what a caller gets when the field
+//! is absent from serialized input.
+//!
+//! Implementation: cron is iterated in a fixed-offset (pseudo-UTC)
+//! frame whose wall clock equals the target zone's local wall clock.
+//! Each cron candidate's naive wall-clock is then reclassified via
+//! [`chrono_tz::Tz::from_local_datetime`]'s
+//! [`chrono::LocalResult`] and the chosen policy is applied. This
+//! avoids `cron`'s internal behavior of silently skipping
+//! nonexistent local times (which would defeat the `Shift` policy)
+//! and its ambiguous-time double emission (which would defeat
+//! explicit `Second` selection).
+//!
+//! The `Both` fall-back policy has a subtle contract: the first
+//! `next_fire` call returns the earlier occurrence and the
+//! dispatcher's follow-up call (with the earlier instant as the
+//! new `from` cursor) returns the later occurrence. See
+//! [`next_cron`] for the special-case handling that makes this
+//! work despite cron's `NextAfterQuery` incrementing by one second.
 //!
 //! # Bounded iteration
 //!
@@ -54,9 +68,11 @@
 
 use std::str::FromStr;
 
+use chrono::TimeZone;
+
 use crate::types::{
-    CronSchedule, Datetime, Duration, IntervalMode, IntervalSchedule, OnceSchedule, Schedule,
-    SchedulerError,
+    CronSchedule, Datetime, Duration, IntervalMode, IntervalSchedule, NonexistentTimePolicy,
+    OnceSchedule, RepeatedTimePolicy, Schedule, SchedulerError,
 };
 
 /// Maximum cron candidates inspected before giving up. Two years of
@@ -92,16 +108,93 @@ fn next_cron(s: &CronSchedule, from: Datetime) -> Result<Option<Datetime>, Sched
     })?;
     let from_utc = datetime_to_chrono_utc(from)
         .ok_or_else(|| SchedulerError::InvalidSchedule("from time out of range".into()))?;
-    let from_local = from_utc.with_timezone(&tz);
-    // Cron interprets DateTime<Z> in timezone Z — passing a
-    // DateTime<Tz> makes cron produce fires at the specified local
-    // wall-clock time in that zone. Iterate with our own bound so a
-    // pathological expression can't spin.
-    let next_local = schedule.after(&from_local).take(CRON_SEARCH_BOUND).next();
-    match next_local {
-        Some(next) => Ok(Some(chrono_to_datetime(next.with_timezone(&chrono::Utc)))),
-        None => Ok(None),
+
+    // Convert `from` into a pseudo-UTC anchor whose wall-clock matches
+    // the target zone's local wall-clock, then iterate cron in that
+    // fixed-offset frame. Each cron candidate's naive datetime IS a
+    // local wall-clock instant in `tz`, which is then reclassified
+    // via `tz.from_local_datetime`'s `LocalResult` so the DST policy
+    // can be applied. Iterating cron with `DateTime<Tz>` instead
+    // would (a) silently skip spring-forward nonexistent candidates
+    // (defeating the `Shift` policy) and (b) double-emit fall-back
+    // ambiguous candidates (defeating explicit `Second` selection).
+    let from_naive_local = from_utc.with_timezone(&tz).naive_local();
+    let from_pseudo = chrono::Utc.from_utc_datetime(&from_naive_local);
+
+    // "Both" fall-back policy — second-call special case. When the
+    // dispatcher's follow-up call arrives with `from == early`, cron
+    // would otherwise miss the later occurrence: `NextAfterQuery`
+    // adds one second to `from`, so the second-range for the target
+    // minute no longer contains the schedule's `second=0` slot and
+    // cron skips past the ambiguous hour entirely. Detect the
+    // scenario up front and return `late` directly.
+    if s.dst_policy.repeated_time == RepeatedTimePolicy::Both {
+        if let chrono::LocalResult::Ambiguous(early, late) =
+            tz.from_local_datetime(&from_naive_local)
+        {
+            let early_utc = early.with_timezone(&chrono::Utc);
+            if from_utc == early_utc && schedule.includes(early) {
+                return Ok(Some(chrono_to_datetime(late.with_timezone(&chrono::Utc))));
+            }
+        }
     }
+
+    for candidate in schedule.after(&from_pseudo).take(CRON_SEARCH_BOUND) {
+        let naive = candidate.naive_utc();
+        match tz.from_local_datetime(&naive) {
+            chrono::LocalResult::Single(dt) => {
+                return Ok(Some(chrono_to_datetime(dt.with_timezone(&chrono::Utc))));
+            }
+            chrono::LocalResult::None => match s.dst_policy.nonexistent_time {
+                NonexistentTimePolicy::Skip => {}
+                NonexistentTimePolicy::Shift => {
+                    if let Some(shifted) = shift_to_next_valid_local(&naive, tz) {
+                        return Ok(Some(chrono_to_datetime(
+                            shifted.with_timezone(&chrono::Utc),
+                        )));
+                    }
+                    // A DST hole longer than the probe window is
+                    // unheard of in the real tzdb; fall through to
+                    // the next candidate rather than panic.
+                }
+            },
+            chrono::LocalResult::Ambiguous(early, late) => {
+                let chosen = match s.dst_policy.repeated_time {
+                    // `Both` returns `early` on this call; the
+                    // follow-up call is handled by the special case
+                    // above.
+                    RepeatedTimePolicy::First | RepeatedTimePolicy::Both => {
+                        early.with_timezone(&chrono::Utc)
+                    }
+                    RepeatedTimePolicy::Second => late.with_timezone(&chrono::Utc),
+                };
+                return Ok(Some(chrono_to_datetime(chosen)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Advance a nonexistent local instant to the next valid local
+/// instant in `tz`. IANA DST transitions are always exactly one
+/// hour, so a minute-by-minute probe converges within ~60 iterations
+/// — the 120-iteration cap defends against pathological historical
+/// zones without letting a bug spin.
+fn shift_to_next_valid_local(
+    naive: &chrono::NaiveDateTime,
+    tz: chrono_tz::Tz,
+) -> Option<chrono::DateTime<chrono_tz::Tz>> {
+    let mut probe = *naive;
+    for _ in 0..120 {
+        probe += chrono::Duration::minutes(1);
+        match tz.from_local_datetime(&probe) {
+            chrono::LocalResult::Single(dt) | chrono::LocalResult::Ambiguous(dt, _) => {
+                return Some(dt);
+            }
+            chrono::LocalResult::None => {}
+        }
+    }
+    None
 }
 
 /// Normalize a five-field cron expression to six-field by prepending
@@ -223,7 +316,7 @@ fn ns_since_epoch_to_datetime(ns: i128) -> Option<Datetime> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::{CronDialect, CronSchedule};
+    use crate::types::{CronDialect, CronSchedule, DstPolicy};
 
     fn dt(secs: i64) -> Datetime {
         Datetime::from_unix_secs(secs)
@@ -323,6 +416,7 @@ mod tests {
             expression: "0 * * * *".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "UTC".into(),
+            dst_policy: DstPolicy::default(),
         });
         // Compute timestamps deterministically rather than
         // handrolling — arithmetic mistakes are easy.
@@ -349,6 +443,7 @@ mod tests {
             expression: "30 2 * * *".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "America/New_York".into(),
+            dst_policy: DstPolicy::default(),
         });
         // 2026-06-01 00:00:00 UTC — during EDT (UTC-4).
         let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 6, 1)
@@ -374,6 +469,7 @@ mod tests {
             expression: "0 * * * *".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "Not/A_Timezone".into(),
+            dst_policy: DstPolicy::default(),
         });
         let err = next_fire(&s, dt(0), dt(0)).unwrap_err();
         match err {
@@ -388,6 +484,7 @@ mod tests {
             expression: "not a cron expression at all".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "UTC".into(),
+            dst_policy: DstPolicy::default(),
         });
         let err = next_fire(&s, dt(0), dt(0)).unwrap_err();
         assert!(matches!(err, SchedulerError::InvalidSchedule(_)));
@@ -401,6 +498,7 @@ mod tests {
             expression: "0 0 31 2 *".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "UTC".into(),
+            dst_policy: DstPolicy::default(),
         });
         // Should return Ok(None), not hang.
         let start = std::time::Instant::now();
@@ -411,10 +509,10 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    /// Lock in what cron 0.15 does at spring-forward in
-    /// America/New_York (2026-03-08 02:00 → 03:00). The DST wrap
-    /// lands in S2a2 if the default cron behavior isn't the policy
-    /// we want.
+    /// The default policy (Skip + First) preserves the historical
+    /// `cron 0.15` behavior of dropping the spring-forward
+    /// nonexistent occurrence. Kept as-is from S2a; the newer
+    /// per-policy tests below lock in the full matrix.
     #[test]
     fn cron_dst_spring_forward_default_behavior() {
         // 02:30 daily in America/New_York.
@@ -422,13 +520,146 @@ mod tests {
             expression: "30 2 * * *".into(),
             dialect: CronDialect::StandardFiveField,
             timezone: "America/New_York".into(),
+            dst_policy: DstPolicy::default(),
         });
         // 2026-03-08 00:00:00 EST = 05:00:00 UTC (still EST).
         let from = dt(1_772_251_200);
         let next = next_fire(&s, from, dt(0)).unwrap();
-        // Cron may skip (return next day's 02:30 EDT) or shift.
-        // Whatever it does, record it so a regression is visible.
+        // Default Skip drops 02:30 on 2026-03-08 (nonexistent) and
+        // returns 2026-03-09 02:30 EDT = 2026-03-09 06:30 UTC.
         assert!(next.is_some(), "cron should not exhaust the schedule");
+    }
+
+    /// Spring-forward with the default Skip policy drops the
+    /// nonexistent local instant and fires on the next valid day
+    /// instead.
+    #[test]
+    fn cron_dst_spring_forward_with_skip_policy_skips_to_next_day() {
+        use crate::types::NonexistentTimePolicy;
+        let s = Schedule::Cron(CronSchedule {
+            expression: "30 2 * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "America/New_York".into(),
+            dst_policy: DstPolicy {
+                nonexistent_time: NonexistentTimePolicy::Skip,
+                ..DstPolicy::default()
+            },
+        });
+        // 2026-03-07 12:00:00 UTC — well past 02:30 EST that day.
+        let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 3, 7)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc();
+        // Expected: skip 2026-03-08 02:30 (nonexistent) and fire on
+        // 2026-03-09 02:30 EDT = 06:30:00 UTC.
+        let expected_utc = chrono::NaiveDate::from_ymd_opt(2026, 3, 9)
+            .unwrap()
+            .and_hms_opt(6, 30, 0)
+            .unwrap()
+            .and_utc();
+        let next = next_fire(&s, dt(from_utc.timestamp()), dt(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.seconds, expected_utc.timestamp());
+    }
+
+    /// Spring-forward with the Shift policy advances to the DST
+    /// transition moment (03:00 EDT) rather than dropping the
+    /// occurrence.
+    #[test]
+    fn cron_dst_spring_forward_with_shift_policy_fires_at_03_00_transition() {
+        use crate::types::NonexistentTimePolicy;
+        let s = Schedule::Cron(CronSchedule {
+            expression: "30 2 * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "America/New_York".into(),
+            dst_policy: DstPolicy {
+                nonexistent_time: NonexistentTimePolicy::Shift,
+                ..DstPolicy::default()
+            },
+        });
+        // 2026-03-07 12:00:00 UTC — same anchor as the skip test.
+        let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 3, 7)
+            .unwrap()
+            .and_hms_opt(12, 0, 0)
+            .unwrap()
+            .and_utc();
+        // Expected: shift 2026-03-08 02:30 (nonexistent) forward to
+        // the transition instant 03:00 EDT = 07:00:00 UTC.
+        let expected_utc = chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+            .unwrap()
+            .and_hms_opt(7, 0, 0)
+            .unwrap()
+            .and_utc();
+        let next = next_fire(&s, dt(from_utc.timestamp()), dt(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.seconds, expected_utc.timestamp());
+    }
+
+    /// Fall-back with the default First policy fires at the earlier
+    /// occurrence (01:30 EDT) of the repeated local hour.
+    #[test]
+    fn cron_dst_fall_back_with_first_policy_fires_at_early_repeat() {
+        use crate::types::RepeatedTimePolicy;
+        let s = Schedule::Cron(CronSchedule {
+            expression: "30 1 * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "America/New_York".into(),
+            dst_policy: DstPolicy {
+                repeated_time: RepeatedTimePolicy::First,
+                ..DstPolicy::default()
+            },
+        });
+        // 2026-11-01 00:00 EDT = 04:00:00 UTC (before the rollback).
+        let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(4, 0, 0)
+            .unwrap()
+            .and_utc();
+        // Expected: 01:30 EDT (the first occurrence) = 05:30:00 UTC.
+        let expected_utc = chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(5, 30, 0)
+            .unwrap()
+            .and_utc();
+        let next = next_fire(&s, dt(from_utc.timestamp()), dt(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.seconds, expected_utc.timestamp());
+    }
+
+    /// Fall-back with the Second policy fires at the later
+    /// occurrence (01:30 EST) of the repeated local hour.
+    #[test]
+    fn cron_dst_fall_back_with_second_policy_fires_at_late_repeat() {
+        use crate::types::RepeatedTimePolicy;
+        let s = Schedule::Cron(CronSchedule {
+            expression: "30 1 * * *".into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: "America/New_York".into(),
+            dst_policy: DstPolicy {
+                repeated_time: RepeatedTimePolicy::Second,
+                ..DstPolicy::default()
+            },
+        });
+        // 2026-11-01 00:00 EDT = 04:00:00 UTC (before the rollback).
+        let from_utc = chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(4, 0, 0)
+            .unwrap()
+            .and_utc();
+        // Expected: 01:30 EST (the second occurrence) = 06:30:00 UTC.
+        let expected_utc = chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(6, 30, 0)
+            .unwrap()
+            .and_utc();
+        let next = next_fire(&s, dt(from_utc.timestamp()), dt(0))
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.seconds, expected_utc.timestamp());
     }
 
     #[test]

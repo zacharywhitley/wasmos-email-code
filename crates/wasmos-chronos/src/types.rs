@@ -241,9 +241,58 @@ pub struct IntervalSchedule {
     pub anchor: Option<Datetime>,
 }
 
-/// Cron schedule with IANA timezone. DST policy is Chronos-owned via
-/// [`chrono_tz::Tz::from_local_datetime`] `LocalResult` handling (spec
-/// §8.6).
+/// Policy for a cron expression whose local wall-clock time does not
+/// exist on a spring-forward day. No cron crate exposes this
+/// classification; Chronos owns it atop `chrono-tz`'s
+/// [`chrono::LocalResult`] (spec §8.6, ADR-0015 §Cron).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NonexistentTimePolicy {
+    /// Drop the occurrence entirely (default). Spring-forward 02:30
+    /// with a `30 2 * * *` schedule → no fire that day.
+    #[default]
+    Skip,
+    /// Advance to the next valid local instant (the DST transition
+    /// moment). Spring-forward 02:30 → 03:00.
+    Shift,
+}
+
+/// Policy for a cron expression whose local wall-clock time occurs
+/// twice on a fall-back day. See spec §8.6, ADR-0015 §Cron.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RepeatedTimePolicy {
+    /// Fire at the first (earlier) occurrence (default). Fall-back
+    /// 01:30 → 01:30 EDT (before the rollback).
+    #[default]
+    First,
+    /// Fire at the second (later) occurrence. Fall-back 01:30 →
+    /// 01:30 EST (after the rollback).
+    Second,
+    /// Fire at both occurrences. The scheduler returns the earlier
+    /// instant on the first call and the later instant on the
+    /// dispatcher's follow-up call (using the earlier instant as
+    /// the new `from` cursor).
+    Both,
+}
+
+/// DST policy pair for a [`CronSchedule`], per Chronos spec §8.6.
+/// Defaults (`Skip` + `First`) match the behavior a caller gets when
+/// the field is absent from serialized input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DstPolicy {
+    /// How to resolve a wall-clock time that does not exist because
+    /// the local clock jumped forward.
+    pub nonexistent_time: NonexistentTimePolicy,
+    /// How to resolve a wall-clock time that occurs twice because
+    /// the local clock rolled back.
+    pub repeated_time: RepeatedTimePolicy,
+}
+
+/// Cron schedule with IANA timezone. DST resolution is Chronos-owned
+/// via [`DstPolicy`] atop `chrono-tz`'s
+/// [`chrono::LocalResult`] handling — no cron crate exposes the
+/// nonexistent/repeated matrix (spec §8.6, ADR-0015 §Cron).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CronSchedule {
     /// The cron expression.
@@ -253,6 +302,13 @@ pub struct CronSchedule {
     /// IANA timezone identifier (e.g. `"America/New_York"`). Required
     /// — fixed-offset strings are rejected at parse time.
     pub timezone: String,
+    /// DST policy for nonexistent + repeated wall-clock times.
+    /// `#[serde(default)]` preserves round-trip compatibility with
+    /// serialized [`CronSchedule`]s that predate the field — missing
+    /// values deserialize to `Skip` + `First`, matching the semantics
+    /// callers got before the field was added.
+    #[serde(default)]
+    pub dst_policy: DstPolicy,
 }
 
 /// A schedule variant. See Chronos spec §8.
@@ -1167,6 +1223,45 @@ mod tests {
     }
 
     #[test]
+    fn cron_schedule_deserializes_without_dst_policy_field() {
+        // Backward compat: serialized `CronSchedule`s that predate the
+        // `dst_policy` field must still deserialize, filling in the
+        // defaults (Skip + First) that match the historical behavior.
+        let json = r#"{
+            "expression": "0 0 * * *",
+            "dialect": "standard-five-field",
+            "timezone": "America/New_York"
+        }"#;
+        let s: CronSchedule = serde_json::from_str(json).unwrap();
+        assert_eq!(s.dst_policy, DstPolicy::default());
+        assert_eq!(s.dst_policy.nonexistent_time, NonexistentTimePolicy::Skip);
+        assert_eq!(s.dst_policy.repeated_time, RepeatedTimePolicy::First);
+    }
+
+    #[test]
+    fn dst_policy_variants_roundtrip_through_serde_json() {
+        let cases = [
+            DstPolicy {
+                nonexistent_time: NonexistentTimePolicy::Skip,
+                repeated_time: RepeatedTimePolicy::First,
+            },
+            DstPolicy {
+                nonexistent_time: NonexistentTimePolicy::Shift,
+                repeated_time: RepeatedTimePolicy::Second,
+            },
+            DstPolicy {
+                nonexistent_time: NonexistentTimePolicy::Shift,
+                repeated_time: RepeatedTimePolicy::Both,
+            },
+        ];
+        for policy in cases {
+            let json = serde_json::to_string(&policy).unwrap();
+            let back: DstPolicy = serde_json::from_str(&json).unwrap();
+            assert_eq!(policy, back);
+        }
+    }
+
+    #[test]
     fn schedule_variants_roundtrip_through_serde_json() {
         let cases = [
             Schedule::Once(OnceSchedule {
@@ -1181,6 +1276,7 @@ mod tests {
                 expression: "0 0 * * *".to_string(),
                 dialect: CronDialect::StandardFiveField,
                 timezone: "America/New_York".to_string(),
+                dst_policy: DstPolicy::default(),
             }),
         ];
         for sched in cases {

@@ -708,6 +708,7 @@ mod tests {
                 expression: "* * * * *".into(),
                 dialect: crate::types::CronDialect::StandardFiveField,
                 timezone: "Not/A_Real_Timezone".into(),
+                dst_policy: crate::types::DstPolicy::default(),
             }),
         );
         cron_spec.policies.misfire_grace_period = Duration::from_secs(0);
