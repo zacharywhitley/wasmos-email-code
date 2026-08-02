@@ -728,6 +728,15 @@ impl SessionGuest for Component {
         ))
     }
 
+    /// Milestone 65 — upstream Zenoh git-version + features constants.
+    fn zenoh_git_version() -> String {
+        zenoh::GIT_VERSION.to_string()
+    }
+
+    fn zenoh_features() -> String {
+        zenoh::FEATURES.to_string()
+    }
+
     fn keyexpr_is_valid(key: String) -> bool {
         zenoh::key_expr::keyexpr::new(key.as_str()).is_ok()
     }

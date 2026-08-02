@@ -574,6 +574,9 @@ export interface RawSessionNamespace {
         configJson5: string | undefined,
         timeoutMs: bigint,
     ): Promise<RawHello[]>;
+    /** Milestone 65 — upstream Zenoh version constants. */
+    zenohGitVersion?(): string;
+    zenohFeatures?(): string;
 }
 
 /** Milestone 64 — Zenoh node type. */

@@ -1373,6 +1373,13 @@ interface session {
         timeout-ms: u64,
     ) -> result<list<hello>, session-error>;
 
+    /// Milestone 65 — upstream Zenoh version constants. `git-version`
+    /// returns the git commit + tag of the built-in zenoh library
+    /// (e.g. `"1.9.0"` or `"1.9.0-dirty"`). `features` returns the
+    /// space-separated list of cargo features enabled at build time.
+    zenoh-git-version: func() -> string;
+    zenoh-features: func() -> string;
+
     /// Milestone 55 — validate `key` as a Zenoh key expression
     /// per the KEL grammar. Returns `true` when valid; `false`
     /// when the string violates the KE syntax. Pure — no session

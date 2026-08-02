@@ -33,6 +33,7 @@ export { LivelinessToken } from './liveliness.js';
 export { Querier } from './querier.js';
 export { Encoding, type EncodingName } from './encoding.js';
 export { scout, type Hello, type WhatAmI } from './scout.js';
+export { zenohGitVersion, zenohFeatures, AdminKe } from './version.js';
 export {
     keyexprIsValid,
     keyexprCanonize,

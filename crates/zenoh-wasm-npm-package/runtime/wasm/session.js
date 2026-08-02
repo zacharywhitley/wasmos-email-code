@@ -12148,6 +12148,66 @@ function scout(arg0, arg1, arg2) {
   return retCopy.val;
   
 }
+let session010ZenohGitVersion;
+
+function zenohGitVersion() {
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="zenoh-git-version"][Instruction::CallWasm] enter', {
+    funcName: 'zenoh-git-version',
+    paramCount: 0,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010ZenohGitVersion');
+  const ret = session010ZenohGitVersion();
+  endCurrentTask(4);
+  var ptr0 = dataView(memory1).getUint32(ret + 0, true);
+  var len0 = dataView(memory1).getUint32(ret + 4, true);
+  var result0 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr0, len0));
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="zenoh-git-version"][Instruction::Return]', {
+    funcName: 'zenoh-git-version',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result0;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn2(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+}
+let session010ZenohFeatures;
+
+function zenohFeatures() {
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="zenoh-features"][Instruction::CallWasm] enter', {
+    funcName: 'zenoh-features',
+    paramCount: 0,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010ZenohFeatures');
+  const ret = session010ZenohFeatures();
+  endCurrentTask(4);
+  var ptr0 = dataView(memory1).getUint32(ret + 0, true);
+  var len0 = dataView(memory1).getUint32(ret + 4, true);
+  var result0 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr0, len0));
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="zenoh-features"][Instruction::Return]', {
+    funcName: 'zenoh-features',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = result0;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn2(ret);
+  cstate.mayLeave = true;
+  return retCopy;
+  
+}
 let session010KeyexprIsValid;
 
 function keyexprIsValid(arg0) {
@@ -12743,6 +12803,8 @@ const $init = (() => {
     session010MethodSessionUpdateConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.update-config'];
     session010Open = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#open']);
     session010Scout = exports6['zenoh:runtime/session@0.1.0#scout'];
+    session010ZenohGitVersion = exports6['zenoh:runtime/session@0.1.0#zenoh-git-version'];
+    session010ZenohFeatures = exports6['zenoh:runtime/session@0.1.0#zenoh-features'];
     session010KeyexprIsValid = exports6['zenoh:runtime/session@0.1.0#keyexpr-is-valid'];
     session010KeyexprCanonize = exports6['zenoh:runtime/session@0.1.0#keyexpr-canonize'];
     session010KeyexprIntersects = exports6['zenoh:runtime/session@0.1.0#keyexpr-intersects'];
@@ -12787,6 +12849,8 @@ const session010 = {
   keyexprIsValid: keyexprIsValid,
   open: open,
   scout: scout,
+  zenohFeatures: zenohFeatures,
+  zenohGitVersion: zenohGitVersion,
   
 };
 

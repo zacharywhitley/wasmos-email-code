@@ -11190,6 +11190,52 @@ pub mod exports {
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
+                pub unsafe fn _export_zenoh_git_version_cabi<T: Guest>() -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::zenoh_git_version();
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec2 = (result0.into_bytes()).into_boxed_slice();
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    ::core::mem::forget(vec2);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_zenoh_git_version<T: Guest>(arg0: *mut u8) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l0, l1, 1);
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn _export_zenoh_features_cabi<T: Guest>() -> *mut u8 {
+                    #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
+                    let result0 = T::zenoh_features();
+                    let ptr1 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    let vec2 = (result0.into_bytes()).into_boxed_slice();
+                    let ptr2 = vec2.as_ptr().cast::<u8>();
+                    let len2 = vec2.len();
+                    ::core::mem::forget(vec2);
+                    *ptr1.add(::core::mem::size_of::<*const u8>()).cast::<usize>() = len2;
+                    *ptr1.add(0).cast::<*mut u8>() = ptr2.cast_mut();
+                    ptr1
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
+                pub unsafe fn __post_return_zenoh_features<T: Guest>(arg0: *mut u8) {
+                    let l0 = *arg0.add(0).cast::<*mut u8>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    _rt::cabi_dealloc(l0, l1, 1);
+                }
+                #[doc(hidden)]
+                #[allow(non_snake_case)]
                 pub unsafe fn _export_keyexpr_is_valid_cabi<T: Guest>(
                     arg0: *mut u8,
                     arg1: usize,
@@ -11453,6 +11499,12 @@ pub mod exports {
                         config_json5: Option<_rt::String>,
                         timeout_ms: u64,
                     ) -> Result<_rt::Vec<Hello>, SessionError>;
+                    /// Milestone 65 — upstream Zenoh version constants. `git-version`
+                    /// returns the git commit + tag of the built-in zenoh library
+                    /// (e.g. `"1.9.0"` or `"1.9.0-dirty"`). `features` returns the
+                    /// space-separated list of cargo features enabled at build time.
+                    fn zenoh_git_version() -> _rt::String;
+                    fn zenoh_features() -> _rt::String;
                     /// Milestone 55 — validate `key` as a Zenoh key expression
                     /// per the KEL grammar. Returns `true` when valid; `false`
                     /// when the string violates the KE syntax. Pure — no session
@@ -13219,6 +13271,22 @@ pub mod exports {
                         fn _post_return_scout(arg0 : * mut u8,) { unsafe {
                         $($path_to_types)*:: __post_return_scout::<$ty > (arg0) } }
                         #[unsafe (export_name =
+                        "zenoh:runtime/session@0.1.0#zenoh-git-version")] unsafe extern
+                        "C" fn export_zenoh_git_version() -> * mut u8 { unsafe {
+                        $($path_to_types)*:: _export_zenoh_git_version_cabi::<$ty > () }
+                        } #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#zenoh-git-version")]
+                        unsafe extern "C" fn _post_return_zenoh_git_version(arg0 : * mut
+                        u8,) { unsafe { $($path_to_types)*::
+                        __post_return_zenoh_git_version::<$ty > (arg0) } } #[unsafe
+                        (export_name = "zenoh:runtime/session@0.1.0#zenoh-features")]
+                        unsafe extern "C" fn export_zenoh_features() -> * mut u8 { unsafe
+                        { $($path_to_types)*:: _export_zenoh_features_cabi::<$ty > () } }
+                        #[unsafe (export_name =
+                        "cabi_post_zenoh:runtime/session@0.1.0#zenoh-features")] unsafe
+                        extern "C" fn _post_return_zenoh_features(arg0 : * mut u8,) {
+                        unsafe { $($path_to_types)*:: __post_return_zenoh_features::<$ty
+                        > (arg0) } } #[unsafe (export_name =
                         "zenoh:runtime/session@0.1.0#keyexpr-is-valid")] unsafe extern
                         "C" fn export_keyexpr_is_valid(arg0 : * mut u8, arg1 : usize,) ->
                         i32 { unsafe { $($path_to_types)*::
@@ -13536,8 +13604,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6210] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xba/\x01A\x02\x01A\x08\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 6258] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xea/\x01A\x02\x01A\x08\
 \x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-erro\
 r\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
 m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
@@ -13552,7 +13620,7 @@ thod]link.close\x01\x12\x03\0\x18zenoh:runtime/link@0.1.0\x05\0\x02\x03\0\0\x04l
 ink\x02\x03\0\0\x0alink-error\x01B\x08\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\
 \x02\x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01i\x01\x01j\x01\x04\x01\x03\
 \x01@\x01\x07addresss\0\x05\x04\0\x07connect\x01\x06\x03\0\x20zenoh:runtime/link\
--network@0.1.0\x05\x03\x01B\xe1\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
+-network@0.1.0\x05\x03\x01B\xe4\x01\x02\x03\x02\x01\x01\x04\0\x04link\x03\0\0\x02\
 \x03\x02\x01\x02\x04\0\x0alink-error\x03\0\x02\x01q\x05\x0cconfig-parse\x01s\0\x0e\
 connect-failed\x01s\0\x0ealready-closed\0\0\x10invalid-key-expr\x01s\0\x05other\x01\
 s\0\x04\0\x0dsession-error\x03\0\x04\x01r\x02\x09source-ids\x09source-snw\x04\0\x0b\
@@ -13658,9 +13726,10 @@ p\x01\x94\x01\x01@\x02\x04self\xea\0\x0cconfig-json5s\0\xc5\0\x04\0\x1d[method]s
 ession.update-config\x01\x95\x01\x01i9\x01j\x01\x96\x01\x01\x05\x01@\x01\x0cconf\
 ig-json5s\0\x97\x01\x04\0\x04open\x01\x98\x01\x01k2\x01p4\x01j\x01\x9a\x01\x01\x05\
 \x01@\x03\x04what\x99\x01\x0cconfig-json5\xc3\0\x0atimeout-msw\0\x9b\x01\x04\0\x05\
-scout\x01\x9c\x01\x01@\x01\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\x9d\x01\x01\
-@\x01\x03keys\0\xee\0\x04\0\x10keyexpr-canonize\x01\x9e\x01\x01@\x02\x01as\x01bs\
-\0\x7f\x04\0\x12keyexpr-intersects\x01\x9f\x01\x04\0\x10keyexpr-includes\x01\x9f\
+scout\x01\x9c\x01\x01@\0\0s\x04\0\x11zenoh-git-version\x01\x9d\x01\x04\0\x0ezeno\
+h-features\x01\x9d\x01\x01@\x01\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\x9e\x01\
+\x01@\x01\x03keys\0\xee\0\x04\0\x10keyexpr-canonize\x01\x9f\x01\x01@\x02\x01as\x01\
+bs\0\x7f\x04\0\x12keyexpr-intersects\x01\xa0\x01\x04\0\x10keyexpr-includes\x01\xa0\
 \x01\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-co\
 mponent@0.1.0\x04\0\x0b\x17\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\
 \x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";

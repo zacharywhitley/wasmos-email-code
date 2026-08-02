@@ -1,6 +1,8 @@
 /** @module Interface zenoh:runtime/session@0.1.0 **/
 export function open(configJson5: string): Session;
 export function scout(what: WhatAmI | undefined, configJson5: string | undefined, timeoutMs: bigint): Array<Hello>;
+export function zenohGitVersion(): string;
+export function zenohFeatures(): string;
 export function keyexprIsValid(key: string): boolean;
 export function keyexprCanonize(key: string): string;
 export function keyexprIntersects(a: string, b: string): boolean;
