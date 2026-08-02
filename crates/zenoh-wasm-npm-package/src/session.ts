@@ -2309,6 +2309,21 @@ export class Session implements SessionGate {
     }
 
     /**
+     * Milestone 61 — read current session config as JSON. Empty
+     * `key` returns the whole config; a dotted-path (e.g.
+     * `"transport.link.tls"`) returns the subtree at that key.
+     */
+    async getConfig(key = ''): Promise<string> {
+        this.guardOpen();
+        if (typeof this.raw.getConfig !== 'function') {
+            throw new Error('session.getConfig unavailable — wasm baseline predates M61.');
+        }
+        return this.runGuarded(`session.getConfig(${key || '<root>'})`, async () =>
+            wrapAsync(async () => await this.raw.getConfig!(key)),
+        );
+    }
+
+    /**
      * Milestone 59 — declare a compiled key expression to pre-warm
      * the upstream KE cache. Returns the concrete key-expression
      * string upstream will use for subsequent operations.

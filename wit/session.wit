@@ -851,6 +851,12 @@ interface session {
         /// declaration lets a caller pre-warm it.
         declare-keyexpr: func(key-expr: string) -> result<string, session-error>;
 
+        /// Milestone 61 — read this session's current config as a
+        /// JSON string. `key = ""` returns the whole config; a
+        /// dotted-path (e.g. `"transport.link.tls"`) returns the
+        /// subtree at that key.
+        get-config: func(key: string) -> result<string, session-error>;
+
         /// Milestone 48 — snapshot session identity + connected
         /// peers. Awaits upstream's `session.info().zid().await`,
         /// `.routers_zid().await`, and `.peers_zid().await` and

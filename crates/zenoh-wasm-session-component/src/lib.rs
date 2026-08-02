@@ -762,6 +762,24 @@ impl GuestSession for SessionResource {
         }
     }
 
+    /// Milestone 61 — read current config as JSON. Empty `key`
+    /// returns the whole config (upstream's Display impl calls
+    /// `.to_json()`); a dotted-path returns the subtree at that key.
+    fn get_config(&self, key: String) -> Result<String, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let session = match inner.as_ref() {
+            Some(s) => s,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let cfg = session.config();
+        if key.is_empty() {
+            Ok(cfg.to_string())
+        } else {
+            cfg.get(key.as_str())
+                .map_err(|e| SessionError::Other(format!("get-config({key}) failed: {e}")))
+        }
+    }
+
     /// Milestone 59 — pre-warm the KE cache with a compiled key.
     fn declare_keyexpr(&self, key_expr: String) -> Result<String, SessionError> {
         let inner = self.inner.lock().unwrap();

@@ -8222,6 +8222,121 @@ Session.prototype.declareKeyexpr = function declareKeyexpr(arg1) {
   return retCopy.val;
   
 };
+let session010MethodSessionGetConfig;
+
+Session.prototype.getConfig = function getConfig(arg1) {
+  var handle1 = this[symbolRscHandle];
+  if (!handle1 || (handleTable22[(handle1 << 1) + 1] & T_FLAG) === 0) {
+    throw new TypeError('Resource error: Not a valid "Session" resource.');
+  }
+  var handle0 = handleTable22[(handle1 << 1) + 1] & ~T_FLAG;
+  var ptr2 = utf8Encode(arg1, realloc3, memory1);
+  var len2 = utf8EncodedLen;
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.get-config"][Instruction::CallWasm] enter', {
+    funcName: '[method]session.get-config',
+    paramCount: 3,
+    async: false,
+    postReturn: true,
+  });
+  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodSessionGetConfig');
+  const ret = session010MethodSessionGetConfig(handle0, ptr2, len2);
+  endCurrentTask(4);
+  let variant9;
+  switch (dataView(memory1).getUint8(ret + 0, true)) {
+    case 0: {
+      var ptr3 = dataView(memory1).getUint32(ret + 4, true);
+      var len3 = dataView(memory1).getUint32(ret + 8, true);
+      var result3 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr3, len3));
+      variant9= {
+        tag: 'ok',
+        val: result3
+      };
+      break;
+    }
+    case 1: {
+      let variant8;
+      switch (dataView(memory1).getUint8(ret + 4, true)) {
+        case 0: {
+          var ptr4 = dataView(memory1).getUint32(ret + 8, true);
+          var len4 = dataView(memory1).getUint32(ret + 12, true);
+          var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
+          variant8= {
+            tag: 'config-parse',
+            val: result4
+          };
+          break;
+        }
+        case 1: {
+          var ptr5 = dataView(memory1).getUint32(ret + 8, true);
+          var len5 = dataView(memory1).getUint32(ret + 12, true);
+          var result5 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr5, len5));
+          variant8= {
+            tag: 'connect-failed',
+            val: result5
+          };
+          break;
+        }
+        case 2: {
+          variant8= {
+            tag: 'already-closed',
+          };
+          break;
+        }
+        case 3: {
+          var ptr6 = dataView(memory1).getUint32(ret + 8, true);
+          var len6 = dataView(memory1).getUint32(ret + 12, true);
+          var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
+          variant8= {
+            tag: 'invalid-key-expr',
+            val: result6
+          };
+          break;
+        }
+        case 4: {
+          var ptr7 = dataView(memory1).getUint32(ret + 8, true);
+          var len7 = dataView(memory1).getUint32(ret + 12, true);
+          var result7 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr7, len7));
+          variant8= {
+            tag: 'other',
+            val: result7
+          };
+          break;
+        }
+        default: {
+          throw new TypeError('invalid variant discriminant for SessionError');
+        }
+      }
+      variant9= {
+        tag: 'err',
+        val: variant8
+      };
+      break;
+    }
+    default: {
+      throw new TypeError('invalid variant discriminant for expected');
+    }
+  }
+  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]session.get-config"][Instruction::Return]', {
+    funcName: '[method]session.get-config',
+    paramCount: 1,
+    async: false,
+    postReturn: true
+  });
+  const retCopy = variant9;
+  
+  let cstate = getOrCreateAsyncState(4);
+  cstate.mayLeave = false;
+  postReturn7(ret);
+  cstate.mayLeave = true;
+  
+  
+  
+  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
+    throw new ComponentError(retCopy.val);
+  }
+  return retCopy.val;
+  
+};
 let session010MethodSessionInfo;
 
 Session.prototype.info = function info() {
@@ -12260,6 +12375,7 @@ const $init = (() => {
     session010MethodSessionZid = exports6['zenoh:runtime/session@0.1.0#[method]session.zid'];
     session010MethodSessionIsClosed = exports6['zenoh:runtime/session@0.1.0#[method]session.is-closed'];
     session010MethodSessionDeclareKeyexpr = exports6['zenoh:runtime/session@0.1.0#[method]session.declare-keyexpr'];
+    session010MethodSessionGetConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.get-config'];
     session010MethodSessionInfo = exports6['zenoh:runtime/session@0.1.0#[method]session.info'];
     session010MethodSessionDelete = exports6['zenoh:runtime/session@0.1.0#[method]session.delete'];
     session010MethodSessionPutWithOptions = exports6['zenoh:runtime/session@0.1.0#[method]session.put-with-options'];

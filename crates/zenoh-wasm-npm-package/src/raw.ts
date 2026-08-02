@@ -312,6 +312,8 @@ export interface RawSession {
     isClosed?(): boolean;
     /** Milestone 59 — pre-warm compiled keyexpr cache. */
     declareKeyexpr?(keyExpr: string): Promise<string>;
+    /** Milestone 61 — read current config as JSON. */
+    getConfig?(key: string): Promise<string>;
     /** Milestone 60 — declare querier with builder defaults. */
     declareQuerier?(
         keyExpr: string,
