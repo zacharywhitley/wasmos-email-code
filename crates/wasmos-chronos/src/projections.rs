@@ -5,13 +5,30 @@
 //! answer the operator-facing "what's scheduled and when's it firing
 //! next?" query through the same SQL pipeline the CALL surface uses.
 //! This module extends that surface with `wasmos.chronos.occurrences`,
-//! `wasmos.chronos.executions`, and `wasmos.chronos.job_revisions` so
-//! operators can also ask "what's materialized right now?", "what's
-//! actually running / just ran?", and "what was this job's history?"
-//! without a bespoke API. The new relations lean on the store's
-//! cross-job scan methods ([`ChronosStore::scan_all_occurrences`],
+//! `wasmos.chronos.executions`, `wasmos.chronos.job_revisions`, and
+//! `wasmos.chronos.attempts` so operators can also ask "what's
+//! materialized right now?", "what's actually running / just ran?",
+//! "what was this job's history?", and "which per-attempt worker/heartbeat
+//! trail do we have?" without a bespoke API. The occurrence/execution/
+//! revision relations lean on the store's cross-job scan methods
+//! ([`ChronosStore::scan_all_occurrences`],
 //! [`ChronosStore::scan_all_executions`], and
 //! [`ChronosStore::scan_all_job_revisions`]).
+//!
+//! # Attempts persistence — pending
+//!
+//! `wasmos.chronos.attempts` is advertised in [`ProjectionProvider::schemas`]
+//! so operators can write `SELECT ... FROM wasmos.chronos.attempts`
+//! today without a "not implemented" error, but its `scan()` currently
+//! returns zero rows. [`ChronosStore`] does not yet persist per-attempt
+//! records — the dispatcher rolls attempt state into
+//! [`crate::types::Execution::attempt_count`] and does not emit
+//! discrete [`crate::types::Attempt`] rows. Attempts persistence
+//! (a dedicated table + `create_attempt` / `list_attempts_for_execution`
+//! / `scan_all_attempts` store methods) lands with the follow-up
+//! dispatcher redesign that observes per-attempt state. Shipping the
+//! schema early keeps operator-facing queries forward-compatible: once
+//! the store writes attempts, this relation lights up automatically.
 //!
 //! # Columns (`wasmos.chronos.jobs`)
 //!
@@ -68,6 +85,25 @@
 //! | `revision` | S64 | no | 1-based revision number |
 //! | `effective_at_ns` | S64 | no | Nanoseconds since Unix epoch |
 //!
+//! # Columns (`wasmos.chronos.attempts`)
+//!
+//! Schema-only for now — see "Attempts persistence — pending" above.
+//! `scan()` returns an empty [`RowStream`]; filter parsing still runs
+//! (unknown-key filters return [`ProjectionError::UnsupportedFilter`])
+//! so operators surface schema-level typos even before the store
+//! carries data.
+//!
+//! | Column | Type | Nullable | Semantics |
+//! |---|---|---|---|
+//! | `attempt_id` | String | no | UUID |
+//! | `execution_id` | String | no | UUID |
+//! | `attempt_number` | S64 | no | 1-based sequence within the execution |
+//! | `worker_id` | String | no | UUID |
+//! | `started_at_ns` | S64 | no | Nanoseconds since Unix epoch |
+//! | `heartbeat_at_ns` | S64 | no | Last heartbeat observed from the worker |
+//! | `completed_at_ns` | S64 | yes | Populated once the attempt is terminal |
+//! | `outcome` | String | yes | kebab-case [`crate::types::AttemptOutcome`] or null |
+//!
 //! # Row-level authorization
 //!
 //! When constructed via [`ChronosProjectionProvider::new`] alone the
@@ -114,7 +150,8 @@ use wasmos_sql_types::value::Value;
 
 use crate::store::{ChronosStore, JobsFilter};
 use crate::types::{
-    Datetime, ExecutionResult, ExecutionState, JobId, JobState, OccurrenceState, PageRequest,
+    AttemptOutcome, Datetime, ExecutionResult, ExecutionState, JobId, JobState, OccurrenceState,
+    PageRequest,
 };
 
 /// The read capability rows are checked against under the row-level
@@ -136,6 +173,9 @@ pub const RELATION_OCCURRENCES: &str = "occurrences";
 pub const RELATION_EXECUTIONS: &str = "executions";
 /// Relation exposing the job-revision timeline.
 pub const RELATION_JOB_REVISIONS: &str = "job_revisions";
+/// Relation exposing per-execution attempts. Schema-only for now —
+/// see the module docs' "Attempts persistence — pending" note.
+pub const RELATION_ATTEMPTS: &str = "attempts";
 
 /// [`ProjectionProvider`] impl for Chronos.
 pub struct ChronosProjectionProvider {
@@ -250,6 +290,20 @@ impl ProjectionProvider for ChronosProjectionProvider {
                     ],
                     kind: RelationKind::Snapshot,
                 },
+                RelationDefinition {
+                    relation_name: RELATION_ATTEMPTS.into(),
+                    columns: vec![
+                        ColumnDefinition::required("attempt_id", ColumnType::String),
+                        ColumnDefinition::required("execution_id", ColumnType::String),
+                        ColumnDefinition::required("attempt_number", ColumnType::S64),
+                        ColumnDefinition::required("worker_id", ColumnType::String),
+                        ColumnDefinition::required("started_at_ns", ColumnType::S64),
+                        ColumnDefinition::required("heartbeat_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("completed_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("outcome", ColumnType::String),
+                    ],
+                    kind: RelationKind::Snapshot,
+                },
             ],
         }]
     }
@@ -280,6 +334,7 @@ impl ProjectionProvider for ChronosProjectionProvider {
             RELATION_JOB_REVISIONS => {
                 scan_job_revisions(self.store.as_ref(), limit, filter, auth.as_ref())
             }
+            RELATION_ATTEMPTS => scan_attempts(filter),
             _ => Err(ProjectionError::RelationNotFound),
         }
     }
@@ -646,6 +701,48 @@ fn scan_job_revisions(
     Ok(RowStream { rows })
 }
 
+/// Scan `wasmos.chronos.attempts`.
+///
+/// Attempts persistence is pending — the store carries no per-attempt
+/// rows today (the dispatcher rolls attempt state into
+/// [`crate::types::Execution::attempt_count`]). The schema is
+/// advertised so operators can write
+/// `SELECT ... FROM wasmos.chronos.attempts` without a
+/// "relation not found" error; this scan therefore returns an empty
+/// [`RowStream`]. Filter parsing still runs against the recognized
+/// keys so schema-level typos surface as
+/// [`ProjectionError::UnsupportedFilter`] rather than silently
+/// producing zero rows for a "would-have-matched" query — but parsed
+/// filters are otherwise dropped on the floor because there is nothing
+/// to filter yet.
+///
+/// See the module-level "Attempts persistence — pending" note.
+fn scan_attempts(filter: Option<&str>) -> Result<RowStream, ProjectionError> {
+    if let Some(raw) = filter {
+        for (key, value) in parse_filter_clauses(raw)? {
+            match key.as_str() {
+                "execution_id" => {
+                    // Parse to validate shape even though the value is
+                    // discarded — surfaces malformed UUIDs early.
+                    let _ = parse_uuid(&value)?;
+                }
+                "outcome" => {
+                    // Same as above — validate the keyword against the
+                    // known kebab-case values so callers see the same
+                    // error shape they will once the store is wired.
+                    let _ = parse_attempt_outcome(&value)?;
+                }
+                other => {
+                    return Err(ProjectionError::UnsupportedFilter(format!(
+                        "unknown filter key '{other}' for wasmos.chronos.attempts"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(RowStream { rows: Vec::new() })
+}
+
 /// Parse the supported subset of SQL WHERE clauses:
 ///
 /// - `key = 'value'`
@@ -802,6 +899,19 @@ fn parse_execution_state(s: &str) -> Result<ExecutionState, ProjectionError> {
         "expired" => Ok(ExecutionState::Expired),
         other => Err(ProjectionError::UnsupportedFilter(format!(
             "unknown execution state '{other}'"
+        ))),
+    }
+}
+
+fn parse_attempt_outcome(s: &str) -> Result<AttemptOutcome, ProjectionError> {
+    match s {
+        "success" => Ok(AttemptOutcome::Success),
+        "retryable-failure" => Ok(AttemptOutcome::RetryableFailure),
+        "permanent-failure" => Ok(AttemptOutcome::PermanentFailure),
+        "cancelled" => Ok(AttemptOutcome::Cancelled),
+        "timeout" => Ok(AttemptOutcome::Timeout),
+        other => Err(ProjectionError::UnsupportedFilter(format!(
+            "unknown attempt outcome '{other}'"
         ))),
     }
 }
@@ -993,7 +1103,7 @@ mod tests {
     }
 
     #[test]
-    fn schemas_advertises_four_relations() {
+    fn schemas_advertises_five_relations() {
         let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
         let projections = ChronosProjectionProvider::new(store);
         let schemas = projections.schemas();
@@ -1005,7 +1115,13 @@ mod tests {
             .collect();
         assert_eq!(
             names,
-            vec!["jobs", "occurrences", "executions", "job_revisions"]
+            vec![
+                "jobs",
+                "occurrences",
+                "executions",
+                "job_revisions",
+                "attempts",
+            ]
         );
         for rel in &schemas[0].relations {
             assert_eq!(rel.kind, RelationKind::Snapshot);
@@ -1071,6 +1187,36 @@ mod tests {
         assert_eq!(rev_cols, vec!["job_id", "revision", "effective_at_ns"]);
         for col in &revisions.columns {
             assert!(!col.nullable, "{} should be required", col.column_name);
+        }
+        let attempts = &schemas[0].relations[4];
+        let attempt_cols: Vec<&str> = attempts
+            .columns
+            .iter()
+            .map(|c| c.column_name.as_str())
+            .collect();
+        assert_eq!(
+            attempt_cols,
+            vec![
+                "attempt_id",
+                "execution_id",
+                "attempt_number",
+                "worker_id",
+                "started_at_ns",
+                "heartbeat_at_ns",
+                "completed_at_ns",
+                "outcome",
+            ]
+        );
+        // completed_at_ns and outcome are the only nullable columns —
+        // populated once the attempt reaches a terminal state.
+        for col in &attempts.columns {
+            let expect_nullable =
+                matches!(col.column_name.as_str(), "completed_at_ns" | "outcome");
+            assert_eq!(
+                col.nullable, expect_nullable,
+                "column {} nullable mismatch",
+                col.column_name
+            );
         }
     }
 
@@ -1606,6 +1752,67 @@ mod tests {
         assert!(seen.contains(&job_b.id.to_string()));
         for row in &rows.rows {
             assert_eq!(row.columns[1], Value::S64(1));
+        }
+    }
+
+    #[test]
+    fn scan_attempts_returns_empty_pending_persistence() {
+        // Attempts persistence has not shipped yet — the schema is
+        // advertised so operator queries don't error, but scan()
+        // returns zero rows regardless of what the store carries.
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        // Seed the store with a job + execution to prove the empty
+        // result isn't just "nothing to scan" — attempts is empty
+        // even when adjacent relations have data.
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occ_id = uuid::Uuid::now_v7();
+        inmem
+            .create_execution(occ_id, job.id, 1, None, Datetime::from_unix_secs(2_000))
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "attempts"))
+            .unwrap();
+        assert!(
+            rows.rows.is_empty(),
+            "attempts scan must be empty until store persists attempts"
+        );
+    }
+
+    #[test]
+    fn scan_attempts_with_unknown_execution_id_filter_returns_empty() {
+        // A recognized filter key with a well-formed value parses
+        // successfully and yields an empty stream — no rows exist to
+        // match, and the parsed filter is dropped on the floor until
+        // the store carries attempts. This guards the "parse but
+        // ignore" contract the module doc describes.
+        let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
+        let projections = ChronosProjectionProvider::new(store);
+        let unknown = uuid::Uuid::now_v7();
+        let filter = format!("execution_id = '{unknown}'");
+        let rows = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "attempts",
+                &filter,
+            ))
+            .unwrap();
+        assert!(rows.rows.is_empty());
+        // Sanity-check the negative side: an unknown filter key still
+        // errors, matching the other relations' behavior.
+        let err = projections
+            .scan(&scan_ctx_with_filter(
+                "wasmos.chronos",
+                "attempts",
+                "not_a_column = 'x'",
+            ))
+            .unwrap_err();
+        match err {
+            ProjectionError::UnsupportedFilter(_) => {}
+            other => panic!("expected UnsupportedFilter, got {other:?}"),
         }
     }
 
