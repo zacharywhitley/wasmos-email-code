@@ -33,7 +33,7 @@ export { LivelinessToken } from './liveliness.js';
 export { Querier } from './querier.js';
 export { MatchingListener } from './matching-listener.js';
 export { Encoding, type EncodingName } from './encoding.js';
-export { scout, type Hello, type WhatAmI } from './scout.js';
+// M68 scope-cleanup — scout module deleted (was wasm-unavailable stub).
 export { zenohGitVersion, zenohFeatures, AdminKe } from './version.js';
 export {
     keyexprIsValid,

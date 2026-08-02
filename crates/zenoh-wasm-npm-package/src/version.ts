@@ -32,17 +32,33 @@ export async function zenohFeatures(): Promise<string> {
 }
 
 /**
- * Admin space key-expression constants. These are the segment
- * literals upstream uses to compose admin queries — e.g.
+ * Admin space key-expression segment constants used to compose
+ * admin queries — e.g.
  * `${AdminKe.AT}/${zid}/session/*` queries a router's session table.
- * Mirrors upstream `zenoh::api::admin::KE_*` static keyexprs.
+ *
+ * ⚠️ **UNSTABLE.** Upstream Zenoh 1.9.0 gates these constants behind
+ * the `internal` cargo feature (`#[cfg(feature = "internal")]`),
+ * meaning they are NOT part of Zenoh's public stable API. They may
+ * be renamed, removed, or have their string values changed in any
+ * upstream minor version bump. Provided here as a convenience for
+ * admin-space tooling; treat as "internal upstream API surfaced
+ * for reference" rather than a stability guarantee.
+ *
+ * `STAR` / `STARSTAR` are the standard KE wildcards and are stable.
  */
 export const AdminKe = Object.freeze({
+    /** ⚠️ upstream internal — may break in Zenoh minor releases. */
     AT: '@',
+    /** ⚠️ upstream internal — may break in Zenoh minor releases. */
     ADV_PREFIX: '@adv',
+    /** ⚠️ upstream internal — may break in Zenoh minor releases. */
     PUB: 'pub',
+    /** ⚠️ upstream internal — may break in Zenoh minor releases. */
     SUB: 'sub',
+    /** ⚠️ upstream internal — may break in Zenoh minor releases. */
     EMPTY: '_',
+    /** Stable — standard KE single-segment wildcard. */
     STAR: '*',
+    /** Stable — standard KE multi-segment wildcard. */
     STARSTAR: '**',
 } as const);

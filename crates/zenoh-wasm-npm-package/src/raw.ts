@@ -479,16 +479,18 @@ export interface RawQuery {
     payload(): Uint8Array | undefined;
     encoding(): string | undefined;
     reply(keyExpr: string, payload: Uint8Array, encoding: string): Promise<void>;
-    /** Milestone 52 — reply with full builder options. */
+    /** Milestone 52 — reply with builder options.
+     *  M68 — dropped deprecated priority + cc (upstream deprecated
+     *  those on ReplyBuilder; replies inherit query's). Timestamp
+     *  changed from `bigint` nanos to `RawTimestamp` record (round-
+     *  trippable via `newTimestamp()`). */
     replyWithOptions?(
         keyExpr: string,
         payload: Uint8Array,
         encoding: string | undefined,
         attachment: Uint8Array | undefined,
-        priority: RawPriority | undefined,
-        congestionControl: RawCongestionControl | undefined,
         express: boolean | undefined,
-        timestampNs: bigint | undefined,
+        timestamp: RawTimestamp | undefined,
     ): Promise<void>;
     /** Milestone 52 — reply with a Delete sample. */
     replyDel?(keyExpr: string, attachment: Uint8Array | undefined): Promise<void>;
@@ -584,25 +586,11 @@ export interface RawSessionNamespace {
     keyexprCanonize?(key: string): string;
     keyexprIntersects?(a: string, b: string): boolean;
     keyexprIncludes?(a: string, b: string): boolean;
-    /** Milestone 64 — scout (unavailable on wasm; returns error). */
-    scout?(
-        what: RawWhatAmI | undefined,
-        configJson5: string | undefined,
-        timeoutMs: bigint,
-    ): Promise<RawHello[]>;
+    // Milestone 68 — scope-cleanup removed the M64 scout stub +
+    // WhatAmI/Hello types. Upstream is wasm-gated.
     /** Milestone 65 — upstream Zenoh version constants. */
     zenohGitVersion?(): string;
     zenohFeatures?(): string;
-}
-
-/** Milestone 64 — Zenoh node type. */
-export type RawWhatAmI = 'router' | 'peer' | 'client';
-
-/** Milestone 64 — one discovered Zenoh node. */
-export interface RawHello {
-    zid: string;
-    whatami: RawWhatAmI;
-    locators: string[];
 }
 
 let _cached: RawSessionNamespace | undefined;

@@ -5031,7 +5031,6 @@ let postReturn6;
 let postReturn7;
 let postReturn8;
 let postReturn9;
-let postReturn10;
 const handleTable7 = [T_FLAG, 0];
 const finalizationRegistry7 = finalizationRegistryCreate((handle) => {
   const { rep } = rscTableRemove(handleTable7, handle);
@@ -6028,8 +6027,8 @@ Query.prototype.reply = async function reply(arg1, arg2, arg3) {
 };
 let session010MethodQueryReplyWithOptions;
 
-Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg8) {
-  var ptr0 = realloc3(0, 0, 8, 80);
+Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, arg4, arg5, arg6) {
+  var ptr0 = realloc3(0, 0, 8, 72);
   var handle2 = this[symbolRscHandle];
   if (!handle2 || (handleTable20[(handle2 << 1) + 1] & T_FLAG) === 0) {
     throw new TypeError('Resource error: Not a valid "Query" resource.');
@@ -6072,52 +6071,13 @@ Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, a
     dataView(memory1).setUint32(ptr0 + 40, len7, true);
     dataView(memory1).setUint32(ptr0 + 36, ptr7, true);
   }
-  var variant10 = arg5;
-  if (variant10 === null || variant10=== undefined) {
+  var variant9 = arg5;
+  if (variant9 === null || variant9=== undefined) {
     dataView(memory1).setInt8(ptr0 + 44, 0, true);
   } else {
-    const e = variant10;
+    const e = variant9;
     dataView(memory1).setInt8(ptr0 + 44, 1, true);
-    var val9 = e;
-    let enum9;
-    switch (val9) {
-      case 'real-time': {
-        enum9 = 0;
-        break;
-      }
-      case 'interactive-high': {
-        enum9 = 1;
-        break;
-      }
-      case 'interactive-low': {
-        enum9 = 2;
-        break;
-      }
-      case 'data-high': {
-        enum9 = 3;
-        break;
-      }
-      case 'data': {
-        enum9 = 4;
-        break;
-      }
-      case 'data-low': {
-        enum9 = 5;
-        break;
-      }
-      case 'background': {
-        enum9 = 6;
-        break;
-      }
-      default: {
-        if ((e) instanceof Error) {
-          console.error(e);
-        }
-        
-        throw new TypeError(`"${val9}" is not one of the cases of priority`);
-      }
-    }
-    dataView(memory1).setInt8(ptr0 + 45, enum9, true);
+    dataView(memory1).setInt8(ptr0 + 45, e ? 1 : 0, true);
   }
   var variant12 = arg6;
   if (variant12 === null || variant12=== undefined) {
@@ -6125,42 +6085,12 @@ Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, a
   } else {
     const e = variant12;
     dataView(memory1).setInt8(ptr0 + 48, 1, true);
-    var variant11 = e;
-    switch (variant11.tag) {
-      case 'block': {
-        dataView(memory1).setInt8(ptr0 + 52, 0, true);
-        break;
-      }
-      case 'drop': {
-        dataView(memory1).setInt8(ptr0 + 52, 1, true);
-        break;
-      }
-      case 'block-first': {
-        const e = variant11.val;
-        dataView(memory1).setInt8(ptr0 + 52, 2, true);
-        dataView(memory1).setInt32(ptr0 + 56, toUint32(e), true);
-        break;
-      }
-      default: {
-        throw new TypeError(`invalid variant tag value \`${JSON.stringify(variant11.tag)}\` (received \`${variant11}\`) specified for \`CongestionControl\``);
-      }
-    }
-  }
-  var variant13 = arg7;
-  if (variant13 === null || variant13=== undefined) {
-    dataView(memory1).setInt8(ptr0 + 60, 0, true);
-  } else {
-    const e = variant13;
-    dataView(memory1).setInt8(ptr0 + 60, 1, true);
-    dataView(memory1).setInt8(ptr0 + 61, e ? 1 : 0, true);
-  }
-  var variant14 = arg8;
-  if (variant14 === null || variant14=== undefined) {
-    dataView(memory1).setInt8(ptr0 + 64, 0, true);
-  } else {
-    const e = variant14;
-    dataView(memory1).setInt8(ptr0 + 64, 1, true);
-    dataView(memory1).setBigInt64(ptr0 + 72, toUint64(e), true);
+    var {ntp64: v10_0, zid: v10_1 } = e;
+    dataView(memory1).setBigInt64(ptr0 + 56, toUint64(v10_0), true);
+    var ptr11 = utf8Encode(v10_1, realloc3, memory1);
+    var len11 = utf8EncodedLen;
+    dataView(memory1).setUint32(ptr0 + 68, len11, true);
+    dataView(memory1).setUint32(ptr0 + 64, ptr11, true);
   }
   _debugLog('[iface="zenoh:runtime/session@0.1.0", function="[method]query.reply-with-options"][Instruction::CallWasm] enter', {
     funcName: '[method]query.reply-with-options',
@@ -6171,61 +6101,61 @@ Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, a
   const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010MethodQueryReplyWithOptions');
   const ret = session010MethodQueryReplyWithOptions(ptr0);
   endCurrentTask(4);
-  let variant20;
+  let variant18;
   switch (dataView(memory1).getUint8(ret + 0, true)) {
     case 0: {
-      variant20= {
+      variant18= {
         tag: 'ok',
         val: undefined
       };
       break;
     }
     case 1: {
-      let variant19;
+      let variant17;
       switch (dataView(memory1).getUint8(ret + 4, true)) {
         case 0: {
-          var ptr15 = dataView(memory1).getUint32(ret + 8, true);
-          var len15 = dataView(memory1).getUint32(ret + 12, true);
-          var result15 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr15, len15));
-          variant19= {
+          var ptr13 = dataView(memory1).getUint32(ret + 8, true);
+          var len13 = dataView(memory1).getUint32(ret + 12, true);
+          var result13 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr13, len13));
+          variant17= {
             tag: 'config-parse',
-            val: result15
+            val: result13
           };
           break;
         }
         case 1: {
-          var ptr16 = dataView(memory1).getUint32(ret + 8, true);
-          var len16 = dataView(memory1).getUint32(ret + 12, true);
-          var result16 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr16, len16));
-          variant19= {
+          var ptr14 = dataView(memory1).getUint32(ret + 8, true);
+          var len14 = dataView(memory1).getUint32(ret + 12, true);
+          var result14 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr14, len14));
+          variant17= {
             tag: 'connect-failed',
-            val: result16
+            val: result14
           };
           break;
         }
         case 2: {
-          variant19= {
+          variant17= {
             tag: 'already-closed',
           };
           break;
         }
         case 3: {
-          var ptr17 = dataView(memory1).getUint32(ret + 8, true);
-          var len17 = dataView(memory1).getUint32(ret + 12, true);
-          var result17 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr17, len17));
-          variant19= {
+          var ptr15 = dataView(memory1).getUint32(ret + 8, true);
+          var len15 = dataView(memory1).getUint32(ret + 12, true);
+          var result15 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr15, len15));
+          variant17= {
             tag: 'invalid-key-expr',
-            val: result17
+            val: result15
           };
           break;
         }
         case 4: {
-          var ptr18 = dataView(memory1).getUint32(ret + 8, true);
-          var len18 = dataView(memory1).getUint32(ret + 12, true);
-          var result18 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr18, len18));
-          variant19= {
+          var ptr16 = dataView(memory1).getUint32(ret + 8, true);
+          var len16 = dataView(memory1).getUint32(ret + 12, true);
+          var result16 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr16, len16));
+          variant17= {
             tag: 'other',
-            val: result18
+            val: result16
           };
           break;
         }
@@ -6233,9 +6163,9 @@ Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, a
           throw new TypeError('invalid variant discriminant for SessionError');
         }
       }
-      variant20= {
+      variant18= {
         tag: 'err',
-        val: variant19
+        val: variant17
       };
       break;
     }
@@ -6249,7 +6179,7 @@ Query.prototype.replyWithOptions = function replyWithOptions(arg1, arg2, arg3, a
     async: false,
     postReturn: true
   });
-  const retCopy = variant20;
+  const retCopy = variant18;
   
   let cstate = getOrCreateAsyncState(4);
   cstate.mayLeave = false;
@@ -12404,203 +12334,6 @@ async function open(arg0) {
   return retCopy.val;
   
 }
-let session010Scout;
-
-function scout(arg0, arg1, arg2) {
-  var variant1 = arg0;
-  let variant1_0;
-  let variant1_1;
-  if (variant1 === null || variant1=== undefined) {
-    variant1_0 = 0;
-    variant1_1 = 0;
-  } else {
-    const e = variant1;
-    var val0 = e;
-    let enum0;
-    switch (val0) {
-      case 'router': {
-        enum0 = 0;
-        break;
-      }
-      case 'peer': {
-        enum0 = 1;
-        break;
-      }
-      case 'client': {
-        enum0 = 2;
-        break;
-      }
-      default: {
-        if ((e) instanceof Error) {
-          console.error(e);
-        }
-        
-        throw new TypeError(`"${val0}" is not one of the cases of what-am-i`);
-      }
-    }
-    variant1_0 = 1;
-    variant1_1 = enum0;
-  }
-  var variant3 = arg1;
-  let variant3_0;
-  let variant3_1;
-  let variant3_2;
-  if (variant3 === null || variant3=== undefined) {
-    variant3_0 = 0;
-    variant3_1 = 0;
-    variant3_2 = 0;
-  } else {
-    const e = variant3;
-    var ptr2 = utf8Encode(e, realloc3, memory1);
-    var len2 = utf8EncodedLen;
-    variant3_0 = 1;
-    variant3_1 = ptr2;
-    variant3_2 = len2;
-  }
-  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="scout"][Instruction::CallWasm] enter', {
-    funcName: 'scout',
-    paramCount: 6,
-    async: false,
-    postReturn: true,
-  });
-  const _wasm_call_currentTaskID = startCurrentTask(4, false, 'session010Scout');
-  const ret = session010Scout(variant1_0, variant1_1, variant3_0, variant3_1, variant3_2, toUint64(arg2));
-  endCurrentTask(4);
-  let variant14;
-  switch (dataView(memory1).getUint8(ret + 0, true)) {
-    case 0: {
-      var len8 = dataView(memory1).getUint32(ret + 8, true);
-      var base8 = dataView(memory1).getUint32(ret + 4, true);
-      var result8 = [];
-      for (let i = 0; i < len8; i++) {
-        const base = base8 + i * 20;
-        var ptr4 = dataView(memory1).getUint32(base + 0, true);
-        var len4 = dataView(memory1).getUint32(base + 4, true);
-        var result4 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr4, len4));
-        let enum5;
-        switch (dataView(memory1).getUint8(base + 8, true)) {
-          case 0: {
-            enum5 = 'router';
-            break;
-          }
-          case 1: {
-            enum5 = 'peer';
-            break;
-          }
-          case 2: {
-            enum5 = 'client';
-            break;
-          }
-          default: {
-            throw new TypeError('invalid discriminant specified for WhatAmI');
-          }
-        }
-        var len7 = dataView(memory1).getUint32(base + 16, true);
-        var base7 = dataView(memory1).getUint32(base + 12, true);
-        var result7 = [];
-        for (let i = 0; i < len7; i++) {
-          const base = base7 + i * 8;
-          var ptr6 = dataView(memory1).getUint32(base + 0, true);
-          var len6 = dataView(memory1).getUint32(base + 4, true);
-          var result6 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr6, len6));
-          result7.push(result6);
-        }
-        result8.push({
-          zid: result4,
-          whatami: enum5,
-          locators: result7,
-        });
-      }
-      variant14= {
-        tag: 'ok',
-        val: result8
-      };
-      break;
-    }
-    case 1: {
-      let variant13;
-      switch (dataView(memory1).getUint8(ret + 4, true)) {
-        case 0: {
-          var ptr9 = dataView(memory1).getUint32(ret + 8, true);
-          var len9 = dataView(memory1).getUint32(ret + 12, true);
-          var result9 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr9, len9));
-          variant13= {
-            tag: 'config-parse',
-            val: result9
-          };
-          break;
-        }
-        case 1: {
-          var ptr10 = dataView(memory1).getUint32(ret + 8, true);
-          var len10 = dataView(memory1).getUint32(ret + 12, true);
-          var result10 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr10, len10));
-          variant13= {
-            tag: 'connect-failed',
-            val: result10
-          };
-          break;
-        }
-        case 2: {
-          variant13= {
-            tag: 'already-closed',
-          };
-          break;
-        }
-        case 3: {
-          var ptr11 = dataView(memory1).getUint32(ret + 8, true);
-          var len11 = dataView(memory1).getUint32(ret + 12, true);
-          var result11 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr11, len11));
-          variant13= {
-            tag: 'invalid-key-expr',
-            val: result11
-          };
-          break;
-        }
-        case 4: {
-          var ptr12 = dataView(memory1).getUint32(ret + 8, true);
-          var len12 = dataView(memory1).getUint32(ret + 12, true);
-          var result12 = utf8Decoder.decode(new Uint8Array(memory1.buffer, ptr12, len12));
-          variant13= {
-            tag: 'other',
-            val: result12
-          };
-          break;
-        }
-        default: {
-          throw new TypeError('invalid variant discriminant for SessionError');
-        }
-      }
-      variant14= {
-        tag: 'err',
-        val: variant13
-      };
-      break;
-    }
-    default: {
-      throw new TypeError('invalid variant discriminant for expected');
-    }
-  }
-  _debugLog('[iface="zenoh:runtime/session@0.1.0", function="scout"][Instruction::Return]', {
-    funcName: 'scout',
-    paramCount: 1,
-    async: false,
-    postReturn: true
-  });
-  const retCopy = variant14;
-  
-  let cstate = getOrCreateAsyncState(4);
-  cstate.mayLeave = false;
-  postReturn10(ret);
-  cstate.mayLeave = true;
-  
-  
-  
-  if (typeof retCopy === 'object' && retCopy.tag === 'err') {
-    throw new ComponentError(retCopy.val);
-  }
-  return retCopy.val;
-  
-}
 let session010ZenohGitVersion;
 
 function zenohGitVersion() {
@@ -13197,7 +12930,6 @@ const $init = (() => {
     postReturn7 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.declare-keyexpr'];
     postReturn8 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.info'];
     postReturn9 = exports6['cabi_post_zenoh:runtime/session@0.1.0#[method]session.put-stats'];
-    postReturn10 = exports6['cabi_post_zenoh:runtime/session@0.1.0#scout'];
     session010MethodSubscriptionNextSample = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample']);
     session010MethodSubscriptionNextSampleBatch = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.next-sample-batch']);
     session010MethodSubscriptionClose = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]subscription.close']);
@@ -13262,7 +12994,6 @@ const $init = (() => {
     session010MethodSessionPump = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#[method]session.pump']);
     session010MethodSessionUpdateConfig = exports6['zenoh:runtime/session@0.1.0#[method]session.update-config'];
     session010Open = WebAssembly.promising(exports6['zenoh:runtime/session@0.1.0#open']);
-    session010Scout = exports6['zenoh:runtime/session@0.1.0#scout'];
     session010ZenohGitVersion = exports6['zenoh:runtime/session@0.1.0#zenoh-git-version'];
     session010ZenohFeatures = exports6['zenoh:runtime/session@0.1.0#zenoh-features'];
     session010KeyexprIsValid = exports6['zenoh:runtime/session@0.1.0#keyexpr-is-valid'];
@@ -13309,7 +13040,6 @@ const session010 = {
   keyexprIntersects: keyexprIntersects,
   keyexprIsValid: keyexprIsValid,
   open: open,
-  scout: scout,
   zenohFeatures: zenohFeatures,
   zenohGitVersion: zenohGitVersion,
   

@@ -299,17 +299,23 @@ interface session {
         /// (empty string ⇒ upstream default).
         reply: func(key-expr: string, payload: list<u8>, encoding: string) -> result<_, session-error>;
 
-        /// Milestone 52 — reply with full builder options: attachment,
-        /// priority, congestion-control, express, timestamp-ns.
+        /// Milestone 52 — reply with builder options: attachment,
+        /// express, timestamp.
+        ///
+        /// Milestone 68 — cleaned up. Upstream deprecated
+        /// `ReplyBuilder::priority` + `ReplyBuilder::congestion_control`
+        /// because replies always inherit the query's values; those
+        /// params were previously accepted and silently discarded, so
+        /// they were dropped from the WIT signature. Timestamp gained
+        /// a wired implementation: pass `Some(timestamp)` (from
+        /// `session.new-timestamp`) to override reply timestamping.
         reply-with-options: func(
             key-expr: string,
             payload: list<u8>,
             encoding: option<string>,
             attachment: option<list<u8>>,
-            priority: option<priority>,
-            congestion-control: option<congestion-control>,
             express: option<bool>,
-            timestamp-ns: option<u64>,
+            timestamp: option<timestamp>,
         ) -> result<_, session-error>;
 
         /// Milestone 52 — reply with a Delete sample. Semantically
@@ -837,22 +843,6 @@ interface session {
         zid: string,
         routers: list<string>,
         peers: list<string>,
-    }
-
-    /// Milestone 64 — Zenoh node type. Mirrors upstream
-    /// `zenoh_protocol::core::WhatAmI`.
-    enum what-am-i {
-        router,
-        peer,
-        client,
-    }
-
-    /// Milestone 64 — one Hello message from a discovered Zenoh node,
-    /// as delivered by `scout(...)`.
-    record hello {
-        zid: string,
-        whatami: what-am-i,
-        locators: list<string>,
     }
 
     /// Milestone 47 — QoS priority class for outbound user messages.
@@ -1392,17 +1382,12 @@ interface session {
     /// composition world; see design §I).
     open: func(config-json5: string) -> result<session, session-error>;
 
-    /// Milestone 64 — scout for peers. Returns Hello messages
-    /// gathered within `timeout-ms`. `what` filters by node type
-    /// (`None` = router | peer). `config-json5` supplies scouting
-    /// config (multicast interface, port). No session required.
-    /// Browser hosts may find scouting unavailable (no UDP multicast)
-    /// and return empty; wasmtime/Node hosts get real results.
-    scout: func(
-        what: option<what-am-i>,
-        config-json5: option<string>,
-        timeout-ms: u64,
-    ) -> result<list<hello>, session-error>;
+    // Milestone 68 — scope-cleanup deleted the M64 scout WIT surface.
+    // Upstream `zenoh::scouting` is `#[cfg(not(target_family = "wasm"))]`
+    // so the wasm target cannot implement it. Rather than ship a
+    // WIT surface that always errored, dropped entirely. Consumers
+    // needing discovery must use explicit `connect.endpoints` in
+    // session config.
 
     /// Milestone 65 — upstream Zenoh version constants. `git-version`
     /// returns the git commit + tag of the built-in zenoh library

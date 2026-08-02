@@ -1,6 +1,5 @@
 /** @module Interface zenoh:runtime/session@0.1.0 **/
 export function open(configJson5: string): Session;
-export function scout(what: WhatAmI | undefined, configJson5: string | undefined, timeoutMs: bigint): Array<Hello>;
 export function zenohGitVersion(): string;
 export function zenohFeatures(): string;
 export function keyexprIsValid(key: string): boolean;
@@ -142,21 +141,6 @@ export interface SessionInfo {
 /**
  * # Variants
  * 
- * ## `"router"`
- * 
- * ## `"peer"`
- * 
- * ## `"client"`
- */
-export type WhatAmI = 'router' | 'peer' | 'client';
-export interface Hello {
-  zid: string,
-  whatami: WhatAmI,
-  locators: Array<string>,
-}
-/**
- * # Variants
- * 
  * ## `"real-time"`
  * 
  * ## `"interactive-high"`
@@ -256,7 +240,7 @@ export class Query {
   payload(): Uint8Array | undefined;
   encoding(): string | undefined;
   reply(keyExpr: string, payload: Uint8Array, encoding: string): void;
-  replyWithOptions(keyExpr: string, payload: Uint8Array, encoding: string | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, timestampNs: bigint | undefined): void;
+  replyWithOptions(keyExpr: string, payload: Uint8Array, encoding: string | undefined, attachment: Uint8Array | undefined, express: boolean | undefined, timestamp: Timestamp | undefined): void;
   replyDel(keyExpr: string, attachment: Uint8Array | undefined): void;
   replyError(message: string): void;
   replyErrorWithEncoding(message: string, encoding: string | undefined): void;

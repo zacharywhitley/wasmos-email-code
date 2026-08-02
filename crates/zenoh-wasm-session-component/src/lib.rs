@@ -125,9 +125,9 @@ use bindings::exports::zenoh::runtime::session::{
     Queryable as QueryableResourceHandle, Reliability as WitReliability,
     ReplyResult as WitReplyResult, ReplyStream as ReplyStreamResourceHandle,
     Sample as WitSample, Session as SessionResourceHandle, SessionError,
-    Hello as WitHello, SessionInfo as WitSessionInfo,
+    SessionInfo as WitSessionInfo,
     Subscription as SubscriptionResourceHandle,
-    Timestamp as WitTimestamp, WhatAmI as WitWhatAmI,
+    Timestamp as WitTimestamp,
 };
 
 use zenoh::handlers::FifoChannelHandler;
@@ -720,23 +720,10 @@ impl SessionGuest for Component {
     // Milestone 55 — KeyExpr helpers (pure, no session required).
     // -----------------------------------------------------------------
 
-    /// Milestone 64 — scout for peers via multicast discovery.
-    /// Upstream gates `zenoh::scouting` on `#[cfg(not(target_family
-    /// = "wasm"))]` — UDP multicast is unavailable in wasm hosts
-    /// (browsers can't do it; wasip2 UDP is limited). Returns a
-    /// clear error on the wasm target; the WIT surface is kept for
-    /// API completeness on future non-wasm compositions.
-    fn scout(
-        _what: Option<WitWhatAmI>,
-        _config_json5: Option<String>,
-        _timeout_ms: u64,
-    ) -> Result<Vec<WitHello>, SessionError> {
-        Err(SessionError::Other(
-            "scouting unavailable in wasm target — upstream zenoh::scouting is \
-             gated on #[cfg(not(target_family = \"wasm\"))]. Use explicit \
-             `connect.endpoints` in session config instead.".to_string(),
-        ))
-    }
+    // Milestone 68 — scope-cleanup deleted the M64 scout stub.
+    // Upstream `zenoh::scouting` is `#[cfg(not(target_family = "wasm"))]`;
+    // the stub always errored, so the whole surface was dropped
+    // rather than shipped as a dishonest promise.
 
     /// Milestone 65 — upstream Zenoh git-version + features constants.
     fn zenoh_git_version() -> String {
@@ -1766,22 +1753,36 @@ impl GuestQuery for QueryResource {
         })
     }
 
-    /// Milestone 52 — reply with full builder options.
+    /// Milestone 52 — reply with builder options.
+    /// Milestone 68 — priority + cc removed (upstream deprecated,
+    /// replies always inherit query's values). Timestamp now wired.
     fn reply_with_options(
         &self,
         key_expr: String,
         payload: Vec<u8>,
         encoding: Option<String>,
         attachment: Option<Vec<u8>>,
-        priority: Option<WitPriority>,
-        cc: Option<WitCongestionControl>,
         express: Option<bool>,
-        _timestamp_ns: Option<u64>,
+        timestamp: Option<WitTimestamp>,
     ) -> Result<(), SessionError> {
         let inner = self.inner.lock().unwrap();
         let query = match inner.as_ref() {
             Some(q) => q,
             None => return Err(SessionError::AlreadyClosed),
+        };
+        // Reconstruct Timestamp from (ntp64, zid-hex) if supplied.
+        // zenoh re-exports uhlc::Timestamp + NTP64 + TimestampId (=ID)
+        // via `zenoh::time::*`. TimestampId::from_str parses the hex
+        // form Display produced in M53's new_timestamp accessor.
+        let ts = match timestamp {
+            Some(t) => {
+                use std::str::FromStr;
+                use zenoh::time::{Timestamp as ZTimestamp, TimestampId, NTP64};
+                let id = TimestampId::from_str(t.zid.as_str())
+                    .map_err(|e| SessionError::Other(format!("reply.timestamp zid parse: {e:?}")))?;
+                Some(ZTimestamp::new(NTP64(t.ntp64), id))
+            }
+            None => None,
         };
         drive(async {
             let mut builder = query.reply(key_expr.as_str(), payload);
@@ -1793,21 +1794,12 @@ impl GuestQuery for QueryResource {
             if let Some(att) = attachment {
                 builder = builder.attachment(att);
             }
-            // Upstream deprecates ReplyBuilder::priority and
-            // ReplyBuilder::congestion_control (replies always inherit
-            // from the originating query). Silently ignore these
-            // overrides rather than throw, to preserve wire-compat
-            // with M46-style options bags.
-            let _ = priority;
-            let _ = cc;
             if let Some(x) = express {
                 builder = builder.express(x);
             }
-            // timestamp: upstream ReplyBuilder accepts a uhlc::Timestamp
-            // via `.timestamp(...)`. Constructing a valid Timestamp
-            // requires the session's HLC context; skipping the wire
-            // hookup here — reply-side timestamping is typically driven
-            // by upstream's timestamping.enabled config, not per-call.
+            if let Some(t) = ts {
+                builder = builder.timestamp(Some(t));
+            }
             builder
                 .await
                 .map_err(|e| SessionError::Other(format!("query.reply failed: {e}")))

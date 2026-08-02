@@ -142,8 +142,8 @@ export class Query {
             attachment?: Uint8Array;
             /** Milestone 52 — express (bypass batcher). */
             express?: boolean;
-            /** Milestone 52 — timestamp override. */
-            timestampNs?: bigint;
+            /** M68 — timestamp override; obtain from `sess.newTimestamp()`. */
+            timestamp?: import('./raw.js').RawTimestamp;
         },
     ): Promise<void> {
         if (this.finished) {
@@ -156,7 +156,7 @@ export class Query {
         // is set; otherwise plain M7 reply path.
         if (options && (options.attachment !== undefined
             || options.express !== undefined
-            || options.timestampNs !== undefined)) {
+            || options.timestamp !== undefined)) {
             if (typeof this.raw.replyWithOptions !== 'function') {
                 throw new Error(
                     'query.reply(options) unavailable — wasm baseline predates M52.',
@@ -166,7 +166,7 @@ export class Query {
                 `query.reply(${this.keyExpr}) [with-options]`,
                 async () => wrapAsync(async () => await this.raw.replyWithOptions!(
                     this.keyExpr, bytes, encoding || undefined,
-                    options.attachment, undefined, undefined, options.express, options.timestampNs,
+                    options.attachment, options.express, options.timestamp,
                 )),
             );
             return;
