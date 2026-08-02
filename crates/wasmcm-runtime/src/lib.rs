@@ -6647,6 +6647,8 @@ impl<E: HostEngine> Runtime<E> {
         let callback: HostFuncCallback = Arc::new(
             move |args: &[Value]| -> Result<Vec<Value>, wasmcm_host_api::Error> {
                 let handle = read_handle_arg(args).map_err(wasmcm_host_api::Error::Invalid)?;
+                // §15.9 trace op 22: resource.drop entry.
+                trace_record(22, target.0, handle.as_u32(), 0);
                 // Wall 27: try_lock — see canon-lower memfree trampoline for
                 // the shared-registry re-entry story.
                 let mut reg = registry.try_lock().ok_or_else(|| {
