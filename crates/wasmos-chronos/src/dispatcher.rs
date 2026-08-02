@@ -67,6 +67,36 @@
 //! (good for tests), non-deterministic across instances (adequate
 //! avoidance of retry-storm thundering herd — real system-random is
 //! a follow-up when the workspace picks a `rand` dep).
+//!
+//! # Timeout enforcement
+//!
+//! Spec §15 defines three timeout fields on
+//! [`crate::types::TimeoutPolicy`]:
+//!
+//! - `start_timeout` — max wait between dispatch and start-report.
+//!   **No-op in S1.** [`Dispatcher::run_execution`] calls
+//!   `mark_execution_running` synchronously right before invoking
+//!   the target, so the gap between dispatch and "started" is
+//!   effectively zero. Wiring returns once the dispatcher grows a
+//!   separate claim → run pipeline (worker fleet, S3+).
+//! - `execution_timeout` — max wall-clock runtime for a single
+//!   attempt. **Enforced here.** When `Some(d)` and a tokio runtime
+//!   is present, [`Dispatcher::invoke_target`] wraps the sync
+//!   `ProcedureDispatcher::dispatch` call in
+//!   [`tokio::task::block_in_place`] + [`tokio::time::timeout`]
+//!   over a [`tokio::task::spawn_blocking`] closure. On elapse the
+//!   execution transitions to `Expired` and the occurrence to
+//!   `Expired` — retries are **not** scheduled (the target could
+//!   still be running server-side; a fresh attempt racing that is
+//!   not what "timed out" semantics wants). Sync-only test paths
+//!   without an ambient runtime fall through to a direct call and
+//!   log a warning — the timeout is effectively disabled there.
+//! - `cancellation_grace_period` — grace after cancellation before
+//!   forcible stop. **Not enforced directly.** Chronos's synchronous
+//!   invocation cannot forcibly stop an in-flight target; only
+//!   cooperative cancellation via revocation notifications from the
+//!   capability authority can, and that lands with the push-based
+//!   revocation follow-up documented above.
 
 use std::sync::{Arc, Mutex};
 
@@ -122,6 +152,24 @@ impl Default for DispatcherConfig {
             execution_batch: 100,
         }
     }
+}
+
+/// Internal outcome of one [`Dispatcher::invoke_target`] call.
+///
+/// Distinguishes a `TimedOut` failure from a plain `Failed` failure so
+/// [`Dispatcher::run_execution`] can route the two down different
+/// terminal transitions (spec §15: timeouts route to `Expired`, not
+/// `Failed`, and never retry).
+enum DispatchOutcome {
+    /// Target returned a successful [`ProcedureResult`].
+    Success(ProcedureResult),
+    /// Target returned an error (or the target kind was
+    /// unsupported); classified per the retry policy by
+    /// [`Dispatcher::handle_failure`].
+    Failed(ExecutionError),
+    /// `execution_timeout` elapsed before the target returned.
+    /// Terminal — no retry, occurrence → `Expired`.
+    TimedOut(ExecutionError),
 }
 
 /// Summary of one dispatcher tick.
@@ -514,13 +562,17 @@ impl Dispatcher {
             report.executions_failed += 1;
             return Ok(());
         }
-        // Transition to Running + stamp started_at.
+        // Transition to Running + stamp started_at. Note: this is
+        // effectively synchronous with dispatch, which is why
+        // `start_timeout` is a documented no-op in S1 (see module
+        // docs). A real claim → run pipeline would surface a
+        // meaningful gap here for start-timeout to police.
         let exec = self.store.mark_execution_running(exec.id, now)?;
-        // Invoke the target.
-        let dispatch_result = self.invoke_target(&job.target, &exec, occ);
+        // Invoke the target — bounded by `execution_timeout` when set.
+        let dispatch_outcome = self.invoke_target(&job.target, job, &exec, occ);
         let attempt = exec.attempt_count;
-        match dispatch_result {
-            Ok(_procedure_result) => {
+        match dispatch_outcome {
+            DispatchOutcome::Success(_procedure_result) => {
                 self.store.complete_execution(
                     exec.id,
                     ExecutionState::Succeeded,
@@ -532,7 +584,25 @@ impl Dispatcher {
                 report.executions_succeeded += 1;
                 Ok(())
             }
-            Err(err) => self.handle_failure(&exec, occ, job, attempt, err, now, report),
+            DispatchOutcome::TimedOut(err) => {
+                // Execution-timeout hit. Terminal — no retry: the
+                // target could still be running server-side and a
+                // racing retry would multiply side effects. Spec §15
+                // routes timeouts to `Expired`, not `Failed`.
+                self.store.complete_execution(
+                    exec.id,
+                    ExecutionState::Expired,
+                    ExecutionResult::Failure(err),
+                    now,
+                )?;
+                self.store
+                    .set_occurrence_state(occ.id, OccurrenceState::Expired)?;
+                report.executions_failed += 1;
+                Ok(())
+            }
+            DispatchOutcome::Failed(err) => {
+                self.handle_failure(&exec, occ, job, attempt, err, now, report)
+            }
         }
     }
 
@@ -595,13 +665,14 @@ impl Dispatcher {
     fn invoke_target(
         &self,
         target: &InvocationTarget,
+        job: &Job,
         exec: &crate::types::Execution,
         occ: &Occurrence,
-    ) -> Result<ProcedureResult, ExecutionError> {
+    ) -> DispatchOutcome {
         let service = match target {
             InvocationTarget::Service(s) => s,
             InvocationTarget::Component(_) => {
-                return Err(ExecutionError {
+                return DispatchOutcome::Failed(ExecutionError {
                     domain: "chronos.dispatch".into(),
                     code: "unsupported-target".into(),
                     message: "component targets are not supported in S1".into(),
@@ -611,7 +682,7 @@ impl Dispatcher {
                 });
             }
             InvocationTarget::Actor(_) => {
-                return Err(ExecutionError {
+                return DispatchOutcome::Failed(ExecutionError {
                     domain: "chronos.dispatch".into(),
                     code: "unsupported-target".into(),
                     message: "actor targets are not supported in S1".into(),
@@ -625,9 +696,88 @@ impl Dispatcher {
         // The dispatched procedure sees no args regardless of the
         // target's argument_encoding.
         let context = build_context(exec.id, occ.id);
-        self.procedure_dispatcher
-            .dispatch(&service.service, &service.operation, &[], &context)
-            .map_err(procedure_err_to_execution_err)
+        let schema = service.service.clone();
+        let procedure = service.operation.clone();
+        let dispatcher = Arc::clone(&self.procedure_dispatcher);
+
+        let Some(execution_timeout) = job.policies.timeout.execution_timeout else {
+            // No timeout configured — direct sync call, preserving
+            // the pre-timeout behavior for callers that don't want
+            // (or can't schedule) enforcement.
+            return match dispatcher.dispatch(&schema, &procedure, &[], &context) {
+                Ok(r) => DispatchOutcome::Success(r),
+                Err(e) => DispatchOutcome::Failed(procedure_err_to_execution_err(e)),
+            };
+        };
+
+        let std_timeout = execution_timeout.to_std();
+
+        // Async runtime required to enforce the timeout — we bridge
+        // the sync call through `block_in_place` + `spawn_blocking`
+        // + `tokio::time::timeout`. Sync-only test paths without a
+        // runtime fall back to a direct call (best-effort — the
+        // timeout is not enforced, and we log a warning so any prod
+        // path missing its runtime is visible).
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            log::warn!(
+                "chronos dispatcher: execution_timeout={std_timeout:?} configured but no \
+                 tokio runtime present; invoking without timeout enforcement",
+            );
+            return match dispatcher.dispatch(&schema, &procedure, &[], &context) {
+                Ok(r) => DispatchOutcome::Success(r),
+                Err(e) => DispatchOutcome::Failed(procedure_err_to_execution_err(e)),
+            };
+        };
+
+        // Clone what the blocking closure captures — `InvocationContext`
+        // is `Clone`, `Arc<dyn ProcedureDispatcher>` is `Send + Sync`,
+        // strings are owned above.
+        let ctx = context.clone();
+        let schema_for_task = schema.clone();
+        let procedure_for_task = procedure.clone();
+        let dispatcher_for_task = Arc::clone(&dispatcher);
+
+        // `block_in_place` lets the multi-thread runtime migrate
+        // other tasks off this worker while we park; `spawn_blocking`
+        // hands the sync `dispatch` call to the blocking pool so the
+        // `tokio::time::timeout` future has something to race against.
+        let result = tokio::task::block_in_place(|| {
+            handle.block_on(async move {
+                tokio::time::timeout(
+                    std_timeout,
+                    tokio::task::spawn_blocking(move || {
+                        dispatcher_for_task.dispatch(
+                            &schema_for_task,
+                            &procedure_for_task,
+                            &[],
+                            &ctx,
+                        )
+                    }),
+                )
+                .await
+            })
+        });
+
+        match result {
+            Ok(Ok(Ok(r))) => DispatchOutcome::Success(r),
+            Ok(Ok(Err(pe))) => DispatchOutcome::Failed(procedure_err_to_execution_err(pe)),
+            Ok(Err(join_err)) => DispatchOutcome::Failed(ExecutionError {
+                domain: "chronos.dispatch".into(),
+                code: "join-panic".into(),
+                message: format!("dispatch task join error: {join_err}"),
+                retryable: false,
+                retry_after: None,
+                details: vec![],
+            }),
+            Err(_elapsed) => DispatchOutcome::TimedOut(ExecutionError {
+                domain: "chronos.timeout".into(),
+                code: "execution-timeout".into(),
+                message: format!("execution timed out after {std_timeout:?}"),
+                retryable: false,
+                retry_after: None,
+                details: vec![],
+            }),
+        }
     }
 
     fn check_capability(&self, job: &Job) -> Result<(), String> {
@@ -1306,5 +1456,186 @@ mod tests {
         assert_eq!(report.executions_started, 0);
         let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
         assert_eq!(fetched.state, OccurrenceState::Skipped);
+    }
+
+    // ---------------------------------------------------------------
+    // Execution-timeout enforcement (spec §15)
+    //
+    // These tests exercise the tokio-bridged timeout path in
+    // `invoke_target`. They must run on a multi-thread runtime
+    // because `block_in_place` is only valid there. They also use
+    // real time (no `start_paused = true`) because `spawn_blocking`
+    // runs on a real OS thread with real `std::thread::sleep` — the
+    // tokio virtual clock does not advance while a blocking task
+    // holds a pool worker.
+    // ---------------------------------------------------------------
+
+    /// Dispatcher whose `dispatch` blocks for a fixed real-time
+    /// duration before returning. Used to force the
+    /// `execution_timeout` branch to elapse.
+    struct SleepyDispatcher {
+        calls: Mutex<usize>,
+        sleep: std::time::Duration,
+    }
+    impl SleepyDispatcher {
+        fn new(sleep: std::time::Duration) -> Arc<Self> {
+            Arc::new(Self {
+                calls: Mutex::new(0),
+                sleep,
+            })
+        }
+        fn call_count(&self) -> usize {
+            *self.calls.lock().unwrap()
+        }
+    }
+    impl ProcedureDispatcher for SleepyDispatcher {
+        fn dispatch(
+            &self,
+            _schema: &str,
+            _procedure: &str,
+            _arguments: &[SqlValue],
+            _context: &InvocationContext,
+        ) -> Result<ProcedureResult, ProcedureError> {
+            *self.calls.lock().unwrap() += 1;
+            std::thread::sleep(self.sleep);
+            Ok(ProcedureResult::Void)
+        }
+    }
+
+    /// Seed a pending occurrence whose job carries a specific
+    /// `execution_timeout`. Otherwise identical to
+    /// `seed_pending_occurrence`.
+    fn seed_pending_occurrence_with_execution_timeout(
+        store: &InMemoryStore,
+        execution_timeout: Option<crate::types::Duration>,
+    ) -> (crate::types::Job, Occurrence) {
+        let now = Datetime::from_unix_secs(1_000);
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 3,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(10)),
+            retryable_errors: vec!["*".into()],
+            non_retryable_errors: vec![],
+        });
+        spec.policies.timeout.execution_timeout = execution_timeout;
+        let job = store.create_job(spec, creator(), now).unwrap();
+        let sched = Datetime::from_unix_secs(1_050);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job.id, 1, vec![occ.clone()], None)
+            .unwrap();
+        (job, occ)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tick_dispatches_normally_when_no_execution_timeout() {
+        // No timeout → the runtime-present path still uses the
+        // direct-sync branch (no block_in_place). Verifies that
+        // adding tokio to the picture doesn't regress the
+        // pre-timeout behavior.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let (_job, occ) = seed_pending_occurrence_with_execution_timeout(&inmem, None);
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(mock.call_count(), 1);
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Succeeded);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tick_times_out_execution_when_target_exceeds_execution_timeout() {
+        // Target sleeps 200ms; timeout is 50ms. Expect Expired
+        // terminal on both execution and occurrence, no retry,
+        // and the mock is observed to have been entered (started)
+        // even though we timed out before it returned.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let sleeper = SleepyDispatcher::new(std::time::Duration::from_millis(200));
+        let dis = Dispatcher::with_default_config(
+            inmem.clone() as Arc<dyn ChronosStore>,
+            vclock.clone() as Arc<dyn Clock>,
+            sleeper.clone() as Arc<dyn ProcedureDispatcher>,
+        );
+
+        let (_job, occ) = seed_pending_occurrence_with_execution_timeout(
+            &inmem,
+            Some(crate::types::Duration {
+                seconds: 0,
+                nanoseconds: 50_000_000,
+            }),
+        );
+
+        // `tick` is sync; we're already on a multi-thread runtime,
+        // so `block_in_place` inside `invoke_target` is valid.
+        let report = dis.tick().unwrap();
+
+        // The execution *started* — the target was invoked — but
+        // the outer `tokio::time::timeout` fired first. Chronos
+        // routes that to the Expired terminal, not Failed, and does
+        // not schedule a retry.
+        assert_eq!(report.executions_started, 1);
+        assert_eq!(report.retries_scheduled, 0);
+        assert_eq!(
+            report.executions_failed, 1,
+            "timeouts count toward executions_failed for reporting",
+        );
+        assert_eq!(sleeper.call_count(), 1, "target must have been entered");
+
+        let occ_final = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(occ_final.state, OccurrenceState::Expired);
+
+        let execs = inmem.list_executions_for_occurrence(occ.id).unwrap();
+        assert_eq!(execs.len(), 1, "no retry created on timeout");
+        assert_eq!(execs[0].state, ExecutionState::Expired);
+        match &execs[0].result {
+            Some(ExecutionResult::Failure(err)) => {
+                assert_eq!(err.domain, "chronos.timeout");
+                assert_eq!(err.code, "execution-timeout");
+                assert!(!err.retryable);
+            }
+            other => panic!("expected timeout Failure result, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn tick_completes_normally_when_target_finishes_within_execution_timeout() {
+        // Target returns immediately; execution_timeout is 500ms
+        // (comfortably larger than the near-instant mock). Verify
+        // Success even though the runtime-present timeout branch
+        // is exercised.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let (_job, occ) = seed_pending_occurrence_with_execution_timeout(
+            &inmem,
+            Some(crate::types::Duration {
+                seconds: 0,
+                nanoseconds: 500_000_000,
+            }),
+        );
+        let report = dis.tick().unwrap();
+        assert_eq!(report.executions_succeeded, 1);
+        assert_eq!(report.executions_failed, 0);
+        assert_eq!(mock.call_count(), 1);
+        let fetched = inmem.get_occurrence(occ.id).unwrap().unwrap();
+        assert_eq!(fetched.state, OccurrenceState::Succeeded);
     }
 }
