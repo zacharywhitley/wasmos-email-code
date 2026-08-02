@@ -646,18 +646,35 @@ interface session {
     /// snapshots. Face ids are assigned monotonically per router
     /// instance; do NOT compare across separate sessions.
     ///
-    /// `outcome`: the tri-state gate result, encoded per
-    /// `dispatcher::face::drop_notice_gate_outcome`:
-    ///   * `0` — `ON_CAPABLE`: cadence Some AND peer advertised
-    ///     `SupportsDropNotice` → wire-flush task WAS spawned.
-    ///   * `1` — `OFF_NON_CAPABLE`: cadence Some, peer did NOT
-    ///     advertise capability → suppressed.
+    /// `outcome`: the four-way gate result, encoded per
+    /// `dispatcher::face::drop_notice_gate_outcome` (widened from
+    /// tri-state to four-way by patch 0058, M39-gate-outcome-widen —
+    /// ABI unchanged; u8 already carries the new value):
+    ///   * `0` — `ON_CAPABLE`: resolved cadence Some AND peer
+    ///     advertised `SupportsDropNotice` → wire-flush task WAS
+    ///     spawned.
+    ///   * `1` — `OFF_NON_CAPABLE`: peer did NOT advertise the M36
+    ///     capability bit → suppressed. HIGHEST precedence — a
+    ///     non-capable peer literally cannot receive the OAM, so
+    ///     cadence knobs (global or per-face) are academic.
     ///   * `2` — `OFF_CADENCE_ZERO`: operator disabled emit
-    ///     (`observability.drop_notice_cadence_ms = 0`) → suppressed.
-    ///     Wins over `OFF_NON_CAPABLE` when both halves are off.
+    ///     globally via `observability.drop_notice_cadence_ms = 0`
+    ///     AND no per-face override applies to this face. Ambient
+    ///     default off.
+    ///   * `3` — `OFF_PER_FACE_OVERRIDE_ZERO` (patch 0058, M39):
+    ///     a per-face override in
+    ///     `observability.drop_notice_face_cadence_overrides`
+    ///     explicitly set THIS face's cadence to 0. Distinguishes
+    ///     an operator's targeted per-face silence from the
+    ///     `OFF_CADENCE_ZERO` blanket disable — metrics dashboards
+    ///     get to surface the difference. Wins over
+    ///     `OFF_CADENCE_ZERO` (more specific > general); loses to
+    ///     `OFF_NON_CAPABLE` (peer incapability trumps operator
+    ///     intent).
     /// Any other value is a wrapper-side "unknown" sentinel and
     /// should be surfaced as-is; the constants are defined by
-    /// upstream patch 0054's `drop_notice_gate_outcome` module.
+    /// upstream patches 0054 (M37-gate-audit) + 0058 (M39-gate-
+    /// outcome-widen) in `drop_notice_gate_outcome`.
     record drop-notice-gate-stat {
         face-id: u64,
         outcome: u8,

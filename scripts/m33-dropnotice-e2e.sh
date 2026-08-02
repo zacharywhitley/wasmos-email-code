@@ -120,6 +120,11 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0059 canary present"
+    if ! grep -q "OFF_PER_FACE_OVERRIDE_ZERO" upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs; then
+        echo "  patch 0060 (M39-gate-outcome-widen) not applied (OFF_PER_FACE_OVERRIDE_ZERO canary missing)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0060 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi
@@ -170,12 +175,16 @@ if [[ "$M33_RUN_RUST" == "1" ]]; then
     # integration) contributes 3 more (correlate router-side truth
     # against wasm-side Session::drop_notice_gate_stats snapshot,
     # sort-by-face-id contract, closed-session empty-Vec fallback).
-    # Total: 31.
-    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 31 passed" "$A_LOG"; then
-        echo "FAIL: phase A rc=$A_RC (expected 31 passing tests; see $A_LOG)"
+    # Patch 0060 (M39-gate-outcome-widen) contributes 2 more
+    # (per-face override zero reports the new OFF_PER_FACE_OVERRIDE_ZERO=3
+    # arm of the widened four-way encoding; non-capable peer still wins
+    # over per-face override zero — the M39 precedence rule sanity).
+    # Total: 33.
+    if [[ $A_RC -ne 0 ]] || ! grep -qE "test result: ok\. 33 passed" "$A_LOG"; then
+        echo "FAIL: phase A rc=$A_RC (expected 33 passing tests; see $A_LOG)"
         exit 1
     fi
-    echo "[m33-e2e]   phase A OK (31/31 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3 M39)"
+    echo "[m33-e2e]   phase A OK (33/33 dropnotice tests passed — 5 M33 + 4 M34 + 5 M35 + 3 M36 + 3+4 M37 + 4 M38 + 3+2 M39)"
 fi
 
 # ---- (4) zenohd (probe phase only) ----

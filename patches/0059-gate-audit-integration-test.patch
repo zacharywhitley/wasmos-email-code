@@ -243,9 +243,10 @@ index 6d30f7fab..27274b39f 100644
 +            .region(S2)
 +            .drop_notice_supported(false),
 +    );
-+    // Face C: capable peer + override cadence=0 → OFF_CADENCE_ZERO
-+    // (M35 half wins; peer capability is not consulted per the
-+    // control-flow precedence rule in patch 0054's field doc).
++    // Face C: capable peer + override cadence=0 → OFF_PER_FACE_OVERRIDE_ZERO
++    // (M39-gate-outcome-widen patch 0060 replaced OFF_CADENCE_ZERO
++    // here — per-face override is now distinguished from ambient
++    // global-default cadence-zero; the per-face reason wins).
 +    let face_c = g.new_face(
 +        FaceDef::default()
 +            .mode(WhatAmI::Peer)
@@ -290,9 +291,10 @@ index 6d30f7fab..27274b39f 100644
 +    );
 +    assert_eq!(
 +        c_out,
-+        gate::OFF_CADENCE_ZERO,
++        gate::OFF_PER_FACE_OVERRIDE_ZERO,
 +        "M39 precondition broken: face C (capable peer + override \
-+         cadence=0) must resolve to OFF_CADENCE_ZERO (2); observed {}",
++         cadence=0) must resolve to OFF_PER_FACE_OVERRIDE_ZERO (3) \
++         under the M39-gate-outcome-widen precedence rule; observed {}",
 +        c_out,
 +    );
 +
@@ -331,7 +333,7 @@ index 6d30f7fab..27274b39f 100644
 +    for (label, id, expected) in [
 +        ("A ON_CAPABLE", a_id, gate::ON_CAPABLE),
 +        ("B OFF_NON_CAPABLE", b_id, gate::OFF_NON_CAPABLE),
-+        ("C OFF_CADENCE_ZERO", c_id, gate::OFF_CADENCE_ZERO),
++        ("C OFF_PER_FACE_OVERRIDE_ZERO", c_id, gate::OFF_PER_FACE_OVERRIDE_ZERO),
 +    ] {
 +        let got = by_id.get(&id).copied().unwrap_or_else(|| {
 +            panic!(

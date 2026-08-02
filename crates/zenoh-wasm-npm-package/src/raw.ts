@@ -180,12 +180,13 @@ export interface RawDropsBySubscriberEntry {
  * `drop-notice-gate-stat` record.
  *
  * `faceId` is the local mini-router's `FaceId` (upstream u64 alias);
- * stable for the life of the face. `outcome` is the tri-state
+ * stable for the life of the face. `outcome` is the four-way
  * u8 encoded per `dispatcher::face::drop_notice_gate_outcome`
- * (upstream patch 0054):
+ * (patches 0054 M37-gate-audit + 0058 M39-gate-outcome-widen):
  *   * `0` — ON_CAPABLE
- *   * `1` — OFF_NON_CAPABLE
- *   * `2` — OFF_CADENCE_ZERO
+ *   * `1` — OFF_NON_CAPABLE            (highest precedence off-cause)
+ *   * `2` — OFF_CADENCE_ZERO           (global default off)
+ *   * `3` — OFF_PER_FACE_OVERRIDE_ZERO (per-face override to 0; M39)
  * The `Session.dropNoticeGateStats()` wrapper maps the u8 to a
  * string tag for ergonomics; consumers of the raw surface receive
  * the numeric encoding unchanged. */

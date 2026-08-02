@@ -783,21 +783,30 @@ export type CongestionControl =
  * as an array by `Session.dropNoticeGateStats()`.
  *
  * The `outcome` string is the wrapper's ergonomic projection of the
- * upstream tri-state `u8` (patch 0054, M37):
+ * upstream four-way `u8` (patches 0054 M37-gate-audit + 0058
+ * M39-gate-outcome-widen):
  *
- *   * `'on-capable'` — wire-flush task WAS spawned (cadence Some AND
- *     peer advertised the M36 `SupportsDropNotice` bit).
- *   * `'off-non-capable'` — cadence Some, peer did NOT advertise
- *     capability. The router silently suppresses OAM emit for this
- *     face because the peer would drop the unknown OAM id.
+ *   * `'on-capable'` — wire-flush task WAS spawned (resolved cadence
+ *     Some AND peer advertised the M36 `SupportsDropNotice` bit).
+ *   * `'off-non-capable'` — peer did NOT advertise capability. The
+ *     router silently suppresses OAM emit for this face because the
+ *     peer would drop the unknown OAM id. HIGHEST precedence per
+ *     M39 — peer incapability trumps every cadence knob.
  *   * `'off-cadence-zero'` — the operator set
- *     `observability.drop_notice_cadence_ms = 0`. Wins over the
- *     `off-non-capable` arm when both halves are off (control-flow
- *     precedence — the operator's explicit disable is the higher-
- *     signal cause).
+ *     `observability.drop_notice_cadence_ms = 0` (global disable)
+ *     AND no per-face override applies. Ambient default off.
+ *   * `'off-per-face-override-zero'` (M39-gate-outcome-widen, patch
+ *     0058) — a per-face override in
+ *     `observability.drop_notice_face_cadence_overrides` explicitly
+ *     set this face's cadence to 0. Distinguishes an operator's
+ *     targeted per-face silence from the `off-cadence-zero` blanket
+ *     disable so dashboards can label "chatty face silenced"
+ *     separately from "observability disabled". Wins over
+ *     `off-cadence-zero` (more specific > general); loses to
+ *     `off-non-capable`.
  *   * `'unknown'` — a numeric outcome the wrapper does not
  *     recognize. Emitted for forward-compat with a hypothetical
- *     future upstream patch that widens the tri-state enum; probes
+ *     future upstream patch that widens the encoding again; probes
  *     that need the raw byte should peek at `outcomeCode`.
  *
  * `outcomeCode` is the raw `u8` verbatim — kept alongside the
@@ -811,7 +820,12 @@ export type CongestionControl =
  */
 export interface DropNoticeGateStat {
     faceId: bigint;
-    outcome: 'on-capable' | 'off-non-capable' | 'off-cadence-zero' | 'unknown';
+    outcome:
+        | 'on-capable'
+        | 'off-non-capable'
+        | 'off-cadence-zero'
+        | 'off-per-face-override-zero'
+        | 'unknown';
     outcomeCode: number;
 }
 
@@ -2166,9 +2180,10 @@ export class Session implements SessionGate {
     }
 
     /**
-     * Milestone 38-gate-audit-wit — snapshot the tri-state
-     * DropNotice wire-flush gate-outcome (patch 0054, M37) for
-     * every face registered on this session's local mini-router.
+     * Milestone 38-gate-audit-wit + M39-gate-outcome-widen (patch
+     * 0058) — snapshot the four-way DropNotice wire-flush gate-
+     * outcome for every face registered on this session's local
+     * mini-router.
      * Companion to `Session.updateConfig({ observability: {
      * dropNoticeCadenceMs: ... } })`: `updateConfig` sets the
      * cadence, this accessor lets you observe which faces the
@@ -2181,8 +2196,13 @@ export class Session implements SessionGate {
      * gauge with `{ face_id, outcome }`. A rising count in the
      * `off-non-capable` bucket flags peers running a pre-M34
      * upstream that don't advertise the capability bit; a rising
-     * count in `off-cadence-zero` flags either an operator
-     * explicit disable or a bug that clamped the cadence to zero.
+     * count in `off-cadence-zero` flags a global operator disable
+     * (`observability.drop_notice_cadence_ms = 0`) or a bug that
+     * clamped the cadence to zero; a rising count in
+     * `off-per-face-override-zero` (M39) flags a per-face override
+     * in `observability.drop_notice_face_cadence_overrides` that
+     * targeted specific face zids for silence (e.g., an operator
+     * silencing a chatty low-value peer without a global flip).
      *
      * ## Face count
      *
@@ -3478,9 +3498,10 @@ function congestionToRaw(cc: CongestionControl): RawCongestionControl {
 }
 
 /**
- * Milestone 38-gate-audit-wit — map the upstream tri-state u8 into
- * the wrapper's ergonomic string tag. See the `DropNoticeGateStat`
- * type doc for the value story.
+ * Milestone 38-gate-audit-wit + M39-gate-outcome-widen (patch 0058)
+ * — map the upstream four-way u8 into the wrapper's ergonomic string
+ * tag. See the `DropNoticeGateStat` type doc for the value story +
+ * the M39 precedence rule.
  *
  * Any unrecognized code (a hypothetical future upstream widening or
  * a corrupted byte) resolves to `'unknown'` — the numeric byte is
@@ -3489,11 +3510,17 @@ function congestionToRaw(cc: CongestionControl): RawCongestionControl {
  */
 function outcomeCodeToTag(
     code: number,
-): 'on-capable' | 'off-non-capable' | 'off-cadence-zero' | 'unknown' {
+):
+    | 'on-capable'
+    | 'off-non-capable'
+    | 'off-cadence-zero'
+    | 'off-per-face-override-zero'
+    | 'unknown' {
     switch (code) {
         case 0: return 'on-capable';
         case 1: return 'off-non-capable';
         case 2: return 'off-cadence-zero';
+        case 3: return 'off-per-face-override-zero';
         default: return 'unknown';
     }
 }
