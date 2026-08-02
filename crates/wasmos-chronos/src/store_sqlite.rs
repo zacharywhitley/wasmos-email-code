@@ -1185,6 +1185,76 @@ impl ChronosStore for SqliteStore {
         Ok(())
     }
 
+    fn coalesce_occurrence(
+        &self,
+        id: OccurrenceId,
+        count_delta: u64,
+    ) -> Result<Occurrence, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "UPDATE chronos_occurrences
+                 SET coalesced_count = coalesced_count + ?1
+                 WHERE occurrence_id = ?2",
+            )
+            .map_err(convert_err)?;
+        // `count_delta` is a `u64` from the domain layer but SQLite
+        // integers are signed 64-bit; the realistic operational range
+        // (missed firings on one queued occurrence) is far below
+        // `i64::MAX`, so a saturating conversion is safe and avoids a
+        // spurious InternalError on absurd inputs.
+        let delta_i64 = i64::try_from(count_delta).unwrap_or(i64::MAX);
+        stmt.bind(1, &SqliteValue::Integer(delta_i64))
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(2, &id.to_string())
+            .map_err(convert_err)?;
+        let _ = stmt.step().map_err(convert_err)?;
+        if conn.changes() == 0 {
+            return Err(SchedulerError::NotFound(format!("occurrence {id}")));
+        }
+        drop(stmt);
+        // Read back the updated row. Inlining the SELECT here (rather
+        // than releasing + reacquiring the lock via `self.get_occurrence`)
+        // keeps the bump + read atomic under the connection mutex.
+        let mut read = conn
+            .prepare(
+                "SELECT job_id, job_revision, scheduled_at, eligible_at,
+                        deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences WHERE occurrence_id = ?1",
+            )
+            .map_err(convert_err)?;
+        read.bind_text_ref(1, &id.to_string())
+            .map_err(convert_err)?;
+        match read.step().map_err(convert_err)? {
+            StepResult::Done => Err(SchedulerError::NotFound(format!(
+                "occurrence {id} after coalesce"
+            ))),
+            StepResult::Row => {
+                let job_id_str = read_text(read.column_value(0))?;
+                let job_id = Uuid::parse_str(&job_id_str)
+                    .map_err(|e| SchedulerError::InternalError(format!("uuid parse: {e}")))?;
+                let job_revision = read_i64(read.column_value(1))? as u64;
+                let scheduled_at = ns_to_dt(read_i64(read.column_value(2))?);
+                let eligible_at = ns_to_dt(read_i64(read.column_value(3))?);
+                let deadline_at = read_i64_opt(read.column_value(4))?.map(ns_to_dt);
+                let state = parse_occurrence_state(&read_text(read.column_value(5))?)?;
+                let coalesced_count = read_i64(read.column_value(6))? as u64;
+                let created_at = ns_to_dt(read_i64(read.column_value(7))?);
+                Ok(Occurrence {
+                    id,
+                    job_id,
+                    job_revision,
+                    scheduled_at,
+                    eligible_at,
+                    deadline_at,
+                    state,
+                    coalesced_count,
+                    created_at,
+                })
+            }
+        }
+    }
+
     fn scan_eligible_occurrences(
         &self,
         before: Datetime,
@@ -2125,6 +2195,72 @@ mod tests {
         assert_eq!(all[0].id, e_late.id);
         assert_eq!(all[1].id, e_early.id);
         assert!(all[2].started_at.is_none());
+    }
+
+    // ------------------------------------------------------------
+    // coalesce_occurrence (Queue overflow — Coalesce)
+    // ------------------------------------------------------------
+
+    fn sqlite_seed_pending_occurrence_with_count(
+        store: &SqliteStore,
+        count: u64,
+    ) -> OccurrenceId {
+        let job = store
+            .create_job(spec("prod", "coalesce"), creator(), now())
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_800_000_500);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: count,
+        };
+        let occ_id = occ.id;
+        store
+            .materialize_occurrences(job.id, 1, vec![occ], None)
+            .unwrap();
+        occ_id
+    }
+
+    #[test]
+    fn sqlite_coalesce_occurrence_bumps_coalesced_count() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let occ_id = sqlite_seed_pending_occurrence_with_count(&store, 1);
+        store.coalesce_occurrence(occ_id, 1).unwrap();
+        let after_one = store.get_occurrence(occ_id).unwrap().unwrap();
+        assert_eq!(after_one.coalesced_count, 2);
+        store.coalesce_occurrence(occ_id, 3).unwrap();
+        let after_three = store.get_occurrence(occ_id).unwrap().unwrap();
+        assert_eq!(after_three.coalesced_count, 5);
+    }
+
+    #[test]
+    fn sqlite_coalesce_occurrence_returns_updated_occurrence() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let occ_id = sqlite_seed_pending_occurrence_with_count(&store, 2);
+        let returned = store.coalesce_occurrence(occ_id, 4).unwrap();
+        assert_eq!(returned.id, occ_id);
+        assert_eq!(returned.coalesced_count, 6);
+        let refetched = store.get_occurrence(occ_id).unwrap().unwrap();
+        assert_eq!(returned.coalesced_count, refetched.coalesced_count);
+        assert_eq!(returned.state, refetched.state);
+        assert_eq!(returned.scheduled_at, refetched.scheduled_at);
+    }
+
+    #[test]
+    fn sqlite_coalesce_occurrence_on_missing_id_returns_not_found() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let ghost = Uuid::now_v7();
+        let err = store.coalesce_occurrence(ghost, 1).unwrap_err();
+        assert!(
+            matches!(err, SchedulerError::NotFound(_)),
+            "expected NotFound, got {err:?}",
+        );
     }
 
     #[test]

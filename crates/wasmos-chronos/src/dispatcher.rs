@@ -470,11 +470,15 @@ impl Dispatcher {
     /// - `DropOldest` — cancel the earliest still-pending occurrence
     ///   (walking `list_occurrences` — sorted DESC — from the tail
     ///   back to the oldest Pending row), then dispatch the new one.
-    /// - `Coalesce` — mark the new occurrence `Skipped`. True merging
-    ///   into the queued occurrence would bump the queued
-    ///   occurrence's `coalesced_count`; that deeper semantics is a
-    ///   follow-up. For now the coalesced count on the tail is left
-    ///   as-is and the skip is logged via the returned Skipped state.
+    /// - `Coalesce` — fold the incoming occurrence into the oldest
+    ///   still-Pending occurrence in the queue by bumping that row's
+    ///   `coalesced_count`, then mark the incoming occurrence
+    ///   `Skipped` (it was absorbed — the queued row will fire on
+    ///   schedule carrying the merged count). If no Pending peer
+    ///   exists (e.g. the queue is full of already-Running executions
+    ///   only), falls back to the RejectNewest shape and skips the
+    ///   incoming occurrence. Spec §13 defines Coalesce as "create
+    ///   one occurrence representing multiple missed firings".
     fn apply_queue_policy(
         &self,
         job: &Job,
@@ -522,14 +526,65 @@ impl Dispatcher {
                 Ok(true)
             }
             QueueOverflowPolicy::Coalesce => {
-                // Best-effort Coalesce: skip the new occurrence and
-                // rely on the queued occurrence to fire on schedule.
-                // Real coalescing would bump the queued occurrence's
-                // coalesced_count; that requires a store-side
-                // increment API and is deferred with the rest of
-                // spec §13 Queue semantics.
-                self.store
-                    .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+                // Real Coalesce (spec §13): fold the incoming
+                // occurrence into the oldest queued Pending occurrence
+                // by bumping that row's `coalesced_count`, then mark
+                // the incoming occurrence Skipped ("absorbed"). The
+                // queued row will fire on its own schedule carrying
+                // the merged count, and the caller sees exactly one
+                // firing that represents both missed firings.
+                //
+                // `list_occurrences` sorts DESC by scheduled_at, so
+                // re-sort ASC to hunt from the earliest scheduled row
+                // forward. Excluding `occ.id` matters: the incoming
+                // occurrence has already been materialized into the
+                // store (that's how it reached this dispatcher path),
+                // so it may itself appear in the list.
+                let mut list = self
+                    .store
+                    .list_occurrences(
+                        job.id,
+                        PageRequest {
+                            cursor: None,
+                            limit: 100,
+                        },
+                    )?
+                    .occurrences;
+                list.sort_by(|a, b| a.scheduled_at.cmp(&b.scheduled_at));
+                let target = list
+                    .iter()
+                    .find(|o| o.state == OccurrenceState::Pending && o.id != occ.id);
+                if let Some(target) = target {
+                    // `coalesced_count` from a freshly-materialized
+                    // planner occurrence is usually 1; use max(1) so a
+                    // pathological zero-count row still contributes at
+                    // least one missed firing.
+                    let delta = occ.coalesced_count.max(1);
+                    let updated = self.store.coalesce_occurrence(target.id, delta)?;
+                    log::info!(
+                        "chronos dispatcher: coalesced occurrence {} into {} \
+                         (queue overflow, coalesced_count now {})",
+                        occ.id, target.id, updated.coalesced_count,
+                    );
+                    self.store
+                        .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+                } else {
+                    // No Pending peer to absorb into — shouldn't
+                    // happen in the normal "queue full of Pending
+                    // waiters" shape, but the queue can be full of
+                    // Running executions with no queued Pending
+                    // sibling (all executions are already active).
+                    // Fall back to the RejectNewest behaviour: drop
+                    // the newest and let the running executions
+                    // finish.
+                    log::info!(
+                        "chronos dispatcher: coalesce overflow found no Pending peer for job {}; \
+                         skipping occurrence {}",
+                        job.id, occ.id,
+                    );
+                    self.store
+                        .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+                }
                 Ok(false)
             }
         }
@@ -1355,6 +1410,116 @@ mod tests {
         assert_eq!(r2.retries_scheduled, 0);
         let occ_final = inmem.get_occurrence(occ.id).unwrap().unwrap();
         assert_eq!(occ_final.state, OccurrenceState::Failed);
+    }
+
+    // ---------------------------------------------------------------
+    // Queue concurrency — Coalesce overflow (spec §13)
+    // ---------------------------------------------------------------
+
+    #[test]
+    fn tick_queue_coalesces_when_full_and_overflow_is_coalesce() {
+        // Setup: job with Queue(depth=1, Coalesce). A queued Pending
+        // occurrence is waiting (eligible in the future, so
+        // scan_eligible won't pick it up). One active execution
+        // occupies the single slot. A new eligible-now occurrence
+        // arrives → the dispatcher must fold it into the queued one
+        // by bumping its coalesced_count to 2 and marking the new
+        // one Skipped.
+        let inmem = Arc::new(InMemoryStore::new());
+        let vclock = Arc::new(VirtualClock::new());
+        vclock.set_unix(1_100);
+        let mock = MockDispatcher::always_ok();
+        let dis = make_dispatcher(&inmem, &vclock, &mock);
+
+        let now = Datetime::from_unix_secs(1_000);
+        let mut spec = spec_with_retry(RetryPolicy {
+            maximum_attempts: 1,
+            backoff: BackoffPolicy::Fixed(crate::types::Duration::from_secs(1)),
+            retryable_errors: vec![],
+            non_retryable_errors: vec![],
+        });
+        spec.name = "queue-coalesce".into();
+        spec.policies.concurrency = ConcurrencyPolicy::Queue(crate::types::QueuePolicy {
+            maximum_depth: 1,
+            overflow: QueueOverflowPolicy::Coalesce,
+        });
+        let job = inmem.create_job(spec, creator(), now).unwrap();
+
+        // Queued occurrence: Pending, scheduled at t=1_050, eligible
+        // far in the future so scan_eligible doesn't touch it. It's
+        // the coalesce target.
+        let queued_sched = Datetime::from_unix_secs(1_050);
+        let queued = Occurrence {
+            id: occurrence_id(job.id, 1, queued_sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: queued_sched,
+            eligible_at: Datetime::from_unix_secs(9_000),
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![queued.clone()], None)
+            .unwrap();
+
+        // Fill the single-slot queue with an active execution attached
+        // to a bystander occurrence id (models "an earlier occurrence
+        // is currently running" — its identity is irrelevant to the
+        // Coalesce branch).
+        let bystander_occ_id = uuid::Uuid::now_v7();
+        let filler_exec = inmem
+            .create_execution(bystander_occ_id, job.id, 1, None, now)
+            .unwrap();
+        inmem
+            .mark_execution_running(filler_exec.id, now)
+            .unwrap();
+        assert_eq!(inmem.count_active_executions_for_job(job.id).unwrap(), 1);
+
+        // Incoming occurrence: Pending, eligible NOW at t=1_100.
+        // Scheduled after `queued` so `queued` sorts first ASC.
+        let new_sched = Datetime::from_unix_secs(1_060);
+        let incoming = Occurrence {
+            id: occurrence_id(job.id, 1, new_sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: new_sched,
+            eligible_at: new_sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now,
+            coalesced_count: 1,
+        };
+        inmem
+            .materialize_occurrences(job.id, 1, vec![incoming.clone()], None)
+            .unwrap();
+
+        let report = dis.tick().unwrap();
+
+        // The incoming occurrence must not have been dispatched.
+        assert_eq!(
+            report.occurrences_dispatched, 0,
+            "coalesced overflow must not dispatch the incoming occurrence",
+        );
+        assert_eq!(
+            mock.call_count(),
+            0,
+            "target must not be invoked when the queue is full and Coalesce absorbs the new one",
+        );
+
+        // Incoming is Skipped ("was absorbed").
+        let incoming_after = inmem.get_occurrence(incoming.id).unwrap().unwrap();
+        assert_eq!(incoming_after.state, OccurrenceState::Skipped);
+
+        // Queued row's coalesced_count went from 1 → 2 and stayed
+        // Pending so it can still fire on schedule.
+        let queued_after = inmem.get_occurrence(queued.id).unwrap().unwrap();
+        assert_eq!(queued_after.state, OccurrenceState::Pending);
+        assert_eq!(
+            queued_after.coalesced_count, 2,
+            "coalesce must bump the queued occurrence's coalesced_count",
+        );
     }
 
     struct AllowingChecker;

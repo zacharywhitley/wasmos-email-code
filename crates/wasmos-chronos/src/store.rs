@@ -214,6 +214,26 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         state: OccurrenceState,
     ) -> Result<(), SchedulerError>;
 
+    /// Merge into an existing occurrence — bumps its `coalesced_count`
+    /// by `count_delta`. Used by [`ConcurrencyPolicy::Queue`]'s
+    /// [`QueueOverflowPolicy::Coalesce`] overflow to fold a newly
+    /// materialized occurrence into an already-queued Pending one
+    /// rather than dispatching / skipping it.
+    ///
+    /// Returns [`SchedulerError::NotFound`] if `id` is unknown.
+    /// The row's `state` field is not inspected — callers own the
+    /// invariant that `id` is Pending (or otherwise a valid coalesce
+    /// target). Returns the updated [`Occurrence`] so callers can log
+    /// the new count without a follow-up read.
+    ///
+    /// [`ConcurrencyPolicy::Queue`]: crate::types::ConcurrencyPolicy::Queue
+    /// [`QueueOverflowPolicy::Coalesce`]: crate::types::QueueOverflowPolicy::Coalesce
+    fn coalesce_occurrence(
+        &self,
+        id: OccurrenceId,
+        count_delta: u64,
+    ) -> Result<Occurrence, SchedulerError>;
+
     /// Scan for occurrences ready to be dispatched — currently
     /// `Pending` with `eligible_at <= before`. Returned sorted by
     /// ascending `eligible_at`. Used by the dispatcher (S1f2).
@@ -790,6 +810,20 @@ impl ChronosStore for InMemoryStore {
             .ok_or_else(|| SchedulerError::NotFound(format!("occurrence {id}")))?;
         occ.state = state_val;
         Ok(())
+    }
+
+    fn coalesce_occurrence(
+        &self,
+        id: OccurrenceId,
+        count_delta: u64,
+    ) -> Result<Occurrence, SchedulerError> {
+        let mut state = self.state.lock().map_err(|_| poisoned())?;
+        let occ = state
+            .occurrences
+            .get_mut(&id)
+            .ok_or_else(|| SchedulerError::NotFound(format!("occurrence {id}")))?;
+        occ.coalesced_count = occ.coalesced_count.saturating_add(count_delta);
+        Ok(occ.clone())
     }
 
     fn scan_eligible_occurrences(
@@ -1747,5 +1781,71 @@ mod tests {
                 > page.occurrences[1].scheduled_at.seconds
         );
         assert_eq!(page.page.next_cursor, Some("3".into()));
+    }
+
+    // ------------------------------------------------------------
+    // coalesce_occurrence (Queue overflow — Coalesce)
+    // ------------------------------------------------------------
+
+    fn seed_pending_occurrence_with_count(
+        store: &InMemoryStore,
+        count: u64,
+    ) -> (JobId, OccurrenceId) {
+        let job = store
+            .create_job(sample_spec("prod", "coalesce"), creator(), now())
+            .unwrap();
+        let sched = Datetime::from_unix_secs(1_800_000_500);
+        let occ = Occurrence {
+            id: occurrence_id(job.id, 1, sched),
+            job_id: job.id,
+            job_revision: 1,
+            scheduled_at: sched,
+            eligible_at: sched,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: count,
+        };
+        let occ_id = occ.id;
+        store
+            .materialize_occurrences(job.id, 1, vec![occ], None)
+            .unwrap();
+        (job.id, occ_id)
+    }
+
+    #[test]
+    fn coalesce_occurrence_bumps_coalesced_count() {
+        let store = InMemoryStore::new();
+        let (_job_id, occ_id) = seed_pending_occurrence_with_count(&store, 1);
+        store.coalesce_occurrence(occ_id, 1).unwrap();
+        let after_one = store.get_occurrence(occ_id).unwrap().unwrap();
+        assert_eq!(after_one.coalesced_count, 2);
+        store.coalesce_occurrence(occ_id, 3).unwrap();
+        let after_three = store.get_occurrence(occ_id).unwrap().unwrap();
+        assert_eq!(after_three.coalesced_count, 5);
+    }
+
+    #[test]
+    fn coalesce_occurrence_returns_updated_occurrence() {
+        let store = InMemoryStore::new();
+        let (_job_id, occ_id) = seed_pending_occurrence_with_count(&store, 2);
+        let returned = store.coalesce_occurrence(occ_id, 4).unwrap();
+        assert_eq!(returned.id, occ_id);
+        assert_eq!(returned.coalesced_count, 6);
+        // Returned value must match a subsequent read.
+        let refetched = store.get_occurrence(occ_id).unwrap().unwrap();
+        assert_eq!(returned.coalesced_count, refetched.coalesced_count);
+        assert_eq!(returned.state, refetched.state);
+    }
+
+    #[test]
+    fn coalesce_occurrence_on_missing_id_returns_not_found() {
+        let store = InMemoryStore::new();
+        let ghost = Uuid::now_v7();
+        let err = store.coalesce_occurrence(ghost, 1).unwrap_err();
+        assert!(
+            matches!(err, SchedulerError::NotFound(_)),
+            "expected NotFound, got {err:?}",
+        );
     }
 }
