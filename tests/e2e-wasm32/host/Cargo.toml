@@ -1,0 +1,44 @@
+[package]
+name = "wasmos-chronos-e2e-wasm32-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Native wasmtime driver for the Chronos wasm32 end-to-end smoke test.
+Loads `../fixtures/composed.wasm` (the guest under
+`../guest/` composed with sqlink's `sqlite_lib.standalone_single.
+component.wasm` via `wac plug`), instantiates it with WASI, and
+asserts on `smoke.run() == Ok(\"smoke ok\")`. The one `#[test]`
+`#[ignore]`s itself if the fixture is missing (with a message
+pointing at the build recipe in `../README.md`).
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# Just a re-export shell — the assertion lives in `tests/smoke.rs`.
+# Keeping the harness code in an integration test dir means the host
+# `Cargo.toml` never pulls in `wasmos-runtime` or any of the
+# workspace's heavy deps (matches the 10-min-compile ban stated in
+# `docs/design/chronos-wasm32-e2e-harness.md`).
+path = "src/lib.rs"
+
+[dependencies]
+# Wasmtime pinned to the same major/minor the top-level wasmos
+# workspace uses (see `../../../Cargo.toml` line 59). Keeping this
+# in lockstep avoids a second wasmtime rebuild in the shared cargo
+# cache when the operator runs both `cargo test -p wasmos-runtime
+# ...` and this harness in the same session.
+wasmtime      = { version = "47.0.2", features = ["component-model-bytes"] }
+wasmtime-wasi = "47.0.2"
+
+# tokio single-thread rt — wasmtime's async instantiation loop needs
+# a reactor. `rt-multi-thread` deliberately OFF: the harness runs
+# one component, one instantiation, one call.
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[dev-dependencies]
+# `#[tokio::test]` — same crate as above.
+tokio = { version = "1", features = ["rt", "macros"] }
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

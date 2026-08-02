@@ -1,0 +1,36 @@
+// Guest-side world for the Chronos wasm32 end-to-end smoke test.
+//
+// EXPORTS a single `smoke.run() -> result<string, string>` function
+// that the native wasmtime host driver in
+// `tests/e2e-wasm32/host/tests/smoke.rs` calls once and asserts on.
+//
+// The `sqlink:wasm/high-level@0.1.0` import that the guest actually
+// needs is NOT declared here. It rides in on the
+// `wit_bindgen::generate!` invocation inside
+// `crates/wasmos-chronos/src/store_sqlite_wit.rs` (see
+// `docs/design/chronos-wasm32-status.md`). Declaring it twice in the
+// same wasm-guest cdylib produces conflicting component-type custom
+// sections and `wasm-tools component new` rejects the result.
+//
+// The composed `.wasm` (guest ⊕ sqlink runtime component via
+// `wac plug`) therefore exports smoke, imports only wasi:*, and is
+// what the host `Component::from_file(...)` loads.
+package wasmos:chronos-e2e-smoke@0.1.0;
+
+interface smoke {
+    /// Run the smoke round-trip:
+    ///
+    ///   WitSqliteStore::open_in_memory()
+    ///     → create_job(<canned JobSpec>, <fixed principal>, <fixed Datetime>)
+    ///     → get_job(<returned JobId>)
+    ///     → assert Some(<returned Job>)
+    ///
+    /// Returns `ok("smoke ok")` on success or a short error string
+    /// naming the failing step (`open`, `create_job`, `get_job`,
+    /// `mismatch`). The native host asserts on the exact string.
+    run: func() -> result<string, string>;
+}
+
+world smoke-world {
+    export smoke;
+}

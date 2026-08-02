@@ -1,0 +1,76 @@
+# Chronos wasm32 end-to-end smoke guest.
+#
+# This crate is its OWN workspace root — the `[workspace]` block below
+# stops cargo from walking up to the top-level wasmos workspace when
+# `cargo build -p <this> --target wasm32-wasip2` runs. That matters
+# for two reasons:
+#
+#   1. The top-level workspace's `members = ["crates/*", "examples/*"]`
+#      glob does not include `tests/e2e-wasm32/guest/`; cargo would
+#      otherwise complain about an orphan package under a workspace
+#      root.
+#
+#   2. Building this crate as a wasm-guest against `wasmos-chronos`
+#      and `wasmos-capability-authority` pulls in dependencies that
+#      would fail on native (e.g. `tokio rt-multi-thread` — see
+#      `docs/design/chronos-wasm32-status.md` and the parallel
+#      `s7/tokio-localset-bridge` branch). Isolating this crate's
+#      workspace keeps `cargo build --workspace` from the repo root
+#      unaffected.
+[workspace]
+
+[package]
+name = "wasmos-chronos-e2e-wasm32-guest"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = """
+Wasm-guest that exercises `wasmos-chronos::store_sqlite_wit::WitSqliteStore`
+end-to-end against a real `sqlink:wasm@0.1.0/high-level` runtime
+component. Exports a single `smoke.run() -> result<string, string>`
+function that constructs `WitSqliteStore::open_in_memory()`, drives
+one `create_job` + `get_job` round-trip, and returns success/failure
+to the native wasmtime host that instantiates this guest composed
+with the sqlink runtime component. See
+`docs/design/chronos-wasm32-e2e-harness.md`.
+"""
+license = "MIT OR Apache-2.0"
+
+[lib]
+# `cdylib` so `cargo build --target wasm32-wasip2 --release` produces
+# a core wasm module that `wasm-tools component new` can wrap. The
+# outer `wac plug` step then composes with the sqlink SQLite runtime
+# component to satisfy the `sqlink:wasm/high-level` import.
+crate-type = ["cdylib"]
+
+[dependencies]
+# The two crates under test. Both are target-gated: on `wasm32-*` they
+# select their WIT-imported SQLite implementations
+# (`WitSqliteStore` / `WitSqliteGrantStore`) which is exactly the code
+# path the smoke test exercises.
+wasmos-chronos              = { path = "../../../crates/wasmos-chronos" }
+wasmos-capability-authority = { path = "../../../crates/wasmos-capability-authority" }
+
+# WIT bindings for the guest-side export surface. Version-pinned to
+# the same 0.44 line `wasmos-chronos` and `wasmos-capability-authority`
+# use for their `sqlink:wasm/high-level` imports so both wit-bindgen
+# invocations emit compatible component-type custom sections.
+wit-bindgen    = { version = "0.44", features = ["macros"] }
+wit-bindgen-rt = { version = "0.44.0", features = ["bitflags"] }
+
+# Same crates the store impls take — needed for the `chrono::Utc::now`
+# equivalent + a v7 UUID + a PrincipalRef we can hand to `create_job`.
+uuid  = { version = "1", features = ["v7"] }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+# `serde_json::json!` for constructing a Constraint value in the
+# capability-authority grant fixture. `wasmos-capability-authority`
+# already exports `Constraint`, but the constructor takes a
+# `serde_json::Value` for the value side.
+serde_json = "1"
+
+# Shared types (JobSpec, Schedule, PrincipalRef, ...) surface through
+# the `wasmos-chronos::types` re-export chain but we don't need any
+# direct dep here.
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }

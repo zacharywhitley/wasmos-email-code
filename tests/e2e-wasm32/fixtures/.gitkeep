@@ -1,0 +1,7 @@
+# Kept so `git clone` of the repo produces the directory the
+# `wac plug` recipe in `../README.md` writes to. The composed
+# fixture (`composed.wasm`) itself is deliberately NOT checked in
+# — it wraps sqlink's SQLite runtime component (a ~few-MB binary
+# with a bundled C compile) and per the design note we don't ship
+# opaque blobs from third-party trees. Regenerate locally via the
+# README recipe.
