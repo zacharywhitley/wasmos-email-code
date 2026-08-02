@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
   "label": "nightly",
-  "message": "3/3 green",
-  "color": "brightgreen"
+  "message": "3/4 green",
+  "color": "yellow"
 }
