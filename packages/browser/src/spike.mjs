@@ -81,6 +81,7 @@ async function main() {
         "RES-h   ",     //19: resource.new return (task=type_idx, slot=handle, value=rep stored)
         "RES-rep ",     //20: resource.rep entry (task=type_idx, slot=handle)
         "RES-repr",     //21: resource.rep return (task=type_idx, slot=handle, value=rep returned)
+        "RES-drop",     //22: resource.drop entry (task=type_idx, slot=handle)
       ];
       for (let i = start; i < cursor; i++) {
         const base = (i % 256) * 32;

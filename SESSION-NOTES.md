@@ -234,43 +234,58 @@ on `view-session` (metadata, snapshot). Two follow-up walls remain:
 ...NO RES-rep entries during command...
 ```
 
-   **The rep `0x1101c0` (= 1114560) lands INSIDE the range of pre-
-   mount `cabi_realloc` returns (0x110188..0x1101d0 for arg-buffer
-   memory).** The guest's `ExportedViewSession::new(CounterSession)`
-   is producing a rep pointing to TRANSIENT arg-buffer memory
-   instead of a persistent `Box::into_raw(Box::new(session))` heap
-   allocation.
+   **CORRECTION mid-session-8:** the initial "wit-bindgen uses
+   arg-buffer memory" diagnosis was WRONG. Reading
+   `wit-bindgen-rust-0.36.0/src/interface.rs` line 1957 shows the
+   generator DOES use `Box::into_raw(Box::new(val))`. Address-range
+   overlap with `cabi_realloc` results just means both use the
+   same dlmalloc heap — nothing more.
 
-   That memory gets reused after mount returns, so metadata reads
-   zeros (empty view_id, version=0 despite `0xDEAD_BEEF` sentinel),
-   snapshot's `self.value.get()` reads 0, and command's
-   `call_indirect(vtable_ptr_from_zeroed_struct=0)` traps.
+   Added `resource.drop` trace op 22 (wasm-cm `32c8f47`). Result:
+   **NO RES-drop entries during command**. The Box is not being
+   freed via canon.resource.drop.
 
-   No `RES-rep` entries fire during command — the async wrapper
-   reads the rep straight off the arg wire (via wasm-cm's `wire_of`
-   which correctly returns the stored rep 0x1101c0). wasm-cm's
-   canon trampolines are storing/serving exactly what the guest
-   hands them.
+   Also: `Borrow::get<T>()` at wit-bindgen-rust 0.36 line 2047-2048
+   does `(*ptr).as_ref().unwrap()`. `unwrap()` on `None` would
+   panic (visible in trap output). We don't see that panic — so
+   the Option's `Some` discriminant IS still present at the rep
+   address. Only the INNER `CounterSession` fields are zero.
 
-   **This is a wit-bindgen 0.60 guest-side issue** — its generated
-   `Guest::new` for the exported resource isn't putting the value
-   somewhere persistent.
+   That's an unusual state: `Box<Some(zeroed_CounterSession)>`.
+   Consistent with either (a) some machinery zeroed the fields
+   in-place after the Box was allocated, or (b) the Box's memory
+   was allocated Some(uninit) and the field-populate pass never
+   ran or wrote to a different location.
+
+   **Real root cause: unknown.** Testable next-session hypotheses:
+   - `wit-bindgen` 0.60 async-lift wrapper doesn't correctly
+     complete the Box's field initialization under the JSPI path
+   - dlmalloc double-allocates the same address for cabi_realloc
+     arg scratch AND for Box::new; arg cleanup zeroes the Box
+   - The traced rep 0x1101c0 isn't what the guest dereferences
+     when methods are called (some downstream pointer recomputation)
 
 **Fix paths (session 9+):**
 
-1. **Vendor-patch wit-bindgen 0.60** to fix `ExportedViewSession::new`
-   for async-lift resource returns so it Box::into_raw's the value
-   onto the heap instead of using the async-return arg-buffer memory.
-2. **Manually manage the counter's resource lifetime** — declare
-   CounterSession with an explicit wit-bindgen resource impl that
-   forces heap allocation via a static handle table.
-3. **Sync-WIT downgrade** (path 1c from session-3 fanout) — drops
-   `async` from the WIT so wit-bindgen doesn't generate the
-   async-lift wrapper. Path 1c worktree preserved at
-   `.claude/worktrees/agent-a0bfb055872aa9d68/`; the resource-rep
-   bug likely doesn't manifest on the sync path since 1c's spike
-   ran further before hitting its own wall (which was ALSO
-   attributed to wire_of, since fixed in session-6 commit 44680cc).
+1. **Sync-WIT downgrade** (path 1c from session-3 fanout) —
+   sidesteps the whole async-lift path where the field-zeroing
+   happens. Drops `async` from the WIT so wit-bindgen doesn't
+   generate the async-lift wrapper at all. Path 1c worktree
+   preserved at `.claude/worktrees/agent-a0bfb055872aa9d68/`.
+   Fastest to a shipped demo. Ships regardless of what the actual
+   async-lift bug is.
+
+2. **Deep-dive wit-bindgen 0.60 async-lift codegen.** Trace the
+   compiled counter's `[async-lift]#mount` at wasm-function[104]
+   to see the exact sequence of memory writes between
+   `resource.new(rep=0x1101c0)` and mount's return. Compare against
+   what wit-bindgen 0.60 generates for a sync fn that returns the
+   same resource — the delta pinpoints the bug.
+
+3. **Test with a non-async fn variant** — clone the reactive-view
+   WIT with a `sync-mount: func(...)` alongside `async mount:`,
+   compare rep-content behavior. If sync works, confirms async-lift
+   is the differentiator and localizes the fix to that codegen path.
 
 **Uncommitted:** the wit-js-bindgen loader.mjs change is local
 (~5 LOC). Considered a workaround; a proper wit-js-bindgen fix
