@@ -519,6 +519,14 @@ export interface RawQuerier {
     id?(): string;
     get(payload: Uint8Array | undefined): Promise<RawReplyStream>;
     matchingStatus(): Promise<boolean>;
+    /** Milestone 67 — streamed matching-status listener. */
+    declareMatchingListener?(): Promise<RawMatchingListener>;
+    undeclare(): Promise<void>;
+}
+
+/** Milestone 67 — raw jco-side matching-listener. */
+export interface RawMatchingListener {
+    nextStatus(): boolean | undefined;
     undeclare(): Promise<void>;
 }
 
@@ -530,6 +538,8 @@ export interface RawPublisher {
     put(payload: Uint8Array): Promise<void>;
     /** Milestone 54 — matching status snapshot. */
     matchingStatus?(): Promise<boolean>;
+    /** Milestone 67 — streamed matching-status listener. */
+    declareMatchingListener?(): Promise<RawMatchingListener>;
     /** Milestone 51 — per-call attachment + encoding overrides. */
     putWithOptions?(
         payload: Uint8Array,

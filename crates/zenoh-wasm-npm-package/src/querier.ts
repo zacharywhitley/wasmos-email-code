@@ -6,6 +6,7 @@
 
 import type { RawQuerier } from './raw.js';
 import type { SessionGate } from './session.js';
+import { MatchingListener } from './matching-listener.js';
 import { ReplyStream } from './reply-stream.js';
 import { wrapAsync, wrapSessionError } from './errors.js';
 
@@ -63,6 +64,24 @@ export class Querier {
         return this.gate.runGuarded('querier.matchingStatus', async () =>
             wrapAsync(async () => await this.raw.matchingStatus()),
         );
+    }
+
+    /**
+     * Milestone 67 — declare a matching-listener on this querier.
+     */
+    async declareMatchingListener(): Promise<MatchingListener> {
+        if (this.undeclared) {
+            throw wrapSessionError(new Error('Querier already undeclared'));
+        }
+        if (typeof this.raw.declareMatchingListener !== 'function') {
+            throw new Error(
+                'querier.declareMatchingListener unavailable — wasm baseline predates M67.',
+            );
+        }
+        const raw = await this.gate.runGuarded('querier.declareMatchingListener', async () =>
+            wrapAsync(async () => await this.raw.declareMatchingListener!()),
+        );
+        return new MatchingListener(raw);
     }
 
     async undeclare(): Promise<void> {

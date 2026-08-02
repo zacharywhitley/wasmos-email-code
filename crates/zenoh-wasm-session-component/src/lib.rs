@@ -116,7 +116,8 @@ use bindings::exports::zenoh::runtime::session::{
     DropsBySubscriberEntry as WitDropsBySubscriberEntry, Guest as SessionGuest, GuestPublisher,
     GuestQuery, GuestQueryable, GuestReplyStream, GuestSession, GuestSubscription,
     LivelinessToken as LivelinessTokenResourceHandle, GuestLivelinessToken,
-    GuestQuerier, Locality as WitLocality,
+    GuestMatchingListener, GuestQuerier, Locality as WitLocality,
+    MatchingListener as MatchingListenerResourceHandle,
     Priority as WitPriority, Publisher as PublisherResourceHandle, PutStats as WitPutStats,
     Querier as QuerierResourceHandle,
     Query as QueryResourceHandle, QueryConsolidation as WitQueryConsolidation,
@@ -131,6 +132,7 @@ use bindings::exports::zenoh::runtime::session::{
 
 use zenoh::handlers::FifoChannelHandler;
 use zenoh::liveliness::LivelinessToken as ZenohLivelinessToken;
+use zenoh::matching::{MatchingListener as ZenohMatchingListener, MatchingStatus};
 use zenoh::pubsub::{Publisher as ZenohPublisher, Subscriber};
 use zenoh::sample::Locality;
 use zenoh::qos::{CongestionControl, Priority, Reliability};
@@ -664,6 +666,13 @@ pub struct PublisherResource {
     inner: Mutex<Option<ZenohPublisher<'static>>>,
 }
 
+/// Milestone 67 — Rust type wrapped by the WIT `resource matching-listener`.
+/// Wraps `ZenohMatchingListener<FifoChannelHandler<MatchingStatus>>`;
+/// `next-status` polls the fifo non-blockingly.
+pub struct MatchingListenerResource {
+    inner: Mutex<Option<ZenohMatchingListener<FifoChannelHandler<MatchingStatus>>>>,
+}
+
 /// Milestone 60 — Rust type wrapped by the WIT `resource querier`.
 /// Owns the upstream `zenoh::query::Querier`. `get` returns a fresh
 /// `ReplyStreamResourceHandle` per call; `undeclare` drops the inner.
@@ -698,6 +707,7 @@ impl SessionGuest for Component {
     type Publisher = PublisherResource;
     type LivelinessToken = LivelinessTokenResource;
     type Querier = QuerierResource;
+    type MatchingListener = MatchingListenerResource;
 
     /// Top-level static function on `interface session`. Delegated to
     /// `open::open_session` for readability.
@@ -1992,6 +2002,24 @@ impl GuestPublisher for PublisherResource {
         })
     }
 
+    /// Milestone 67 — declare a matching-listener on this publisher.
+    fn declare_matching_listener(&self) -> Result<MatchingListenerResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let publisher = match inner.as_ref() {
+            Some(p) => p,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let ml = drive(async {
+            publisher
+                .matching_listener()
+                .await
+                .map_err(|e| SessionError::Other(format!("declare-matching-listener failed: {e}")))
+        })?;
+        Ok(MatchingListenerResourceHandle::new(MatchingListenerResource {
+            inner: Mutex::new(Some(ml)),
+        }))
+    }
+
     fn undeclare(&self) {
         // Same shape as QueryableResource::close. Take the Publisher
         // out; dropping it triggers upstream's `Publisher::Drop` which
@@ -2061,9 +2089,48 @@ impl GuestQuerier for QuerierResource {
         })
     }
 
+    /// Milestone 67 — declare a matching-listener on this querier.
+    fn declare_matching_listener(&self) -> Result<MatchingListenerResourceHandle, SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let querier = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        let ml = drive(async {
+            querier
+                .matching_listener()
+                .await
+                .map_err(|e| SessionError::Other(format!("declare-matching-listener failed: {e}")))
+        })?;
+        Ok(MatchingListenerResourceHandle::new(MatchingListenerResource {
+            inner: Mutex::new(Some(ml)),
+        }))
+    }
+
     fn undeclare(&self) {
         if let Some(q) = self.inner.lock().unwrap().take() {
             drop(q);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Guest impl for the `matching-listener` resource (Milestone 67).
+// ---------------------------------------------------------------------------
+
+impl GuestMatchingListener for MatchingListenerResource {
+    fn next_status(&self) -> Option<bool> {
+        let inner = self.inner.lock().unwrap();
+        let listener = inner.as_ref()?;
+        match listener.handler().try_recv() {
+            Ok(Some(status)) => Some(status.matching()),
+            _ => None,
+        }
+    }
+
+    fn undeclare(&self) {
+        if let Some(l) = self.inner.lock().unwrap().take() {
+            drop(l);
         }
     }
 }
@@ -2104,6 +2171,7 @@ fn _static_assertions() {
     _assert_send_sync::<PublisherResource>();
     _assert_send_sync::<LivelinessTokenResource>();
     _assert_send_sync::<QuerierResource>();
+    _assert_send_sync::<MatchingListenerResource>();
     _assert_send_sync::<Arc<SessionResource>>();
 }
 

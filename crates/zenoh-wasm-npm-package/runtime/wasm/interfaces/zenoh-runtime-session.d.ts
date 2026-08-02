@@ -208,6 +208,15 @@ export class LivelinessToken {
   undeclare(): void;
 }
 
+export class MatchingListener {
+  /**
+   * This type does not have a public constructor.
+   */
+  private constructor();
+  nextStatus(): boolean | undefined;
+  undeclare(): void;
+}
+
 export class Publisher {
   /**
    * This type does not have a public constructor.
@@ -220,6 +229,7 @@ export class Publisher {
   'delete'(): void;
   deleteWithOptions(attachment: Uint8Array | undefined): void;
   matchingStatus(): boolean;
+  declareMatchingListener(): MatchingListener;
   undeclare(): void;
 }
 
@@ -232,6 +242,7 @@ export class Querier {
   id(): string;
   get(payload: Uint8Array | undefined): ReplyStream;
   matchingStatus(): boolean;
+  declareMatchingListener(): MatchingListener;
   undeclare(): void;
 }
 

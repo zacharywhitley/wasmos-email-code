@@ -373,6 +373,20 @@ interface session {
         close: func();
     }
 
+    /// Milestone 67 — streamed matching-status observer for a
+    /// publisher or querier. Poll-based like `subscription` /
+    /// `queryable`: `next-status` returns the next buffered status
+    /// transition (matching -> unmatching or vice versa), or None
+    /// when nothing is buffered.
+    resource matching-listener {
+        /// Take the next buffered matching-status change, if any.
+        /// Returns None immediately when nothing is buffered.
+        next-status: func() -> option<bool>;
+
+        /// Explicit undeclare. Idempotent.
+        undeclare: func();
+    }
+
     /// Milestone 60 — a live querier for repeat `get` on a fixed key
     /// expression. Publisher's read-side analog: caches the resolved
     /// key + query defaults (target, consolidation, timeout, etc.)
@@ -391,6 +405,9 @@ interface session {
         /// Snapshot matching-status — true when at least one queryable
         /// matches this querier's key.
         matching-status: func() -> result<bool, session-error>;
+
+        /// Milestone 67 — declare a matching-listener on this querier.
+        declare-matching-listener: func() -> result<matching-listener, session-error>;
 
         /// Explicit undeclare. Idempotent.
         undeclare: func();
@@ -461,6 +478,11 @@ interface session {
         /// otherwise. Useful for deciding whether to skip expensive
         /// payload preparation when nobody's listening.
         matching-status: func() -> result<bool, session-error>;
+
+        /// Milestone 67 — declare a matching-listener on this
+        /// publisher. Returns a resource that streams matching-status
+        /// transitions via `next-status`.
+        declare-matching-listener: func() -> result<matching-listener, session-error>;
 
         /// Explicit undeclare. Idempotent. Dropping the resource without
         /// calling `undeclare` also undeclares (via upstream's

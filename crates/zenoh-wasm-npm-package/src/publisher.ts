@@ -23,6 +23,7 @@
 
 import type { RawPublisher } from './raw.js';
 import type { SessionGate } from './session.js';
+import { MatchingListener } from './matching-listener.js';
 import { wrapAsync, wrapSessionError } from './errors.js';
 
 /**
@@ -151,6 +152,27 @@ export class Publisher {
         return this.gate.runGuarded('publisher.matchingStatus', async () =>
             wrapAsync(async () => await this.raw.matchingStatus!()),
         );
+    }
+
+    /**
+     * Milestone 67 — declare a matching-listener on this publisher.
+     * Returns an async-iterable that yields the current matching
+     * status each time it changes (`true` = at least one subscriber
+     * exists, `false` = no subscribers).
+     */
+    async declareMatchingListener(): Promise<MatchingListener> {
+        if (this.undeclared) {
+            throw wrapSessionError(new Error('Publisher already undeclared'));
+        }
+        if (typeof this.raw.declareMatchingListener !== 'function') {
+            throw new Error(
+                'publisher.declareMatchingListener unavailable — wasm baseline predates M67.',
+            );
+        }
+        const raw = await this.gate.runGuarded('publisher.declareMatchingListener', async () =>
+            wrapAsync(async () => await this.raw.declareMatchingListener!()),
+        );
+        return new MatchingListener(raw);
     }
 
     /**

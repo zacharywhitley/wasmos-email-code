@@ -31,6 +31,7 @@ export { Queryable, type QueryableOptions } from './queryable.js';
 export { Publisher } from './publisher.js';
 export { LivelinessToken } from './liveliness.js';
 export { Querier } from './querier.js';
+export { MatchingListener } from './matching-listener.js';
 export { Encoding, type EncodingName } from './encoding.js';
 export { scout, type Hello, type WhatAmI } from './scout.js';
 export { zenohGitVersion, zenohFeatures, AdminKe } from './version.js';
