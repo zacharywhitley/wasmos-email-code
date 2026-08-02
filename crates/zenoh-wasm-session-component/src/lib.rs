@@ -409,7 +409,7 @@ impl SessionResource {
         }))
     }
 
-    /// Milestone 51 — shared body for declare-publisher variants.
+    /// Milestone 51/57 — shared body for declare-publisher variants.
     fn declare_publisher_impl(
         &self,
         key_expr: String,
@@ -418,6 +418,7 @@ impl SessionResource {
         reliability: Option<WitReliability>,
         express: Option<bool>,
         encoding: Option<String>,
+        allowed_destination: Option<WitLocality>,
     ) -> Result<PublisherResourceHandle, SessionError> {
         let inner = self.inner.lock().unwrap();
         let session = match inner.as_ref() {
@@ -443,6 +444,9 @@ impl SessionResource {
                     builder = builder.encoding(enc.as_str());
                 }
             }
+            if let Some(d) = allowed_destination {
+                builder = builder.allowed_destination(wit_locality_to_upstream(d));
+            }
             builder
                 .await
                 .map_err(|e| SessionError::InvalidKeyExpr(format!("declare-publisher failed: {e}")))
@@ -452,7 +456,7 @@ impl SessionResource {
         }))
     }
 
-    /// Milestone 49 — shared body for `get` and `get_with_options`.
+    /// Milestone 49/57 — shared body for `get` and `get_with_options`.
     /// All extended params optional; `None` keeps upstream defaults.
     fn get_impl(
         &self,
@@ -466,6 +470,7 @@ impl SessionResource {
         cc: Option<WitCongestionControl>,
         express: Option<bool>,
         encoding: Option<String>,
+        allowed_destination: Option<WitLocality>,
     ) -> Result<ReplyStreamResourceHandle, SessionError> {
         let inner = self.inner.lock().unwrap();
         let session = match inner.as_ref() {
@@ -505,6 +510,9 @@ impl SessionResource {
                 if !enc.is_empty() {
                     builder = builder.encoding(enc.as_str());
                 }
+            }
+            if let Some(d) = allowed_destination {
+                builder = builder.allowed_destination(wit_locality_to_upstream(d));
             }
             builder
                 .await
@@ -1194,10 +1202,11 @@ impl GuestSession for SessionResource {
         &self,
         key_expr: String,
     ) -> Result<PublisherResourceHandle, SessionError> {
-        self.declare_publisher_impl(key_expr, None, None, None, None, None)
+        self.declare_publisher_impl(key_expr, None, None, None, None, None, None)
     }
 
     /// Milestone 51 — declare a publisher with full builder defaults.
+    /// Milestone 57 — added `allowed_destination` (Locality) restriction.
     fn declare_publisher_with_options(
         &self,
         key_expr: String,
@@ -1206,6 +1215,7 @@ impl GuestSession for SessionResource {
         reliability: Option<WitReliability>,
         express: Option<bool>,
         encoding: Option<String>,
+        allowed_destination: Option<WitLocality>,
     ) -> Result<PublisherResourceHandle, SessionError> {
         self.declare_publisher_impl(
             key_expr,
@@ -1214,6 +1224,7 @@ impl GuestSession for SessionResource {
             reliability,
             express,
             encoding,
+            allowed_destination,
         )
     }
 
@@ -1223,10 +1234,10 @@ impl GuestSession for SessionResource {
         payload: Option<Vec<u8>>,
         consolidation: WitQueryConsolidation,
     ) -> Result<ReplyStreamResourceHandle, SessionError> {
-        self.get_impl(selector, payload, consolidation, None, None, None, None, None, None, None)
+        self.get_impl(selector, payload, consolidation, None, None, None, None, None, None, None, None)
     }
 
-    /// Milestone 49 — extended `get` with full builder options.
+    /// Milestone 49/57 — extended `get` with full builder options.
     fn get_with_options(
         &self,
         selector: String,
@@ -1239,10 +1250,12 @@ impl GuestSession for SessionResource {
         congestion_control: Option<WitCongestionControl>,
         express: Option<bool>,
         encoding: Option<String>,
+        allowed_destination: Option<WitLocality>,
     ) -> Result<ReplyStreamResourceHandle, SessionError> {
         self.get_impl(
             selector, payload, consolidation, target, timeout_ms,
             attachment, priority, congestion_control, express, encoding,
+            allowed_destination,
         )
     }
 

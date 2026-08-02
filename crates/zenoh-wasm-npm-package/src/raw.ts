@@ -290,6 +290,8 @@ export interface RawSession {
         reliability: RawReliability | undefined,
         express: boolean | undefined,
         encoding: string | undefined,
+        /** Milestone 57 — restrict publication destination. */
+        allowedDestination: RawLocality | undefined,
     ): Promise<RawPublisher>;
     /**
      * Milestone 45 — publish a Delete sample on `keyExpr`. Optional
@@ -319,6 +321,8 @@ export interface RawSession {
         congestionControl: RawCongestionControl | undefined,
         express: boolean | undefined,
         encoding: string | undefined,
+        /** Milestone 57 — restrict queryable-set the query reaches. */
+        allowedDestination: RawLocality | undefined,
     ): Promise<RawReplyStream>;
     /**
      * Milestone 50 — liveliness token / subscriber / get.

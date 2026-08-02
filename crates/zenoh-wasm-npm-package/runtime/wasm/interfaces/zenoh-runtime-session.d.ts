@@ -251,9 +251,9 @@ export class Session {
   livelinessDeclareSubscriber(keyExpr: string): Subscription;
   livelinessGet(keyExpr: string, timeoutMs: bigint | undefined): ReplyStream;
   declarePublisher(keyExpr: string): Publisher;
-  declarePublisherWithOptions(keyExpr: string, congestionControl: CongestionControl | undefined, priority: Priority | undefined, reliability: Reliability | undefined, express: boolean | undefined, encoding: string | undefined): Publisher;
+  declarePublisherWithOptions(keyExpr: string, congestionControl: CongestionControl | undefined, priority: Priority | undefined, reliability: Reliability | undefined, express: boolean | undefined, encoding: string | undefined, allowedDestination: Locality | undefined): Publisher;
   get(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation): ReplyStream;
-  getWithOptions(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation, target: QueryTarget | undefined, timeoutMs: bigint | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, encoding: string | undefined): ReplyStream;
+  getWithOptions(selector: string, payload: Uint8Array | undefined, consolidation: QueryConsolidation, target: QueryTarget | undefined, timeoutMs: bigint | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, encoding: string | undefined, allowedDestination: Locality | undefined): ReplyStream;
   close(): void;
   closeAsync(timeoutMs: number): void;
   pump(parkMs: number): void;

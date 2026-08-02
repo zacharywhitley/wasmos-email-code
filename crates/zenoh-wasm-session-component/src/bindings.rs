@@ -7849,169 +7849,245 @@ pub mod exports {
                 #[allow(non_snake_case)]
                 pub unsafe fn _export_method_session_declare_publisher_with_options_cabi<
                     T: GuestSession,
-                >(
-                    arg0: *mut u8,
-                    arg1: *mut u8,
-                    arg2: usize,
-                    arg3: i32,
-                    arg4: i32,
-                    arg5: i32,
-                    arg6: i32,
-                    arg7: i32,
-                    arg8: i32,
-                    arg9: i32,
-                    arg10: i32,
-                    arg11: i32,
-                    arg12: i32,
-                    arg13: *mut u8,
-                    arg14: usize,
-                ) -> *mut u8 {
+                >(arg0: *mut u8) -> *mut u8 {
                     #[cfg(target_arch = "wasm32")] _rt::run_ctors_once();
-                    let len0 = arg2;
-                    let bytes0 = _rt::Vec::from_raw_parts(arg1.cast(), len0, len0);
-                    let result3 = T::declare_publisher_with_options(
-                        unsafe { SessionBorrow::lift(arg0 as u32 as usize) }.get(),
-                        _rt::string_lift(bytes0),
-                        match arg3 {
+                    let l0 = *arg0.add(0).cast::<i32>();
+                    let l1 = *arg0
+                        .add(::core::mem::size_of::<*const u8>())
+                        .cast::<*mut u8>();
+                    let l2 = *arg0
+                        .add(2 * ::core::mem::size_of::<*const u8>())
+                        .cast::<usize>();
+                    let len3 = l2;
+                    let bytes3 = _rt::Vec::from_raw_parts(l1.cast(), len3, len3);
+                    let l4 = i32::from(
+                        *arg0.add(3 * ::core::mem::size_of::<*const u8>()).cast::<u8>(),
+                    );
+                    let l8 = i32::from(
+                        *arg0
+                            .add(12 + 3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l10 = i32::from(
+                        *arg0
+                            .add(14 + 3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l12 = i32::from(
+                        *arg0
+                            .add(16 + 3 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l14 = i32::from(
+                        *arg0
+                            .add(16 + 4 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let l18 = i32::from(
+                        *arg0
+                            .add(16 + 7 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let result20 = T::declare_publisher_with_options(
+                        unsafe { SessionBorrow::lift(l0 as u32 as usize) }.get(),
+                        _rt::string_lift(bytes3),
+                        match l4 {
                             0 => None,
                             1 => {
                                 let e = {
-                                    let v1 = match arg4 {
+                                    let l5 = i32::from(
+                                        *arg0
+                                            .add(4 + 3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    let v7 = match l5 {
                                         0 => CongestionControl::Block,
                                         1 => CongestionControl::Drop,
                                         n => {
                                             debug_assert_eq!(n, 2, "invalid enum discriminant");
-                                            let e1 = arg5 as u32;
-                                            CongestionControl::BlockFirst(e1)
+                                            let e7 = {
+                                                let l6 = *arg0
+                                                    .add(8 + 3 * ::core::mem::size_of::<*const u8>())
+                                                    .cast::<i32>();
+                                                l6 as u32
+                                            };
+                                            CongestionControl::BlockFirst(e7)
                                         }
                                     };
-                                    v1
+                                    v7
                                 };
                                 Some(e)
                             }
                             _ => _rt::invalid_enum_discriminant(),
                         },
-                        match arg6 {
-                            0 => None,
-                            1 => {
-                                let e = Priority::_lift(arg7 as u8);
-                                Some(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        },
-                        match arg8 {
-                            0 => None,
-                            1 => {
-                                let e = Reliability::_lift(arg9 as u8);
-                                Some(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        },
-                        match arg10 {
-                            0 => None,
-                            1 => {
-                                let e = _rt::bool_lift(arg11 as u8);
-                                Some(e)
-                            }
-                            _ => _rt::invalid_enum_discriminant(),
-                        },
-                        match arg12 {
+                        match l8 {
                             0 => None,
                             1 => {
                                 let e = {
-                                    let len2 = arg14;
-                                    let bytes2 = _rt::Vec::from_raw_parts(
-                                        arg13.cast(),
-                                        len2,
-                                        len2,
+                                    let l9 = i32::from(
+                                        *arg0
+                                            .add(13 + 3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
                                     );
-                                    _rt::string_lift(bytes2)
+                                    Priority::_lift(l9 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l10 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l11 = i32::from(
+                                        *arg0
+                                            .add(15 + 3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    Reliability::_lift(l11 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l12 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l13 = i32::from(
+                                        *arg0
+                                            .add(17 + 3 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    _rt::bool_lift(l13 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l14 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l15 = *arg0
+                                        .add(16 + 5 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>();
+                                    let l16 = *arg0
+                                        .add(16 + 6 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>();
+                                    let len17 = l16;
+                                    let bytes17 = _rt::Vec::from_raw_parts(
+                                        l15.cast(),
+                                        len17,
+                                        len17,
+                                    );
+                                    _rt::string_lift(bytes17)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
+                        match l18 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l19 = i32::from(
+                                        *arg0
+                                            .add(17 + 7 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    Locality::_lift(l19 as u8)
                                 };
                                 Some(e)
                             }
                             _ => _rt::invalid_enum_discriminant(),
                         },
                     );
-                    let ptr4 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    match result3 {
+                    _rt::cabi_dealloc(
+                        arg0,
+                        16 + 8 * ::core::mem::size_of::<*const u8>(),
+                        ::core::mem::size_of::<*const u8>(),
+                    );
+                    let ptr21 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result20 {
                         Ok(e) => {
-                            *ptr4.add(0).cast::<u8>() = (0i32) as u8;
-                            *ptr4
+                            *ptr21.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr21
                                 .add(::core::mem::size_of::<*const u8>())
                                 .cast::<i32>() = (e).take_handle() as i32;
                         }
                         Err(e) => {
-                            *ptr4.add(0).cast::<u8>() = (1i32) as u8;
+                            *ptr21.add(0).cast::<u8>() = (1i32) as u8;
                             match e {
                                 SessionError::ConfigParse(e) => {
-                                    *ptr4
+                                    *ptr21
                                         .add(::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (0i32) as u8;
-                                    let vec5 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr5 = vec5.as_ptr().cast::<u8>();
-                                    let len5 = vec5.len();
-                                    ::core::mem::forget(vec5);
-                                    *ptr4
+                                    let vec22 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr22 = vec22.as_ptr().cast::<u8>();
+                                    let len22 = vec22.len();
+                                    ::core::mem::forget(vec22);
+                                    *ptr21
                                         .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len5;
-                                    *ptr4
+                                        .cast::<usize>() = len22;
+                                    *ptr21
                                         .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr5.cast_mut();
+                                        .cast::<*mut u8>() = ptr22.cast_mut();
                                 }
                                 SessionError::ConnectFailed(e) => {
-                                    *ptr4
+                                    *ptr21
                                         .add(::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (1i32) as u8;
-                                    let vec6 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr6 = vec6.as_ptr().cast::<u8>();
-                                    let len6 = vec6.len();
-                                    ::core::mem::forget(vec6);
-                                    *ptr4
+                                    let vec23 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr23 = vec23.as_ptr().cast::<u8>();
+                                    let len23 = vec23.len();
+                                    ::core::mem::forget(vec23);
+                                    *ptr21
                                         .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len6;
-                                    *ptr4
+                                        .cast::<usize>() = len23;
+                                    *ptr21
                                         .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr6.cast_mut();
+                                        .cast::<*mut u8>() = ptr23.cast_mut();
                                 }
                                 SessionError::AlreadyClosed => {
-                                    *ptr4
+                                    *ptr21
                                         .add(::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (2i32) as u8;
                                 }
                                 SessionError::InvalidKeyExpr(e) => {
-                                    *ptr4
+                                    *ptr21
                                         .add(::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (3i32) as u8;
-                                    let vec7 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr7 = vec7.as_ptr().cast::<u8>();
-                                    let len7 = vec7.len();
-                                    ::core::mem::forget(vec7);
-                                    *ptr4
+                                    let vec24 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr24 = vec24.as_ptr().cast::<u8>();
+                                    let len24 = vec24.len();
+                                    ::core::mem::forget(vec24);
+                                    *ptr21
                                         .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len7;
-                                    *ptr4
+                                        .cast::<usize>() = len24;
+                                    *ptr21
                                         .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr7.cast_mut();
+                                        .cast::<*mut u8>() = ptr24.cast_mut();
                                 }
                                 SessionError::Other(e) => {
-                                    *ptr4
+                                    *ptr21
                                         .add(::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (4i32) as u8;
-                                    let vec8 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr8 = vec8.as_ptr().cast::<u8>();
-                                    let len8 = vec8.len();
-                                    ::core::mem::forget(vec8);
-                                    *ptr4
+                                    let vec25 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr25 = vec25.as_ptr().cast::<u8>();
+                                    let len25 = vec25.len();
+                                    ::core::mem::forget(vec25);
+                                    *ptr21
                                         .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len8;
-                                    *ptr4
+                                        .cast::<usize>() = len25;
+                                    *ptr21
                                         .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr8.cast_mut();
+                                        .cast::<*mut u8>() = ptr25.cast_mut();
                                 }
                             }
                         }
                     };
-                    ptr4
+                    ptr21
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
@@ -8296,7 +8372,12 @@ pub mod exports {
                             .add(40 + 12 * ::core::mem::size_of::<*const u8>())
                             .cast::<u8>(),
                     );
-                    let result31 = T::get_with_options(
+                    let l31 = i32::from(
+                        *arg0
+                            .add(40 + 15 * ::core::mem::size_of::<*const u8>())
+                            .cast::<u8>(),
+                    );
+                    let result33 = T::get_with_options(
                         unsafe { SessionBorrow::lift(l0 as u32 as usize) }.get(),
                         _rt::string_lift(bytes3),
                         match l4 {
@@ -8445,92 +8526,107 @@ pub mod exports {
                             }
                             _ => _rt::invalid_enum_discriminant(),
                         },
+                        match l31 {
+                            0 => None,
+                            1 => {
+                                let e = {
+                                    let l32 = i32::from(
+                                        *arg0
+                                            .add(41 + 15 * ::core::mem::size_of::<*const u8>())
+                                            .cast::<u8>(),
+                                    );
+                                    Locality::_lift(l32 as u8)
+                                };
+                                Some(e)
+                            }
+                            _ => _rt::invalid_enum_discriminant(),
+                        },
                     );
                     _rt::cabi_dealloc(
                         arg0,
-                        48 + 14 * ::core::mem::size_of::<*const u8>(),
+                        40 + 16 * ::core::mem::size_of::<*const u8>(),
                         8,
                     );
-                    let ptr32 = (&raw mut _RET_AREA.0).cast::<u8>();
-                    match result31 {
+                    let ptr34 = (&raw mut _RET_AREA.0).cast::<u8>();
+                    match result33 {
                         Ok(e) => {
-                            *ptr32.add(0).cast::<u8>() = (0i32) as u8;
-                            *ptr32
+                            *ptr34.add(0).cast::<u8>() = (0i32) as u8;
+                            *ptr34
                                 .add(::core::mem::size_of::<*const u8>())
                                 .cast::<i32>() = (e).take_handle() as i32;
                         }
                         Err(e) => {
-                            *ptr32.add(0).cast::<u8>() = (1i32) as u8;
+                            *ptr34.add(0).cast::<u8>() = (1i32) as u8;
                             match e {
                                 SessionError::ConfigParse(e) => {
-                                    *ptr32
+                                    *ptr34
                                         .add(::core::mem::size_of::<*const u8>())
                                         .cast::<u8>() = (0i32) as u8;
-                                    let vec33 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr33 = vec33.as_ptr().cast::<u8>();
-                                    let len33 = vec33.len();
-                                    ::core::mem::forget(vec33);
-                                    *ptr32
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len33;
-                                    *ptr32
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr33.cast_mut();
-                                }
-                                SessionError::ConnectFailed(e) => {
-                                    *ptr32
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (1i32) as u8;
-                                    let vec34 = (e.into_bytes()).into_boxed_slice();
-                                    let ptr34 = vec34.as_ptr().cast::<u8>();
-                                    let len34 = vec34.len();
-                                    ::core::mem::forget(vec34);
-                                    *ptr32
-                                        .add(3 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<usize>() = len34;
-                                    *ptr32
-                                        .add(2 * ::core::mem::size_of::<*const u8>())
-                                        .cast::<*mut u8>() = ptr34.cast_mut();
-                                }
-                                SessionError::AlreadyClosed => {
-                                    *ptr32
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (2i32) as u8;
-                                }
-                                SessionError::InvalidKeyExpr(e) => {
-                                    *ptr32
-                                        .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (3i32) as u8;
                                     let vec35 = (e.into_bytes()).into_boxed_slice();
                                     let ptr35 = vec35.as_ptr().cast::<u8>();
                                     let len35 = vec35.len();
                                     ::core::mem::forget(vec35);
-                                    *ptr32
+                                    *ptr34
                                         .add(3 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>() = len35;
-                                    *ptr32
+                                    *ptr34
                                         .add(2 * ::core::mem::size_of::<*const u8>())
                                         .cast::<*mut u8>() = ptr35.cast_mut();
                                 }
-                                SessionError::Other(e) => {
-                                    *ptr32
+                                SessionError::ConnectFailed(e) => {
+                                    *ptr34
                                         .add(::core::mem::size_of::<*const u8>())
-                                        .cast::<u8>() = (4i32) as u8;
+                                        .cast::<u8>() = (1i32) as u8;
                                     let vec36 = (e.into_bytes()).into_boxed_slice();
                                     let ptr36 = vec36.as_ptr().cast::<u8>();
                                     let len36 = vec36.len();
                                     ::core::mem::forget(vec36);
-                                    *ptr32
+                                    *ptr34
                                         .add(3 * ::core::mem::size_of::<*const u8>())
                                         .cast::<usize>() = len36;
-                                    *ptr32
+                                    *ptr34
                                         .add(2 * ::core::mem::size_of::<*const u8>())
                                         .cast::<*mut u8>() = ptr36.cast_mut();
+                                }
+                                SessionError::AlreadyClosed => {
+                                    *ptr34
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (2i32) as u8;
+                                }
+                                SessionError::InvalidKeyExpr(e) => {
+                                    *ptr34
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (3i32) as u8;
+                                    let vec37 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr37 = vec37.as_ptr().cast::<u8>();
+                                    let len37 = vec37.len();
+                                    ::core::mem::forget(vec37);
+                                    *ptr34
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len37;
+                                    *ptr34
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr37.cast_mut();
+                                }
+                                SessionError::Other(e) => {
+                                    *ptr34
+                                        .add(::core::mem::size_of::<*const u8>())
+                                        .cast::<u8>() = (4i32) as u8;
+                                    let vec38 = (e.into_bytes()).into_boxed_slice();
+                                    let ptr38 = vec38.as_ptr().cast::<u8>();
+                                    let len38 = vec38.len();
+                                    ::core::mem::forget(vec38);
+                                    *ptr34
+                                        .add(3 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<usize>() = len38;
+                                    *ptr34
+                                        .add(2 * ::core::mem::size_of::<*const u8>())
+                                        .cast::<*mut u8>() = ptr38.cast_mut();
                                 }
                             }
                         }
                     };
-                    ptr32
+                    ptr34
                 }
                 #[doc(hidden)]
                 #[allow(non_snake_case)]
@@ -10363,6 +10459,7 @@ pub mod exports {
                         reliability: Option<Reliability>,
                         express: Option<bool>,
                         encoding: Option<_rt::String>,
+                        allowed_destination: Option<Locality>,
                     ) -> Result<Publisher, SessionError>;
                     /// Issue a query against `selector` (key-expression + optional
                     /// `?params`, e.g. `demo/query/*?field=x`). Optional payload +
@@ -10392,6 +10489,7 @@ pub mod exports {
                         congestion_control: Option<CongestionControl>,
                         express: Option<bool>,
                         encoding: Option<_rt::String>,
+                        allowed_destination: Option<Locality>,
                     ) -> Result<ReplyStream, SessionError>;
                     /// Close the session and every subscription / queryable /
                     /// reply-stream declared on it. Idempotent — a second call
@@ -10987,14 +11085,10 @@ pub mod exports {
                         "zenoh:runtime/session@0.1.0#[method]session.declare-publisher-with-options")]
                         unsafe extern "C" fn
                         export_method_session_declare_publisher_with_options(arg0 : * mut
-                        u8, arg1 : * mut u8, arg2 : usize, arg3 : i32, arg4 : i32, arg5 :
-                        i32, arg6 : i32, arg7 : i32, arg8 : i32, arg9 : i32, arg10 : i32,
-                        arg11 : i32, arg12 : i32, arg13 : * mut u8, arg14 : usize,) -> *
-                        mut u8 { unsafe { $($path_to_types)*::
+                        u8,) -> * mut u8 { unsafe { $($path_to_types)*::
                         _export_method_session_declare_publisher_with_options_cabi::<<$ty
-                        as $($path_to_types)*:: Guest >::Session > (arg0, arg1, arg2,
-                        arg3, arg4, arg5, arg6, arg7, arg8, arg9, arg10, arg11, arg12,
-                        arg13, arg14) } } #[unsafe (export_name =
+                        as $($path_to_types)*:: Guest >::Session > (arg0) } } #[unsafe
+                        (export_name =
                         "cabi_post_zenoh:runtime/session@0.1.0#[method]session.declare-publisher-with-options")]
                         unsafe extern "C" fn
                         _post_return_method_session_declare_publisher_with_options(arg0 :
@@ -11392,8 +11486,8 @@ pub(crate) use __export_session_component_impl as export;
 )]
 #[doc(hidden)]
 #[allow(clippy::octal_escapes)]
-pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 5292] = *b"\
-\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xa4(\x01A\x02\x01A\x08\
+pub static __WIT_BINDGEN_COMPONENT_TYPE: [u8; 5336] = *b"\
+\0asm\x0d\0\x01\0\0\x19\x16wit-component-encoding\x04\0\x07\xd0(\x01A\x02\x01A\x08\
 \x01B\x1b\x01q\x03\x06closed\0\0\x02io\x01s\0\x05other\x01s\0\x04\0\x0alink-erro\
 r\x03\0\0\x01m\x02\x08reliable\x0bbest-effort\x04\0\x0breliability\x03\0\x02\x01\
 m\x02\x08streamed\x09preserved\x04\0\x07framing\x03\0\x04\x04\0\x04link\x03\x01\x01\
@@ -11480,25 +11574,26 @@ are-queryable-with-options\x01o\x01i\x1a\x01j\x01\xf0\0\x01\x05\x01@\x02\x04self
 \0-[method]session.liveliness-declare-subscriber\x01i\x01i\x19\x01j\x01\xf3\0\x01\
 \x05\x01@\x03\x04self\xdb\0\x08key-exprs\x0atimeout-ms\x0b\0\xf4\0\x04\0\x1e[met\
 hod]session.liveliness-get\x01u\x01i\x1b\x01j\x01\xf6\0\x01\x05\x01@\x02\x04self\
-\xdb\0\x08key-exprs\0\xf7\0\x04\0![method]session.declare-publisher\x01x\x01@\x07\
+\xdb\0\x08key-exprs\0\xf7\0\x04\0![method]session.declare-publisher\x01x\x01@\x08\
 \x04self\xdb\0\x08key-exprs\x12congestion-control\xc1\0\x08priority\xc0\0\x0brel\
-iability\xe2\0\x07express\xc2\0\x08encoding<\0\xf7\0\x04\0.[method]session.decla\
-re-publisher-with-options\x01y\x01@\x04\x04self\xdb\0\x08selectors\x07payload\x0d\
-\x0dconsolidation\x12\0\xf4\0\x04\0\x13[method]session.get\x01z\x01k(\x01@\x0b\x04\
-self\xdb\0\x08selectors\x07payload\x0d\x0dconsolidation\x12\x06target\xfb\0\x0at\
-imeout-ms\x0b\x0aattachment\x0d\x08priority\xc0\0\x12congestion-control\xc1\0\x07\
-express\xc2\0\x08encoding<\0\xf4\0\x04\0\x20[method]session.get-with-options\x01\
-|\x04\0\x15[method]session.close\x01e\x01@\x02\x04self\xdb\0\x0atimeout-msy\0>\x04\
-\0\x1b[method]session.close-async\x01}\x01@\x02\x04self\xdb\0\x07park-msy\0>\x04\
-\0\x14[method]session.pump\x01~\x01@\x02\x04self\xdb\0\x0cconfig-json5s\0>\x04\0\
-\x1d[method]session.update-config\x01\x7f\x01i2\x01j\x01\x80\x01\x01\x05\x01@\x01\
-\x0cconfig-json5s\0\x81\x01\x04\0\x04open\x01\x82\x01\x01@\x01\x03keys\0\x7f\x04\
-\0\x10keyexpr-is-valid\x01\x83\x01\x01j\x01s\x01\x05\x01@\x01\x03keys\0\x84\x01\x04\
-\0\x10keyexpr-canonize\x01\x85\x01\x01@\x02\x01as\x01bs\0\x7f\x04\0\x12keyexpr-i\
-ntersects\x01\x86\x01\x04\0\x10keyexpr-includes\x01\x86\x01\x04\0\x1bzenoh:runti\
-me/session@0.1.0\x05\x04\x04\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\
-\x01\0\x11session-component\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dw\
-it-component\x070.227.1\x10wit-bindgen-rust\x060.41.0";
+iability\xe2\0\x07express\xc2\0\x08encoding<\x13allowed-destination\xea\0\0\xf7\0\
+\x04\0.[method]session.declare-publisher-with-options\x01y\x01@\x04\x04self\xdb\0\
+\x08selectors\x07payload\x0d\x0dconsolidation\x12\0\xf4\0\x04\0\x13[method]sessi\
+on.get\x01z\x01k(\x01@\x0c\x04self\xdb\0\x08selectors\x07payload\x0d\x0dconsolid\
+ation\x12\x06target\xfb\0\x0atimeout-ms\x0b\x0aattachment\x0d\x08priority\xc0\0\x12\
+congestion-control\xc1\0\x07express\xc2\0\x08encoding<\x13allowed-destination\xea\
+\0\0\xf4\0\x04\0\x20[method]session.get-with-options\x01|\x04\0\x15[method]sessi\
+on.close\x01e\x01@\x02\x04self\xdb\0\x0atimeout-msy\0>\x04\0\x1b[method]session.\
+close-async\x01}\x01@\x02\x04self\xdb\0\x07park-msy\0>\x04\0\x14[method]session.\
+pump\x01~\x01@\x02\x04self\xdb\0\x0cconfig-json5s\0>\x04\0\x1d[method]session.up\
+date-config\x01\x7f\x01i2\x01j\x01\x80\x01\x01\x05\x01@\x01\x0cconfig-json5s\0\x81\
+\x01\x04\0\x04open\x01\x82\x01\x01@\x01\x03keys\0\x7f\x04\0\x10keyexpr-is-valid\x01\
+\x83\x01\x01j\x01s\x01\x05\x01@\x01\x03keys\0\x84\x01\x04\0\x10keyexpr-canonize\x01\
+\x85\x01\x01@\x02\x01as\x01bs\0\x7f\x04\0\x12keyexpr-intersects\x01\x86\x01\x04\0\
+\x10keyexpr-includes\x01\x86\x01\x04\0\x1bzenoh:runtime/session@0.1.0\x05\x04\x04\
+\0%zenoh:runtime/session-component@0.1.0\x04\0\x0b\x17\x01\0\x11session-componen\
+t\x03\0\0\0G\x09producers\x01\x0cprocessed-by\x02\x0dwit-component\x070.227.1\x10\
+wit-bindgen-rust\x060.41.0";
 #[inline(never)]
 #[doc(hidden)]
 pub fn __link_custom_section_describing_imports() {

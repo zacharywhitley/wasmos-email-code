@@ -1085,6 +1085,9 @@ interface session {
             reliability: option<reliability>,
             express: option<bool>,
             encoding: option<string>,
+            /// Milestone 57 — restrict where publications are delivered
+            /// (session-local / remote / any).
+            allowed-destination: option<locality>,
         ) -> result<publisher, session-error>;
 
         /// Issue a query against `selector` (key-expression + optional
@@ -1110,6 +1113,9 @@ interface session {
             congestion-control: option<congestion-control>,
             express: option<bool>,
             encoding: option<string>,
+            /// Milestone 57 — restrict which queryables the query
+            /// reaches (session-local / remote / any).
+            allowed-destination: option<locality>,
         ) -> result<reply-stream, session-error>;
 
         /// Close the session and every subscription / queryable /

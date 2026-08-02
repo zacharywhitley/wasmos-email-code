@@ -2205,6 +2205,8 @@ export class Session implements SessionGate {
             congestionControl?: CongestionControl;
             express?: boolean;
             encoding?: string;
+            /** Milestone 57 — restrict queryable-set the query reaches. */
+            allowedDestination?: import('./raw.js').RawLocality;
         } & ReplyStreamOptions,
     ): Promise<ReplyStream> {
         this.guardOpen();
@@ -2237,6 +2239,7 @@ export class Session implements SessionGate {
                 rawCc,
                 options?.express,
                 options?.encoding,
+                options?.allowedDestination,
             )),
         );
         return new ReplyStream(rawStream, options, this);
@@ -2332,6 +2335,8 @@ export class Session implements SessionGate {
             reliability?: import('./raw.js').RawReliability;
             express?: boolean;
             encoding?: string;
+            /** Milestone 57 — restrict publication destination. */
+            allowedDestination?: import('./raw.js').RawLocality;
         },
     ): Promise<Publisher> {
         this.guardOpen();
@@ -2341,7 +2346,8 @@ export class Session implements SessionGate {
             || options.priority !== undefined
             || options.reliability !== undefined
             || options.express !== undefined
-            || options.encoding !== undefined)) {
+            || options.encoding !== undefined
+            || options.allowedDestination !== undefined)) {
             if (typeof this.raw.declarePublisherWithOptions !== 'function') {
                 throw new Error(
                     'declarePublisher(options) unavailable — wasm baseline predates M51.',
@@ -2354,7 +2360,7 @@ export class Session implements SessionGate {
                 `session.declarePublisher(${keyExpr}) [with-options]`,
                 async () => wrapAsync(async () => await this.raw.declarePublisherWithOptions!(
                     keyExpr, rawCc, options.priority, options.reliability,
-                    options.express, options.encoding,
+                    options.express, options.encoding, options.allowedDestination,
                 )),
             );
             return new Publisher(rawP, this);
