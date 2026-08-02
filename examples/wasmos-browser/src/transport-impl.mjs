@@ -518,7 +518,19 @@ export function hostInstantiateWithImports(moduleHandle, importsFrame) {
             `imports frame references unknown func handle ${handleLo} for (${module}, ${name})`,
           );
         }
-        binding = frec.callable;
+        // JSPI: a callable minted by `hostCreateHostFunc` (kind: "callback")
+        // routes through the async CM dispatch chain and can return a
+        // Promise. For wasm to await that Promise across a `WebAssembly.
+        // instantiate` import binding, the JS callable MUST be wrapped in
+        // `WebAssembly.Suspending`; otherwise the Promise is coerced by
+        // wasm's numeric-return contract into NaN/0, or JSPI trips
+        // "trying to suspend JS frames" when the eventual host-call
+        // needs to yield. `core` kind (`hostInstanceExportFunc`) is
+        // already a WebAssembly.Function — suspending-safe on its own.
+        binding =
+          frec.kind === "callback" && typeof WebAssembly.Suspending === "function"
+            ? new WebAssembly.Suspending(frec.callable)
+            : frec.callable;
         break;
       }
       case HOST_EBK_MEMORY: {
