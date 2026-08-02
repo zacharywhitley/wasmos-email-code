@@ -90,6 +90,9 @@ async function main() {
         "WIRE-imp2",    //28: wire_of imported early-return (value=0xFFFFFFFE)
         "WIRE-esc2",    //29: wire_of "no local table" escape (value=0xFFFFFFFF)
         "WIRE-fnd ",    //30: wire_of imported-scope FOUND rep via table search
+        "WIRE-scan",    //31: wire_of imported-scope entering table scan (value=n_tables)
+        "WIRE-miss",    //32: wire_of imported-scope per-table miss (slot=id.slot)
+        "TBL-live",     //33: table has live entry (task=id.slot, slot=candidate handle, value=rep)
       ];
       for (let i = start; i < cursor; i++) {
         const base = (i % 256) * 32;

@@ -332,6 +332,44 @@ Either fix would make `wire_of(handle=1)` return `rep=0x1101c0`,
 and command's `call_indirect` would dispatch through valid vtable
 pointers. Both walls would close.
 
+**Session-11: further narrowed — WRONG REGISTRY.**
+
+Added wasm-cm trace ops 31 (n_tables) and 33 (per-table live entry
+scan). Result:
+
+```
+[#31] WIRE-scan task=172 slot=1 value=0x1    ← n_tables = 1
+                                              (only one table in scanned registry)
+```
+
+Brute-force scan of handles 0..=8 in that one table fires ZERO
+`op 33` hits. The table is either empty or all its entries have
+generation bits that plain `pack_handle(slot, 0)` doesn't match.
+
+Yet `RES-new task=45 slot=0 value=0x1101c0` (op 14) shows the
+guest's `resource.new` DID successfully store an entry with
+handle=0 rep=0x1101c0 via the SAME `reg.new_own` API. Same registry
+NAME (`reg`), but different registry INSTANCE.
+
+**Definitive root cause:** the two operations run against different
+`SharedResourceRegistry` instances. The counter's mount body runs
+inside a guest-scope RuntimeInstance whose registry has the entry.
+The host-facing wire_of for method args uses a different
+RuntimeInstance (outer or nested-shim) whose registry has the
+"imported" TypeIdx→id map but no actual resource table entries.
+
+**Real fix requires:** walking the component's instance graph to
+find which SharedResourceRegistry actually owns the guest-defined
+view-session resource, then routing wire_of there instead of the
+imported-scope pass-through. This is deeper architectural work in
+wasm-cm's cross-instance resource-handle marshalling — probably
+touches `instantiate_with_ref_imports` and the shared-registry
+Arc-threading pattern.
+
+Session-11 leaves the diagnostic ops (27-33) in place. Local
+counter diag also stays (SELF=... in view_id) as a fast signal
+for whether the fix worked in future sessions.
+
 **Fix paths (session 9+):**
 
 1. **Sync-WIT downgrade** (path 1c from session-3 fanout) —
