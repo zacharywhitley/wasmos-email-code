@@ -181,7 +181,22 @@ Mount + metadata + snapshot all succeed. Snapshot returns a real
 wasm-cm commit `44680cc` changes `ResourceCtx::wire_of` to return
 the REP (guest's internal rep value) instead of the opaque host
 handle — path 1c's diagnosis, empirically confirmed once the JSPI
-Promise wall was cleared. Ships the sync-lift methods
+Promise wall was cleared.
+
+**IMPORTANT interaction (session 7):** upstream wit-js-bindgen commit
+`34544ce fix(wasmos-browser): wrap "callback" kind bindings in
+WebAssembly.Suspending` lands the "wrap frec.callable in Suspending"
+approach — same idea I tried and reverted earlier this cycle. That
+commit alone REGRESSES the working state: Suspending fires
+SuspendError even for sync callables when the caller isn't in a
+promising root, and the runtime-guest→counter bridge has
+intermediate JS frames that break the promising chain. The correct
+approach is my sync-dispatch bypass (loader.mjs line 915) — which
+makes `frec.callable` return sync so Suspending-or-not, the value
+passes through cleanly. To make the elena-wasm demo work with
+current upstream wit-js-bindgen, revert `34544ce` locally OR keep
+BOTH fixes (revert Suspending wrap + apply sync-dispatch bypass in
+loader.mjs). Ships the sync-lift methods
 on `view-session` (metadata, snapshot). Two follow-up walls remain:
 
 1. **`command` (async fn method) traps with
@@ -189,24 +204,32 @@ on `view-session` (metadata, snapshot). Two follow-up walls remain:
    `wasm-function[126]:0x7aa0` inside the counter's
    `__export_method_view_session_command_cabi`. Stack shows it's
    through `TaskState::callback → FuturesUnordered::poll_next`.
-   Likely a `call_indirect` on a bad function-table index — needs
-   investigation into whether the counter's async command handler
-   is stashing an incorrect Rust vtable pointer, or if wasm-cm's
-   marshalling for `own<view-session>` args is off (per path-1c's
-   parallel `wire_of` finding).
+   Likely a `call_indirect(0)` on a bad function-table index.
 
-2. **Empty view_id in metadata output** — the counter's mount body
-   does `format!("counter-{}", NEXT_VIEW_SEQ.fetch_add(1, ...))`
-   which should produce "counter-0", but metadata returns
-   `id=""` and `applicationInstance="counter-app-"`. String
-   marshalling for lifted returns from the async-lift path may
-   be dropping the payload bytes. Metadata IS sync (not async fn)
-   but is called on an `own<view-session>` created by an async
-   `mount` — the resource-handle-to-rep resolution path may be
-   returning an empty session.
+2. **Empty `view_id` in metadata + `version=0` even after setting
+   `Cell::new(0xDEAD_BEEF_u64)` sentinel** — session-7 diagnostic
+   confirmed metadata reads from ZEROED memory, not the actual
+   CounterSession that mount created. Both walls #1 and #2 are
+   likely the same root cause: the rep passed to the guest for
+   `borrow<view-session>` isn't the address of the guest's real
+   Box<CounterSession>. Guest dereferences → reads zeros → all
+   fields empty → command's `call_indirect(0)` traps because
+   the StreamWriter/RefCell vtable pointers inside the zeroed
+   struct are 0.
 
-Neither is on the JSPI/context path we just fixed. Both are new
-walls in the resource-marshalling / async-return path.
+   `wire_of` was already fixed to return the rep (44680cc), but
+   the rep-to-CounterSession mapping in wit-bindgen 0.60's guest
+   code appears to expect something wasm-cm isn't storing right.
+   Attempted `resource.new` fix (return the minted handle instead
+   of echoing the input rep) — reverted because it changed guest
+   behavior in a way I couldn't fully verify without more time.
+
+   **Suspected next step**: instrument `resource.new` and
+   `resource.rep` trampolines with trace ops to see the actual
+   rep values being stored/looked-up. Compare against what
+   wit-bindgen 0.60's guest-side resource machinery expects.
+   There's likely a mismatch about what "rep" means between
+   wit-bindgen 0.60 and wasm-cm's `wire_of`.
 
 **Uncommitted:** the wit-js-bindgen loader.mjs change is local
 (~5 LOC). Considered a workaround; a proper wit-js-bindgen fix
