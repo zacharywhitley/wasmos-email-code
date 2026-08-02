@@ -288,6 +288,28 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         &self,
         job_id: JobId,
     ) -> Result<bool, SchedulerError>;
+
+    /// All active executions for a job — those in `Pending`, `Claimed`,
+    /// or `Running`. Used by the dispatcher's `Replace` concurrency
+    /// path to enumerate what to cancel before starting a new
+    /// execution, and by the `Queue` path when it needs to inspect
+    /// the queue for `DropOldest`. Ordering is not guaranteed —
+    /// callers that need the oldest execution should walk the returned
+    /// list explicitly.
+    fn list_active_executions_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<Vec<Execution>, SchedulerError>;
+
+    /// Number of active executions for a job — same filter as
+    /// [`ChronosStore::list_active_executions_for_job`]. Used by the
+    /// dispatcher's `Queue` concurrency path to compare against
+    /// `QueuePolicy::maximum_depth` without materializing the full
+    /// list of executions.
+    fn count_active_executions_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<usize, SchedulerError>;
 }
 
 // ---------------------------------------------------------------------
@@ -886,6 +908,47 @@ impl ChronosStore for InMemoryStore {
                 )
         }))
     }
+
+    fn list_active_executions_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state
+            .executions
+            .values()
+            .filter(|e| {
+                e.job_id == job_id
+                    && matches!(
+                        e.state,
+                        ExecutionState::Pending
+                            | ExecutionState::Claimed
+                            | ExecutionState::Running
+                    )
+            })
+            .cloned()
+            .collect())
+    }
+
+    fn count_active_executions_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<usize, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        Ok(state
+            .executions
+            .values()
+            .filter(|e| {
+                e.job_id == job_id
+                    && matches!(
+                        e.state,
+                        ExecutionState::Pending
+                            | ExecutionState::Claimed
+                            | ExecutionState::Running
+                    )
+            })
+            .count())
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1312,6 +1375,63 @@ mod tests {
         assert_eq!(all[0].attempt_count, 1);
         assert_eq!(all[1].attempt_count, 2);
         assert_eq!(all[2].attempt_count, 3);
+    }
+
+    #[test]
+    fn list_active_executions_for_job_returns_only_active() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let other_job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        // Active executions for our job.
+        let e_pending = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let e_running = store
+            .create_execution(occ_id, job_id, 2, None, now())
+            .unwrap();
+        store.mark_execution_running(e_running.id, now()).unwrap();
+        // Terminal execution for the same job — should be filtered out.
+        let e_done = store
+            .create_execution(occ_id, job_id, 3, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e_done.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        // Active execution for a different job — should be filtered out.
+        store
+            .create_execution(Uuid::now_v7(), other_job_id, 1, None, now())
+            .unwrap();
+
+        let active = store.list_active_executions_for_job(job_id).unwrap();
+        assert_eq!(active.len(), 2);
+        let ids: Vec<_> = active.iter().map(|e| e.id).collect();
+        assert!(ids.contains(&e_pending.id));
+        assert!(ids.contains(&e_running.id));
+        assert!(!ids.contains(&e_done.id));
+    }
+
+    #[test]
+    fn count_active_executions_for_job_matches_len() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        assert_eq!(store.count_active_executions_for_job(job_id).unwrap(), 0);
+        for _ in 0..3 {
+            store
+                .create_execution(occ_id, job_id, 1, None, now())
+                .unwrap();
+        }
+        assert_eq!(store.count_active_executions_for_job(job_id).unwrap(), 3);
+        assert_eq!(
+            store.count_active_executions_for_job(job_id).unwrap(),
+            store.list_active_executions_for_job(job_id).unwrap().len()
+        );
     }
 
     #[test]

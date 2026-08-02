@@ -78,8 +78,9 @@ use wasmos_time::Clock;
 use crate::core::{retry_delay, RetryDecision};
 use crate::store::ChronosStore;
 use crate::types::{
-    Datetime, ExecutionError, ExecutionId, ExecutionResult, ExecutionState, InvocationTarget, Job,
-    JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, PrincipalRef, SchedulerError,
+    ConcurrencyPolicy, Datetime, ExecutionError, ExecutionId, ExecutionResult, ExecutionState,
+    InvocationTarget, Job, JobId, KeyValue, Occurrence, OccurrenceId, OccurrenceState, PageRequest,
+    PrincipalRef, QueueOverflowPolicy, QueuePolicy, SchedulerError,
 };
 
 /// Capability-authority gate consulted before each dispatch.
@@ -242,21 +243,37 @@ impl Dispatcher {
                 .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
             return Ok(());
         };
-        // Concurrency policy gate — spec §13. AllowOverlap proceeds
-        // unconditionally; ForbidOverlap skips when the job has an
-        // active execution. Replace + Queue are typed but not
-        // fully implemented — they degrade to ForbidOverlap-skip
-        // for S2c and get proper handling in a follow-up (Replace
-        // needs cooperative cancellation; Queue needs occurrence
-        // queue-position tracking).
-        if !matches!(
-            job.policies.concurrency,
-            crate::types::ConcurrencyPolicy::AllowOverlap
-        ) && self.store.has_active_execution_for_job(job.id)?
-        {
-            self.store
-                .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
-            return Ok(());
+        // Concurrency policy gate — spec §13.
+        //
+        // - `AllowOverlap` proceeds unconditionally.
+        // - `ForbidOverlap` skips when the job has an active execution.
+        // - `Replace` cancels the current active execution(s) and then
+        //   dispatches the new occurrence.
+        // - `Queue` compares active-execution count against
+        //   `maximum_depth`, dispatching if there's room and applying
+        //   the overflow policy (RejectNewest / DropOldest / Coalesce)
+        //   if not.
+        match &job.policies.concurrency {
+            ConcurrencyPolicy::AllowOverlap => {}
+            ConcurrencyPolicy::ForbidOverlap => {
+                if self.store.has_active_execution_for_job(job.id)? {
+                    self.store
+                        .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+                    return Ok(());
+                }
+            }
+            ConcurrencyPolicy::Replace => {
+                self.apply_replace_policy(&job, now)?;
+            }
+            ConcurrencyPolicy::Queue(qp) => {
+                let dispatched =
+                    self.apply_queue_policy(&job, occ, qp, now)?;
+                if !dispatched {
+                    // Overflow policy handled the occurrence (marked
+                    // Skipped or otherwise); nothing more to do here.
+                    return Ok(());
+                }
+            }
         }
         // Create the first execution.
         let exec = self
@@ -266,6 +283,149 @@ impl Dispatcher {
         report.occurrences_dispatched += 1;
         self.store.set_occurrence_state(occ.id, OccurrenceState::Running)?;
         self.run_execution(&exec, occ, &job, now, report)
+    }
+
+    /// Implement the `Replace` concurrency policy: cancel every
+    /// currently active execution for this job (Pending / Claimed /
+    /// Running) and set the corresponding occurrence to `Cancelled`,
+    /// so the caller can then dispatch the incoming occurrence
+    /// normally.
+    ///
+    /// Cancellation is **best-effort**, matching the rest of
+    /// Chronos's cancellation semantics: a synchronously-invoked
+    /// Running execution finishes its current in-flight invocation
+    /// regardless — only future retries are prevented (the terminal
+    /// transition to `Cancelled` here inhibits `dispatch_ready_execution`
+    /// from picking that execution up on a later tick, and the
+    /// synchronous invocation itself has already committed any target
+    /// side-effects it was going to). Real cooperative cancellation
+    /// waits for push-based revocation notifications from the
+    /// capability authority — a filed follow-up.
+    fn apply_replace_policy(
+        &self,
+        job: &Job,
+        now: Datetime,
+    ) -> Result<(), SchedulerError> {
+        let active = self.store.list_active_executions_for_job(job.id)?;
+        for exec in active {
+            // Best-effort: an execution that raced to terminal state
+            // between the list scan and the complete call returns a
+            // NotFound or InvalidPolicy; swallow those and continue —
+            // the newer state is already what Replace wants.
+            let cancel_result = self.store.complete_execution(
+                exec.id,
+                ExecutionState::Cancelled,
+                ExecutionResult::Failure(ExecutionError {
+                    domain: "chronos.concurrency".into(),
+                    code: "replaced".into(),
+                    message: "execution cancelled by Replace concurrency policy".into(),
+                    retryable: false,
+                    retry_after: None,
+                    details: vec![],
+                }),
+                now,
+            );
+            match cancel_result {
+                Ok(_) => {
+                    // Also transition the underlying occurrence to
+                    // Cancelled so status views reflect the replacement.
+                    // Ignore NotFound in case retention has already
+                    // pruned it.
+                    if let Err(SchedulerError::NotFound(_)) = self
+                        .store
+                        .set_occurrence_state(exec.occurrence_id, OccurrenceState::Cancelled)
+                    {
+                        // fall through
+                    } else if let Err(e) = self
+                        .store
+                        .set_occurrence_state(exec.occurrence_id, OccurrenceState::Cancelled)
+                    {
+                        return Err(e);
+                    }
+                }
+                Err(SchedulerError::NotFound(_))
+                | Err(SchedulerError::InvalidPolicy(_)) => {
+                    // Raced to terminal — nothing to do.
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Implement the `Queue` concurrency policy: check the active
+    /// execution count against `maximum_depth`. Returns `Ok(true)` if
+    /// the caller should proceed with dispatch, `Ok(false)` if the
+    /// overflow branch handled the occurrence (skipping / coalescing).
+    ///
+    /// Overflow handling:
+    /// - `RejectNewest` — mark the new occurrence `Skipped`.
+    /// - `DropOldest` — cancel the earliest still-pending occurrence
+    ///   (walking `list_occurrences` — sorted DESC — from the tail
+    ///   back to the oldest Pending row), then dispatch the new one.
+    /// - `Coalesce` — mark the new occurrence `Skipped`. True merging
+    ///   into the queued occurrence would bump the queued
+    ///   occurrence's `coalesced_count`; that deeper semantics is a
+    ///   follow-up. For now the coalesced count on the tail is left
+    ///   as-is and the skip is logged via the returned Skipped state.
+    fn apply_queue_policy(
+        &self,
+        job: &Job,
+        occ: &Occurrence,
+        qp: &QueuePolicy,
+        _now: Datetime,
+    ) -> Result<bool, SchedulerError> {
+        let active = self.store.count_active_executions_for_job(job.id)?;
+        let max = usize::try_from(qp.maximum_depth).unwrap_or(usize::MAX);
+        if active < max {
+            return Ok(true);
+        }
+        match qp.overflow {
+            QueueOverflowPolicy::RejectNewest => {
+                self.store
+                    .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+                Ok(false)
+            }
+            QueueOverflowPolicy::DropOldest => {
+                // list_occurrences returns rows sorted by scheduled_at
+                // DESC — walk back through the page to find the
+                // earliest Pending occurrence (other than the incoming
+                // one). We fetch a generous page — Queue depths are
+                // small in practice, and any occurrence beyond the
+                // active window is stale enough to skip cleanly.
+                let page = self.store.list_occurrences(
+                    job.id,
+                    PageRequest {
+                        cursor: None,
+                        limit: 256,
+                    },
+                )?;
+                let oldest_pending = page
+                    .occurrences
+                    .iter()
+                    .rev()
+                    .find(|o| o.state == OccurrenceState::Pending && o.id != occ.id);
+                if let Some(target) = oldest_pending {
+                    self.store
+                        .set_occurrence_state(target.id, OccurrenceState::Cancelled)?;
+                }
+                // Regardless of whether we found something to drop,
+                // proceed with the new dispatch — DropOldest's intent
+                // is "make room for the newest".
+                Ok(true)
+            }
+            QueueOverflowPolicy::Coalesce => {
+                // Best-effort Coalesce: skip the new occurrence and
+                // rely on the queued occurrence to fire on schedule.
+                // Real coalescing would bump the queued occurrence's
+                // coalesced_count; that requires a store-side
+                // increment API and is deferred with the rest of
+                // spec §13 Queue semantics.
+                self.store
+                    .set_occurrence_state(occ.id, OccurrenceState::Skipped)?;
+                Ok(false)
+            }
+        }
     }
 
     fn dispatch_ready_execution(

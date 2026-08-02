@@ -1447,6 +1447,55 @@ impl ChronosStore for SqliteStore {
             StepResult::Done => Ok(false),
         }
     }
+
+    fn list_active_executions_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 WHERE job_id = ?1
+                       AND state IN ('pending', 'claimed', 'running')",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &job_id.to_string())
+            .map_err(convert_err)?;
+        let mut out = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => out.push(read_execution_row(&stmt)?),
+                StepResult::Done => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn count_active_executions_for_job(
+        &self,
+        job_id: JobId,
+    ) -> Result<usize, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT COUNT(*) FROM chronos_executions
+                 WHERE job_id = ?1
+                       AND state IN ('pending', 'claimed', 'running')",
+            )
+            .map_err(convert_err)?;
+        stmt.bind_text_ref(1, &job_id.to_string())
+            .map_err(convert_err)?;
+        match stmt.step().map_err(convert_err)? {
+            StepResult::Row => {
+                let n = read_i64(stmt.column_value(0))?;
+                Ok(usize::try_from(n).unwrap_or(0))
+            }
+            StepResult::Done => Ok(0),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1808,6 +1857,60 @@ mod tests {
             .unwrap();
         assert_eq!(eligible.len(), 1);
         assert_eq!(eligible[0].scheduled_at.seconds, 100);
+    }
+
+    #[test]
+    fn sqlite_list_active_executions_for_job_returns_only_active() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let other_job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let e_pending = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let e_running = store
+            .create_execution(occ_id, job_id, 2, None, now())
+            .unwrap();
+        store.mark_execution_running(e_running.id, now()).unwrap();
+        let e_done = store
+            .create_execution(occ_id, job_id, 3, None, now())
+            .unwrap();
+        store
+            .complete_execution(
+                e_done.id,
+                crate::types::ExecutionState::Succeeded,
+                crate::types::ExecutionResult::Success(vec![]),
+                now(),
+            )
+            .unwrap();
+        store
+            .create_execution(Uuid::now_v7(), other_job_id, 1, None, now())
+            .unwrap();
+
+        let active = store.list_active_executions_for_job(job_id).unwrap();
+        assert_eq!(active.len(), 2);
+        let ids: Vec<_> = active.iter().map(|e| e.id).collect();
+        assert!(ids.contains(&e_pending.id));
+        assert!(ids.contains(&e_running.id));
+        assert!(!ids.contains(&e_done.id));
+    }
+
+    #[test]
+    fn sqlite_count_active_executions_for_job_matches_len() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        assert_eq!(store.count_active_executions_for_job(job_id).unwrap(), 0);
+        for _ in 0..4 {
+            store
+                .create_execution(occ_id, job_id, 1, None, now())
+                .unwrap();
+        }
+        assert_eq!(store.count_active_executions_for_job(job_id).unwrap(), 4);
+        assert_eq!(
+            store.count_active_executions_for_job(job_id).unwrap(),
+            store.list_active_executions_for_job(job_id).unwrap().len()
+        );
     }
 
     #[test]
