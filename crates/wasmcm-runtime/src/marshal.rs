@@ -511,8 +511,23 @@ impl ResourceCtx<'_> {
             if !reg.tables.contains_key(&id) {
                 return Ok(handle.as_u32());
             }
-            let _rep = Self::rep_of_locked(reg, ty, handle)?;
-            Ok(handle.as_u32())
+            // §15.9 fix: wit-bindgen 0.60 guest expects the REP (its
+            // internal pointer/rep value) as the wire, not the host's
+            // opaque handle. Sending handle causes the guest to
+            // dereference garbage at a low address and read empty
+            // strings (metadata) or trap on call_indirect (command).
+            // Wall 15's rationale for returning handle predated
+            // wit-bindgen 0.60 async-lift resource handling and is
+            // now the wrong shape for guest-defined resources — the
+            // guest maintains its own handle→rep table internally
+            // via wit-bindgen; wasm-cm's wire must carry the rep so
+            // the guest can materialize the actual object.
+            let rep = Self::rep_of_locked(reg, ty, handle)?;
+            // Guest reps on wasm32 fit in u32; truncate the u64 stored
+            // in the resource table. The high 32 bits are always zero
+            // for wasm32-compiled guests.
+            #[allow(clippy::cast_possible_truncation)]
+            Ok(rep as u32)
         })
     }
 }
