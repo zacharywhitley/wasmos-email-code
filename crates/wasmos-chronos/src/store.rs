@@ -310,6 +310,28 @@ pub trait ChronosStore: Send + Sync + std::fmt::Debug {
         &self,
         job_id: JobId,
     ) -> Result<usize, SchedulerError>;
+
+    // --- Cross-job scans (projections) ---
+
+    /// Scan up to `limit` occurrences across all jobs, most-recent
+    /// first (ordered by `scheduled_at DESC`). Used by the
+    /// `wasmos.chronos.occurrences` projection relation. State-agnostic:
+    /// returns rows in every lifecycle state.
+    fn scan_all_occurrences(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<Occurrence>, SchedulerError>;
+
+    /// Scan up to `limit` executions across all jobs, most-recent
+    /// first (ordered by `started_at DESC NULLS LAST`, then by
+    /// created-time DESC as a tiebreaker so pending-and-never-started
+    /// executions still sort by newest first). Used by the
+    /// `wasmos.chronos.executions` projection relation. State-agnostic:
+    /// returns rows in every lifecycle state.
+    fn scan_all_executions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<Execution>, SchedulerError>;
 }
 
 // ---------------------------------------------------------------------
@@ -949,6 +971,36 @@ impl ChronosStore for InMemoryStore {
             })
             .count())
     }
+
+    fn scan_all_occurrences(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<Occurrence>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut all: Vec<Occurrence> = state.occurrences.values().cloned().collect();
+        all.sort_by(|a, b| b.scheduled_at.cmp(&a.scheduled_at));
+        all.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(all)
+    }
+
+    fn scan_all_executions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let state = self.state.lock().map_err(|_| poisoned())?;
+        let mut all: Vec<Execution> = state.executions.values().cloned().collect();
+        // Sort by started_at DESC NULLS LAST; break ties by execution
+        // id DESC (UUIDv7 is time-ordered, so id ordering mirrors the
+        // SQLite `created_at DESC` tiebreaker).
+        all.sort_by(|a, b| match (a.started_at, b.started_at) {
+            (Some(av), Some(bv)) => bv.cmp(&av).then_with(|| b.id.cmp(&a.id)),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => b.id.cmp(&a.id),
+        });
+        all.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        Ok(all)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1481,6 +1533,98 @@ mod tests {
             .unwrap();
         assert_eq!(done.state, ExecutionState::Succeeded);
         assert_eq!(done.completed_at, Some(completed));
+    }
+
+    #[test]
+    fn scan_all_occurrences_returns_all_ordered_by_scheduled_at_desc() {
+        let store = InMemoryStore::new();
+        let job_a = store
+            .create_job(sample_spec("prod", "a"), creator(), now())
+            .unwrap();
+        let job_b = store
+            .create_job(sample_spec("prod", "b"), creator(), now())
+            .unwrap();
+        let mk = |job: JobId, secs: i64| Occurrence {
+            id: occurrence_id(job, 1, Datetime::from_unix_secs(secs)),
+            job_id: job,
+            job_revision: 1,
+            scheduled_at: Datetime::from_unix_secs(secs),
+            eligible_at: Datetime::from_unix_secs(secs),
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job_a.id, 1, vec![mk(job_a.id, 100), mk(job_a.id, 300)], None)
+            .unwrap();
+        store
+            .materialize_occurrences(job_b.id, 1, vec![mk(job_b.id, 200), mk(job_b.id, 400)], None)
+            .unwrap();
+        let all = store.scan_all_occurrences(100).unwrap();
+        assert_eq!(all.len(), 4);
+        // Descending scheduled_at across all jobs.
+        let secs: Vec<i64> = all.iter().map(|o| o.scheduled_at.seconds).collect();
+        assert_eq!(secs, vec![400, 300, 200, 100]);
+    }
+
+    #[test]
+    fn scan_all_occurrences_respects_limit() {
+        let store = InMemoryStore::new();
+        let job = store
+            .create_job(sample_spec("prod", "j"), creator(), now())
+            .unwrap();
+        let occs: Vec<_> = (0..5)
+            .map(|i| Occurrence {
+                id: occurrence_id(job.id, 1, Datetime::from_unix_secs(1_000 + i * 60)),
+                job_id: job.id,
+                job_revision: 1,
+                scheduled_at: Datetime::from_unix_secs(1_000 + i * 60),
+                eligible_at: Datetime::from_unix_secs(1_000 + i * 60),
+                deadline_at: None,
+                state: OccurrenceState::Pending,
+                created_at: now(),
+                coalesced_count: 1,
+            })
+            .collect();
+        store
+            .materialize_occurrences(job.id, 1, occs, None)
+            .unwrap();
+        let limited = store.scan_all_occurrences(2).unwrap();
+        assert_eq!(limited.len(), 2);
+        // Newest two.
+        assert_eq!(limited[0].scheduled_at.seconds, 1_240);
+        assert_eq!(limited[1].scheduled_at.seconds, 1_180);
+    }
+
+    #[test]
+    fn scan_all_executions_returns_all_ordered_by_started_at_desc_nulls_last() {
+        let store = InMemoryStore::new();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        // Two started + one still pending.
+        let e_early = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let e_late = store
+            .create_execution(occ_id, job_id, 2, None, now())
+            .unwrap();
+        let _e_pending = store
+            .create_execution(occ_id, job_id, 3, None, now())
+            .unwrap();
+        store
+            .mark_execution_running(e_early.id, Datetime::from_unix_secs(1_800_000_100))
+            .unwrap();
+        store
+            .mark_execution_running(e_late.id, Datetime::from_unix_secs(1_800_000_200))
+            .unwrap();
+        let all = store.scan_all_executions(100).unwrap();
+        assert_eq!(all.len(), 3);
+        // Later-started execution comes first; pending (null started_at)
+        // is last.
+        assert_eq!(all[0].id, e_late.id);
+        assert_eq!(all[1].id, e_early.id);
+        assert!(all[2].started_at.is_none());
     }
 
     #[test]

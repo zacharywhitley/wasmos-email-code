@@ -1496,6 +1496,82 @@ impl ChronosStore for SqliteStore {
             StepResult::Done => Ok(0),
         }
     }
+
+    fn scan_all_occurrences(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<Occurrence>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT occurrence_id, job_id, job_revision, scheduled_at,
+                        eligible_at, deadline_at, state, coalesced_count, created_at
+                 FROM chronos_occurrences
+                 ORDER BY scheduled_at DESC LIMIT ?1",
+            )
+            .map_err(convert_err)?;
+        stmt.bind(1, &SqliteValue::Integer(i64::from(limit)))
+            .map_err(convert_err)?;
+        let mut out = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => {
+                    let occ_id_str = read_text(stmt.column_value(0))?;
+                    let id = Uuid::parse_str(&occ_id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid: {e}")))?;
+                    let job_id_str = read_text(stmt.column_value(1))?;
+                    let job_id = Uuid::parse_str(&job_id_str)
+                        .map_err(|e| SchedulerError::InternalError(format!("uuid: {e}")))?;
+                    let job_revision = read_i64(stmt.column_value(2))? as u64;
+                    let scheduled_at = ns_to_dt(read_i64(stmt.column_value(3))?);
+                    let eligible_at = ns_to_dt(read_i64(stmt.column_value(4))?);
+                    let deadline_at = read_i64_opt(stmt.column_value(5))?.map(ns_to_dt);
+                    let state = parse_occurrence_state(&read_text(stmt.column_value(6))?)?;
+                    let coalesced_count = read_i64(stmt.column_value(7))? as u64;
+                    let created_at = ns_to_dt(read_i64(stmt.column_value(8))?);
+                    out.push(Occurrence {
+                        id,
+                        job_id,
+                        job_revision,
+                        scheduled_at,
+                        eligible_at,
+                        deadline_at,
+                        state,
+                        coalesced_count,
+                        created_at,
+                    });
+                }
+                StepResult::Done => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn scan_all_executions(
+        &self,
+        limit: u32,
+    ) -> Result<Vec<Execution>, SchedulerError> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT execution_id, occurrence_id, job_id, state, attempt_count,
+                        started_at, completed_at, next_attempt_at, result_payload
+                 FROM chronos_executions
+                 ORDER BY started_at DESC NULLS LAST, created_at DESC
+                 LIMIT ?1",
+            )
+            .map_err(convert_err)?;
+        stmt.bind(1, &SqliteValue::Integer(i64::from(limit)))
+            .map_err(convert_err)?;
+        let mut out = Vec::new();
+        loop {
+            match stmt.step().map_err(convert_err)? {
+                StepResult::Row => out.push(read_execution_row(&stmt)?),
+                StepResult::Done => break,
+            }
+        }
+        Ok(out)
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1911,6 +1987,93 @@ mod tests {
             store.count_active_executions_for_job(job_id).unwrap(),
             store.list_active_executions_for_job(job_id).unwrap().len()
         );
+    }
+
+    #[test]
+    fn sqlite_scan_all_occurrences_returns_all_ordered_by_scheduled_at_desc() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_a = store
+            .create_job(spec("prod", "a"), creator(), now())
+            .unwrap();
+        let job_b = store
+            .create_job(spec("prod", "b"), creator(), now())
+            .unwrap();
+        let mk = |job: JobId, secs: i64| Occurrence {
+            id: occurrence_id(job, 1, Datetime::from_unix_secs(secs)),
+            job_id: job,
+            job_revision: 1,
+            scheduled_at: Datetime::from_unix_secs(secs),
+            eligible_at: Datetime::from_unix_secs(secs),
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: now(),
+            coalesced_count: 1,
+        };
+        store
+            .materialize_occurrences(job_a.id, 1, vec![mk(job_a.id, 100), mk(job_a.id, 300)], None)
+            .unwrap();
+        store
+            .materialize_occurrences(job_b.id, 1, vec![mk(job_b.id, 200), mk(job_b.id, 400)], None)
+            .unwrap();
+        let all = store.scan_all_occurrences(100).unwrap();
+        assert_eq!(all.len(), 4);
+        let secs: Vec<i64> = all.iter().map(|o| o.scheduled_at.seconds).collect();
+        assert_eq!(secs, vec![400, 300, 200, 100]);
+    }
+
+    #[test]
+    fn sqlite_scan_all_occurrences_respects_limit() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job = store
+            .create_job(spec("prod", "j"), creator(), now())
+            .unwrap();
+        let occs: Vec<_> = (0..5)
+            .map(|i| Occurrence {
+                id: occurrence_id(job.id, 1, Datetime::from_unix_secs(1_000 + i * 60)),
+                job_id: job.id,
+                job_revision: 1,
+                scheduled_at: Datetime::from_unix_secs(1_000 + i * 60),
+                eligible_at: Datetime::from_unix_secs(1_000 + i * 60),
+                deadline_at: None,
+                state: OccurrenceState::Pending,
+                created_at: now(),
+                coalesced_count: 1,
+            })
+            .collect();
+        store
+            .materialize_occurrences(job.id, 1, occs, None)
+            .unwrap();
+        let limited = store.scan_all_occurrences(2).unwrap();
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].scheduled_at.seconds, 1_240);
+        assert_eq!(limited[1].scheduled_at.seconds, 1_180);
+    }
+
+    #[test]
+    fn sqlite_scan_all_executions_returns_all_ordered_by_started_at_desc_nulls_last() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let job_id = Uuid::now_v7();
+        let occ_id = Uuid::now_v7();
+        let e_early = store
+            .create_execution(occ_id, job_id, 1, None, now())
+            .unwrap();
+        let e_late = store
+            .create_execution(occ_id, job_id, 2, None, now())
+            .unwrap();
+        let _e_pending = store
+            .create_execution(occ_id, job_id, 3, None, now())
+            .unwrap();
+        store
+            .mark_execution_running(e_early.id, Datetime::from_unix_secs(1_800_000_100))
+            .unwrap();
+        store
+            .mark_execution_running(e_late.id, Datetime::from_unix_secs(1_800_000_200))
+            .unwrap();
+        let all = store.scan_all_executions(100).unwrap();
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].id, e_late.id);
+        assert_eq!(all[1].id, e_early.id);
+        assert!(all[2].started_at.is_none());
     }
 
     #[test]

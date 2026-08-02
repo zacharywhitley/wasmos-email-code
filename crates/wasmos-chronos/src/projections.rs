@@ -1,12 +1,15 @@
 //! `wasmos.chronos.*` SELECT-visible relations via
 //! [`ProjectionProvider`].
 //!
-//! S2g ships one relation — `wasmos.chronos.jobs` — enough to answer
-//! the operator-facing "what's scheduled and when's it firing next?"
-//! query through the same SQL pipeline the CALL surface uses.
-//! Follow-ups add `.occurrences` and `.executions` relations when
-//! callers need them (both require new store methods for
-//! cross-job scans).
+//! S2g shipped one relation — `wasmos.chronos.jobs` — enough to
+//! answer the operator-facing "what's scheduled and when's it firing
+//! next?" query through the same SQL pipeline the CALL surface uses.
+//! This module extends that surface with `wasmos.chronos.occurrences`
+//! and `wasmos.chronos.executions` so operators can also ask "what's
+//! materialized right now?" and "what's actually running / just ran?"
+//! without a bespoke API. Both new relations lean on the store's
+//! cross-job scan methods ([`ChronosStore::scan_all_occurrences`] and
+//! [`ChronosStore::scan_all_executions`]).
 //!
 //! # Columns (`wasmos.chronos.jobs`)
 //!
@@ -21,19 +24,47 @@
 //! | `created_at_ns` | S64 | no | |
 //! | `updated_at_ns` | S64 | no | |
 //!
+//! # Columns (`wasmos.chronos.occurrences`)
+//!
+//! | Column | Type | Nullable | Semantics |
+//! |---|---|---|---|
+//! | `occurrence_id` | String | no | UUID |
+//! | `job_id` | String | no | UUID |
+//! | `job_revision` | S64 | no | |
+//! | `scheduled_at_ns` | S64 | no | Nanoseconds since Unix epoch |
+//! | `eligible_at_ns` | S64 | no | |
+//! | `deadline_at_ns` | S64 | yes | |
+//! | `state` | String | no | kebab-case [`OccurrenceState`] |
+//! | `coalesced_count` | S64 | no | |
+//! | `created_at_ns` | S64 | no | |
+//!
+//! # Columns (`wasmos.chronos.executions`)
+//!
+//! | Column | Type | Nullable | Semantics |
+//! |---|---|---|---|
+//! | `execution_id` | String | no | UUID |
+//! | `occurrence_id` | String | no | UUID |
+//! | `job_id` | String | no | UUID |
+//! | `state` | String | no | kebab-case [`ExecutionState`] |
+//! | `attempt_count` | S64 | no | 1-based attempt number |
+//! | `started_at_ns` | S64 | yes | Nanoseconds since Unix epoch |
+//! | `completed_at_ns` | S64 | yes | |
+//! | `next_attempt_at_ns` | S64 | yes | |
+//! | `result_kind` | String | yes | `"success"` \| `"failure"` \| null |
+//!
 //! # Row-level authorization (deferred)
 //!
-//! S2g exposes every row to every caller — matches wasmos-scheduler
-//! + wasmos-capability-authority's Slice-S4 posture, where
-//! row-level auth waits for the capability-authority S7 enforcement
-//! flip. Chronos will layer own-namespace filtering here when the
-//! flip lands.
+//! Every row is exposed to every caller — matches wasmos-scheduler +
+//! wasmos-capability-authority's Slice-S4 posture, where row-level
+//! auth waits for the capability-authority S7 enforcement flip.
+//! Chronos will layer own-namespace filtering here when the flip
+//! lands.
 //!
 //! # Filter pushdown (deferred)
 //!
 //! `scan()` ignores `request.filter` — the SQL layer filters atop.
-//! Adding pushdown for `WHERE namespace = ?` or `WHERE state = ?`
-//! is trivial via `list_jobs` when a caller asks.
+//! Adding pushdown for `WHERE state = ?` on any of these relations is
+//! trivial via the underlying store methods when a caller asks.
 
 use std::sync::Arc;
 
@@ -44,12 +75,16 @@ use wasmos_sql_types::projections::{
 use wasmos_sql_types::value::Value;
 
 use crate::store::{ChronosStore, JobsFilter};
-use crate::types::{Datetime, PageRequest};
+use crate::types::{Datetime, ExecutionResult, ExecutionState, OccurrenceState, PageRequest};
 
 /// Fully-qualified schema for Chronos projections.
 pub const SCHEMA: &str = "wasmos.chronos";
 /// Relation exposing jobs.
 pub const RELATION_JOBS: &str = "jobs";
+/// Relation exposing materialized occurrences.
+pub const RELATION_OCCURRENCES: &str = "occurrences";
+/// Relation exposing executions.
+pub const RELATION_EXECUTIONS: &str = "executions";
 
 /// [`ProjectionProvider`] impl for Chronos.
 pub struct ChronosProjectionProvider {
@@ -73,20 +108,52 @@ impl ProjectionProvider for ChronosProjectionProvider {
     fn schemas(&self) -> Vec<SchemaDefinition> {
         vec![SchemaDefinition {
             schema_name: SCHEMA.into(),
-            relations: vec![RelationDefinition {
-                relation_name: RELATION_JOBS.into(),
-                columns: vec![
-                    ColumnDefinition::required("job_id", ColumnType::String),
-                    ColumnDefinition::required("namespace", ColumnType::String),
-                    ColumnDefinition::required("name", ColumnType::String),
-                    ColumnDefinition::required("revision", ColumnType::S64),
-                    ColumnDefinition::required("state", ColumnType::String),
-                    ColumnDefinition::nullable("next_fire_at_ns", ColumnType::S64),
-                    ColumnDefinition::required("created_at_ns", ColumnType::S64),
-                    ColumnDefinition::required("updated_at_ns", ColumnType::S64),
-                ],
-                kind: RelationKind::Snapshot,
-            }],
+            relations: vec![
+                RelationDefinition {
+                    relation_name: RELATION_JOBS.into(),
+                    columns: vec![
+                        ColumnDefinition::required("job_id", ColumnType::String),
+                        ColumnDefinition::required("namespace", ColumnType::String),
+                        ColumnDefinition::required("name", ColumnType::String),
+                        ColumnDefinition::required("revision", ColumnType::S64),
+                        ColumnDefinition::required("state", ColumnType::String),
+                        ColumnDefinition::nullable("next_fire_at_ns", ColumnType::S64),
+                        ColumnDefinition::required("created_at_ns", ColumnType::S64),
+                        ColumnDefinition::required("updated_at_ns", ColumnType::S64),
+                    ],
+                    kind: RelationKind::Snapshot,
+                },
+                RelationDefinition {
+                    relation_name: RELATION_OCCURRENCES.into(),
+                    columns: vec![
+                        ColumnDefinition::required("occurrence_id", ColumnType::String),
+                        ColumnDefinition::required("job_id", ColumnType::String),
+                        ColumnDefinition::required("job_revision", ColumnType::S64),
+                        ColumnDefinition::required("scheduled_at_ns", ColumnType::S64),
+                        ColumnDefinition::required("eligible_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("deadline_at_ns", ColumnType::S64),
+                        ColumnDefinition::required("state", ColumnType::String),
+                        ColumnDefinition::required("coalesced_count", ColumnType::S64),
+                        ColumnDefinition::required("created_at_ns", ColumnType::S64),
+                    ],
+                    kind: RelationKind::Snapshot,
+                },
+                RelationDefinition {
+                    relation_name: RELATION_EXECUTIONS.into(),
+                    columns: vec![
+                        ColumnDefinition::required("execution_id", ColumnType::String),
+                        ColumnDefinition::required("occurrence_id", ColumnType::String),
+                        ColumnDefinition::required("job_id", ColumnType::String),
+                        ColumnDefinition::required("state", ColumnType::String),
+                        ColumnDefinition::required("attempt_count", ColumnType::S64),
+                        ColumnDefinition::nullable("started_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("completed_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("next_attempt_at_ns", ColumnType::S64),
+                        ColumnDefinition::nullable("result_kind", ColumnType::String),
+                    ],
+                    kind: RelationKind::Snapshot,
+                },
+            ],
         }]
     }
 
@@ -94,44 +161,101 @@ impl ProjectionProvider for ChronosProjectionProvider {
         if request.schema_name != SCHEMA {
             return Err(ProjectionError::SchemaNotFound);
         }
-        if request.relation_name != RELATION_JOBS {
-            return Err(ProjectionError::RelationNotFound);
-        }
         // Filter pushdown deferred — see module docs. Fetch all
         // matching rows and let the SQL layer apply `request.filter`.
         let limit = request
             .limit
             .and_then(|l| u32::try_from(l).ok())
             .unwrap_or(u32::MAX);
-        let page = self
-            .store
-            .list_jobs(JobsFilter {
-                namespace: None,
-                state: None,
-                page: Some(PageRequest {
-                    cursor: None,
-                    limit,
-                }),
-            })
-            .map_err(|e| ProjectionError::Internal(e.to_string()))?;
-        let rows = page
-            .jobs
-            .into_iter()
-            .map(|s| Row {
-                columns: vec![
-                    Value::String(s.id.to_string()),
-                    Value::String(s.namespace),
-                    Value::String(s.name),
-                    Value::S64(s.revision as i64),
-                    Value::String(s.state.to_string()),
-                    s.next_fire_at.map_or(Value::Null, dt_to_int_value),
-                    dt_to_int_value(s.created_at),
-                    dt_to_int_value(s.updated_at),
-                ],
-            })
-            .collect();
-        Ok(RowStream { rows })
+        match request.relation_name.as_str() {
+            RELATION_JOBS => scan_jobs(self.store.as_ref(), limit),
+            RELATION_OCCURRENCES => scan_occurrences(self.store.as_ref(), limit),
+            RELATION_EXECUTIONS => scan_executions(self.store.as_ref(), limit),
+            _ => Err(ProjectionError::RelationNotFound),
+        }
     }
+}
+
+fn scan_jobs(store: &dyn ChronosStore, limit: u32) -> Result<RowStream, ProjectionError> {
+    let page = store
+        .list_jobs(JobsFilter {
+            namespace: None,
+            state: None,
+            page: Some(PageRequest {
+                cursor: None,
+                limit,
+            }),
+        })
+        .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    let rows = page
+        .jobs
+        .into_iter()
+        .map(|s| Row {
+            columns: vec![
+                Value::String(s.id.to_string()),
+                Value::String(s.namespace),
+                Value::String(s.name),
+                Value::S64(s.revision as i64),
+                Value::String(s.state.to_string()),
+                s.next_fire_at.map_or(Value::Null, dt_to_int_value),
+                dt_to_int_value(s.created_at),
+                dt_to_int_value(s.updated_at),
+            ],
+        })
+        .collect();
+    Ok(RowStream { rows })
+}
+
+fn scan_occurrences(
+    store: &dyn ChronosStore,
+    limit: u32,
+) -> Result<RowStream, ProjectionError> {
+    let occurrences = store
+        .scan_all_occurrences(limit)
+        .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    let rows = occurrences
+        .into_iter()
+        .map(|o| Row {
+            columns: vec![
+                Value::String(o.id.to_string()),
+                Value::String(o.job_id.to_string()),
+                Value::S64(o.job_revision as i64),
+                dt_to_int_value(o.scheduled_at),
+                dt_to_int_value(o.eligible_at),
+                o.deadline_at.map_or(Value::Null, dt_to_int_value),
+                Value::String(occurrence_state_str(o.state).into()),
+                Value::S64(o.coalesced_count as i64),
+                dt_to_int_value(o.created_at),
+            ],
+        })
+        .collect();
+    Ok(RowStream { rows })
+}
+
+fn scan_executions(
+    store: &dyn ChronosStore,
+    limit: u32,
+) -> Result<RowStream, ProjectionError> {
+    let executions = store
+        .scan_all_executions(limit)
+        .map_err(|e| ProjectionError::Internal(e.to_string()))?;
+    let rows = executions
+        .into_iter()
+        .map(|e| Row {
+            columns: vec![
+                Value::String(e.id.to_string()),
+                Value::String(e.occurrence_id.to_string()),
+                Value::String(e.job_id.to_string()),
+                Value::String(execution_state_str(e.state).into()),
+                Value::S64(i64::from(e.attempt_count)),
+                e.started_at.map_or(Value::Null, dt_to_int_value),
+                e.completed_at.map_or(Value::Null, dt_to_int_value),
+                e.next_attempt_at.map_or(Value::Null, dt_to_int_value),
+                result_kind_value(e.result.as_ref()),
+            ],
+        })
+        .collect();
+    Ok(RowStream { rows })
 }
 
 fn dt_to_int_value(dt: Datetime) -> Value {
@@ -142,6 +266,49 @@ fn dt_to_int_value(dt: Datetime) -> Value {
     Value::S64(ns)
 }
 
+/// Kebab-case string matching the [`OccurrenceState`] serde
+/// representation.
+fn occurrence_state_str(s: OccurrenceState) -> &'static str {
+    match s {
+        OccurrenceState::Pending => "pending",
+        OccurrenceState::Eligible => "eligible",
+        OccurrenceState::Claimed => "claimed",
+        OccurrenceState::Running => "running",
+        OccurrenceState::RetryWait => "retry-wait",
+        OccurrenceState::Succeeded => "succeeded",
+        OccurrenceState::Failed => "failed",
+        OccurrenceState::Skipped => "skipped",
+        OccurrenceState::Cancelled => "cancelled",
+        OccurrenceState::Expired => "expired",
+        OccurrenceState::Blocked => "blocked",
+    }
+}
+
+/// Kebab-case string matching the [`ExecutionState`] serde
+/// representation.
+fn execution_state_str(s: ExecutionState) -> &'static str {
+    match s {
+        ExecutionState::Pending => "pending",
+        ExecutionState::Claimed => "claimed",
+        ExecutionState::Running => "running",
+        ExecutionState::Succeeded => "succeeded",
+        ExecutionState::Failed => "failed",
+        ExecutionState::Cancelled => "cancelled",
+        ExecutionState::Expired => "expired",
+    }
+}
+
+/// Discriminant for the terminal-result column. `None` before the
+/// execution reaches a terminal state; otherwise `"success"` or
+/// `"failure"` matching the [`ExecutionResult`] variant.
+fn result_kind_value(result: Option<&ExecutionResult>) -> Value {
+    match result {
+        Some(ExecutionResult::Success(_)) => Value::String("success".into()),
+        Some(ExecutionResult::Failure(_)) => Value::String("failure".into()),
+        None => Value::Null,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,10 +316,11 @@ mod tests {
 
     use crate::store::InMemoryStore;
     use crate::types::{
-        ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy, ExecutionIdentity,
-        InvocationTarget, JobPolicies, JobSpec, LocalityPolicy, MisfirePolicy, OnceSchedule,
-        PlacementFallback, PlacementPolicy, PrincipalKind, PrincipalRef, RetentionPolicy,
-        RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
+        occurrence_id, ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy,
+        ExecutionIdentity, InvocationTarget, JobPolicies, JobSpec, LocalityPolicy,
+        MisfirePolicy, Occurrence, OnceSchedule, PlacementFallback, PlacementPolicy,
+        PrincipalKind, PrincipalRef, RetentionPolicy, RetryPolicy, Schedule, ServiceTarget,
+        TimeoutPolicy,
     };
 
     fn scan_ctx(schema: &str, relation: &str) -> ScanRequest {
@@ -229,6 +397,21 @@ mod tests {
         }
     }
 
+    fn make_occurrence(job_id: uuid::Uuid, scheduled_secs: i64) -> Occurrence {
+        let scheduled = Datetime::from_unix_secs(scheduled_secs);
+        Occurrence {
+            id: occurrence_id(job_id, 1, scheduled),
+            job_id,
+            job_revision: 1,
+            scheduled_at: scheduled,
+            eligible_at: scheduled,
+            deadline_at: None,
+            state: OccurrenceState::Pending,
+            created_at: Datetime::from_unix_secs(1_000),
+            coalesced_count: 1,
+        }
+    }
+
     #[test]
     fn schemas_advertises_wasmos_chronos_jobs_with_expected_columns() {
         let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
@@ -236,7 +419,6 @@ mod tests {
         let schemas = projections.schemas();
         assert_eq!(schemas.len(), 1);
         assert_eq!(schemas[0].schema_name, "wasmos.chronos");
-        assert_eq!(schemas[0].relations.len(), 1);
         let jobs = &schemas[0].relations[0];
         assert_eq!(jobs.relation_name, "jobs");
         assert_eq!(jobs.kind, RelationKind::Snapshot);
@@ -254,6 +436,75 @@ mod tests {
                 "updated_at_ns",
             ]
         );
+    }
+
+    #[test]
+    fn schemas_advertises_three_relations() {
+        let store: Arc<dyn ChronosStore> = Arc::new(InMemoryStore::new());
+        let projections = ChronosProjectionProvider::new(store);
+        let schemas = projections.schemas();
+        assert_eq!(schemas.len(), 1);
+        let names: Vec<&str> = schemas[0]
+            .relations
+            .iter()
+            .map(|r| r.relation_name.as_str())
+            .collect();
+        assert_eq!(names, vec!["jobs", "occurrences", "executions"]);
+        for rel in &schemas[0].relations {
+            assert_eq!(rel.kind, RelationKind::Snapshot);
+        }
+        let occurrences = &schemas[0].relations[1];
+        let occ_cols: Vec<&str> = occurrences
+            .columns
+            .iter()
+            .map(|c| c.column_name.as_str())
+            .collect();
+        assert_eq!(
+            occ_cols,
+            vec![
+                "occurrence_id",
+                "job_id",
+                "job_revision",
+                "scheduled_at_ns",
+                "eligible_at_ns",
+                "deadline_at_ns",
+                "state",
+                "coalesced_count",
+                "created_at_ns",
+            ]
+        );
+        let deadline_col = occurrences
+            .columns
+            .iter()
+            .find(|c| c.column_name == "deadline_at_ns")
+            .unwrap();
+        assert!(deadline_col.nullable);
+        let executions = &schemas[0].relations[2];
+        let exec_cols: Vec<&str> = executions
+            .columns
+            .iter()
+            .map(|c| c.column_name.as_str())
+            .collect();
+        assert_eq!(
+            exec_cols,
+            vec![
+                "execution_id",
+                "occurrence_id",
+                "job_id",
+                "state",
+                "attempt_count",
+                "started_at_ns",
+                "completed_at_ns",
+                "next_attempt_at_ns",
+                "result_kind",
+            ]
+        );
+        let result_col = executions
+            .columns
+            .iter()
+            .find(|c| c.column_name == "result_kind")
+            .unwrap();
+        assert!(result_col.nullable);
     }
 
     #[test]
@@ -288,6 +539,125 @@ mod tests {
                 other => panic!("expected UUID string in column 0, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn scan_occurrences_returns_a_row_per_occurrence() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occs = vec![
+            make_occurrence(job.id, 2_000),
+            make_occurrence(job.id, 3_000),
+            make_occurrence(job.id, 4_000),
+        ];
+        inmem
+            .materialize_occurrences(job.id, 1, occs, None)
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "occurrences"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 3);
+        // Ordered scheduled_at DESC — first row is the 4_000-second one.
+        let first = &rows.rows[0];
+        // occurrence_id + job_id are UUID strings.
+        match &first.columns[0] {
+            Value::String(s) => assert!(uuid::Uuid::parse_str(s).is_ok()),
+            other => panic!("expected UUID string, got {other:?}"),
+        }
+        match &first.columns[1] {
+            Value::String(s) => assert_eq!(s, &job.id.to_string()),
+            other => panic!("expected UUID string, got {other:?}"),
+        }
+        // scheduled_at_ns of first row corresponds to 4_000 seconds.
+        assert_eq!(
+            first.columns[3],
+            Value::S64(4_000i64 * 1_000_000_000)
+        );
+        // deadline_at_ns is null for the fixture.
+        assert_eq!(first.columns[5], Value::Null);
+        // state column is kebab-case.
+        assert_eq!(first.columns[6], Value::String("pending".into()));
+    }
+
+    #[test]
+    fn scan_executions_returns_a_row_per_execution() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occ_id = uuid::Uuid::now_v7();
+        inmem
+            .create_execution(occ_id, job.id, 1, None, Datetime::from_unix_secs(2_000))
+            .unwrap();
+        inmem
+            .create_execution(occ_id, job.id, 2, None, Datetime::from_unix_secs(2_001))
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "executions"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 2);
+        let first = &rows.rows[0];
+        // execution_id is a UUID string.
+        match &first.columns[0] {
+            Value::String(s) => assert!(uuid::Uuid::parse_str(s).is_ok()),
+            other => panic!("expected UUID string, got {other:?}"),
+        }
+        // Pending state.
+        assert_eq!(first.columns[3], Value::String("pending".into()));
+        // Not yet started / completed / awaiting-retry.
+        assert_eq!(first.columns[5], Value::Null);
+        assert_eq!(first.columns[6], Value::Null);
+        assert_eq!(first.columns[7], Value::Null);
+        // No result yet.
+        assert_eq!(first.columns[8], Value::Null);
+    }
+
+    #[test]
+    fn scan_executions_result_kind_is_success_when_execution_succeeded() {
+        let inmem = Arc::new(InMemoryStore::new());
+        let store: Arc<dyn ChronosStore> = inmem.clone();
+        let projections = ChronosProjectionProvider::new(store);
+        let job = inmem
+            .create_job(sample_spec("a"), creator(), Datetime::from_unix_secs(1_000))
+            .unwrap();
+        let occ_id = uuid::Uuid::now_v7();
+        let exec = inmem
+            .create_execution(occ_id, job.id, 1, None, Datetime::from_unix_secs(2_000))
+            .unwrap();
+        inmem
+            .mark_execution_running(exec.id, Datetime::from_unix_secs(2_100))
+            .unwrap();
+        inmem
+            .complete_execution(
+                exec.id,
+                ExecutionState::Succeeded,
+                ExecutionResult::Success(b"ok".to_vec()),
+                Datetime::from_unix_secs(2_200),
+            )
+            .unwrap();
+        let rows = projections
+            .scan(&scan_ctx("wasmos.chronos", "executions"))
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1);
+        let row = &rows.rows[0];
+        assert_eq!(row.columns[3], Value::String("succeeded".into()));
+        // started_at + completed_at populated.
+        assert_eq!(
+            row.columns[5],
+            Value::S64(2_100i64 * 1_000_000_000)
+        );
+        assert_eq!(
+            row.columns[6],
+            Value::S64(2_200i64 * 1_000_000_000)
+        );
+        // result_kind = success.
+        assert_eq!(row.columns[8], Value::String("success".into()));
     }
 
     #[test]
