@@ -104,6 +104,17 @@ elif [[ -f upstream/zenoh/commons/zenoh-protocol/src/network/mod.rs ]]; then
         exit 3
     fi
     echo "  ok: patch 0057 canary present"
+    # Patch 0058 (M39-dead-code-audit) inserts four `#[allow(dead_code)]`
+    # blocks on Face-side DropNotice methods, each tagged with the
+    # `M39-dead-code-audit` literal in the accompanying retention
+    # comment. A grep count of at least 4 in face.rs is a robust
+    # apply-detected signal that is stable across future minor edits
+    # to the comment text.
+    if [[ "$(grep -c 'M39-dead-code-audit' upstream/zenoh/zenoh/src/net/routing/dispatcher/face.rs)" -lt 4 ]]; then
+        echo "  patch 0058 (M39-dead-code-audit) not applied (fewer than 4 M39-dead-code-audit tags in face.rs)" >&2
+        exit 3
+    fi
+    echo "  ok: patch 0058 canary present"
 else
     echo "  patch canary skipped (upstream/zenoh not initialized; assuming M33_ZENOHD_BIN carries the patch stack)"
 fi

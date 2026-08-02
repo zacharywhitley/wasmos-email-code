@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000058 Mon Sep 17 00:00:00 2001
+From: m39 <m39@local>
+Date: Sun, 2 Aug 2026 00:00:00 -0400
+Subject: [PATCH] fix(m39-dead-code-audit): resolve 4 dead-code warnings on
+ Face-side DropNotice methods
+
+Closes the M38-combined-stack-verify landing doc's §M39-followup:
+
+  > Rebased composition surfaces `dead_code` warnings on
+  > `Face::emit_drop_notice` / `install_drop_notice_handler` /
+  > `clear_drop_notice_handler` / `clear_drop_notice_delivery`. All
+  > four remain public API for test callers; needs a decision
+  > (explicit `#[allow]` or move usages into a scope the compiler
+  > sees).
+
+Approach A (see docs/milestone-39-dead-code-audit.md for the
+Approach-A-vs-Approach-B decision): `#[allow(dead_code)]` on each
+of the four flagged methods with a one-line comment naming the
+retention reason (external plugin API preservation) and the M33/M34
+integration-test callers that keep the method alive in the
+`--features test` build.
+
+Why the four methods went dead: patch 0055 (M37-retune-face) moved
+`emit_drop_notice` and `try_schedule_drop_notice_oam` from `Face`
+to `FaceState` so the M37 background flush task can hold a
+`Weak<FaceState>` (the task is spawned from
+`TablesLock::update_config` where only `Arc<FaceState>` is in
+scope, not `Arc<TablesLock>` / not `Face`). `Face::emit_drop_notice`
+became a one-line delegate; the sibling install/clear methods on
+Face have never had internal callers outside the M33 tests
+themselves. The tests live under the `test` feature gate, so the
+non-test-feature compilation reports "never used". The delegate
+preserves the public Face symbol for external plugin API
+consumers.
+
+`Face::install_drop_notice_delivery` (the RECEIVE-side install
+path, patch 0051) is the one method in the family that has a
+non-test caller in tree — `DeMux::handle_message` at the OAM demux
+site — so the compiler doesn't flag it. Only the four
+send-side/clear siblings are flagged.
+
+Approach B rejected: gating the methods under `#[cfg(any(test,
+feature = "test"))]` would silence the warning but break the "an
+external `zenoh-plugin-*` crate can invoke this surface" story.
+The upstream `plugins/zenoh-plugin-*` crates don't currently
+invoke this API (grep of `plugins/` in the pinned submodule: no
+hits), but the wrapper's plugin-shaped observability shim is a
+plausible future consumer. Approach A doesn't foreclose Approach
+B; if the plugin-shim story dies, a future M40-dead-code-scope-audit
+can re-open the decision using the retention comments as context.
+
+Verification (fresh worktree of tegmentum/zenoh-wasm at 8ac8065,
+upstream Zenoh 1.9.0 submodule pinned at 81c6c93):
+  * `cargo build -p zenoh --features "test unstable" --lib` — drops
+    from 2 warnings to 1. The remaining
+    `Gateway::new_transport_unicast_wrapped` warning is pre-existing
+    and outside this milestone's scope.
+  * `cargo test -p zenoh --features "test unstable" --lib` —
+    137/137 passing, unchanged from the M38 → M38-retune-override
+    baseline.
+  * `cargo check --target wasm32-wasip2 --no-default-features
+    --features link-memory` — clean.
+
+Wired:
+  * `zenoh/src/net/routing/dispatcher/face.rs`:
+    - `#[allow(dead_code)]` + 3-4 line retention comment on
+      `Face::install_drop_notice_handler` (line ~1568).
+    - `#[allow(dead_code)]` + 3-4 line retention comment on
+      `Face::clear_drop_notice_handler` (line ~1580).
+    - `#[allow(dead_code)]` + 4-5 line retention comment on
+      `Face::emit_drop_notice` (line ~1607).
+    - `#[allow(dead_code)]` + 6-7 line retention comment on
+      `Face::clear_drop_notice_delivery` (line ~1640) — the one
+      method in the group with NO in-tree callers, kept purely for
+      symmetry with `install_drop_notice_delivery` and downstream
+      plugin teardown.
+
+The comments name the specific test callers (e.g.
+"dropnotice.rs integration tests at lines 117, 273, 330, 339, 391")
+so a future reader can verify the retention story is still real.
+A caller-list line-number drift would be caught by the next
+`M39-dead-code-audit` follow-up if a test is removed.
+
+Wrapper surface: unchanged. Wire protocol: unchanged.
+
+Coordination note: M39-gate-audit-integration was slotted parallel
+for patch slot 0058. This milestone claimed 0058 first; the
+parallel milestone takes 0059. The two patches are compositionally
+orthogonal (patch 0058 touches Face-side comment+attribute lines
+only; patch 0059 will touch DropNotice gate-audit reporting sites
+downstream of the M37-gate-audit atomic). M39-gate-outcome-widen
+(planned for slot 0060+) also touches face.rs; this milestone lands
+first so that patch will pick up patch 0058's annotations as
+context.
+
+See docs/milestone-39-dead-code-audit.md for the full landing
+transcript, the approach-A-vs-approach-B decision record, and the
+caller-inventory table.
+
+---
+diff --git a/zenoh/src/net/routing/dispatcher/face.rs b/zenoh/src/net/routing/dispatcher/face.rs
+index e88dc84..ecfbd88 100644
+--- a/zenoh/src/net/routing/dispatcher/face.rs
++++ b/zenoh/src/net/routing/dispatcher/face.rs
+@@ -1565,6 +1565,11 @@ impl Face {
+     /// Replaces any previously-installed handler; only one handler
+     /// per face for M33 (a future milestone could layer a fan-out
+     /// via a `Vec<Weak<...>>`).
++    // Patch 0058 (M39-dead-code-audit): Retained for external plugin API;
++    // internal callers moved to FaceState in patch 0055 (M37-retune-face).
++    // Kept-alive by dropnotice.rs integration tests at lines 117, 273, 330,
++    // 339, 391 (install path) — see docs/milestone-39-dead-code-audit.md.
++    #[allow(dead_code)]
+     pub fn install_drop_notice_handler(
+         &self,
+         handler: std::sync::Weak<dyn Fn(DropNotice) + Send + Sync>,
+@@ -1577,6 +1582,11 @@ impl Face {
+     /// to fast-path the "handler gone" case; the Weak upgrade would
+     /// return None anyway once the Session's strong Arc drops, but
+     /// clearing frees the Weak allocation immediately.
++    // Patch 0058 (M39-dead-code-audit): Retained for external plugin API;
++    // internal callers moved to FaceState in patch 0055 (M37-retune-face).
++    // Kept-alive by dropnotice.rs integration test at line 392
++    // (clear_handler_stops_delivery_but_preserves_counters).
++    #[allow(dead_code)]
+     pub fn clear_drop_notice_handler(&self) {
+         *self.state.drop_notice_handler.lock().unwrap() = None;
+     }
+@@ -1604,6 +1614,12 @@ impl Face {
+     /// M34 wire integration should keep the handler body small
+     /// (encode + hand to the transport's schedule) — a heavy
+     /// handler blocks the flush loop.
++    // Patch 0058 (M39-dead-code-audit): Retained for external plugin API;
++    // internal callers moved to FaceState in patch 0055 (M37-retune-face) —
++    // the M37 background flush task now invokes `FaceState::emit_drop_notice`
++    // directly to hold only `Weak<FaceState>`. Kept-alive by dropnotice.rs
++    // integration tests at lines 158, 223, 281, 342, 397, 584, 627.
++    #[allow(dead_code)]
+     pub fn emit_drop_notice(&self) -> Option<DropNotice> {
+         // Patch 0055 (M37-retune-face): delegate to the FaceState
+         // mirror so both the Face API (test callers) and the M37
+@@ -1637,6 +1653,14 @@ impl Face {
+     /// delivery hook. Idempotent. Called on Session close on the
+     /// receive side to release the Weak allocation immediately (the
+     /// Weak's owner-Arc's Drop would eventually invalidate it anyway).
++    // Patch 0058 (M39-dead-code-audit): Retained for external plugin API
++    // symmetry with `install_drop_notice_delivery` and
++    // `clear_drop_notice_handler`; internal Session-close path relies on the
++    // Weak upgrade returning None once the owning Session's Arc drops, so
++    // this fast-path is unused inside zenoh today. Preserved for downstream
++    // plugins that hold a strong Arc across Face lifetime and need explicit
++    // teardown. See docs/milestone-39-dead-code-audit.md.
++    #[allow(dead_code)]
+     pub fn clear_drop_notice_delivery(&self) {
+         *self.state.drop_notice_delivery.lock().unwrap() = None;
+     }
