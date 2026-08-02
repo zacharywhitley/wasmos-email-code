@@ -279,6 +279,12 @@ impl ChronosProcedureProvider {
         let spec_json = expect_text(args, 0, "spec-json")?;
         let spec: JobSpec = serde_json::from_str(spec_json)
             .map_err(|e| ProcedureError::InvalidArgument(format!("spec-json: {e}")))?;
+        // Validate the schedule by probing next_fire once. Rejects bad
+        // cron expressions + unknown IANA timezones at create-job time
+        // instead of failing later at planner tick.
+        if let Err(e) = crate::calendar::next_fire(&spec.schedule, self.now(), self.now()) {
+            return Err(ProcedureError::InvalidArgument(format!("schedule: {e}")));
+        }
         let created_by = Self::caller_principal(context);
         let job = self
             .store
@@ -297,6 +303,12 @@ impl ChronosProcedureProvider {
         let spec_json = expect_text(args, 2, "spec-json")?;
         let spec: JobSpec = serde_json::from_str(spec_json)
             .map_err(|e| ProcedureError::InvalidArgument(format!("spec-json: {e}")))?;
+        // Validate the schedule on the new spec — mirror the
+        // create-job check so an update cannot slip a bad cron or
+        // unknown timezone past the planner tick.
+        if let Err(e) = crate::calendar::next_fire(&spec.schedule, self.now(), self.now()) {
+            return Err(ProcedureError::InvalidArgument(format!("schedule: {e}")));
+        }
         let updated_by = Self::caller_principal(context);
         let job = self
             .store
@@ -648,10 +660,10 @@ mod tests {
 
     use crate::store::InMemoryStore;
     use crate::types::{
-        ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, DeliveryPolicy, ExecutionIdentity,
-        InvocationTarget, JobPolicies, JobSpec, LocalityPolicy, MisfirePolicy, OnceSchedule,
-        PlacementFallback, PlacementPolicy, RetentionPolicy, RetryPolicy, Schedule, ServiceTarget,
-        TimeoutPolicy,
+        ArgumentEncoding, BackoffPolicy, ConcurrencyPolicy, CronDialect, CronSchedule,
+        DeliveryPolicy, DstPolicy, ExecutionIdentity, InvocationTarget, JobPolicies, JobSpec,
+        LocalityPolicy, MisfirePolicy, OnceSchedule, PlacementFallback, PlacementPolicy,
+        RetentionPolicy, RetryPolicy, Schedule, ServiceTarget, TimeoutPolicy,
     };
 
     fn ctx() -> InvocationContext {
@@ -968,6 +980,102 @@ mod tests {
             .invoke("create-job", &[Value::String("not json".into())], &ctx())
             .unwrap_err();
         assert!(matches!(err, ProcedureError::InvalidArgument(_)));
+    }
+
+    fn cron_spec(expression: &str, timezone: &str) -> JobSpec {
+        let mut spec = valid_spec();
+        spec.schedule = Schedule::Cron(CronSchedule {
+            expression: expression.into(),
+            dialect: CronDialect::StandardFiveField,
+            timezone: timezone.into(),
+            dst_policy: DstPolicy::default(),
+        });
+        spec
+    }
+
+    #[test]
+    fn create_job_with_invalid_cron_expression_returns_invalid_argument() {
+        // Bad cron used to persist and only fail later at planner
+        // tick — validate at create-job time and surface the
+        // schedule error as InvalidArgument to the caller.
+        let (_, _, provider) = make_provider();
+        let spec_json = serde_json::to_string(&cron_spec("not a valid cron", "UTC")).unwrap();
+        let err = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap_err();
+        match err {
+            ProcedureError::InvalidArgument(msg) => {
+                assert!(msg.contains("schedule"), "unexpected message: {msg}");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_job_with_unknown_timezone_returns_invalid_argument() {
+        // Expression parses fine but the IANA timezone is bogus —
+        // must be rejected at create-job time.
+        let (_, _, provider) = make_provider();
+        let spec_json =
+            serde_json::to_string(&cron_spec("0 * * * *", "Not/A_Real_Timezone")).unwrap();
+        let err = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .unwrap_err();
+        match err {
+            ProcedureError::InvalidArgument(msg) => {
+                assert!(msg.contains("schedule"), "unexpected message: {msg}");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn create_job_with_valid_cron_succeeds() {
+        // Positive case for the cron validation path: a valid
+        // expression + IANA zone must round-trip through create-job.
+        let (_, _, provider) = make_provider();
+        let spec_json =
+            serde_json::to_string(&cron_spec("0 * * * *", "America/New_York")).unwrap();
+        let created = provider
+            .invoke("create-job", &[Value::String(spec_json)], &ctx())
+            .expect("valid cron must be accepted");
+        match created {
+            ProcedureResult::Rows(rows) => assert_eq!(rows.len(), 1),
+            other => panic!("expected Rows, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn update_job_with_invalid_cron_returns_invalid_argument() {
+        // update-job must apply the same schedule validation as
+        // create-job so a bad cron cannot slip in via an update.
+        let (_, _, provider) = make_provider();
+        let created = provider
+            .invoke(
+                "create-job",
+                &[Value::String(serde_json::to_string(&valid_spec()).unwrap())],
+                &ctx(),
+            )
+            .unwrap();
+        let job_id = match created {
+            ProcedureResult::Rows(mut rows) => rows.remove(0),
+            other => panic!("expected Rows, got {other:?}"),
+        };
+        let bad_spec_json =
+            serde_json::to_string(&cron_spec("not a valid cron", "UTC")).unwrap();
+        let err = provider
+            .invoke(
+                "update-job",
+                &[job_id, Value::S64(1), Value::String(bad_spec_json)],
+                &ctx(),
+            )
+            .unwrap_err();
+        match err {
+            ProcedureError::InvalidArgument(msg) => {
+                assert!(msg.contains("schedule"), "unexpected message: {msg}");
+            }
+            other => panic!("expected InvalidArgument, got {other:?}"),
+        }
     }
 
     #[test]
