@@ -4,11 +4,25 @@ State of the WasmOS–Elena Reactive UI Integration.
 
 **Session 2 update (2026-08-02):** wasm-cm gained a tier-B task-id-
 keyed context store on `AsyncTaskTable` (branch `m12c-follow-up`,
-commit `cf5080a`). The browser spike no longer traps at
-`assert!(!state.is_null())` in `wit-bindgen-rt-0.44/src/async_support.rs:389`.
-Mount now enters wit-bindgen-rt's `FutureState::callback` cleanly and
-fails deeper in its `poll()` path — a different wall, described in
-"Current wall" below. See §"What landed in session 2".
+commit `cf5080a`) AND a callback-return decode + per-instance wake
+queue for M12e-alpha (commit `06dffb4`).
+
+Path 1a (narrow the counter's async mount body) was falsified:
+wit-bindgen 0.60 wraps EVERY async-fn body in a task-machine that
+yields once, regardless of content.
+
+Path 1c (sync-WIT downgrade) was PARTIAL: it makes mount succeed but
+uncovers a wasm-cm-side resource-handle marshalling bug (see the
+path-1c note below).
+
+Path 1b (M12e-alpha decode + wake queue) landed the runtime-side
+event loop but the elena-wasm counter's async mount still traps at
+the pre-tier-B PC. Panic-instrumentation on the synthesized
+`canon.context.get` trampoline did NOT surface in the browser trap
+log, meaning the counter's `(import "$root" "[context-get-0]")` is
+not actually being routed through the trampoline in the
+runtime-guest.wasm-in-browser path — a resolution-shape issue
+upstream of what tier-B/M12e-alpha can fix. See §"Current wall".
 
 ## What ships
 
@@ -46,17 +60,23 @@ The `packages/browser/src/spike.mjs` end-to-end smoke test traps on
 `mount` under browser execution. Everything else in the stack is
 verified; this is the sole blocker to a runnable Phase 1 demo.
 
-## Current wall (session 2)
+## Current wall (session 2 close)
 
-Tier-B closed the null-context assert. Mount now enters wit-bindgen-rt
-0.44's `FutureState::callback` (via `pub unsafe fn callback` at
-`async_support.rs:385`) with a valid state pointer. The callback then
-routes into `self.poll()` and panics with `unreachable` inside the
-`FutureState::callback → poll` path — best guess is
-`waitable_set.as_ref().unwrap()` at `async_support.rs:211` firing
-because wasm-cm's M12c dispatch loop returned `Poll::Pending` with no
-waitable-set registered. This is a scheduler-primitives wall (M12e
-territory), NOT another context-preservation bug.
+Trap PC in the browser is unchanged from session 1 through both
+tier-B and M12e-alpha. Both mitigations are known-correct in the
+in-process wasmtime test path (all wasmcm-runtime binaries green,
+70+ tests including 6 new tier-B and 5 new wake-queue tests). The
+mystery: `panic!(...)` instrumentation on wasm-cm's synthesized
+`canon.context.get` trampoline does NOT surface in the browser trap
+log — yet the counter component imports `[context-get-0]` from
+`$root`, backed by `(canon context.get i32 0)` at the outer component
+level and re-exported through a `(core instance $$root)`.
+
+Working hypothesis: the runtime-guest.wasm-in-browser instantiate
+path resolves that re-exported canon core-func without going through
+the synthesized trampoline (perhaps via a shim/adapter core module
+inserted by wasm-cm's own instantiation logic). Confirmation and fix
+belong on the wasm-cm side, not in the browser JS or in tier-B/M12e.
 
 Trap surfaces as:
 
@@ -67,6 +87,28 @@ Trap surfaces as:
   at wit_bindgen::rt::async_support::callback  (wasm-function[224])
   at [async-lift]wasmos:ui/reactive-view@0.1.0#mount  (wasm-function[104])
 ```
+
+**Diagnostic path for next session:**
+
+1. Confirm the routing hypothesis by dumping the runtime-guest's
+   host-func table at the instant it processes the counter's canon
+   imports — is `[context-get-0]` in the map?
+2. If yes, add a byte-level log via the JS-host bridge (transport-
+   impl.mjs) whenever `[context-get-0]` is called; if it fires there
+   but not in our trampoline, wasm-cm has a routing bypass.
+3. If no, the counter's canon.context.get resolves through a shim
+   module never registered with our trampoline — patch that in
+   wasm-cm's `RuntimeCoreInstance` build path.
+
+## Historical trap diagnosis (retracted)
+
+Session 2's initial diagnosis pointed at `waitable_set.as_ref().unwrap()`
+in `async_support.rs:211`. Path 1b's research report flagged this as
+"best guess" and predicted the true trap might be `assert!(me.remaining_work())`
+or upstream of the poll path entirely. The current evidence (panic-
+instrumentation not firing at context.get) says the trap is upstream
+of ANY code that reads `waitable_set` — the routing / resolution
+issue described above is the load-bearing fault.
 
 ## Historical wall (session 1) — resolved
 
@@ -93,6 +135,14 @@ but did not exercise the callback-re-entry context invariant that
 tier-B closed.
 
 ## What landed in session 2
+
+- **wasm-cm branch `m12c-follow-up`, commit `06dffb4`**
+  (`feat(runtime): M12e-alpha callback decode + per-instance wake queue`)
+  — 2 files, +316/-47. Decodes wit-bindgen 0.44's CALLBACK_CODE_EXIT/
+  YIELD/WAIT/POLL from the callback return; adds a per-instance
+  `BTreeMap<u32 set, VecDeque<(ordinal, waitable, code)>>` wake queue
+  drained by the loop and populated by `fire_wake_on_sets`. Documented
+  in `docs/m12c-call-export-async-lift.md` §15.9.
 
 - **wasm-cm branch `m12c-follow-up`, commit `cf5080a`**
   (`feat(runtime): tier-B task-id-keyed context store on AsyncTaskTable`)
@@ -140,59 +190,64 @@ projection inliner limitation (found during step-6 spike). Any future
 split back into `types` + `reactive-view-provider` blocks on the
 wasm-cm inliner fix.
 
-## Remaining walls to a working browser demo (session 2)
+## Remaining walls to a working browser demo (session 2 close)
 
-1. **wit-bindgen-rt 0.44 `FutureState::poll` waitable-set unwrap**
-   (new wall after tier-B). Counter's mount body creates a stream via
-   `wit_stream::new::<PatchSet>()` and returns; wit-bindgen 0.60
-   wraps that in an async task-machine. The initial `start_task`
-   invokes the callback inline, which polls the FuturesUnordered.
-   The poll returns `Poll::Pending` (waker not set → not a yield
-   path), which triggers `waitable_set.as_ref().unwrap()` at
-   `async_support.rs:211`. Options:
-   - **1a.** Make counter mount body task-return synchronously (drop
-     stream creation until inside a subscribe_patches call — most
-     narrow shape, might be enough for Phase 1).
-   - **1b.** Wire wasm-cm to give the guest a valid waitable-set
-     handle on the initial async lift so `Poll::Pending` returns
-     `CALLBACK_CODE_WAIT | (handle << 4)` cleanly. M12e-territory.
-   - **1c.** Sync-WIT downgrade — drop `async` from the WIT and
-     switch to `poll-patch: func() -> option<patch-set>`. Ships
-     Phase 1 in ~2h; loses the async surface.
+1. **canon.context.get resolution in runtime-guest.wasm-in-browser**
+   (new wall discovered while investigating M12e-alpha). The
+   counter's `[context-get-0]` import (backed by `canon context.get
+   i32 0` re-exported through a `core instance $$root`) does not
+   appear to route through wasm-cm's synthesized trampoline in the
+   browser-instantiate path — see "Current wall" for evidence.
+   Blocks the async WIT path entirely; the tier-B / M12e-alpha work
+   sits behind this wall.
 
-2. **Step 7** (example wiring + Playwright test) — blocked on (1).
+2. **1c PARTIAL alternative: wire_of resource-handle bug**. If the
+   sync-WIT downgrade path is chosen instead, mount succeeds and the
+   next wall is `wasmcm-runtime/src/marshal.rs::ResourceCtx::wire_of`
+   returning `handle.as_u32()` (0) instead of the resource's rep
+   (per path-1c agent's finding — see the 1c worktree). ~5 LOC fix
+   in wasm-cm. From that point the counter's method calls (metadata,
+   snapshot, command) proceed.
 
-3. **`packages/protocol/src/generated/`** — regenerated on any WIT
+3. **Step 7** (example wiring + Playwright test) — blocked on (1)
+   OR (2) depending on which path is chosen.
+
+4. **`packages/protocol/src/generated/`** — regenerated on any WIT
    change via `just gen-protocol`. Currently checked in and up to
    date with the merged single-interface WIT.
 
 ## Next-session starting points
 
-- Run `node packages/browser/src/spike.mjs` to see the current wait-
-  set unwrap wall.
-- `just check` + `pnpm -r build` for regression baseline.
+- Run `node packages/browser/src/spike.mjs` to see the current
+  canon.context.get routing wall.
 - `cd ~/git/wasm-cm && git checkout m12c-follow-up && cargo test -p
   wasmcm-runtime` — full crate test suite green, our upstream
-  contributions (M12c/M12d + tier-B).
-- If choosing option 1a (narrow mount): remove `wit_stream::new::<PatchSet>()`
-  from `crates/wasmos-ui-test-components/src/lib.rs`'s `mount` body;
-  do stream creation inside `subscribe_patches` instead. `cargo build
-  --target wasm32-unknown-unknown --release -p wasmos-ui-test-components`
-  then re-run spike.
-- If choosing option 1c (sync-WIT downgrade): drop `async` from
-  `wit/deps/wasmos-ui/reactive-view.wit`, replace `stream<patch-set>`
-  with `poll-patch: func() -> option<patch-set>`, rebuild counter,
-  regenerate bindings via `just gen-protocol`, verify spike.
+  contributions (M12c/M12d + tier-B + M12e-alpha).
+- **Investigation on the async path.** Follow §"Current wall"'s
+  diagnostic path — dump runtime-guest's host-func table at
+  instantiate time to confirm whether the counter's `[context-get-0]`
+  import is bound to wasm-cm's synthesized trampoline OR is being
+  shortcut through a shim.
+- **If choosing the pragmatic sync-WIT path:** the 1c agent's worktree
+  at `.claude/worktrees/agent-a0bfb055872aa9d68/` has the full
+  elena-wasm-side patch (WIT + regenerated protocol bindings + sync
+  fn mount/command + poll-patch + browser TS shim). Integrate that
+  onto main, then land ~5 LOC in
+  `wasm-cm/crates/wasmcm-runtime/src/marshal.rs::ResourceCtx::wire_of`
+  to fix the resource-handle rep vs handle bug the 1c agent
+  identified. From that point the full flow (mount → metadata →
+  snapshot → command → snapshot → detach) should complete.
 
 ## Task list at close (session 2)
 
-24 tasks tracked (session 1 + tier-B follow-up). All completed except:
-- #5 (end-to-end verification) — BLOCKED on the new wait-set unwrap
-  wall (see "Remaining walls" #1). Tier-B closed the null-context
-  half of the original block.
+28 tasks tracked (session 1 + tier-B follow-up + M12e-alpha follow-up).
+All completed except:
+- #5 (end-to-end verification) — BLOCKED on the canon.context.get
+  routing wall (see "Current wall").
 - #17 (JS host task-id preservation) — deleted as falsified by task
   #14's audit.
 - #19–#24 (tier-B track) — completed in session 2.
+- #25–#28 (M12e-alpha + hygiene track) — completed in session 2.
 
 ## Alternative path considered ~10 times but not taken
 
