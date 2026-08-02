@@ -119,6 +119,20 @@ const EXPECTED_PEERS = Math.max(1, parseInt(params.get('expectedPeers') || '2', 
 // computes the same topology graph deterministically.
 const TOPOLOGY = (params.get('topology') || 'full').toLowerCase();
 const ALL_PEERS = (params.get('allPeers') || '').split(',').filter(Boolean);
+// M35-chord-fragmentation — mesh setup timeout is env-tunable now.
+// Pre-M35 the buggy Chord topology collapsed to a degree-2 ring, so
+// each peer only had to open 2 pairs during setup — the hardcoded
+// 60000ms deadline was plenty. The RING_BITS fingertip fix restores
+// classic Chord degree (~14 pairs per peer at N=100, up to ~40 for
+// hub-position peers), and 60s is no longer enough at N>=60 when
+// the boot burst + sig-server routing tax stack up.
+// Default is now 180000ms (3 min) which comfortably covers N=100+
+// on the same-machine harness. Set `meshSetupTimeoutMs` in the URL
+// to override per-run (larger for scale runs, smaller for CI).
+const MESH_SETUP_TIMEOUT_MS = Math.max(
+    5000,
+    parseInt(params.get('meshSetupTimeoutMs') || '180000', 10),
+);
 // Ice servers passed through as JSON array. Empty = loopback host
 // candidates only. See M19 landing doc for cross-machine deployment.
 const ICE_SERVERS = (() => {
@@ -470,7 +484,7 @@ async function establishMesh(sig, expectedPeers, chordSet = null) {
             }
         });
 
-        setTimeout(() => reject(new Error(`mesh setup timeout (${openedPairs.size}/${targetPairs} pairs)`)), 60000);
+        setTimeout(() => reject(new Error(`mesh setup timeout (${openedPairs.size}/${targetPairs} pairs)`)), MESH_SETUP_TIMEOUT_MS);
     });
 
     await meshReadyP;
