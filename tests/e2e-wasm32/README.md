@@ -9,19 +9,21 @@ component. Full design in
 
 ## Status
 
-**Scaffolded, not yet runnable end-to-end.** The three prerequisites
-below all have to land first. Individually each is tracked in
-`docs/design/chronos-wasm32-status.md`:
+**Scaffolded; guest + host both compile.** One operator step remains
+before the `#[ignore]`-gated `#[test]` starts asserting:
 
-| Prerequisite                                                       | Where it lands                                | Owner                       |
-|--------------------------------------------------------------------|------------------------------------------------|-----------------------------|
-| tokio `LocalSet` bridge (drop `rt-multi-thread` on wasm32)         | branch `s7/tokio-localset-bridge`              | parallel Chronos slice      |
-| `chrono` `clock` + `uuid` `v7` feature-flag fix for wasm32          | same branch                                    | parallel Chronos slice      |
-| Sqlink `sqlite_lib.standalone_single.component.wasm` built locally | operator once per checkout, needs wasi-sdk     | operator (see recipe below) |
+| Prerequisite                                                       | Status                                         |
+|--------------------------------------------------------------------|------------------------------------------------|
+| tokio `rt-multi-thread` gated to native                            | **done** (this branch)                         |
+| Wasm32 guest `cargo check ... --target wasm32-wasip2` builds       | **done** — verified                            |
+| Native host `cargo check --tests`                                  | **done** — verified                            |
+| Sqlink `sqlite_lib.standalone_single.component.wasm` built locally | **operator, one-time per checkout** (see below) |
+| `wac plug` composed fixture at `fixtures/composed.wasm`            | **operator, per change** (see below)           |
 
-Once all three are green the `wac plug` step at the bottom of this
-README produces `fixtures/composed.wasm` and the `#[ignore]`-gated
-`#[test]` starts asserting.
+`chrono` `clock` + `uuid` `v7` on `wasm32-wasip2` turned out to work
+without any feature-flag tweak — the earlier note in this README's
+prior revision was speculative and did not materialize as a real
+failure once the tokio gate landed.
 
 ## Layout
 
@@ -93,10 +95,11 @@ wasmos_chronos_e2e_wasm32_guest.wasm \
 wasmos_chronos_e2e_wasm32_guest.component.wasm
 ```
 
-**This step currently fails** because `wasmos-chronos`'s
-`Cargo.toml` enables `tokio`'s `rt-multi-thread` feature, and that
-feature is not available on `wasm32-wasip2`. See prerequisite (1)
-in the status table above.
+The guest cdylib build succeeds today — `rt-multi-thread` is now
+gated behind `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`
+on the `wasmos-chronos` Cargo.toml. The `wasm-tools component new`
+step wraps the cdylib into a WASI Preview 2 component ready for
+composition.
 
 ### 3. Compose with the sqlink runtime component
 

@@ -137,35 +137,30 @@ harness to call in).
 
 ## Remaining prerequisites — what has to land before this runs end-to-end
 
-1. **tokio `LocalSet` bridge — `s7/tokio-localset-bridge`.**
-   `wasmos-chronos`'s `Cargo.toml` enables `tokio`'s
-   `rt-multi-thread` feature because the ADR-0013 sync-invoke bridge
-   calls `tokio::task::block_in_place`. That feature does not compile
-   on `wasm32-wasip2`. Until the parallel branch (worktree at
-   `../wasmos-wt-tokio-localset`) replaces `block_in_place` with a
-   single-thread `LocalSet` shape, `cargo build -p
-   wasmos-chronos-e2e-wasm32-guest --target wasm32-wasip2` fails at
-   dependency resolution.
+Both code-level prerequisites are now landed on this branch:
 
-2. **`chrono` `clock` feature and `uuid` `v7` on wasm32.** Both
-   need a wall-clock / entropy source. `wasm32-wasip2` has
-   `wasi:clocks` and `wasi:random` but the `wasmos-chronos` and
-   `wasmos-capability-authority` Cargo.toml feature sets pull the
-   host-default variants; feature-flag tweaks in the same branch that
-   lifts the tokio blocker. Flagged as follow-up items in
-   `chronos-wasm32-status.md`.
+- **tokio `rt-multi-thread` gate** — done (`s7/tokio-localset-bridge`,
+  now merged). The dispatcher's `execution_timeout` enforcement path
+  is `#[cfg]`-gated on wasm32 and falls through to a direct sync
+  dispatch with a `WARN` line — a `LocalSet` bridge could not
+  restore the semantic anyway on a single-threaded guest world.
+- **`chrono` / `uuid` feature-flags** — turned out to be a
+  non-issue in practice. The wasm32 guest cdylib now
+  `cargo check --target wasm32-wasip2` clean without any adjustment.
 
-3. **SQLite runtime component build.** Operator must run the sqlink
+Two operator prerequisites remain:
+
+1. **SQLite runtime component build.** Operator must run the sqlink
    `scripts/build-sqlite-lib-component-standalone-single-memory.sh`
    once; the output goes to
    `$SQLINK_ROOT/sqlite-wasm/target/wasm32-wasip2/release/`. The
    README documents the wasi-sdk env-var recipe.
 
-4. **`wac plug` availability.** `cargo install wac-cli`. Already a
+2. **`wac plug` availability.** `cargo install wac-cli`. Already a
    prerequisite of the sibling e2e tests (`e2e_sandwich_http`,
    `e2e_zerofs`), so no new tooling surface.
 
-Once all four are satisfied, the sequence
+Once both are satisfied, the sequence
 
 ```sh
 # One-time (produces the sqlink component)

@@ -50,6 +50,9 @@ crate-type = ["cdylib"]
 # path the smoke test exercises.
 wasmos-chronos              = { path = "../../../crates/wasmos-chronos" }
 wasmos-capability-authority = { path = "../../../crates/wasmos-capability-authority" }
+# ADR-0012 CapabilityId used by the guest to construct the grant
+# fixture that the smoke test hands to `CapabilityAuthority::grant`.
+wasmos-capability           = { path = "../../../crates/wasmos-capability" }
 
 # WIT bindings for the guest-side export surface. Version-pinned to
 # the same 0.44 line `wasmos-chronos` and `wasmos-capability-authority`

@@ -779,6 +779,7 @@ dependencies = [
  "chrono",
  "serde_json",
  "uuid",
+ "wasmos-capability",
  "wasmos-capability-authority",
  "wasmos-chronos",
  "wit-bindgen",
