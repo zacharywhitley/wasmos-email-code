@@ -136,19 +136,46 @@ jobs:
                   submodules: recursive
 
             - name: Apply zenoh patches 0001..
-              # Same idempotent loop the other workflows use. The M36
-              # script's own patch-canary step (step 2) then asserts
-              # patch 0050 (M33-dropnotice) and 0051 (M34-dropnotice-
-              # wire) are present, so a skipped apply here surfaces as
-              # a canary-mismatch (rc=3) inside the wrapper rather
-              # than a silent stale run.
+              # M41-throttle-canary-fix: 4-way state check per patch.
+              # The pre-M41 shape (`git -C upstream/zenoh apply --check
+              # "$p" 2>/dev/null`) suppressed stderr, so a real
+              # unclean-apply looked identical to the "already applied"
+              # happy path and the loop silently skipped both. Under
+              # the pre-M41 shape the M40 nightly badge live-validation
+              # (2026-08-02T16:51Z) surfaced this as
+              # `patch 0050 (M33-dropnotice) not applied (drop_notice
+              # module canary missing)` from the M36 wrapper's own
+              # canary, exit 3, seven minutes into the run.
+              #
+              # The M41 shape distinguishes three states per patch:
+              #   1. `git apply --check` clean → apply the patch.
+              #   2. `git apply --reverse --check` clean → the patch
+              #      is already applied against the current tree;
+              #      skip.
+              #   3. neither clean → the patch does NOT apply against
+              #      the current tree; fail loudly with a rc=1 exit
+              #      so the run stops here rather than seven minutes
+              #      later in the M36 canary.
+              #
+              # `--directory=upstream/zenoh/` (vs the pre-M41
+              # `git -C upstream/zenoh`) keeps the patch path CWD-
+              # relative — `-C` changes git's CWD, which makes
+              # `patches/00xx.patch` resolve inside the submodule
+              # rather than at the repo root.
               run: |
+                  set -e
                   for p in patches/00*.patch; do
-                      if git -C upstream/zenoh apply --check "$p" 2>/dev/null; then
-                          echo "applying $p"
-                          git -C upstream/zenoh apply "$p"
+                      name="$(basename "$p")"
+                      if git apply --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          git apply --directory=upstream/zenoh/ "$p"
+                          echo "  applied: $name"
+                      elif git apply --reverse --check --directory=upstream/zenoh/ "$p" 2>/dev/null; then
+                          echo "  already applied: $name"
                       else
-                          echo "skipping $p (already applied or does not apply)"
+                          echo "  FAIL: $name — patch state indeterminate (neither applies cleanly nor reverses cleanly against current tree)" >&2
+                          echo "  --- git apply --check stderr ---" >&2
+                          git apply --check --directory=upstream/zenoh/ "$p" >&2 || true
+                          exit 1
                       fi
                   done
 
