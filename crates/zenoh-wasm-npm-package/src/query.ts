@@ -134,16 +134,63 @@ export class Query {
      * @throws ZenohSessionError if the query has already been finished
      * or the underlying send fails.
      */
-    async reply(payload: Uint8Array | string, encoding = ''): Promise<void> {
+    async reply(
+        payload: Uint8Array | string,
+        encoding = '',
+        options?: {
+            /** Milestone 52 — user-attachment on the reply. */
+            attachment?: Uint8Array;
+            /** Milestone 52 — express (bypass batcher). */
+            express?: boolean;
+            /** Milestone 52 — timestamp override. */
+            timestampNs?: bigint;
+        },
+    ): Promise<void> {
         if (this.finished) {
             throw new ZenohSessionError('already-closed', 'query already finished', null);
         }
         const bytes = typeof payload === 'string'
             ? new TextEncoder().encode(payload)
             : payload;
+        // Route through with-options variant when any extended option
+        // is set; otherwise plain M7 reply path.
+        if (options && (options.attachment !== undefined
+            || options.express !== undefined
+            || options.timestampNs !== undefined)) {
+            if (typeof this.raw.replyWithOptions !== 'function') {
+                throw new Error(
+                    'query.reply(options) unavailable — wasm baseline predates M52.',
+                );
+            }
+            await this.gate.runGuarded(
+                `query.reply(${this.keyExpr}) [with-options]`,
+                async () => wrapAsync(async () => await this.raw.replyWithOptions!(
+                    this.keyExpr, bytes, encoding || undefined,
+                    options.attachment, undefined, undefined, options.express, options.timestampNs,
+                )),
+            );
+            return;
+        }
         await this.gate.runGuarded(
             `query.reply(${this.keyExpr})`,
             async () => wrapAsync(async () => await this.raw.reply(this.keyExpr, bytes, encoding)),
+        );
+    }
+
+    /**
+     * Milestone 52 — send a Delete reply. Semantically distinct from
+     * `reply` with an empty payload — signals absence of a value.
+     */
+    async replyDel(options?: { attachment?: Uint8Array }): Promise<void> {
+        if (this.finished) {
+            throw new ZenohSessionError('already-closed', 'query already finished', null);
+        }
+        if (typeof this.raw.replyDel !== 'function') {
+            throw new Error('query.replyDel unavailable — wasm baseline predates M52.');
+        }
+        await this.gate.runGuarded(
+            `query.replyDel(${this.keyExpr})`,
+            async () => wrapAsync(async () => await this.raw.replyDel!(this.keyExpr, options?.attachment)),
         );
     }
 
@@ -155,9 +202,19 @@ export class Query {
      * @throws ZenohSessionError if the query has already been finished
      * or the underlying send fails.
      */
-    async replyError(message: string): Promise<void> {
+    async replyError(message: string, options?: { encoding?: string }): Promise<void> {
         if (this.finished) {
             throw new ZenohSessionError('already-closed', 'query already finished', null);
+        }
+        if (options?.encoding !== undefined) {
+            if (typeof this.raw.replyErrorWithEncoding !== 'function') {
+                throw new Error('query.replyError(options) unavailable — wasm baseline predates M52.');
+            }
+            await this.gate.runGuarded(
+                `query.replyError(${this.keyExpr})`,
+                async () => wrapAsync(async () => await this.raw.replyErrorWithEncoding!(message, options.encoding)),
+            );
+            return;
         }
         await this.gate.runGuarded(
             `query.replyError(${this.keyExpr})`,

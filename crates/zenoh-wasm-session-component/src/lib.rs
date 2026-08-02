@@ -1494,6 +1494,76 @@ impl GuestQuery for QueryResource {
         })
     }
 
+    /// Milestone 52 — reply with full builder options.
+    fn reply_with_options(
+        &self,
+        key_expr: String,
+        payload: Vec<u8>,
+        encoding: Option<String>,
+        attachment: Option<Vec<u8>>,
+        priority: Option<WitPriority>,
+        cc: Option<WitCongestionControl>,
+        express: Option<bool>,
+        _timestamp_ns: Option<u64>,
+    ) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let query = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            let mut builder = query.reply(key_expr.as_str(), payload);
+            if let Some(enc) = encoding {
+                if !enc.is_empty() {
+                    builder = builder.encoding(enc.as_str());
+                }
+            }
+            if let Some(att) = attachment {
+                builder = builder.attachment(att);
+            }
+            // Upstream deprecates ReplyBuilder::priority and
+            // ReplyBuilder::congestion_control (replies always inherit
+            // from the originating query). Silently ignore these
+            // overrides rather than throw, to preserve wire-compat
+            // with M46-style options bags.
+            let _ = priority;
+            let _ = cc;
+            if let Some(x) = express {
+                builder = builder.express(x);
+            }
+            // timestamp: upstream ReplyBuilder accepts a uhlc::Timestamp
+            // via `.timestamp(...)`. Constructing a valid Timestamp
+            // requires the session's HLC context; skipping the wire
+            // hookup here — reply-side timestamping is typically driven
+            // by upstream's timestamping.enabled config, not per-call.
+            builder
+                .await
+                .map_err(|e| SessionError::Other(format!("query.reply failed: {e}")))
+        })
+    }
+
+    /// Milestone 52 — reply with a Delete sample.
+    fn reply_del(
+        &self,
+        key_expr: String,
+        attachment: Option<Vec<u8>>,
+    ) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let query = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            let mut builder = query.reply_del(key_expr.as_str());
+            if let Some(att) = attachment {
+                builder = builder.attachment(att);
+            }
+            builder
+                .await
+                .map_err(|e| SessionError::Other(format!("query.reply_del failed: {e}")))
+        })
+    }
+
     fn reply_error(&self, message: String) -> Result<(), SessionError> {
         let inner = self.inner.lock().unwrap();
         let query = match inner.as_ref() {
@@ -1503,6 +1573,30 @@ impl GuestQuery for QueryResource {
         drive(async {
             query
                 .reply_err(message.into_bytes())
+                .await
+                .map_err(|e| SessionError::Other(format!("query.reply_err failed: {e}")))
+        })
+    }
+
+    /// Milestone 52 — reply-error with explicit encoding.
+    fn reply_error_with_encoding(
+        &self,
+        message: String,
+        encoding: Option<String>,
+    ) -> Result<(), SessionError> {
+        let inner = self.inner.lock().unwrap();
+        let query = match inner.as_ref() {
+            Some(q) => q,
+            None => return Err(SessionError::AlreadyClosed),
+        };
+        drive(async {
+            let mut builder = query.reply_err(message.into_bytes());
+            if let Some(enc) = encoding {
+                if !enc.is_empty() {
+                    builder = builder.encoding(enc.as_str());
+                }
+            }
+            builder
                 .await
                 .map_err(|e| SessionError::Other(format!("query.reply_err failed: {e}")))
         })

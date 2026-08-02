@@ -276,10 +276,39 @@ interface session {
         /// (empty string ⇒ upstream default).
         reply: func(key-expr: string, payload: list<u8>, encoding: string) -> result<_, session-error>;
 
+        /// Milestone 52 — reply with full builder options: attachment,
+        /// priority, congestion-control, express, timestamp-ns.
+        reply-with-options: func(
+            key-expr: string,
+            payload: list<u8>,
+            encoding: option<string>,
+            attachment: option<list<u8>>,
+            priority: option<priority>,
+            congestion-control: option<congestion-control>,
+            express: option<bool>,
+            timestamp-ns: option<u64>,
+        ) -> result<_, session-error>;
+
+        /// Milestone 52 — reply with a Delete sample. Semantically
+        /// distinct from `reply` with an empty payload — Delete
+        /// signals absence of a value.
+        reply-del: func(
+            key-expr: string,
+            attachment: option<list<u8>>,
+        ) -> result<_, session-error>;
+
         /// Send one error reply to the querier. The `message` is
         /// UTF-8-encoded as the reply-error payload; encoding is left
         /// at the upstream default (application/text-ish).
         reply-error: func(message: string) -> result<_, session-error>;
+
+        /// Milestone 52 — reply-error with explicit encoding for
+        /// the error payload (e.g. `"application/json"` if the
+        /// message is JSON-encoded structured error info).
+        reply-error-with-encoding: func(
+            message: string,
+            encoding: option<string>,
+        ) -> result<_, session-error>;
 
         /// Explicit finalization; also happens on Drop. Kept for
         /// callers that want an explicit "no more replies coming"

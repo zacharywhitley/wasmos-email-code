@@ -186,7 +186,10 @@ export class Query {
   payload(): Uint8Array | undefined;
   encoding(): string | undefined;
   reply(keyExpr: string, payload: Uint8Array, encoding: string): void;
+  replyWithOptions(keyExpr: string, payload: Uint8Array, encoding: string | undefined, attachment: Uint8Array | undefined, priority: Priority | undefined, congestionControl: CongestionControl | undefined, express: boolean | undefined, timestampNs: bigint | undefined): void;
+  replyDel(keyExpr: string, attachment: Uint8Array | undefined): void;
   replyError(message: string): void;
+  replyErrorWithEncoding(message: string, encoding: string | undefined): void;
   finish(): void;
 }
 

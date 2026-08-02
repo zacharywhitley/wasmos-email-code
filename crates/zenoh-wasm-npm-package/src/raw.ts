@@ -428,7 +428,22 @@ export interface RawQuery {
     payload(): Uint8Array | undefined;
     encoding(): string | undefined;
     reply(keyExpr: string, payload: Uint8Array, encoding: string): Promise<void>;
+    /** Milestone 52 — reply with full builder options. */
+    replyWithOptions?(
+        keyExpr: string,
+        payload: Uint8Array,
+        encoding: string | undefined,
+        attachment: Uint8Array | undefined,
+        priority: RawPriority | undefined,
+        congestionControl: RawCongestionControl | undefined,
+        express: boolean | undefined,
+        timestampNs: bigint | undefined,
+    ): Promise<void>;
+    /** Milestone 52 — reply with a Delete sample. */
+    replyDel?(keyExpr: string, attachment: Uint8Array | undefined): Promise<void>;
     replyError(message: string): Promise<void>;
+    /** Milestone 52 — reply-error with explicit encoding. */
+    replyErrorWithEncoding?(message: string, encoding: string | undefined): Promise<void>;
     finish(): void;
 }
 
