@@ -1,6 +1,6 @@
 # ADR 0014 — Workflow substrate (`wasmos:workflow` + `wasmos.workflow.*`)
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-08-01; all 5 open questions resolved — see §Resolved decisions)
 - **Date:** 2026-08-01
 - **Supersedes:** —
 - **Superseded by:** —
@@ -139,10 +139,11 @@ migrates from bare-UUID to `cm:{uuid}` in Slice S3; because the
 current CM `start` id is documented as synthetic-terminal and has
 no querier, this is not a wire-compat break.
 
-> [ ] Design decision pending — see §Open questions
-> (whether provider registration is boot-time-static, dynamic via a
-> substrate-side `register-provider` CALL, or driven by the same
-> `GraphSet` mechanism authority + scheduler already use)
+**Decision (2026-08-01)**: Boot-time static registration. Each
+provider calls `install_workflow(provider)` during `init()`, mirroring
+the existing `install()` / `install_projections()` pattern. Explicit,
+predictable, fast dispatch (substrate holds
+`Vec<Arc<dyn WorkflowProvider>>`). See §Resolved decisions #1.
 
 ### WIT surface — `wasmos:workflow@0.1.0`
 
@@ -209,6 +210,34 @@ interface workflow-provider {
     list-ids: func(principal-filter: option<string>) -> list<workflow-id>;
 }
 
+/// Guest-facing typed handle. Constructed from the wire-form
+/// workflow-id record (which providers still return via
+/// ProcedureResult::WorkflowId for SQL-CALL compat), then queried
+/// or cancelled through methods rather than round-tripping the
+/// substrate CALL surface. Ships in 0.1.0 per the 2026-08-01
+/// review — guests targeting jco/wasmbrowsers may need shim
+/// support until wit-bindgen resource ergonomics stabilise
+/// across all lanes.
+resource workflow {
+    /// Adopt a wire-form workflow-id as a typed handle. Provider
+    /// routing happens lazily on the first method call.
+    from-id: static func(id: workflow-id) -> workflow;
+
+    /// The wire-form id this handle wraps; opaque round-trip
+    /// preserves prefix + tail exactly.
+    id: func() -> workflow-id;
+
+    /// Current substrate view.
+    status: func() -> result<workflow-descriptor, workflow-error>;
+
+    /// Step history from the owner provider.
+    describe: func() -> result<list<step-record>, workflow-error>;
+
+    /// Cooperative cancel with an operator-visible reason string.
+    /// Caller-side capability check is layered per §Capability grammar.
+    cancel: func(reason: string) -> result<_, workflow-error>;
+}
+
 /// Downstream world a subsystem exports when it owns workflow-ids.
 /// Composed alongside `wasmos:sql-procedure/provider` in the
 /// subsystem's admin world.
@@ -217,23 +246,31 @@ world workflow-owner {
 }
 ```
 
-A future guest-facing resource (`resource workflow` with `.status()`
-/ `.cancel()` methods) is deliberately not in the 0.1.0 surface —
-resource semantics under the current bindgen story are still shaking
-out, and the record-only shape composes today.
-
-> [ ] Design decision pending — see §Open questions
-> (whether 0.1.0 ships the `resource workflow` handle now for
-> guest-facing use, or defers it to 0.2.0 once the Slice-12+ typed
-> parameter work lands)
+**Decision (2026-08-01)**: `resource workflow` ships in 0.1.0.
+Guests targeting jco/wasmbrowsers may hit resource-support gaps —
+if they do, we shim (accepting the addition to the existing shim
+list) rather than defer the substrate. See §Resolved decisions #2.
 
 ### CALL surface — `wasmos.workflow.*`
 
-Five procedures under schema `wasmos.workflow`, all requiring the
-central capability `wasmos.workflow.read` except `cancel` which
-requires `wasmos.workflow.cancel`. Every mutating CALL writes an
-audit event through `wasmos-security` keyed by
-`context.correlation_id`.
+Five procedures under schema `wasmos.workflow`. Capability grammar
+follows ADR-0012 (`<ns>:<subsystem>/<action>`) with a **hybrid**
+model per the 2026-08-01 review:
+
+- **Read-side** (`status` / `describe` / `list` / `firings-history`):
+  all require the universal `wasmos:workflow/read` — one grant covers
+  every subsystem's observable workflows (dashboard-friendly).
+- **`cancel`**: layered check. Declared `required_capability` is
+  `wasmos:workflow/cancel` (base gate — "you may attempt cancels"),
+  AND the substrate performs a second check at invoke time against
+  the owning subsystem's admin cap resolved from the workflow-id
+  prefix: `sched:*` → `wasmos:scheduler/admin`, `cm:*` →
+  `wasmos:component-manager/admin`, `auth:*` →
+  `wasmos:capability-authority/admin`. Prevents cross-subsystem
+  cancel privilege escalation.
+
+Every mutating CALL writes an audit event through `wasmos-security`
+keyed by `context.correlation_id`.
 
 | Procedure | Params | Returns | Class |
 |---|---|---|---|
@@ -298,10 +335,12 @@ Rust-side, not WIT-side). Poll-first fits the SQL/CALL model
 exactly — every other read on the SqlService is `SELECT`/poll — and
 does not require inventing a new transport.
 
-> [ ] Design decision pending — see §Open questions
-> (whether a `wasmos.workflow.wait(id, timeout-ms)` long-poll CALL
-> ships in 0.1.0 as a middle ground, or is deferred to a real
-> subscribe channel later)
+**Decision (2026-08-01)**: Poll-only in 0.1.0. No `wait()` CALL.
+Callers loop on `status()` with their own backoff. A blocking-wait
+CALL — even bounded — fights the sync `ProcedureProvider::invoke`
+model and holds a SqlService borrow for the duration. Deferred
+until either a real subscribe channel or a proven consumer need.
+See §Resolved decisions #3.
 
 ### Persistence — delegate to per-provider store
 
@@ -319,12 +358,18 @@ workflow records under whatever store it already has:
   extend the authority's SQLite store with a `workflows` sibling
   table.
 
-Retention is provider-owned as well. The substrate publishes a
-minimum contract (terminated workflows stay queryable for ≥ 15
-minutes) and providers may retain longer per their own store
-policy. The scheduler already prunes firings history via
-`purge-history` — that CALL keeps working; the substrate's
-`describe` returns whatever the store holds.
+Retention follows a **system-wide floor + per-provider raise**
+model (2026-08-01 review). The substrate publishes a floor via
+the `workflow.retention_days_min` config key (default 30 days for
+terminated workflows); providers may retain longer per their own
+store policy but MUST NOT drop below the floor. This keeps a
+compliance-relevant "what just happened" window queryable while
+letting scheduler firings (short-retention) and authority
+long-running ops (long-retention) tune their own upper bounds.
+The scheduler already prunes firings history via `purge-history`
+— that CALL keeps working; the substrate's `describe` returns
+whatever the store holds (bounded above by provider policy,
+below by the floor).
 
 ### The `wasmos.workflows` projection
 
@@ -561,42 +606,61 @@ stable across them.
   own definition durability (scheduler's `JobRecord` already
   freezes the target/arguments at `schedule` time).
 
-## Open questions
+## Resolved decisions (2026-08-01)
 
-The following are marked pending in the body above and are
-expected to be resolved in review before this ADR is Accepted.
+The five open questions from the initial draft were resolved in
+review before this ADR moved to Accepted. Decisions recorded here
+alongside the rationale so future readers see both the choice and
+the alternatives that were considered.
 
-1. **Provider registration model.** Boot-time-static (substrate
-   config lists the three known providers)? Dynamic via a new
-   `CALL wasmos.workflow.register-provider(...)` (would itself
-   need a capability, and probably a compelling reason)? Driven by
-   the `GraphSet` mechanism authority + scheduler already use for
-   subsystem-node discovery? The static shape is simplest; the
-   `GraphSet` shape is most consistent with the rest of the
-   bootstrap; the CALL shape is the most flexible but the least
-   necessary today.
-2. **`resource workflow` in 0.1.0 or 0.2.0?** Shipping the typed
-   handle now gives guests a first-class workflow object at the
-   cost of coupling to bindgen resource ergonomics still in flux.
-   Deferring to 0.2.0 lets the substrate stabilise on the
-   record-only shape and picks up resources with the Slice-12+
-   typed-parameter work. Preference: defer.
-3. **`wasmos.workflow.wait(id, timeout-ms)` in 0.1.0?** A
-   bounded-blocking poll would let callers wait for a workflow to
-   terminate without a spin loop. Trivial to implement over the
-   existing status endpoint; the question is whether it belongs in
-   the initial CALL surface or waits for a real subscribe channel.
-   Preference: ship in 0.1.0 with a tight max-timeout cap
-   (e.g. 60s) so it does not become a de-facto long-poll transport.
-4. **Retention floor.** Substrate publishes ≥ 15 minutes for
-   terminated workflows; providers may retain longer. Is 15
-   minutes right? The scheduler's `purge-history` already lets
-   operators drop firings; the CM has no explicit retention. A
-   substrate-level minimum keeps the `list` surface useful across
-   a "what just happened" window.
-5. **Capability grammar for the two substrate caps.**
-   `wasmos.workflow.read` + `wasmos.workflow.cancel` follow the
-   ADR-0011 pattern of pairing read + mutate. ADR-0012 (capability
-   naming grammar) is still Proposed; if 0012 lands a different
-   grammar (e.g. dotted vs slash separator), these two names
-   migrate mechanically.
+1. **Provider registration model → boot-time static.**
+   Providers call `install_workflow(provider)` during `init()`,
+   mirroring `install()` / `install_projections()`. Explicit,
+   predictable, fast dispatch (substrate holds
+   `Vec<Arc<dyn WorkflowProvider>>`). Rejected: discover-on-demand
+   scanning of `SqlService::procedure_providers` (fragile downcast);
+   global inventory-macro registry (global state hurts test
+   isolation and fights the crate's cycle-avoidance discipline).
+
+2. **`resource workflow` in 0.1.0 → yes, ship it.**
+   Typed handle from day one. The wasmcm-cm-host Rust recipe
+   (wit-bindgen 0.60 + wit-bindgen-rt 0.44) already ships
+   resources; guests targeting jco/wasmbrowsers may need shim
+   support until resource-ergonomics stabilise across every lane.
+   Rejected: defer to 0.2.0 (buys stability at the cost of
+   consumers writing wrapper types around bare records twice);
+   feature-gate both surfaces (doubles the substrate impl matrix,
+   at odds with the ADR's own versioning non-goal).
+
+3. **`wait(id, timeout-ms)` in 0.1.0 → no. Poll-only.**
+   Callers loop on `status()` with own backoff. Blocking-wait —
+   even bounded — holds a `SqlService` borrow for the duration
+   and fights the sync `ProcedureProvider::invoke` model. Poll
+   fits every other read on the SqlService (all `SELECT`/poll).
+   Rejected: indefinite `wait(id)` (wedges the SqlService thread
+   on stuck workflows with no timeout).
+
+4. **Retention floor → system-wide floor, per-provider raise.**
+   One `workflow.retention_days_min = 30` (initial recommendation)
+   as the substrate default; providers may raise but not lower.
+   Compliance-friendly (no provider silently drops below a
+   floor); per-provider needs still accommodated. Rejected:
+   per-provider-only (no floor, easy to silently drop
+   compliance-relevant history); defer-entirely (unbounded growth
+   in 0.1.0 puts the burden on operators to remember).
+
+5. **Capability grammar → hybrid.** Read-side (`status` /
+   `describe` / `list` / `firings-history`) all gate on the
+   universal `wasmos:workflow/read` — one grant covers ops
+   dashboards across every subsystem. `cancel` uses layered
+   auth: declared `required_capability` is `wasmos:workflow/cancel`
+   AND the substrate performs a second check at invoke time
+   against the owning subsystem's admin cap resolved from the
+   workflow-id prefix (`sched:*` → `wasmos:scheduler/admin`,
+   `cm:*` → `wasmos:component-manager/admin`, `auth:*` →
+   `wasmos:capability-authority/admin`). Prevents cross-subsystem
+   cancel privilege escalation. Rejected: own namespace
+   `wasmos:workflow/*` for everything (conflates cancel authority
+   across subsystems); route everything to owner (dashboard
+   queries need 3+ grants; substrate needs to know every
+   subsystem's cap grammar).
