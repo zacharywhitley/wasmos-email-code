@@ -474,6 +474,8 @@ impl ResourceCtx<'_> {
         handle: ResourceHandle,
     ) -> Result<u32, RuntimeError> {
         if Self::is_imported_resource(id) {
+            // §15.9 diag op 25: wire_of_by_id imported pass-through.
+            crate::trace_record(25, id.slot, handle.as_u32(), 0xFFFF_FFFE);
             // Wall 17: byte-identical pass-through, no table touch.
             return Ok(handle.as_u32());
         }
@@ -486,10 +488,22 @@ impl ResourceCtx<'_> {
             // wire verbatim and let the defining component's registry
             // enforce ownership when the wire reaches back to it.
             if !reg.tables.contains_key(&id) {
+                // §15.9 diag op 26: wire_of_by_id "no local table"
+                // pass-through — the WALL 17 escape emitting the raw
+                // handle. This is where 1 sneaks past our fix.
+                crate::trace_record(26, id.slot, handle.as_u32(), 0xFFFF_FFFF);
                 return Ok(handle.as_u32());
             }
-            let _rep = Self::rep_of_by_id_locked(reg, id, handle)?;
-            Ok(handle.as_u32())
+            let rep = Self::rep_of_by_id_locked(reg, id, handle)?;
+            // §15.9 diag op 24: wire_of_by_id returning.
+            crate::trace_record(24, id.slot, handle.as_u32(), rep);
+            // §15.9 fix (mirrors wire_of at line 525): wit-bindgen
+            // 0.60 guest expects the REP as the wire, not the host's
+            // opaque handle. Guest's Borrow::lift(rep as usize)
+            // stores the value verbatim as *mut u8 and dereferences
+            // it later — must be the guest's Box::into_raw pointer.
+            #[allow(clippy::cast_possible_truncation)]
+            Ok(rep as u32)
         })
     }
 
@@ -523,6 +537,9 @@ impl ResourceCtx<'_> {
             // via wit-bindgen; wasm-cm's wire must carry the rep so
             // the guest can materialize the actual object.
             let rep = Self::rep_of_locked(reg, ty, handle)?;
+            // §15.9 diag op 23: wire_of returning — task=ty.0,
+            // slot=input handle, value=rep we're returning.
+            crate::trace_record(23, ty.0, handle.as_u32(), rep);
             // Guest reps on wasm32 fit in u32; truncate the u64 stored
             // in the resource table. The high 32 bits are always zero
             // for wasm32-compiled guests.
