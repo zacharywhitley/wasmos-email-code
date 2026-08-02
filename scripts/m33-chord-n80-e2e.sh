@@ -19,7 +19,14 @@ set -Eeuo pipefail
 
 export TOTAL_ORCHS=2
 export PEERS_PER_ORCH="${PEERS_PER_ORCH:-40}"
-export M19_HOLD_AFTER_DONE_MS="${M19_HOLD_AFTER_DONE_MS:-30000}"
+# M33 verification learned: N=80 needs a longer hold than N=60.
+# dt spread at N=80 is ~30-45s (harness formation + settle + Chord
+# multi-hop), plus a ~2s boot phase-shift between orchestrators.
+# The fastest orch 0 peers finish and close their sessions before
+# the slowest orch 1 peers subscribe — so the hold must cover the
+# full spread from fastest-finish to slowest-finish. 45s is 2x
+# safety headroom for the observed spread at N=80.
+export M19_HOLD_AFTER_DONE_MS="${M19_HOLD_AFTER_DONE_MS:-45000}"
 # Timeout headroom: N=80 dt range M32 measured 33252-60490 ms;
 # add hold + slack.
 export M19_TIMEOUT_MS="${M19_TIMEOUT_MS:-1500000}"

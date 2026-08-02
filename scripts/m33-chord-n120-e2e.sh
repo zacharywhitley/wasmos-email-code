@@ -22,7 +22,8 @@ set -Eeuo pipefail
 
 export TOTAL_ORCHS=2
 export PEERS_PER_ORCH="${PEERS_PER_ORCH:-60}"
-export M19_HOLD_AFTER_DONE_MS="${M19_HOLD_AFTER_DONE_MS:-30000}"
+# N=120: dt spread projected ~45-60s. Bumped to 75s.
+export M19_HOLD_AFTER_DONE_MS="${M19_HOLD_AFTER_DONE_MS:-75000}"
 # Timeout headroom: Chrome boot at N=120 is where CDP wait timeout
 # needs to exceed the N-scaled default. m32's default formula gives
 # 15000 + 110*500 = 70s per Chrome; parallel boot needs a bit more.

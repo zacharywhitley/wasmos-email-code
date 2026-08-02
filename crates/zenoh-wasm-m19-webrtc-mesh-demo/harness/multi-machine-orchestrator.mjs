@@ -75,6 +75,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+// M34-redis-manifest — driver-side reader for Redis-published sig-
+// server manifests. Only pulled in when the orchestrator's --sig-url
+// isn't explicit and Redis discovery is opted in via
+// SIG_MANIFEST_REDIS_KEY. See ./redis-manifest.mjs.
+import { readManifestFromRedis } from './redis-manifest.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CRATE_ROOT = path.resolve(__dirname, '..');
@@ -106,6 +111,15 @@ function pick(cliKey, envKey, defaultVal, fallbackEnvKey) {
     }
     return defaultVal;
 }
+// M34-redis-manifest — did the caller explicitly set the value, or
+// are we about to return the compiled-in default? Discovery only
+// kicks in when no explicit value was given.
+function pickIsExplicit(cliKey, envKey, fallbackEnvKey) {
+    if (cliArgs.has(cliKey)) return true;
+    if (envKey && process.env[envKey] != null && process.env[envKey] !== '') return true;
+    if (fallbackEnvKey && process.env[fallbackEnvKey] != null && process.env[fallbackEnvKey] !== '') return true;
+    return false;
+}
 
 const ORCH_ID = parseInt(pick('orch-id', 'M32_ORCH_ID', '', 'M31_ORCH_ID'), 10);
 if (!Number.isFinite(ORCH_ID) || ORCH_ID < 0) {
@@ -125,7 +139,74 @@ if (!SHARED_TOKEN) {
     console.error('[multi-machine] --token / M32_SHARED_TOKEN required (must be identical across orchestrators)');
     process.exit(2);
 }
-const SIG_URL_RAW = pick('sig-url', 'M32_SIG_URL', 'ws://127.0.0.1:9989', 'M31_SIG_URL');
+// M34-redis-manifest — sig-url discovery. Precedence:
+//   1. Explicit --sig-url / M32_SIG_URL / M31_SIG_URL (backward-compat)
+//   2. Redis lookup by --sig-shard-id (or `orch-<orch-id>`) when
+//      SIG_MANIFEST_REDIS_KEY + REDIS_URL are set
+//   3. Filesystem manifest at SIG_SOCK_DIR/manifest.json
+//   4. Compiled-in default ws://127.0.0.1:9989
+// Discovery only fires when the caller did NOT set --sig-url or its
+// env vars explicitly; every current script (m19, m31, m32, m33)
+// passes --sig-url so behaviour is byte-identical for those paths.
+const SIG_URL_EXPLICIT = pickIsExplicit('sig-url', 'M32_SIG_URL', 'M31_SIG_URL');
+const SIG_SHARD_ID = pick('sig-shard-id', 'SIG_SHARD_ID', `orch-${ORCH_ID}`);
+const MANIFEST_REDIS_KEY = pick('sig-manifest-redis-key', 'SIG_MANIFEST_REDIS_KEY', '');
+const MANIFEST_REDIS_URL = pick('redis-url', 'REDIS_URL', '');
+const MANIFEST_SOCK_DIR = pick('sig-sock-dir', 'SIG_SOCK_DIR', '');
+
+function readShardUrlFromFsManifest(sockDir, shardId) {
+    if (!sockDir) return null;
+    const manifestPath = path.join(sockDir, 'manifest.json');
+    try {
+        const raw = fs.readFileSync(manifestPath, 'utf-8');
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.sigServers)) return null;
+        const found = parsed.sigServers.find((e) => e && e.shardId === shardId);
+        return found ? found.wsUrl : null;
+    } catch (_) {
+        return null;
+    }
+}
+
+async function discoverSigUrl() {
+    // (2) Redis lookup — first-preference discovery when opted in.
+    if (MANIFEST_REDIS_KEY && MANIFEST_REDIS_URL) {
+        try {
+            const entries = await readManifestFromRedis(
+                MANIFEST_REDIS_URL,
+                MANIFEST_REDIS_KEY,
+            );
+            const found = entries.find((e) => e && e.shardId === SIG_SHARD_ID);
+            if (found && found.wsUrl) {
+                console.log(`[multi-machine/${ORCH_ID}] sig-url discovered via Redis: `
+                    + `key=manifest:${MANIFEST_REDIS_KEY}:${SIG_SHARD_ID} → ${found.wsUrl}`);
+                return found.wsUrl;
+            }
+            console.log(`[multi-machine/${ORCH_ID}] Redis manifest has no entry for `
+                + `shard=${SIG_SHARD_ID} (key prefix manifest:${MANIFEST_REDIS_KEY}:*); `
+                + `falling back to filesystem`);
+        } catch (e) {
+            console.log(`[multi-machine/${ORCH_ID}] Redis manifest read failed `
+                + `(${e.message}); falling back to filesystem`);
+        }
+    }
+    // (3) Filesystem manifest fallback.
+    if (MANIFEST_SOCK_DIR) {
+        const fsUrl = readShardUrlFromFsManifest(MANIFEST_SOCK_DIR, SIG_SHARD_ID);
+        if (fsUrl) {
+            console.log(`[multi-machine/${ORCH_ID}] sig-url discovered via filesystem manifest: `
+                + `${MANIFEST_SOCK_DIR}/manifest.json shard=${SIG_SHARD_ID} → ${fsUrl}`);
+            return fsUrl;
+        }
+    }
+    // (4) Compiled-in default.
+    console.log(`[multi-machine/${ORCH_ID}] no manifest discovery — using default sig-url`);
+    return 'ws://127.0.0.1:9989';
+}
+
+const SIG_URL_RAW = SIG_URL_EXPLICIT
+    ? pick('sig-url', 'M32_SIG_URL', 'ws://127.0.0.1:9989', 'M31_SIG_URL')
+    : await discoverSigUrl();
 const PEER_ID_PREFIX = pick('peer-id-prefix', 'M32_PEER_ID_PREFIX', 'p', 'M31_PEER_ID_PREFIX');
 
 const CDP_PORT_BASE_GLOBAL = parseInt(process.env.M19_CDP_PORT_BASE || '9340', 10);

@@ -93,7 +93,19 @@ const SAMPLE_IDLE_TIMEOUT_MS = Math.max(500, parseInt(params.get('idlems') || '2
 // Threaded through from the orchestrator via ?holdAfterDoneMs=;
 // scripts/m33-chord-*.sh use env `M19_HOLD_AFTER_DONE_MS`.
 const HOLD_AFTER_DONE_MS = Math.max(0, parseInt(params.get('holdAfterDoneMs') || '30000', 10));
-const HOLD_KEEPALIVE_INTERVAL_MS = Math.max(50, parseInt(params.get('holdKeepaliveMs') || '500', 10));
+// M33-mesh-scale (N=80 flake fix): the keep-alive interval defaults to
+// 5000ms (5s) rather than the original 500ms. At N=80+ the aggregate
+// keep-alive traffic across all held peers (79 peers × 2 keep-alives
+// per second in the 500ms case) overwhelmed each browser's wasm
+// subscriber queue and Chrome's JS main thread, causing entire mesh
+// shards to freeze around the T ≈ 80s mark. 5s intervals give
+// (79 × 0.2) = 16 keep-alives/sec incoming per peer, well within
+// what Chrome + wasm can handle at N=120. A late-subscribing observer
+// only needs to see ONE fresh sample from us to record the distinct
+// source, so a 5s cadence over a 30s hold (6 keep-alives) is
+// plenty. Explicit low rate here is safer than trying to shape it
+// per-N; larger N runs just get more room.
+const HOLD_KEEPALIVE_INTERVAL_MS = Math.max(50, parseInt(params.get('holdKeepaliveMs') || '5000', 10));
 // Expected number of OTHER peers (mesh size N - 1). Used to size the
 // subscriber's "wait for all peers" loop. Threaded through from the
 // orchestrator via ?expectedPeers=.

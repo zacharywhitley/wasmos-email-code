@@ -176,6 +176,32 @@ const INSTANCE_ID = process.env.SIG_INSTANCE_ID
 // operators who set neither still get a unique per-instance shard
 // key (the random INSTANCE_ID) in the manifest.
 const SHARD_ID = process.env.SIG_SHARD_ID || `sig-${INSTANCE_ID}`;
+// M34-redis-manifest — SIG_MANIFEST_REDIS_KEY is the run-scoped
+// prefix under which this sig-server publishes its manifest entry
+// into Redis. Full key layout: `manifest:<SIG_MANIFEST_REDIS_KEY>:
+// <SHARD_ID>`. When unset the sig-server publishes ONLY to the
+// filesystem manifest (M33 behaviour, byte-identical). When set but
+// REDIS_URL is empty or unreachable, the sig-server logs a WARN and
+// falls back to filesystem-only.
+//
+// Heartbeat cadence: 30 s. Every heartbeat re-runs SET with a
+// 90 s TTL (3× heartbeat) so a sig-server that crashes stops
+// refreshing and its entry expires cleanly on the driver side.
+// Drivers enumerate the run with `KEYS manifest:<key>:*` then
+// GET/MGET the individual entries. See `readManifestFromRedis`
+// in `multi-machine-orchestrator.mjs` for the read side.
+const MANIFEST_REDIS_KEY = process.env.SIG_MANIFEST_REDIS_KEY || '';
+const MANIFEST_REDIS_HEARTBEAT_MS = Math.max(
+    1000,
+    parseInt(process.env.SIG_MANIFEST_REDIS_HEARTBEAT_MS || '30000', 10),
+);
+const MANIFEST_REDIS_TTL_S = Math.max(
+    3,
+    Math.floor((MANIFEST_REDIS_HEARTBEAT_MS * 3) / 1000),
+);
+function manifestRedisKeyFor(shardId) {
+    return `manifest:${MANIFEST_REDIS_KEY}:${shardId}`;
+}
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -464,6 +490,37 @@ class RedisRespClient {
         return this._pubConn._sendRaw(['PUBLISH', channel, message]).catch((e) => {
             log(`redis publish err: ${e.message}`);
         });
+    }
+    // M34-redis-manifest — SET/DEL/GET/KEYS all ride the PUB
+    // connection since they are non-subscribing commands. Redis
+    // refuses arbitrary commands on a subscribed connection (see
+    // M32-multi-machine fix headers on `_RedisConn`); the pub conn
+    // is kept free of subscribed-state precisely so that manifest
+    // writes and reads don't collide with the roster/route pub/sub
+    // fan-out on the sub connection.
+    set(key, value, expireSeconds) {
+        if (!this._pubConn._connected) return Promise.resolve();
+        const argv = ['SET', key, value];
+        if (Number.isFinite(expireSeconds) && expireSeconds > 0) {
+            argv.push('EX', String(Math.floor(expireSeconds)));
+        }
+        return this._pubConn._sendRaw(argv);
+    }
+    del(key) {
+        if (!this._pubConn._connected) return Promise.resolve(0);
+        return this._pubConn._sendRaw(['DEL', key]);
+    }
+    get(key) {
+        if (!this._pubConn._connected) return Promise.resolve(null);
+        return this._pubConn._sendRaw(['GET', key]);
+    }
+    keys(pattern) {
+        if (!this._pubConn._connected) return Promise.resolve([]);
+        return this._pubConn._sendRaw(['KEYS', pattern]);
+    }
+    mget(keys) {
+        if (!this._pubConn._connected || !keys.length) return Promise.resolve([]);
+        return this._pubConn._sendRaw(['MGET', ...keys]);
     }
     async psubscribe(pattern, handler) {
         this._msgHandlers.push({ pattern, handler });
@@ -1130,6 +1187,81 @@ function removeFromManifestSync() {
     } catch (_) {}
 }
 
+// ---------------------------------------------------------------------
+// M34-redis-manifest — Redis manifest publish/heartbeat/cleanup.
+//
+// Layout at `manifest:<SIG_MANIFEST_REDIS_KEY>:<shard-id>`:
+//   JSON string of the manifest entry (same shape as the fs manifest
+//   entries), value is written with an EXPIRE of 3× the heartbeat
+//   cadence so a crashed sig-server's key evaporates without needing
+//   a background reaper on the driver side.
+//
+// Cross-machine driver discovery is the driving use case: any
+// Redis-connected driver can enumerate the run's sig-servers via
+// `KEYS manifest:<key>:*` without needing filesystem access to the
+// per-sig-server SOCK_DIR. See `readManifestFromRedis` in
+// `multi-machine-orchestrator.mjs`.
+//
+// Backward-compat: when SIG_MANIFEST_REDIS_KEY is unset the entire
+// Redis manifest path is a no-op (M33 filesystem-only behaviour is
+// preserved byte-for-byte). When SIG_MANIFEST_REDIS_KEY is set but
+// REDIS_URL is empty or unreachable, the sig-server logs a WARN and
+// continues with filesystem-only.
+//
+// Scope discipline: SET/DEL/GET all run on the pub connection so
+// they never interact with the pub/sub subscribed-state issues
+// M32-multi-machine caught (see `_RedisConn` header).
+// ---------------------------------------------------------------------
+let manifestRedisHeartbeatTimer = null;
+
+async function publishManifestToRedis(entry) {
+    if (!MANIFEST_REDIS_KEY) return;
+    if (!redis) return;
+    const key = manifestRedisKeyFor(entry.shardId);
+    try {
+        await redis.set(key, JSON.stringify(entry), MANIFEST_REDIS_TTL_S);
+        vlog(`redis-manifest SET ${key} ttl=${MANIFEST_REDIS_TTL_S}s`);
+    } catch (e) {
+        log(`WARN: redis-manifest SET ${key} failed: ${e.message}`);
+    }
+}
+
+function startManifestRedisHeartbeat(entry) {
+    if (!MANIFEST_REDIS_KEY) return;
+    if (!redis) return;
+    if (manifestRedisHeartbeatTimer) return;
+    manifestRedisHeartbeatTimer = setInterval(() => {
+        // Fire-and-forget; SET failures are logged inside
+        // publishManifestToRedis and never block the sig-server.
+        publishManifestToRedis(entry).catch(() => {});
+    }, MANIFEST_REDIS_HEARTBEAT_MS);
+    if (manifestRedisHeartbeatTimer
+        && typeof manifestRedisHeartbeatTimer.unref === 'function') {
+        manifestRedisHeartbeatTimer.unref();
+    }
+    log(`redis-manifest heartbeat every ${MANIFEST_REDIS_HEARTBEAT_MS}ms`
+        + ` (ttl ${MANIFEST_REDIS_TTL_S}s) shard=${entry.shardId}`);
+}
+
+function stopManifestRedisHeartbeat() {
+    if (manifestRedisHeartbeatTimer) {
+        clearInterval(manifestRedisHeartbeatTimer);
+        manifestRedisHeartbeatTimer = null;
+    }
+}
+
+async function removeManifestFromRedis(shardId) {
+    if (!MANIFEST_REDIS_KEY) return;
+    if (!redis) return;
+    const key = manifestRedisKeyFor(shardId);
+    try {
+        await redis.del(key);
+        vlog(`redis-manifest DEL ${key}`);
+    } catch (e) {
+        vlog(`redis-manifest DEL ${key} failed: ${e.message}`);
+    }
+}
+
 await initRedis();
 
 // M32-sigport-fix — pre-listen pidfile check. Bails before we even
@@ -1211,7 +1343,25 @@ const manifestEntry = {
 };
 await updateManifest(manifestEntry);
 
-log(`listening on ${SCHEME}://${HOST}:${BOUND_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}, shard=${SHARD_ID}${EPHEMERAL_PORT ? ', ephemeral' : ''}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''}, manifest=${MANIFEST_PATH})`);
+// M34-redis-manifest — publish to Redis if opted-in via
+// SIG_MANIFEST_REDIS_KEY. If Redis was unreachable (initRedis logged
+// the WARN and left `redis` null) we log a second one so operators
+// see the manifest-side fallback explicitly, then continue with
+// filesystem-only.
+if (MANIFEST_REDIS_KEY) {
+    if (!REDIS_URL) {
+        log(`WARN: SIG_MANIFEST_REDIS_KEY=${MANIFEST_REDIS_KEY} set but REDIS_URL empty;`
+            + ` skipping Redis manifest (filesystem-only fallback active)`);
+    } else if (!redis) {
+        log(`WARN: SIG_MANIFEST_REDIS_KEY=${MANIFEST_REDIS_KEY} set but Redis unreachable;`
+            + ` skipping Redis manifest (filesystem-only fallback active)`);
+    } else {
+        await publishManifestToRedis(manifestEntry);
+        startManifestRedisHeartbeat(manifestEntry);
+    }
+}
+
+log(`listening on ${SCHEME}://${HOST}:${BOUND_PORT}/mesh/<token>?peerId=<id>${JWT_SECRET ? '&token=<jwt>' : ''} (instance ${INSTANCE_ID}, shard=${SHARD_ID}${EPHEMERAL_PORT ? ', ephemeral' : ''}${STRICT_PORT ? `, pidfile=${PIDFILE}` : ''}, manifest=${MANIFEST_PATH}${MANIFEST_REDIS_KEY && redis ? `, redis-manifest=${manifestRedisKeyFor(SHARD_ID)}` : ''})`);
 
 let shuttingDown = false;
 async function shutdown() {
@@ -1223,6 +1373,18 @@ async function shutdown() {
     }
     groups.clear();
     try { httpServer.close(); } catch (_) {}
+    // M34-redis-manifest — stop the heartbeat and DEL the entry
+    // before exit so cross-machine drivers see the key disappear
+    // immediately (rather than waiting up to the TTL for it to
+    // expire). Best-effort with a bounded await so shutdown stays
+    // responsive if Redis is slow.
+    stopManifestRedisHeartbeat();
+    try {
+        await Promise.race([
+            removeManifestFromRedis(SHARD_ID),
+            new Promise((r) => setTimeout(r, 500)),
+        ]);
+    } catch (_) {}
     // M33-manifest — remove our entry before exit so the next run's
     // driver doesn't see a phantom URL. `removeFromManifest` is
     // async and lock-protected; give it a bounded time so shutdown

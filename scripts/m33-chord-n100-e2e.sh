@@ -28,7 +28,9 @@ set -Eeuo pipefail
 
 export TOTAL_ORCHS=2
 export PEERS_PER_ORCH="${PEERS_PER_ORCH:-50}"
-export M19_HOLD_AFTER_DONE_MS="${M19_HOLD_AFTER_DONE_MS:-30000}"
+# N=100: dt spread projected ~40-55s (extrapolated from N=80).
+# Bumped to 60s.
+export M19_HOLD_AFTER_DONE_MS="${M19_HOLD_AFTER_DONE_MS:-60000}"
 # Timeout headroom for the larger boot burst + longer Chord tail +
 # hold.
 export M19_TIMEOUT_MS="${M19_TIMEOUT_MS:-1800000}"
